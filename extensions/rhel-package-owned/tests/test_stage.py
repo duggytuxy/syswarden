@@ -404,7 +404,11 @@ class RHELPackageOwnedStageTests(unittest.TestCase):
         self.assertIn('RPM_EXPECTED_POSTIN="${PACKAGE_WORKSPACE}/postinst.sh"', builder)
         self.assertIn('RPM_EXPECTED_PREUN="${PACKAGE_WORKSPACE}/prerm.sh"', builder)
         self.assertIn('RPM_EXPECTED_POSTUN="${PACKAGE_WORKSPACE}/postrm.sh"', builder)
-        self.assertIn('if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then\n    bash "${SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh"', builder)
+        self.assertIn(
+            '# Generate RPM\n(\n    if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then\n'
+            '        exec bash "${SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh"',
+            builder,
+        )
         profile_builder = (REPOSITORY_ROOT / "scripts/ci/package_rhel_image_rpm.sh").read_text(encoding="utf-8")
         for contract in (
             "--rpm-digest sha256", "verify-rpm.py", "--iteration 1.rhelpo",
