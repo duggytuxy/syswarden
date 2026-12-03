@@ -406,8 +406,8 @@ class PerformanceGateTests(unittest.TestCase):
                 "qualification_state": "candidate-not-qualified",
                 "publishing": False,
                 "status": "pass",
-                "profile_count": 3,
-                "raw_evidence_count": 87,
+                "profile_count": 5,
+                "raw_evidence_count": 145,
                 "raw_evidence_inventory_sha256": "5" * 64,
                 "profiles": [
                     {
@@ -439,6 +439,14 @@ class PerformanceGateTests(unittest.TestCase):
                         "host": {"profile_id": "RPM-A9"},
                         "packages": [],
                     },
+                    {
+                        "host": {"profile_id": "RPM-A9-RHELPO"},
+                        "packages": [],
+                    },
+                    {
+                        "host": {"profile_id": "RPM-A10-RHELPO"},
+                        "packages": [],
+                    },
                 ],
             }
             with (
@@ -462,9 +470,9 @@ class PerformanceGateTests(unittest.TestCase):
                     (
                         "truncated native profile set",
                         lambda item: item.update(
-                            profile_count=2,
-                            raw_evidence_count=58,
-                            profiles=item["profiles"][:2],
+                            profile_count=3,
+                            raw_evidence_count=87,
+                            profiles=item["profiles"][:3],
                         ),
                     ),
                     (
@@ -490,7 +498,7 @@ class PerformanceGateTests(unittest.TestCase):
                     ),
                     (
                         "raw evidence truncation",
-                        lambda item: item.update(raw_evidence_count=86),
+                        lambda item: item.update(raw_evidence_count=144),
                     ),
                     (
                         "contract substitution",

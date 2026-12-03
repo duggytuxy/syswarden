@@ -128,6 +128,7 @@ class PackageVariantMetadataTests(unittest.TestCase):
                 shutil.copytree(Path(environment["PACKAGE_SCRIPTS"]) / name, root / "packages")
             result = bash(
                 'SOURCE_ROOT="$3"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT="$2"\n'
+                'RHEL_PACKAGE_OWNED_PROFILE=0\n'
                 + names + normalizer
                 + 'PACKAGE_WORKSPACE=packages\nSOURCE_DATE_EPOCH=1\nRPM_CHANGELOG=/private/changelog\nRPM_SCRIPTS=/private/scripts\n'
                 + 'RPM_PROFILE_DEPENDENCIES=()\nRPM_PROFILE_FPM_OPTIONS=()\nRPM_BUILD_ID_DEFINE_OPTIONS=()\nRPM_BUILD_ID_FPM_OPTIONS=()\nRPM_SOCKET_FPM_OPTIONS=()\n'
@@ -256,6 +257,7 @@ class PackageVariantMetadataTests(unittest.TestCase):
                 (workspace / filename).write_bytes(b"inert metadata test payload\n")
             result = bash(
                 'SOURCE_ROOT="$1"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT=minimal\n'
+                'RHEL_PACKAGE_OWNED_PROFILE=0\n'
                 + names + '\nPACKAGE_WORKSPACE="$2"\nLOCAL_PACKAGE_OUTPUT="$3"\n'
                 + publication + "\npublish_local_artifacts\n",
                 str(ROOT), str(workspace), str(output),

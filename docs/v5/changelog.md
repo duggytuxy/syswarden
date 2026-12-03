@@ -60,17 +60,22 @@ the published stable version or grant migration or merge approval.
 - Stage new native installations without a list, activated host policy or
   refresh schedule. Use explicit TOML configuration and reviewed activation.
 - Bind a controlled first Debian installation to the signed archive held by a
-  separately trusted bootstrap. On Debian 13 AMD64, the base package recovered
-  on the interrupted disk after dpkg had exited successfully. A power cut
-  during unpack left dpkg half-installed. A new installation succeeded on a
-  restored copy of the verified pre-install checkpoint.
+  separately trusted bootstrap. On Debian 13 AMD64, power cuts tested both
+  `syswarden-base` on `74657159` and `syswarden` on `8819ebd3`. After dpkg
+  exited successfully, fresh approval closed the original transaction on the
+  interrupted disk. A cut during unpack left dpkg half-installed. Each package
+  was installed afresh on a restored copy of its verified pre-install checkpoint.
   [Debian recovery guide](MINIMAL_NATIVE_INSTALL.md#verify-a-debian-archive-before-first-installation).
 - Verify Debian removal through three separate entry points. On signed local
   source `74657159`, both standalone variants completed CLI uninstall. APT
   and dpkg each passed native remove and direct purge for both enrolled
   identities. Administrator SSH access and unrelated filtering were checked
   after reload and cold boot. The first standard standalone trial stopped
-  during the SSH prerequisite. Its independent retry completed.
+  during the SSH prerequisite. Its independent retry completed. On local
+  source `0f1cb8dd`, both standalone payloads passed CLI uninstall. APT and
+  dpkg each passed remove and direct purge for both enrolled packages. All
+  eight native cases preserved 235 other package registrations, 224 shared
+  configuration objects and independent protection after reload and reboot.
   [Debian entry-point results](https://github.com/duggytuxy/syswarden/pull/452#issuecomment-7082651047).
 - Keep each Alpine recovery hook with its signed package and track the shared
   hook directory separately. Native removal on Alpine 3.24 restored an

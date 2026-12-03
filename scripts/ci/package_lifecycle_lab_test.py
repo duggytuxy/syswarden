@@ -8474,14 +8474,26 @@ printf() {
                         events, "deb", operation, candidate_version="5.00.0",
                     )
 
+    def deb_removal_fixture_path(self) -> str:
+        directory = self.root / "deb-tools"
+        directory.mkdir()
+        for name, body in {
+            "dpkg-deb": 'printf "%s\\n" "$identity"',
+            "dpkg-query": 'cat "$PERSIST_ROOT/$phase"\nexit "$query_status"',
+        }.items():
+            command = directory / name
+            command.write_text(f"#!/bin/sh\nset -eu\n{body}\n", encoding="ascii")
+            command.chmod(0o700)
+        return os.pathsep.join((str(directory), os.environ["PATH"]))
+
     def test_v5_debian_scenario_calls_one_selected_manager_action(self):
         source = package_lifecycle_lab.LIFECYCLE_SCRIPT
         body = source.split("scenario_v5_deb_removal() {", 1)[1].split("\n}", 1)[0]
+        path = self.deb_removal_fixture_path()
         script = """
             seed_generated_runtime_artifacts() { :; }
             prepare_reviewed_removal_fixture() { return "$review_status"; }
             observe_deb_removal_registration() { printf '%s\\n' "$1"; }
-            dpkg-deb() { printf '%s\\n' "$selected"; }
             dpkg() { printf '%s %s\\n' "$1" "$2"; return "$native_status"; }
             run_step() { shift; "$@"; }
             assert_package_absent() { :; }
@@ -8494,7 +8506,7 @@ printf() {
                     with self.subTest(operation=operation, package=package, review=review, native=native):
                         result = subprocess.run(
                             ["sh", "-eu", "-c", script], check=False, capture_output=True, text=True,
-                            env={**os.environ, "SCENARIO": operation, "selected": package,
+                            env={**os.environ, "PATH": path, "SCENARIO": operation, "identity": package,
                                  "review_status": str(review), "native_status": str(native),
                                  "CANDIDATE_PACKAGE": "fixture.deb"},
                         )
@@ -8538,16 +8550,17 @@ printf() {
         info = self.root / "info"
         info.mkdir()
         helper = helper.replace("/var/lib/dpkg/info", str(info))
+        path = self.deb_removal_fixture_path()
+        # The query executable reads the phase selected by the real shell function.
         script = (
-            'dpkg-deb() { printf "%s\\n" "$identity"; }\n'
-            'dpkg-query() { cat "$PERSIST_ROOT/$phase"; return "$query_status"; }\n'
+            "export phase\n"
             "observe_deb_removal_registration() (" + helper + "\n)\n"
             'observe_deb_removal_registration "$1"'
         )
         def run(phase, name, status=0):
             return subprocess.run(
                 ["sh", "-eu", "-c", script, "fixture", phase], check=False, capture_output=True,
-                env={**os.environ, "PERSIST_ROOT": str(self.root), "CANDIDATE_PACKAGE": "fixture.deb",
+                env={**os.environ, "PATH": path, "PERSIST_ROOT": str(self.root), "CANDIDATE_PACKAGE": "fixture.deb",
                      "EXPECTED_CANDIDATE_VERSION": "5.00.0", "identity": name, "query_status": str(status)},
             )
         foreign = "unrelated\tamd64\tinstall ok installed\t1\n"
