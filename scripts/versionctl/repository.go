@@ -7,6 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -23,10 +26,12 @@ type target struct {
 	HeadOptional  bool
 }
 
+const installerVersionTarget = "src/core/syswarden-cli/cmd/install.go"
+
 var versionTargets = []target{
 	{Path: "src/core/syswarden-cli/pkg/system/upgrade.go", Count: 1},
 	{Path: "src/core/syswarden-tui/main.go", Count: 1},
-	{Path: "src/core/syswarden-cli/cmd/install.go", Count: 1},
+	{Path: installerVersionTarget, Count: 1},
 	{Path: "src/core/syswarden-cli/config/default.go", Count: 1},
 	{Path: "src/core/syswarden-cli/pkg/integration/webhook.go", Count: 1},
 	{Path: "src/core/syswarden-core/webhook/discord.go", Count: 3},
@@ -247,6 +252,9 @@ func inspectSnapshotWithOptionalHeadTargets(contents snapshot, allowOptional boo
 			return Version{}, fmt.Errorf("missing version target %s", item.Path)
 		}
 		matches := targetVersionMatches(item, data)
+		if len(matches) == 0 && item.Path == installerVersionTarget && installerReportsSystemVersion(data) {
+			continue
+		}
 		if allowOptional && item.HeadOptional && len(matches) == 0 {
 			continue
 		}
@@ -278,6 +286,10 @@ func replaceVersionTokens(contents snapshot, oldVersion, newVersion Version) (sn
 	newText := newVersion.String()
 	for _, item := range versionTargets {
 		data := contents[item.Path]
+		if item.Path == installerVersionTarget && !versionToken.Match(data) && installerReportsSystemVersion(data) {
+			updated[item.Path] = bytes.Clone(data)
+			continue
+		}
 		replacements := 0
 		var replaced []byte
 		if item.ScopedPattern == nil {
@@ -318,6 +330,60 @@ func targetVersionMatches(item target, data []byte) [][]byte {
 		}
 	}
 	return matches
+}
+
+// The current installer prints the same variable as the updater. Historical
+// installers retain their independently versioned literal and its count check.
+func installerReportsSystemVersion(data []byte) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), installerVersionTarget, data, 0)
+	if err != nil || file.Name.Name != "cmd" {
+		return false
+	}
+	imports := map[string]bool{}
+	for _, spec := range file.Imports {
+		if spec.Name == nil {
+			imports[spec.Path.Value] = true
+		}
+	}
+	if !imports[`"fmt"`] || !imports[`"syswarden-cli/pkg/system"`] {
+		return false
+	}
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range group.Specs {
+			value := spec.(*ast.ValueSpec)
+			if len(value.Names) != 1 || value.Names[0].Name != "installCmd" {
+				continue
+			}
+			reports := false
+			ast.Inspect(value, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok || len(call.Args) != 2 || !versionSelector(call.Fun, "fmt", "Printf") {
+					return true
+				}
+				message, ok := call.Args[0].(*ast.BasicLit)
+				if ok && message.Kind == token.STRING && strings.Contains(message.Value, "%s installation operations completed") &&
+					versionSelector(call.Args[1], "system", "Version") {
+					reports = true
+				}
+				return true
+			})
+			return reports
+		}
+	}
+	return false
+}
+
+func versionSelector(expr ast.Expr, qualifier, field string) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == qualifier && sel.Sel.Name == field
 }
 
 func validateChangelog(data []byte, expected Version) error {
@@ -724,7 +790,7 @@ func (realGit) tagExists(repo, tag string) (bool, error) {
 	if _, err := parseVersion(tag); err != nil {
 		return false, err
 	}
-	// #nosec G204 G702 -- Git is the fixed executable and tag is a canonical SysWarden version validated above; exec.Command does not invoke a shell.
+	// #nosec G204 G702 -- Git is the fixed executable and tag is a canonical SYSwarden version validated above; exec.Command does not invoke a shell.
 	command := exec.Command("git", "-C", repo, "show-ref", "--verify", "--quiet", "refs/tags/"+tag)
 	err := command.Run()
 	if err == nil {

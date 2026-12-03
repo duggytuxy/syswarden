@@ -28,7 +28,7 @@ func rollbackSSHConfiguration(ctx context.Context, journal *sshJournal, approved
 	if err != nil {
 		return err
 	}
-	if approved != prepared.PlanSHA256 {
+	if prepared.Schema != 2 || approved != prepared.PlanSHA256 {
 		return ErrInventoryChanged
 	}
 	data, err := json.Marshal(prepared)

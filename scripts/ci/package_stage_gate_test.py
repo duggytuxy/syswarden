@@ -38,7 +38,7 @@ class PackageStageGateTests(unittest.TestCase):
                 path.mkdir(mode=contract.mode or 0o755)
                 path.chmod(contract.mode or 0o755)
             elif contract.kind == "file":
-                path.write_bytes(b"package payload\n")
+                path.write_bytes(package_stage_gate.CRON_WRITER_CONTENT if relative == package_stage_gate.CRON_WRITER_PATH else b"package payload\n")
                 path.chmod(contract.mode or 0o600)
             elif contract.kind == "symlink":
                 path.symlink_to(contract.target)

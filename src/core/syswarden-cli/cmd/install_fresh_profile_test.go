@@ -97,7 +97,7 @@ func TestFreshPackageConfigurationStagingPreservesExistingPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	value, _, err := config.GetValidatedModularValue(root, "network.blocklists.list_choice")
-	if err != nil || value != "4" {
+	if err != nil || value != "3" {
 		t.Fatal("fresh package selected a feed", value, err)
 	}
 	override := filepath.Join(root, "modules", "99-user.toml")
@@ -220,7 +220,7 @@ func TestFreshNativeStagingRetainsAuthoritativeModularPolicyWithLegacyCopies(t *
 			if err := config.EnsureDefaults(root); err != nil {
 				t.Fatal(err)
 			}
-			chosen := []byte("[network.blocklists]\nlist_choice='2'\n[waap]\nenabled=true\n")
+			chosen := []byte("[network.blocklists]\nselector_version=2\nlist_choice='3'\n[waap]\nenabled=true\n")
 			if !valid {
 				chosen = []byte("[waap]\nenabled='invalid'\n")
 			}

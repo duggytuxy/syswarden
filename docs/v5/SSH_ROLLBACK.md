@@ -5,7 +5,7 @@ The public planning and observation commands remain read-only. Installation,
 CIS hardening and service activation do not invoke this file-only helper yet.
 The separate [original-restoration command](SSH_OPERATOR_RECOVERY.md) handles
 an attributable activation attempt through its own runtime boundary. Neither
-path establishes complete package migration or final IVVQ acceptance.
+path establishes complete package migration or final IVV acceptance.
 
 ## Recovery boundary
 

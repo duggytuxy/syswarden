@@ -139,14 +139,14 @@ func disableSIEMRsyslogForwarderAtUsing(
 	var expectation exactOwnedArtifactExpectation
 	if tracked {
 		expectation = provenanceExpectation(
-			"SysWarden SIEM rsyslog forwarder", rsyslogSIEMConfigName, record,
+			"SYSwarden SIEM rsyslog forwarder", rsyslogSIEMConfigName, record,
 		)
 	} else {
 		if len(untrackedExpected) == 0 {
 			if err := requireOwnedArtifactAbsent(
-				directory, rsyslogSIEMConfigName, "untracked SysWarden SIEM rsyslog forwarder",
+				directory, rsyslogSIEMConfigName, "untracked SYSwarden SIEM rsyslog forwarder",
 			); err != nil {
-				options.warn("Preserving the SIEM rsyslog forwarder because no exact SysWarden provenance is available.")
+				options.warn("Preserving the SIEM rsyslog forwarder because no exact SYSwarden provenance is available.")
 				return fmt.Errorf("cannot safely disable untracked SIEM rsyslog forwarder: %w", err)
 			}
 			return nil
@@ -154,7 +154,7 @@ func disableSIEMRsyslogForwarderAtUsing(
 		selected, present, exact, selectErr := selectExactOwnedArtifactAlternativeInDirectory(
 			directory,
 			rsyslogSIEMConfigName,
-			"untracked SysWarden SIEM rsyslog forwarder",
+			"untracked SYSwarden SIEM rsyslog forwarder",
 			uid,
 			gid,
 			untrackedExpected...,
@@ -166,7 +166,7 @@ func disableSIEMRsyslogForwarderAtUsing(
 			return nil
 		}
 		if !exact {
-			options.warn("Preserving the SIEM rsyslog forwarder because no exact SysWarden provenance is available.")
+			options.warn("Preserving the SIEM rsyslog forwarder because no exact SYSwarden provenance is available.")
 			return fmt.Errorf("cannot safely disable untracked SIEM rsyslog forwarder: bytes do not match the current or v4.03.2 generated variant")
 		}
 		expectation = selected

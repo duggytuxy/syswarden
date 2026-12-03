@@ -138,7 +138,7 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 		// Frame wrapping the source status and table.
 	frame := tview.NewFrame(content).
 		SetBorders(0, 0, 0, 0, 0, 0).
-		AddText(" [ SYSWARDEN CLI DASHBOARD (Live Alerts) ] ", true, tview.AlignCenter, tcell.ColorGreen).
+		AddText(" [ SYSwarden CLI DASHBOARD (Live Alerts) ] ", true, tview.AlignCenter, tcell.ColorGreen).
 		AddText(" Live-only sources start at the current boundary. Press Ctrl+C to stop. ", false, tview.AlignCenter, tcell.ColorYellow)
 
 	frame.SetBorder(true).
@@ -253,7 +253,7 @@ func streamWAF(ctx context.Context, queue *alertUIQueue, table *tview.Table, sta
 		func(phase alertStreamPhase, line string) bool {
 			row, err := parseWAFAlertRow(line, phase, time.Now())
 			if err != nil {
-				addRow(queue, table, true, time.Now().Format("2006-01-02 15:04:05"), "SYSWARDEN ERR", string(phase)+" JSON ERROR", err.Error(), boundedSingleLine(line), tcell.ColorRed, tcell.ColorRed)
+				addRow(queue, table, true, time.Now().Format("2006-01-02 15:04:05"), "SYSwarden ERR", string(phase)+" JSON ERROR", err.Error(), boundedSingleLine(line), tcell.ColorRed, tcell.ColorRed)
 				return false
 			}
 			return addRow(queue, table, false, row.Date, row.Module, string(row.Phase)+" "+row.Action, row.Source, row.Target, row.ModuleColor, row.ActionColor)
@@ -271,7 +271,7 @@ func init() {
 }
 
 func runTextModeFallback(ctx context.Context) {
-	fmt.Println("=== SYSWARDEN TEXT MODE FALLBACK (Non-Interactive) ===")
+	fmt.Println("=== SYSwarden TEXT MODE FALLBACK (Non-Interactive) ===")
 	fmt.Println("Streaming new LIVE telemetry from the current boundary to standard output...")
 
 	var streams sync.WaitGroup
@@ -311,7 +311,7 @@ func streamWAFText(ctx context.Context) {
 		func(phase alertStreamPhase, line string) bool {
 			row, err := parseWAFAlertRow(line, phase, time.Now())
 			if err != nil {
-				fmt.Printf("[%s] [%s] [SYSWARDEN ERR] [JSON ERROR] %s -> %s\n", time.Now().Format("2006-01-02 15:04:05"), phase, err.Error(), boundedSingleLine(line))
+				fmt.Printf("[%s] [%s] [SYSwarden ERR] [JSON ERROR] %s -> %s\n", time.Now().Format("2006-01-02 15:04:05"), phase, err.Error(), boundedSingleLine(line))
 				return false
 			}
 			fmt.Println(formatAlertTextRow(row))

@@ -14,7 +14,7 @@ owner, permissions and type. It opens the final component without following
 links or blocking on a special file, then rechecks the opened descriptor and
 the path identity. A symlink, special file, different owner, writable file or
 identity change stops configuration generation before that custom input is
-published. The operator must correct the source; SysWarden does not change its
+published. The operator must correct the source; SYSwarden does not change its
 ownership or permissions automatically.
 
 These checks align the custom bridge inputs with the existing direct collector

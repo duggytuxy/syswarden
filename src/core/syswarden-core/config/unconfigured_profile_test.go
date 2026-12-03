@@ -14,7 +14,7 @@ func unconfiguredRuntimeFixture(t *testing.T) string {
 	master := strings.Replace(validMaster("schema_version = 1"), "[core]\n", "[core]\ninstall_profile='unconfigured-v1'\n", 1)
 	return writeConfigFixture(t, master, map[string]string{
 		"00-core.toml":         "[core]\ninstall_profile='unconfigured-v1'\n",
-		"10-network.toml":      "[network.blocklists]\nlist_choice='2'\n",
+		"10-network.toml":      "[network.blocklists]\nselector_version=2\nlist_choice='2'\ncustom_url='https://fixture.invalid/list'\ncustom_hash='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",
 		"20-security.toml":     "# Synthetic security module\n",
 		"30-waap.toml":         "[waap]\nenabled=true\n",
 		"40-integrations.toml": "# Synthetic integrations module\n",

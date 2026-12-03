@@ -65,7 +65,7 @@ the narrower embedded observer claims. Repeated reads are not atomic snapshots.
 This summary must not become permission to mutate SSH later. Activation needs
 fresh configuration-consumption evidence and independent access verification,
 with rollback and ownership preservation. Native migration and independent
-uninstall/remove/purge paths remain open under the v5.00.0 IVVQ contract.
+uninstall/remove/purge paths remain open under the v5.00.0 IVV contract.
 
 Issue #422 requires fresh native packages to select no list and defer activation
 until explicit configuration through `syswarden config`, with independent explicit

@@ -110,6 +110,12 @@ func InspectLegacyMigration(root string, uid, gid uint32) (LegacyMigrationSnapsh
 	if err := RefusePendingPolicyTransition(root); err != nil {
 		return LegacyMigrationSnapshot{}, err
 	}
+	return inspectLegacyMigrationFiles(root, uid, gid)
+}
+
+// The explicit owned-policy coordinator may inspect exact immutable predecessor
+// files while its service-start fence is held. This helper never mutates them.
+func inspectLegacyMigrationFiles(root string, uid, gid uint32) (LegacyMigrationSnapshot, error) {
 	if present, err := inventoryLogicalExists(root, PolicyTransitionReceiptPath); err != nil {
 		return LegacyMigrationSnapshot{}, err
 	} else if present {
@@ -225,7 +231,7 @@ func InspectLegacyMigration(root string, uid, gid uint32) (LegacyMigrationSnapsh
 			return snapshot, fmt.Errorf("legacy migration archive exists before replacement")
 		}
 		if inventory.Manifest {
-			manifest, err := ReadAndVerify(root, uid, gid)
+			manifest, err := readAndVerifyManifestFiles(root, uid, gid)
 			if err != nil {
 				return snapshot, err
 			}

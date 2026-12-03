@@ -99,11 +99,13 @@ type APKLauncherCustody struct {
 	ctx             context.Context
 	host            string
 	transfer        *apkLauncherTransferProposal
+	historical      *apkHistoricalLauncherAuthority
 	anchor          *os.Root
 	parents         []apkLauncherPinnedParent
 	journal         *os.Root
 	journalLock     *os.File
 	aliases         *os.Root
+	aliasPins       [2]*os.File
 	record          apkLauncherReceipt
 	prepared        []byte
 	receipt         []byte
@@ -298,6 +300,43 @@ func apkLauncherEntryEvidence(entry apkTransitionHostEntry) apkLauncherEvidence 
 	return evidence
 }
 
+// An open reference keeps this exact inode allocated until Close, including
+// while an owned alias is renamed to its recorded quarantine. A new handle
+// must establish its own references against the original receipt.
+func (h *APKLauncherCustody) readPinnedAlias(index int, name string) (_ apkTransitionHostEntry, result error) {
+	file := h.aliasPins[index]
+	if file == nil {
+		var err error
+		file, err = h.aliases.OpenFile(name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			return apkTransitionHostEntry{Path: name, Absent: true}, nil
+		}
+		if err != nil {
+			return apkTransitionHostEntry{}, err
+		}
+		defer func() {
+			if result != nil {
+				result = errors.Join(result, file.Close())
+			}
+		}()
+	}
+	entry, err := readAPKLauncherEntry(h.aliases, name)
+	if err != nil {
+		return apkTransitionHostEntry{}, err
+	}
+	if entry.Absent && h.aliasPins[index] != nil {
+		// The caller verifies whether its current transaction permits absence.
+		return entry, nil
+	}
+	info, statErr := file.Stat()
+	held, identityErr := apkLauncherIdentity(info)
+	if entry.Absent || statErr != nil || identityErr != nil || held != entry.Identity {
+		return apkTransitionHostEntry{}, errors.New("APK launcher entry differs from its held object")
+	}
+	h.aliasPins[index] = file
+	return entry, nil
+}
+
 func (h *APKLauncherCustody) snapshot() ([]apkTransitionHostEntry, error) {
 	if err := h.checkParents(); err != nil {
 		return nil, err
@@ -311,11 +350,12 @@ func (h *APKLauncherCustody) snapshot() ([]apkTransitionHostEntry, error) {
 		}
 		entries = append(entries, apkTransitionHostEntry{Path: parent.path, Identity: identity})
 	}
-	for _, path := range apkLauncherPaths {
-		entry, err := readAPKLauncherEntry(h.anchor, path)
+	for i, path := range apkLauncherPaths {
+		entry, err := h.readPinnedAlias(i, filepath.Base(path))
 		if err != nil {
 			return nil, err
 		}
+		entry.Path = path
 		entries = append(entries, entry)
 	}
 	return entries, h.checkParents()
@@ -561,15 +601,29 @@ func (h *APKLauncherCustody) revalidateCustody(checkTargets bool) error {
 			return errors.New("APK launcher retirement evidence changed")
 		}
 	}
+	if err := h.revalidateHistoricalLauncherClaims(); err != nil {
+		return err
+	}
 	if err := h.revalidateTransferSource(); err != nil {
 		return err
 	}
 	for i, alias := range h.record.Aliases {
-		entry, err := readAPKLauncherEntry(h.aliases, filepath.Base(alias.Path))
+		name := filepath.Base(alias.Path)
+		var entry apkTransitionHostEntry
+		if alias.Committed.Absent {
+			entry, err = readAPKLauncherEntry(h.aliases, name)
+		} else {
+			entry, err = h.readPinnedAlias(i, name)
+		}
 		if err != nil {
 			return err
 		}
 		actual := apkLauncherEntryEvidence(entry)
+		if !actual.Absent {
+			if err := h.checkHistoricalLauncherGeneration(i, name); err != nil {
+				return err
+			}
+		}
 		quarantine, hasQuarantine, quarantineErr := h.readQuarantine(i)
 		if quarantineErr != nil {
 			return quarantineErr
@@ -579,17 +633,17 @@ func (h *APKLauncherCustody) revalidateCustody(checkTargets bool) error {
 				if !actual.Absent {
 					return errors.New("APK launcher quarantine conflicts with a live entry")
 				}
-				if err := h.attestQuarantine(quarantine); err != nil {
+				if err := h.attestQuarantine(i, quarantine); err != nil {
 					return err
 				}
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
-		if actual.Absent && alias.Disposition == "product-created" && len(h.retirement) != 0 && !hasQuarantine {
+		if actual.Absent && h.canRetireAlias(alias) && len(h.retirement) != 0 && !hasQuarantine {
 			return errors.New("APK launcher absence has no exact quarantine intent")
 		}
-		if actual != alias.Committed && !(len(h.retirement) != 0 && alias.Disposition == "product-created" && actual.Absent) {
+		if actual != alias.Committed && !(len(h.retirement) != 0 && h.canRetireAlias(alias) && actual.Absent) {
 			return errors.New("APK launcher identity or content changed")
 		}
 		if len(h.receipt) != 0 && alias.Disposition != "product-created" {
@@ -664,6 +718,11 @@ func (h *APKLauncherCustody) CreateAbsent() error {
 			h.failed = true
 			return errors.New("APK launcher exclusive creation failed; retain custody")
 		}
+		entry, err := h.readPinnedAlias(i, filepath.Base(alias.Path))
+		if err != nil || entry.Absent || entry.LinkTarget != apkLauncherTargets[i] {
+			h.failed = true
+			return errors.New("APK launcher exclusive creation changed before observation")
+		}
 		directory, err := h.aliases.Open(".")
 		if err != nil {
 			h.failed = true
@@ -673,10 +732,10 @@ func (h *APKLauncherCustody) CreateAbsent() error {
 			h.failed = true
 			return errors.New("APK launcher creation synchronization failed")
 		}
-		entry, err := readAPKLauncherEntry(h.aliases, filepath.Base(alias.Path))
-		if err != nil || entry.Absent || entry.LinkTarget != apkLauncherTargets[i] {
+		confirmed, err := h.readPinnedAlias(i, filepath.Base(alias.Path))
+		if err != nil || apkLauncherEntryEvidence(confirmed) != apkLauncherEntryEvidence(entry) {
 			h.failed = true
-			return errors.New("APK launcher exclusive creation changed before observation")
+			return errors.New("APK launcher exclusive creation changed during synchronization")
 		}
 		created := apkLauncherCreation{apkLauncherCustodySchema, "exclusive-launcher-created", h.record.PreparedSHA256, alias.Path, apkLauncherEntryEvidence(entry)}
 		raw, err = apkLauncherCanonical(created)
@@ -791,6 +850,10 @@ func inspectAPKLaunchersForRemovalAt(ctx context.Context, hostPath, planSHA256, 
 			if original.Disposition != "retained-administrator" || alias.Original.Absent || alias.Committed != alias.Original || alias.CreationSHA256 != "" || alias.ProductDependency != original.ProductDependency {
 				return nil, errors.New("APK launcher retained administrator record is invalid")
 			}
+		case historicalNativeLauncher:
+			if original != alias || alias.Original.Absent || alias.Committed != alias.Original || alias.CreationSHA256 != "" || !alias.ProductDependency || alias.Original.LinkTarget != apkLauncherTargets[i] || h.record.TargetProposalSHA256 == "" {
+				return nil, errors.New("historical APK launcher retirement lacks its original native ownership")
+			}
 		case "product-transferred":
 			if h.transfer == nil || original.Disposition != "product-transferred" || alias.Original.Absent || alias.Committed != alias.Original || original.CreationSHA256 != alias.CreationSHA256 || !alias.ProductDependency {
 				return nil, errors.New("APK launcher source ownership transfer is invalid")
@@ -872,7 +935,7 @@ func (h *APKLauncherCustody) RetireOwned() error {
 		return errors.New("APK launcher removal barrier differs from the retained intent")
 	}
 	for i, alias := range h.record.Aliases {
-		if alias.Disposition != "product-created" {
+		if !h.canRetireAlias(alias) {
 			continue
 		}
 		if err := h.Revalidate(); err != nil {
@@ -902,7 +965,7 @@ func (h *APKLauncherCustody) AttestTerminal() error {
 		return err
 	}
 	for i, alias := range h.record.Aliases {
-		if alias.Disposition == "product-created" {
+		if h.canRetireAlias(alias) {
 			record, exists, err := h.readQuarantine(i)
 			if err != nil || !exists {
 				return errors.New("APK launcher terminal removal lacks quarantine custody")
@@ -910,7 +973,7 @@ func (h *APKLauncherCustody) AttestTerminal() error {
 			if _, err := h.aliases.Lstat(record.Name); !errors.Is(err, os.ErrNotExist) {
 				return errors.New("APK launcher quarantine remains unresolved")
 			}
-			entry, err := readAPKLauncherEntry(h.aliases, filepath.Base(alias.Path))
+			entry, err := h.readPinnedAlias(i, filepath.Base(alias.Path))
 			if err != nil || !entry.Absent || len(h.retirement) == 0 {
 				return errors.New("APK launcher owned entry is not durably retired")
 			}
@@ -926,6 +989,11 @@ func (h *APKLauncherCustody) Close() error {
 	}
 	h.closed = true
 	var failures []error
+	for _, file := range h.aliasPins {
+		if file != nil {
+			failures = append(failures, file.Close())
+		}
+	}
 	if h.targetAuthority != nil {
 		failures = append(failures, closeAPKLauncherTargetFiles(h.targetAuthority.files))
 	}
@@ -976,7 +1044,7 @@ func (h *APKLauncherCustody) readQuarantine(index int) (apkLauncherQuarantine, b
 	}
 	raw, err := h.readRecord(name)
 	alias := h.record.Aliases[index]
-	if err != nil || decodeAPKTransitionJSON(raw, &record) != nil || record.Schema != apkLauncherCustodySchema || record.Purpose != "owned-launcher-quarantine" || len(h.retirement) == 0 || len(h.receipt) == 0 || record.ReceiptSHA256 != apkTransitionDigest(h.receipt) || alias.Disposition != "product-created" || record.Path != alias.Path || record.Evidence != alias.Committed || !strings.HasPrefix(record.Name, ".syswarden-apk-retire-") || len(record.Name) != len(".syswarden-apk-retire-")+32 || !safeAssetName(record.Name) {
+	if err != nil || decodeAPKTransitionJSON(raw, &record) != nil || record.Schema != apkLauncherCustodySchema || record.Purpose != "owned-launcher-quarantine" || len(h.retirement) == 0 || len(h.receipt) == 0 || record.ReceiptSHA256 != apkTransitionDigest(h.receipt) || !h.canRetireAlias(alias) || record.Path != alias.Path || record.Evidence != alias.Committed || !strings.HasPrefix(record.Name, ".syswarden-apk-retire-") || len(record.Name) != len(".syswarden-apk-retire-")+32 || !safeAssetName(record.Name) {
 		return record, false, errors.New("APK launcher quarantine intent is invalid")
 	}
 	if len(h.quarantines[index]) != 0 && !bytes.Equal(h.quarantines[index], raw) {
@@ -986,13 +1054,13 @@ func (h *APKLauncherCustody) readQuarantine(index int) (apkLauncherQuarantine, b
 	return record, true, nil
 }
 
-func (h *APKLauncherCustody) attestQuarantine(record apkLauncherQuarantine) error {
-	entry, err := readAPKLauncherEntry(h.aliases, record.Name)
+func (h *APKLauncherCustody) attestQuarantine(index int, record apkLauncherQuarantine) error {
+	entry, err := h.readPinnedAlias(index, record.Name)
 	actual := apkLauncherEntryEvidence(entry)
 	if err != nil || entry.Absent || !sameAPKLauncherMovedIdentity(record.Evidence.Identity, actual.Identity) || actual.LinkTarget != record.Evidence.LinkTarget || actual.ContentSHA256 != record.Evidence.ContentSHA256 {
 		return errors.New("APK launcher quarantine identity changed; retain the exact quarantine and intent for recovery")
 	}
-	return h.checkParents()
+	return errors.Join(h.checkHistoricalLauncherGeneration(index, record.Name), h.revalidateHistoricalLauncherClaims(), h.checkParents())
 }
 
 func (h *APKLauncherCustody) retireOwnedAlias(index int, barrier apkLauncherEvidence) (result error) {
@@ -1002,7 +1070,7 @@ func (h *APKLauncherCustody) retireOwnedAlias(index int, barrier apkLauncherEvid
 		return err
 	}
 	if !exists {
-		entry, err := readAPKLauncherEntry(h.aliases, filepath.Base(alias.Path))
+		entry, err := h.readPinnedAlias(index, filepath.Base(alias.Path))
 		if err != nil || apkLauncherEntryEvidence(entry) != alias.Committed {
 			return errors.New("APK launcher changed before quarantine intent")
 		}
@@ -1048,7 +1116,7 @@ func (h *APKLauncherCustody) retireOwnedAlias(index int, barrier apkLauncherEvid
 		if err := h.Revalidate(); err != nil {
 			return err
 		}
-		entry, err := readAPKLauncherEntry(h.aliases, name)
+		entry, err := h.readPinnedAlias(index, name)
 		if err != nil || apkLauncherEntryEvidence(entry) != alias.Committed {
 			return errors.New("APK launcher changed before atomic quarantine")
 		}
@@ -1074,7 +1142,7 @@ func (h *APKLauncherCustody) retireOwnedAlias(index int, barrier apkLauncherEvid
 	} else if namedErr == nil {
 		return errors.New("APK launcher quarantine conflicts with a live replacement")
 	}
-	attestErr := h.attestQuarantine(record)
+	attestErr := h.attestQuarantine(index, record)
 	currentBarrier, barrierErr := h.removalBarrier()
 	_, namedErr = h.aliases.Lstat(name)
 	if attestErr != nil || barrierErr != nil || currentBarrier != barrier || !errors.Is(namedErr, os.ErrNotExist) {

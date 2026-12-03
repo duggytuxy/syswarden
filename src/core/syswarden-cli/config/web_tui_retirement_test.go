@@ -24,6 +24,9 @@ func TestRemoveRetiredWebTUIConfigurationIsExactAtomicAndIdempotent(t *testing.T
 	if err := os.WriteFile(modulePath, []byte(module), 0640); err != nil { // #nosec G306 -- deliberate fixture mode verifies exact owner/group preservation
 		t.Fatal(err)
 	}
+	if err := os.Chmod(modulePath, 0640); err != nil { // #nosec G302 -- establish the deliberate metadata-preservation fixture
+		t.Fatal(err)
+	}
 
 	if err := RemoveRetiredWebTUIConfiguration(root); err != nil {
 		t.Fatal(err)

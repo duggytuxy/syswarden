@@ -26,18 +26,20 @@ const nativeActivationDescriptorPath = "opt/syswarden/activation-contract-v1.jso
 const nativeActivationCorePath = "opt/syswarden/bin/syswarden-core"
 const maximumNativeActivationDescriptorBytes = 4096
 const nativePublicationExclusion = "config-directory-flock-and-native-debt-v1"
+const nativePayloadProtocol = "source-and-candidate-bound-native-preservation-v1"
 
 // This descriptor classifies authenticated runtime bytes. It never grants
 // administrator approval, package replacement, service changes or activation.
 type nativeActivationDescriptor struct {
-	Schema               string `json:"schema"`
-	Architecture         string `json:"architecture"`
-	ApprovalSchema       string `json:"approval_schema"`
-	SourceContract       string `json:"source_contract"`
-	Environment          string `json:"environment"`
-	CLISHA256            string `json:"cli_sha256"`
-	CoreSHA256           string `json:"core_sha256"`
-	PublicationExclusion string `json:"publication_exclusion,omitempty"`
+	Schema                string `json:"schema"`
+	Architecture          string `json:"architecture"`
+	ApprovalSchema        string `json:"approval_schema"`
+	SourceContract        string `json:"source_contract"`
+	Environment           string `json:"environment"`
+	CLISHA256             string `json:"cli_sha256"`
+	CoreSHA256            string `json:"core_sha256"`
+	PublicationExclusion  string `json:"publication_exclusion,omitempty"`
+	NativePayloadProtocol string `json:"native_payload_protocol,omitempty"`
 }
 
 // NativeActivationCandidate contains only a private immutable value captured
@@ -48,20 +50,21 @@ type NativeActivationCandidate struct {
 }
 
 type NativeActivationCandidateReview struct {
-	Schema               string `json:"schema"`
-	Architecture         string `json:"architecture"`
-	ApprovalSchema       string `json:"approval_schema"`
-	SourceContract       string `json:"source_contract"`
-	Environment          string `json:"environment"`
-	CLISHA256            string `json:"cli_sha256"`
-	CoreSHA256           string `json:"core_sha256"`
-	DescriptorSHA256     string `json:"descriptor_sha256"`
-	PublicationExclusion string `json:"publication_exclusion,omitempty"`
+	Schema                string `json:"schema"`
+	Architecture          string `json:"architecture"`
+	ApprovalSchema        string `json:"approval_schema"`
+	SourceContract        string `json:"source_contract"`
+	Environment           string `json:"environment"`
+	CLISHA256             string `json:"cli_sha256"`
+	CoreSHA256            string `json:"core_sha256"`
+	DescriptorSHA256      string `json:"descriptor_sha256"`
+	PublicationExclusion  string `json:"publication_exclusion,omitempty"`
+	NativePayloadProtocol string `json:"native_payload_protocol,omitempty"`
 }
 
 func (candidate NativeActivationCandidate) Review() NativeActivationCandidateReview {
 	d := candidate.descriptor
-	return NativeActivationCandidateReview{d.Schema, d.Architecture, d.ApprovalSchema, d.SourceContract, d.Environment, d.CLISHA256, d.CoreSHA256, candidate.digest, d.PublicationExclusion}
+	return NativeActivationCandidateReview{d.Schema, d.Architecture, d.ApprovalSchema, d.SourceContract, d.Environment, d.CLISHA256, d.CoreSHA256, candidate.digest, d.PublicationExclusion, d.NativePayloadProtocol}
 }
 
 // SHA256 binds the exact descriptor, not an approval or the complete package.
@@ -74,16 +77,36 @@ func nativeActivationLegacyDescriptorFor(cli, core string) nativeActivationDescr
 		Environment: "toml-only-reject-modular-environment-v1", CLISHA256: cli, CoreSHA256: core}
 }
 
-func nativeActivationDescriptorFor(cli, core string) nativeActivationDescriptor {
+func nativeActivationPublicationV2DescriptorFor(cli, core string) nativeActivationDescriptor {
 	descriptor := nativeActivationLegacyDescriptorFor(cli, core)
 	descriptor.Schema = "syswarden-native-activation-v2"
 	descriptor.PublicationExclusion = nativePublicationExclusion
 	return descriptor
 }
 
+// Native v3 additionally requires an executable-bound approval before launch.
+// The v2 helper preserves its historical canonical bytes and capabilities.
+func nativeActivationExecutableV3DescriptorFor(cli, core string) nativeActivationDescriptor {
+	descriptor := nativeActivationPublicationV2DescriptorFor(cli, core)
+	descriptor.Schema = "syswarden-native-activation-v3"
+	descriptor.ApprovalSchema = "syswarden-activation-approval-v2"
+	return descriptor
+}
+
+// Native v4 adds authenticated preservation hooks for DEB/RPM payload updates.
+// It does not authorize activation or promote an older source descriptor.
+func nativeActivationDescriptorFor(cli, core string) nativeActivationDescriptor {
+	descriptor := nativeActivationExecutableV3DescriptorFor(cli, core)
+	descriptor.Schema = "syswarden-native-activation-v4"
+	descriptor.NativePayloadProtocol = nativePayloadProtocol
+	return descriptor
+}
+
 func canonicalNativeActivationDescriptor(descriptor nativeActivationDescriptor) ([]byte, error) {
 	if !validSHA256(descriptor.CLISHA256) || !validSHA256(descriptor.CoreSHA256) ||
 		(descriptor != nativeActivationDescriptorFor(descriptor.CLISHA256, descriptor.CoreSHA256) &&
+			descriptor != nativeActivationExecutableV3DescriptorFor(descriptor.CLISHA256, descriptor.CoreSHA256) &&
+			descriptor != nativeActivationPublicationV2DescriptorFor(descriptor.CLISHA256, descriptor.CoreSHA256) &&
 			descriptor != nativeActivationLegacyDescriptorFor(descriptor.CLISHA256, descriptor.CoreSHA256)) {
 		return nil, errors.New("native activation descriptor has an unsupported runtime contract")
 	}
@@ -95,7 +118,9 @@ func canonicalNativeActivationDescriptor(descriptor nativeActivationDescriptor) 
 // authenticated runtime bytes. It is neither inactive-host proof nor consent.
 // Legacy v1 remains readable without acquiring this new capability implicitly.
 func (candidate NativeActivationCandidate) publicationExclusion() bool {
-	if candidate.descriptor != nativeActivationDescriptorFor(candidate.descriptor.CLISHA256, candidate.descriptor.CoreSHA256) {
+	if candidate.descriptor != nativeActivationDescriptorFor(candidate.descriptor.CLISHA256, candidate.descriptor.CoreSHA256) &&
+		candidate.descriptor != nativeActivationExecutableV3DescriptorFor(candidate.descriptor.CLISHA256, candidate.descriptor.CoreSHA256) &&
+		candidate.descriptor != nativeActivationPublicationV2DescriptorFor(candidate.descriptor.CLISHA256, candidate.descriptor.CoreSHA256) {
 		return false
 	}
 	raw, err := canonicalNativeActivationDescriptor(candidate.descriptor)

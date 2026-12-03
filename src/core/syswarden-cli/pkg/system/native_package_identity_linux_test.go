@@ -111,13 +111,9 @@ func TestNativePackageIdentityUninstallRefusesBaseProfileAndCoexistence(t *testi
 				states["syswarden"] = "installed"
 			}
 			executor := testNativeRegistrationExecutor(t, manager, states)
-			profileCalled := false
-			err := preflightUninstallWithProfile(executor, func(string) (bool, error) { return false, nil }, func() (bool, error) {
-				profileCalled = true
-				return true, nil
-			})
-			if err == nil || profileCalled {
-				t.Fatalf("base/coexisting registration reached compatibility profile: %s both=%v err=%v", manager, both, err)
+			err := preflightStandaloneUninstallWith(executor, func(string) (bool, error) { return false, nil })
+			if err == nil {
+				t.Fatalf("base/coexisting registration was admitted for standalone removal: %s both=%v err=%v", manager, both, err)
 			}
 		}
 	}

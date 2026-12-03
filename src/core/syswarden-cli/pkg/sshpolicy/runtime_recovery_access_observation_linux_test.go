@@ -19,6 +19,11 @@ import (
 // native oracle establishes that the production publisher mints this record.
 func observedRestoredAccessFixture(t *testing.T) *restoredAccessFixtureState {
 	t.Helper()
+	return observedRestoredAccessFixtureWithConsumption(t, false)
+}
+
+func observedRestoredAccessFixtureWithConsumption(t *testing.T, consumed bool) *restoredAccessFixtureState {
+	t.Helper()
 	x := restoredAccessFixture(t)
 	summary, err := assessSSHRuntimeRecovery(t.Context(), x.journal, x.plan.summary.PlanSHA256, x.recovery,
 		x.deps.parserDigest, x.run, x.deps.checkParser, x.observe)
@@ -43,6 +48,15 @@ func observedRestoredAccessFixture(t *testing.T) *restoredAccessFixtureState {
 		Restored: summary.RestoredSHA256, Parser: x.deps.parserDigest, Target: summary.RecordedTargetSHA256,
 		Method: sshRuntimeRecoveryObservationMethod, ProcessSummarySHA256: process,
 		BeforeSocketsSHA256: before, AfterSocketsSHA256: summary.Endpoints.Listeners.SocketsSHA256}
+	if consumed {
+		inventory, err := collectInventory(x.f.root, os.Geteuid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Schema, record.Purpose = 2, sshConsumedRecoveryObservationPurpose
+		record.Build = digestBytes(sshQualifiedDebian13Manifest)
+		record.Inputs, record.Environment, record.Configuration = digestBytes([]byte("synthetic qualified inputs")), digestBytes([]byte("synthetic environment")), sshStateInventoryDigest(inventory)
+	}
 	wire, err := json.Marshal(record)
 	if err != nil {
 		t.Fatal(err)

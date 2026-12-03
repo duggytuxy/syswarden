@@ -71,7 +71,7 @@ independent 132-case cross-UID campaign remains mandatory.
 Synthetic provisioning and local user namespaces do not establish installed OS
 acceptance. Dynamic-loader dependency trust, account and key provisioning, MAC and
 seccomp policy, service-manager lifecycle, human MFA/audit, native IVV and full v5
-Upgrade IVVQ remain open. BunkerWeb's independent API, source-owned temporary bans,
+Upgrade IVV remain open. BunkerWeb's independent API, source-owned temporary bans,
 expiry, retries and HA contract acquire no dependency on this component or dashboard.
 
 ## References

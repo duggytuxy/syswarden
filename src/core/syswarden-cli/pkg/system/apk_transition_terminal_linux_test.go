@@ -96,12 +96,20 @@ func apkTerminalReadyFixture(t *testing.T, setup func(*authenticatedAPKCandidate
 			return nil, err
 		}
 		plan := nativeActivationBindingPlan{Schema: policy.effectSchema(), PackageName: c.target.packageName, Format: packageFormatAPK, Installer: c.target.installer, CandidateVersion: c.version, Artifact: c.artifact, ManifestSHA256: apkTransitionDigest(c.manifest), SignatureSHA256: apkTransitionDigest(c.signature), Capability: capability.Review(), InstalledVersion: installed.version, Installed: original, RuntimePolicy: policy, HostObservationSHA256: strings.Repeat("a", 64), Offline: c.offline}
-		if policy.inactive() {
+		if policy.preservation() {
 			source, _, _, err := observeNativePublicationExclusionSource(ctx, services.hostRoot)
 			if err != nil {
 				return nil, err
 			}
 			plan.SourcePublicationSHA256 = source.SHA256()
+		}
+		if policy.activePreservation() {
+			// This component fixture models a root-owned original process. Its
+			// inert files remain owned by the unprivileged test runner.
+			original.Core.Identity.UID, original.Core.Identity.GID = 0, 0
+			plan.Installed = original
+			plan.ActiveProtection = apkActiveTestProtection(original.Core)
+			plan.RuntimeActivationPending = true
 		}
 		raw, err := apkExecutionJSON(plan)
 		if err != nil {
@@ -149,6 +157,9 @@ func apkTerminalReadyFixture(t *testing.T, setup func(*authenticatedAPKCandidate
 			if err := os.WriteFile(filepath.Join(f.services.hostRoot, member.header.Name), member.content, os.FileMode(member.header.Mode)); err != nil {
 				return err
 			}
+			if err := os.Chmod(filepath.Join(f.services.hostRoot, member.header.Name), os.FileMode(member.header.Mode)); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+				return err
+			}
 		}
 		directory, err := openExistingPinnedServiceDirectory(f.review.Directory)
 		if err != nil {
@@ -185,6 +196,9 @@ func apkTerminalReadyFixture(t *testing.T, setup func(*authenticatedAPKCandidate
 		if err := os.WriteFile(filepath.Join(f.services.hostRoot, apkTransitionGateDirectory, apkTransitionGateName), body, 0755); err != nil { // #nosec G306 -- fixed commit-gate path inside the temporary host models required executable0755 metadata
 			return err
 		}
+		if err := os.Chmod(filepath.Join(f.services.hostRoot, apkTransitionGateDirectory, apkTransitionGateName), 0755); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+			return err
+		}
 		parent, err := os.OpenRoot(f.services.root)
 		if err != nil {
 			return err
@@ -203,7 +217,15 @@ func apkTerminalReadyFixture(t *testing.T, setup func(*authenticatedAPKCandidate
 		if err != nil {
 			return err
 		}
-		record := apkNativeHandoffRecord{Schema: apkNativeHandoffSchema, PlanSHA256: f.review.PlanSHA256, ApprovalSHA256: apkTransitionDigest(approvalRaw), Helper: nativeActivationRuntimeFile{Identity: apkTransitionStat(info.Sys().(*syscall.Stat_t)), SHA256: candidate.cliSHA256}, Coordinator: apkNativeProcess{PID: 40, ParentPID: 39, Start: 100}, Hook: gate, Active: active}
+		planRaw, err := readAPKTransitionBytes(directory, "execution-plan.json", 1<<20)
+		if err != nil {
+			return err
+		}
+		var executionPlan apkExecutionPlan
+		if err := decodeAPKTransitionJSON(planRaw, &executionPlan); err != nil {
+			return err
+		}
+		record := apkNativeHandoffRecord{RecoveryPreCommitRequired: executionPlan.RecoveryPreCommitRequired, Schema: apkNativeHandoffSchemaV2, PlanSHA256: f.review.PlanSHA256, ApprovalSHA256: apkTransitionDigest(approvalRaw), Helper: nativeActivationRuntimeFile{Identity: apkTransitionStat(info.Sys().(*syscall.Stat_t)), SHA256: candidate.cliSHA256}, Coordinator: apkNativeProcess{PID: 40, ParentPID: 39, Start: 100}, Hook: gate, Active: active}
 		raw, err := apkExecutionJSON(record)
 		if err != nil {
 			return err
@@ -232,7 +254,19 @@ func apkTerminalReadyFixture(t *testing.T, setup func(*authenticatedAPKCandidate
 				return err
 			}
 		}
-		return retainAPKNativeResult(directory, &apkTransitionHandoff{record: record, digest: handoffSHA, phases: 4}, []byte("inert native transaction fixture\n"))
+		handoff := &apkTransitionHandoff{record: record, digest: handoffSHA, phases: 4}
+		if record.RecoveryPreCommitRequired {
+			source, err := apkRecoveryPreCommitSource(executionPlan)
+			if err != nil {
+				return err
+			}
+			original, err := readAPKTransitionBytes(directory, "original-runtime.json", 1<<20)
+			if err != nil {
+				return err
+			}
+			handoff.recoveryPreCommit = &apkRecoveryPreCommitObservation{Acknowledgment: apkNativeHookAcknowledgment{Request: apkNativeHookPacket{apkNativeHandoffSchema, f.review.PlanSHA256, handoffSHA, apkRecoveryPreCommitPhase, "request"}, Native: child, Helper: apkNativeProcess{PID: 44, ParentPID: 42, Start: 103, Executable: source}}, OriginalRuntimeSHA256: apkTransitionDigest(original)}
+		}
+		return retainAPKNativeResult(directory, handoff, []byte("inert native transaction fixture\n"))
 	}
 	bindNative := func() {
 		// Bind the synthetic adapter observations explicitly. Production receives this
@@ -469,5 +503,31 @@ func (boundary *apkTerminalClosingTestBoundary) Close() error {
 func TestAPKTerminalProductionWrapperRefusesMissingAuthority(t *testing.T) {
 	if err := finalizeAPKTransition(t.Context(), "", nil, nil, apkTransitionServices{}); err == nil {
 		t.Fatal("missing terminal authority accepted")
+	}
+}
+
+func TestAPKTerminalRechecksPublicationPresenceAndSemantics(t *testing.T) {
+	for _, captured := range []bool{false, true} {
+		t.Run(map[bool]string{false: "late-publication", true: "retained-malformed-publication"}[captured], func(t *testing.T) {
+			fixture, factory := apkTerminalCompleteFixture(t)
+			authority, err := inspectAPKTerminalFixture(t.Context(), fixture, factory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer authority.Close()
+			raw := []byte("{}\n")
+			if err := writeAPKTransitionBytes(authority.directory, "native-gate-publication.json", raw); err != nil {
+				t.Fatal(err)
+			}
+			if captured {
+				authority.records["native-gate-publication.json"] = raw
+			}
+			if err := authority.Revalidate(t.Context()); err == nil {
+				t.Fatal("terminal accepted a late or semantically unverified publication record")
+			}
+			if _, err := authority.directory.root.Lstat("terminal-closed.json"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("refused terminal inspection published closure")
+			}
+		})
 	}
 }

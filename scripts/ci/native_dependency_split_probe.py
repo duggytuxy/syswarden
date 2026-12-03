@@ -4,7 +4,7 @@
 Qualification cases exercise a disjoint payload layout. Shared-path handoff and
 script refusal are characterization only: native errors are never called rollback.
 Unsigned synthetic fixtures are confined to disposable, offline rootless containers.
-This laboratory neither builds nor accepts production SysWarden packages.
+This laboratory neither builds nor accepts production SYSwarden packages.
 """
 from __future__ import annotations
 

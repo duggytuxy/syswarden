@@ -212,7 +212,7 @@ func removeExactJournaldFragmentAtUsing(parent string, uid, gid uint32, options 
 		return err
 	}
 	defer func() { _ = unix.Flock(int(directory.Fd()), unix.LOCK_UN) }()
-	expectation := exactContentExpectation("SysWarden journald forwarding fragment", "99-syswarden.conf", []byte(journaldRemovalContent), 0600)
+	expectation := exactContentExpectation("SYSwarden journald forwarding fragment", "99-syswarden.conf", []byte(journaldRemovalContent), 0600)
 	canonical, err := inspectExactOwnedArtifact(directory, expectation.name, expectation, uid, gid)
 	if err != nil {
 		return err

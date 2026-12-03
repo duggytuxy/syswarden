@@ -126,7 +126,7 @@ func TestValidateModularConfigTreatsMissingSchemaAsHistoricalWithoutRewrite_SW_C
 	if err != nil {
 		t.Fatal(err)
 	}
-	historical := []byte(strings.Replace(string(content), "schema_version = 1\n", "", 1))
+	historical := []byte(strings.Replace(string(content), "schema_version = 2\n", "", 1))
 	if err := os.WriteFile(master, historical, 0600); err != nil { // #nosec G703 -- path is rooted in t.TempDir with a fixed configuration filename
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestValidateModularConfigReportsUnknownAndDeprecatedKeys_SW_CFG_002(t *test
 }
 
 func TestSchemaVersionRequiresAnIntegerAndRejectsFutureVersions_SW_CFG_002(t *testing.T) {
-	for _, value := range []string{`"1"`, "2", "-1"} {
+	for _, value := range []string{`"2"`, "3", "-1"} {
 		t.Run(value, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "config")
 			if err := InitializeDefaults(root); err != nil {
@@ -180,7 +180,7 @@ func TestSchemaVersionRequiresAnIntegerAndRejectsFutureVersions_SW_CFG_002(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			content = []byte(strings.Replace(string(content), "schema_version = 1", "schema_version = "+value, 1))
+			content = []byte(strings.Replace(string(content), "schema_version = 2", "schema_version = "+value, 1))
 			if err := os.WriteFile(master, content, 0600); err != nil { // #nosec G703 -- path is rooted in t.TempDir with a fixed configuration filename
 				t.Fatal(err)
 			}
@@ -216,7 +216,7 @@ func TestCLIValidationAndRuntimeLoaderParityMatrix_SW_CFG_002(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(strings.Replace(string(content), "schema_version = 1\n", "", 1)), 0600); err != nil { // #nosec G703 -- path is rooted in t.TempDir with a fixed configuration filename
+			if err := os.WriteFile(path, []byte(strings.Replace(string(content), "schema_version = 2\n", "", 1)), 0600); err != nil { // #nosec G703 -- path is rooted in t.TempDir with a fixed configuration filename
 				t.Fatal(err)
 			}
 		}},
@@ -233,7 +233,7 @@ func TestCLIValidationAndRuntimeLoaderParityMatrix_SW_CFG_002(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(strings.Replace(string(content), "schema_version = 1", "schema_version = 2", 1)), 0600); err != nil { // #nosec G703 -- path is rooted in t.TempDir with a fixed configuration filename
+			if err := os.WriteFile(path, []byte(strings.Replace(string(content), "schema_version = 2", "schema_version = 3", 1)), 0600); err != nil { // #nosec G703 -- path is rooted in t.TempDir with a fixed configuration filename
 				t.Fatal(err)
 			}
 		}},
@@ -265,11 +265,11 @@ func TestCLIValidatorMatchesCoreParityContract_SW_CFG_002(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "baseline"},
-		{name: "custom choice with pinned URL", module: "[network.blocklists]\nlist_choice = \"3\"\ncustom_url = \"https://example.invalid/list\"\ncustom_hash = \"sha256:" + digest + "\"\n"},
-		{name: "custom choice with unpinned URL", module: "[network.blocklists]\nlist_choice = \"3\"\ncustom_url = \"https://example.invalid/list\"\n", wantErr: true},
-		{name: "custom choice with partially pinned URLs", module: "[network.blocklists]\nlist_choice = \"3\"\ncustom_url = \"https://example.invalid/list\"\ncustom_hash = \"sha256:" + digest + "\"\ncustom_url_ipv6 = \"https://example.invalid/list6\"\n", wantErr: true},
+		{name: "custom choice with pinned URL", module: "[network.blocklists]\nselector_version=2\nlist_choice = \"2\"\ncustom_url = \"https://example.invalid/list\"\ncustom_hash = \"sha256:" + digest + "\"\n"},
+		{name: "custom choice with unpinned URL", module: "[network.blocklists]\nselector_version=2\nlist_choice = \"2\"\ncustom_url = \"https://example.invalid/list\"\n", wantErr: true},
+		{name: "custom choice with partially pinned URLs", module: "[network.blocklists]\nselector_version=2\nlist_choice = \"2\"\ncustom_url = \"https://example.invalid/list\"\ncustom_hash = \"sha256:" + digest + "\"\ncustom_url_ipv6 = \"https://example.invalid/list6\"\n", wantErr: true},
 		{name: "non-custom choice with unpinned URL", module: "[network.blocklists]\nlist_choice = \"4\"\ncustom_url = \"https://example.invalid/list\"\n", wantErr: true},
-		{name: "custom choice without URL", module: "[network.blocklists]\nlist_choice = \"3\"\ncustom_url = \"\"\ncustom_url_ipv6 = \"\"\n", wantErr: true},
+		{name: "custom choice without URL", module: "[network.blocklists]\nselector_version=2\nlist_choice = \"2\"\ncustom_url = \"\"\ncustom_url_ipv6 = \"\"\n", wantErr: true},
 		{name: "hash with matching URL", module: "[network.blocklists]\ncustom_url = \"https://example.invalid/list\"\ncustom_hash = \"sha256:" + digest + "\"\n"},
 		{name: "IPv6 hash with matching URL", module: "[network.blocklists]\ncustom_url_ipv6 = \"https://example.invalid/list6\"\ncustom_hash_ipv6 = \"sha256:" + digest + "\"\n"},
 		{name: "IPv6 URL without hash", module: "[network.blocklists]\ncustom_url_ipv6 = \"https://example.invalid/list6\"\n", wantErr: true},

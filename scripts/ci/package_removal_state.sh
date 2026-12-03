@@ -220,7 +220,9 @@ syswarden_operator_retention_record_has_path() (
 )
 
 syswarden_operator_configuration_retained() (
-    [ "$1" = /etc/syswarden/config/modules/99-user.toml ] && exit 0
+    case "$1" in
+        /etc/syswarden/config/modules/99-user.toml|/etc/syswarden/ssh-policy.json|/etc/syswarden/ssh-access-controller-v1.json|/etc/syswarden/ssh-restoration-access-controller-v1.json) exit 0 ;;
+    esac
     retention_directory=/var/backups/syswarden-retired-v1/operator-configuration
     retention_seen=0
     retention_found=0
@@ -266,6 +268,10 @@ syswarden_attest_retained_config_tree() (
                     exit 1
                 fi
                 [ ! -L "${config_entry}" ] && [ -f "${config_entry}" ] || exit 1
+                case "${config_logical}/${config_name}" in
+                    /etc/syswarden/ssh-policy.json|/etc/syswarden/ssh-access-controller-v1.json|/etc/syswarden/ssh-restoration-access-controller-v1.json)
+                        [ "$(stat -c '%a' "${config_entry}")" = 600 ] || exit 1 ;;
+                esac
                 case "$(stat -c '%u:%g:%a:%h' "${config_entry}")" in
                     0:0:600:1|0:0:640:1) ;;
                     *) exit 1 ;;
@@ -325,16 +331,143 @@ syswarden_finalize_retained_operator_configuration() {
     syswarden_assert_retained_operator_configuration
 }
 
+# The package manager or the original runtime owner already retired these
+# names. A later hook can only observe them, including during a deferred purge.
+# APK passes the removed version as its first post-deinstall argument. The
+# Debian action words and RPM instance counts cannot enter this branch.
+syswarden_native_postremove_version=${1:-}
+
+syswarden_apk_private_record_hash() (
+    record="$1"
+    [ ! -L "${record}" ] && [ -f "${record}" ] || exit 1
+    [ "$(stat -c '%u:%g:%a:%h' "${record}")" = '0:0:600:1' ] || exit 1
+    size=$(stat -c '%s' "${record}") || exit 1
+    [ "${size}" -gt 0 ] && [ "${size}" -le "$2" ] || exit 1
+    before=$(stat -c '%d:%i:%f:%u:%g:%h:%s:%y:%z' "${record}") || exit 1
+    exec 3<"${record}" || exit 1
+    [ "$(stat -Lc '%d:%i:%f:%u:%g:%h:%s:%y:%z' /proc/self/fd/3)" = "${before}" ] || exit 1
+    digest=$(head -c "$(($2 + 1))" /proc/self/fd/3 | sha256sum) || exit 1
+    [ "$(stat -Lc '%d:%i:%f:%u:%g:%h:%s:%y:%z' /proc/self/fd/3)" = "${before}" ] || exit 1
+    [ "$(stat -c '%d:%i:%f:%u:%g:%h:%s:%y:%z' "${record}")" = "${before}" ] || exit 1
+    printf '%s\n' "${digest%% *}"
+)
+
+syswarden_apk_alias_rows() (
+    for directory in / /usr /usr/local /usr/local/bin; do
+        [ ! -L "${directory}" ] && [ -d "${directory}" ] || exit 1
+        row=$(stat -c '%d:%i:%f:%u:%g' "${directory}") || exit 1
+        printf 'parent %s\n' "${row}"
+    done
+    for alias_path in /usr/local/bin/syswarden /usr/local/bin/syswarden-tui; do
+        if syswarden_path_absent "${alias_path}"; then
+            printf '%s\n' absent
+            continue
+        fi
+        tuple='%d:%i:%f:%u:%g:%h:%s:%y:%z'
+        before=$(stat -c "${tuple}" "${alias_path}") || exit 1
+        if [ -L "${alias_path}" ]; then
+            bytes=$(readlink -n "${alias_path}" | sha256sum) || exit 1
+        elif [ -f "${alias_path}" ]; then
+            size=$(stat -c '%s' "${alias_path}") || exit 1
+            [ "${size}" -le 1048576 ] || exit 1
+            exec 4<"${alias_path}" || exit 1
+            [ "$(stat -Lc "${tuple}" /proc/self/fd/4)" = "${before}" ] || exit 1
+            bytes=$(head -c 1048577 /proc/self/fd/4 | sha256sum) || exit 1
+            [ "$(stat -Lc "${tuple}" /proc/self/fd/4)" = "${before}" ] || exit 1
+            exec 4<&-
+        else
+            exit 1
+        fi
+        [ "$(stat -c "${tuple}" "${alias_path}")" = "${before}" ] || exit 1
+        printf 'present %s %s\n' "${before}" "${bytes%% *}"
+    done
+)
+
+syswarden_apk_postremove_aliases() (
+    export TZ=UTC0 LC_ALL=C
+    lifecycle=/var/backups/syswarden-apk-launchers-v1
+    transitions=/var/backups/syswarden-apk-transitions-v1
+    private=/var/backups/syswarden-retired-v1
+    missing=0
+    if syswarden_path_absent /usr/local/bin/syswarden && syswarden_path_absent /usr/local/bin/syswarden-tui; then
+        missing=1
+    fi
+    # A fresh package without a direct execution has no historical decision.
+    if syswarden_path_absent "${lifecycle}/current.json"; then [ "${missing}" = 1 ]; exit; fi
+    for directory in /var /var/backups "${lifecycle}"; do
+        [ ! -L "${directory}" ] && [ -d "${directory}" ] || exit 1
+        case "$(stat -c '%u:%g:%a' "${directory}")" in 0:0:700|0:0:750|0:0:755) ;; *) exit 1 ;; esac
+    done
+    [ "$(stat -c '%a' "${lifecycle}")" = 700 ] || exit 1
+    current=$(syswarden_apk_private_record_hash "${lifecycle}/current.json" 4096) || exit 1
+    ref=$(head -c 4097 "${lifecycle}/current.json") || exit 1
+    control=$(printf '%s\n' "${ref}" | sha256sum) || exit 1
+    [ "${control%% *}" = "${current}" ] || exit 1
+    case "${ref}" in
+        *'"kind":"fresh",'*) kind=fresh ;;
+        *'"kind":"execution",'*) kind=execution ;;
+        *) exit 1 ;;
+    esac
+    plan=$(printf '%s\n' "${ref}" | sed -n 's/.*"plan_sha256":"\([0-9a-f]\{64\}\)".*/\1/p') || exit 1
+    receipt=$(printf '%s\n' "${ref}" | sed -n 's/.*"receipt_sha256":"\([0-9a-f]\{64\}\)".*/\1/p') || exit 1
+    [ "${#plan}" = 64 ] && [ "${#receipt}" = 64 ] || exit 1
+    expected=$(printf '{"schema":"syswarden-apk-fresh-launchers/v1","kind":"%s","plan_sha256":"%s","receipt_sha256":"%s"}' "${kind}" "${plan}" "${receipt}")
+    [ "${ref}" = "${expected}" ] || exit 1
+    if [ "${kind}" = fresh ]; then [ "${missing}" = 1 ]; exit; fi
+    execdir="${transitions}/execution-${plan}"
+    for directory in "${private}" "${transitions}" "${execdir}"; do
+        [ ! -L "${directory}" ] && [ -d "${directory}" ] && [ "$(stat -c '%u:%g:%a' "${directory}")" = '0:0:700' ] || exit 1
+    done
+    witness="${private}/apk-launchers-${plan}-${receipt}.retention"
+    if syswarden_path_absent "${witness}"; then [ "${missing}" = 1 ]; exit; fi
+    held=$(syswarden_apk_private_record_hash "${witness}" 8192) || exit 1
+    [ "$(syswarden_apk_private_record_hash "${execdir}/execution-plan.json" 1048576)" = "${plan}" ] || exit 1
+    [ "$(syswarden_apk_private_record_hash "${execdir}/launcher-custody.json" 1048576)" = "${receipt}" ] || exit 1
+    closed=$(syswarden_apk_private_record_hash "${execdir}/terminal-closed.json" 4096) || exit 1
+    retired=$(syswarden_apk_private_record_hash "${execdir}/launcher-retirement.json" 4096) || exit 1
+    set -- "${lifecycle}/current.json" "${execdir}/execution-plan.json" "${execdir}/launcher-custody.json" \
+        "${execdir}/terminal-closed.json" "${execdir}/launcher-retirement.json"
+    records=$(stat -c '%d:%i:%f:%u:%g:%h:%s:%y:%z' "$@") || exit 1
+    rows=$(syswarden_apk_alias_rows) || exit 1
+    live=$(printf '%s\n' SYSWARDEN_APK_RETAINED_LAUNCHERS_V1 "${plan}" "${receipt}" "${closed}" "${retired}" "${records}" "${rows}" | sha256sum) || exit 1
+    [ "${live%% *}" = "${held}" ] || exit 1
+    again=$(syswarden_apk_alias_rows) || exit 1
+    [ "${again}" = "${rows}" ] &&
+        [ "$(stat -c '%d:%i:%f:%u:%g:%h:%s:%y:%z' "$@")" = "${records}" ] &&
+        [ "$(syswarden_apk_private_record_hash "${witness}" 8192)" = "${held}" ] &&
+        [ "$(syswarden_apk_private_record_hash "${lifecycle}/current.json" 4096)" = "${current}" ] &&
+        [ "$(syswarden_apk_private_record_hash "${execdir}/terminal-closed.json" 4096)" = "${closed}" ] &&
+        [ "$(syswarden_apk_private_record_hash "${execdir}/launcher-retirement.json" 4096)" = "${retired}" ]
+)
+
+syswarden_assert_retired_runtime_paths() {
+    set -- /usr/local/bin/syswarden /usr/local/bin/syswarden-tui /run/syswarden.sock /run/syswarden-control.sock
+    case "${syswarden_native_postremove_version:-}" in
+        5.[0-9][0-9].[0-9]*-r0)
+            if [ -f /etc/alpine-release ] && printf '%s\n' "${syswarden_native_postremove_version}" | grep -Eq '^5\.[0-9]{2}\.(0|[1-9][0-9]*)-r0$'; then
+                syswarden_apk_postremove_aliases || {
+                    printf '%s\n' 'Preserving APK launchers whose original retirement evidence is incomplete or changed.' >&2
+                    return 1
+                }
+                set -- /run/syswarden.sock /run/syswarden-control.sock
+            fi ;;
+    esac
+    for syswarden_retired_name do
+        syswarden_path_absent "${syswarden_retired_name}" || {
+            printf 'Preserving a launcher or socket remaining after retirement: %s\n' "${syswarden_retired_name}" >&2
+            return 1
+        }
+    done
+}
+
 syswarden_assert_external_removal_terminal() {
     syswarden_assert_product_binaries_absent || return 1
     syswarden_assert_retained_operator_configuration || return 1
+    syswarden_assert_retired_runtime_paths || return 1
     for syswarden_terminal_path in \
         /opt/syswarden \
         /var/log/syswarden \
-        /usr/local/bin/syswarden \
-        /usr/local/bin/syswarden-tui \
-        /usr/share/bash-completion/completions/syswarden \
-        /run/syswarden.sock; do
+        /usr/share/bash-completion/completions/syswarden; do
         syswarden_path_absent "${syswarden_terminal_path}" || return 1
     done
 }

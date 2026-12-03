@@ -206,7 +206,7 @@ func TestAPKLauncherRepeatedTransferNativeClosureAndCycle(t *testing.T) {
 			} else if name != "none" {
 				changed[name] = []byte("{}\n")
 			}
-			err := attestAPKLauncherPreviousNative(changed, proposal.Native)
+			err := attestAPKLauncherPreviousNative(changed, proposal.Native, func() ([]byte, error) { return readAPKTransitionBytes(directory, "original-runtime.json", 1<<20) })
 			if name == "none" && err != nil {
 				t.Fatal(err)
 			}

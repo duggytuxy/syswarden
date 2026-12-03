@@ -26,7 +26,7 @@ import (
 	"github.com/spf13/viper"
 )
 
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 // supportedGeoIPCountryCodeText mirrors the release-bound ISO 3166 alpha-2
 // contract validated by the CLI's embedded GeoIP snapshot.
@@ -132,13 +132,14 @@ type wireGuardConfig struct {
 }
 
 type blocklistsConfig struct {
-	OSINTEnabled bool   `mapstructure:"osint_enabled"`
-	ListChoice   string `mapstructure:"list_choice"`
-	CustomURL    string `mapstructure:"custom_url"`
-	CustomURL6   string `mapstructure:"custom_url_ipv6"`
-	CustomHash   string `mapstructure:"custom_hash"`
-	CustomHash6  string `mapstructure:"custom_hash_ipv6"`
-	UseSpamhaus  bool   `mapstructure:"use_spamhaus"`
+	SelectorVersion int    `mapstructure:"selector_version"`
+	OSINTEnabled    bool   `mapstructure:"osint_enabled"`
+	ListChoice      string `mapstructure:"list_choice"`
+	CustomURL       string `mapstructure:"custom_url"`
+	CustomURL6      string `mapstructure:"custom_url_ipv6"`
+	CustomHash      string `mapstructure:"custom_hash"`
+	CustomHash6     string `mapstructure:"custom_hash_ipv6"`
+	UseSpamhaus     bool   `mapstructure:"use_spamhaus"`
 }
 
 type securityConfig struct {
@@ -162,6 +163,7 @@ type complianceConfig struct {
 type waapConfig struct {
 	Enabled                 bool   `mapstructure:"enabled"`
 	LogBridgeEnabled        bool   `mapstructure:"log_bridge_enabled"`
+	TrustedSyslogProducers  string `mapstructure:"trusted_syslog_producers"`
 	TrustedLogProducers     string `mapstructure:"trusted_log_producers"`
 	EnforcementMode         string `mapstructure:"enforcement_mode"`
 	BruteforceLogs          string `mapstructure:"bruteforce_logs"`
@@ -287,6 +289,7 @@ func LoadConfigDirectory(configPath string) (Diagnostics, error) {
 func loadConfigDirectory(configPath string, readFile func(*os.Root, string, string) ([]byte, error)) (Diagnostics, error) {
 	loadMu.Lock()
 	defer loadMu.Unlock()
+	loadedActivation = nil
 	candidate, diagnostics, err := loadCandidate(configPath, readFile)
 	if err != nil {
 		return diagnostics, err
@@ -302,6 +305,12 @@ func loadConfigDirectory(configPath string, readFile func(*os.Root, string, stri
 	// environment changes after the preflight check.
 	target.Set("operator_policy", candidate.Get("operator_policy"))
 	target.Set("network.whitelist_ips", candidate.Get("network.whitelist_ips"))
+	target.Set("network.blocklists.list_choice", candidate.Get("network.blocklists.list_choice"))
+	target.Set("network.blocklists.selector_version", candidate.Get("network.blocklists.selector_version"))
+	for _, key := range customThreatListKeys {
+		name := "network.blocklists." + key
+		target.Set(name, candidate.Get(name))
+	}
 	return diagnostics, nil
 }
 
@@ -340,7 +349,7 @@ func loadCandidateWithEnvironment(configPath string, readFile func(*os.Root, str
 		if err != nil {
 			return err
 		}
-		profileInventory.record(relative, document)
+		profileInventory.record(relative, document, content)
 		flattenKeys("", document, observed)
 		if err := candidate.MergeConfig(bytes.NewReader(content)); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
@@ -416,6 +425,9 @@ func loadCandidateWithEnvironment(configPath string, readFile func(*os.Root, str
 	} else {
 		resolveSaaSAliasFromTOML(candidate, observed)
 	}
+	if err := profileInventory.selector.resolve(candidate); err != nil {
+		return nil, diagnostics, err
+	}
 	if err := resolveOptionalModules(candidate); err != nil {
 		return nil, diagnostics, err
 	}
@@ -476,7 +488,7 @@ func setDefaults(v *viper.Viper, configPath string) {
 	v.SetDefault("core.log_level", "INFO")
 	v.SetDefault("core.firewall_backend", "keep")
 	v.SetDefault("network.whitelist_infra", true)
-	v.SetDefault("network.blocklists.list_choice", "4")
+	v.SetDefault("network.blocklists.list_choice", ThreatListNone)
 	v.SetDefault("network.geo.enabled", true)
 	v.SetDefault("network.asn.enabled", true)
 	v.SetDefault("network.wireguard.port", "51820")
@@ -544,7 +556,7 @@ func parseDocument(content []byte, relative string) (map[string]any, error) {
 }
 
 func openSecureDirectory(path string) (*os.Root, error) {
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(path) // #nosec G703 -- Read the selected directory entry without following its final link, then compare it to the opened root.
 	if err != nil {
 		return nil, err
 	}
@@ -678,8 +690,11 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 	if value.Network.WireGuard.Enabled && value.Core.FirewallBackend != "nftables" {
 		return fmt.Errorf("network.wireguard.enabled requires core.firewall_backend=nftables")
 	}
+	if err := validateSelectedThreatSource(value.Network.Blocklists.ListChoice, value.Network.Blocklists.CustomURL, value.Network.Blocklists.CustomURL6); err != nil {
+		return err
+	}
 	switch value.Network.Blocklists.ListChoice {
-	case "", "1", "2", "3", "4":
+	case "", ThreatListStandard, ThreatListCustom, ThreatListNone:
 	default:
 		return fmt.Errorf("invalid blocklist choice")
 	}
@@ -693,8 +708,8 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 			return fmt.Errorf("invalid custom blocklist SHA-256")
 		}
 	}
-	if value.Network.Blocklists.ListChoice == "3" && value.Network.Blocklists.CustomURL == "" && value.Network.Blocklists.CustomURL6 == "" {
-		return fmt.Errorf("network.blocklists.list_choice=3 requires at least one custom HTTPS URL")
+	if value.Network.Blocklists.ListChoice == ThreatListCustom && value.Network.Blocklists.CustomURL == "" && value.Network.Blocklists.CustomURL6 == "" {
+		return fmt.Errorf("network.blocklists.list_choice=2 requires at least one custom HTTPS URL")
 	}
 	if (value.Network.Blocklists.CustomURL == "") != (value.Network.Blocklists.CustomHash == "") ||
 		(value.Network.Blocklists.CustomURL6 == "") != (value.Network.Blocklists.CustomHash6 == "") {
@@ -723,6 +738,9 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 	}
 	if !validLogSetting(value.WAAP.BruteforceLogs, true) || !validLogSetting(value.WAAP.ModsecLogs, false) {
 		return fmt.Errorf("invalid WAAP log path")
+	}
+	if _, err := ParseTrustedSyslogProducers(value.WAAP.TrustedSyslogProducers); err != nil {
+		return fmt.Errorf("invalid waap.trusted_syslog_producers: %w", err)
 	}
 	if _, err := ParseTrustedLogProducers(value.WAAP.TrustedLogProducers); err != nil {
 		return fmt.Errorf("invalid waap.trusted_log_producers: %w", err)

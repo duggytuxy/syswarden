@@ -92,7 +92,7 @@ not run merely because ordinary hosted unit tests pass.
 Production integration still needs protected independent controller authority,
 causal policy-consumption acknowledgement, transaction-bound receipt handling,
 runtime-aware recovery, owned updates and separate native uninstall, remove and
-purge validation. Final v5.00.0 IVVQ acceptance remains open.
+purge validation. Final v5.00.0 IVV acceptance remains open.
 
 Issue #422 requires fresh native installation to select no list and defer
 activation until explicit configuration through `syswarden config`, with

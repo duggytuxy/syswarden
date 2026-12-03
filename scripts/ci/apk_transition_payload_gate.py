@@ -112,16 +112,20 @@ def read_member(source: BoundedReader, size: int, capture: bool = False):
     return bytes(content) if capture else (digest.hexdigest(), apk_checksum.hexdigest())
 
 
-def validate(archive_path: Path, stage: Path, scripts: Path) -> dict[str, str]:
+def validate(archive_path: Path, stage: Path, scripts: Path, *, legacy_hook: bool = False) -> dict[str, str]:
     # This also verifies the required canonical activation descriptor against
     # both staged runtime binaries before trusting any reference-file hashes.
-    package_stage_gate.validate(stage, TRANSITION_ENTRIES)
+    entries = package_stage_gate.APK_LEGACY_LINUX_ENTRIES if legacy_hook else TRANSITION_ENTRIES
+    hook_contract = package_stage_gate.load_content_contract(
+        Path(__file__).resolve().with_name("package_apk_recovery_contract.json")
+    )
+    package_stage_gate.validate(stage, entries, apk_recovery_contract=hook_contract)
     contracts = {
         name: file_contract(stage / name, entry.mode)
-        for name, entry in TRANSITION_ENTRIES.items() if entry.kind == "file"
+        for name, entry in entries.items() if entry.kind == "file"
     }
     contracts.update({name: file_contract(scripts / source, 0o755) for name, source in HOOKS.items()})
-    expected = set(TRANSITION_ENTRIES) - {"."}
+    expected = set(entries) - {"."}
     expected.update(HOOKS)
     expected.add(".PKGINFO")
     before = archive_path.lstat()
@@ -198,7 +202,7 @@ def validate(archive_path: Path, stage: Path, scripts: Path) -> dict[str, str]:
                         raise APKTransitionPayloadError("APK signature framing is ambiguous")
                 elif name not in expected:
                     raise APKTransitionPayloadError("APK contains an unlisted member")
-                entry = TRANSITION_ENTRIES.get(name)
+                entry = entries.get(name)
                 if entry is not None and entry.kind == "directory":
                     if not member.isdir() or member.mode != entry.mode or member.size != 0:
                         raise APKTransitionPayloadError("APK directory metadata differs from staging")
@@ -228,9 +232,10 @@ def main() -> int:
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--scripts", type=Path, required=True)
+    parser.add_argument("--hook-member", choices=(package_stage_gate.APK_RECOVERY_PATH, package_stage_gate.APK_LEGACY_RECOVERY_PATH), default=package_stage_gate.APK_RECOVERY_PATH)
     args = parser.parse_args()
     try:
-        validate(args.apk, args.stage, args.scripts)
+        validate(args.apk, args.stage, args.scripts, legacy_hook=args.hook_member == package_stage_gate.APK_LEGACY_RECOVERY_PATH)
     except (APKTransitionPayloadError, package_stage_gate.PackageStageError, OSError, EOFError, tarfile.TarError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

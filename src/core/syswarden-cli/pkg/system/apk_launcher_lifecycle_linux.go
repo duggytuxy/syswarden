@@ -27,6 +27,9 @@ type apkFreshLauncherParent struct {
 }
 
 type apkFreshLauncherIntent struct {
+	ManagedInstall         *apkManagedInstallWitness `json:"managed_install,omitempty"`
+	HookParent             *apkManagedHookParent     `json:"hook_parent,omitempty"`
+	ConfigurationRequired  bool                      `json:"configuration_required,omitempty"`
 	Schema                 string                    `json:"schema"`
 	Purpose                string                    `json:"purpose"`
 	PreviousSHA256         string                    `json:"previous_sha256,omitempty"`
@@ -39,6 +42,7 @@ type apkFreshLauncherIntent struct {
 }
 
 type apkFreshLauncherReceipt struct {
+	Hook         *apkManagedHookReceipt    `json:"managed_hook,omitempty"`
 	Schema       string                    `json:"schema"`
 	Purpose      string                    `json:"purpose"`
 	IntentSHA256 string                    `json:"intent_sha256"`
@@ -62,14 +66,17 @@ type apkFreshLauncherRetirement struct {
 }
 
 type apkLauncherLifecycleStore struct {
-	ctx         context.Context
-	host        string
-	anchor      *os.Root
-	directory   *pinnedServiceDirectory
-	journal     *pinnedServiceDirectory
-	journalPath string
-	parents     []apkLauncherPinnedParent
-	fault       func(string) error
+	ctx                   context.Context
+	host                  string
+	anchor                *os.Root
+	directory             *pinnedServiceDirectory
+	journal               *pinnedServiceDirectory
+	journalPath           string
+	parents               []apkLauncherPinnedParent
+	fault                 func(string) error
+	authorizeManagedFresh apkManagedFreshAuthority
+	verifyManagedClosure  apkManagedClosureReader
+	erasedOperatorGate    *erasedAPKOperatorGate
 }
 
 func openAPKLauncherLifecycleAnchor(ctx context.Context, host string) (*os.Root, error) {
@@ -158,6 +165,13 @@ func (s *apkLauncherLifecycleStore) check() error {
 		file, fileErr := pinned.directory.file.Stat()
 		if namedErr != nil || openedErr != nil || fileErr != nil || !os.SameFile(named, opened) || !os.SameFile(opened, file) || named.Mode() != os.ModeDir|0700 {
 			return errors.New("APK launcher lifecycle evidence directory changed")
+		}
+	}
+	if s.erasedOperatorGate != nil && s.erasedOperatorGate.absent {
+		for _, path := range []string{apkTransitionGateDirectory, "lib/apk/commit_hooks.d"} {
+			if _, err := s.anchor.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return errors.Join(errors.New("erased APK hook directory appeared during operator review"), err)
+			}
 		}
 	}
 	for _, parent := range s.parents {
@@ -367,12 +381,28 @@ func PreflightAPKLauncherTransition(ctx context.Context) (result error) {
 	return s.check()
 }
 
-func stageFreshAPKLaunchersAt(ctx context.Context, host string) (result error) {
+func stageFreshAPKLaunchersAt(ctx context.Context, host string) error {
+	return stageFreshAPKLaunchersWithConfigurationAt(ctx, host, nil)
+}
+
+func stageFreshAPKLaunchersWithConfigurationAt(ctx context.Context, host string, configure func() error) error {
+	return stageFreshAPKLaunchersWithConfigurationUsingAt(ctx, host, configure, apkRecoveryClosureDefaultIO())
+}
+
+func stageFreshAPKLaunchersWithConfigurationUsingAt(ctx context.Context, host string, configure func() error, ops apkRecoveryClosureIO) error {
+	return stageFreshAPKLaunchersWithWitnessAt(ctx, host, configure, ops, observeAPKManagedInstallWitness)
+}
+
+func stageFreshAPKLaunchersWithWitnessAt(ctx context.Context, host string, configure func() error, ops apkRecoveryClosureIO, witness func(context.Context) (*apkManagedInstallWitness, error)) (result error) {
+	configurationCommitted := false
+	closePrior := func() error { return nil }
 	root, err := openAPKLauncherLifecycleAnchor(ctx, host)
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, root.Close()) }()
+	defer func() {
+		result = errors.Join(result, freshAPKConfigurationCleanup(root.Close(), configurationCommitted))
+	}()
 	database, raw, err := apkLauncherReadFile(ctx, root, "lib/apk/db/installed", maximumAPKInstalledDatabaseSize, 0, true)
 	if err != nil {
 		return err
@@ -405,7 +435,7 @@ func stageFreshAPKLaunchersAt(ctx context.Context, host string) (result error) {
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, s.close()) }()
+	defer func() { result = errors.Join(result, freshAPKConfigurationCleanup(s.close(), configurationCommitted)) }()
 	if _, err := s.directory.root.Lstat("pending.json"); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("fresh APK launcher staging requires recovery of existing pending intent")
 	}
@@ -413,7 +443,21 @@ func stageFreshAPKLaunchersAt(ctx context.Context, host string) (result error) {
 	if previous, err = readAPKTransitionBytes(s.directory, "current.json", 4096); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	intent := apkFreshLauncherIntent{Schema: apkFreshLauncherSchema, Purpose: "fresh-intent-no-alias-mutation", DatabaseSHA256: database.SHA256, Payload: files, Parents: parents, Aliases: aliases}
+	intent := apkFreshLauncherIntent{ConfigurationRequired: configure != nil, Schema: apkFreshLauncherSchema, Purpose: "fresh-intent-no-alias-mutation", DatabaseSHA256: database.SHA256, Payload: files, Parents: parents, Aliases: aliases}
+	if apkPayloadUsesManagedHook(files) {
+		if err := refuseAPKManagedHookClaim(records); err != nil {
+			return err
+		}
+		parent, err := s.captureManagedHookOrigin(records)
+		if err != nil {
+			return err
+		}
+		intent.HookParent = &parent
+		intent.ManagedInstall, err = witness(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	var predecessor *apkLauncherLifecycleRemoval
 	if len(previous) != 0 {
 		predecessor, err = inspectAPKLauncherLifecycleRemovalStore(s, false)
@@ -434,7 +478,15 @@ func stageFreshAPKLaunchersAt(ctx context.Context, host string) (result error) {
 		intent.PreviousIdentity = &identity
 		intent.PreviousTerminalSHA256 = apkTransitionDigest(predecessor.terminal)
 		priorJournal := s.journal
-		defer priorJournal.close()
+		priorClosed := false
+		closePrior = func() error {
+			if priorClosed {
+				return nil
+			}
+			priorClosed = true
+			return closeAPKExecutionDirectory(priorJournal)
+		}
+		defer func() { result = errors.Join(result, closePrior()) }()
 		s.journal = nil
 	}
 	intentRaw, err := apkLauncherCanonical(intent)
@@ -469,8 +521,12 @@ func stageFreshAPKLaunchersAt(ctx context.Context, host string) (result error) {
 			return err
 		}
 	}
-	_, err = s.publish(s.directory, "pending.json", apkLauncherLifecycleReference{apkFreshLauncherSchema, "fresh-pending", digest, digest})
-	return err
+	pending, err := s.publish(s.directory, "pending.json", apkLauncherLifecycleReference{apkFreshLauncherSchema, "fresh-pending", digest, digest})
+	if err != nil || configure == nil {
+		return err
+	}
+	configurationCommitted, result = stageFreshAPKConfigurationUnderCustody(s, database, intent, pending, intentRaw, raw, previous, predecessor, configure, closePrior, ops)
+	return result
 }
 
 // CompleteFreshAPKLaunchers is invoked only by the fixed post-commit ingress.
@@ -483,7 +539,14 @@ func CompleteFreshAPKLaunchers(ctx context.Context) error {
 	return completeFreshAPKLaunchersAt(ctx, "/", nil)
 }
 
-func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(string) error) (result error) {
+func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(string) error) error {
+	return completeFreshAPKLaunchersWithAuthorityAt(ctx, host, fault, nil)
+}
+
+func completeFreshAPKLaunchersWithAuthorityAt(ctx context.Context, host string, fault func(string) error, authority apkManagedFreshAuthority) error {
+	return completeFreshAPKLaunchersWithReaderAt(ctx, host, fault, authority, validateAPKManagedInstallRecord)
+}
+func completeFreshAPKLaunchersWithReaderAt(ctx context.Context, host string, fault func(string) error, authority apkManagedFreshAuthority, reader apkManagedClosureReader) (result error) {
 	s, err := openAPKLauncherLifecycleStore(ctx, host, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -492,6 +555,8 @@ func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(st
 		return err
 	}
 	s.fault = fault
+	s.authorizeManagedFresh = authority
+	s.verifyManagedClosure = reader
 	defer func() { result = errors.Join(result, s.close()) }()
 	// Keep the original inode alive until retirement, including when its name is
 	// unlinked, so a replacement cannot reuse the identity authorizing removal.
@@ -527,6 +592,11 @@ func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(st
 	if err != nil || apkTransitionDigest(intentRaw) != reference.PlanSHA256 || decodeAPKTransitionJSON(intentRaw, &intent) != nil || intent.Schema != apkFreshLauncherSchema || intent.Purpose != "fresh-intent-no-alias-mutation" || !validFreshAPKPreviousIntent(intent) {
 		return errors.New("fresh APK launcher intent is invalid")
 	}
+	configuration, err := captureFreshAPKConfigurationCompletion(s.journal, reference.PlanSHA256, intent.ConfigurationRequired)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, configuration.Close()) }()
 	proposal := apkLauncherLineageProposal{Absent: true}
 	var predecessor *apkLauncherLifecycleRemoval
 	if intent.PreviousSHA256 != "" {
@@ -601,6 +671,13 @@ func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(st
 			}
 		}
 	}
+	if err := configuration.Revalidate(); err != nil {
+		return err
+	}
+	hook, err := s.publishManagedRecoveryHook(intent, reference.PlanSHA256, native, records)
+	if err != nil {
+		return err
+	}
 	if err := s.createFreshParents(&parents, reference.PlanSHA256); err != nil {
 		return err
 	}
@@ -614,7 +691,10 @@ func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(st
 	if err := s.verifyFreshCreatedState(intent.Payload, parents, aliases); err != nil {
 		return err
 	}
-	receipt := apkFreshLauncherReceipt{apkFreshLauncherSchema, "exclusive-fresh-launcher-ownership", reference.PlanSHA256, native, parents, aliases}
+	if err := configuration.Revalidate(); err != nil {
+		return err
+	}
+	receipt := apkFreshLauncherReceipt{hook, apkFreshLauncherSchema, "exclusive-fresh-launcher-ownership", reference.PlanSHA256, native, parents, aliases}
 	rawReceipt, err := s.publish(s.journal, "receipt.json", receipt)
 	if err != nil {
 		return err
@@ -623,8 +703,19 @@ func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(st
 	if err := s.verifyFreshCreatedState(intent.Payload, parents, aliases); err != nil {
 		return err
 	}
+	if err := configuration.Revalidate(); err != nil {
+		return err
+	}
 	if predecessor != nil {
 		if err := predecessor.revalidateEvidence(); err != nil {
+			return err
+		}
+	}
+	if err := configuration.Revalidate(); err != nil {
+		return err
+	}
+	if hook != nil {
+		if err := s.checkPublishedManagedHook(intent, reference.PlanSHA256, native, hook); err != nil {
 			return err
 		}
 	}
@@ -634,13 +725,22 @@ func completeFreshAPKLaunchersAt(ctx context.Context, host string, fault func(st
 	if err := s.verifyFreshCreatedState(intent.Payload, parents, aliases); err != nil {
 		return err
 	}
+	if err := configuration.Revalidate(); err != nil {
+		return err
+	}
 	if intent.PreviousSHA256 != "" {
 		if err := s.verifyPreviousFreshLineage(s.journal, intent); err != nil {
 			return err
 		}
 	}
+	if err := configuration.Revalidate(); err != nil {
+		return err
+	}
 	return quarantineAndRemoveServiceArtifact(s.directory, "pending.json", false,
 		func(directory *pinnedServiceDirectory, name string) (os.FileInfo, error) {
+			if err := configuration.Revalidate(); err != nil {
+				return nil, err
+			}
 			before, err := directory.root.Lstat(name)
 			if err != nil || !sameServiceArtifactIdentity(pendingIdentity, before) {
 				return nil, errors.New("fresh APK launcher pending reference identity changed")
@@ -687,8 +787,31 @@ func (s *apkLauncherLifecycleStore) createFreshParents(parents *[4]apkFreshLaunc
 			return err
 		}
 		parent := s.parents[len(s.parents)-1].root
-		if err := parent.Mkdir(filepath.Base(path), 0755); err != nil {
+		if err := parent.Mkdir(filepath.Base(path), 0700); err != nil {
 			return errors.New("fresh APK launcher parent exclusive creation failed; retain intent")
+		}
+		// Set final metadata through the new directory descriptor. Never repair
+		// inherited parents or let the caller umask alter recorded ownership.
+		createdFile, err := parent.OpenFile(filepath.Base(path), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		opened, statErr := createdFile.Stat()
+		named, namedErr := parent.Lstat(filepath.Base(path))
+		if statErr != nil || namedErr != nil || !os.SameFile(opened, named) || opened.Mode() != os.ModeDir|0700 || !serviceFileOwnedByCurrentUser(opened) {
+			return errors.Join(errors.New("fresh APK launcher exclusive directory changed before metadata publication"), statErr, namedErr, createdFile.Close())
+		}
+		modeErr := errors.Join(createdFile.Chmod(0755), createdFile.Sync())
+		published, statErr := createdFile.Stat()
+		createdIdentity, identityErr := apkLauncherIdentity(published)
+		closeErr := createdFile.Close()
+		if modeErr != nil || statErr != nil || identityErr != nil || closeErr != nil || published.Mode() != os.ModeDir|0755 || !os.SameFile(opened, published) {
+			return errors.Join(errors.New("fresh APK launcher directory metadata publication failed"), modeErr, statErr, identityErr, closeErr)
+		}
+		if s.fault != nil {
+			if err := s.fault("after-parent-metadata-" + path); err != nil {
+				return err
+			}
 		}
 		file, err := parent.Open(".")
 		if err != nil {
@@ -701,6 +824,9 @@ func (s *apkLauncherLifecycleStore) createFreshParents(parents *[4]apkFreshLaunc
 			return err
 		}
 		identity := s.parents[len(s.parents)-1].identity
+		if !apkLauncherSameParent(createdIdentity, identity) {
+			return errors.New("fresh APK launcher created directory changed before ownership receipt")
+		}
 		created := apkFreshLauncherParent{Path: path, Identity: identity}
 		raw, err := s.publish(s.journal, "created-"+name+".json", created)
 		if err != nil {
@@ -1008,6 +1134,9 @@ func (s *apkLauncherLifecycleStore) verifyPreviousFreshLineageBound(journal *pin
 		if terminalErr != nil || retirementErr != nil || receiptErr != nil || intentErr != nil || !bytes.Equal(terminal, retirement) || apkTransitionDigest(terminal) != intent.PreviousTerminalSHA256 || apkTransitionDigest(receipt) != reference.ReceiptSHA256 || apkTransitionDigest(intentRaw) != reference.PlanSHA256 || decodeAPKTransitionJSON(terminal, &retired) != nil || retired.Schema != apkFreshLauncherSchema || retired.Purpose != "owned-launcher-retirement" || retired.ReceiptSHA256 != reference.ReceiptSHA256 || decodeAPKTransitionJSON(intentRaw, &parentIntent) != nil || !validFreshAPKPreviousIntent(parentIntent) {
 			prior.close()
 			return errors.New("APK previous terminal launcher evidence changed")
+		}
+		if err := validateFreshAPKConfigurationCompletion(prior, reference.PlanSHA256, parentIntent.ConfigurationRequired); err != nil {
+			return errors.Join(err, closeAPKExecutionDirectory(prior))
 		}
 		if parentIntent.PreviousSHA256 == "" {
 			prior.close()

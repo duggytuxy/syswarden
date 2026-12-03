@@ -70,6 +70,7 @@ func TestEarlyFirewallRecoveryDistinguishesConfigurationMutations_SW_FW_005(t *t
 		flag := command.Flags().Lookup("dry-run")
 		if flag == nil {
 			t.Fatalf("%s is missing --dry-run", command.CommandPath())
+			return
 		}
 		previous := flag.Value.String()
 		t.Cleanup(func() { _ = command.Flags().Set("dry-run", previous) })
@@ -77,14 +78,14 @@ func TestEarlyFirewallRecoveryDistinguishesConfigurationMutations_SW_FW_005(t *t
 		if err := command.Flags().Set("dry-run", "false"); err != nil {
 			t.Fatal(err)
 		}
-		if !commandRequiresEarlyFirewallRecovery(command) {
-			t.Errorf("%s mutation is missing the early firewall recovery barrier", command.CommandPath())
+		if commandRequiresEarlyFirewallRecovery(command) || !configurationMigrationWritesFiles(command) {
+			t.Errorf("%s must use read-only firewall refusal before file migration", command.CommandPath())
 		}
 		if err := command.Flags().Set("dry-run", "true"); err != nil {
 			t.Fatal(err)
 		}
-		if commandRequiresEarlyFirewallRecovery(command) {
-			t.Errorf("%s --dry-run unexpectedly requires mutating firewall recovery", command.CommandPath())
+		if commandRequiresEarlyFirewallRecovery(command) || configurationMigrationWritesFiles(command) {
+			t.Errorf("%s --dry-run unexpectedly requires writing preparation", command.CommandPath())
 		}
 	}
 }

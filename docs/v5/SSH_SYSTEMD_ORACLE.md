@@ -1,7 +1,12 @@
 # Isolated production SSH systemd oracle
 
 Status: opt-in Linux AMD64 development validation for #235, #337 and #422.
-This is component evidence for v5.00.0 IVVQ, not migration acceptance.
+This is component evidence for v5.00.0 IVV, not migration acceptance.
+
+The separate [qualified activation contract](SSH_QUALIFIED_ACTIVATION.md) adds
+exact stock build and input custody, public completion APIs and terminal
+acceptance. The container scenarios described here remain component checks and
+do not acquire that authority from their listener or forwarding observations.
 
 ## Purpose and limits
 
@@ -207,7 +212,11 @@ migration, exact request approval, durable challenge issuance, fresh OpenSSH
 authentication and signed receipt recording. It uses the production migration
 opener and fixed-path target adapters. The migration lease closes before the
 access exchange; each access adapter independently rechecks the current
-assessment. Only label resolution uses the fixture label. A synthetic private
+assessment. Forward activation now writes an immutable kernel-observation record
+before closing its lease. The request uses purpose-v2 and binds that record's
+bytes, inode identity and matching current process/listener generation. Changing
+that generation refuses challenge delivery or receipt recording. Only label
+resolution uses the fixture label. A synthetic private
 controller enrollment declares one direct administrator context before publication.
 
 The composed result records scoped access and keeps `RecoveryRequired` true.
@@ -229,7 +238,7 @@ The fixture controller executes in the same disposable container and process,
 using generated test credentials. This validates target composition and actual
 transport, not independent-host controller trust, operational key provisioning
 or full migration acceptance. Its private export accepts the resulting maximum
-20-entry recovery history, including the optional production observation and
+21-entry recovery history, including the optional production observation and
 exactly two restoration access records. Successful observed exchanges use
 purpose-v2 and bind the exact recorded generation;
 no controller or SSH private key is exported.
@@ -257,4 +266,4 @@ SYSWARDEN_MOUNT_EVENT_TEST_REQUIRED=yes GOMAXPROCS=2 go test \
 ```
 
 Required mode fails if the isolated context is unavailable. This one fence test
-does not establish complete SSH migration or final v5.00.0 IVVQ acceptance.
+does not establish complete SSH migration or final v5.00.0 IVV acceptance.

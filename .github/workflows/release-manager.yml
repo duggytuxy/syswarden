@@ -97,9 +97,9 @@ jobs:
 
       - name: Set up Go
         if: ${{ steps.context.outputs.candidate == 'true' }}
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: false
 
       - name: Record Version-Derived Release Validation Track
@@ -489,9 +489,9 @@ jobs:
 
       - name: Set up Go
         if: ${{ steps.context.outputs.candidate == 'true' }}
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: false
 
       - name: Validate Tag, Source, Changelog, and Main Ancestry
@@ -1271,9 +1271,9 @@ jobs:
             --expected-commit-sha "${RELEASE_SHA}"
 
       - name: Set Up Go for Signed Update Verification
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: false
 
       - name: Record Version-Derived Release Validation Track

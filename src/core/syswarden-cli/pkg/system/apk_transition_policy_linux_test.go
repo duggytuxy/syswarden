@@ -191,6 +191,9 @@ func TestAPKInactiveRetainedPathAndIndependentTerminalPreserveMode(t *testing.T)
 				if err := os.WriteFile(filepath.Join(s.hostRoot, nativeActivationDescriptorPath), raw, 0644); err != nil {
 					t.Fatal(err)
 				} // #nosec G306 -- exact temporary public descriptor metadata models the native package contract
+				if err := os.Chmod(filepath.Join(s.hostRoot, nativeActivationDescriptorPath), 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+					t.Fatal(err)
+				}
 			})
 			observed := nativeActivationPolicyObservation{binding: policy, hostSHA256: strings.Repeat("a", 64), revalidate: func(ctx context.Context) error { return ctx.Err() }, verifyPolicy: func(ctx context.Context) error { return ctx.Err() }}
 			switch drift {

@@ -2,7 +2,7 @@
 
 Status: proposed for owner review. Refs #223, #224, #233 and #315. This document
 is the WP11/WP18 design prerequisite requested in #233, not an implemented
-connector, accepted deployment profile or final v5.00.0 IVVQ result. Stable
+connector, accepted deployment profile or final v5.00.0 IVV result. Stable
 remains v4.10.4. A reviewed merge accepts the design direction; each executable
 slice still needs its own review and evidence before activation.
 
@@ -393,7 +393,7 @@ nor node enrollment can enable, disable or renew existing plugin authority.
 Preserve BunkerWeb's API, source-owned temporary claims, TTL, retries, withdrawal
 and HA fencing. A plugin token cannot enroll a node; a node certificate cannot
 submit a plugin ban. The pending/expired credential states above do not change
-partner cache semantics or make an old HTTP block report a current SysWarden ban.
+partner cache semantics or make an old HTTP block report a current SYSwarden ban.
 Retain the [withdrawal regression](BUNKERWEB_WITHDRAWAL.md) and native partner
 matrix. The known independent API/Geo forwarding fixes remain separately tracked.
 
@@ -434,7 +434,7 @@ activation waits for the dependent stages. Source-reference
 encoding, protected layouts, exact wire schemas and recovery tooling are reviewed
 in those stages, not guessed by an installer. Any change to the security or
 resource decisions above requires an explicit ADR update with its migration and
-evidence impact. WP01/WP02/WP11/WP18 and final v5.00.0 IVVQ remain open.
+evidence impact. WP01/WP02/WP11/WP18 and final v5.00.0 IVV remain open.
 
 ## Technical references
 
@@ -443,7 +443,7 @@ evidence impact. WP01/WP02/WP11/WP18 and final v5.00.0 IVVQ remain open.
   connection; the registry and receipt rules above are application decisions.
 - [X.509 profile, RFC 5280](https://www.rfc-editor.org/rfc/rfc5280.html),
   certificate path processing, validity and extended key usage. The bounded
-  lifetimes, exact credential registry and enrollment policy are SysWarden
+  lifetimes, exact credential registry and enrollment policy are SYSwarden
   design choices, not requirements attributed to that RFC.
 - [Go TLS configuration](https://pkg.go.dev/crypto/tls#Config) and
   [Go certificate verification](https://pkg.go.dev/crypto/x509#Certificate.Verify).

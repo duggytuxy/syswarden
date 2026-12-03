@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 type apkLauncherFixture struct {
@@ -310,6 +312,84 @@ func TestAPKLauncherCustodyRevalidationRejectsAliasAndParentDrift(t *testing.T) 
 				t.Fatal("changed custody committed")
 			}
 		})
+	}
+}
+
+func TestAPKLauncherCustodyRetainsAliasObjectsUntilClose(t *testing.T) {
+	fixture := newAPKLauncherFixture(t, "mixed")
+	h := fixture.prepare(t)
+	if h.aliasPins[0] == nil || h.aliasPins[1] != nil {
+		t.Fatal("the original regular alias should be the only pinned entry")
+	}
+	if err := h.CreateAbsent(); err != nil {
+		t.Fatal(err)
+	}
+	verifyPins := func(h *APKLauncherCustody) {
+		t.Helper()
+		for index, file := range h.aliasPins {
+			if file == nil {
+				t.Fatal("alias object was not retained", index)
+			}
+			info, err := file.Stat()
+			held, identityErr := apkLauncherIdentity(info)
+			flags, flagsErr := unix.FcntlInt(file.Fd(), unix.F_GETFL, 0)
+			descriptor, descriptorErr := unix.FcntlInt(file.Fd(), unix.F_GETFD, 0)
+			if err != nil || identityErr != nil || held != h.record.Aliases[index].Committed.Identity || flagsErr != nil || flags&unix.O_PATH == 0 || descriptorErr != nil || descriptor&unix.FD_CLOEXEC == 0 {
+				t.Fatal("alias descriptor does not retain its exact object without following it", index)
+			}
+		}
+	}
+	verifyPins(h)
+	digest, err := h.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAndCheck := func(h *APKLauncherCustody) {
+		t.Helper()
+		pins := h.aliasPins
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range pins {
+			if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Fatal("alias descriptor survived custody closure", err)
+			}
+		}
+	}
+	closeAndCheck(h)
+	h = fixture.reopen(t, digest)
+	verifyPins(h)
+	fixture.barrier(t)
+	if err := h.RetireOwned(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := h.aliasPins[1].Stat()
+	retired, identityErr := apkLauncherIdentity(info)
+	created := h.record.Aliases[1].Committed.Identity
+	if err != nil || identityErr != nil || retired.Device != created.Device || retired.Inode != created.Inode || retired.Links != 0 {
+		t.Fatal("retirement released the original alias object before custody closure")
+	}
+	closeAndCheck(h)
+}
+
+func TestAPKLauncherCustodyClosesAliasObjectsOnPreparationFailure(t *testing.T) {
+	fixture := newAPKLauncherFixture(t, "retained")
+	var pins [2]*os.File
+	stop := errors.New("stop after alias observation")
+	_, err := prepareAPKLauncherCustodyConfiguredAt(t.Context(), fixture.host, fixture.transaction, fixture.binding, fixture.original, func(h *APKLauncherCustody) error {
+		pins = h.aliasPins
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal("preparation did not reach the intended boundary", err)
+	}
+	for _, file := range pins {
+		if file == nil {
+			t.Fatal("preparation did not hold the observed alias")
+		}
+		if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Fatal("failed preparation retained an alias descriptor", err)
+		}
 	}
 }
 

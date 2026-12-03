@@ -357,6 +357,9 @@ func TestInstalledVersionAttestationRejectsPackageAndBinaryDisagreement(t *testi
 	if err := os.WriteFile(binaryPath, []byte("attested installed CLI"), 0750); err != nil { // #nosec G306 -- the test CLI fixture must be owner-executable
 		t.Fatal(err)
 	}
+	if err := os.Chmod(binaryPath, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+		t.Fatal(err)
+	}
 	query := func(_ context.Context, name string, args ...string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		switch {
@@ -416,6 +419,9 @@ func TestInstalledBinaryAttestationRejectsModeLinksOwnerAndSymlink(t *testing.T)
 				if err := os.WriteFile(victim, []byte("victim"), 0750); err != nil { // #nosec G306 -- the symlink target fixture must be owner-executable
 					t.Fatal(err)
 				}
+				if err := os.Chmod(victim, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+					t.Fatal(err)
+				}
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
@@ -433,6 +439,9 @@ func TestInstalledBinaryAttestationRejectsModeLinksOwnerAndSymlink(t *testing.T)
 			}
 			path := filepath.Join(directory, "syswarden-cli")
 			if err := os.WriteFile(path, []byte("installed cli"), 0750); err != nil { // #nosec G306 -- the test CLI fixture must be owner-executable
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 				t.Fatal(err)
 			}
 			test.mutate(t, path)
@@ -463,6 +472,9 @@ func TestInstalledBinaryAttestationRejectsWritableParentComponent(t *testing.T) 
 	if err := os.WriteFile(path, []byte("installed cli"), 0750); err != nil { // #nosec G306 -- the test CLI fixture must be owner-executable
 		t.Fatal(err)
 	}
+	if err := os.Chmod(path, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+		t.Fatal(err)
+	}
 	root, file, _, err := openInstalledQualificationBinary(path, os.Geteuid())
 	if err == nil {
 		_ = file.Close()
@@ -482,6 +494,9 @@ func TestInstalledBinaryAttestationRejectsConcurrentContentMutation(t *testing.T
 	binaryPath := filepath.Join(directory, "syswarden-cli")
 	original := []byte("attested-installed-cli")
 	if err := os.WriteFile(binaryPath, original, 0750); err != nil { // #nosec G306 -- the test CLI fixture must be owner-executable
+		t.Fatal(err)
+	}
+	if err := os.Chmod(binaryPath, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	mutated := false
@@ -1196,6 +1211,9 @@ func TestQualificationActivationExecutesAttestedDescriptorAfterPathReplacement(t
 	binaryPath := filepath.Join(directory, "syswarden-cli")
 	original := []byte("#!/bin/sh\n[ \"$1\" = install ] || exit 91\nprintf '%s\\n' attested > " + strconv.Quote(marker) + "\n")
 	if err := os.WriteFile(binaryPath, original, 0750); err != nil { // #nosec G306 -- the test activation fixture must be owner-executable
+		t.Fatal(err)
+	}
+	if err := os.Chmod(binaryPath, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(original)

@@ -30,7 +30,7 @@ This restriction matters because [OpenSSH command-line options](https://man.open
 can override file settings, and a reload reuses the original startup options.
 An alternate `-f`, `-o`, port/family override, wrapper, execution prefix, joined
 or duplicate option, or unqualified variable is refused. Argument arrays are
-never flattened or executed by SysWarden. Only the explicitly empty standalone
+never flattened or executed by SYSwarden. Only the explicitly empty standalone
 variables described below can be removed from the verification copy.
 
 Active socket activation, instanced sockets and executable path aliases not
@@ -114,7 +114,7 @@ claimed. No fallback silently weakens these requirements.
 No new CLI, installer call, service action or dependency installation is added.
 The complete activation/recovery path, fresh independent authenticated access,
 already-owned updates and separate uninstall/remove/purge validation remain
-open. Component tests do not establish native acceptance or final v5.00.0 IVVQ.
+open. Component tests do not establish native acceptance or final v5.00.0 IVV.
 
 Issue #422 requires fresh APK/DEB/RPM installation to select no list and defer
 activation until explicit configuration through `syswarden config`, with

@@ -41,7 +41,7 @@ func TestSecureExclusiveFileRejectsTempCollisionsAndSymlinks(t *testing.T) {
 		_ = file.Close()
 		t.Fatal("createSecureExclusiveFile() truncated an existing collision")
 	}
-	content, err := readUpdaterTestFile(workspace, packageName)
+	content, err := readSystemTestFileAt(workspace, packageName)
 	if err != nil || string(content) != "collision" {
 		t.Fatalf("collision content = %q, error = %v", content, err)
 	}
@@ -60,7 +60,7 @@ func TestSecureExclusiveFileRejectsTempCollisionsAndSymlinks(t *testing.T) {
 		_ = file.Close()
 		t.Fatal("createSecureExclusiveFile() followed a destination symlink")
 	}
-	victimContent, err := readUpdaterTestFile(base, "victim")
+	victimContent, err := readSystemTestFileAt(base, "victim")
 	if err != nil || string(victimContent) != "victim" {
 		t.Fatalf("victim content = %q, error = %v", victimContent, err)
 	}
@@ -915,12 +915,12 @@ func assertEmptyDirectory(t *testing.T, directory string) {
 	}
 }
 
-func readUpdaterTestFile(directory, name string) ([]byte, error) {
+func readSystemTestFileAt(directory, name string) ([]byte, error) {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	return root.ReadFile(name)
 }
 

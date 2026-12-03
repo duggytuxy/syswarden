@@ -204,10 +204,10 @@ func observeSystemdProcessStartupContext(ctx context.Context, wrap func(context.
 		return resources.recheck()
 	}
 	snapshot := func(ctx context.Context) (sshSystemdSnapshot, error) {
-		return observeSSHSystemdSnapshot(ctx, resources.tool.digest, resources.tool.run, guard)
+		return observeSSHBatchedSystemdSnapshot(ctx, resources.tool.digest, resources.tool.run, guard)
 	}
 	bind := func(pid int, group string) (sshProcessLease, error) {
-		lease, bindErr := bindSSHProcess(pid, 0, group, resources.daemon.state, resources.daemon.digest)
+		lease, bindErr := resources.bindProcess(pid, group, false)
 		if bindErr != nil {
 			return nil, bindErr
 		}

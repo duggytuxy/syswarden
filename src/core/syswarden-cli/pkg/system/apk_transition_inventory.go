@@ -2,6 +2,7 @@ package system
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha1" // #nosec G505 -- verifies the native APK member checksum, not release authenticity
 	"crypto/sha256"
@@ -20,6 +21,9 @@ import (
 // archive limit; .PKGINFO and signatures keep their smaller metadata bound.
 const maximumAPKLifecycleScriptBytes = 256 << 10
 
+const apkRecoveryHookSourcePath = "usr/lib/syswarden/apk-recovery-hook"
+const apkRecoveryHookInstalledPath = "etc/apk/commit_hooks.d/syswarden-recovery"
+
 type apkTransitionMember struct {
 	Stream    string `json:"stream"`
 	Path      string `json:"path"`
@@ -27,6 +31,23 @@ type apkTransitionMember struct {
 	Size      int64  `json:"size"`
 	Directory bool   `json:"directory"`
 	SHA256    string `json:"sha256"`
+}
+
+func apkTransitionRecoveryHook(inventory []apkTransitionMember) (apkTransitionMember, error) {
+	var hook apkTransitionMember
+	for _, member := range inventory {
+		if member.Path != apkRecoveryHookSourcePath && member.Path != apkRecoveryHookInstalledPath {
+			continue
+		}
+		if hook.Path != "" || member.Stream != "apk-data" || member.Directory || member.Mode != 0755 || member.SHA256 != APKRecoveryHookSHA256() {
+			return apkTransitionMember{}, errors.New("APK recovery hook is ambiguous or differs from the compiled implementation")
+		}
+		hook = member
+	}
+	if hook.Path == "" {
+		return hook, errors.New("APK candidate omits the bounded recovery hook")
+	}
+	return hook, nil
 }
 
 // This inventory describes the candidate, not ownership of existing host files.
@@ -45,7 +66,7 @@ func readAPKTransitionInventory(ctx context.Context, file *os.File) ([]apkTransi
 		"usr/share/bash-completion/completions/syswarden": 0644,
 		"usr/share/doc/syswarden/GEOIP-DATA-LICENSE.txt":  0644,
 		"usr/share/doc/syswarden/LICENSE.txt":             0644,
-		"etc/apk/commit_hooks.d/syswarden-recovery":       0755,
+		apkRecoveryHookInstalledPath:                      0755,
 	}
 	controls := map[string]int64{".PKGINFO": 0644, ".pre-install": 0755, ".post-install": 0755,
 		".pre-upgrade": 0755, ".post-upgrade": 0755, ".pre-deinstall": 0755, ".post-deinstall": 0755}
@@ -55,6 +76,7 @@ func readAPKTransitionInventory(ctx context.Context, file *os.File) ([]apkTransi
 	var nativeDigests []hash.Hash
 	var expectedNativeDigests []string
 	signatures := 0
+	var metadata bytes.Buffer
 	identity, err := readAuthenticatedAPKObserved(ctx, file, func(stream, name string, header *tar.Header) (io.Writer, error) {
 		key := stream + ":" + name
 		if seen[key] || len(seen) >= 64 || header.Name != name && header.Name != name+"/" || header.Uid != 0 || header.Gid != 0 || header.Linkname != "" || header.Format == tar.FormatGNU {
@@ -101,6 +123,18 @@ func readAPKTransitionInventory(ctx context.Context, file *os.File) ([]apkTransi
 				return nil, fmt.Errorf("APK transition has an unsupported control member, mode or size %q", name)
 			}
 		case "apk-data":
+			if name == apkRecoveryHookSourcePath {
+				files[name] = 0755
+			}
+			if name == nativeCronWriterPath {
+				if directory || header.Mode != 0600 || header.Size != int64(len(nativeCronWriterContent)) {
+					return nil, errors.New("APK cron writer lock metadata differs")
+				}
+				files[name] = 0600
+			}
+			if directory && (name == "usr/lib" || name == "usr/lib/syswarden") {
+				required[name] = 0755
+			}
 			want, known := files[name]
 			if directory {
 				want, known = required[name]
@@ -117,13 +151,39 @@ func readAPKTransitionInventory(ctx context.Context, file *os.File) ([]apkTransi
 		nativeDigests = append(nativeDigests, nativeHash)
 		expectedNativeDigests = append(expectedNativeDigests, nativeDigest)
 		members = append(members, apkTransitionMember{Stream: stream, Path: name, Mode: header.Mode, Size: header.Size, Directory: directory})
+		if stream == "apk-control" && name == ".PKGINFO" {
+			return io.MultiWriter(digest, nativeHash, &metadata), nil
+		}
 		return io.MultiWriter(digest, nativeHash), nil
 	})
 	if err != nil {
 		return nil, nativePackageHeaderIdentity{}, err
 	}
+	for _, line := range strings.Split(metadata.String(), "\n") {
+		key, _, _ := strings.Cut(line, " = ")
+		if strings.EqualFold(key, "triggers") {
+			return nil, nativePackageHeaderIdentity{}, errors.New("APK candidate triggers have no bounded preservation contract")
+		}
+	}
 	if signatures != 1 {
 		return nil, nativePackageHeaderIdentity{}, errors.New("APK transition requires exactly one native signature member")
+	}
+	if seen["apk-data:"+apkRecoveryHookSourcePath] {
+		version, err := canonicalInstalledAPKVersionForName(identity.version, identity.name)
+		if err != nil || identity.architecture != "x86_64" || !strings.HasPrefix(version, "v5.") {
+			return nil, nativePackageHeaderIdentity{}, errors.New("APK managed recovery hook requires an exact v5 AMD64 product identity")
+		}
+		// In this profile APK only owns the source. Any shared directory
+		// claim can remove or change an administrator's original inode.
+		for _, name := range []string{"etc", "etc/apk", "etc/apk/commit_hooks.d", apkRecoveryHookInstalledPath} {
+			if seen["apk-data:"+name] {
+				return nil, nativePackageHeaderIdentity{}, errors.New("APK hook source profile claims the shared hook namespace")
+			}
+			delete(required, name)
+		}
+		delete(files, apkRecoveryHookInstalledPath)
+		required["usr/lib"], required["usr/lib/syswarden"] = 0755, 0755
+		files[nativeCronWriterPath] = 0600
 	}
 	for name := range controls {
 		if !seen["apk-control:"+name] {
@@ -145,6 +205,12 @@ func readAPKTransitionInventory(ctx context.Context, file *os.File) ([]apkTransi
 			return nil, nativePackageHeaderIdentity{}, errors.New("APK transition native member checksum disagrees with its bytes")
 		}
 		members[index].SHA256 = hex.EncodeToString(digests[index].Sum(nil))
+		if members[index].Path == apkRecoveryHookSourcePath && members[index].SHA256 != APKRecoveryHookSHA256() {
+			return nil, nativePackageHeaderIdentity{}, errors.New("APK managed hook source differs from its compiled implementation")
+		}
+		if members[index].Path == nativeCronWriterPath && members[index].SHA256 != apkTransitionDigest([]byte(nativeCronWriterContent)) {
+			return nil, nativePackageHeaderIdentity{}, errors.New("APK cron writer lock content differs")
+		}
 	}
 	sort.Slice(members, func(i, j int) bool {
 		return members[i].Stream+":"+members[i].Path < members[j].Stream+":"+members[j].Path

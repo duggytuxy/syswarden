@@ -1,7 +1,7 @@
 # Verified product removal
 
 Status: published in v4.10.4 after protected Patch IVV and independent public
-asset verification. The [publication record](../releases/v4.10.4/README.md)
+asset verification. The [publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.4/README.md)
 defines the accepted scope. This reference describes code boundaries; use the
 [canonical recovery guide](https://syswarden.io/docs/historical-recovery/)
 for operator steps.
@@ -226,7 +226,7 @@ rules. The description and evidence must remain private regular files in a
 private directory under `/root`.
 
 This is an operator-reviewed origin claim, not a historical writer receipt.
-Confirm that the captures are original, that SysWarden was the only writer in
+Confirm that the captures are original, that SYSwarden was the only writer in
 the recorded generation interval, and that all retained rules belong to the
 administrator or another application. Do not manufacture missing observations
 from the current ruleset. Applying requires `--apply`, the exact
@@ -299,7 +299,7 @@ persistent-source, integration and service removal checks.
 
 ## Administrator configuration retention
 
-The documented `99-user.toml` override remains administrator-owned. Additional
+An operator-supplied `99-user.toml` remains administrator-owned. Additional
 customized modular configuration has an explicit recovery inventory:
 
 ```sh
@@ -314,7 +314,9 @@ The output contains paths, metadata and hashes, without configuration contents.
 
 After confirming that every listed file is administrator configuration to keep,
 apply the exact digest printed by inspection using the same flag with `--apply`
-and `--plan-sha256`. Then repeat the original uninstall, remove or purge command.
+and `--plan-sha256`. For standalone removal, repeat the original uninstall.
+For native removal, check whether the package manager still registers the
+original package before retrying the operation.
 The decision preserves bytes, permissions and inodes at the original paths. It
 grants no deletion authority and does not classify neighboring files.
 
@@ -326,10 +328,341 @@ be distinguished from an active product installation; they do not load rules or
 start services. Flat legacy configuration and arbitrary directory contents are
 outside this modular retention route.
 
+On Alpine, inspect the output of both `pre-deinstall` and `post-deinstall`.
+Check the installed name with `apk info -e syswarden` or
+`apk info -e syswarden-base`. APK can return success and unregister a package
+even when both scripts fail. A second `apk del` for an unregistered package
+cannot replay those scripts. Preserve the removal barrier, transaction
+receipts and the original private payload copy. Verify that copy against its
+authenticated package before using its CLI to inspect outstanding recovery.
+For a fresh Alpine installation with an applied policy, the installed recovery
+hook checks an explicit, single-name `apk del syswarden-base` or
+`apk del syswarden` request, including `--purge`. An APK v1 fresh launcher
+receipt binds the installed payload, native registration and launcher parents.
+Its first observation occurs after package extraction. It cannot establish
+whether `/etc/apk/commit_hooks.d` already existed before APK registered it.
+The hook refuses this direct erasure before the native package changes. Keep
+the registered installation and administrator configuration in place. This
+refusal leaves removal pending.
+
+This check recognizes the installed native APK parent, its database lock and
+the selected registration. The supported global options are `--no-cache`,
+`--no-network` and `--repositories-file /dev/null`. Indirect dependency
+removals, other argument forms, transactions without commit hooks and other
+package managers fall outside this prevention evidence. The commit hook does
+not receive the solver's complete transaction. Future fresh enrollment needs
+the original protected directory generation and prior registration inventory
+before the first package member is unpacked. An older receipt cannot supply
+that history.
+
+For a historical APK upgrade, the older recovery CLI can refuse inspection with
+`APK terminal has unknown or unresolved evidence` after the native package
+has already gone. Keep the original journal and private archive. A matching
+filename, a copied executable or a newly installed CLI does not supply the
+original package authority. Do not remove the retirement receipt to get past
+that refusal.
+
+APK can also remove the pre-existing empty `/etc/apk/commit_hooks.d` after
+erasing its last registered hook. Older recovery executables can then report
+`APK launcher lifecycle ancestry is unsafe`. Keep the shared directory's loss
+as a separate outstanding item. Recreating the name cannot restore the original
+inode. To review administrator TOML in this case, the retained CLI must support
+verification of the closed inactive historical upgrade, the original gate
+retirement, the surviving ancestors and the exact package and World changes.
+Another hook or registered claimant, a substituted directory, or an incomplete
+journal prevents this recovery. Only the explicit configuration-retention
+approval can publish the preservation decision.
+
+A configuration-retention decision preserves the reviewed administrator files.
+On candidates with the separate barrier-disposition command, use the executable
+in the original private archive to inspect the remaining barrier.
+
+```sh
+"$retained_cli" recover-removal archive-apk-removal-barrier
+```
+
+Check the exact directories listed for preservation, the existing TOML
+decision digests and the current configuration digest. To approve only this
+disposition, repeat the same command with `--approve` and the printed lowercase
+SHA-256. The command preserves each listed directory at its original location.
+It moves only the verified original removal marker to the protected recovery
+archive on the same filesystem. A changed file, competing name or unknown
+runtime producer requires separate review. An interrupted operation can be
+inspected with the same command and resumed with its original approval.
+A `closed` result rechecks the archived inode, its approval, the native package
+state, the retained directories, the disabled product services, schedules and
+firewall state. The shared Cronie service can remain stopped. The recovery CLI
+checks the root crontab and the protected scheduling directory for product
+entries, transaction records and the package writer lock. It leaves the
+administrator's scheduler in its existing state. Recheck after reboot and
+verify unrelated protections.
+Retain the private approval, closure and original marker along with the
+existing backup. An older archived executable cannot gain this capability by
+copying a different CLI into the archive.
+
+The remaining product paths and unrelated protection still need independent
+verification after reload and reboot. See the
+[Alpine recovery procedure](../v5/MINIMAL_NATIVE_INSTALL.md#apk-recovery-before-native-erasure).
+
+### Archive three empty directories from the original Alpine installation
+
+The v4.10.4 pre-install script creates missing directories and accepts existing
+ones. An administrator can create a directory during the same installation.
+Recovery requires an independent observation of the successful installer
+syscall for each original directory. Keep all three at their original names
+if any creation is ambiguous, including when only snapshots, a transcript
+and timestamps survive. The earlier marker approval preserves six directory
+identities. This operation requires a separate approval.
+
+Use the original retained CLI from a package that includes
+`archive-apk-source-directories`. Keep the original marker, its closure, the
+launcher retirement, and all configuration-retention decisions together.
+An older archived CLI cannot be replaced with a different binary. Keep its
+unresolved directories in place.
+
+Expose independently verified ext4 backups from immediately before and after
+the historical installation as separate read-only block devices. Mount each
+with `ro,noload,nodev,nosuid,noexec`. Both filesystems and the live root must
+come from the same ext4 volume. Supply their complete block device SHA-256
+values and the original successful offline APK installation transcript inside
+the after backup. Both original databases, the installed source script, and
+the directory generations must agree with the historical upgrade and the live
+archive. Each directory must have been born after the original transcript was
+opened and before APK committed its new database.
+
+The supported witness uses a dedicated Ed25519 public key enrolled before
+installation at `/etc/apk-source-directory-witness.pub` (root-owned mode
+0644, one standard-base64 public key and a final newline). Both backups must
+retain that same file generation. The independent observer keeps its signing
+key outside the observed system. Supply its protected root-owned mode 0600
+evidence envelope. Its canonical JSON contains `payload` and
+`ed25519_signature` as base64 byte strings. The signature covers the original
+payload bytes in the `syswarden-apk-independent-kernel-installation/v1`
+format, including both image digests, the filesystem UUID, the original APK
+path and digest, and the installation transcript digest. The after backup
+must still contain the original signed x86_64 v4.10.4 APK at that path.
+
+The observer must retain loss-free Linux audit records for the installation
+and fanotify records for creations on the target filesystem. These must
+identify the original APK process, the measured pre-install executable opened
+by that process and executed by its child, and the successful BusyBox
+`mkdir -p` for each exact path. Each independent creation notification must
+agree on the creator thread and the ext4 handles of the parent and new
+directory. A statement approving three pathnames, signing a reconstruction,
+or adding a witness key after installation cannot establish these facts.
+
+```sh
+"$retained_cli" recover-removal archive-apk-source-directories \
+  --execution-sha256 "$EXECUTION_SHA256" \
+  --before-root /mnt/before --before-sha256 "$BEFORE_SHA256" \
+  --after-root /mnt/after --after-sha256 "$AFTER_SHA256" \
+  --installation-log "$ORIGINAL_LOG_PATH" \
+  --witness "$INDEPENDENT_INSTALLATION_WITNESS"
+```
+
+Review the three empty directories, the private destinations, the retained
+configuration and the original closure digest. Repeat the command with
+`--approve "$PLAN_SHA256"` to move the original `/etc/syswarden/lists`,
+`/etc/syswarden/tls` and `/var/lib/syswarden` directories into the protected
+recovery archive on the same filesystem. The three TOML parent directories
+remain at their original names. A replacement, a new member or a competing
+package claim requires a separate review. Following interruption, inspect
+with the same executable, both original backups and the signed witness,
+then reapply the same approval. After a cold restart, check the `closed` stage, the absence of the
+three active names, the unchanged retained configuration and independent
+services and firewall protection. Identify the three archived empty
+directories as private recovery backups.
+
+### Administrator Bash completion at the historical Debian path
+
+A site can own `/etc/bash_completion.d/syswarden` through an existing local
+dpkg diversion. Check its owner with
+`dpkg-divert --listpackage /etc/bash_completion.d/syswarden` and its destination
+with `dpkg-divert --truename /etc/bash_completion.d/syswarden`. The supported
+profile requires the owner `LOCAL`, an absent destination directly under
+`/etc`, and a regular, singly linked root-owned completion. The supported
+definition is one literal Bash `complete -W 'words' command` registration for
+an independent command. The review checks the directory, original file
+generation and contents, and the selected local diversion in its protected database directory. Other
+packages may update unrelated records between observations.
+
+Run `sudo syswarden config activate` to inspect the plan. Verify the displayed
+file and diversion fingerprints, then use
+`sudo syswarden config activate --approve-plan <displayed-sha256>`.
+A completed approval for this exact declaration allows an original Debian
+package removal to retain the file at the same name. An unchanged reload can
+reuse the approval. A changed declaration requires a new installation plan
+and an explicit approval. Verify the site's registration in a fresh Bash
+session after removal and reboot with `complete -p <command>`.
+
+For an unregistered standalone installation on Debian, the same applied
+declaration can preserve the same file during `sudo syswarden uninstall`.
+The executable verifies that no native manager registers either product
+identity. Before stopping managed services, it records a bounded receipt for the original approval
+and application on the existing private removal barrier and synchronizes
+that barrier. The receipt binds both original files and their exact bytes, the approved
+plan digest and the selected local declaration. It also binds
+the barrier's filesystem handle and birth time. It remains available for
+checking the diversion and completion after the live activation store has
+been retired. Finalization removes the barrier and its record together.
+
+The barrier filesystem must support stable file handles, birth times and a
+user attribute of at most 1 KiB regardless of the approved plan size. If recording fails,
+preserve the barrier, executable, approval and administrator configuration.
+A copy of an issued receipt cannot authorize another inode. Issuing a receipt
+on an unmarked active barrier requires both live original activation records,
+their successful application, the current independent declaration and standalone
+authority. Once those records have retired, only the previously issued receipt
+on its original barrier can authorize continuation.
+
+The final step seals the same barrier after the payload and launchers have
+retired and the state directory contains only that barrier. The seal binds the
+receipt and the generations of the marker, the state directory and its parent.
+If interrupted after the marker moves to its finalizing name, invoke
+`uninstall` from a verified independent copy of the exact standalone executable.
+The command checks the original decision and completes that final step. Keep
+both names and any residual state available for investigation if it refuses.
+
+A file without an independent declaration, an older receipt without a
+preservation decision, an occupied destination, or an indirect shell program
+still requires operator review. Keep the original source and the private
+removal state. If site configuration history independently attributes the
+file to the administrator, the administrator can move it to an unused
+site-specific name in the Bash compatibility directory, after checking the
+site's consumers for references to the original name. Preserve the file's
+inode, ownership, permissions and bytes on the same filesystem. Confirm the
+registration in a fresh Bash session before retrying the original package
+operation. Where a consumer needs the original name, retain the file there
+and keep recovery open. Creating a diversion solely to pass cleanup would
+supply no evidence about the file's original owner.
+
+## Dedicated configuration volume without creation evidence
+
+A fresh installation may put the seven default TOML files on a filesystem that
+cannot provide the original file handles or user attributes needed to identify
+the generated override. Removal can then report that it cannot authenticate the
+user file against its original migration master. Keep the files and their
+backing storage. An identical template, a recreated attribute, or an operator
+retention approval cannot establish the missing creation history.
+
+An administrator can retire a volume dedicated exclusively to
+`/etc/syswarden/config` by preserving the **whole original volume** in private
+offline storage. This is a manual storage decision. It applies only after
+confirming that the configuration and its attachment can be taken out of service
+without affecting any independent consumer. A shared volume, an unexpected file,
+an unreviewed migration or removal journal, or an unidentified writer requires
+separate recovery. Leave the mounted configuration in place in those cases.
+
+1. Identify the exact mount with
+   `findmnt --mountpoint /etc/syswarden/config`. Record the backing volume or
+   loop image, filesystem, options, boot attachment and original mountpoint.
+   Check other mounts of the same filesystem, descendant mounts and services
+   that read or write it. Confirm continued unrelated protection before
+   changing the attachment. Use an independent maintenance environment if
+   ordinary service or package activity could change the configuration while
+   it is being inventoried.
+2. Record a private inventory of the root directory, its `modules` directory,
+   `config.toml` and the six modules `00-core.toml`, `10-network.toml`,
+   `20-security.toml`, `30-waap.toml`, `40-integrations.toml` and
+   `99-user.toml`. Check every directory entry, including hidden names.
+   Require seven root-owned regular files, each at most 256 KiB, with one
+   link and mode 0600 or 0640. Verify both directories contain only these
+   known entries and have no nested mounts. Record each file's inode, owner, group, mode,
+   size, modification time and SHA-256 privately. Review the actual settings
+   for dependence by administrators or other applications. If the inventory
+   differs, preserve it for separate review.
+3. With the exclusive volume quiesced, retain its original backing storage and
+   a verified volume image or storage snapshot under administrator control
+   outside the product's live
+   paths. Read back the inventory independently from private read-only storage.
+   Deactivate only its confirmed attachment to the product mountpoint and its
+   corresponding boot configuration. Use a normal unmount. A busy volume
+   requires investigation. Verify the volume is detached and the
+   original underlying configuration directory is empty, including hidden
+   entries. Preserve and review anything exposed underneath. Keep the original
+   storage inactive and record how to retrieve it without reattaching it to the
+   product.
+4. Retry the original standalone uninstall, package remove or purge command.
+   Keep existing ownership records and any removal journal. The normal entry
+   point rechecks admission, including the exposed directory. Verify native
+   registration, remaining product components, the archived inventory and
+   unrelated protections after service reload and reboot. Report the archive
+   separately as inactive recovery data. Preservation alone leaves the
+   uninstall incomplete.
+
+## Historical SELinux compiler workspaces
+
+An interrupted historical service start can leave policy compiler inputs and
+outputs on disk. A name, a matching policy template or a matching compiled
+module alone cannot identify who created a directory. Preserve it while checking
+the complete tree, the historical installation and the active SELinux module
+store. Treat an extracted baseline policy as a distinct file in the inventory.
+
+An administrator who decides to keep a specific inactive workspace can move
+the complete original directory into private storage on the same persistent
+filesystem. First verify that the service has stopped, no other consumer relies
+on the path, all entries have been inventoried, and the destination is private
+and unused. Record contents, inode identities, links, permissions and extended
+attributes. Use a same-filesystem rename that refuses to replace an existing
+destination. A separate mount, a live writer or a changed entry requires a
+fresh review. Leave the installed SELinux policy store in place.
+
+Read back the archive, verify that the old path stays absent, and check the
+active policy and independent services and traffic after reload and reboot.
+Record the archive as an explicit administrator retention decision for that
+one workspace. Other workspaces and removal entry points need their own review.
+
 ## Inactive legacy configuration backups
 
-This route is available in v4.10.4 and passed signed-package testing and
-protected Patch IVV. It is not available in the older v4.10.3 CLI.
+### Recover the original Debian v4.10.4 modular migration
+
+The prospective full Debian package can review seven operator selections from
+the original flat input after a verified v4.10.4 update and exact repair.
+Keep both independently verified backups of the same installation. The first
+must precede migration and the second must contain the original installation
+transcript and its published configuration. Expose each ext4 filesystem on a
+separate read-only block device. Mount with `ro,noload,nodev,nosuid,noexec`.
+Use the independent SHA-256 of each complete block device. The installed CLI
+also reads the matching live ext4 volume and its closed native transactions.
+
+Run `sudo syswarden prepare-package-removal` to quiesce managed writers.
+Preserve the removal barrier. A request to review the historical configuration
+can occur after the barrier has been established. Use the root-relative path
+of the original publication log within the after backup.
+
+```sh
+sudo syswarden recover-removal deb historical-config \
+  --before-root /mnt/before --before-sha256 "$BEFORE_SHA256" \
+  --after-root /mnt/after --after-sha256 "$AFTER_SHA256" \
+  --publication-log "$ORIGINAL_LOG_PATH"
+```
+
+Check that the two image digests match your originals. The plan archives exactly
+`00-core.toml`, `30-waap.toml`, `40-integrations.toml` and the originally empty
+`99-user.toml` when the backup proves its creation. It preserves
+`10-network.toml`, `20-security.toml` and `/opt/syswarden/syswarden-auto.conf.bak`
+at their original paths. Review all seven paths before repeating the same
+command with `--approve "$PLAN_SHA256"`. The command reports its private archive
+path beneath `/var/backups`. Following interruption, supply the same backups
+and exact approval again. Generic operator configuration review and approval
+resume after all four originals are archived and the two retained modules have
+a durable decision. If power failed before the new archive directory
+acquired a recorded generation, review reports any already occupied candidate
+paths. Their ownership remains unknown. Recovery leaves them in place and
+uses a freshly created directory for the four originals. Conflicting
+administrator decisions, unrecognized input, changed file generations or
+missing publication evidence require a separate review. Keep all originals
+when a check fails.
+
+After successful archival, the historical command records the retention
+decision for the two original operator modules. You can inspect that decision
+with `sudo syswarden recover-removal --retain-operator-config`. Retry the
+original Debian removal operation.
+
+### Archive one inactive legacy flat backup
+
+Single-file archival is available in v4.10.4 and passed signed-package testing
+and protected Patch IVV. The v4.10.3 CLI predates this command.
 
 A migrated flat configuration can leave a private `.bak` or `.migrated` file
 under `/opt/syswarden`. A familiar name does not establish product ownership.
@@ -450,6 +783,24 @@ evidence is not rewritten on retry. This route requires native validation of
 uninstall, remove and purge separately, including shared reload and a real host
 reboot, before it is accepted as release coverage.
 
+## Candidate hardening rollback with an occupied path
+
+If hardening rollback finds a newly created file, enablement link or directory
+at the path it needs to restore, the v5 candidate keeps that entry active and
+reports both the live path and the retained quarantine. A retry of the same
+rollback refuses while its target-specific quarantine exists, including when
+the active name was subsequently removed. Each CIS policy keeps its existing
+fixed quarantine name and its separate recovery checks.
+
+Record the paths, types, owners, contents or link targets and inodes of both
+entries before deciding which configuration should remain active. For a
+directory, inventory its children and users too. Keep a verified private copy
+before resolving the conflict, and recheck the effective policy or timer before
+retrying. Earlier generic rollbacks used random quarantine names that do not
+identify the original target. Leave such entries intact until independent
+records establish their origin and purpose. The new per-target retry check
+cannot identify these older entries.
+
 ## Explicit recovery limits
 
 The following states remain refused and require additional bounded recovery
@@ -489,30 +840,3 @@ independent installation and record all of the following:
 An isolated container restart is useful integration evidence. It does not
 replace the final hardened-host reboot. Component tests, native rehearsal and
 protected Patch IVV must each retain their actual scope and candidate identity.
-
-## Optional RPM runtime preparation and retry
-
-The explicit package-owned RHEL profile uses two phases: `syswarden uninstall`
-retires runtime state, then the native package manager erases its payload.
-The runtime entry point first verifies the exact installed profile, RPM
-ownership, immutable payload and service state. It leaves the package-owned
-binaries, launchers and completion file for RPM. Standard native packages
-continue to require their package manager for removal.
-
-Archival preserves the original list, log and UI directory inodes in private
-recovery storage. During removal only, the verifier can recognize the absence
-of those three exact RPM-owned directories under a valid removal barrier.
-It can also recover an empty root-owned `0700` skeleton after an interrupted
-creation. It rejects every other RPM verification deviation. Before authorizing
-erase it restores empty `0750` directories through pinned parent descriptors,
-independently of a restrictive caller umask. Activation still requires the
-complete installed directory tree.
-
-The documented operator module and explicitly retained TOML files remain at
-their original paths. Runtime preparation and the RPM PREUN and POSTUN helpers
-validate the same bounded retention authority. Later administrator edits do
-not authorize deletion. Unknown entries, unsafe metadata and altered retention
-records prevent finalization and preserve the recovery boundary. Empty product
-directories are removed after payload erase; directories needed by retained
-administrator configuration remain. The package helpers never execute a
-SysWarden product binary.

@@ -11,6 +11,11 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+# New PR revisions supersede older analyses. Each trusted run and rerun has its own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.run_attempt }}-${{ github.run_attempt == '1' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 permissions:
   contents: read
 
@@ -18,7 +23,7 @@ jobs:
   hygiene:
     name: Code Hygiene
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,14 +39,15 @@ jobs:
             --output "${RUNNER_TEMP}/hygiene-repository-state.json"
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: |
             go.work.sum
             src/core/syswarden-cli/go.sum
             src/core/syswarden-core/go.sum
             src/core/syswarden-tui/go.sum
+            scripts/gosecscan/go.sum
 
       - name: Install pinned firewall sandbox
         env:
@@ -182,7 +188,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -d '' -t go_files < <(
-            find src/core scripts/versionctl \
+            find src/core scripts/versionctl scripts/gosecscan \
               -type f -name '*.go' -print0 | sort -z
           )
           test "${#go_files[@]}" -gt 0
@@ -269,7 +275,12 @@ jobs:
               echo "Running fresh functional tests for ${module}"
               time go test -count=1 -timeout=20m -mod=readonly ./...
               echo "Running fresh race tests for ${module}"
-              time go test -count=1 -timeout=20m -race -mod=readonly ./...
+              race_timeout=20m
+              if [[ "${module}" == "src/core/syswarden-cli" ]]; then
+                # The complete CLI race suite includes long process-custody scenarios.
+                race_timeout=40m
+              fi
+              time go test -count=1 -timeout="${race_timeout}" -race -mod=readonly ./...
               echo "Running vet for ${module}"
               time go vet -mod=readonly ./...
             )
@@ -284,6 +295,16 @@ jobs:
             echo "Running vet for scripts/versionctl"
             time go vet -mod=readonly ./...
           )
+
+      - name: Test complete-package security scanner
+        shell: bash
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          cd scripts/gosecscan
+          go test -count=1 -timeout=5m -race -mod=readonly ./...
+          go vet -mod=readonly ./...
 
       - name: Run bounded parser and network fuzz campaigns
         shell: bash
@@ -349,12 +370,17 @@ jobs:
         run: |
           set -euo pipefail
           go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
-          golangci-lint run \
+          # Loading the three modules can exceed the one-minute default on two workers.
+          golangci-lint run --timeout=10m \
             ./src/core/syswarden-cli/... \
             ./src/core/syswarden-core/... \
             ./src/core/syswarden-tui/...
           (
             cd scripts/versionctl
+            GOWORK=off golangci-lint run ./...
+          )
+          (
+            cd scripts/gosecscan
             GOWORK=off golangci-lint run ./...
           )
 
@@ -367,6 +393,7 @@ jobs:
           govulncheck -C ./src/core/syswarden-core ./...
           govulncheck -C ./src/core/syswarden-tui ./...
           GOWORK=off govulncheck -C ./scripts/versionctl ./...
+          GOWORK=off govulncheck -C ./scripts/gosecscan ./...
 
       - name: Prove hygiene did not mutate candidate repository state
         if: always()
@@ -414,16 +441,21 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: false
 
-      - name: Install pinned gosec
+      - name: Build complete-package scanner with pinned gosec rules
         shell: bash
         run: |
           set -euo pipefail
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.28.0
+          (
+            cd scripts/gosecscan
+            GOWORK=off go build -mod=readonly -trimpath \
+              -o "${RUNNER_TEMP}/gosecscan" .
+          )
+          go version -m "${RUNNER_TEMP}/gosecscan"
 
       - name: Scan module and enforce reviewed baseline
         shell: bash
@@ -440,61 +472,50 @@ jobs:
             python3 scripts/ci/security_gate.py base-ref \
               --raw "${RAW_BASE_REF}" --act "${ACT:-false}")"
           report="${RUNNER_TEMP}/gosec-${SCAN}.json"
+          sarif="${RUNNER_TEMP}/gosec-${SCAN}.sarif"
           diagnostics="${RUNNER_TEMP}/gosec-${SCAN}.log"
-          target="./..."
           if [[ "${MODULE}" == "scripts/versionctl" ]]; then
             export GOWORK=off
-            target="."
           fi
-          (
-            cd "${MODULE}"
-            gosec -tests -no-fail -fmt=json -out="${report}" "${target}" \
-              2>"${diagnostics}"
-          )
+          "${RUNNER_TEMP}/gosecscan" -dir "${MODULE}" \
+            -fmt=json -out="${report}" -sarif-out="${sarif}" 2>"${diagnostics}"
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/security_gate.py gosec-log \
             --log "${diagnostics}"
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/security_gate.py gosec \
             --report "${report}" \
             --baseline .github/baselines/gosec.json \
             --scan "${SCAN}" \
-            --tool-binary "$(command -v gosec)" \
+            --tool-binary "${RUNNER_TEMP}/gosecscan" \
             --base-ref "${base_ref}" \
             --goos "${GOOS}" \
             --goarch "${GOARCH}" \
             --cgo-enabled "${CGO_ENABLED}" \
             --module "${MODULE}" \
             --diagnostic-log "${diagnostics}"
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/sarif_gate.py \
+            --report "${sarif}" \
+            --json-report "${report}" \
+            --module "${MODULE}"
           cp "${report}" "gosec-${SCAN}.json"
+          cp "${sarif}" "gosec-${SCAN}.sarif"
 
-      - name: Create gosec SARIF report
+      - name: Require complete zero-finding scanner self-analysis
+        if: ${{ matrix.scan == 'linux-versionctl' }}
         shell: bash
         env:
-          SCAN: ${{ matrix.scan }}
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: ${{ matrix.cgo_enabled }}
-          MODULE: ${{ matrix.module }}
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
         run: |
           set -euo pipefail
-          diagnostics="${RUNNER_TEMP}/gosec-${SCAN}-sarif.log"
-          target="./..."
-          if [[ "${MODULE}" == "scripts/versionctl" ]]; then
-            export GOWORK=off
-            target="."
-          fi
-          (
-            cd "${MODULE}"
-            gosec -tests -no-fail -fmt=sarif \
-              -out="${GITHUB_WORKSPACE}/gosec-${SCAN}.sarif" "${target}" \
-              2>"${diagnostics}"
-          )
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/security_gate.py gosec-log \
-            --log "${diagnostics}"
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/sarif_gate.py \
-            --report "gosec-${SCAN}.sarif" \
-            --json-report "gosec-${SCAN}.json" \
-            --module "${MODULE}"
-          test -s "gosec-${SCAN}.sarif"
+          report="${RUNNER_TEMP}/gosec-adapter.json"
+          diagnostics="${RUNNER_TEMP}/gosec-adapter.log"
+          "${RUNNER_TEMP}/gosecscan" -dir scripts/gosecscan \
+            -fmt=json -out="${report}" 2>"${diagnostics}"
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/security_gate.py gosec-self \
+            --report "${report}" --diagnostic-log "${diagnostics}" \
+            --tool-binary "${RUNNER_TEMP}/gosecscan"
 
       - name: Upload gosec report artifact
         if: ${{ !github.event.act }}
@@ -532,9 +553,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: false
 
       - name: Install pinned Gitleaks
@@ -728,9 +749,9 @@ jobs:
             --output "${RUNNER_TEMP}/repository-state.json"
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
 
       - name: Setup pinned PowerShell 7.6.4
         shell: bash
@@ -840,31 +861,31 @@ jobs:
           done
 
       - name: Upload gosec SARIF (linux-cli)
-        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: security-evidence/gosec-linux-cli.sarif
           category: gosec-linux-cli
 
       - name: Upload gosec SARIF (linux-core)
-        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: security-evidence/gosec-linux-core.sarif
           category: gosec-linux-core
 
       - name: Upload gosec SARIF (linux-tui)
-        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: security-evidence/gosec-linux-tui.sarif
           category: gosec-linux-tui
 
       - name: Upload gosec SARIF (linux-versionctl)
-        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: security-evidence/gosec-linux-versionctl.sarif
           category: gosec-linux-versionctl
 
       - name: Upload Trivy SARIF
-        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-evidence/trivy-results.sarif
           category: trivy

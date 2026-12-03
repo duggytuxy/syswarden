@@ -1,5 +1,5 @@
 // Command update_manifest generates and verifies the deterministic, detached-
-// signed manifest consumed by the SysWarden in-place updater.
+// signed manifest consumed by the SYSwarden in-place updater.
 //
 // The PKCS#8 Ed25519 private-key PEM is accepted only through the protected
 // SYSWARDEN_UPDATE_ED25519_PRIVATE_KEY environment variable. It is never an
@@ -111,25 +111,25 @@ func manifestIdentitiesForVersion(tag string) ([]artifactIdentity, error) {
 
 func parseVersion(raw string) (semanticVersion, error) {
 	if len(raw) < len("v1.00.0") || raw[0] != 'v' {
-		return semanticVersion{}, fmt.Errorf("invalid SysWarden version %q", raw)
+		return semanticVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	parts := strings.Split(raw[1:], ".")
 	if len(parts) != 3 || parts[0] == "" || len(parts[1]) != 2 || parts[2] == "" {
-		return semanticVersion{}, fmt.Errorf("invalid SysWarden version %q", raw)
+		return semanticVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	if (len(parts[0]) > 1 && parts[0][0] == '0') || (len(parts[2]) > 1 && parts[2][0] == '0') {
-		return semanticVersion{}, fmt.Errorf("invalid SysWarden version %q", raw)
+		return semanticVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	values := make([]int64, 3)
 	for index, part := range parts {
 		for _, character := range part {
 			if character < '0' || character > '9' {
-				return semanticVersion{}, fmt.Errorf("invalid SysWarden version %q", raw)
+				return semanticVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 			}
 		}
 		value, err := strconv.ParseInt(part, 10, 31)
 		if err != nil {
-			return semanticVersion{}, fmt.Errorf("invalid SysWarden version %q", raw)
+			return semanticVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 		}
 		values[index] = value
 	}

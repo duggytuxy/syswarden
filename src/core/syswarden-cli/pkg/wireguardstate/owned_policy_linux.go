@@ -28,10 +28,13 @@ type OwnedPolicySnapshot struct {
 // predecessors are refused. Original receipts and private backups stay intact.
 func InspectOwnedPolicy(root string, uid, gid uint32) (OwnedPolicySnapshot, error) {
 	var result OwnedPolicySnapshot
+	if err := refusePendingPolicyFiles(root); err != nil {
+		return result, err
+	}
 	if err := policyOtherTransactionsAbsent(root); err != nil {
 		return result, err
 	}
-	inventory, err := Inspect(root)
+	inventory, err := inspectInventory(root)
 	if err != nil {
 		return result, err
 	}
@@ -69,7 +72,7 @@ func InspectOwnedPolicy(root string, uid, gid uint32) (OwnedPolicySnapshot, erro
 		return result, err
 	}
 	if receipt != nil {
-		previous, err := InspectLegacyMigration(root, uid, gid)
+		previous, err := inspectLegacyMigrationFiles(root, uid, gid)
 		if err != nil || !previous.Completed() || !reflect.DeepEqual(previous.Receipt, receipt) {
 			return result, errors.Join(fmt.Errorf("owned policy predecessor evidence is incomplete or changed"), err)
 		}
@@ -95,7 +98,7 @@ func InspectOwnedPolicy(root string, uid, gid uint32) (OwnedPolicySnapshot, erro
 	if err != nil || !reflect.DeepEqual(receipt, againReceipt) {
 		return result, errors.Join(fmt.Errorf("owned WireGuard predecessor changed during assessment"), err)
 	}
-	againInventory, err := Inspect(root)
+	againInventory, err := inspectInventory(root)
 	if err != nil || !reflect.DeepEqual(inventory, againInventory) {
 		return result, errors.Join(fmt.Errorf("owned WireGuard transaction inventory changed during assessment"), err)
 	}

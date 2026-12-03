@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed documentation contract checks for SysWarden.
+"""Fail-closed documentation contract checks for SYSwarden.
 
 The repository README and embedded manual are always checked. A separate wiki
 checkout can be supplied explicitly for the maintainer-controlled local gate.
@@ -697,53 +697,6 @@ def markdown_section(text: str, heading: str) -> str:
     return text[body_start + 1 : body_start + 1 + next_heading.start()]
 
 
-def documented_command_inventory(section: str) -> set[str]:
-    """Extract only inventory entries, not commands mentioned in prose."""
-
-    commands: set[str] = set()
-    fenced_entry = re.compile(r"^([a-z][a-z0-9-]+)(?:[ \t]{2,}\S.*)?$")
-    table_entry = re.compile(r"`([a-z][a-z0-9-]+)`|\b([a-z][a-z0-9-]+)\b")
-    in_fence = False
-    for line in section.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            match = fenced_entry.fullmatch(line)
-            if match is not None:
-                commands.add(match.group(1))
-            continue
-        if not stripped.startswith("|") or not stripped.endswith("|"):
-            continue
-        first_cell = stripped[1:-1].split("|", 1)[0].strip()
-        if not first_cell or first_cell.casefold() == "command" or re.fullmatch(
-            r":?-{3,}:?", first_cell
-        ):
-            continue
-        for token in table_entry.finditer(first_cell):
-            commands.add(token.group(1) or token.group(2))
-    return commands
-
-
-def validate_command_inventory(
-    text: str, heading: str, expected: set[str], label: str
-) -> list[str]:
-    try:
-        section = markdown_section(text, heading)
-    except DocumentationGateError as exc:
-        return [f"{label}: {exc}"]
-    actual = documented_command_inventory(section)
-    missing = expected - actual
-    unexpected = actual - expected
-    if missing or unexpected:
-        return [
-            f"{label}: command inventory mismatch; "
-            f"missing={sorted(missing)}, unexpected={sorted(unexpected)}"
-        ]
-    return []
-
-
 def markdown_table(text: str, heading: str) -> tuple[list[str], list[list[str]]]:
     """Return the first Markdown table in a level-two section."""
 
@@ -781,6 +734,59 @@ def markdown_table(text: str, heading: str) -> tuple[list[str], list[list[str]]]
             f"missing populated Markdown table below section {heading!r}"
         )
     return header, rows
+
+
+def validate_deployment_tutorial_cli(
+    text: str, repo_root: Path, sources: object, baseline_version: str
+) -> list[str]:
+    """Check stable and candidate rows against the exact snapshots named by the tutorial."""
+    label = "wiki/Deployment-Tutorial.md"
+    if not isinstance(sources, dict) or set(sources) != {"baseline", "candidate"}:
+        return [f"{label}: both reviewed CLI source records are required"]
+    snapshots: dict[str, set[str]] = {}
+    for role, pin in sources.items():
+        if not isinstance(pin, dict):
+            return [f"{label}: invalid {role} CLI source record"]
+        version, commit, digest = (pin.get(key) for key in ("version", "commit", "sha256"))
+        if not (isinstance(version, str) and VERSION_RE.fullmatch(version)
+                and isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)
+                and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            return [f"{label}: invalid {role} CLI source coordinates"]
+        if role == "baseline" and version != baseline_version:
+            return [f"{label}: CLI baseline differs from the reviewed operational version"]
+        try:
+            raw = subprocess.check_output(
+                ["git", "-C", str(repo_root), "show", f"{commit}:testdata/contracts/cli-command-tree.json"],
+                stderr=subprocess.PIPE,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return [f"{label}: missing {role} CLI snapshot at {commit}"]
+        if hashlib.sha256(raw).hexdigest() != digest:
+            return [f"{label}: {role} CLI snapshot digest differs from the reviewed source"]
+        snapshots[role] = snapshot_command_names(json.loads(raw)) - COBRA_UTILITY_COMMANDS
+
+    heading = "11. Command inventory"
+    try:
+        section = normalized(markdown_section(text, heading))
+        header, rows = markdown_table(text, heading)
+    except DocumentationGateError as exc:
+        return [f"{label}: {exc}"]
+    candidate = sources["candidate"]
+    reference = f"version-specific {candidate['version']} source at commit `{candidate['commit']}`"
+    if reference not in section or header != ["Command", "Purpose"]:
+        return [f"{label}: missing reviewed candidate reference or command table header"]
+    actual: dict[str, str] = {}
+    for name, purpose in rows:
+        match = re.fullmatch(r"`([a-z][a-z0-9-]+)`", name)
+        if match is None or match[1] in actual:
+            return [f"{label}: invalid or duplicate command row {name!r}"]
+        actual[match[1]] = "candidate" if purpose.casefold().startswith("source candidate only:") else "baseline"
+    expected = dict.fromkeys(snapshots["candidate"] - snapshots["baseline"], "candidate")
+    expected.update(dict.fromkeys(snapshots["baseline"], "baseline"))
+    if actual != expected:
+        changed = sorted(name for name in actual.keys() | expected.keys() if actual.get(name) != expected.get(name))
+        return [f"{label}: command inventory or release attribution differs for {changed}"]
+    return []
 
 
 def validate_package_source_contract(
@@ -1022,6 +1028,9 @@ def validate_package_documentation(
     return errors
 
 
+ARCHIVED_PUBLIC_REPORTS = {'v4.03.3': {'mode': 'historical-original-source', 'source_commit': '1ac30f02b8ace476488cf122bd3010d370ea7106', 'path': 'docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md', 'sha256': '812e0e82ea328bc416fdf9659cfd98c453ed01bdf6d5f11c07471d16c10a2c13', 'url': 'https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md'}}
+
+
 def validate_active_public_surfaces(
     repo_root: Path,
     contract: dict[str, object],
@@ -1029,7 +1038,7 @@ def validate_active_public_surfaces(
     known_config_keys: set[str],
     forbidden_phrases: Iterable[str],
 ) -> list[str]:
-    """Validate candidate surfaces and the immutable detailed release record."""
+    """Validate maintained surfaces and an exact historical report reference."""
 
     errors: list[str] = []
     try:
@@ -1059,107 +1068,37 @@ def validate_active_public_surfaces(
         except DocumentationGateError as exc:
             errors.append(str(exc))
 
-    report_directory = surface.get("report_directory")
-    if not isinstance(report_directory, str) or not report_directory:
-        errors.append("active report directory is missing from the contract")
-    else:
-        directory = repo_root / report_directory
+    # This is an exact historical reference, not a current document or verdict.
+    report_path = report_contract.get("path")
+    expected_report_path = f"docs/reports/PUBLIC_RELEASE_READINESS_REPORT_{report_version}.md"
+    if report_path != expected_report_path:
+        errors.append("public report path is not bound to public_report_version")
+    expected_reference = ARCHIVED_PUBLIC_REPORTS.get(report_version)
+    if expected_reference is None or report_contract.get("historical_reference") != expected_reference:
+        errors.append("historical public report reference differs from reviewed source/path/hash")
+    if expected_reference is not None:
+        archived_report = repo_root / expected_report_path
+        directory = archived_report.parent
         if directory.is_symlink() or not directory.is_dir():
-            errors.append(f"current report directory is missing or unsafe: {directory}")
-        else:
-            actual_reports = sorted(
-                path.relative_to(repo_root).as_posix()
-                for path in directory.iterdir()
-                if path.is_file() and not path.is_symlink()
-            )
-            report_path = report_contract.get("path")
-            expected_report_path = (
-                f"docs/reports/PUBLIC_RELEASE_READINESS_REPORT_{report_version}.md"
-            )
-            if report_path != expected_report_path:
-                errors.append(
-                    "public report path is not bound to public_report_version; "
-                    f"expected={expected_report_path!r}, actual={report_path!r}"
-                )
-            expected_reports = [report_path] if isinstance(report_path, str) else []
-            if actual_reports != expected_reports:
-                errors.append(
-                    "current public report inventory is not exact; "
-                    f"expected={expected_reports}, actual={actual_reports}"
-                )
-
-    report_relative = report_contract.get("path")
-    report = loaded.get(str(report_relative), "")
-    if not isinstance(report_relative, str) or not report:
-        errors.append("current public release report is missing from active documents")
-    else:
-        report_path = repo_root / report_relative
-        errors.extend(
-            validate_markdown(
-                report_path,
-                report,
-                known_commands,
-                known_config_keys,
-                [*forbidden_phrases, *CURRENT_SURFACE_RETIRED_TERMS],
-                report_version,
-                None,
-            )
-        )
-        required = report_contract.get("required_phrases")
-        if not isinstance(required, list) or not all(
-            isinstance(phrase, str) and phrase for phrase in required
+            errors.append("historical public report directory is missing or unsafe")
+        elif {entry.name for entry in directory.iterdir()} != {archived_report.name}:
+            errors.append("historical public report inventory differs from its reviewed paths")
+        if (
+            directory.is_symlink()
+            or archived_report.is_symlink()
+            or not archived_report.is_file()
+            or hashlib.sha256(archived_report.read_bytes()).hexdigest()
+            != expected_reference["sha256"]
         ):
-            errors.append("public report required_phrases must be a string list")
-        else:
-            errors.extend(
-                require_phrases(
-                    report,
-                    required,
-                    report_version,
-                    report_relative,
-                    stable_public_version_value=report_version,
-                )
-            )
-
-        expected_assets = report_contract.get("expected_assets")
-        release_assets = release_gate.expected_release_assets(report_version)
-        if not isinstance(expected_assets, list) or not all(
-            isinstance(asset, str) and asset for asset in expected_assets
-        ):
-            errors.append("public report expected_assets must be a string list")
-        elif len(expected_assets) != 10 or set(expected_assets) != release_assets:
-            errors.append(
-                "public report asset contract differs from the exact release gate; "
-                f"release={sorted(release_assets)}, report={sorted(expected_assets)}"
-            )
-        else:
-            inventory_match = re.search(
-                r"(?ms)^## Exact public release inventory\s*$\n(.*?)(?=^## )",
-                report,
-            )
-            listed_assets = (
-                re.findall(r"(?m)^\d+\. `([^`]+)`\s*$", inventory_match.group(1))
-                if inventory_match is not None
-                else []
-            )
-            if listed_assets != expected_assets:
-                errors.append(
-                    "public report numbered asset inventory is not exact; "
-                    f"expected={expected_assets}, actual={listed_assets}"
-                )
-
-        report_forbidden = report_contract.get("forbidden_phrases")
-        if not isinstance(report_forbidden, list) or not all(
-            isinstance(phrase, str) and phrase for phrase in report_forbidden
-        ):
-            errors.append("public report forbidden_phrases must be a string list")
-        else:
-            lowered = report.casefold()
-            for phrase in report_forbidden:
-                if phrase.casefold() in lowered:
-                    errors.append(
-                        f"{report_relative}: prohibited private identifier: {phrase!r}"
-                    )
+            errors.append("archived public report differs from the original release record")
+    if report_path in loaded:
+        errors.append("historical public report must not be admitted as an active document")
+    expected_assets = report_contract.get("expected_assets")
+    release_assets = release_gate.expected_release_assets(report_version)
+    if (not isinstance(expected_assets, list) or len(expected_assets) != 10
+            or not all(isinstance(asset, str) and asset for asset in expected_assets)
+            or len(set(expected_assets)) != 10 or set(expected_assets) != release_assets):
+        errors.append("public report asset contract differs from the exact release gate")
 
     changelog = loaded.get("changelog.md", "")
     archive_pointer = surface.get("archive_pointer")
@@ -1672,6 +1611,7 @@ def validate_wiki(
                     page_required,
                     document_version,
                     f"wiki/{record.path}",
+                    stable_public_version_value=stable_version,
                 )
             )
         for target in document_links(text):
@@ -1924,11 +1864,11 @@ def validate_repository(
         deployment = wiki_root / "Deployment-Tutorial.md"
         if deployment.is_file():
             errors.extend(
-                validate_command_inventory(
+                validate_deployment_tutorial_cli(
                     read_text(deployment),
-                    "11. Command inventory",
-                    source_commands,
-                    "wiki/Deployment-Tutorial.md",
+                    repo_root,
+                    contract.get("deployment_tutorial_cli_sources"),
+                    operational_wiki_version,
                 )
             )
         wiki_markdown = {

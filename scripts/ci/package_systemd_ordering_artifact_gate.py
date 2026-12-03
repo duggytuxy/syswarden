@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the exact package-owned SysWarden systemd ordering artifact."""
+"""Verify the exact package-owned SYSwarden systemd ordering artifact."""
 
 from __future__ import annotations
 

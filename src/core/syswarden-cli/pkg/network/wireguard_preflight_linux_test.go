@@ -251,3 +251,117 @@ func TestPreflightWireguardLeavesPendingTransactionUntouched_SW2_WG_001(t *testi
 		})
 	}
 }
+
+func TestDisabledMinimalSystemdWireGuardRequiresIndependentAbsence(t *testing.T) {
+	missing := errors.New("systemd enablement returned not-found")
+	unproven := errors.New("independent absence was not proven")
+	for _, tc := range []struct {
+		name                                    string
+		owned, alpine, enabled, ordinarySuccess bool
+		absenceError                            error
+		wantCalls                               int
+		wantError                               bool
+	}{
+		{name: "minimal missing optional tools", wantCalls: 1},
+		{name: "unproven missing runtime", absenceError: unproven, wantCalls: 1, wantError: true},
+		{name: "owned runtime remains strict", owned: true, wantError: true},
+		{name: "enabled selection remains strict", enabled: true, wantError: true},
+		{name: "OpenRC remains independent", alpine: true, wantError: true},
+		{name: "ordinary inactive service needs no fallback", ordinarySuccess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var harness *wireGuardTransactionHarness
+			if tc.owned {
+				harness, _ = prepareEnabledWireGuardForDisable(t, false)
+			} else {
+				harness = installWireGuardTransactionHarness(t)
+			}
+			config.GlobalConfig.EnableWG = tc.enabled
+			wireGuardIsAlpine = func() bool { return tc.alpine }
+			old := wireGuardAbsentSystemdRuntimeInspector
+			t.Cleanup(func() { wireGuardAbsentSystemdRuntimeInspector = old })
+			calls, nftReads := 0, 0
+			wireGuardAbsentSystemdRuntimeInspector = func() error { calls++; return tc.absenceError }
+			wireGuardServiceInspector = func() (wireGuardServiceState, error) {
+				if tc.ordinarySuccess {
+					return wireGuardServiceState{}, nil
+				}
+				return wireGuardServiceState{}, missing
+			}
+			wireGuardAbsentOpenRCServiceInspector = func() (wireGuardServiceState, error) { return wireGuardServiceState{}, missing }
+			wireGuardNFTActivationPreflight = func(expectation wireGuardNFTExpectation) error {
+				nftReads++
+				if expectation != (wireGuardNFTExpectation{}) {
+					t.Fatalf("absence accepted owned nftables expectation: %#v", expectation)
+				}
+				return nil
+			}
+			state := harness.serviceState
+			activations := harness.activationCalls
+			err := PreflightWireguard()
+			if calls != tc.wantCalls || (err != nil) != tc.wantError {
+				t.Fatalf("absence calls=%d, error=%v", calls, err)
+			}
+			if tc.absenceError != nil && (!errors.Is(err, missing) || !errors.Is(err, unproven)) {
+				t.Fatalf("inspection failures not retained: %v", err)
+			}
+			if tc.wantError && nftReads != 0 {
+				t.Fatal("failed runtime inspection reached firewall acceptance")
+			}
+			if !tc.wantError && nftReads != 1 {
+				t.Fatal("missing runtime bypassed reserved firewall inspection")
+			}
+			if harness.serviceState != state || harness.activationCalls != activations || harness.rollbackCalls != 0 || harness.nftCleanupCalls != 0 {
+				t.Fatal("read-only preflight changed runtime")
+			}
+		})
+	}
+}
+
+func TestDisabledMinimalSystemdWireGuardRechecksOwnershipAndFirewall(t *testing.T) {
+	for _, changed := range []string{"ownership", "firewall"} {
+		t.Run(changed, func(t *testing.T) {
+			harness := installWireGuardTransactionHarness(t)
+			config.GlobalConfig.EnableWG = false
+			fixture, err := os.OpenRoot(harness.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fixture.Close()
+			old := wireGuardAbsentSystemdRuntimeInspector
+			t.Cleanup(func() { wireGuardAbsentSystemdRuntimeInspector = old })
+			wireGuardServiceInspector = func() (wireGuardServiceState, error) {
+				return wireGuardServiceState{}, errors.New("optional tools absent")
+			}
+			wireGuardAbsentSystemdRuntimeInspector = func() error {
+				if changed == "ownership" {
+					if err := fixture.Mkdir("etc/wireguard", 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := fixture.WriteFile("etc/wireguard/wg-syswarden.conf", []byte("independent concurrent state\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			}
+			firewallErr := errors.New("reserved table remains")
+			nftReads := 0
+			wireGuardNFTActivationPreflight = func(wireGuardNFTExpectation) error { nftReads++; return firewallErr }
+			err = PreflightWireguard()
+			if err == nil {
+				t.Fatal("ownership or firewall change bypassed preflight")
+			}
+			if changed == "ownership" {
+				wire, readErr := fixture.ReadFile("etc/wireguard/wg-syswarden.conf")
+				if nftReads != 0 || readErr != nil || string(wire) != "independent concurrent state\n" || !strings.Contains(err.Error(), "ownership changed") {
+					t.Fatalf("new ownership was not retained: %v %v", err, readErr)
+				}
+			} else if nftReads != 1 || !errors.Is(err, firewallErr) {
+				t.Fatalf("reserved firewall evidence lost: %v", err)
+			}
+			if harness.activationCalls != 0 || harness.rollbackCalls != 0 || harness.nftCleanupCalls != 0 {
+				t.Fatal("read-only refusal changed runtime")
+			}
+		})
+	}
+}

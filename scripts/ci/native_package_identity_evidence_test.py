@@ -26,10 +26,12 @@ from pathlib import Path
 from unittest import mock
 
 try:
+    from scripts.ci import generated_package_header_gate as headers
     from scripts.ci import native_package_identity_evidence as evidence
     from scripts.ci import native_package_signature_gate as signatures
     from scripts.ci import native_package_signing_bundle as legacy
 except ModuleNotFoundError:
+    import generated_package_header_gate as headers
     import native_package_identity_evidence as evidence
     import native_package_signature_gate as signatures
     import native_package_signing_bundle as legacy
@@ -251,7 +253,7 @@ class IdentityEvidenceTests(unittest.TestCase):
         original = copy.deepcopy(self.seal)
         for mutate in (
             lambda d: d.update(schema_version=1), lambda d: d.update(schema_version=True),
-            lambda d: d.update(package_role="rhel-package-owned"),
+            lambda d: d.update(package_role="unsupported"),
             lambda d: d.update(purpose="publishing"), lambda d: d.update(release="v5.00.1"),
             lambda d: d["signed_inventory"].__setitem__(3, copy.deepcopy(d["signed_inventory"][0])),
             lambda d: d["unsigned_inventory"]["artifacts"][0]["coordinate"].update(architecture="arm64"),
@@ -622,6 +624,183 @@ class IdentityEvidenceTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(evidence.IdentityEvidenceError, "package digest changed"):
             verifier(request)
+
+
+    def header_report(self, packages: Path, *, complete: bool = True) -> bytes:
+        rows = [{"Action": "start"}, {"Action": "run", "Test": headers.TEST}]
+        for coordinate in self.coordinates:
+            name, family = coordinate.package_name, coordinate.family
+            test = f"{headers.TEST}/{name}/{family}"
+            digest = record(packages / coordinate.filename)["sha256"]
+            message = f"verified generated header: package={name} format={family} release={RELEASE} sha256={digest}\n"
+            rows.extend([{"Action": "run", "Test": test}, {"Action": "output", "Test": test, "Output": message},
+                         {"Action": "pass", "Test": test}])
+        if complete:
+            rows.extend([{"Action": "pass", "Test": headers.TEST}, {"Action": "pass"}])
+        return b"".join(json.dumps({"Package": headers.PACKAGE, **row}).encode() + b"\n" for row in rows)
+
+    def write_combined(self, output: Path, **changes: object) -> dict:
+        arguments = self.arguments(**changes)
+        verifier = arguments.pop("native_verifier")
+        tools = evidence.NativeTools(*(["/unused-component-fixture"] * 5))
+        with mock.patch.object(evidence, "native_verifier", return_value=verifier) as factory:
+            result = evidence.write_signed_header_qualification_summary(
+                output, self.bundle, self.unsigned, repository=self.root, native_tools=tools, **arguments,
+            )
+            factory.assert_called_once_with(tools)
+        return result
+
+    def test_combined_summary_matches_all_six_signed_files(self) -> None:
+        raw = self.header_report(self.packages)
+        def generate(work, repository, commit, release, packages):
+            self.assertEqual((repository, commit, release, packages), (self.root, RELEASE_SHA, RELEASE, self.packages))
+            self.assertEqual(self.calls, list(self.coordinates))
+            self.assertEqual(work.stat().st_mode & 0o777, 0o700)
+            return raw, "1.26.10"
+        output = self.root / "combined.json"
+        with mock.patch.object(evidence, "_signed_header_report", side_effect=generate):
+            result = self.write_combined(output)
+        self.assertEqual(result, json.loads(output.read_bytes()))
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(result["header_report_sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result["go_version"], "1.26.10")
+        self.assertIs(result["release_acceptance"], False)
+        self.assertIs(result["publishing"], False)
+        self.assertEqual(result["native_signatures"], self.verify())
+        self.assertEqual(result["native_headers"]["artifacts"], [
+            {"filename": c.filename, "size": record(self.packages / c.filename)["size"],
+             "sha256": record(self.packages / c.filename)["sha256"]} for c in self.coordinates
+        ])
+
+    def test_unsigned_stale_or_incomplete_header_report_leaves_no_result(self) -> None:
+        for label, sample in (("unsigned", self.header_report(self.unsigned)),
+                              ("incomplete", self.header_report(self.packages, complete=False))):
+            with self.subTest(label=label), mock.patch.object(
+                evidence, "_signed_header_report", return_value=(sample, "1.26.10"),
+            ), self.assertRaises(ValueError):
+                self.write_combined(self.root / "combined.json")
+            self.assertFalse((self.root / "combined.json").exists())
+
+    def test_changed_signed_bytes_cannot_be_joined_to_earlier_signature_check(self) -> None:
+        def changed(*_):
+            (self.packages / self.coordinates[-1].filename).write_bytes(b"changed after signatures")
+            return self.header_report(self.packages), "1.26.10"
+        with mock.patch.object(evidence, "_signed_header_report", side_effect=changed), self.assertRaisesRegex(
+            evidence.IdentityEvidenceError, "header and signature inventories",
+        ):
+            self.write_combined(self.root / "combined.json")
+        self.assertFalse((self.root / "combined.json").exists())
+
+    def test_same_bytes_replaced_sidecar_during_header_read_refused(self) -> None:
+        def changed(*_):
+            sidecar = self.proofs / self.coordinates[0].verification_name
+            staging = self.root / "replacement"
+            staging.write_bytes(sidecar.read_bytes())
+            staging.replace(sidecar)
+            return self.header_report(self.packages), "1.26.10"
+        with mock.patch.object(evidence, "_signed_header_report", side_effect=changed), self.assertRaisesRegex(
+            evidence.IdentityEvidenceError, "changed",
+        ):
+            self.write_combined(self.root / "combined.json")
+        self.assertFalse((self.root / "combined.json").exists())
+
+    def test_signature_failure_and_output_inside_inputs_refused_before_header_tests(self) -> None:
+        with mock.patch.object(evidence, "_signed_header_report") as runner:
+            for path, changes in ((self.root / "result", {"expected_seal_sha256": "0" * 64}),
+                                  (self.packages / "result", {}), (self.unsigned / "result", {}),
+                                  (self.root / "result", {"release": "v4.10.4"})):
+                with self.subTest(path=path, changes=changes), self.assertRaises(ERRORS):
+                    self.write_combined(path, **changes)
+                self.assertFalse(path.exists())
+            runner.assert_not_called()
+
+    def test_partial_writes_and_existing_results_are_preserved(self) -> None:
+        output = self.root / "combined.json"
+        def partial(temporary, _):
+            temporary.write_bytes(b"incomplete")
+            raise OSError("fixture failure")
+        raw = self.header_report(self.packages)
+        with mock.patch.object(evidence, "_signed_header_report", return_value=(raw, "1.26.10")):
+            with mock.patch.object(evidence.signatures, "write_json_exclusive", side_effect=partial), self.assertRaises(OSError):
+                self.write_combined(output)
+            self.assertFalse(output.exists())
+            output.write_bytes(b"previous result")
+            with self.assertRaisesRegex(evidence.IdentityEvidenceError, "already exists"):
+                self.write_combined(output)
+            self.assertEqual(output.read_bytes(), b"previous result")
+        self.assertEqual(list(self.root.glob(".syswarden-headers-*")), [])
+
+
+class SignedHeaderSourceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repository = self.root / "repository"
+        self.repository.mkdir()
+        self.module = self.repository / "src/core/syswarden-cli"
+        self.module.mkdir(parents=True)
+        (self.module / "go.mod").write_text("module fixture\n\ngo 1.26.10\n")
+        (self.module / "reader_test.go").write_text("committed reader fixture")
+        self.packages = self.root / "final-signed"
+        self.packages.mkdir()
+        self.work = self.root / "private-work"
+        self.work.mkdir(mode=0o700)
+        git = ["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+               "-c", "user.email=fixture@example.invalid", "-C", str(self.repository)]
+        environment = {"PATH": os.defpath, "HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1"}
+        for arguments in (["init", "--quiet"], ["add", "src"], ["commit", "--quiet", "-m", "Fixture"]):
+            subprocess.run(git + arguments, env=environment, check=True, capture_output=True)
+        self.commit = subprocess.check_output(git + ["rev-parse", "HEAD"], env=environment, text=True).strip()
+
+    def run_reader(self, *, go_version: bytes = b"go version go1.26.10 linux/amd64\n",
+                   status: int = 0, commit: str | None = None) -> tuple[bytes, str]:
+        capture = evidence.native_verifier_process.capture
+        result = evidence.native_verifier_process.VerifierProcessResult
+        def git_or_version(command, environment):
+            if command[0] == "/usr/bin/git":
+                return capture(command, environment)
+            self.assertEqual(command, ["/fixture/go", "version"])
+            return result(0, go_version, b"")
+        def header(command, environment):
+            self.assertEqual(command[:2], ["/fixture/go", "-C"])
+            module = Path(command[2])
+            self.assertEqual((module / "reader_test.go").read_text(), "committed reader fixture")
+            self.assertFalse((module / "extra.go").exists())
+            self.assertEqual(command[3:], ["test", "-buildvcs=false", "-p=2", "-count=1", "-timeout=3m",
+                                           "-json", "./pkg/system", "-run", "^TestGeneratedNativePackageIdentity$"])
+            self.assertEqual(environment["SYSWARDEN_GENERATED_PACKAGE_DIRECTORY"], str(self.packages))
+            self.assertEqual(environment["SYSWARDEN_GENERATED_PACKAGE_VERSION"], RELEASE)
+            self.assertEqual(environment["GOWORK"], "off")
+            self.assertEqual(environment["GOTOOLCHAIN"], "local")
+            self.assertEqual(environment["GOPROXY"], "off")
+            self.assertEqual(environment["GOFLAGS"], "-mod=readonly")
+            return result(status, b"reader output", b"")
+        with mock.patch.object(evidence.shutil, "which", return_value="/fixture/go"), mock.patch.object(
+            evidence.native_verifier_process, "capture", side_effect=git_or_version,
+        ), mock.patch.object(evidence.native_verifier_process, "capture_go_header_tests", side_effect=header):
+            return evidence._signed_header_report(self.work, self.repository, commit or self.commit, RELEASE, self.packages)
+
+    def test_runner_uses_committed_source_fixed_command_and_final_files(self) -> None:
+        (self.module / "reader_test.go").write_text("uncommitted reader")
+        (self.module / "extra.go").write_text("untracked reader")
+        self.assertEqual(self.run_reader(), (b"reader output", "1.26.10"))
+
+    def test_archive_filters_cannot_silently_omit_committed_code(self) -> None:
+        attributes = self.repository / ".git/info/attributes"
+        attributes.write_text("reader_test.go export-ignore\n")
+        with self.assertRaisesRegex(evidence.IdentityEvidenceError, "authenticated commit tree"):
+            self.run_reader()
+
+    def test_requires_authenticated_commit_and_exact_toolchain(self) -> None:
+        with self.assertRaisesRegex(evidence.IdentityEvidenceError, "authenticated release commit"):
+            self.run_reader(commit="0" * 40)
+        with self.assertRaisesRegex(evidence.IdentityEvidenceError, "release-pinned"):
+            self.run_reader(go_version=b"go version go1.26.9 linux/amd64\n")
+
+    def test_runner_failure_refused_even_with_stdout(self) -> None:
+        with self.assertRaisesRegex(evidence.IdentityEvidenceError, "header tests failed"):
+            self.run_reader(status=1)
 
 
 @unittest.skipUnless(

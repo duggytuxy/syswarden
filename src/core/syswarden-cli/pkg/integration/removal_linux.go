@@ -85,6 +85,7 @@ const (
 	RsyslogPackageRemovalOutcomeUnknown RsyslogPackageRemovalOutcome = iota
 	RsyslogPackageRemovalActiveQuiesced
 	RsyslogPackageRemovalOfflineAlreadyComplete
+	RsyslogPackageRemovalOptionalAbsent
 )
 
 func defaultExactOwnedArtifactRemovalOptions() exactOwnedArtifactRemovalOptions {
@@ -147,7 +148,7 @@ func legacyCompletionExpectation() exactOwnedArtifactExpectation {
 	var digest [sha256.Size]byte
 	copy(digest[:], raw)
 	return exactOwnedArtifactExpectation{
-		label:          "legacy SysWarden bash completion",
+		label:          "legacy SYSwarden bash completion",
 		name:           legacyCompletionName,
 		digest:         digest,
 		size:           legacyCompletionSize,
@@ -819,6 +820,12 @@ func removeExactLegacyBashCompletionAtUsing(
 	uid, gid uint32,
 	options exactOwnedArtifactRemovalOptions,
 ) (bool, error) {
+	if parentPath == legacyCompletionParentDirectory && uid == 0 && gid == 0 {
+		retained, err := CheckAppliedCompletionPreservation()
+		if err != nil || retained {
+			return false, err
+		}
+	}
 	removed, err := removeExactOwnedArtifactDirectAtUsing(
 		parentPath, legacyCompletionDirectoryName, uid, gid,
 		legacyCompletionExpectation(), options,
@@ -827,7 +834,7 @@ func removeExactLegacyBashCompletionAtUsing(
 	if errors.As(err, &ambiguity) {
 		options = normalizeExactOwnedArtifactRemovalOptions(options)
 		options.warn(fmt.Sprintf(
-			"Preserving the optional legacy SysWarden bash completion: %v.",
+			"Preserving the optional legacy SYSwarden bash completion: %v.",
 			ambiguity,
 		))
 		return false, nil
@@ -877,13 +884,11 @@ func exactOwnedArtifactStillExistsInDirectory(
 // RemoveOwnedRsyslogArtifactsForPackageRemoval removes only byte-exact
 // generated integrations while the installed binary and configuration exist,
 // then forces an attested rsyslog restart. The restart is an explicit producer
-// quiescence barrier. Only RsyslogPackageRemovalActiveQuiesced authorizes the
-// caller to remove the runtime socket and then its SELinux policy. An offline
-// invocation is accepted only as a read-only retry after every related teardown
-// target is attested absent; RsyslogPackageRemovalOfflineAlreadyComplete
-// requires callers to skip both mutators.
+// quiescence barrier. After an active restart the caller checks that the
+// original socket owner retired its endpoints before removing the SELinux
+// policy. Offline completion requires every related teardown target absent.
 func RemoveOwnedRsyslogArtifactsForPackageRemoval() (RsyslogPackageRemovalOutcome, error) {
-	outcome, err := removeOwnedRsyslogArtifactsForPackageRemovalWithRuntimeAtUsing(
+	outcome, err := removeOwnedRsyslogArtifactsForPackageRemovalWithOptionalAtUsing(
 		config.GlobalConfig,
 		wafRsyslogParentDirectory,
 		0, 0,
@@ -891,6 +896,7 @@ func RemoveOwnedRsyslogArtifactsForPackageRemoval() (RsyslogPackageRemovalOutcom
 		system.ServiceManagerRuntimeState,
 		attestCompletedRsyslogTeardownForOfflinePackageRemoval,
 		reconcileWAFRsyslogServiceForPackageRemoval,
+		attestAbsentOptionalRsyslog,
 	)
 	return finishRsyslogPackageRemovalAppArmor(outcome, err, removeRsyslogAppArmorSocketPolicyForPackageRemoval)
 }
@@ -902,14 +908,14 @@ func finishRsyslogPackageRemovalAppArmor(outcome RsyslogPackageRemovalOutcome, p
 	switch outcome {
 	case RsyslogPackageRemovalActiveQuiesced:
 		// The producer has consumed the configuration without our bridge.
-		// Revoke only our AppArmor socket permission before socket teardown.
+		// Revoke the receipt-bound AppArmor permission for the retired bridge.
 		if removePolicy == nil {
 			return RsyslogPackageRemovalOutcomeUnknown, fmt.Errorf("AppArmor policy removal is unavailable")
 		}
 		if err := removePolicy(); err != nil {
 			return RsyslogPackageRemovalOutcomeUnknown, fmt.Errorf("remove rsyslog AppArmor socket policy after producer quiescence: %w", err)
 		}
-	case RsyslogPackageRemovalOfflineAlreadyComplete:
+	case RsyslogPackageRemovalOfflineAlreadyComplete, RsyslogPackageRemovalOptionalAbsent:
 		// Preserve the offline read-only retry contract.
 	default:
 		return RsyslogPackageRemovalOutcomeUnknown, fmt.Errorf("unrecognized rsyslog package-removal outcome %d", outcome)
@@ -925,6 +931,15 @@ func removeOwnedRsyslogArtifactsForPackageRemovalWithRuntimeAtUsing(
 	classify func() (string, error),
 	attestOfflineNoop func() error,
 	restartRsyslog func(bool) error,
+) (RsyslogPackageRemovalOutcome, error) {
+	return removeOwnedRsyslogArtifactsForPackageRemovalWithOptionalAtUsing(activeConfig, parentPath, uid, gid, options, classify, attestOfflineNoop, restartRsyslog, nil)
+}
+
+func removeOwnedRsyslogArtifactsForPackageRemovalWithOptionalAtUsing(
+	activeConfig *config.Config, parentPath string, uid, gid uint32,
+	options exactOwnedArtifactRemovalOptions, classify func() (string, error),
+	attestOfflineNoop func() error, restartRsyslog func(bool) error,
+	attestOptionalAbsent func() (bool, error),
 ) (RsyslogPackageRemovalOutcome, error) {
 	if classify == nil || attestOfflineNoop == nil {
 		return RsyslogPackageRemovalOutcomeUnknown, fmt.Errorf("rsyslog package-removal runtime controls are unavailable")
@@ -946,6 +961,15 @@ func removeOwnedRsyslogArtifactsForPackageRemovalWithRuntimeAtUsing(
 		}
 		return RsyslogPackageRemovalOfflineAlreadyComplete, nil
 	case "ACTIVE":
+		if attestOptionalAbsent != nil {
+			absent, err := attestOptionalAbsent()
+			if err != nil {
+				return RsyslogPackageRemovalOutcomeUnknown, fmt.Errorf("attest optional rsyslog absence before removal: %w", err)
+			}
+			if absent {
+				return RsyslogPackageRemovalOptionalAbsent, nil
+			}
+		}
 		if err := removeOwnedRsyslogArtifactsForPackageRemovalAtUsing(
 			activeConfig,
 			parentPath,
@@ -1042,7 +1066,7 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 	preserveProvenance := false
 
 	antiForgingExpectation := exactContentExpectation(
-		"SysWarden rsyslog anti-forging policy",
+		"SYSwarden rsyslog anti-forging policy",
 		rsyslogAntiForgingConfigName,
 		[]byte(security.RsyslogAntiForgingPolicy),
 		0600,
@@ -1056,12 +1080,15 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 	wafExpectation, hasWAFExpectation := exactOwnedArtifactExpectation{}, false
 	if record, exists := provenance.records[wafRsyslogConfigName]; exists {
 		wafExpectation = provenanceExpectation(
-			"SysWarden WAF rsyslog bridge", wafRsyslogConfigName, record,
+			"SYSwarden WAF rsyslog bridge", wafRsyslogConfigName, record,
 		)
 		hasWAFExpectation = true
 	}
 	if !hasWAFExpectation {
 		var alternatives [][]byte
+		if current, _, err := renderOriginalProducerBridge(activeConfig.ModsecLogs, activeConfig.SiemEnabled, activeConfig.TrustedLogProducers, activeConfig.TrustedSyslogProducers); err == nil {
+			alternatives = append(alternatives, []byte(current))
+		}
 		waf, _, renderErr := renderWAFRsyslogConfig(activeConfig.ModsecLogs, activeConfig.SiemEnabled)
 		if renderErr == nil {
 			legacyWAF, _, legacyRenderErr := renderLegacyV4032WAFRsyslogConfig(activeConfig.ModsecLogs)
@@ -1077,7 +1104,7 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 			options.warn("Preserving the WAF rsyslog bridge: no exact generated variant can be reconstructed.")
 		} else {
 			selected, present, exact, selectErr := selectExactOwnedArtifactAlternativeInDirectory(
-				directory, wafRsyslogConfigName, "SysWarden WAF rsyslog bridge", uid, gid, alternatives...,
+				directory, wafRsyslogConfigName, "SYSwarden WAF rsyslog bridge", uid, gid, alternatives...,
 			)
 			if selectErr != nil {
 				return fmt.Errorf("select exact WAF rsyslog variant before removal: %w", selectErr)
@@ -1118,7 +1145,7 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 	siemExpectation, hasSIEMExpectation := exactOwnedArtifactExpectation{}, false
 	if record, exists := provenance.records[rsyslogSIEMConfigName]; exists {
 		siemExpectation = provenanceExpectation(
-			"SysWarden SIEM rsyslog forwarder", rsyslogSIEMConfigName, record,
+			"SYSwarden SIEM rsyslog forwarder", rsyslogSIEMConfigName, record,
 		)
 		hasSIEMExpectation = true
 	}
@@ -1140,7 +1167,7 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 			selected, present, exact, selectErr := selectExactOwnedArtifactAlternativeInDirectory(
 				directory,
 				rsyslogSIEMConfigName,
-				"SysWarden SIEM rsyslog forwarder",
+				"SYSwarden SIEM rsyslog forwarder",
 				uid,
 				gid,
 				[]byte(siem),
@@ -1178,7 +1205,7 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 		return nil
 	}
 	if preserveProvenance {
-		options.warn("Preserving the SysWarden rsyslog provenance registry because a tracked artifact was preserved.")
+		options.warn("Preserving the SYSwarden rsyslog provenance registry because a tracked artifact was preserved.")
 		return nil
 	}
 	_, err = removeExactOwnedArtifactDirectInDirectoryUsing(
@@ -1186,7 +1213,7 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 		uid,
 		gid,
 		exactContentExpectation(
-			"SysWarden rsyslog provenance registry",
+			"SYSwarden rsyslog provenance registry",
 			rsyslogProvenanceName,
 			provenance.content,
 			0600,
@@ -1210,10 +1237,10 @@ func requireRsyslogSocketProducerAbsentInDirectory(directory *os.File) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("attest SysWarden rsyslog socket producer absence for %s: %w", name, err)
+			return fmt.Errorf("attest SYSwarden rsyslog socket producer absence for %s: %w", name, err)
 		}
 		return fmt.Errorf(
-			"refusing package removal while the potential SysWarden rsyslog socket producer %s remains",
+			"refusing package removal while the potential SYSwarden rsyslog socket producer %s remains",
 			name,
 		)
 	}

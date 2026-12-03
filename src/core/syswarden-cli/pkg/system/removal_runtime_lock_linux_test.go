@@ -142,7 +142,7 @@ func TestRemovePreparedFirewallRuntimeLockPreservesUnsafeArtifacts_SW2_PKG_001(t
 			if reattestCalls != 0 {
 				t.Fatalf("unsafe runtime lock reached reattestation: %d", reattestCalls)
 			}
-			if !strings.Contains(warnings.String(), "Preserving ambiguous SysWarden firewall runtime lock") {
+			if !strings.Contains(warnings.String(), "Preserving ambiguous SYSwarden firewall runtime lock") {
 				t.Fatalf("unsafe runtime lock warning = %q", warnings.String())
 			}
 			if _, err := os.Lstat(path); err != nil {

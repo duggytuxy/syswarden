@@ -18,10 +18,11 @@ type apkInactiveLease interface {
 }
 
 type apkInactiveCustodyServices struct {
-	hold      func(context.Context, apkTransitionPolicyBinding) (apkInactiveLease, error)
-	observe   func(context.Context) (nativeActivationPolicyObservation, error)
-	source    func(context.Context, nativeActivationBindingPlan, NativeActivationCandidate) (func(context.Context, bool) error, error)
-	installed func(context.Context, NativeActivationCandidate) error
+	historical func(context.Context, *verifiedPreparedAPKTransition, nativeActivationBindingPlan) (*apkHistoricalWriter, error)
+	hold       func(context.Context, apkTransitionPolicyBinding) (apkInactiveLease, error)
+	observe    func(context.Context) (nativeActivationPolicyObservation, error)
+	source     func(context.Context, nativeActivationBindingPlan, NativeActivationCandidate) (func(context.Context, bool) error, error)
+	installed  func(context.Context, NativeActivationCandidate) error
 }
 
 // This owner outlives the execution boundary and its retained preparation.
@@ -29,6 +30,7 @@ type apkInactiveCustodyServices struct {
 // before the final positive closure record. Unclosed native debt continues to
 // deny activation between lease release and that metadata-only publication.
 type apkInactiveCustody struct {
+	historical        *apkHistoricalWriter
 	preparationSHA256 string
 	executionSHA256   string
 	effectSHA256      string
@@ -43,7 +45,7 @@ type apkInactiveCustody struct {
 
 func productionAPKInactiveCustodyServices(nft func(context.Context) (string, error)) apkInactiveCustodyServices {
 	return apkInactiveCustodyServices{
-		hold: holdAPKInactivePolicy,
+		historical: inspectAPKHistoricalWriter, hold: holdAPKInactivePolicy,
 		observe: func(ctx context.Context) (nativeActivationPolicyObservation, error) {
 			return captureNativeInactivePolicy(ctx, nft)
 		},
@@ -66,26 +68,47 @@ func holdAPKInactivePolicy(ctx context.Context, expected apkTransitionPolicyBind
 	if err != nil || policy.Review().Digest != expected.PolicySHA256 || host != expected.HostSHA256 {
 		return nil, errors.Join(errors.New("APK inactive custody differs from original TOML"), err)
 	}
-	return policy.HoldActivationAbsent(ctx)
+	lease, err := policy.HoldActivationAbsent(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return wrapAPKPolicyCronWriter(ctx, lease)
 }
 
-// The exclusion of the current process from inactive host scanning is valid
-// here only for this exact original installed coordinator. Replacement may
-// unlink that inode, but cannot substitute another executable, PID or start.
+// The source coordinator is bound to the exact installed inode. An external
+// candidate coordinator instead requires its authenticated retained capability.
+// Neither branch excludes any other process or grants a historical writer fence.
 func attestAPKInactiveCoordinator(ctx context.Context, original nativeActivationBindingPlan, candidate NativeActivationCandidate) (func(context.Context, bool) error, error) {
 	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != 0 || os.Getegid() != 0 {
 		return nil, errors.New("APK inactive coordinator requires original root credentials")
 	}
-	publication, err := captureNativePublicationExclusionAt(ctx, "/", candidate)
+	var verifySource func(context.Context) error
+	if original.HistoricalSource != nil {
+		source, err := apkHistoricalSourceFromContext(ctx, original)
+		if err != nil {
+			return nil, err
+		}
+		verifySource = func(check context.Context) error { return source.Revalidate(check, true) }
+	} else {
+		publication, err := captureNativePublicationExclusionAt(ctx, "/", candidate)
+		if err != nil {
+			return nil, err
+		}
+		if publication.source.SHA256() != original.SourcePublicationSHA256 || publication.runtime != original.Installed {
+			return nil, errors.New("APK inactive coordinator differs from retained original publication/runtime evidence")
+		}
+		verifySource = publication.Revalidate
+	}
+	process, err := observeAPKNativeProcess(ctx, os.Getpid())
 	if err != nil {
 		return nil, err
 	}
-	if publication.source.SHA256() != original.SourcePublicationSHA256 || publication.runtime != original.Installed {
-		return nil, errors.New("APK inactive coordinator differs from retained original publication/runtime evidence")
+	candidateCoordinator, err := apkPreservationCoordinatorRole(original, candidate, process)
+	if err != nil {
+		return nil, err
 	}
-	process, err := observeAPKNativeProcess(ctx, os.Getpid())
-	if err != nil || process.Executable != original.Installed.CLI {
-		return nil, errors.Join(errors.New("APK inactive coordinator is not the original installed CLI"), err)
+	if original.HistoricalSource != nil && !candidateCoordinator {
+		return nil, errors.New("historical APK source requires the external candidate coordinator")
 	}
 	groups, err := os.Getgroups()
 	if err != nil {
@@ -100,15 +123,11 @@ func attestAPKInactiveCoordinator(ctx context.Context, original nativeActivation
 			return errors.Join(errors.New("APK inactive coordinator supplementary credentials changed"), err)
 		}
 		current, err := observeAPKNativeProcess(check, os.Getpid())
-		phase := "pre-upgrade"
-		if replaced {
-			phase = "post-commit"
-		}
-		if err != nil || !sameAPKCoordinatorProcess(current, process, phase) {
+		if err != nil || !sameAPKPreservationCoordinator(current, process, replaced, candidateCoordinator) {
 			return errors.Join(errors.New("APK inactive coordinator process changed"), err)
 		}
 		if !replaced {
-			return publication.Revalidate(check)
+			return verifySource(check)
 		}
 		return check.Err()
 	}
@@ -127,8 +146,12 @@ func openAPKInactiveCustody(ctx context.Context, prepared *verifiedPreparedAPKTr
 	return owner, nil
 }
 
-func openAPKInactivePreparationCustody(ctx context.Context, prepared *verifiedPreparedAPKTransition, services apkInactiveCustodyServices) (_ *apkInactiveCustody, result error) {
-	if ctx == nil || prepared == nil || prepared.closed || !prepared.locked || !prepared.plan.Policy.inactive() || services.hold == nil || services.observe == nil || services.source == nil || services.installed == nil {
+func openAPKInactivePreparationCustody(ctx context.Context, prepared *verifiedPreparedAPKTransition, services apkInactiveCustodyServices) (*apkInactiveCustody, error) {
+	return openAPKPreservationPreparationCustody(ctx, prepared, services, false)
+}
+
+func openAPKPreservationPreparationCustody(ctx context.Context, prepared *verifiedPreparedAPKTransition, services apkInactiveCustodyServices, active bool) (_ *apkInactiveCustody, result error) {
+	if ctx == nil || prepared == nil || prepared.closed || !prepared.locked || !prepared.plan.Policy.preservation() || prepared.plan.Policy.activePreservation() != active || services.hold == nil || services.observe == nil || services.source == nil || services.installed == nil {
 		return nil, errors.New("APK inactive custody requires verified preparation and complete independent observers")
 	}
 	if err := prepared.Revalidate(ctx); err != nil {
@@ -142,6 +165,7 @@ func openAPKInactivePreparationCustody(ctx context.Context, prepared *verifiedPr
 	if err != nil {
 		return nil, err
 	}
+	ctx = withAPKHistoricalSource(ctx, prepared.candidate.historicalSource)
 	source, err := services.source(ctx, original, prepared.capability)
 	if err != nil || source == nil {
 		return nil, errors.Join(errors.New("APK inactive source coordinator authority is unavailable"), err)
@@ -152,13 +176,24 @@ func openAPKInactivePreparationCustody(ctx context.Context, prepared *verifiedPr
 			result = errors.Join(result, owner.Close())
 		}
 	}()
+	if services.historical != nil {
+		owner.historical, err = services.historical(ctx, prepared, original)
+		if err != nil {
+			return nil, err
+		}
+		if owner.historical != nil {
+			ctx = context.WithValue(ctx, apkHistoricalWriterKey{}, owner.historical)
+		}
+	}
 	owner.lease, err = services.hold(ctx, original.RuntimePolicy)
 	if err != nil {
 		return nil, err
 	}
-	if !apkExecutionValuePresent(owner.lease) || owner.lease.SHA256() != original.RuntimePolicy.AbsenceSHA256 {
+	if !apkExecutionValuePresent(owner.lease) || owner.lease.SHA256() != original.RuntimePolicy.custodySHA256() {
 		return nil, errors.New("APK inactive publication lease does not retain the original absence witness")
 	}
+	owner.observe = owner.withCronObservation(owner.observe)
+	prepared.activation = owner.withCronActivation(prepared.activation)
 	if err := owner.Revalidate(ctx, false); err != nil {
 		return nil, err
 	}
@@ -169,13 +204,24 @@ func (owner *apkInactiveCustody) Revalidate(ctx context.Context, replaced bool) 
 	if ctx == nil || owner == nil || owner.closed || !apkExecutionValuePresent(owner.lease) || owner.observe == nil || owner.source == nil || owner.installed == nil {
 		return errors.New("APK inactive publication custody is unavailable")
 	}
+	if cron, ok := owner.lease.(interface {
+		RevalidateNativePayload(context.Context, bool) error
+	}); ok {
+		if err := cron.RevalidateNativePayload(ctx, replaced); err != nil {
+			return err
+		}
+	}
 	if err := owner.lease.Revalidate(ctx); err != nil {
 		return err
 	}
-	if owner.lease.SHA256() != owner.original.RuntimePolicy.AbsenceSHA256 {
+	if owner.lease.SHA256() != owner.original.RuntimePolicy.custodySHA256() {
 		return errors.New("APK inactive publication witness changed")
 	}
 	if err := owner.source(ctx, replaced); err != nil {
+		return err
+	}
+	ctx, err := withNativeInactiveHistorical(ctx, "/", owner.original)
+	if err != nil {
 		return err
 	}
 	observed, err := owner.observe(ctx)
@@ -184,6 +230,11 @@ func (owner *apkInactiveCustody) Revalidate(ctx context.Context, replaced bool) 
 	}
 	if observed.binding != owner.original.RuntimePolicy || observed.hostSHA256 != owner.original.HostObservationSHA256 || observed.revalidate == nil || observed.verifyPolicy == nil {
 		return errors.New("APK inactive custody changed original policy or host evidence")
+	}
+	if owner.original.RuntimePolicy.activePreservation() {
+		if err := attestNativeActiveProtection(owner.original.ActiveProtection, observed.activeProtection, replaced); err != nil {
+			return err
+		}
 	}
 	if err := observed.revalidate(ctx); err != nil {
 		return err

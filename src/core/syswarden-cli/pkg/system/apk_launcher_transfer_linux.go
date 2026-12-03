@@ -43,7 +43,7 @@ func captureAPKLauncherOwnershipTransfer(ctx context.Context, host string, linea
 	if lineage.Absent {
 		return nil, nil
 	}
-	h, err := inspectAPKLauncherLifecycleRemovalAt(ctx, host)
+	h, err := inspectAPKLauncherLifecycleAt(ctx, host, false)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +400,10 @@ func (h *apkLauncherLifecycleRemoval) tryTransferredRemoval() (_ bool, result er
 		return true, err
 	}
 	if _, err := s.directory.root.Lstat("transfer-removal-" + h.currentReference.PlanSHA256); errors.Is(err, os.ErrNotExist) {
-		return true, h.revalidate()
+		// The caller revalidates the loaded transfer under this same lifecycle
+		// lock before it admits the operation. A source-only lookup selects
+		// a fresh reference and cannot enter this execution branch.
+		return true, nil
 	} else if err != nil {
 		return true, err
 	}

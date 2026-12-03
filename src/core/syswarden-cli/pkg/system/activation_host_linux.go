@@ -17,8 +17,8 @@ import (
 )
 
 // ActivationHostObservation binds the live service/scheduling and interface
-// observations shown in a configuration activation plan. It is not kernel-rule,
-// authenticated-access or migration acceptance evidence. Mutation owners must
+// observations and a private nftables fingerprint in an activation plan. It is
+// not a planned kernel diff, authenticated-access or migration acceptance. Owners must
 // still enforce their independent ownership and transaction contracts.
 type ActivationHostObservation struct {
 	digest  string
@@ -43,6 +43,7 @@ type activationHostInterface struct {
 }
 
 type activationHostState struct {
+	NFTRulesetSHA256    string `json:",omitempty"`
 	PlatformProofSHA256 string
 	CronProofSHA256     string
 	Schema              string
@@ -98,6 +99,17 @@ func CaptureActivationHost(ctx context.Context, backend string, ha bool) (*Activ
 	})
 }
 
+// CaptureActivationHostWithNFT adds the independent kernel observer required
+// by public activation. The command owner supplies the firewall package to keep
+// system/platform observation independent of firewall runtime orchestration.
+// The older service-only observer remains for gated native transition planning;
+// it cannot authorize the public activation command.
+func CaptureActivationHostWithNFT(ctx context.Context, backend string, ha bool, nft func(context.Context) (string, error)) (*ActivationHostObservation, error) {
+	return captureActivationHostWithNFT(ctx, func(check context.Context) (activationHostState, error) {
+		return observeActivationHost(check, backend, ha)
+	}, nft)
+}
+
 func captureActivationHostWith(ctx context.Context, observe func(context.Context) (activationHostState, error)) (*ActivationHostObservation, error) {
 	if ctx == nil || observe == nil {
 		return nil, errors.New("activation host observer is unavailable")
@@ -119,6 +131,10 @@ func captureActivationHostWith(ctx context.Context, observe func(context.Context
 	}
 	summary = append(summary, fmt.Sprintf("Verified cron.d provider: %s; owned feed schedule=%t, owned HA schedule=%t, legacy feed entries=%d, legacy HA entries=%d.", state.Scheduler.Manager, state.Cron.OwnedFeed, state.Cron.OwnedHA, state.Cron.LegacyFeedCount, state.Cron.LegacyHACount))
 	summary = append(summary, fmt.Sprintf("%d host interfaces captured privately; addresses are not printed.", len(state.Interfaces)))
+	if state.NFTRulesetSHA256 != "" {
+		summary = append(summary, "Current nftables rules are bound privately to this review; changed rules require a new plan.")
+	}
+
 	observation := &ActivationHostObservation{digest: digest, summary: summary, observe: observe}
 	if err := observation.Revalidate(ctx); err != nil {
 		return nil, err
@@ -299,4 +315,28 @@ func requireActivationServiceManager(alpine bool, classify func(bool) (serviceMa
 		return errors.New("activation review requires the live target service manager")
 	}
 	return nil
+}
+
+// Service and interface observations alone cannot bind the rules presented to
+// an administrator. Retain independent kernel evidence before review and every
+// revalidation; unavailable or changed evidence never inherits approval.
+func captureActivationHostWithNFT(ctx context.Context, observe func(context.Context) (activationHostState, error), nft func(context.Context) (string, error)) (*ActivationHostObservation, error) {
+	if ctx == nil || observe == nil || nft == nil {
+		return nil, errors.New("activation host and kernel observers are required")
+	}
+	return captureActivationHostWith(ctx, func(check context.Context) (activationHostState, error) {
+		state, err := observe(check)
+		if err != nil {
+			return activationHostState{}, err
+		}
+		digest, err := nft(check)
+		if err != nil {
+			return activationHostState{}, err
+		}
+		if !validSHA256(digest) {
+			return activationHostState{}, errors.New("activation nftables fingerprint is incomplete")
+		}
+		state.NFTRulesetSHA256 = digest
+		return state, check.Err()
+	})
 }

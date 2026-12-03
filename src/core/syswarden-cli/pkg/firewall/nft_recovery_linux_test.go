@@ -636,3 +636,16 @@ func TestNormalTransactionRemovesJournalOnSuccessAndRollback_SW_FW_005(t *testin
 		})
 	}
 }
+
+// Older released transactions did not record filesystem object identities.
+func newNFTTransactionJournal(directory, id, rules string, tables bool, sets nftDynamicSetPresence, candidate []byte, ownership ...[]byte) (*nftTransactionJournal, error) {
+	journal, err := buildNFTTransactionJournal(directory, id, rules, tables, sets, candidate, nil, ownership...)
+	if err != nil {
+		return nil, err
+	}
+	journal.SchemaVersion = 2
+	if err := writeNFTTransactionJournal(directory, journal, true); err != nil {
+		return nil, err
+	}
+	return journal, nil
+}

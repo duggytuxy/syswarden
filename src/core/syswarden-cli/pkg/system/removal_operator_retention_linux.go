@@ -15,7 +15,7 @@ import (
 const operatorRetentionRecordsPath = "/var/backups/syswarden-retired-v1/operator-configuration"
 
 func isRetainedOperatorConfiguration(path string, approved map[string]bool) bool {
-	return path == "/etc/syswarden/config/modules/99-user.toml" || approved[path] && operatorRetentionPath(path)
+	return isSSHOperatorConfiguration(path) || path == "/etc/syswarden/config/modules/99-user.toml" || approved[path] && operatorRetentionPath(path)
 }
 
 func operatorConfigurationRetentionGuard() error {
@@ -23,6 +23,11 @@ func operatorConfigurationRetentionGuard() error {
 }
 
 func InspectOperatorConfigurationRetention() (OperatorConfigurationRetentionPlan, error) {
+	plan, _, err := operatorConfigurationRetention(false, "")
+	return plan, err
+}
+
+func inspectGuardedOperatorRetention() (OperatorConfigurationRetentionPlan, error) {
 	if err := operatorConfigurationRetentionGuard(); err != nil {
 		return OperatorConfigurationRetentionPlan{}, err
 	}
@@ -34,7 +39,20 @@ func InspectOperatorConfigurationRetention() (OperatorConfigurationRetentionPlan
 }
 
 func ApplyOperatorConfigurationRetention(expected string) (OperatorConfigurationRetentionPlan, string, error) {
-	return applyOperatorConfigurationRetention("/etc/syswarden/config", "/var/backups", expected, operatorConfigurationRetentionGuard)
+	return operatorConfigurationRetention(true, expected)
+}
+
+func operatorConfigurationRetention(apply bool, expected string) (plan OperatorConfigurationRetentionPlan, path string, err error) {
+	err = withDebHistoryRetention(func() error {
+		var actionErr error
+		if apply {
+			plan, path, actionErr = applyOperatorConfigurationRetention("/etc/syswarden/config", "/var/backups", expected, operatorConfigurationRetentionGuard)
+		} else {
+			plan, actionErr = inspectGuardedOperatorRetention()
+		}
+		return actionErr
+	})
+	return plan, path, err
 }
 
 func applyOperatorConfigurationRetention(directory, backupParent, expected string, guard func() error) (OperatorConfigurationRetentionPlan, string, error) {
@@ -148,41 +166,65 @@ func readOperatorRetentionDecision(directory, name string) (OperatorConfiguratio
 }
 
 func retainedOperatorConfigurationPaths(directory string) (map[string]bool, error) {
-	retained := make(map[string]bool)
+	retained, err := readOperatorConfigurationDecisions(directory)
+	return retained.paths, err
+}
+
+type operatorConfigurationDecisions struct {
+	paths         map[string]bool
+	coreProfiles  []LegacyLogRetentionFile
+	userOverrides []LegacyLogRetentionFile
+}
+
+func readOperatorConfigurationDecisions(directory string) (operatorConfigurationDecisions, error) {
+	return readOperatorConfigurationDecisionsWith(directory, nil)
+}
+
+func readOperatorConfigurationDecisionsWith(directory string, observed func(string, OperatorConfigurationRetentionPlan)) (operatorConfigurationDecisions, error) {
+	retained := operatorConfigurationDecisions{paths: make(map[string]bool)}
 	if err := attestOperatorRetentionAncestry(directory); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return retained, nil
 		}
-		return nil, err
+		return operatorConfigurationDecisions{}, err
 	}
 	root, err := openExistingPinnedServiceDirectory(directory)
 	if errors.Is(err, fs.ErrNotExist) {
 		return retained, nil
 	}
 	if err != nil {
-		return nil, err
+		return operatorConfigurationDecisions{}, err
 	}
 	defer root.close()
 	info, err := root.root.Stat(".")
 	if err != nil || info.Mode().Perm() != 0700 {
-		return nil, fmt.Errorf("operator retention decisions require private storage")
+		return operatorConfigurationDecisions{}, fmt.Errorf("operator retention decisions require private storage")
 	}
 	entries, err := readBoundedSharedRemovalEntries(root.root)
 	if err != nil || len(entries) > 128 {
-		return nil, fmt.Errorf("operator retention decision inventory exceeds its bound")
+		return operatorConfigurationDecisions{}, fmt.Errorf("operator retention decision inventory exceeds its bound")
 	}
 	for _, entry := range entries {
 		plan, err := readOperatorRetentionDecision(directory, entry.Name())
 		if err != nil {
-			return nil, err
+			return operatorConfigurationDecisions{}, err
+		}
+		if observed != nil {
+			observed(entry.Name(), plan)
 		}
 		for _, file := range plan.Files {
-			retained[file.Path] = true
+			retained.paths[file.Path] = true
+			if file.Path == retainedMigrationUserPath {
+				retained.userOverrides = append(retained.userOverrides, file)
+			}
+			if file.Path == retainedMigrationProfilePath {
+				retained.coreProfiles = append(retained.coreProfiles, file)
+			}
 		}
 	}
 	after, err := root.root.Stat(".")
 	if err != nil || !os.SameFile(info, after) || info.ModTime() != after.ModTime() {
-		return nil, fmt.Errorf("operator retention decision inventory changed")
+		return operatorConfigurationDecisions{}, fmt.Errorf("operator retention decision inventory changed")
 	}
 	return retained, nil
 }

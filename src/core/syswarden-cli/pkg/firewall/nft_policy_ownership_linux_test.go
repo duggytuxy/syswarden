@@ -22,7 +22,7 @@ func fixtureNFTPolicyGeneration(t *testing.T, fixture nftCurrentFileFixture) *nf
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &nftPolicyGeneration{Base: fixture.inputs().Base, OperatorChain: operator.chain}
+	return &nftPolicyGeneration{Base: fixture.inputs().Base, OperatorChain: operator.chain, ForwardStrictAllow: fixture.forwardStrictAllow, IPv6ControlPlane: fixture.ipv6ControlPlane}
 }
 
 func TestNFTPolicyOwnershipIndependentFixtures(t *testing.T) {
@@ -85,7 +85,11 @@ func fixtureNFTPolicyOwnershipJournal(t *testing.T, previous bool) (string, *nft
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal, err := newNFTTransactionJournal(directory, recoveryFixtureTransactionID, "", false, nftDynamicSetPresence{}, candidate, ownership)
+	candidatePath := filepath.Join(directory, "candidate-policy")
+	if err := writePrivateFile(candidatePath, candidate); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := prepareNFTTransactionJournal(directory, recoveryFixtureTransactionID, "", false, nftDynamicSetPresence{}, candidate, candidatePath, nil, ownership)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +98,7 @@ func fixtureNFTPolicyOwnershipJournal(t *testing.T, previous bool) (string, *nft
 	}
 	for _, phase := range []nftTransactionPhase{nftTransactionApplied, nftTransactionVerified, nftTransactionPersisted} {
 		if phase == nftTransactionPersisted {
-			if err := root.WriteFile(filepath.Base(nftStateFile), candidate, 0600); err != nil {
+			if err := publishNFTJournalPolicy(directory, candidatePath, journal); err != nil {
 				t.Fatal(err)
 			}
 		}

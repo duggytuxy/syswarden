@@ -46,6 +46,9 @@ func TestWriteWazuhConfigPreservesExistingFileMetadata(t *testing.T) {
 	if err := root.WriteFile(wazuhConfigName, []byte("old\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
+	if err := root.Chmod(wazuhConfigName, 0640); err != nil {
+		t.Fatal(err)
+	}
 	before, err := root.Lstat(wazuhConfigName)
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +87,9 @@ func TestWriteWazuhConfigFailurePreservesOldContentAndRemovesStagingFile(t *test
 	}
 	defer func() { _ = root.Close() }()
 	if err := root.WriteFile(wazuhConfigName, []byte("old-content\n"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Chmod(wazuhConfigName, 0640); err != nil {
 		t.Fatal(err)
 	}
 	before, err := root.Lstat(wazuhConfigName)

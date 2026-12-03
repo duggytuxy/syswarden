@@ -4,7 +4,7 @@ Status: accepted for the v4.10.0 signing foundation
 
 ## Context
 
-SysWarden currently distributes DEB packages as individual GitHub Release
+SYSwarden currently distributes DEB packages as individual GitHub Release
 assets. It does not publish the hierarchical metadata required by an APT
 repository, including `Release`, `InRelease` and `Packages` indexes at stable
 repository paths.
@@ -52,7 +52,7 @@ GitHub Release consumers can verify a DEB asset directly and offline without
 mistaking the channel for an APT repository. The detached signature and its
 verification evidence are sealed into the protected signing bundle.
 
-If SysWarden later publishes a real APT repository, that repository requires a
+If SYSwarden later publishes a real APT repository, that repository requires a
 separate decision and qualification for its complete hierarchy, authenticated
 `Packages` indexes, `Release` metadata, clear-signed `InRelease`, expiry and
 rollback controls. This detached-signature decision neither implements nor

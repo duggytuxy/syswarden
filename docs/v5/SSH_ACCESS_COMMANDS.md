@@ -3,8 +3,10 @@
 Status: development component in PR452, refs #235, #337 and #422. These commands
 make the existing access exchange usable by separate target and controller
 processes. They do not publish SSH policy, reload SSH, accept migration, or clear
-`recovery_required`. Forward activation and terminal recovery acceptance remain
-separate integration gates. Do not run this workflow against an unprepared host.
+`recovery_required` by themselves. The
+[qualified completion coordinators](SSH_QUALIFIED_ACTIVATION.md) use this exchange
+with additional consumption and durable acceptance checks. Do not run this
+workflow against an unprepared host.
 
 ## Roles and private files
 
@@ -174,6 +176,14 @@ separate inspection path. Inspection conservatively requires enrollment and the
 original short-lived challenge to remain valid. Expired records are retained but
 are not accepted by this live-state inspection path.
 
+The separate [qualified completion workflow](SSH_QUALIFIED_ACTIVATION.md#restoration-uncertainty-and-retained-backups)
+can review an expired or occupied restoration exchange through
+`inspect-restoration-exchange` and explicitly approve a new immutable generation
+with `restore-accepted --exchange-recovery-sha256`. It does not free or reinterpret
+the old slot. The new version-3 request binds its exact numbered generation and
+retained history; controller approval and authenticated signed access are fresh.
+The lower-level inspection command above keeps its original live-state contract.
+
 ## Limits
 
 A successful login proves fresh access for the declared routes. It does not prove
@@ -183,6 +193,6 @@ daemon-emitted acknowledgement. The restored-policy exchange adds scoped
 fresh-access evidence. Runtime acceptance, owned lifecycle operations and native migration qualification remain
 incomplete.
 These commands do not make the package ready for migration testing or establish
-final v5.00.0 IVVQ acceptance. Fresh native installation selects no list and
+final v5.00.0 IVV acceptance. Fresh native installation selects no list and
 leaves activation deferred until explicit configuration through `syswarden config`.
 SSH hardening still requires its independent explicit TOML selection.

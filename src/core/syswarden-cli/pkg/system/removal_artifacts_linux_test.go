@@ -354,11 +354,8 @@ func TestExactProductSymlinkRemovalPreservesLookalikes_SW2_FWBACKEND_001(t *test
 	if err := os.WriteFile(regular, []byte("operator"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := preflightExactProductSymlinkAt(regular, expected, uid, gid); err == nil {
-		t.Fatal("preflight accepted a regular link lookalike")
-	}
-	if err := removeExactProductSymlinkAt(regular, expected, uid, gid); err == nil {
-		t.Fatal("lookalike regular file was accepted")
+	if _, err := openAttestedProductSymlink(regular, expected, uid, gid); err == nil {
+		t.Fatal("launcher preflight accepted a foreign target")
 	}
 	if content, err := os.ReadFile(regular); err != nil || string(content) != "operator" { // #nosec G304 -- regular is confined to the private lookalike fixture root
 		t.Fatalf("lookalike regular file changed: content=%q err=%v", content, err)
@@ -368,11 +365,8 @@ func TestExactProductSymlinkRemovalPreservesLookalikes_SW2_FWBACKEND_001(t *test
 	if err := os.Symlink("/opt/operator/bin/syswarden-cli", wrong); err != nil {
 		t.Fatal(err)
 	}
-	if err := preflightExactProductSymlinkAt(wrong, expected, uid, gid); err == nil {
-		t.Fatal("preflight accepted an unexpected product link target")
-	}
-	if err := removeExactProductSymlinkAt(wrong, expected, uid, gid); err == nil {
-		t.Fatal("wrong symlink target was accepted")
+	if _, err := openAttestedProductSymlink(wrong, expected, uid, gid); err == nil {
+		t.Fatal("launcher preflight accepted a foreign target")
 	}
 	if target, err := os.Readlink(wrong); err != nil || target != "/opt/operator/bin/syswarden-cli" {
 		t.Fatalf("wrong symlink changed: target=%q err=%v", target, err)
@@ -382,10 +376,12 @@ func TestExactProductSymlinkRemovalPreservesLookalikes_SW2_FWBACKEND_001(t *test
 	if err := os.Symlink(expected, exact); err != nil {
 		t.Fatal(err)
 	}
-	if err := preflightExactProductSymlinkAt(exact, expected, uid, gid); err != nil {
-		t.Fatalf("preflight exact product symlink: %v", err)
+	link, err := openAttestedProductSymlink(exact, expected, uid, gid)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := removeExactProductSymlinkAt(exact, expected, uid, gid); err != nil {
+	defer link.close()
+	if err := link.remove(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(exact); !errors.Is(err, os.ErrNotExist) {
@@ -513,47 +509,13 @@ func TestExactRuntimeSocketRemovalRefusesRegularLookalike_SW2_FWBACKEND_001(t *t
 	if err := os.WriteFile(lookalike, []byte("operator"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeExactRuntimeSocketAt(lookalike, uid, gid); err == nil {
+	if err := attestRuntimeSocketAbsentAt(lookalike, uid, gid); err == nil {
 		t.Fatal("regular socket lookalike was accepted")
 	}
 	if content, err := os.ReadFile(lookalike); err != nil || string(content) != "operator" { // #nosec G304 -- lookalike is confined to the private socket fixture root
 		t.Fatalf("socket lookalike changed: content=%q err=%v", content, err)
 	}
 
-}
-
-func TestPackageRemovalRuntimeSocketUsesExactRootOwnedPath_SW2_PKG_001(t *testing.T) {
-	sentinel := errors.New("synthetic exact-socket refusal")
-	calls := 0
-	err := removeExactRuntimeSocketForPackageRemovalUsing(
-		func(path string, uid, gid uint32) error {
-			calls++
-			if path != "/run/syswarden.sock" || uid != 0 || gid != 0 {
-				t.Fatalf("package-removal socket target = %q uid %d gid %d", path, uid, gid)
-			}
-			return sentinel
-		},
-	)
-	if calls != 1 || !errors.Is(err, sentinel) {
-		t.Fatalf("package-removal exact socket delegation = calls %d error %v", calls, err)
-	}
-	if err := removeExactRuntimeSocketForPackageRemovalUsing(nil); err == nil {
-		t.Fatal("package-removal socket cleanup accepted a nil exact remover")
-	}
-}
-
-func TestPackageRemovalCleansBothExactRuntimeSockets(t *testing.T) {
-	var paths []string
-	err := removeExactRuntimeSocketForPackageRemovalUsing(func(path string, uid, gid uint32) error {
-		if uid != 0 || gid != 0 {
-			t.Fatal("runtime socket ownership attestation changed")
-		}
-		paths = append(paths, path)
-		return nil
-	})
-	if err != nil || len(paths) != 2 || paths[0] != "/run/syswarden.sock" || paths[1] != "/run/syswarden-control.sock" {
-		t.Fatalf("runtime socket cleanup targets: %v, %v", paths, err)
-	}
 }
 
 func TestOfflinePackageRemovalSocketAbsenceAttestationIsReadOnlyAndFailClosed_SW2_PKG_001(t *testing.T) {
@@ -603,17 +565,25 @@ func TestUninstallTailHasNoAmbientCronProfileOrIgnoredRemovalMutation_SW2_FWBACK
 		}
 	}
 	success := strings.Index(content, `fmt.Println("[SUCCESS]`)
-	finalize := strings.Index(content, "FinalizeRemovalTombstone()")
+	finalize := strings.Index(content, "if err := finalize(); err != nil {")
+	for _, binding := range []string{
+		"uninstallSystem(AttestHistoricalHostRemovalComplete, nil, FinalizeRemovalTombstone)",
+		"return finishStandaloneTerminal(ctx, false, observe)",
+	} {
+		if !strings.Contains(content, binding) {
+			t.Fatalf("uninstall tail lost its required finalizer: %s", binding)
+		}
+	}
 	if success < 0 || finalize < 0 || success <= finalize {
 		t.Fatalf("success can be printed before finalization: success=%d finalize=%d", success, finalize)
 	}
 	preflight := strings.Index(content, "preflightHostProductRemovalArtifacts()")
-	start := strings.Index(content, `fmt.Println("[WARN] Starting verified SysWarden host removal...")`)
+	start := strings.Index(content, `fmt.Println("[WARN] Starting verified SYSwarden host removal...")`)
 	logRemoval := strings.Index(content, "removeDedicatedProductLogTree()")
 	configRemoval := strings.Index(content, "FinalizeRetainedOperatorConfiguration()")
 	payloadRetirement := strings.Index(content, "retireStandalonePayloadForRemoval()")
-	tuiLinkRemoval := strings.Index(content, `"/usr/local/bin/syswarden-tui", "/opt/syswarden/bin/syswarden-tui"`)
-	cliLinkRemoval := strings.Index(content, `"/usr/local/bin/syswarden", "/opt/syswarden/bin/syswarden-cli"`)
+	tuiLinkRemoval := strings.Index(content, "launchers.tui.remove()")
+	cliLinkRemoval := strings.Index(content, "launchers.cli.remove()")
 	executableRemoval := strings.Index(content, `removeDedicatedRemovalTree("/opt/syswarden")`)
 	if preflight < 0 || start < 0 || logRemoval < 0 || configRemoval < 0 || payloadRetirement < 0 || tuiLinkRemoval < 0 ||
 		cliLinkRemoval < 0 || executableRemoval < 0 || preflight >= start || start >= logRemoval ||

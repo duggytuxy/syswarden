@@ -57,7 +57,11 @@ func systemdSSHRecovery(ctx context.Context, original, recovery string, apply bo
 	if os.Geteuid() != 0 {
 		return RuntimeRecoverySummary{}, fmt.Errorf("SSH recovery requires root")
 	}
-	return runSSHRecoverySession(ctx, original, recovery, apply, openSSHRecoverySession)
+	opener := openSSHRecoverySession
+	if apply {
+		opener = openSSHMutatingRecoverySession
+	}
+	return runSSHRecoverySession(ctx, original, recovery, apply, opener)
 }
 
 type sshRecoverySession struct {
@@ -84,8 +88,10 @@ func openSSHRecoverySession(ctx context.Context) (_ *sshRecoverySession, err err
 	}
 	var daemon *pinnedSSHD
 	var journal *sshJournal
+	var parserCustody *sshConfigurationCustody
 	closeResources := func() error {
 		var result error
+		result = parserCustody.Close()
 		if journal != nil {
 			result = errors.Join(result, journal.Close())
 		}
@@ -103,12 +109,18 @@ func openSSHRecoverySession(ctx context.Context) (_ *sshRecoverySession, err err
 	if err != nil {
 		return nil, err
 	}
+	parserCustody, err = pinSSHHelperCustody(ctx, root, 0, map[string]sshHeldHelper{daemon.parent + "/sshd": {daemon.state, daemon.digest}})
+	if err != nil {
+		return nil, err
+	}
 	journal, err = openSSHJournal(root, 0)
 	if err != nil {
 		return nil, err
 	}
 	return &sshRecoverySession{journal, daemon.digest, daemon.run,
-		func() error { return errors.Join(ctx.Err(), daemon.recheck(root, 0)) },
+		func() error {
+			return errors.Join(ctx.Err(), recheckSSHPinnedHelper(root, 0, daemon.parent+"/sshd", daemon.file, daemon.state, parserCustody))
+		},
 		bindSSHSystemdRecovery, closeResources}, nil
 }
 

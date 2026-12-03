@@ -26,13 +26,15 @@ import (
 	"syscall"
 	"time"
 
+	"syswarden-cli/pkg/nftpublication"
+
 	"syswarden-cli/config"
 	"syswarden-cli/pkg/network"
 )
 
 const (
 	nftStateDirectory        = "/etc/syswarden"
-	nftStateFile             = "/etc/syswarden/syswarden.nft"
+	nftStateFile             = nftpublication.PolicyPath
 	maximumNFTCommandOutput  = 64 << 20
 	maximumNFTExecutableSize = 128 << 20
 	nftCommandProcessWait    = time.Second
@@ -164,6 +166,12 @@ func newExecNFTCommandRunner() (nftCommandRunner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve nft executable: %w", err)
 	}
+	return newExecNFTCommandRunnerAt(path)
+}
+
+// The fixed-path activation observer bypasses PATH while retaining the same
+// executable validation, identity pinning and fd-based command execution.
+func newExecNFTCommandRunnerAt(path string) (nftCommandRunner, error) {
 	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, fmt.Errorf("nft executable did not resolve to a clean absolute path")
 	}
@@ -208,6 +216,10 @@ func (runner execNFTCommandRunner) Run(ctx context.Context, stdin []byte, args .
 		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-j", "list", "tables")
 	case len(args) == 3 && args[0] == "-j" && args[1] == "list" && args[2] == "ruleset":
 		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-j", "list", "ruleset")
+	case slices.Equal(args, []string{"-ta", "list", "table", "inet", "syswarden"}):
+		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-ta", "list", "table", "inet", "syswarden")
+	case slices.Equal(args, []string{"-ta", "list", "table", "netdev", "syswarden_hw_drop"}):
+		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-ta", "list", "table", "netdev", "syswarden_hw_drop")
 	case slices.Equal(args, []string{"-j", "list", "table", "inet", "syswarden"}):
 		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-j", "list", "table", "inet", "syswarden")
 	case slices.Equal(args, []string{"-j", "list", "table", "inet", "syswarden_table"}):
@@ -393,7 +405,6 @@ func readRootedNFTFile(path string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
-var readAttestedNFTFeed = network.ReadAttestedFeedFile
 var readSelectedNFTFeed = network.ReadSelectedThreatIntelFeed
 
 func readNFTListSource(source nftListSource) ([]byte, error) {
@@ -406,14 +417,10 @@ func readNFTListSource(source nftListSource) ([]byte, error) {
 	if !source.attested {
 		return readRootedNFTFile(source.path)
 	}
-	var content []byte
-	var status network.FeedProvenanceStatus
-	var err error
-	if source.feedSelection != nil {
-		content, status, err = readSelectedNFTFeed(source.path, *source.feedSelection)
-	} else {
-		content, status, err = readAttestedNFTFeed(source.path)
+	if source.feedSelection == nil {
+		return nil, fmt.Errorf("a threat feed requires its approved source selection")
 	}
+	content, status, err := readSelectedNFTFeed(source.path, *source.feedSelection)
 	if err != nil {
 		return nil, fmt.Errorf("read attested threat feed: %w", err)
 	}
@@ -1586,7 +1593,7 @@ func applyNftablesTransactionLocked(ctx context.Context, runner nftCommandRunner
 		return fail("attest state directory: %v", err)
 	}
 	if err := recoverPendingNftablesTransaction(ctx, runner, stateDirectory); err != nil {
-		return fail("recover pending transaction before preparing a candidate: %v", err)
+		return transactionID, fmt.Errorf("firewall transaction %s could not recover the pending transaction before preparing a candidate: %w", transactionID, err)
 	}
 	workDirectory, err := os.MkdirTemp(stateDirectory, ".firewall-transaction-"+transactionID+"-")
 	if err != nil {
@@ -1607,6 +1614,10 @@ func applyNftablesTransactionLocked(ctx context.Context, runner nftCommandRunner
 	ownership, err := prepareNFTPolicyOwnership([]byte(persistentRules), verification.generation, transactionID)
 	if err != nil {
 		return fail("prepare generated policy ownership: %v", err)
+	}
+	previousReadback, err := beginNFTListReadback(ctx, verification.generation)
+	if err != nil {
+		return fail("bind kernel state before observing the previous list-only policy: %v", err)
 	}
 	dynamicSnapshot, err := snapshotNFTDynamicBans(ctx, runner, time.Now())
 	if err != nil {
@@ -1685,19 +1696,27 @@ func applyNftablesTransactionLocked(ctx context.Context, runner nftCommandRunner
 			return transactionID, fmt.Errorf("firewall transaction %s preserved the previous ruleset: precommit firewall backend reattestation failed: %w", transactionID, err)
 		}
 	}
-	journal, err := newNFTTransactionJournal(
+	journal, err := prepareNFTTransactionJournal(
 		stateDirectory,
 		transactionID,
 		rollbackRules,
 		len(existing) > 0,
 		nftDynamicSetPresenceFromSnapshot(dynamicSnapshot),
 		[]byte(persistentRules),
+		persistentPath,
+		previousReadback,
 		ownership,
 	)
 	if err != nil {
 		return fail("create durable recovery journal: %v", err)
 	}
 
+	if err := checkNFTActivePolicyObject(stateDirectory, journal, false); err != nil {
+		return fail("persistent policy changed before kernel apply; retain the recovery journal: %v", err)
+	}
+	if err := journal.ListReadback.check(ctx); err != nil {
+		return transactionID, fmt.Errorf("firewall transaction %s before candidate apply: %w", transactionID, err)
+	}
 	if output, applyErr := runner.Run(ctx, nil, "-f", transactionPath); applyErr != nil {
 		rollbackErr := rollbackJournaledNftables(runner, stateDirectory, journal, dynamicSnapshot)
 		if rollbackErr != nil {
@@ -1719,7 +1738,20 @@ func applyNftablesTransactionLocked(ctx context.Context, runner nftCommandRunner
 	if !preserveRuntime {
 		expectedDynamicBans.capturedAt = time.Now()
 	}
-	if err := updateNFTTransactionJournal(stateDirectory, journal, nftTransactionApplied); err != nil {
+	// Persist the first sample before reading any rule or set. A cold retry
+	// uses that same boot, namespace and generation before replaying a snapshot.
+	applied := *journal
+	if journal.ListReadback != nil {
+		applied.ListReadback, err = journal.ListReadback.afterApply(ctx)
+	}
+	if err == nil {
+		err = updateNFTTransactionJournal(stateDirectory, &applied, nftTransactionApplied)
+	}
+	if err != nil {
+		if nftJournalWriteWasPublished(err) {
+			applied.Phase = nftTransactionApplied
+			journal = &applied
+		}
 		rollbackErr := rollbackJournaledNftables(runner, stateDirectory, journal, dynamicSnapshot)
 		if rollbackErr != nil {
 			return transactionID, fmt.Errorf("firewall transaction %s could not persist its applied phase (%v) and rollback failed: %w", transactionID, err, rollbackErr)
@@ -1727,7 +1759,11 @@ func applyNftablesTransactionLocked(ctx context.Context, runner nftCommandRunner
 		return rollbackRestored("rolled back after durable applied-phase update failed", err)
 	}
 
-	if err := verifyNftablesStateWithDynamicBans(ctx, runner, verification, &expectedDynamicBans); err != nil {
+	journal = &applied
+	if err := verifyNftablesStateWithDynamicBans(ctx, runner, verification, &expectedDynamicBans, journal.ListReadback); err != nil {
+		if errors.Is(err, errNFTListReadbackIndeterminate) {
+			return transactionID, fmt.Errorf("firewall transaction %s post-apply observation: %w", transactionID, err)
+		}
 		rollbackErr := rollbackJournaledNftables(runner, stateDirectory, journal, dynamicSnapshot)
 		if rollbackErr != nil {
 			return transactionID, fmt.Errorf("firewall transaction %s verification failed (%v) and rollback failed: %w", transactionID, err, rollbackErr)
@@ -1756,20 +1792,25 @@ func applyNftablesTransactionLocked(ctx context.Context, runner nftCommandRunner
 		}
 	}
 
-	statePath := filepath.Join(stateDirectory, filepath.Base(nftStateFile))
-	if err := publishNftablesFile(stateDirectory, persistentPath, statePath); err != nil {
+	if err := journal.ListReadback.check(ctx); err != nil {
+		return transactionID, fmt.Errorf("firewall transaction %s before persistent publication: %w", transactionID, err)
+	}
+	if err := publishNFTJournalPolicy(stateDirectory, persistentPath, journal); err != nil {
 		rollbackErr := rollbackJournaledNftables(runner, stateDirectory, journal, dynamicSnapshot)
 		if rollbackErr != nil {
 			return transactionID, fmt.Errorf("firewall transaction %s persistence failed (%v) and rollback failed: %w", transactionID, err, rollbackErr)
 		}
 		return rollbackRestored("publish verified ruleset", err)
 	}
-	if err := verifyNFTPersistentPolicy(statePath, true, journal.CandidatePersistentSHA256); err != nil {
+	if err := errors.Join(checkNFTPolicyJournal(stateDirectory, journal, false), checkNFTJournalDiskObjects(stateDirectory, journal, true)); err != nil {
 		rollbackErr := rollbackJournaledNftables(runner, stateDirectory, journal, dynamicSnapshot)
 		if rollbackErr != nil {
-			return transactionID, fmt.Errorf("firewall transaction %s published candidate digest verification failed (%v) and rollback failed: %w", transactionID, err, rollbackErr)
+			return transactionID, fmt.Errorf("firewall transaction %s published policy identity verification failed (%v) and rollback failed: %w", transactionID, err, rollbackErr)
 		}
-		return rollbackRestored("verify published ruleset digest", err)
+		return rollbackRestored("verify published policy identity", err)
+	}
+	if err := journal.ListReadback.check(ctx); err != nil {
+		return transactionID, fmt.Errorf("firewall transaction %s before committing the published policy: %w", transactionID, err)
 	}
 	if err := updateNFTTransactionJournal(stateDirectory, journal, nftTransactionPersisted); err != nil {
 		if nftJournalWriteWasPublished(err) {
@@ -1788,7 +1829,7 @@ func applyNftablesTransactionLocked(ctx context.Context, runner nftCommandRunner
 	if err := commitNFTPolicyOwnership(stateDirectory, journal); err != nil {
 		return transactionID, markCommittedFirewallPolicyError(fmt.Errorf("firewall transaction %s is committed and persisted; ownership publication is incomplete and the recovery journal is retained: %w", transactionID, err))
 	}
-	if err := removeNFTTransactionJournal(stateDirectory); err != nil {
+	if err := finishNFTJournalPolicy(stateDirectory, journal, true); err != nil {
 		if nftJournalWasUnlinked(err) {
 			return transactionID, markCommittedFirewallPolicyError(fmt.Errorf(
 				"firewall transaction %s is committed, verified and persisted; recovery journal cleanup durability is uncertain: %w",
@@ -2049,7 +2090,7 @@ func snapshotSyswardenTables(ctx context.Context, runner nftCommandRunner, exist
 			separatorBytes = 1
 		}
 		if len(output) > maximumNFTJournalFieldBytes-snapshot.Len()-separatorBytes {
-			return "", fmt.Errorf("snapshot of SysWarden nftables tables exceeds %d bytes", maximumNFTJournalFieldBytes)
+			return "", fmt.Errorf("snapshot of SYSwarden nftables tables exceeds %d bytes", maximumNFTJournalFieldBytes)
 		}
 		snapshot.Write(output)
 		if len(output) > 0 && output[len(output)-1] != '\n' {
@@ -2059,7 +2100,7 @@ func snapshotSyswardenTables(ctx context.Context, runner nftCommandRunner, exist
 	return snapshot.String(), nil
 }
 
-func rollbackNftables(runner nftCommandRunner, snapshot string, dynamicSnapshot nftDynamicSnapshot, previousSets nftDynamicSetPresence) error {
+func rollbackNftables(runner nftCommandRunner, snapshot string, dynamicSnapshot nftDynamicSnapshot, previousSets nftDynamicSetPresence, checkPolicy func() error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	existing, err := listExistingSyswardenTables(ctx, runner)
@@ -2108,6 +2149,9 @@ func rollbackNftables(runner nftCommandRunner, snapshot string, dynamicSnapshot 
 	if err := writePrivateFile(path, []byte(rollback.String())); err != nil {
 		return err
 	}
+	if err := checkPolicy(); err != nil {
+		return fmt.Errorf("recheck persistent firewall policy before dispatching rollback: %w", err)
+	}
 	output, err := runner.Run(ctx, nil, "-f", path)
 	if err != nil {
 		return fmt.Errorf("apply rollback: %w: %s", err, strings.TrimSpace(string(output)))
@@ -2116,10 +2160,17 @@ func rollbackNftables(runner nftCommandRunner, snapshot string, dynamicSnapshot 
 }
 
 func verifyNftablesState(ctx context.Context, runner nftCommandRunner, expected nftVerificationPlan) error {
-	return verifyNftablesStateWithDynamicBans(ctx, runner, expected, nil)
+	guard, err := beginNFTListReadback(ctx, expected.generation)
+	if err != nil {
+		return err
+	}
+	return verifyNftablesStateWithDynamicBans(ctx, runner, expected, nil, guard)
 }
 
-func verifyNftablesStateWithDynamicBans(ctx context.Context, runner nftCommandRunner, expected nftVerificationPlan, expectedDynamic *nftDynamicSnapshot) error {
+func verifyNftablesStateWithDynamicBans(ctx context.Context, runner nftCommandRunner, expected nftVerificationPlan, expectedDynamic *nftDynamicSnapshot, guard *nftListReadback) (result error) {
+	// Even a parser or structural error must not trigger rollback across an
+	// intervening administrator edit.
+	defer func() { result = errors.Join(result, guard.check(ctx)) }()
 	observationStartedAt := time.Now()
 	output, err := runner.Run(ctx, nil, "-j", "list", "ruleset")
 	observationFinishedAt := time.Now()
@@ -2153,7 +2204,7 @@ func verifyNftablesStateWithDynamicBans(ctx context.Context, runner nftCommandRu
 
 	var errs []error
 	if expected.generation != nil {
-		if err := verifyListPolicyRuntimeShape(output, *expected.generation); err != nil {
+		if err := verifyListPolicyRuntimeShape(ctx, runner, output, *expected.generation); err != nil {
 			errs = append(errs, err)
 		}
 		if err := verifyStrictAllowForward(document, expected.generation.ForwardStrictAllow, expected.generation.Base); err != nil {

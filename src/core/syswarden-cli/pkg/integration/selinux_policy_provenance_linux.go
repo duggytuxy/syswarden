@@ -279,7 +279,7 @@ func renderSELinuxModuleProvenance(identity selinuxModuleIdentity) ([]byte, erro
 		identity.language != rsyslogSELinuxModuleLanguage ||
 		!identity.enabled ||
 		!validSELinuxModuleChecksum(identity.checksum) {
-		return nil, fmt.Errorf("invalid SysWarden SELinux module provenance identity")
+		return nil, fmt.Errorf("invalid SYSwarden SELinux module provenance identity")
 	}
 	return []byte(fmt.Sprintf(
 		"%s\n%d\t%s\t%s\t%s\t%s\n",
@@ -405,7 +405,7 @@ func removeSELinuxModuleProvenanceInDirectoryUsing(
 		uid,
 		gid,
 		exactContentExpectation(
-			"SysWarden rsyslog SELinux module provenance",
+			"SYSwarden rsyslog SELinux module provenance",
 			rsyslogSELinuxProvenanceName,
 			provenance.content,
 			0600,
@@ -565,24 +565,11 @@ func exactSELinuxModuleState(
 	return identity, exists, nil
 }
 
-func extractRsyslogSELinuxModuleUsing(
-	workspace string,
-	uid, gid uint32,
-	run selinuxModuleCommandRunner,
-) (string, []byte, error) {
-	return extractRsyslogSELinuxModuleIntoUsing(
-		workspace,
-		"baseline",
-		uid,
-		gid,
-		run,
-	)
-}
-
 func extractRsyslogSELinuxModuleIntoUsing(
 	workspace, extractionName string,
 	uid, gid uint32,
 	run selinuxModuleCommandRunner,
+	mkdir func(string, os.FileMode) error,
 ) (string, []byte, error) {
 	if !validOwnedArtifactName(extractionName) {
 		return "", nil, fmt.Errorf("invalid private SELinux extraction directory name")
@@ -591,7 +578,7 @@ func extractRsyslogSELinuxModuleIntoUsing(
 		return "", nil, err
 	}
 	extractionDirectory := filepath.Join(workspace, extractionName)
-	if err := os.Mkdir(extractionDirectory, 0700); err != nil {
+	if err := mkdir(extractionDirectory, 0700); err != nil {
 		return "", nil, fmt.Errorf("create private SELinux baseline directory: %w", err)
 	}
 	if err := os.Chmod(extractionDirectory, 0700); err != nil { // #nosec G302 -- owner-only execute access is required for the private extraction directory
@@ -625,6 +612,7 @@ type rsyslogSELinuxPolicyTransaction struct {
 	uid                 uint32
 	gid                 uint32
 	run                 selinuxModuleCommandRunner
+	mkdir               func(string, os.FileMode) error
 	preflight           rsyslogMutationPreflight
 	syncDirectory       func(*os.File) error
 	baselineProvenance  selinuxModuleProvenance
@@ -1029,6 +1017,7 @@ func (transaction *rsyslogSELinuxPolicyTransaction) rollbackInDirectory(
 				transaction.uid,
 				transaction.gid,
 				transaction.run,
+				transaction.mkdir,
 			)
 			if extractErr != nil || !bytes.Equal(currentPackage, transaction.candidatePackage) {
 				return errors.Join(
@@ -1041,7 +1030,7 @@ func (transaction *rsyslogSELinuxPolicyTransaction) rollbackInDirectory(
 		if atBaseline {
 			transaction.moduleMutated = false
 		} else if !currentExists || current != transaction.installedIdentity {
-			return fmt.Errorf("preserving SELinux module changed after the SysWarden transaction")
+			return fmt.Errorf("preserving SELinux module changed after the SYSwarden transaction")
 		} else {
 			modules, err = listSELinuxModulesUsing(transaction.workspace, transaction.run)
 			if err != nil {
@@ -1138,27 +1127,29 @@ func (transaction *rsyslogSELinuxPolicyTransaction) Rollback() error {
 }
 
 func installRsyslogSELinuxPolicyWithProvenance(
-	workspace string,
+	workspace *selinuxPolicyWorkspace,
 ) (*rsyslogSELinuxPolicyTransaction, error) {
-	return installRsyslogSELinuxPolicyWithProvenanceAtUsing(
-		workspace,
+	return installRsyslogSELinuxPolicyInWorkspaceUsing(
+		workspace.path,
 		wafRsyslogParentDirectory,
 		0,
 		0,
-		runSELinuxModuleCommand,
+		workspace.commandRunner(runSELinuxModuleCommand),
+		workspace.mkdirExtraction,
 		requireRsyslogMutationWithoutRemovalBarrier,
 		func(directory *os.File) error { return directory.Sync() },
 	)
 }
 
-func installRsyslogSELinuxPolicyWithProvenanceAtUsing(
+func installRsyslogSELinuxPolicyInWorkspaceUsing(
 	workspace, parentPath string,
 	uid, gid uint32,
 	run selinuxModuleCommandRunner,
+	mkdir func(string, os.FileMode) error,
 	preflight rsyslogMutationPreflight,
 	syncDirectory func(*os.File) error,
 ) (*rsyslogSELinuxPolicyTransaction, error) {
-	if run == nil || preflight == nil || syncDirectory == nil {
+	if run == nil || mkdir == nil || preflight == nil || syncDirectory == nil {
 		return nil, fmt.Errorf("SELinux policy runner, mutation preflight, or directory sync is unavailable")
 	}
 	if !filepath.IsAbs(parentPath) || filepath.Clean(parentPath) != parentPath {
@@ -1246,6 +1237,7 @@ func installRsyslogSELinuxPolicyWithProvenanceAtUsing(
 		uid:                uid,
 		gid:                gid,
 		run:                run,
+		mkdir:              mkdir,
 		preflight:          preflight,
 		syncDirectory:      syncDirectory,
 		baselineProvenance: provenance,
@@ -1268,11 +1260,13 @@ func installRsyslogSELinuxPolicyWithProvenanceAtUsing(
 				rsyslogSELinuxModulePriority,
 			)
 		}
-		transaction.baselinePackagePath, baselinePackage, err = extractRsyslogSELinuxModuleUsing(
+		transaction.baselinePackagePath, baselinePackage, err = extractRsyslogSELinuxModuleIntoUsing(
 			workspace,
+			"baseline",
 			uid,
 			gid,
 			run,
+			mkdir,
 		)
 		if err != nil {
 			return nil, err
@@ -1341,6 +1335,7 @@ func installRsyslogSELinuxPolicyWithProvenanceAtUsing(
 			uid,
 			gid,
 			run,
+			mkdir,
 		)
 		if extractErr != nil || !bytes.Equal(installedPackage, candidatePackage) {
 			return nil, errors.Join(
@@ -1390,7 +1385,7 @@ func installRsyslogSELinuxPolicyWithProvenanceAtUsing(
 
 // RemoveOwnedRsyslogSELinuxPolicyForPackageRemoval removes only the exact,
 // provenanced priority-400 module. Callers must first attest that rsyslog has
-// restarted without the SysWarden socket producer and remove the exact socket.
+// restarted without the SYSwarden socket producer and remove the exact socket.
 func RemoveOwnedRsyslogSELinuxPolicyForPackageRemoval() error {
 	return removeOwnedRsyslogSELinuxPolicyForPackageRemovalAtUsing(
 		wafRsyslogParentDirectory,

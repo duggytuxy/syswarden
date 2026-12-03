@@ -414,6 +414,45 @@ func TestReplaceVersionTokensIsExact(t *testing.T) {
 	}
 }
 
+func TestInstallerCanReportTheCanonicalRuntimeVersion(t *testing.T) {
+	t.Parallel()
+	const installer = `package cmd
+import "fmt"
+import "syswarden-cli/pkg/system"
+var installCmd = func() {
+	fmt.Printf("SYSwarden %s installation operations completed.\n", system.Version)
+}
+`
+	old, _ := parseVersion("v4.02.8")
+	next, _ := parseVersion("v4.02.9")
+	contents := fixtureSnapshot(old.String())
+	contents[installerVersionTarget] = []byte(installer)
+	if got, err := inspectSnapshot(contents); err != nil || got != old {
+		t.Fatalf("delegated version = %v, %v", got, err)
+	}
+	updated, err := replaceVersionTokens(contents, old, next)
+	if err != nil || string(updated[installerVersionTarget]) != installer {
+		t.Fatalf("changing the canonical version changed its consumer: %v", err)
+	}
+	if got, err := inspectSnapshot(updated); err != nil || got != next {
+		t.Fatalf("updated delegated version = %v, %v", got, err)
+	}
+	for _, change := range [][2]string{
+		{"syswarden-cli/pkg/system", "another/system"},
+		{"installCmd", "unrelatedCommand"},
+		{"system.Version", "system.Other"},
+		{"fmt.Printf", "// fmt.Printf"},
+	} {
+		contents[installerVersionTarget] = []byte(strings.ReplaceAll(installer, change[0], change[1]))
+		if _, err := inspectSnapshot(contents); err == nil {
+			t.Fatalf("accepted an installer without its versioned output after replacing %q", change[0])
+		}
+		if _, err := replaceVersionTokens(contents, old, next); err == nil {
+			t.Fatalf("prepared an installer without its versioned output after replacing %q", change[0])
+		}
+	}
+}
+
 func TestValidateChangelogContract(t *testing.T) {
 	t.Parallel()
 	version, _ := parseVersion("v4.02.9")

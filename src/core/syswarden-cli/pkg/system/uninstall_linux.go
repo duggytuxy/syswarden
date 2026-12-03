@@ -3,10 +3,12 @@
 package system
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"syswarden-cli/config"
 )
 
 type firewallRemovalService struct {
@@ -737,7 +739,7 @@ func (host firewallRemovalPreparationHost) attestBeforeFailedSystemdReset(
 		return fmt.Errorf("WireGuard interface wg-syswarden remains active before systemd reset-failed")
 	}
 	if err := host.postStopProcessScan(); err != nil {
-		return fmt.Errorf("scan SysWarden processes before systemd reset-failed: %w", err)
+		return fmt.Errorf("scan SYSwarden processes before systemd reset-failed: %w", err)
 	}
 	return nil
 }
@@ -768,7 +770,7 @@ func (host firewallRemovalPreparationHost) reattestWithManager(
 		return fmt.Errorf("WireGuard interface wg-syswarden remains active after service preparation")
 	}
 	if err := host.postStopProcessScan(); err != nil {
-		return fmt.Errorf("scan concurrent SysWarden CLI mutators: %w", err)
+		return fmt.Errorf("scan concurrent SYSwarden CLI mutators: %w", err)
 	}
 	return nil
 }
@@ -778,7 +780,7 @@ func (host firewallRemovalPreparationHost) prepare() error {
 		return err
 	}
 	if err := host.processScan(); err != nil {
-		return fmt.Errorf("scan concurrent SysWarden CLI mutators before service preparation: %w", err)
+		return fmt.Errorf("scan concurrent SYSwarden CLI mutators before service preparation: %w", err)
 	}
 	wireGuard, err := host.attestWireGuard()
 	if err != nil {
@@ -807,7 +809,7 @@ func (host firewallRemovalPreparationHost) prepare() error {
 			return fmt.Errorf("WireGuard state changed during offline removal preparation")
 		}
 		if err := host.postStopProcessScan(); err != nil {
-			return fmt.Errorf("scan concurrent SysWarden CLI mutators during offline removal: %w", err)
+			return fmt.Errorf("scan concurrent SYSwarden CLI mutators during offline removal: %w", err)
 		}
 		return nil
 	}
@@ -834,7 +836,7 @@ func (host firewallRemovalPreparationHost) prepare() error {
 			return cause
 		}
 		return fmt.Errorf(
-			"%w; one or more exact SysWarden services may remain disabled and can be re-enabled after inspection",
+			"%w; one or more exact SYSwarden services may remain disabled and can be re-enabled after inspection",
 			cause,
 		)
 	}
@@ -897,7 +899,7 @@ func (host firewallRemovalPreparationHost) reattest() error {
 			return fmt.Errorf("WireGuard interface wg-syswarden is active during offline removal")
 		}
 		if err := host.postStopProcessScan(); err != nil {
-			return fmt.Errorf("scan concurrent SysWarden CLI mutators during offline removal: %w", err)
+			return fmt.Errorf("scan concurrent SYSwarden CLI mutators during offline removal: %w", err)
 		}
 		confirmedWireGuard, err := host.attestWireGuard()
 		if err != nil {
@@ -921,7 +923,7 @@ func (host firewallRemovalPreparationHost) reattest() error {
 	return nil
 }
 
-// PrepareFirewallStateForRemoval stops and disables every exact SysWarden
+// PrepareFirewallStateForRemoval stops and disables every exact SYSwarden
 // firewall mutator, then verifies that none can race the verified firewall
 // cleanup. Unit and configuration files are preserved. A successful call
 // intentionally leaves owned services disabled; callers must report that
@@ -959,10 +961,25 @@ func ReattestFirewallStatePreparedForRemoval() error {
 	return productionFirewallRemovalPreparationHost().reattest()
 }
 
-// UninstallSystem removes exact SysWarden-owned host state after the durable
+// UninstallSystem removes exact SYSwarden-owned host state after the durable
 // removal barrier and firewall preparation have completed. Ambiguous legacy
 // host artifacts are preserved for explicit operator recovery.
 func UninstallSystem() error {
+	return uninstallSystem(AttestHistoricalHostRemovalComplete, nil, FinalizeRemovalTombstone)
+}
+
+func UninstallSystemWithDeclaredCompletion(ctx context.Context, required bool, observe func() (config.LegacyCompletionDecision, error)) error {
+	if !required {
+		return UninstallSystem()
+	}
+	verify := func() error { return VerifyStandaloneHistoricalCompletion(ctx, true, observe) }
+	return uninstallSystem(verify, verify, func() error { return finishStandaloneTerminal(ctx, false, observe) })
+}
+
+func uninstallSystem(verify func() error, verifyRetained func() error, finalize func() error) error {
+	if verify == nil {
+		return errors.New("historical removal verification is unavailable")
+	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("uninstall must be executed as root")
 	}
@@ -977,6 +994,9 @@ func UninstallSystem() error {
 			return fmt.Errorf("attest RHEL package-owned profile before host removal: %w", err)
 		}
 	}
+	if err := attestSSHPolicyRemovalComplete(); err != nil {
+		return fmt.Errorf("host removal requires complete SSH evidence retirement: %w", err)
+	}
 	if err := ReattestFirewallStatePreparedForRemoval(); err != nil {
 		return fmt.Errorf("host removal requires prepared firewall mutators: %w", err)
 	}
@@ -988,16 +1008,30 @@ func UninstallSystem() error {
 			return err
 		}
 	}
-	if err := AttestHistoricalHostRemovalComplete(); err != nil {
+	if err := verify(); err != nil {
 		return fmt.Errorf("refusing host removal while historical recovery remains incomplete: %w", err)
 	}
 	if err := preflightHostProductRemovalArtifacts(); err != nil {
 		return fmt.Errorf("refusing host removal before product-root preflight: %w", err)
 	}
-	// Keep both the executable and its launchers available until every runtime
-	// remainder is classified. Otherwise an unrelated late refusal could make
-	// the documented retry command disappear before cleanup is complete.
+	var launchers *removalProductLaunchers
+	var apkLaunchers bool
 	if !rhelPackageOwned {
+		var err error
+		apkLaunchers, err = attestAPKLauncherRetirement()
+		if err != nil {
+			return err
+		}
+		if !apkLaunchers {
+			launchers, err = pinProductLaunchers("/", 0, 0)
+			if err != nil {
+				return err
+			}
+			defer launchers.close()
+		}
+		// Keep both the executable and its launchers available until every runtime
+		// remainder is classified. Otherwise an unrelated late refusal could make
+		// the documented retry command disappear before cleanup is complete.
 		if err := AttestRuntimeRetirementBeforeNativeErase(); err != nil {
 			return fmt.Errorf("refusing standalone finalization while runtime retirement remains incomplete: %w", err)
 		}
@@ -1009,7 +1043,7 @@ func UninstallSystem() error {
 		return fmt.Errorf("reattest prepared firewall mutators before host deletion: %w", err)
 	}
 
-	fmt.Println("[WARN] Starting verified SysWarden host removal...")
+	fmt.Println("[WARN] Starting verified SYSwarden host removal...")
 	if rhelPackageOwned {
 		present, err := attestInstalledRHELPackageOwnedProfileForRemoval()
 		if err != nil || !present {
@@ -1027,10 +1061,8 @@ func UninstallSystem() error {
 
 	// Exact core and firewall service artifacts were already removed by the
 	// shared verified preparation while this executable path was available.
-	// That preparation also exclusively owns the rsyslog runtime socket and
-	// policy sequence: it either removed them after an active restart barrier or
-	// attested both already absent without mutation while offline. Do not repeat
-	// either teardown in this host-removal tail.
+	// The original server retires its sockets on shutdown. Preparation checks
+	// their absence and completes the rsyslog policy retirement.
 
 	// Every reserved firewall table and compatibility permission was already
 	// removed and verified under the firewall lock before this phase. Exact
@@ -1048,24 +1080,33 @@ func UninstallSystem() error {
 	if err := FinalizeRetainedOperatorConfiguration(); err != nil {
 		return err
 	}
+	if err := retireStandaloneCronWriterAsset(); err != nil {
+		return err
+	}
 	// Retire the exact compiled payload before unlinking its launchers. A
 	// refusal must leave the normal recovery command available.
+	if launchers != nil {
+		if err := errors.Join(launchers.tui.check(), launchers.cli.check()); err != nil {
+			return err
+		}
+	}
+	if verifyRetained != nil {
+		if err := verifyRetained(); err != nil {
+			return err
+		}
+	}
 	if err := retireStandalonePayloadForRemoval(); err != nil {
 		return err
 	}
-	apkLaunchers, err := attestAPKLauncherRetirement()
-	if err != nil {
-		return err
+	currentAPKLaunchers, err := attestAPKLauncherRetirement()
+	if err != nil || currentAPKLaunchers != apkLaunchers {
+		return errors.Join(fmt.Errorf("launcher retirement authority changed"), err)
 	}
-	if !apkLaunchers {
-		if err := removeExactProductSymlinkAt(
-			"/usr/local/bin/syswarden-tui", "/opt/syswarden/bin/syswarden-tui", 0, 0,
-		); err != nil {
+	if launchers != nil {
+		if err := launchers.tui.remove(); err != nil {
 			return err
 		}
-		if err := removeExactProductSymlinkAt(
-			"/usr/local/bin/syswarden", "/opt/syswarden/bin/syswarden-cli", 0, 0,
-		); err != nil {
+		if err := launchers.cli.remove(); err != nil {
 			return err
 		}
 	}
@@ -1075,7 +1116,12 @@ func UninstallSystem() error {
 	if err := removeRemovalStateContents(); err != nil {
 		return err
 	}
-	if err := FinalizeRemovalTombstone(); err != nil {
+	if verifyRetained != nil {
+		if err := verifyRetained(); err != nil {
+			return err
+		}
+	}
+	if err := finalize(); err != nil {
 		return fmt.Errorf("finalize verified host removal: %w", err)
 	}
 

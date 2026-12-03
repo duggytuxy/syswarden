@@ -103,7 +103,7 @@ func queryNativeProductRegistrations(executor firewallManagerExecutor, executabl
 		case "dpkg-query":
 			fields := strings.Split(strings.TrimSuffix(string(output), "\n"), "\t")
 			if len(fields) != 2 || fields[0] != name || strings.Count(string(output), "\n") != 1 || !strings.HasSuffix(string(output), "\n") {
-				return nil, fmt.Errorf("ambiguous dpkg SysWarden package registration")
+				return nil, fmt.Errorf("ambiguous dpkg SYSwarden package registration")
 			}
 			registration.state = fields[1]
 			switch registration.state {
@@ -111,15 +111,15 @@ func queryNativeProductRegistrations(executor firewallManagerExecutor, executabl
 				continue
 			case "config-files", "half-installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending", "installed":
 			default:
-				return nil, fmt.Errorf("unknown dpkg SysWarden package state")
+				return nil, fmt.Errorf("unknown dpkg SYSwarden package state")
 			}
 		case "rpm":
 			if string(output) != name+"\n" && !(rpmTransaction && string(output) == name+"\n"+name+"\n") {
-				return nil, fmt.Errorf("ambiguous RPM SysWarden package registration")
+				return nil, fmt.Errorf("ambiguous RPM SYSwarden package registration")
 			}
 		case "apk":
 			if len(output) != 0 {
-				return nil, fmt.Errorf("ambiguous APK SysWarden package registration")
+				return nil, fmt.Errorf("ambiguous APK SYSwarden package registration")
 			}
 		}
 		registrations = append(registrations, registration)

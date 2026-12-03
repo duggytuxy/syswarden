@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -20,15 +21,68 @@ var staticInformationRoot *cobra.Command
 
 var rootCmd = &cobra.Command{
 	Use:   "syswarden",
-	Short: "SYSWARDEN Security Orchestrator",
-	Long:  "SYSWARDEN is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF.",
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+	Short: "SYSwarden Security Orchestrator",
+	Long:  "SYSwarden is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF.",
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) (result error) {
+		defer func() {
+			if result != nil {
+				result = closeConfigurationActivation(cmd, result)
+			}
+		}()
 		if staticInformationCommand(cmd) {
 			// Usage, the built-in reference and shell completion need no host
 			// policy or recovery state, including during incomplete removal.
 			return nil
 		}
-		if cmd == internalAPKTransitionHookCmd {
+		if cmd != nil && cmd == registeredDEBHistoryCmd {
+			_, approval, err := debHistoryOptions(cmd)
+			if err != nil {
+				return err
+			}
+			if err := enforceNativeUpdateDebt(cmd); err != nil {
+				return err
+			}
+			if approval != "" {
+				return preflightWireGuardPolicyTransition()
+			}
+			return nil
+		}
+		if registeredRPMRescueReads[cmd] {
+			// Rescue preparation and inspection are independent of normal startup.
+			// Explicit cold closure checks its own pending receipt and other debt.
+			return nil
+		}
+		if cmd != nil && cmd == registeredDEBRemovalFinishCmd {
+			// A removed installation can have no normal configuration or service.
+			// The independent actor authenticates the native predecessor and approval.
+			return prepareDEBRemovalFinishCommand(cmd)
+		}
+		if cmd != nil && (cmd == registeredAPKRemovalInspectionCmd || cmd == registeredAPKPreparationInspection) {
+			// The exact read-only journal route must remain available without
+			// automatic recovery, configuration loading or activation.
+			return nil
+		}
+		if cmd != nil && (cmd == registeredAPKPreparationRecovery || cmd == registeredAPKHookDirectoryRelease) {
+			// The selected recovery verifies every other native debt. Ordinary
+			// startup cannot run until this interruption has been settled.
+			return enforceNativeUpdateDebt(cmd)
+		}
+		if apkRemovalPreparationCommand(cmd) || cmd != nil && cmd == registeredRPMRescueApply {
+			// The exact source entry performs its own fixed read-only admission
+			// before retaining a source backup or creating original children.
+			// Do not normalize configuration or recover firewall state here.
+			if err := enforceNativeUpdateDebt(cmd); err != nil {
+				return err
+			}
+			return enforceRemovalState(cmd)
+		}
+		if cmd != nil && (cmd == internalAPKRemovalRoleCmd || cmd == internalAPKRemovalFirstHookCmd) {
+			// The fixed original-family handlers authenticate kernel credentials,
+			// descriptors and live original ownership before any native effect. Normal
+			// configuration loading must not precede that private protocol.
+			return nil
+		}
+		if cmd == internalAPKTransitionHookCmd || cmd == internalNativeUpdateHookCmd || cmd == internalNativeRepairHookCmd || cmd == internalNativeRemovalAdmissionCmd {
 			// The fixed internal handler authenticates the retained execution
 			// plan and live coordinator before any native hook effect.
 			return nil
@@ -44,10 +98,24 @@ var rootCmd = &cobra.Command{
 			return nil
 		}
 		if cmd == preparePackageRemovalCmd && retainAPKPayload {
-			// APK pre-commit must never load policy or recover firewall state.
+			// This fixed handler authenticates a read-only native observation or
+			// checks ordinary update debt before retaining any independent copy.
 			return nil
 		}
-		if cmd == configCmd || cmd == configPreviewCmd || cmd == configActivateCmd || commandRequiresEarlyFirewallRecovery(cmd) {
+		if err := enforceNativeUpdateDebt(cmd); err != nil {
+			if !errors.Is(err, config.ErrAPKUnknownTerminalEvidence) || (!apkOperatorRetentionCommand(cmd) && !exactErasedAPKBarrierCommand(cmd) && !exactAPKSourceDirectoryCommand(cmd)) {
+				return err
+			}
+			// The exact handler independently authenticates the closed execution, original
+			// backup and every other native debt before inspection or publication. Avoid
+			// ordinary configuration loading or automatic recovery on an erased package.
+			cmd.SetContext(context.WithValue(cmd.Context(), apkOperatorRetentionContext{}, true))
+			return nil
+		}
+		if cmd == erasedAPKBarrierCommand || cmd == apkSourceDirectoryCommand {
+			return errors.New("APK barrier disposition requires the original post-erase terminal")
+		}
+		if cmd == configCmd || cmd == configPreviewCmd || cmd == configActivateCmd || configurationMigrationWritesFiles(cmd) || commandRequiresEarlyFirewallRecovery(cmd) {
 			if err := refusePendingModuleEditHook(); err != nil {
 				return err
 			}
@@ -60,10 +128,26 @@ var rootCmd = &cobra.Command{
 			if err := preflightAPKLaunchersForRemoval(); err != nil {
 				return err
 			}
+			// Inspect SSH before automatic firewall recovery or compatibility
+			// normalization. The later removal barrier rechecks this readiness
+			// under the exclusive SSH lifecycle lease before any removal effect.
+			if err := preflightSSHPolicyForRemoval(); err != nil {
+				return fmt.Errorf("SSH restoration must complete before removal command preparation; preserve policy and recovery evidence: %w", err)
+			}
 		}
 		if topLevel := topLevelCommand(cmd); topLevel != nil && topLevel.Name() == "uninstall" {
 			if err := preflightUninstall(); err != nil {
 				return err
+			}
+			finalizing, err := standaloneFinalizationPending()
+			if err != nil {
+				return err
+			}
+			cmd.SetContext(context.WithValue(removalCommandContext(cmd), standaloneFinalizationRoute{}, finalizing))
+			if finalizing {
+				// Terminal retry authenticates the original barrier in RunE.
+				// Inspect pending work without creating a firewall lock.
+				return refusePendingFirewallTransactionHook()
 			}
 		}
 		if system.OfflineQualificationPackageInstall() {
@@ -85,18 +169,18 @@ var rootCmd = &cobra.Command{
 			// The removal tombstone remains a mandatory read-only safety gate.
 			return enforceRemovalState(cmd)
 		}
-		if cmd == updateCmd {
-			// Authentication, native transaction approval and runtime lineage
-			// are checked by the updater before candidate replacement.
+		if topLevel == updateCmd || topLevel == repairCmd {
+			// Update and repair controllers authenticate their separate native
+			// transaction approval and runtime lineage before package replacement.
 			return enforceRemovalState(cmd)
 		}
 		// Reject removal-blocked commands before firewall recovery or config normalization can mutate the host.
 		if err := enforceRemovalState(cmd); err != nil {
 			return err
 		}
-		if cmd == configCmd || cmd == configPreviewCmd || cmd == configEditRecoveryCmd {
+		if cmd == configCmd || cmd == configPreviewCmd || cmd == configEditRecoveryCmd || configurationMigrationWritesFiles(cmd) {
 			if err := refusePendingFirewallTransactionHook(); err != nil {
-				return fmt.Errorf("[ERROR] configuration editor requires resolved firewall recovery state: %w", err)
+				return fmt.Errorf("[ERROR] configuration writing requires resolved firewall recovery state: %w", err)
 			}
 		}
 		if topLevel := topLevelCommand(cmd); topLevel != nil && topLevel.Name() == "install" {
@@ -122,6 +206,20 @@ var rootCmd = &cobra.Command{
 			}
 			if err := preflightLegacyWireGuardForInstall(); err != nil {
 				return installStageError("historical WireGuard conflict detected before command preparation", err)
+			}
+			if cmd == installCmd {
+				digest, err := cmd.Flags().GetString("approve-plan")
+				if err != nil {
+					return err
+				}
+				published, err := prepareInstallationCronWriterAsset(digest)
+				if err != nil {
+					return err
+				}
+				if published {
+					cmd.SetContext(context.WithValue(cmd.Context(), standaloneCronWriterPrepared{}, true))
+					return nil
+				}
 			}
 		}
 		if activationOperation(cmd) != "" {
@@ -157,7 +255,7 @@ var rootCmd = &cobra.Command{
 	},
 	Run: func(cmd *cobra.Command, args []string) {
 		// Default behavior when no subcommand is given
-		fmt.Printf("SYSWARDEN %s CLI\n", system.Version)
+		fmt.Printf("SYSwarden %s CLI\n", system.Version)
 		fmt.Println("Use 'syswarden manual' for the built-in operator reference, or 'syswarden --help' for command help.")
 	},
 	CompletionOptions: cobra.CompletionOptions{
@@ -167,7 +265,7 @@ var rootCmd = &cobra.Command{
 }
 
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
+	if err := executeWithConfigurationCustody(rootCmd); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -217,13 +315,19 @@ var earlyFirewallRecoveryCommands = map[string]struct{}{
 	"whitelist-infra":         {},
 }
 
-func commandRequiresEarlyFirewallRecovery(cmd *cobra.Command) bool {
-	if cmd == nil || cmd == configValidateCmd || cmd == configCmd {
+// Migrating configuration publishes files only. It must refuse unresolved
+// firewall recovery without running it or creating a firewall runtime lock.
+func configurationMigrationWritesFiles(cmd *cobra.Command) bool {
+	if cmd != configMigrateCmd && cmd != migrateConfigCmd {
 		return false
 	}
-	if cmd == configMigrateCmd || cmd == migrateConfigCmd {
-		dryRun, err := cmd.Flags().GetBool("dry-run")
-		return err != nil || !dryRun
+	dryRun, err := cmd.Flags().GetBool("dry-run")
+	return err != nil || !dryRun
+}
+
+func commandRequiresEarlyFirewallRecovery(cmd *cobra.Command) bool {
+	if cmd == nil || cmd == configValidateCmd || cmd == configCmd || cmd == configMigrateCmd || cmd == migrateConfigCmd {
+		return false
 	}
 	topLevel := topLevelCommand(cmd)
 	if topLevel == nil || topLevel.Parent() == nil {
@@ -245,7 +349,7 @@ func commandRequiresAutomaticConfigLoad(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return true
 	}
-	if cmd == configCmd || cmd == configPreviewCmd || cmd == configActivateCmd || cmd == configEditRecoveryCmd || cmd == configGetCmd || cmd == configValidateCmd || cmd == configMigrateCmd || cmd == migrateConfigCmd {
+	if cmd == configCmd || cmd == configPreviewCmd || cmd == configActivateCmd || cmd == configEditRecoveryCmd || cmd == configCronRecoveryCmd || cmd == configGetCmd || cmd == configValidateCmd || cmd == configMigrateCmd || cmd == migrateConfigCmd {
 		return false
 	}
 	if isolatedSSHPolicyCommand(cmd) {
@@ -404,3 +508,5 @@ func initConfigUsing(parse func(string) error) {
 	// fail-closed PersistentPreRunE guard above.
 	_ = parse(cfgFile)
 }
+
+var prepareInstallationCronWriterAsset = system.PrepareInstallationCronWriterAsset

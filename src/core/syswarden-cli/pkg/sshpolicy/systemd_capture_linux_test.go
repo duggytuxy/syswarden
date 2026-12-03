@@ -148,7 +148,11 @@ func TestSSHSystemdEndpointBoundary(t *testing.T) {
 			case "wrong-owner":
 				uid++
 			}
-			before, err := readSSHSystemdEndpoint(f.root, uid)
+			var socket *os.File
+			before, err := inspectSSHBusSocket(f.root, uid, true, &socket)
+			if socket != nil {
+				t.Cleanup(func() { _ = socket.Close() })
+			}
 			if scenario != "socket" && scenario != "replacement" {
 				if err == nil {
 					t.Fatal("accepted unsafe bus endpoint")

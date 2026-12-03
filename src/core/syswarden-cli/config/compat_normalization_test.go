@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -202,18 +204,37 @@ func TestV4028LegacyHADefaultNormalizesWithoutWeakeningPartialStates_SW_CFG_001(
 	if err := loadModularConfig(output); err != nil {
 		t.Fatalf("loadModularConfig(migrated default) error = %v", err)
 	}
-	if GlobalConfig.HAEnabled || GlobalConfig.BunkerWebEnabled {
-		t.Fatal("persistent migration re-enabled the historical insecure HA default")
+	if GlobalConfig.HAEnabled || GlobalConfig.HAV2Enabled || GlobalConfig.BunkerWebEnabled {
+		t.Fatal("persistent migration re-enabled a historical HA or BunkerWeb gate")
 	}
-	integrations, err := os.ReadFile(filepath.Join(output, "modules", "40-integrations.toml")) // #nosec G304 -- output is a t.TempDir
-	if err != nil {
-		t.Fatal(err)
+	type gates struct {
+		Integrations struct {
+			HA struct {
+				Enabled   *bool
+				V2Enabled *bool `toml:"v2_enabled"`
+			}
+			BunkerWeb struct{ Enabled *bool }
+		}
 	}
-	if !strings.Contains(string(integrations), "[integrations.ha]\n") ||
-		!strings.Contains(string(integrations), "enabled = false") ||
-		!strings.Contains(string(integrations), "v2_enabled = false") ||
-		!strings.Contains(string(integrations), "[integrations.bunkerweb]\n") {
-		t.Fatalf("normalized migration output omitted explicit safe gates:\n%s", integrations)
+	readGates := func(name string) gates {
+		t.Helper()
+		raw, err := configFixtureRoot(t, output).ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result gates
+		if err := toml.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	overrides := readGates("modules/40-integrations.toml").Integrations
+	defaults := readGates("config.toml").Integrations
+	// The historical file explicitly supplied HA enabled. The other safe
+	// gates come from generated defaults and must remain explicitly present.
+	if overrides.HA.Enabled == nil || *overrides.HA.Enabled || overrides.HA.V2Enabled != nil || overrides.BunkerWeb.Enabled != nil ||
+		defaults.HA.V2Enabled == nil || *defaults.HA.V2Enabled || defaults.BunkerWeb.Enabled == nil || *defaults.BunkerWeb.Enabled {
+		t.Fatal("historical migration did not preserve the three disabled gates in their originating documents")
 	}
 }
 

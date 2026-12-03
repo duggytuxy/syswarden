@@ -307,7 +307,7 @@ func TestNativeRetentionPreparesOnlyHistoricalAutomaticDependencies(t *testing.T
 }
 
 // Explicitly enabled only in the synthetic rootless container laboratory. No
-// host installation or real SysWarden payload is used by this native oracle.
+// host installation or real SYSwarden payload is used by this native oracle.
 func TestNativeDependencyRetentionOracle(t *testing.T) {
 	if os.Getenv("SYSWARDEN_NATIVE_RETENTION_TEST") != "1" {
 		t.Skip("requires the isolated native dependency laboratory")

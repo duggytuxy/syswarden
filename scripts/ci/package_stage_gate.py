@@ -39,6 +39,9 @@ class ContentContract:
 
 DIRECTORY = ExpectedEntry("directory", mode=0o755)
 
+CRON_WRITER_PATH = "usr/lib/syswarden/cron-writer.lock"
+CRON_WRITER_CONTENT = b"syswarden-cron-writer-lock/v1\n"
+
 LINUX_ENTRIES = {
     ".": DIRECTORY,
     "opt": DIRECTORY,
@@ -60,6 +63,9 @@ LINUX_ENTRIES = {
         "file", mode=0o644, nonempty=True
     ),
     "usr": DIRECTORY,
+    "usr/lib": DIRECTORY,
+    "usr/lib/syswarden": DIRECTORY,
+    CRON_WRITER_PATH: ExpectedEntry("file", mode=0o600, nonempty=True),
     "usr/local": DIRECTORY,
     "usr/local/bin": DIRECTORY,
     "usr/local/bin/syswarden": ExpectedEntry(
@@ -103,15 +109,22 @@ SYSTEMD_LINUX_ENTRIES = {
     SYSTEMD_SOCKET_PATH: ExpectedEntry("file", mode=0o644, nonempty=True),
 }
 
-APK_RECOVERY_PATH = "etc/apk/commit_hooks.d/syswarden-recovery"
+APK_RECOVERY_PATH = "usr/lib/syswarden/apk-recovery-hook"
+APK_LEGACY_RECOVERY_PATH = "etc/apk/commit_hooks.d/syswarden-recovery"
 APK_LINUX_ENTRIES = {
     **{path: entry for path, entry in LINUX_ENTRIES.items()
        if path not in {"usr/local", "usr/local/bin", "usr/local/bin/syswarden", "usr/local/bin/syswarden-tui"}},
+    APK_RECOVERY_PATH: ExpectedEntry("file", mode=0o755, nonempty=True),
+}
+
+APK_LEGACY_LINUX_ENTRIES = {
+    **{path: entry for path, entry in APK_LINUX_ENTRIES.items() if path != APK_RECOVERY_PATH},
     "etc": DIRECTORY,
     "etc/apk": DIRECTORY,
     "etc/apk/commit_hooks.d": DIRECTORY,
-    APK_RECOVERY_PATH: ExpectedEntry("file", mode=0o755, nonempty=True),
+    APK_LEGACY_RECOVERY_PATH: ExpectedEntry("file", mode=0o755, nonempty=True),
 }
+
 
 def entry_kind(metadata: os.stat_result) -> str:
     if stat.S_ISDIR(metadata.st_mode):
@@ -308,6 +321,9 @@ def validate(
         native_activation_descriptor.validate(root)
     except (OSError, ValueError) as exc:
         raise PackageStageError(f"native activation descriptor: {exc}") from exc
+    validate_exact_content(root / CRON_WRITER_PATH,
+                           ContentContract(hashlib.sha256(CRON_WRITER_CONTENT).hexdigest(),
+                                           len(CRON_WRITER_CONTENT)))
     if completion_contract is not None:
         validate_exact_content(
             root / "usr/share/bash-completion/completions/syswarden",
@@ -333,7 +349,8 @@ def validate(
         validate_exact_content(root / SYSTEMD_SOCKET_PATH, systemd_socket_contract)
 
     if apk_recovery_contract is not None:
-        validate_exact_content(root / APK_RECOVERY_PATH, apk_recovery_contract)
+        member = APK_LEGACY_RECOVERY_PATH if APK_LEGACY_RECOVERY_PATH in expected else APK_RECOVERY_PATH
+        validate_exact_content(root / member, apk_recovery_contract)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -352,6 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--systemd-ordering-source", type=Path)
     parser.add_argument("--systemd-socket-contract", type=Path)
     parser.add_argument("--systemd-socket-source", type=Path)
+    parser.add_argument("--apk-recovery-member", choices=(APK_RECOVERY_PATH, APK_LEGACY_RECOVERY_PATH), default=APK_RECOVERY_PATH)
     parser.add_argument("--apk-recovery-contract", type=Path)
     parser.add_argument("--apk-recovery-source", type=Path)
     return parser
@@ -371,7 +389,7 @@ def main() -> int:
             args.geoip_data_license_source, geoip_data_license_contract
         )
         validate_exact_content(args.project_license_source, project_license_contract)
-        expected = APK_LINUX_ENTRIES
+        expected = APK_LEGACY_LINUX_ENTRIES if args.apk_recovery_member == APK_LEGACY_RECOVERY_PATH else APK_LINUX_ENTRIES
         apk_recovery_contract = None
         systemd_ordering_contract = None
         systemd_socket_contract = None

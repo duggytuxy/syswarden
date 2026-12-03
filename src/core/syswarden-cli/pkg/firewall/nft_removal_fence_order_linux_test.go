@@ -104,3 +104,62 @@ func TestNFTRuntimeRetirementDurabilityPrecedesShortLivedFence(t *testing.T) {
 		t.Fatal("retirement did not preserve the unrelated table")
 	}
 }
+
+func TestNFTRuntimeRetirementSeparatesLiveCaptureFromProducerReview(t *testing.T) {
+	for _, change := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed-after-capture-%t", change), func(t *testing.T) {
+			fixture := fixtureNFTCurrentFiles(t)[7]
+			host, plan, originalGuard := fixtureNFTCurrentRuntimePlan(t, fixture, true)
+			runner := fixtureNFTCurrentRuntimeRunner(fixture)
+			capturing, submitted, ready, inFinal := false, false, true, false
+			beforeCapture, finalChecks := 0, 0
+			guard := func(origin, producers string) error {
+				if capturing {
+					return fmt.Errorf("service-manager inspection consumed the short kernel capture")
+				}
+				if inFinal {
+					finalChecks++
+				} else if !submitted {
+					beforeCapture++
+				}
+				if !ready {
+					return fmt.Errorf("producer state changed since observation")
+				}
+				return originalGuard(origin, producers)
+			}
+			factory := func(ctx context.Context, inspect func(context.Context) ([]nftTableTarget, error)) (nftRemovalFence, error) {
+				if beforeCapture == 0 {
+					t.Fatal("missing producer verification before observing tables")
+				}
+				capturing = true
+				targets, err := inspect(ctx)
+				capturing = false
+				if err != nil {
+					return nil, err
+				}
+				ready = !change
+				return &nftRemovalFixtureFence{run: func(_ context.Context, final func() error) error {
+					inFinal = true
+					err := final()
+					inFinal = false
+					if err != nil {
+						return err
+					}
+					submitted = true
+					for _, target := range targets {
+						delete(runner.tables, target)
+					}
+					return nil
+				}}, nil
+			}
+			err := retireNFTCurrentRuntimeUsing(t.Context(), host, plan, plan.sha256, guard, runner, defaultLegacyRetirementFileOps(), factory)
+			if (err != nil) != change || submitted == change || finalChecks != 1 {
+				t.Fatal("unexpected retirement boundary", err, submitted, finalChecks)
+			}
+			if runner.tables[nftTableTarget{"inet", "administrator"}] == nil ||
+				(runner.tables[nftTableTarget{"inet", "syswarden"}] != nil) != change {
+				t.Fatal("unexpected product or administrator inventory")
+			}
+		})
+	}
+}

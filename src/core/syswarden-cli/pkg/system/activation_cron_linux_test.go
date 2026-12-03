@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"syscall"
+	"syswarden-cli/pkg/cronstate"
 	"testing"
 	"time"
 )
@@ -37,6 +38,13 @@ func activationCronTestRoot(t *testing.T, provider CronDProviderEvidence) (strin
 		if err := os.MkdirAll(filepath.Join(root, path), 0700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	lockPath := filepath.Join(root, cronstate.WriterLockRelativePath)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, []byte(cronstate.WriterLockContent), 0600); err != nil {
+		t.Fatal(err)
 	}
 	return root, filepath.Join(root, spool, "root")
 }
@@ -168,6 +176,9 @@ func TestActivationCronRejectsUnsafeSpoolAndFileWithoutWrites(t *testing.T) {
 				}
 			case "mode":
 				err = os.WriteFile(file, []byte("# private\n"), 0644) // #nosec G306 -- deliberately unsafe fixture verifies root crontab mode refusal.
+				if err == nil {
+					err = os.Chmod(file, 0644) // #nosec G302 -- preserve the unsafe test mode under a restrictive umask.
+				}
 			case "oversized":
 				err = os.WriteFile(file, []byte(strings.Repeat("#", (1<<20)+1)), 0600)
 			case "nul":

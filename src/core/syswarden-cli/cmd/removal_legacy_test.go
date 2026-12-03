@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strconv"
@@ -34,7 +35,8 @@ func TestRemovalEntryPointsPreserveAdministratorPolicyBeforeServiceStop(t *testi
 				}
 				beginRemoval = func() error { order = append(order, "barrier"); return nil }
 				forbidden := func() error { t.Fatal("administrator protection crossed the service or deletion boundary"); return nil }
-				prepareFirewallStateForRemoval, cleanupFirewallStateForRemoval, uninstallHostSystem = forbidden, forbidden, forbidden
+				prepareFirewallStateForRemoval, uninstallHostSystem = forbidden, forbidden
+				cleanupFirewallStateForRemoval = func(context.Context) error { return forbidden() }
 				var err error
 				if entry == "standalone" {
 					err = uninstallCmd.RunE(uninstallCmd, nil)
@@ -88,7 +90,7 @@ func TestRemovalEntryPointsKeepResourcesUntilPersistentFirewallRecovery(t *testi
 				}
 				beginRemoval = func() error { barriers++; return nil }
 				prepareFirewallStateForRemoval = func() error { stops++; return nil }
-				cleanupFirewallStateForRemoval = func() error { cleanups++; return nil }
+				cleanupFirewallStateForRemoval = func(context.Context) error { cleanups++; return nil }
 				removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 					return integration.RsyslogPackageRemovalOfflineAlreadyComplete, nil
 				}
@@ -147,7 +149,7 @@ func TestRemovalEntryPointsRetainEvidenceBeforeHistoricalFail2banRecovery(t *tes
 				prepareFirewallStateForRemoval = func() error { order = append(order, "service-stop"); return nil }
 				removeOwnedCronStateForRemoval = func() error { order = append(order, "cron"); return nil }
 				removeOwnedWireGuardStateForRemoval = func() error { order = append(order, "wireguard"); return nil }
-				cleanupFirewallStateForRemoval = func() error { order = append(order, "forbidden-kernel-cleanup"); return nil }
+				cleanupFirewallStateForRemoval = func(context.Context) error { order = append(order, "forbidden-kernel-cleanup"); return nil }
 				uninstallHostSystem = func() error { order = append(order, "forbidden-product-deletion"); return nil }
 				var err error
 				if entry == "standalone" {
@@ -211,7 +213,7 @@ func TestRemovalEntryPointsKeepRecoveryResourcesUntilHistoricalHostAbsence(t *te
 				prepareFirewallStateForRemoval = step("stop-services")
 				removeOwnedCronStateForRemoval = step("cron")
 				removeOwnedWireGuardStateForRemoval = step("wireguard")
-				cleanupFirewallStateForRemoval = step("firewall")
+				cleanupFirewallStateForRemoval = func(context.Context) error { return step("firewall")() }
 				removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 					calls = append(calls, "existing-exact-integration-cleanup")
 					return integration.RsyslogPackageRemovalOfflineAlreadyComplete, nil
@@ -246,9 +248,12 @@ func TestRemovalEntryPointsKeepRecoveryResourcesUntilHistoricalHostAbsence(t *te
 }
 
 func TestPackageRemovalRefusesNativeEraseUntilRuntimeFileRetirement(t *testing.T) {
+	previousCleanup := cleanupFirewallStateForRemoval
+	t.Cleanup(func() { cleanupFirewallStateForRemoval = previousCleanup })
+	cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
 	steps := []*func() error{
 		&beginRemoval, &prepareFirewallStateForRemoval, &removeOwnedCronStateForRemoval,
-		&removeOwnedWireGuardStateForRemoval, &cleanupFirewallStateForRemoval,
+		&removeOwnedWireGuardStateForRemoval,
 		&requireRemovalTombstoneForCISPolicyRemoval, &removeExactCISHardeningPoliciesForRemoval,
 		&removePreparedServiceArtifacts, &removePreparedFirewallRuntimeLock,
 	}
@@ -293,7 +298,10 @@ func TestPackageRemovalRefusesNativeEraseUntilRuntimeFileRetirement(t *testing.T
 }
 
 func TestRemovalEntryPointsKeepServicesUntilRuntimeHistoryRetirement(t *testing.T) {
-	steps := []*func() error{&beginRemoval, &prepareFirewallStateForRemoval, &removeOwnedCronStateForRemoval, &removeOwnedWireGuardStateForRemoval, &cleanupFirewallStateForRemoval, &requireRemovalTombstoneForCISPolicyRemoval, &removeExactCISHardeningPoliciesForRemoval}
+	previousCleanup := cleanupFirewallStateForRemoval
+	t.Cleanup(func() { cleanupFirewallStateForRemoval = previousCleanup })
+	cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
+	steps := []*func() error{&beginRemoval, &prepareFirewallStateForRemoval, &removeOwnedCronStateForRemoval, &removeOwnedWireGuardStateForRemoval, &requireRemovalTombstoneForCISPolicyRemoval, &removeExactCISHardeningPoliciesForRemoval}
 	for _, step := range steps {
 		previous := *step
 		t.Cleanup(func() { *step = previous })

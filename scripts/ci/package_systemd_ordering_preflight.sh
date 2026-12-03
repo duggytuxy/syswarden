@@ -27,7 +27,7 @@ syswarden_preflight_systemd_ordering_dropin() {
             [ -L "${syswarden_ordering_directory}" ] || \
             [ "$(stat -c '%u:%g' "${syswarden_ordering_directory}" 2>/dev/null)" != 0:0 ] || \
             [ -n "$(find "${syswarden_ordering_directory}" -maxdepth 0 -perm /0022 -print -quit 2>/dev/null)" ]; then
-            printf 'Refusing unsafe SysWarden systemd drop-in directory: %s\n' \
+            printf 'Refusing unsafe SYSwarden systemd drop-in directory: %s\n' \
                 "${syswarden_ordering_directory}" >&2
             return 1
         fi
@@ -48,7 +48,7 @@ syswarden_preflight_systemd_ordering_dropin() {
     if [ ! -f "${syswarden_ordering_path}" ] || \
         [ -L "${syswarden_ordering_path}" ] || \
         [ "$(stat -c '%u:%g:%a:%h:%s' "${syswarden_ordering_path}" 2>/dev/null)" != 0:0:644:1:43 ]; then
-        printf 'Refusing unsafe existing SysWarden systemd ordering drop-in.\n' >&2
+        printf 'Refusing unsafe existing SYSwarden systemd ordering drop-in.\n' >&2
         return 1
     fi
     syswarden_ordering_identity_before="$(
@@ -56,7 +56,7 @@ syswarden_preflight_systemd_ordering_dropin() {
     )" || return 1
     [ "$(sha256sum "${syswarden_ordering_path}" | awk '{ print $1 }')" = \
         "${syswarden_ordering_sha256}" ] || {
-        printf 'Refusing modified existing SysWarden systemd ordering drop-in.\n' >&2
+        printf 'Refusing modified existing SYSwarden systemd ordering drop-in.\n' >&2
         return 1
     }
 
@@ -80,7 +80,7 @@ syswarden_preflight_systemd_ordering_dropin() {
         fi
     fi
     [ "${syswarden_ordering_authorities}" -eq 1 ] || {
-        printf 'Refusing an existing SysWarden systemd ordering drop-in without one exact package owner.\n' >&2
+        printf 'Refusing an existing SYSwarden systemd ordering drop-in without one exact package owner.\n' >&2
         return 1
     }
 
@@ -88,7 +88,7 @@ syswarden_preflight_systemd_ordering_dropin() {
         "${syswarden_ordering_identity_before}" ] || \
         [ "$(sha256sum "${syswarden_ordering_path}" | awk '{ print $1 }')" != \
             "${syswarden_ordering_sha256}" ]; then
-        printf 'SysWarden systemd ordering drop-in changed during package preflight.\n' >&2
+        printf 'SYSwarden systemd ordering drop-in changed during package preflight.\n' >&2
         return 1
     fi
 }
@@ -120,7 +120,7 @@ syswarden_preflight_systemd_socket_dropin() {
             [ -L "${syswarden_socket_directory}" ] || \
             [ "$(stat -c '%u:%g' "${syswarden_socket_directory}" 2>/dev/null)" != 0:0 ] || \
             [ -n "$(find "${syswarden_socket_directory}" -maxdepth 0 -perm /0022 -print -quit 2>/dev/null)" ]; then
-            printf 'Refusing unsafe SysWarden systemd drop-in directory: %s\n' \
+            printf 'Refusing unsafe SYSwarden systemd drop-in directory: %s\n' \
                 "${syswarden_socket_directory}" >&2
             return 1
         fi
@@ -141,7 +141,7 @@ syswarden_preflight_systemd_socket_dropin() {
     if [ ! -f "${syswarden_socket_path}" ] || \
         [ -L "${syswarden_socket_path}" ] || \
         [ "$(stat -c '%u:%g:%a:%h:%s' "${syswarden_socket_path}" 2>/dev/null)" != 0:0:644:1:110 ]; then
-        printf 'Refusing unsafe existing SysWarden systemd socket capability drop-in.\n' >&2
+        printf 'Refusing unsafe existing SYSwarden systemd socket capability drop-in.\n' >&2
         return 1
     fi
     syswarden_socket_identity_before="$(
@@ -149,7 +149,7 @@ syswarden_preflight_systemd_socket_dropin() {
     )" || return 1
     [ "$(sha256sum "${syswarden_socket_path}" | awk '{ print $1 }')" = \
         "${syswarden_socket_sha256}" ] || {
-        printf 'Refusing modified existing SysWarden systemd socket capability drop-in.\n' >&2
+        printf 'Refusing modified existing SYSwarden systemd socket capability drop-in.\n' >&2
         return 1
     }
 
@@ -173,7 +173,7 @@ syswarden_preflight_systemd_socket_dropin() {
         fi
     fi
     [ "${syswarden_socket_authorities}" -eq 1 ] || {
-        printf 'Refusing an existing SysWarden systemd socket capability drop-in without one exact package owner.\n' >&2
+        printf 'Refusing an existing SYSwarden systemd socket capability drop-in without one exact package owner.\n' >&2
         return 1
     }
 
@@ -181,7 +181,7 @@ syswarden_preflight_systemd_socket_dropin() {
         "${syswarden_socket_identity_before}" ] || \
         [ "$(sha256sum "${syswarden_socket_path}" | awk '{ print $1 }')" != \
             "${syswarden_socket_sha256}" ]; then
-        printf 'SysWarden systemd socket capability drop-in changed during package preflight.\n' >&2
+        printf 'SYSwarden systemd socket capability drop-in changed during package preflight.\n' >&2
         return 1
     fi
 }

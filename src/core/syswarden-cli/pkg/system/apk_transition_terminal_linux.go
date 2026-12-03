@@ -7,12 +7,15 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
+	"syswarden-cli/config"
 )
 
 // A terminal boundary is reconstructed from the durable approved effects. It
@@ -91,6 +94,14 @@ func (authority *apkTerminalAuthority) Revalidate(ctx context.Context) error {
 	if err := inspectAPKTerminalInventory(authority.directory); err != nil {
 		return err
 	}
+	if _, captured := authority.records["native-gate-publication.json"]; !captured {
+		if _, err := authority.directory.root.Lstat("native-gate-publication.json"); !errors.Is(err, os.ErrNotExist) {
+			return errors.Join(errors.New("APK terminal publication appeared after original inspection"), err)
+		}
+	}
+	if err := validateAPKOptionalGatePublication(authority.directory, authority.digest, authority.plan, authority.records["execution-approval.json"]); err != nil {
+		return err
+	}
 	for name, expected := range authority.records {
 		current, err := readAPKTransitionBytes(authority.directory, name, int64(len(expected)))
 		if err != nil || !bytes.Equal(current, expected) {
@@ -143,20 +154,21 @@ func (authority *apkTerminalAuthority) Revalidate(ctx context.Context) error {
 }
 
 type apkNativeResultRecord struct {
-	Schema          string    `json:"schema"`
-	PlanSHA256      string    `json:"plan_sha256"`
-	ApprovalSHA256  string    `json:"approval_sha256"`
-	HandoffSHA256   string    `json:"handoff_sha256"`
-	OutputSHA256    string    `json:"output_sha256"`
-	Acknowledgments [4]string `json:"acknowledgments"`
-	NativeExited    bool      `json:"native_exited"`
+	RecoveryPreCommit *apkRecoveryPreCommitObservation `json:"recovery_pre_commit,omitempty"`
+	Schema            string                           `json:"schema"`
+	PlanSHA256        string                           `json:"plan_sha256"`
+	ApprovalSHA256    string                           `json:"approval_sha256"`
+	HandoffSHA256     string                           `json:"handoff_sha256"`
+	OutputSHA256      string                           `json:"output_sha256"`
+	Acknowledgments   [4]string                        `json:"acknowledgments"`
+	NativeExited      bool                             `json:"native_exited"`
 }
 
 func retainAPKNativeResult(directory *pinnedServiceDirectory, handoff *apkTransitionHandoff, output []byte) error {
-	if handoff == nil || handoff.phases != 4 {
+	if handoff == nil || handoff.phases != 4 || handoff.record.RecoveryPreCommitRequired && handoff.recoveryPreCommit == nil {
 		return errors.New("APK native result requires four actual ordered acknowledgments")
 	}
-	record := apkNativeResultRecord{Schema: apkExecutionSchema, PlanSHA256: handoff.record.PlanSHA256, ApprovalSHA256: handoff.record.ApprovalSHA256, HandoffSHA256: handoff.digest, OutputSHA256: apkTransitionDigest(output), NativeExited: true}
+	record := apkNativeResultRecord{RecoveryPreCommit: handoff.recoveryPreCommit, Schema: apkExecutionSchema, PlanSHA256: handoff.record.PlanSHA256, ApprovalSHA256: handoff.record.ApprovalSHA256, HandoffSHA256: handoff.digest, OutputSHA256: apkTransitionDigest(output), NativeExited: true}
 	for index, phase := range []string{"pre-commit", "pre-upgrade", "post-upgrade", "post-commit"} {
 		raw, err := readAPKTransitionBytes(directory, "native-hook-"+phase+".json", 16384)
 		if err != nil {
@@ -269,6 +281,9 @@ func inspectAPKTransitionTerminal(ctx context.Context, digest string, keys map[s
 		return nil, err
 	}
 	prepared := authority.prepared
+	if !reflect.DeepEqual(prepared.plan.ManagedHookParent, plan.ManagedHookParent) {
+		return nil, errors.New("APK terminal managed hook origin differs from the original preparation")
+	}
 	inventory, err := apkExecutionJSON(prepared.plan.Inventory)
 	if err != nil {
 		return nil, err
@@ -325,7 +340,7 @@ func inspectAPKTransitionTerminal(ctx context.Context, digest string, keys map[s
 	}
 	for _, state := range []string{"armed", "native-started", "observed"} {
 		var event apkExecutionEvent
-		if decodeAPKTransitionJSON(authority.records[state+".json"], &event) != nil || event.NativeHandoffSHA256 != completed.NativeHandoffSHA256 {
+		if decodeAPKTransitionJSON(authority.records[state+".json"], &event) != nil || event.NativeHandoffSHA256 != completed.NativeHandoffSHA256 || event.SourceFenceSHA256 != completed.SourceFenceSHA256 {
 			return nil, errors.New("APK terminal state chain changed handoff identity")
 		}
 	}
@@ -341,15 +356,29 @@ func inspectAPKTransitionTerminal(ctx context.Context, digest string, keys map[s
 	if decodeAPKTransitionJSON(raw, &observed) != nil || observed.Schema != apkExecutionSchema || observed.CandidateVersion != prepared.plan.CandidateVersion || observed.CandidateCLISHA256 != plan.CandidateCLISHA256 || observed.CandidateCapabilitySHA256 != plan.CandidateCapabilitySHA256 {
 		return nil, errors.New("APK terminal candidate observation differs")
 	}
+	var observedEvent apkExecutionEvent
+	if decodeAPKTransitionJSON(authority.records["observed.json"], &observedEvent) != nil || observedEvent.LauncherReceiptSHA256 != "" || observedEvent.ObservationSHA256 != observed.HostSnapshotSHA256 {
+		return nil, errors.New("APK observed phase does not bind its original host snapshot")
+	}
 	raw, err = read("native-handoff.json", 16384)
 	if err != nil || apkTransitionDigest(raw) != completed.NativeHandoffSHA256 {
 		return nil, errors.New("APK terminal handoff changed")
 	}
 	var handoff apkNativeHandoffRecord
-	if decodeAPKTransitionJSON(raw, &handoff) != nil || handoff.Schema != apkNativeHandoffSchema || handoff.PlanSHA256 != digest || handoff.ApprovalSHA256 != approvalSHA || handoff.Helper.SHA256 != plan.CandidateCLISHA256 {
+	if decodeAPKTransitionJSON(raw, &handoff) != nil || !validAPKNativeHandoffRecord(handoff) || handoff.PlanSHA256 != digest || handoff.ApprovalSHA256 != approvalSHA || handoff.Helper.SHA256 != plan.CandidateCLISHA256 {
 		return nil, errors.New("APK terminal handoff is inconsistent")
 	}
 	authority.handoff = handoff
+	if err := validateAPKOptionalGatePublication(directory, digest, plan, authority.records["execution-approval.json"]); err != nil {
+		return nil, err
+	}
+	if _, err := directory.root.Lstat("native-gate-publication.json"); err == nil {
+		if _, err := read("native-gate-publication.json", 32768); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	helper, err := openAPKExecutionHelper(directory, plan.CandidateCLISHA256)
 	if err != nil {
 		return nil, err
@@ -382,6 +411,9 @@ func inspectAPKTransitionTerminal(ctx context.Context, digest string, keys map[s
 	if decodeAPKTransitionJSON(raw, &child) != nil || child.PID <= 1 {
 		return nil, errors.New("APK terminal native child evidence is malformed")
 	}
+	if err := verifyAPKRecoveryPreCommitObservation(plan, handoff, nativeResult.RecoveryPreCommit, child, completed.NativeHandoffSHA256, func() ([]byte, error) { return read("original-runtime.json", 1<<20) }); err != nil {
+		return nil, err
+	}
 	for index, phase := range []string{"pre-commit", "pre-upgrade", "post-upgrade", "post-commit"} {
 		raw, err = read("native-hook-"+phase+".json", 16384)
 		if err != nil || apkTransitionDigest(raw) != nativeResult.Acknowledgments[index] {
@@ -409,6 +441,37 @@ func inspectAPKTransitionTerminal(ctx context.Context, digest string, keys map[s
 	if err != nil {
 		return nil, err
 	}
+	var fenceIntent, sourceFenced []byte
+	if plan.SourceExecutableFence != "" {
+		if present, checkErr := apkCandidateCronWriter(prepared.plan.Inventory); checkErr != nil || !present {
+			return nil, errors.Join(errors.New("historical APK candidate lacks the authenticated scheduling lock"), checkErr)
+		}
+		if err := apkOriginalCronWriterAbsent(prepared.snapshot, prepared.plan.PackageName, prepared.plan.InstalledVersion); err != nil {
+			return nil, err
+		}
+		fenceIntent, err = read("source-fence-intent.json", 16384)
+		if err != nil {
+			return nil, err
+		}
+		sourceFenced, err = read("source-fenced.json", 16384)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		for _, name := range []string{"source-fence-intent.json", "source-fenced.json"} {
+			if _, err := directory.root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+				return nil, errors.New("ordinary APK execution contains historical fence evidence")
+			}
+		}
+	}
+	if plan.SourceExecutableFence != "" {
+		if candidate, err := apkPreservationCoordinatorRole(effects, prepared.capability, handoff.Coordinator); err != nil || !candidate {
+			return nil, errors.Join(errors.New("historical APK source coordinator was not the exact candidate"), err)
+		}
+	}
+	if err := validateAPKHistoricalFenceRecords(plan, effects, handoff, completed.SourceFenceSHA256, fenceIntent, sourceFenced); err != nil {
+		return nil, err
+	}
 	if err := bindAPKOriginalRuntime(plan.OriginalPayload, effects.Installed.CLI.SHA256, effects.Installed.Core.SHA256); err != nil {
 		return nil, err
 	}
@@ -430,6 +493,16 @@ func inspectAPKTransitionTerminal(ctx context.Context, digest string, keys map[s
 	if plan.LauncherTransfer != nil && (plan.LauncherTransfer.Native.Name != prepared.plan.PackageName || plan.LauncherTransfer.Native.Version != prepared.plan.InstalledVersion) {
 		return nil, errors.New("APK terminal launcher transfer differs from original installed package")
 	}
+	if raw, err := readAPKPreservationRecoveryApproval(plan, read); err == nil {
+		if err := validateAPKInactiveRecoveryApproval(raw, digest, plan, read); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if plan.RuntimeActivationPending != prepared.plan.Policy.activePreservation() {
+		return nil, errors.New("APK terminal runtime activation disposition differs from its original preparation")
+	}
 	authority.lifecycle, err = factory(ctx, prepared)
 	if err != nil {
 		return nil, err
@@ -450,6 +523,11 @@ func (authority *apkTerminalAuthority) Finalize(ctx context.Context) error {
 	}
 	if err := writeAPKTerminalExact(authority.directory, "terminal-finalizing.json", intent); err != nil {
 		return err
+	}
+	if authority.prepared != nil && authority.prepared.plan.ManagedHookParent != nil {
+		if err := authority.publishHistoricalManagedHook(ctx); err != nil {
+			return err
+		}
 	}
 	if err := publishAPKExecutionLauncherLineage(ctx, authority); err != nil {
 		return err
@@ -481,9 +559,16 @@ func (authority *apkTerminalAuthority) Finalize(ctx context.Context) error {
 		}
 		recordName := "terminal-retire-dispatcher.json"
 		if item.name == apkTransitionGateName {
+			if err := verifyAPKSharedHookDirectoryOrigin(directory, authority.plan.HookDirectoryOrigin); err != nil {
+				return errors.Join(err, closeAPKExecutionDirectory(directory))
+			}
 			recordName = "terminal-retire-gate.json"
 		}
-		err = retireAPKTerminalGate(ctx, directory, authority.directory, item.name, item.expected, item.mode, recordName, unix.Renameat2)
+		if item.name == apkTransitionGateName && authority.plan.HookDirectoryOrigin != nil {
+			err = authority.preserveSharedHookDirectory(ctx, directory)
+		} else {
+			err = retireAPKTerminalGate(ctx, directory, authority.directory, item.name, item.expected, item.mode, recordName, unix.Renameat2)
+		}
 		err = errors.Join(err, closeAPKExecutionDirectory(directory))
 		if err != nil {
 			return err
@@ -533,14 +618,9 @@ func (authority *apkTerminalAuthority) revalidateGates(ctx context.Context) erro
 	if readErr == nil && !retiring || readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return errors.New("APK terminal gate retirement intent conflicts")
 	}
-	expectedRecovery := ""
-	for _, member := range authority.prepared.plan.Inventory {
-		if member.Path == apkTransitionGateDirectory+"/syswarden-recovery" {
-			expectedRecovery = member.SHA256
-		}
-	}
-	if expectedRecovery != APKRecoveryHookSHA256() {
-		return errors.New("APK terminal selected recovery implementation is unsupported")
+	hook, err := apkTransitionRecoveryHook(authority.prepared.plan.Inventory)
+	if err != nil {
+		return err
 	}
 	gatePresent := false
 	for _, item := range []struct {
@@ -554,6 +634,11 @@ func (authority *apkTerminalAuthority) revalidateGates(ctx context.Context) erro
 		directory, err := openExistingPinnedServiceDirectory(item.parent)
 		if err != nil {
 			return err
+		}
+		if item.name == apkTransitionGateName {
+			if err := verifyAPKSharedHookDirectoryOrigin(directory, authority.plan.HookDirectoryOrigin); err != nil {
+				return errors.Join(err, closeAPKExecutionDirectory(directory))
+			}
 		}
 		observed, readErr := readAPKNativeHookMode(directory.root, item.name, item.mode)
 		closeErr := closeAPKExecutionDirectory(directory)
@@ -612,10 +697,17 @@ func (authority *apkTerminalAuthority) revalidateGates(ctx context.Context) erro
 			return errors.New("APK terminal original hook ancestry disappeared")
 		}
 	}
-	return verifyAPKPostHookInventory(proposal, expectedRecovery)
+	if authority.prepared.plan.ManagedHookParent != nil {
+		return authority.verifyHistoricalManagedHookState(ctx)
+	}
+	return verifyAPKPostHookInventory(proposal, hook.SHA256)
 }
 
 func inspectAPKTerminalInventory(directory *pinnedServiceDirectory) error {
+	return inspectAPKTerminalInventoryWithRetirement(directory, nil)
+}
+
+func inspectAPKTerminalInventoryWithRetirement(directory *pinnedServiceDirectory, owner *APKLauncherCustody) error {
 	file, err := directory.root.Open(".")
 	if err != nil {
 		return err
@@ -626,10 +718,35 @@ func inspectAPKTerminalInventory(directory *pinnedServiceDirectory) error {
 		return errors.New("APK terminal inventory exceeds its bound")
 	}
 	allowed := map[string]bool{}
-	for _, name := range []string{"candidate-helper", "execution-plan.json", "execution-approval.json", "armed.json", "native-started.json", "observed.json", "completed.json", "resources-closed.json", "native-result.json", "native-output.txt", "post-attestation.json", "observed-host-snapshot.json", "native-child.json", "native-handoff.json", "native-gate-intent.json", "native-handoff.sock", "native-post-commit-database.txt", "native-hook-pre-commit.json", "native-hook-pre-upgrade.json", "native-hook-post-upgrade.json", "native-hook-post-commit.json", "original-runtime", "original-runtime.json", "launcher-prepared.json", "launcher-custody.json", "launcher-target-observation.json", "launcher-target-originals.json", "launcher-original-cli.bin", "launcher-original-tui.bin", "launcher-created-cli.json", "launcher-created-tui.json", "intent-launcher-created-cli.json", "intent-launcher-created-tui.json", "terminal-retirement-intent.json", "terminal-retire-dispatcher.json", "terminal-retire-gate.json", "terminal-finalized.json", "terminal-finalizing.json", "terminal-closed.json"} {
+	for _, name := range []string{"source-fence-intent.json", "source-fenced.json", "candidate-helper", "execution-plan.json", "execution-approval.json", "armed.json", "native-started.json", "observed.json", "completed.json", "resources-closed.json", "native-result.json", "native-output.txt", "post-attestation.json", "observed-host-snapshot.json", "native-child.json", "native-handoff.json", "native-gate-intent.json", "native-gate-publication.json", "native-handoff.sock", "native-post-commit-database.txt", "native-hook-pre-commit.json", "native-hook-pre-upgrade.json", "native-hook-post-upgrade.json", "native-hook-post-commit.json", "original-runtime", "original-runtime.json", "launcher-prepared.json", "launcher-custody.json", "launcher-target-observation.json", "launcher-target-originals.json", "launcher-original-cli.bin", "launcher-original-tui.bin", "launcher-created-cli.json", "launcher-created-tui.json", "intent-launcher-created-cli.json", "intent-launcher-created-tui.json", "terminal-retirement-intent.json", "terminal-retire-dispatcher.json", "terminal-retire-gate.json", "terminal-finalized.json", "terminal-finalizing.json", "terminal-closed.json", "inactive-recovery-approval.json", "active-recovery-approval.json"} {
 		allowed[name] = true
 	}
+	if owner != nil {
+		allowed["launcher-retirement.json"] = true
+		if err := allowHistoricalManagedWithdrawalInventory(directory, owner, names, allowed); err != nil {
+			return err
+		}
+		for i, record := range owner.quarantines {
+			if len(record) != 0 {
+				allowed[apkLauncherQuarantineName(i)] = true
+			}
+		}
+	}
+	if err := allowHistoricalManagedPublicationInventory(directory, names, allowed); err != nil {
+		return err
+	}
 	for _, name := range names {
+		if name == config.APKHookDirectoryMarkerRecord {
+			digest := strings.TrimPrefix(filepath.Base(directory.file.Name()), "execution-")
+			uid, gid, err := nativeRemovalEffectiveIDs()
+			if err != nil {
+				return err
+			}
+			if _, err := config.ReadAPKHookMarkerBinding(directory.root, digest, uid, gid); err != nil {
+				return err
+			}
+			continue
+		}
 		if !allowed[name] {
 			return errors.New("APK terminal inventory contains unknown or unresolved evidence")
 		}
@@ -648,11 +765,14 @@ func finalizeAPKTransition(ctx context.Context, digest string, keys map[string]e
 // authority. Its metadata-only publisher retains no native, lifecycle or launcher
 // capability. A finalized record without this positive proof is never sufficient.
 type apkTerminalClosureRecord struct {
-	Schema                string `json:"schema"`
-	PlanSHA256            string `json:"plan_sha256"`
-	HandoffSHA256         string `json:"handoff_sha256"`
-	LauncherReceiptSHA256 string `json:"launcher_receipt_sha256"`
-	FinalizedSHA256       string `json:"finalized_sha256"`
+	Schema                    string `json:"schema"`
+	PlanSHA256                string `json:"plan_sha256"`
+	HandoffSHA256             string `json:"handoff_sha256"`
+	LauncherReceiptSHA256     string `json:"launcher_receipt_sha256"`
+	FinalizedSHA256           string `json:"finalized_sha256"`
+	RecoveryApprovalSHA256    string `json:"recovery_approval_sha256,omitempty"`
+	HookDirectoryMarkerSHA256 string `json:"hook_directory_marker_sha256,omitempty"`
+	ManagedHookSHA256         string `json:"managed_hook_sha256,omitempty"`
 }
 
 func finalizeAPKTransitionWith(ctx context.Context, digest string, keys map[string]ed25519.PublicKey, attest installedVersionAttestor, services apkTransitionServices, factory func(context.Context, *verifiedPreparedAPKTransition) (apkTerminalBoundary, error)) error {
@@ -660,6 +780,12 @@ func finalizeAPKTransitionWith(ctx context.Context, digest string, keys map[stri
 }
 
 func finalizeAPKTransitionUsing(ctx context.Context, digest string, keys map[string]ed25519.PublicKey, attest installedVersionAttestor, services apkTransitionServices, factory func(context.Context, *verifiedPreparedAPKTransition) (apkTerminalBoundary, error), failureWriter func(*pinnedServiceDirectory, string, []byte) error, closurePublisher func(context.Context, string, apkTransitionIdentity, []byte, []byte) error) error {
+	return finalizeAPKTransitionAuthorized(ctx, digest, keys, attest, services, factory, failureWriter, closurePublisher, nil)
+}
+
+// Authorization runs under the independently reconstructed terminal authority,
+// before any terminal mutation. A refused review leaves retained evidence intact.
+func finalizeAPKTransitionAuthorized(ctx context.Context, digest string, keys map[string]ed25519.PublicKey, attest installedVersionAttestor, services apkTransitionServices, factory func(context.Context, *verifiedPreparedAPKTransition) (apkTerminalBoundary, error), failureWriter func(*pinnedServiceDirectory, string, []byte) error, closurePublisher func(context.Context, string, apkTransitionIdentity, []byte, []byte) error, authorize func(*apkTerminalAuthority) error) error {
 	authority, err := inspectAPKTransitionTerminal(ctx, digest, keys, attest, services, factory)
 	if err != nil {
 		return err
@@ -670,17 +796,45 @@ func finalizeAPKTransitionUsing(ctx context.Context, digest string, keys map[str
 	if _, err := authority.directory.root.Lstat("terminal-closed.json"); !errors.Is(err, os.ErrNotExist) {
 		return errors.Join(errors.New("APK terminal resources already have a closure record"), err, authority.Close())
 	}
+	if authorize != nil {
+		if err := authorize(authority); err != nil {
+			return errors.Join(err, authority.Close())
+		}
+	}
 	info, identityErr := authority.directory.file.Stat()
 	var identity apkTransitionIdentity
 	if identityErr == nil {
 		identity, identityErr = apkLauncherIdentity(info)
 	}
 	intent, intentErr := authority.retirementBytes()
-	closure, closureErr := apkExecutionJSON(apkTerminalClosureRecord{apkExecutionSchema, digest, apkTransitionDigest(authority.records["native-handoff.json"]), authority.receipt, apkTransitionDigest(intent)})
-	result := errors.Join(identityErr, intentErr, closureErr)
+	recoverySHA := ""
+	if raw := authority.records[apkRecoveryApprovalName(authority.plan.RuntimeActivationPending)]; len(raw) != 0 {
+		recoverySHA = apkTransitionDigest(raw)
+	}
+	result := errors.Join(identityErr, intentErr)
 	if result == nil {
 		result = authority.Finalize(ctx)
 	}
+	markerSHA := ""
+	if result == nil && authority.plan.HookDirectoryOrigin != nil {
+		marker, err := readAPKTransitionBytes(authority.directory, config.APKHookDirectoryMarkerRecord, 4096)
+		if err != nil {
+			result = err
+		} else {
+			markerSHA = apkTransitionDigest(marker)
+		}
+	}
+	managedSHA := ""
+	if result == nil && authority.plan.ManagedHookParent != nil {
+		record, err := readAPKTransitionBytes(authority.directory, historicalAPKManagedPublicationName, 32768)
+		if err != nil {
+			result = err
+		} else {
+			managedSHA = apkTransitionDigest(record)
+		}
+	}
+	closure, closureErr := apkExecutionJSON(apkTerminalClosureRecord{apkExecutionSchema, digest, apkTransitionDigest(authority.records["native-handoff.json"]), authority.receipt, apkTransitionDigest(intent), recoverySHA, markerSHA, managedSHA})
+	result = errors.Join(result, closureErr)
 	result = errors.Join(result, authority.Close(), ctx.Err())
 	if result == nil {
 		result = closurePublisher(ctx, path, identity, intent, closure)

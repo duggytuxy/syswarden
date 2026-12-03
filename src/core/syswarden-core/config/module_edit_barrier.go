@@ -17,7 +17,7 @@ func verifyConfigurationReadBarrier(root *os.Root, path string) error {
 	if err != nil {
 		return fmt.Errorf("inspect opened configuration root: %w", err)
 	}
-	current, err := os.Lstat(path)
+	current, err := os.Lstat(path) // #nosec G703 -- Recheck the public entry itself against the retained directory, without following a replacement link.
 	if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 ||
 		current.Mode().Perm()&0022 != 0 || !os.SameFile(opened, current) {
 		return errors.New("configuration root changed during candidate reading")

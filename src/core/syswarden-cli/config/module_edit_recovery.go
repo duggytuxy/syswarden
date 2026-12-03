@@ -119,7 +119,7 @@ func (plan *ModuleEditRecovery) Review() ModuleEditRecoveryReview {
 
 // Apply requires exact fresh consent and a read-only lifecycle barrier. It
 // performs only the supported file action; it never activates host policy.
-func (plan *ModuleEditRecovery) Apply(ctx context.Context, approvalID string, preflight func() error) error {
+func (plan *ModuleEditRecovery) Apply(ctx context.Context, approvalID string, preflight func() error) (result error) {
 	if plan == nil || plan.state == nil {
 		return errors.New("configuration edit recovery plan is unavailable")
 	}
@@ -159,6 +159,11 @@ func (plan *ModuleEditRecovery) Apply(ctx context.Context, approvalID string, pr
 	if err := guard(); err != nil {
 		return err
 	}
+	lease, err := holdConfigurationPublication(state.root, state.snapshot.configRootInfo)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, lease.Close()) }()
 	actual, _, err := captureModuleInputs(state.root, state.target, state.observed.identity)
 	if err != nil {
 		return err

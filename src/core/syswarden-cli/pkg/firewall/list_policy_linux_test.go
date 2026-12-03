@@ -6,12 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"golang.org/x/sys/unix"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -101,8 +101,37 @@ func TestListPolicyLiveOwnershipAndDrift(t *testing.T) {
 		t.Fatal("namespace not empty")
 	}
 	run("/usr/bin/ip", nil, "link", "add", "swv0", "type", "veth", "peer", "name", "swv1")
-	source, generation := listPolicyFixture(t)
-	record, err := prepareNFTPolicyOwnership(source, generation, recoveryFixtureTransactionID)
+	base, generation := listPolicyFixture(t)
+	runner := fixtureNativeNFTCommandRunner(t)
+	compiled, err := compileOperatorPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	populations := []nftSetPopulation{{name: "syswarden_blacklist", entries: []string{"198.51.100.91"}}}
+	verification := buildNftVerificationPlan(populations, false, compiled.verificationPlan())
+	verification.generation = generation
+	verification.operatorPolicy.listOnly = true
+	state := t.TempDir()
+	nft([]byte("table inet operator_fixture { chain guard { type filter hook input priority 10; policy accept; }; }\n"), "-f", "-")
+	admin := nft(nil, "-j", "list", "table", "inet", "operator_fixture")
+	for _, phase := range []string{"activation", "reload"} {
+		if _, err := applyNftablesTransaction(ctx, runner, state, string(base), populations, verification); err != nil {
+			t.Fatalf("list-only %s: %v", phase, err)
+		}
+		if !bytes.Equal(admin, nft(nil, "-j", "list", "table", "inet", "operator_fixture")) {
+			t.Fatalf("list-only %s changed an independent table", phase)
+		}
+	}
+	source, err := readRootedNFTFile(filepath.Join(state, filepath.Base(nftStateFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted := string(base) + "add element netdev syswarden_hw_drop syswarden_blacklist { 198.51.100.91 }\n" +
+		"add element inet syswarden syswarden_blacklist { 198.51.100.91 }\n"
+	if string(source) != wanted {
+		t.Fatal("published list-only policy or population differs")
+	}
+	record, err := readRootedNFTFile(filepath.Join(state, nftPolicyOwnershipName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,49 +139,38 @@ func TestListPolicyLiveOwnershipAndDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nft(source, "-f", "-")
-	observe := func() ([]byte, []byte) {
-		return nft(nil, "-j", "list", "table", "inet", "syswarden"), nft(nil, "-j", "list", "table", "netdev", "syswarden_hw_drop")
+	inspectRetirement := func() error {
+		inet := fixtureNFTTableObservation(t, nft, "inet", "syswarden", false)
+		ingress := fixtureNFTTableObservation(t, nft, "netdev", "syswarden_hw_drop", false)
+		_, err := inspectNFTCurrentPersistenceRuntime(source, inet, ingress, nil, input)
+		return err
 	}
-	inet, ingress := observe()
-	if _, err := inspectNFTCurrentPersistenceRuntime(source, inet, ingress, nil, input); err != nil {
-		t.Fatal(err)
-	}
-	all := nft(nil, "-j", "list", "ruleset")
-	if err := verifyListPolicyRuntimeShape(all, *generation); err != nil {
+	if err := inspectRetirement(); err != nil {
 		t.Fatal(err)
 	}
 	runListPolicyPackets(t, run, nft)
-	// An unrelated administrator table survives product verification.
-	nft([]byte("table inet operator_fixture { chain guard { type filter hook input priority 10; policy accept; }; }\n"), "-f", "-")
-	if err := verifyListPolicyRuntimeShape(nft(nil, "-j", "list", "ruleset"), *generation); err != nil {
+	nft(nil, "add", "element", "inet", "syswarden", "syswarden_blacklist", "{", "192.0.2.48", "}")
+	if err := verifyNftablesState(ctx, runner, verification); err == nil || inspectRetirement() == nil {
+		t.Fatal("unexpected administrator population was accepted")
+	}
+	nft(nil, "delete", "element", "inet", "syswarden", "syswarden_blacklist", "{", "192.0.2.48", "}")
+	nft([]byte("chain inet syswarden stateful_protect { policy drop; }\n"), "-f", "-")
+	if err := verifyNftablesState(ctx, runner, verification); err == nil {
+		t.Fatal("default-deny drift accepted")
+	}
+	nft([]byte("chain inet syswarden stateful_protect { policy accept; }\n"), "-f", "-")
+	if err := verifyNftablesState(ctx, runner, verification); err != nil {
 		t.Fatal(err)
 	}
 	nft(nil, "add", "rule", "inet", "syswarden", "stateful_protect", "tcp", "dport", "64001", "drop")
-	if err := verifyListPolicyRuntimeShape(nft(nil, "-j", "list", "ruleset"), *generation); err == nil {
+	before := nft(nil, "-j", "list", "ruleset")
+	if err := verifyNftablesState(ctx, runner, verification); err == nil || inspectRetirement() == nil {
 		t.Fatal("unattributed live rule accepted")
 	}
-	inet, ingress = observe()
-	if _, err := inspectNFTCurrentPersistenceRuntime(source, inet, ingress, nil, input); err == nil {
-		t.Fatal("modified runtime eligible for retirement")
+	if !bytes.Equal(before, nft(nil, "-j", "list", "ruleset")) {
+		t.Fatal("drift inspection changed the live ruleset")
 	}
-	// The kernel's actual accept policy must be verified, not inferred from source.
-	var doc map[string]any
-	if err := json.Unmarshal(all, &doc); err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range doc["nftables"].([]any) {
-		if body, ok := entry.(map[string]any)["chain"].(map[string]any); ok && body["name"] == "stateful_protect" {
-			body["policy"] = "drop"
-		}
-	}
-	changed, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyListPolicyRuntimeShape(changed, *generation); err == nil {
-		t.Fatal("default-deny drift accepted")
-	}
+	runListPolicyReadbackDrift(t, ctx, runner, nft, base, populations, verification)
 }
 
 // This helper is called only after the namespace/UID-map attestation above.

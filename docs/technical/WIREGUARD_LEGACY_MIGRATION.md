@@ -1,7 +1,7 @@
 # Historical WireGuard migration without an ownership manifest
 
 Status: published in v4.10.3 after protected Patch IVV and independent public
-asset verification. The [publication record](../releases/v4.10.3/README.md)
+asset verification. The [publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.3/README.md)
 binds the final signed product and exact accepted scope. Operator steps belong
 in the [canonical recovery guide](https://syswarden.io/docs/historical-recovery/).
 
@@ -179,8 +179,8 @@ automatic cleanup performed by the recovery command.
 ## Acceptance requirements and completed scope
 
 The protected v4.10.3 IVV satisfied the following requirements within the
-[reviewed plan](../qualification/INTERMEDIATE_ACCEPTANCE_V4.10.3.md). Its dated
-[publication record](../releases/v4.10.3/README.md) preserves the exact result.
+[reviewed plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_ACCEPTANCE_V4.10.3.md). Its dated
+[publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.3/README.md) preserves the exact result.
 
 Fresh native tests must invoke the actual installed v4.02.8 updater, with its
 binary digest recorded, and document any controlled candidate transport. Calling

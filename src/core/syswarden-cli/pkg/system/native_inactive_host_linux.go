@@ -78,11 +78,13 @@ func captureNativeInactiveHost(ctx context.Context, nft func(context.Context) (s
 		return state, err
 	}
 	scanner := productionFirewallRemovalProcessScanner()
+	scanner.readOnlyAPKRecovery, scanner.recoveryContext = apkRecoveryObserverFromContext(ctx), ctx
+	scanner.validateCLI = historicalNativeProcessInventoryValidator(ctx, scanner.validateCLI)
 	scanner.rejectCore = true
 	// Inactivity also excludes exact product processes under service accounts.
 	// Inaccessible process evidence remains a refusal, never an empty inventory.
 	scanner.inspectAllUsers = true
-	if err := scanner.scan(); err != nil {
+	if err := scanInactiveAPKRecoveryProcesses(ctx, scanner); err != nil {
 		return state, err
 	}
 	state.NFTSHA256, err = nft(ctx)
@@ -92,7 +94,7 @@ func captureNativeInactiveHost(ctx context.Context, nft func(context.Context) (s
 	if !validSHA256(state.NFTSHA256) {
 		return state, errors.New("inactive native firewall observation is incomplete")
 	}
-	if err := scanner.scan(); err != nil {
+	if err := scanInactiveAPKRecoveryProcesses(ctx, scanner); err != nil {
 		return state, err
 	}
 	after, err := captureNativeInactiveKernel(ctx)

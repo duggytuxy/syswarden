@@ -9,14 +9,16 @@ import unittest
 import zipfile
 from scripts.ci import release_ivv_consumer as consumer
 
+from scripts.ci import release_ivv_test_fixtures as fixture
+
 p=consumer.producer
-c=consumer.current
+c=fixture.current
 
 
 class ConsumptionTests(unittest.TestCase):
     current = c
-    updater = consumer.updater
-    workflow = p.WORKFLOW
+    updater = fixture.updater
+    workflow = fixture.WORKFLOW
     def setUp(self):
         c = self.current
         self.now=datetime(2026,10,1,12,0,tzinfo=timezone.utc)
@@ -24,9 +26,12 @@ class ConsumptionTests(unittest.TestCase):
         self.source=dict(product_candidate=c.PRODUCT,publication_commit=self.sha)
         self.files={p.REPORT:b'synthetic',consumer.ATTESTATION:b'synthetic',
                     'native-signing/example':b'synthetic','updater/example':b'synthetic'}
-        signatures=dict(schema='syswarden-current-native-signature-revalidation/v1',
+        schema = 'v2' if c is fixture.current else 'v1'
+        checks = ['rpm','deb','apk'] if schema == 'v2' else ['rhel-inventory','rpm','rhel-rpm','deb','apk']
+        verified = 'standard_native_signatures_verified' if schema == 'v2' else 'four_native_signatures_verified'
+        signatures=dict(schema='syswarden-current-native-signature-revalidation/' + schema,
             as_of='2026-10-01',checks=[dict(name=n,returncode=0,stdout_sha256='0'*64,stderr_sha256='1'*64)
-                for n in ['rhel-inventory','rpm','rhel-rpm','deb','apk']],four_native_signatures_verified=True,
+                for n in checks],**{verified:True},
             offline_verification=True,product_candidate=c.PRODUCT,publication_authorized=False,
             purpose='publishing',runtime='rootless-podman-pinned-images-stdin-without-host-mounts')
         update=dict(schema='syswarden-current-candidate-updater-verification/v1',
@@ -40,7 +45,7 @@ class ConsumptionTests(unittest.TestCase):
             workflow_run_id=self.run,workflow_run_attempt=1,event='workflow_dispatch',
             source_ref='refs/heads/main',runner_environment='self-hosted',environment=p.ENVIRONMENT,owner_id=p.OWNER_ID)
         plan=c.load_plan();inputs=consumer.expected_inputs(c)
-        self.report=dict(schema='syswarden-protected-intermediate-ivv/v1',status='ivv-accepted-for-release',
+        self.report=dict(schema='syswarden-protected-intermediate-ivv/' + schema,status='ivv-accepted-for-release',
             release=plan['release'],required_assurance='IVV',accepted_at=self.now.isoformat(),context=context,
             source_binding=self.source,plan_sha256=c.PLAN_SHA256,input_verification=inputs,
             native_signature_verification=signatures,updater_verification=update,ci_verification={},
@@ -131,6 +136,23 @@ class ConsumptionTests(unittest.TestCase):
                 elif kind=='duplicate':archive.writestr(p.REPORT,b'changed')
             with tempfile.TemporaryDirectory() as tmp,self.assertRaises(c.frozen.PlanError):
                 consumer.unpack(buffer.getvalue(),Path(tmp)/'evidence')
+
+
+class HistoricalConsumptionTests(ConsumptionTests):
+    profile = consumer.profiles.load('v4.10.0')
+    current = profile.current
+    updater = profile.updater
+    workflow = profile.workflow
+
+    def test_standard_only_receipt_cannot_replace_the_four_package_receipt(self):
+        old = copy.deepcopy(self.report)
+        signatures = old['native_signature_verification']
+        signatures['schema'] = 'syswarden-current-native-signature-revalidation/v2'
+        signatures.pop('four_native_signatures_verified')
+        signatures['standard_native_signatures_verified'] = True
+        signatures['checks'] = [row for row in signatures['checks'] if row['name'] in ('rpm','deb','apk')]
+        with self.assertRaises(consumer.frozen.PlanError):
+            self.verify(old)
 
 
 if __name__=='__main__': unittest.main()

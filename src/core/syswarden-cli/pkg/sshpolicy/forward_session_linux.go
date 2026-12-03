@@ -41,10 +41,10 @@ type sshForwardOperations struct {
 	record  func(context.Context, string, string, string, string, []byte) (AccessReceiptPublication, error)
 }
 
-// This private composition is exercised by the isolated native oracle. It has
-// no CLI or installer caller. Production target adapters retain their fixed
-// paths and independently provisioned controller authority; only the original
-// migration opener is supplied for the existing isolated label fixture.
+// This private composition serves the explicit activation coordinator and the
+// isolated native oracle. It has no installer caller. Production adapters keep
+// fixed paths and independently provisioned controller authority; only isolated
+// container tests supply the separate label fixture opener.
 func runSSHForwardSession(ctx context.Context, plan, enrollment string,
 	open func(context.Context, string, string) (*sshMigrationSession, error), exchange sshForwardAccessExchange) (sshForwardResult, error) {
 	if open == nil {
@@ -52,7 +52,11 @@ func runSSHForwardSession(ctx context.Context, plan, enrollment string,
 	}
 	operations := sshForwardOperations{
 		migrate: func(ctx context.Context, plan, enrollment string) (sshMigrationResult, error) {
-			return runSSHMigrationSession(ctx, plan, enrollment, open)
+			result, err := runSSHMigrationSession(ctx, plan, enrollment, open)
+			if err == nil && (!result.ObservationDurable || !lowerDigest.MatchString(result.ObservationSHA256)) {
+				return result, errors.New("SSH forward reload observation is unavailable; runtime recovery remains required")
+			}
+			return result, err
 		},
 		request: PrepareSystemdAccessRequest,
 		issue:   IssueSystemdAccessChallenge,

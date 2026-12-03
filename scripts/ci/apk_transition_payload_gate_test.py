@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -15,6 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apk_transition_payload_gate as gate
 import native_package_signing_bundle as signing_bundle
+import package_variant_metadata_test as variants
 
 
 class APKTransitionPayloadGateTests(unittest.TestCase):
@@ -40,6 +44,10 @@ class APKTransitionPayloadGateTests(unittest.TestCase):
             else:
                 if name == gate.package_stage_gate.native_activation_descriptor.DESCRIPTOR_PATH:
                     data = gate.package_stage_gate.native_activation_descriptor.expected_descriptor(self.stage)
+                elif name == gate.package_stage_gate.APK_RECOVERY_PATH:
+                    data = Path(__file__).with_name("package_apk_recovery_hook.sh").read_bytes()
+                elif name == "usr/lib/syswarden/cron-writer.lock":
+                    data = gate.package_stage_gate.CRON_WRITER_CONTENT
                 else:
                     data = (name + "\n").encode("ascii")
                 path.write_bytes(data)
@@ -88,7 +96,7 @@ class APKTransitionPayloadGateTests(unittest.TestCase):
         member.mode, member.size, member.mtime = 0o644, 256, 1780000000
         member.pax_headers = {} if metadata is None else metadata
         wire = member.tobuf(format=tarfile.PAX_FORMAT) + b"s" * 256 + bytes(256)
-        return gzip.compress(wire, mtime=0)
+        return gzip.compress(wire, compresslevel=9, mtime=0)
 
     def test_official_rsa256_producer_contract_and_legacy_rsa(self):
         name = ".SIGN.RSA256.apk-public.rsa.pub"
@@ -177,7 +185,10 @@ class APKTransitionPayloadGateTests(unittest.TestCase):
     def test_reference_descriptor_cannot_claim_unbound_runtime_capability(self):
         self.write_archive()
         descriptor = self.stage / gate.package_stage_gate.native_activation_descriptor.DESCRIPTOR_PATH
-        descriptor.write_bytes(descriptor.read_bytes().replace(b"approval-v1", b"approval-v9"))
+        original = descriptor.read_bytes()
+        changed = original.replace(b"approval-v2", b"approval-v9")
+        self.assertNotEqual(changed, original)
+        descriptor.write_bytes(changed)
         with self.assertRaises(gate.package_stage_gate.PackageStageError):
             gate.validate(self.archive, self.stage, self.scripts)
 
@@ -189,6 +200,77 @@ class APKTransitionPayloadGateTests(unittest.TestCase):
                 self.assertIn("opt/syswarden/bin/syswarden-cli", observed)
                 self.assertNotIn("usr/local", gate.TRANSITION_ENTRIES)
                 self.assertNotIn("usr/local/bin/syswarden", gate.TRANSITION_ENTRIES)
+
+    def test_managed_hook_requires_only_its_pinned_product_source(self):
+        source = gate.package_stage_gate.APK_RECOVERY_PATH
+        public = gate.package_stage_gate.APK_LEGACY_RECOVERY_PATH
+        member, data = next(entry for entry in self.members if entry[0].name == source)
+        self.assertEqual((member.mode, len(data)), (0o755, 996))
+        for path in ("etc", "etc/apk", "etc/apk/commit_hooks.d", public):
+            with self.subTest(extra=path):
+                extra = tarfile.TarInfo(path)
+                extra.mode = 0o755
+                if path == public:
+                    extra.size = len(data)
+                else:
+                    extra.type = tarfile.DIRTYPE
+                self.write_archive(self.members + [(extra, data if path == public else b"")])
+                with self.assertRaisesRegex(gate.APKTransitionPayloadError, "unlisted"):
+                    gate.validate(self.archive, self.stage, self.scripts)
+        (self.stage / source).write_bytes(data + b"\n")
+        with self.assertRaises(gate.package_stage_gate.PackageStageError):
+            gate.validate(self.archive, self.stage, self.scripts)
+
+    @unittest.skipUnless(os.environ.get("SYSWARDEN_TEST_NFPM"), "requires the pinned nfpm build tool")
+    def test_real_builders_archive_only_the_managed_hook_source(self):
+        tool = Path(os.environ["SYSWARDEN_TEST_NFPM"]).resolve(strict=True)
+        epoch = 1740000000
+        workspace = self.root / "builders"
+        workspace.mkdir()
+        environment = variants.workflow_fixture(workspace, "5.00.0")
+        stage = Path(environment["STAGING_APK_AMD64"])
+        shutil.copytree(self.stage, stage, dirs_exist_ok=True)
+        tools = workspace / "tools"
+        tools.mkdir()
+        (tools / "nfpm").symlink_to(tool)
+        for name in ("syswarden", "syswarden-base"):
+            scripts = Path(environment["PACKAGE_SCRIPTS"]) / name
+            shutil.copytree(self.scripts, scripts, dirs_exist_ok=True)
+        for path in workspace.rglob("*"):
+            if not path.is_symlink():
+                os.utime(path, (epoch, epoch))
+        run = variants.bash(
+            variants.fixture_shell(environment) + f'export SOURCE_DATE_EPOCH={epoch}\n'
+            + 'go() { [[ "$*" == "install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0" ]]; }\n'
+            + variants.workflow_step("Build Alpine Package (.apk)"), timeout=30,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        start = "cat << EOF > nfpm_alpine_amd64.yaml"
+        actual_config = start + variants.BUILDER.read_text().split(start, 1)[1].split("\nEOF\n", 1)[0] + "\nEOF\n"
+        for variant, name in (("compatibility", "syswarden"), ("minimal", "syswarden-base")):
+            local = workspace / variant
+            local.mkdir()
+            shutil.copytree(stage, local / "staging-apk")
+            for item in self.scripts.iterdir():
+                shutil.copy2(item, local)
+                os.utime(local / item.name, (epoch, epoch))
+            result = variants.bash(variants.selection() + "VERSION=5.00.0\n" + actual_config,
+                                   str(variants.METADATA), variant, cwd=local)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            package = local / f"{name}.apk"
+            subprocess.run([str(tool), "pkg", "--config", "nfpm_alpine_amd64.yaml", "--packager", "apk",
+                            "--target", str(package)], cwd=local, env={**os.environ, "SOURCE_DATE_EPOCH": str(epoch)},
+                           check=True, capture_output=True, timeout=30)
+            artifacts = (
+                (package, local / "staging-apk", local),
+                (Path(environment["PACKAGE_ASSETS"]) / f"{name}_5.00.0_x86_64.apk",
+                 stage, Path(environment["PACKAGE_SCRIPTS"]) / name),
+            )
+            for archive, reference, scripts in artifacts:
+                with self.subTest(archive=archive.name, variant=variant):
+                    files = gate.validate(archive, reference, scripts)
+                    self.assertIn(gate.package_stage_gate.APK_RECOVERY_PATH, files)
+                    self.assertNotIn(gate.package_stage_gate.APK_LEGACY_RECOVERY_PATH, files)
 
     def test_rejects_launcher_subtree_and_member_substitution(self):
         for change in ("parent", "alias", "duplicate", "dot-alias", "unknown", "owner", "mode", "symlink", "hardlink", "fifo", "sparse-file", "contiguous", "missing", "bytes"):

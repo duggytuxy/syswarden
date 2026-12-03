@@ -21,6 +21,7 @@ type Config struct {
 	WGPort                     string
 	WGSubnet                   string
 	ModsecLogs                 string
+	TrustedSyslogProducers     string
 	TrustedLogProducers        string
 	BruteforceLogs             string
 	BruteforceThreshold        string
@@ -117,7 +118,7 @@ func NewFailSafeConfig() *Config {
 		WhitelistInfra:             true,
 		BruteforceThreshold:        "5",
 		BruteforceWindow:           "60s",
-		ListChoice:                 "4",
+		ListChoice:                 ThreatListNone,
 		WGPort:                     "51820",
 		HAPeerPort:                 "62026",
 		HAStateFile:                "/var/lib/syswarden/ha/replication-v2.json",

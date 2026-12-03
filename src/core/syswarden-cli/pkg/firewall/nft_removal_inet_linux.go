@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"syswarden-cli/pkg/nftpublication"
 )
 
 //go:embed nft_removal_inet_profiles.json
@@ -32,12 +34,7 @@ type nftInetTemplateProfile struct {
 
 // Inputs must come from independent configuration/source lineage evidence.
 // Matching source text alone does not establish kernel or file ownership.
-type nftInetTemplateInputs struct {
-	Geo, ASN, Strict, WireGuard, Honey bool
-	SSHPort, WireGuardSubnet           string
-	TCPPorts, UDPPorts, HoneyPorts     []string
-	LAN4, LAN6                         []string
-}
+type nftInetTemplateInputs = nftpublication.InetInputs
 
 type nftInetSourceEvidence struct {
 	profile, sourceSHA256, inputSHA256 string

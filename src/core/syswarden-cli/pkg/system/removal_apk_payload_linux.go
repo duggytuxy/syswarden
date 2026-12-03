@@ -3,6 +3,7 @@
 package system
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -37,10 +38,13 @@ func PreserveAPKRemovalPayload() (string, error) {
 			return "", err
 		}
 	}
+	if err := preflightFreshAPKDirectErase(context.Background(), root); err != nil {
+		return "", err
+	}
 	return preserveAPKPayload("/opt/syswarden", "/var/backups", expected, nil)
 }
 
-func preserveAPKPayload(sourcePath, backupParentPath string, expected map[string]string, afterCopy func()) (string, error) {
+func preserveAPKPayload(sourcePath, backupParentPath string, expected map[string]string, beforeFinalValidation func()) (string, error) {
 	source, err := openExistingPinnedServiceDirectory(sourcePath)
 	if err != nil {
 		return "", err
@@ -107,7 +111,17 @@ func preserveAPKPayload(sourcePath, backupParentPath string, expected map[string
 		if err != nil || snapshot.digest != before.digest {
 			return "", errors.Join(fmt.Errorf("existing APK recovery copy changed; preserve it"), err)
 		}
+		if beforeFinalValidation != nil {
+			beforeFinalValidation()
+		}
+		// A previous invocation may have stopped after the rename and before fsync.
+		if err := private.sync(); err != nil {
+			return "", err
+		}
 		if err := verifySource(); err != nil {
+			return "", err
+		}
+		if err := attestRetainedDirectoryParent(destination, saved, false); err != nil {
 			return "", err
 		}
 		return destination, nil
@@ -150,16 +164,16 @@ func preserveAPKPayload(sourcePath, backupParentPath string, expected map[string
 	if err != nil {
 		return "", err
 	}
-	err = bin.sync()
-	bin.close()
+	// Only this newly created private copy receives the exact recovery mode.
+	err = errors.Join(bin.file.Chmod(0750), bin.sync(), bin.file.Close(), bin.root.Close())
 	if err != nil {
 		return "", err
 	}
 	if err := staging.sync(); err != nil {
 		return "", err
 	}
-	if afterCopy != nil {
-		afterCopy()
+	if beforeFinalValidation != nil {
+		beforeFinalValidation()
 	}
 	saved, err := inspectStandalonePayload(staging, expected)
 	if err != nil || saved.digest != before.digest {
@@ -204,10 +218,13 @@ func copyAPKRecoveryFile(source, destination *os.Root, name string, mode os.File
 		return err
 	}
 	count, copyErr := io.Copy(output, io.LimitReader(input, maximumStandalonePayloadBytes+1))
+	// O_EXCL established this new retained file. Apply the exact attested mode
+	// through its descriptor, independent of the caller's restrictive umask.
+	modeErr := output.Chmod(mode)
 	syncErr := output.Sync()
 	closeErr := output.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil || count != before.size {
-		return errors.Join(fmt.Errorf("APK recovery copy incomplete: %s", name), copyErr, syncErr, closeErr)
+	if copyErr != nil || modeErr != nil || syncErr != nil || closeErr != nil || count != before.size {
+		return errors.Join(fmt.Errorf("APK recovery copy incomplete: %s", name), copyErr, modeErr, syncErr, closeErr)
 	}
 	after, err := input.Stat()
 	actual, identityErr := exactRemovalArtifactIdentity(after)

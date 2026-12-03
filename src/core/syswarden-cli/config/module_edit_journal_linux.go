@@ -8,13 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
+	"syswarden-cli/internal/changeguard"
 )
 
 type moduleEditJournal struct {
 	state    *moduleProposalState
 	intent   *moduleEditIntent
 	identity *secureFileIdentity
+	events   *changeguard.Guard
 	// Tests may stop a child process at actual persisted states. Production
 	// has no callback and never invokes an external command here.
 	persisted      func(string)
@@ -23,6 +28,30 @@ type moduleEditJournal struct {
 
 func newModuleEditJournal(state *moduleProposalState) *moduleEditJournal {
 	return &moduleEditJournal{state: state}
+}
+
+func (journal *moduleEditJournal) close() error {
+	err := journal.events.Close()
+	journal.events = nil
+	return err
+}
+
+// Extending the watch on the published inode preserves the write observation
+// established while the new record was still the writer's exclusive stage.
+func watchInstalledModuleEditRecord(root *os.Root, expected os.FileInfo, events *changeguard.Guard) (result error) {
+	file, err := root.OpenFile(moduleEditIntentName, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, file.Close()) }()
+	if err := events.Watch(file, unix.IN_MODIFY|unix.IN_ATTRIB|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF); err != nil {
+		return err
+	}
+	held, err := file.Stat()
+	if err != nil || !os.SameFile(held, expected) {
+		return errors.Join(errors.New("configuration edit journal no longer names the original record"), err)
+	}
+	return events.Check()
 }
 
 func (journal *moduleEditJournal) hooks() *configReplacementHooks {
@@ -68,7 +97,7 @@ func (journal *moduleEditJournal) verify() error {
 	if err != nil {
 		return err
 	}
-	if !journal.identity.matches(raw, info) || !sameSecureFileMetadata(journal.identity.info, info) {
+	if !journal.identity.matches(raw, info) || !sameSecureFileMetadata(journal.identity.info, info) || journal.events.Check() != nil {
 		return errors.New("configuration edit journal metadata changed; preserve evidence")
 	}
 	return nil
@@ -113,13 +142,34 @@ func (journal *moduleEditJournal) transition(state string) error {
 	return journal.write(&next)
 }
 
-func (journal *moduleEditJournal) write(next *moduleEditIntent) error {
+func (journal *moduleEditJournal) write(next *moduleEditIntent) (result error) {
 	raw, err := encodeModuleEditIntent(next)
 	if err != nil {
 		return err
 	}
 	expected := journal.identity
-	if err := replaceSecureConfigFile(journal.state.root, moduleEditIntentName, raw, expected, journal.verify, nil, nil); err != nil {
+	events, err := changeguard.New()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if events != nil {
+			result = errors.Join(result, events.Close())
+		}
+	}()
+	var stage os.FileInfo
+	ops := defaultConfigReplacementOps()
+	ops.markCreated = func(_ *os.Root, file *os.File) error {
+		// This record has received its final bytes. Its own first rename is
+		// intentional, so start with data writes and add metadata after publish.
+		if err := events.Watch(file, unix.IN_MODIFY); err != nil {
+			return err
+		}
+		var err error
+		stage, err = file.Stat()
+		return err
+	}
+	if err := replaceSecureConfigFileUsing(journal.state.root, moduleEditIntentName, raw, expected, journal.verify, nil, nil, ops); err != nil {
 		return err
 	}
 	root, err := openConfigDirectory(journal.state.root, false, 0)
@@ -127,13 +177,21 @@ func (journal *moduleEditJournal) write(next *moduleEditIntent) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := watchInstalledModuleEditRecord(root, stage, events); err != nil {
+		return err
+	}
 	current, info, err := readSecureRegularFileSnapshotBounded(root, moduleEditIntentName, moduleEditIntentName, maximumModuleEditIntentSize)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(raw, current) || info.Mode() != 0600 {
+	if !bytes.Equal(raw, current) || info.Mode() != 0600 || !os.SameFile(stage, info) || events.Check() != nil {
 		return errors.New("configuration edit journal changed after persistence")
 	}
+	if err := journal.close(); err != nil {
+		return err
+	}
+	journal.events = events
+	events = nil
 	journal.intent = next
 	journal.identity = newSecureFileIdentity(raw, info)
 	if err := journal.verify(); err != nil {
@@ -197,8 +255,9 @@ func (journal *moduleEditJournal) finish() error {
 	return nil
 }
 
-func publishReviewedModule(state *moduleProposalState, preCommit, guard, postCommit func() error) error {
+func publishReviewedModule(state *moduleProposalState, preCommit, guard, postCommit func() error) (result error) {
 	journal := newModuleEditJournal(state)
+	defer func() { result = errors.Join(result, journal.close()) }()
 	ops := defaultConfigReplacementOps()
 	ops.hooks = journal.hooks()
 	return replaceSecureConfigFileUsing(state.target.directory(state.root), state.target.name, state.content,

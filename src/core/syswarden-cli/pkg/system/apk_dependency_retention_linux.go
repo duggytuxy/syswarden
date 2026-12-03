@@ -125,11 +125,11 @@ func apkDependencyRetentionNamesForName(packageName string, world, installed []b
 	}
 	owner, exists := records[packageName]
 	if !exists {
-		return nil, errors.New("APK update requires the selected installed SysWarden package")
+		return nil, errors.New("APK update requires the selected installed SYSwarden package")
 	}
 	for _, other := range nativeProductPackageNames {
 		if _, exists := records[other]; other != packageName && exists {
-			return nil, errors.New("APK update refuses coexisting SysWarden package identities")
+			return nil, errors.New("APK update refuses coexisting SYSwarden package identities")
 		}
 	}
 	if owner.architecture != "x86_64" || !retentionVersion(owner.version) {
@@ -228,7 +228,7 @@ func apkRetentionDependencyRecord(name string, records map[string]apkRetentionRe
 
 // Retention shares the native add transaction, so APK resolves these roots
 // before scheduling removal. No package scripts run an inner APK command and
-// SysWarden never edits world directly. Administrators must serialize migration
+// SYSwarden never edits world directly. Administrators must serialize migration
 // with other configuration operations; this snapshot is not an APK lock lease.
 func apkPreservedInstallArguments(name string, args []string, paths openRCWireGuardDefinitionPaths) ([]string, error) {
 	return apkPreservedInstallArgumentsForName(compatibilityNativePackageName, name, args, paths)

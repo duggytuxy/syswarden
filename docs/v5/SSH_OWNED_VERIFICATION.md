@@ -99,4 +99,4 @@ The installed OpenSSH oracle covers forwarding, CIS and attributed historical
 CIS migration with direct, ProxyJump and Ansible declarations. It publishes
 into an isolated fixture, reopens the journal, verifies ownership twice, then
 restores the original configuration. It uses parser modes only. Component
-success is neither native migration acceptance nor final v5.00.0 IVVQ acceptance.
+success is neither native migration acceptance nor final v5.00.0 IVV acceptance.

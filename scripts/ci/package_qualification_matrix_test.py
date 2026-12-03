@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test the frozen SysWarden AMD64 package qualification matrix contract."""
+"""Test the frozen SYSwarden AMD64 package qualification matrix contract."""
 
 from __future__ import annotations
 

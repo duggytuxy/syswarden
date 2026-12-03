@@ -55,7 +55,7 @@ No CLI command or installation call is added. This is a prerequisite for the
 activation and lifecycle integration, not a migration-ready package. Native
 migration, administrator edits and separate uninstall/remove/purge outcomes,
 including unrelated protections after reload and reboot, remain required for
-the v5.00.0 IVVQ campaign.
+the v5.00.0 IVV campaign.
 
 Issue #422 requires fresh APK/DEB/RPM installation to select no list and defer
 activation until explicit configuration through `syswarden config`, with

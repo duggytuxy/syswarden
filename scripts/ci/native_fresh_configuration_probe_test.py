@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -25,14 +26,13 @@ except ModuleNotFoundError:
 def successful_output(source="local", name="syswarden", format_name="deb"):
     arguments = {"deb": (("install", "", "5.00.0"), ("configure", "")),
                  "rpm": (("1",), ("1",)), "apk": (("5.00.0-r0",), ("5.00.0-r0",))}[format_name]
-    lines = ["SysWarden fresh installation: pre-install host mutation deferred.", "HOOK_EVENTS_BEGIN"]
+    lines = ["SYSwarden fresh installation: pre-install host mutation deferred.", "HOOK_EVENTS_BEGIN"]
     for hook, args in zip(("preinst.sh", "postinst.sh"), arguments):
         lines += ["HOOK=" + hook, "ARGC=" + str(len(args)), *("ARG=" + argument for argument in args)]
     if format_name == "apk":
-        lines += ["CLI_LAUNCHERS=stage-fresh"]
-    lines += ["CLI_PHASE=fresh", "CLI_ARGC=1", "CLI_ARG=install"]
-    if format_name == "apk":
-        lines += ["CLI_LAUNCHERS=complete-fresh"]
+        lines += ["CLI_LAUNCHERS=stage-fresh-configuration", "CLI_LAUNCHERS=complete-fresh"]
+    else:
+        lines += ["CLI_PHASE=fresh", "CLI_ARGC=1", "CLI_ARG=install"]
     lines += ["HOOK_EVENTS_END", f"FRESH_HOOK_DISPATCH_PASS={format_name}:{name}:{source}"]
     return ("\n".join(lines) + "\n").encode()
 
@@ -60,9 +60,9 @@ def static_cli_bytes():
 
 def configuration_export(mutate=None):
     contents = {name: b"# synthetic inactive configuration\n" for name in probe.CONFIG_FILES}
-    contents["config.toml"] += b'schema_version=1\n[core]\ninstall_profile="unconfigured-v1"\nconfig_dir="/etc/syswarden/config/modules"\n'
+    contents["config.toml"] += b'schema_version=2\n[core]\ninstall_profile="unconfigured-v1"\nconfig_dir="/etc/syswarden/config/modules"\n'
     contents["modules/00-core.toml"] += b'core.install_profile="unconfigured-v1"\ncore.firewall_backend="keep"\n'
-    contents["modules/10-network.toml"] += b'network.policy_mode="lists"\nnetwork.blocklists.list_choice="4"\n'
+    contents["modules/10-network.toml"] += b'network.policy_mode="lists"\nnetwork.blocklists.selector_version=2\nnetwork.blocklists.list_choice="3"\n'
     contents["modules/99-user.toml"] += "".join(key + "=false\n" for key in probe.INACTIVE_KEYS).encode()
     contents["modules/99-user.toml"] += "".join(key + '=""\n' for key in probe.EMPTY_CONFIG_KEYS).encode()
     contents["modules/99-user.toml"] += b"security.honeyports=[]\n"
@@ -89,14 +89,14 @@ def configuration_export(mutate=None):
 
 def real_output(format_name="deb"):
     output = successful_output(format_name=format_name).replace(b"CLI_PHASE=fresh\nCLI_ARGC=1\nCLI_ARG=install\n", b"")
-    output = output.replace(b"CLI_LAUNCHERS=stage-fresh\n", b"").replace(b"CLI_LAUNCHERS=complete-fresh\n", b"")
+    output = output.replace(b"CLI_LAUNCHERS=stage-fresh-configuration\n", b"").replace(b"CLI_LAUNCHERS=complete-fresh\n", b"")
     if format_name == "apk":
         identity_lines = "".join(f"APK_LAUNCHER_ID={index}:1:{index + 10}:a1ff:0:0:1:{len(target)}\n" for index, target in enumerate(probe.APK_ALIAS_TARGETS)).encode()
         output = output.replace(b"HOOK_EVENTS_BEGIN", b"APK_LAUNCHERS_PENDING_PASS\n" + identity_lines + b"APK_LAUNCHERS_COMMITTED_PASS\nHOOK_EVENTS_BEGIN")
     return output.replace(b"HOOK_EVENTS_BEGIN", probe.REAL_STAGING_DISPOSITION.encode() + b"\nREAL_CONFIGURATION_PREVIEW_PASS\nREAL_CONFIGURATION_EDIT_INSPECTION_PASS\nREAL_CONFIGURATION_PASS\nHOOK_EVENTS_BEGIN")
 
 
-def launcher_export(mutate=None):
+def launcher_export(mutate=None, configuration_required=True):
     canonical = lambda value: (json.dumps(value, separators=(",", ":")) + "\n").encode()
     digest = lambda raw: hashlib.sha256(raw).hexdigest()
     schema = "syswarden-apk-fresh-launchers/v1"
@@ -107,10 +107,15 @@ def launcher_export(mutate=None):
     payload_hashes = {"opt/syswarden/bin/syswarden-cli": "a" * 64}
     intent = {"schema": schema, "purpose": "fresh-intent-no-alias-mutation", "database_sha256": digest(before),
               "payload": [{"path": path, "sha256": sha} for path, sha in payload_hashes.items()], "parents": parents, "aliases": originals}
+    if configuration_required:
+        intent["configuration_required"] = True
     intent_raw = canonical(intent)
     plan = digest(intent_raw)
     journal = "fresh-" + plan + "/"
     files = {journal + "intent.json": intent_raw, journal + "before-installed": before}
+    if configuration_required:
+        files[journal + "configuration-staged.json"] = canonical({"schema": schema, "purpose": "fresh-configuration-staged", "intent_sha256": plan,
+                                                                  "action": "validated-inactive-configuration-only", "config_root": "/etc/syswarden/config"})
     aliases = []
     for index, (path, target) in enumerate(zip(probe.APK_ALIAS_PATHS, probe.APK_ALIAS_TARGETS)):
         committed = {"absent": False, "identity": {"device": 1, "inode": index + 10, "mode": 0o120777, "uid": 0, "gid": 0, "links": 1, "size": len(target)}, "link_target": target}
@@ -227,9 +232,13 @@ class FreshHookDispatchTests(unittest.TestCase):
                      lambda members: members[-1].__setitem__(1, members[-1][1].replace(b"=false", b"=true", 1)),
                      lambda members: members[-1].__setitem__(1, members[-1][1].replace(b"=false", b'="false"', 1)),
                      lambda members: members[-1].__setitem__(1, b"# missing switches\n"),
-                     lambda members: members[4].__setitem__(1, members[4][1].replace(b'choice="4"', b'choice="1"')),
+                     lambda members: members[4].__setitem__(1, members[4][1].replace(b'choice="3"', b'choice="1"')),
+                     lambda members: members[4].__setitem__(1, members[4][1].replace(b'selector_version=2', b'selector_version=1')),
+                     lambda members: members[4].__setitem__(1, members[4][1].replace(b'selector_version=2', b'selector_version=2.0')),
+                     lambda members: members[-1].__setitem__(1, members[-1][1] + b'network.blocklists.list_choice="3"\n'),
+                     lambda members: members[-1].__setitem__(1, members[-1][1] + b'network.blocklists.selector_version=2\n'),
                      lambda members: members[2].__setitem__(1, members[2][1].replace(b'unconfigured-v1', b'standard-v1')),
-                     lambda members: members[2].__setitem__(1, members[2][1].replace(b'schema_version=1', b'schema_version=true'))]
+                     lambda members: members[2].__setitem__(1, members[2][1].replace(b'schema_version=2', b'schema_version=true'))]
         for index, mutation in enumerate(mutations):
             with self.subTest(mutation=index), self.assertRaises(ValueError):
                 probe.parse_configuration_export(configuration_export(mutation))
@@ -300,6 +309,9 @@ class FreshHookDispatchTests(unittest.TestCase):
             lambda files, journal: files.__setitem__(journal + "receipt.json", files[journal + "receipt.json"].replace(b'product-created', b'retained-administrator')),
             lambda files, journal: files.__setitem__("current.json", files["current.json"].replace(b'"fresh"', b'"execution"')),
             lambda files, journal: files.__setitem__(journal + "intent-launcher-created-cli.json", b"{}\n"),
+            lambda files, journal: files.pop(journal + "configuration-staged.json"),
+            lambda files, journal: files.__setitem__(journal + "configuration-staged.json", b"{}\n"),
+            lambda files, journal: files.__setitem__(journal + "configuration-staged.json.pending", files[journal + "configuration-staged.json"]),
         )
         for change in changes:
             raw, payload = launcher_export(change)
@@ -319,10 +331,13 @@ class FreshHookDispatchTests(unittest.TestCase):
 
     def test_apk_requires_exact_stage_commit_sequence_and_no_false_ownership_in_stub_mode(self):
         stub = successful_output(format_name="apk")
-        for marker in (b"CLI_LAUNCHERS=stage-fresh\n", b"CLI_LAUNCHERS=complete-fresh\n"):
+        for marker in (b"CLI_LAUNCHERS=stage-fresh-configuration\n", b"CLI_LAUNCHERS=complete-fresh\n"):
             for changed in (stub.replace(marker, b""), stub.replace(marker, marker + marker)):
                 with self.assertRaises(ValueError):
                     probe.parse_result(changed, "local", "syswarden", "apk")
+        obsolete = stub.replace(b"CLI_LAUNCHERS=stage-fresh-configuration\n", b"CLI_LAUNCHERS=stage-fresh\nCLI_PHASE=fresh\nCLI_ARGC=1\nCLI_ARG=install\n")
+        with self.assertRaises(ValueError):
+            probe.parse_result(obsolete, "local", "syswarden", "apk")
         real = real_output("apk")
         for marker in (b"APK_LAUNCHERS_PENDING_PASS\n", b"APK_LAUNCHERS_COMMITTED_PASS\n"):
             for changed in (real.replace(marker, b""), real.replace(marker, marker + marker)):
@@ -369,10 +384,43 @@ class FreshHookDispatchTests(unittest.TestCase):
     def test_real_mode_inherits_only_known_legacy_selection_challenges(self):
         parser = (probe.ROOT / "src/core/syswarden-cli/config/parser.go").read_text()
         for name in ("SYSWARDEN_LIST_CHOICE", "SYSWARDEN_ENABLE_WG"):
-            self.assertIn('case "' + name + '":', parser)
+            self.assertRegex(parser, rf'(?m)^\s*case (?:"[A-Z0-9_]+", )*"{name}"(?:, "[A-Z0-9_]+")*:$')
         self.assertIn('if [ "$cli_mode" = real ]; then\n    # Legacy flat-file selection names', probe.SCRIPT)
         self.assertIn('export SYSWARDEN_LIST_CHOICE=1 SYSWARDEN_ENABLE_WG=y', probe.SCRIPT)
         self.assertNotIn('export SYSWARDEN_NETWORK_BLOCKLISTS_LIST_CHOICE', probe.SCRIPT)
+
+    @unittest.skipUnless(shutil.which("nfpm"), "requires an installed nFPM")
+    def test_built_apk_matches_production_manifest_and_cron_writer_content(self):
+        asset = (probe.ROOT / "scripts/ci/package_cron_writer.lock").read_bytes()
+        self.assertEqual(asset, b"syswarden-cron-writer-lock/v1\n")
+        lock = "usr/lib/syswarden/cron-writer.lock"
+        for source in probe.SOURCES:
+            for name in probe.NAMES:
+                with self.subTest(source=source, name=name), tempfile.TemporaryDirectory() as directory:
+                    work = Path(directory)
+                    _, binding = probe.payload(work, Path(shutil.which("nfpm")), source, name, "apk")
+                    # APK's control and data sections can be separate gzip/tar members.
+                    with tarfile.open(work / "package.apk", "r:gz", ignore_zeros=True) as archive:
+                        members = archive.getmembers()
+                        by_path = {member.name: member for member in members}
+                        self.assertEqual(len(by_path), len(members))
+                        controls = {".PKGINFO", ".pre-install", ".post-install"}
+                        expected = {path: spec for path, spec in probe.stage.APK_LINUX_ENTRIES.items() if path != "."}
+                        self.assertEqual(set(by_path), set(expected) | controls)
+                        for path, spec in expected.items():
+                            member = by_path[path]
+                            self.assertEqual((member.uid, member.gid, member.mode), (0, 0, spec.mode), path)
+                            if spec.kind == "directory":
+                                self.assertTrue(member.isdir(), path)
+                            else:
+                                self.assertTrue(member.isreg(), path)
+                                actual = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
+                                self.assertEqual(actual, binding["apk_payload_sha256"][path], path)
+                        for parent in ("usr/lib", "usr/lib/syswarden"):
+                            self.assertTrue(by_path[parent].isdir())
+                            self.assertEqual(by_path[parent].mode, 0o755)
+                        self.assertEqual(by_path[lock].mode, 0o600)
+                        self.assertEqual(archive.extractfile(by_path[lock]).read(), asset)
 
     def test_real_payload_uses_exact_sealed_binary_without_host_execution(self):
         actual_run = probe.subprocess.run
@@ -453,7 +501,7 @@ class FreshHookDispatchTests(unittest.TestCase):
                        'printf changed >> "' + str(config / "config.toml") + '"\n' if behavior == "mutate" else 'true\n')
                     + 'exit 0\nfi\ntest "$1" = config-get\ncase "$2" in\n'
                     + 'core.install_profile) echo unconfigured-v1 ;;\ncore.firewall_backend) echo keep ;;\n'
-                    + 'network.policy_mode) echo lists ;;\nnetwork.blocklists.list_choice) echo 4 ;;\n'
+                    + 'network.policy_mode) echo lists ;;\nnetwork.blocklists.selector_version) echo 2 ;;\nnetwork.blocklists.list_choice) echo 3 ;;\n'
                     + 'core.ssh_port|waap.bruteforce_logs|waap.modsec_logs) ' + ('exit 1' if behavior == "empty-query-fail" else 'echo') + ' ;;\n'
                     + "security.honeyports) echo '[]' ;;\n*) echo false ;;\nesac\n")
                 cli.chmod(0o700)
@@ -570,7 +618,14 @@ class FreshHookDispatchTests(unittest.TestCase):
                                 core = Path(by_path["opt/syswarden/bin/syswarden-core"]["src"]).read_bytes()
                                 capability = Path(by_path[probe.descriptor.DESCRIPTOR_PATH]["src"]).read_bytes()
                                 self.assertEqual(capability, probe.descriptor.descriptor_for_digests(hashlib.sha256(probe.CLI).hexdigest(), hashlib.sha256(core).hexdigest()))
-                                recovery = Path(by_path["etc/apk/commit_hooks.d/syswarden-recovery"]["src"]).read_bytes()
+                                for parent in ("usr/lib", "usr/lib/syswarden"):
+                                    self.assertEqual(by_path[parent], {"dst": "/" + parent, "type": "dir",
+                                         "file_info": {"mode": 0o755, "owner": "root", "group": "root"}})
+                                lock = by_path["usr/lib/syswarden/cron-writer.lock"]
+                                self.assertEqual(lock["file_info"], {"mode": 0o600, "owner": "root", "group": "root"})
+                                self.assertEqual(Path(lock["src"]).read_bytes(), (probe.ROOT / "scripts/ci/package_cron_writer.lock").read_bytes())
+                                self.assertFalse(any(path == "etc" or path.startswith("etc/") for path in by_path))
+                                recovery = Path(by_path[probe.stage.APK_RECOVERY_PATH]["src"]).read_bytes()
                                 self.assertEqual(recovery, (probe.ROOT / "scripts/ci/package_apk_recovery_hook.sh").read_bytes())
                             for forbidden in ("depends", "recommends", "suggests", "provides", "replaces"):
                                 self.assertNotIn(forbidden, config)
@@ -604,14 +659,20 @@ class FreshHookDispatchTests(unittest.TestCase):
                      good.replace(b"CLI_ARGC=1", b"CLI_ARGC=2"), good.replace(b"HOOK=preinst.sh", b"HOOK=postinst.sh"),
                      good.replace(b"ARGC=3", b"ARGC=4"), good.replace(b"HOOK_EVENTS_END", b"CLI_PHASE=fresh\nHOOK_EVENTS_END"),
                      good + b"FRESH_HOOK_DISPATCH_PASS=apk:syswarden-base:workflow\n", b"FORBIDDEN=systemctl\n" + good,
-                     good.replace(b"SysWarden fresh installation: pre-install host mutation deferred.\n", b""),
+                     good.replace(b"SYSwarden fresh installation: pre-install host mutation deferred.\n", b""),
                      good + b"trailing\n", b"x" * ((1 << 20) + 1))
         for data in mutations:
             with self.subTest(data=data[:80]), self.assertRaises(ValueError):
                 probe.parse_result(data, "local", "syswarden", "deb")
 
+    def test_failed_rpm_scriptlet_rejects_a_later_fresh_install_marker(self):
+        self.assertIn("run_checked_rpm_transaction rpm --install package.rpm", probe.SCRIPT)
+        output = b"RPM reported a failed scriptlet.\n" + successful_output(format_name="rpm")
+        with self.assertRaisesRegex(ValueError, "RPM reported a failed scriptlet"):
+            probe.parse_result(output, "local", "syswarden", "rpm")
+
     def test_only_exact_apk_hook_output_wrapper_is_accepted_once(self):
-        disposition = b"SysWarden fresh installation: pre-install host mutation deferred."
+        disposition = b"SYSwarden fresh installation: pre-install host mutation deferred."
         for format_name in probe.FORMATS:
             good = successful_output(format_name=format_name)
             wrapped = good.replace(disposition, b"  * " + disposition)

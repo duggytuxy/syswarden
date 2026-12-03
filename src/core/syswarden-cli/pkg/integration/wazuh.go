@@ -124,7 +124,7 @@ func SetupWazuh() error {
 		if err := writeWazuhConfigFromSnapshot(root, []byte(confStr), content); err != nil {
 			return fmt.Errorf("failed to write wazuh config: %w", err)
 		}
-		fmt.Println("[INFO] SYSWARDEN logs successfully injected into Wazuh agent.")
+		fmt.Println("[INFO] SYSwarden logs successfully injected into Wazuh agent.")
 
 		fmt.Println("[INFO] Restarting wazuh-agent service...")
 		if err := restartManagedService("wazuh-agent"); err != nil {

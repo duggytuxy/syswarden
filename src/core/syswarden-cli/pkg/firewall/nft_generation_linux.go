@@ -109,18 +109,27 @@ func (fence *nftGenerationFence) apply(ctx context.Context, guard func() error) 
 	socket := fence.socket
 	fence.socket = nil
 	defer socket.close()
-	if guard == nil || fence.generation == 0 || !time.Now().Before(fence.expires) {
-		return fmt.Errorf("nftables generation fence is expired or lacks a final ownership guard")
+	if guard == nil || fence.generation == 0 {
+		return fmt.Errorf("nftables generation fence lacks its generation or final ownership guard")
 	}
 	child, cancel := context.WithDeadline(ctx, fence.expires)
 	defer cancel()
-	if err := child.Err(); err != nil {
+	beforeSubmission := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("enclosing nftables retirement context ended before batch submission: %w", err)
+		}
+		if !time.Now().Before(fence.expires) {
+			return fmt.Errorf("issued nftables generation fence expired before batch submission: %w", context.DeadlineExceeded)
+		}
+		return child.Err()
+	}
+	if err := beforeSubmission(); err != nil {
 		return err
 	}
 	if err := guard(); err != nil {
-		return err
+		return fmt.Errorf("final nftables ownership guard refused batch submission: %w", err)
 	}
-	if err := child.Err(); err != nil {
+	if err := beforeSubmission(); err != nil {
 		return err
 	}
 	requests, err := socket.mutationRequests(fence.generation, fence.targets, fence.rules)

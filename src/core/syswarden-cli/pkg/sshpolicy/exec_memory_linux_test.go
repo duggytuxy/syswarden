@@ -104,6 +104,73 @@ func TestSSHExecMemoryFixtureChild(t *testing.T) {
 	}
 }
 
+// A post-exec acknowledgement identifies the new image, but it does not prove
+// that every kernel user of the old address space has released its reference.
+// Wait only for the production probe's exact retirement predicate, within the
+// existing fixture deadline. This helper grants no runtime observation authority.
+func waitSSHExecMemoryFixtureRetired(ctx context.Context, memory *sshExecMemory) error {
+	if _, bounded := ctx.Deadline(); !bounded {
+		return errors.New("fixture retirement requires a deadline")
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		retired, err := memory.retired()
+		if err != nil {
+			return err
+		}
+		if retired {
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestSSHExecMemoryFixtureWaitRequiresRetirement(t *testing.T) {
+	for _, name := range []string{"live-deadline", "canceled", "closed"} {
+		t.Run(name, func(t *testing.T) {
+			proc, err := os.Open("/proc/self")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer proc.Close()
+			memory, err := pinSSHExecMemory(proc, os.Geteuid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer memory.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			want := error(context.DeadlineExceeded)
+			switch name {
+			case "canceled":
+				cancel()
+				want = context.Canceled
+			case "closed":
+				if err := memory.Close(); err != nil {
+					t.Fatal(err)
+				}
+				want = ErrInventoryClosed
+			}
+			if err := waitSSHExecMemoryFixtureRetired(ctx, memory); !errors.Is(err, want) {
+				t.Fatal("fixture retirement accepted without evidence", err)
+			}
+			if name != "closed" {
+				if retired, err := memory.retired(); err != nil || retired {
+					t.Fatal("live fixture memory changed", retired, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSSHExecMemoryNativeGenerationAndExit(t *testing.T) {
 	state, digest, group := sshProcessOracleExpectation(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -170,6 +237,9 @@ func TestSSHExecMemoryNativeGenerationAndExit(t *testing.T) {
 	}
 	if line, err := reader.ReadString('\n'); err != nil || line != "after\n" {
 		t.Fatal("fixture did not exec", err)
+	}
+	if err := waitSSHExecMemoryFixtureRetired(ctx, memory); err != nil {
+		t.Fatal("fixture old address space did not retire", err)
 	}
 	if err := reload.beforeRequest(); err == nil {
 		t.Fatal("exec before dispatch accepted")

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -68,18 +69,15 @@ class PackageVariantMetadataTests(unittest.TestCase):
     def test_options_select_one_variant_before_any_build_action(self) -> None:
         options = self.source.split('echo "[*] Initializing', 1)[0]
         for arguments, expected in (
-            ((), b"compatibility:0\n"),
-            (("--minimal-package",), b"minimal:0\n"),
-            (("--rhel-package-owned-profile",), b"compatibility:1\n"),
+            ((), b"compatibility\n"),
+            (("--minimal-package",), b"minimal\n"),
         ):
             with self.subTest(arguments=arguments):
-                result = bash(options + '\nprintf "%s:%s\\n" "$LOCAL_PACKAGE_VARIANT" "$RHEL_PACKAGE_OWNED_PROFILE"', *arguments)
+                result = bash(options + '\nprintf "%s\\n" "$LOCAL_PACKAGE_VARIANT"', *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, expected)
         for arguments in (
             ("--unknown",), ("--minimal-package", "--minimal-package"),
-            ("--minimal-package", "--rhel-package-owned-profile"),
-            ("--rhel-package-owned-profile", "--minimal-package"),
         ):
             with self.subTest(arguments=arguments):
                 result = bash(options, *arguments)
@@ -115,15 +113,28 @@ class PackageVariantMetadataTests(unittest.TestCase):
         start, end = {"deb": ("# Generate DEB", "# Generate RPM"), "rpm": ("# Generate RPM", "# Generate Alpine APK")}[family]
         block = self.source.split(start, 1)[1].split(end, 1)[0]
         names = self.source.split("# Read metadata from the same committed source snapshot as the payload.", 1)[1].split('echo "[+] Detected', 1)[0]
-        result = bash(
-            'SOURCE_ROOT="$3"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT="$2"\nRHEL_PACKAGE_OWNED_PROFILE=0\n'
-            + names
-            + 'PACKAGE_WORKSPACE=/private/packages\nSOURCE_DATE_EPOCH=1\nRPM_CHANGELOG=/private/changelog\nRPM_SCRIPTS=/private/scripts\n'
-            + 'RPM_PROFILE_DEPENDENCIES=()\nRPM_PROFILE_FPM_OPTIONS=()\nRPM_BUILD_ID_DEFINE_OPTIONS=()\nRPM_BUILD_ID_FPM_OPTIONS=()\nRPM_SOCKET_FPM_OPTIONS=()\n'
-            + "fpm() { printf '%s\\0' \"$@\"; }\n" + block,
-            str(METADATA), variant, str(ROOT),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        normalizer = "normalize_package_mtimes() {" + self.source.split(
+            "normalize_package_mtimes() {", 1
+        )[1].split("\n}\n", 1)[0] + "\n}\n"
+        # The real DEB block stages and removes its admission file. Keep its
+        # writes and timestamp normalization inside a disposable directory.
+        with tempfile.TemporaryDirectory(prefix="sw-fpm-metadata-") as directory:
+            root = Path(directory)
+            if family == "deb":
+                environment = workflow_fixture(root, "5.00.0", prepare_deb=True)
+                staged = Path(environment["STAGING_AMD64"])
+                staged.rename(root / "staging")
+                name = metadata(variant)["name"][0]
+                shutil.copytree(Path(environment["PACKAGE_SCRIPTS"]) / name, root / "packages")
+            result = bash(
+                'SOURCE_ROOT="$3"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT="$2"\n'
+                + names + normalizer
+                + 'PACKAGE_WORKSPACE=packages\nSOURCE_DATE_EPOCH=1\nRPM_CHANGELOG=/private/changelog\nRPM_SCRIPTS=/private/scripts\n'
+                + 'RPM_PROFILE_DEPENDENCIES=()\nRPM_PROFILE_FPM_OPTIONS=()\nRPM_BUILD_ID_DEFINE_OPTIONS=()\nRPM_BUILD_ID_FPM_OPTIONS=()\nRPM_SOCKET_FPM_OPTIONS=()\n'
+                + DEB_ARCHIVE_PROCESSOR_STUB + "fpm() { printf '%s\\0' \"$@\"; }\n" + block,
+                str(METADATA), variant, str(ROOT), cwd=Path(directory),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.decode().rstrip("\0").split("\0")
 
     def test_real_fpm_blocks_select_metadata_without_changing_payload_or_hooks(self) -> None:
@@ -136,7 +147,7 @@ class PackageVariantMetadataTests(unittest.TestCase):
                     self.assertEqual(arguments[arguments.index("-n") + 1], expected["name"][0])
                     self.assertEqual(arguments[arguments.index("--conflicts") + 1], expected["conflict"][0])
                     self.assertEqual([arguments[index + 1] for index, value in enumerate(arguments) if value == "-d"], expected[family])
-                    self.assertEqual(arguments[arguments.index("-p") + 1], f'/private/packages/{expected["name"][0]}' + ("_5.00.0_amd64.deb" if family == "deb" else "-5.00.0-1.x86_64.rpm"))
+                    self.assertEqual(arguments[arguments.index("-p") + 1], f'packages/{expected["name"][0]}' + ("_5.00.0_amd64.deb" if family == "deb" else "-5.00.0-1.x86_64.rpm"))
                     for forbidden in ("--provides", "--replaces", "--obsoletes"):
                         self.assertNotIn(forbidden, arguments)
                     remaining = []
@@ -165,6 +176,7 @@ class PackageVariantMetadataTests(unittest.TestCase):
                 self.assertEqual(dependencies.splitlines(), [f"  - {value}" for value in expected["apk"]] + [f'  - "!{expected["conflict"][0]}"'])
                 self.assertEqual(generated.split("conflicts:\n", 1)[1].split("contents:\n", 1)[0], f'  - "{expected["conflict"][0]}"\n')
                 self.assertIn('arch: "amd64"\n', generated)
+                self.assertNotIn("/etc", generated.split("contents:\n", 1)[1].split("scripts:\n", 1)[0])
                 for forbidden in ("provides:", "replaces:", "obsoletes:"):
                     self.assertNotIn(forbidden, generated)
                 payloads.append(generated.split("contents:\n", 1)[1])
@@ -201,15 +213,30 @@ class PackageVariantMetadataTests(unittest.TestCase):
         guard = 'case "${APK_PACKAGE:-}:${APK_SCRIPT:-}:${1:-}" in' + self.source.split('case "${APK_PACKAGE:-}:${APK_SCRIPT:-}:${1:-}" in', 1)[1].split("\nesac\n", 1)[0] + '\nesac\nprintf "removal-selected\\n"\n'
         for variant, name in (("compatibility", "syswarden"), ("minimal", "syswarden-base")):
             rendered = self.render_hook(guard, variant)
-            def run(package: str, phase: str) -> subprocess.CompletedProcess[bytes]:
-                return bash('APK_PACKAGE="$2"\nAPK_SCRIPT="$3"\n' + rendered, "5.0.0", package, phase)
-            result = run(name, "pre-deinstall")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, b"removal-selected\n")
+            def run(package: str, phase: str, version: str = "5.00.0-r0") -> subprocess.CompletedProcess[bytes]:
+                return bash('APK_PACKAGE="$2"\nAPK_SCRIPT="$3"\n' + rendered, version, package, phase)
+            for version in ("5.0.0", "5.00.0", "5.00.0-r0", "4.10.4-r0"):
+                result = run(name, "pre-deinstall", version)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"removal-selected\n")
             for package, phase in ((name, "pre-upgrade"), (name, "post-upgrade"), ("unrelated", "pre-deinstall"), ("syswarden" if name == "syswarden-base" else "syswarden-base", "pre-deinstall")):
                 result = run(package, phase)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, b"")
+
+    def test_local_apk_control_modes_under_private_builder_umask(self) -> None:
+        names = ("preinst.sh", "preupgrade.sh", "postinst.sh", "postupgrade.sh", "postrm.sh", "prerm.sh")
+        fragment = self.source.split("# Pre-Install / Pre-Upgrade script", 1)[1].split('RPM_SCRIPTS=', 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            result = bash(
+                'set -eu\numask 077\ncd "$1"\nSOURCE_ROOT="$2"\n'
+                'source "${SOURCE_ROOT}/scripts/ci/package_variant_metadata.sh"\n'
+                'syswarden_select_local_package_variant compatibility\n' + fragment,
+                directory, str(ROOT),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in names:
+                self.assertEqual((Path(directory) / name).stat().st_mode & 0o7777, 0o755, name)
 
     def test_local_hook_binding_precedes_packaging(self) -> None:
         self.assertLess(self.source.index('syswarden_render_local_package_hook "${package_hook}"'), self.source.index("# Generate DEB"))
@@ -228,7 +255,7 @@ class PackageVariantMetadataTests(unittest.TestCase):
             for filename in filenames:
                 (workspace / filename).write_bytes(b"inert metadata test payload\n")
             result = bash(
-                'SOURCE_ROOT="$1"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT=minimal\nRHEL_PACKAGE_OWNED_PROFILE=0\n'
+                'SOURCE_ROOT="$1"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT=minimal\n'
                 + names + '\nPACKAGE_WORKSPACE="$2"\nLOCAL_PACKAGE_OUTPUT="$3"\n'
                 + publication + "\npublish_local_artifacts\n",
                 str(ROOT), str(workspace), str(output),
@@ -249,7 +276,7 @@ def workflow_step(name: str) -> str:
     return script.replace("${{ github.repository }}", "public-test/syswarden")
 
 
-def workflow_fixture(directory: Path, version: str) -> dict[str, str]:
+def workflow_fixture(directory: Path, version: str, *, prepare_deb: bool = False) -> dict[str, str]:
     environment = {
         "VERSION": version,
         "RELEASE_TAG": f"v{version}",
@@ -266,19 +293,48 @@ def workflow_fixture(directory: Path, version: str) -> dict[str, str]:
         ("PACKAGE_ASSETS", "assets"), ("PACKAGE_SCRIPTS", "scripts"),
         ("PACKAGE_RPM_SCRIPTS", "rpm-scripts"), ("PACKAGE_CONFIGS", "configs"),
         ("STAGING_AMD64", "stage"), ("STAGING_APK_AMD64", "apk-stage"),
-        ("RHEL_PROFILE_STAGING", "rhel-stage"), ("RHEL_PROFILE_SOURCE", "rhel-source"),
-        ("RHEL_PROFILE_ASSETS", "rhel-assets"), ("RHEL_PROFILE_RPM_SCRIPTS", "rhel-scripts"),
     ):
         path = directory / leaf
         path.mkdir()
         environment[key] = str(path)
     environment["RPM_CHANGELOG"] = str(directory / "configs/rpm-changelog")
     environment["GITHUB_ENV"] = str(directory / "github-environment")
+    if prepare_deb:
+        stage_cli_test_image(Path(environment["STAGING_AMD64"]))
+        result = bash(fixture_shell(environment) + workflow_step("Prepare Linux Maintainer Scripts"))
+        if result.returncode:
+            raise AssertionError(result.stderr.decode())
     return environment
+
+
+def stage_cli_test_image(staging: Path) -> None:
+    image = staging / "opt/syswarden/bin/syswarden-cli"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    # Exercise the production digest binding on real executable bytes.
+    shutil.copyfile("/usr/bin/true", image)
+    image.chmod(0o750)
 
 
 def fixture_shell(environment: dict[str, str]) -> str:
     return "".join(f"{key}={shlex.quote(value)}\n" for key, value in environment.items())
+
+
+# Argument-recorder fixtures deliberately do not emit an archive. The real
+# archive readers run in the final-byte fixture below.
+DEB_ARCHIVE_PROCESSOR_STUB = """python3() {
+    if [[ "$1" == -B && "$2" == */scripts/ci/package_deb_shared_directories.py && "$3" == *.deb && "$#" == 3 ]]; then
+        return 0
+    fi
+    if [[ "$1" == -B && "$2" == */scripts/ci/package_deb_control_profile.py && "$3" == --gzip ]]; then
+        return 0
+    fi
+    command python3 "$@"
+}
+ar() {
+    if [[ "$1" == p && "$3" == control.tar.gz && ! -e "$2" ]]; then return 0; fi
+    command ar "$@"
+}
+"""
 
 
 def workflow_assets(version: str) -> list[str]:
@@ -286,6 +342,19 @@ def workflow_assets(version: str) -> list[str]:
     return [filename for name in names for filename in (
         f"{name}_{version}_amd64.deb", f"{name}-{version}-1.x86_64.rpm", f"{name}_{version}_x86_64.apk",
     )]
+
+
+def apk_argument_recorders(version: str) -> str:
+    # The nFPM recorder emits arguments only. Check the companion gate invocation
+    # here. Separate archive tests exercise the production reader.
+    expected_hook = "etc/apk/commit_hooks.d/syswarden-recovery" if version.startswith("4.") else "usr/lib/syswarden/apk-recovery-hook"
+    return (
+        'go() { [[ "$*" == "install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0" ]]; }\n'
+        'python3() { [[ "$1" == -B && "$2" == "$EXACT_SOURCE_ROOT/scripts/ci/apk_transition_payload_gate.py" '
+        '&& "$3" == --apk && "$4" == "$PACKAGE_ASSETS/${PACKAGE_NAME}_${VERSION}_x86_64.apk" '
+        '&& "$5" == --stage && "$6" == "$STAGING_APK_AMD64" && "$7" == --scripts && "$8" == "$SELECTED_PACKAGE_SCRIPTS" '
+        f'&& "$9" == --hook-member && "${{10}}" == "{expected_hook}" && "$#" == 10 ]]; }}\n'
+    )
 
 
 def nul_calls(output: bytes) -> list[list[str]]:
@@ -308,8 +377,8 @@ class UnsignedWorkflowVariantTests(unittest.TestCase):
         for version in ("4.10.4", "5.00.0"):
             for family, step in (("deb", "Build Debian Package (.deb)"), ("rpm", "Build RHEL Family Package (.rpm)")):
                 with self.subTest(version=version, family=family), tempfile.TemporaryDirectory() as directory:
-                    environment = workflow_fixture(Path(directory), version)
-                    result = bash(fixture_shell(environment) + "fpm() { printf '%s\\0' \"$@\"; printf '\\0'; }\n" + workflow_step(step))
+                    environment = workflow_fixture(Path(directory), version, prepare_deb=family == "deb")
+                    result = bash(fixture_shell(environment) + DEB_ARCHIVE_PROCESSOR_STUB + "fpm() { printf '%s\\0' \"$@\"; printf '\\0'; }\n" + workflow_step(step))
                     self.assertEqual(result.returncode, 0, result.stderr)
                     calls = nul_calls(result.stdout)
                     variants = ("compatibility",) if version.startswith("4.") else ("compatibility", "minimal")
@@ -330,8 +399,13 @@ class UnsignedWorkflowVariantTests(unittest.TestCase):
                             script_root += "/" + name
                         else:
                             self.assertNotIn("--conflicts", arguments)
+                        if family == "deb":
+                            script_root = str(Path(environment["PACKAGE_WORKSPACE"]) / ("deb-scripts-" + name))
                         for flag, hook in (("--before-install", "preinst"), ("--after-install", "postinst"), ("--before-remove", "prerm"), ("--after-remove", "postrm")):
-                            self.assertEqual(value(flag), f"{script_root}/{hook}.sh")
+                            if family == "deb" and version.startswith("5.") and hook == "postrm":
+                                self.assertNotIn(flag, arguments)
+                            else:
+                                self.assertEqual(value(flag), f"{script_root}/{hook}.sh")
                         self.assertEqual(arguments[-3:], ["-C", environment["STAGING_AMD64"], "."])
                         for forbidden in ("--provides", "--replaces", "--obsoletes"):
                             self.assertNotIn(forbidden, arguments)
@@ -345,7 +419,7 @@ class UnsignedWorkflowVariantTests(unittest.TestCase):
                 nfpm = tools / "nfpm"
                 nfpm.write_text("#!/bin/bash\nprintf '%s\\0' \"$@\"\nprintf '\\0'\n")
                 nfpm.chmod(0o755)
-                result = bash(fixture_shell(environment) + 'go() { [[ "$*" == "install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0" ]]; }\n' + workflow_step("Build Alpine Package (.apk)"))
+                result = bash(fixture_shell(environment) + apk_argument_recorders(version) + workflow_step("Build Alpine Package (.apk)"))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 calls = nul_calls(result.stdout)
                 variants = ("compatibility",) if version.startswith("4.") else ("compatibility", "minimal")
@@ -368,6 +442,11 @@ class UnsignedWorkflowVariantTests(unittest.TestCase):
                     else:
                         self.assertEqual(dependencies.splitlines(), [f"  - {value}" for value in expected["apk"]])
                         self.assertEqual(config.name, "nfpm_alpine_x86_64.yaml")
+                    payload = generated.split("contents:\n", 1)[1].split("scripts:\n", 1)[0]
+                    if version.startswith("4."):
+                        self.assertIn('dst: "/etc/apk/commit_hooks.d/syswarden-recovery"', payload)
+                    else:
+                        self.assertNotIn("/etc", payload)
                     for selector, hook in (("preinstall", "preinst"), ("postinstall", "postinst"), ("preremove", "prerm"), ("postremove", "postrm"), ("preupgrade", "preupgrade"), ("postupgrade", "postupgrade")):
                         self.assertIn(f'{selector}: "{script_root}/{hook}.sh"\n', generated)
                     for forbidden in ("provides:", "replaces:", "obsoletes:"):
@@ -416,6 +495,80 @@ class UnsignedWorkflowVariantTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
 
 
+    def test_real_deb_archives_bind_versioned_callbacks(self) -> None:
+        validate = workflow_step("Validate Package Metadata").rsplit(
+            'for variant in "${WORKFLOW_PACKAGE_VARIANTS[@]}"; do', 1
+        )[0]
+        local_validate = re.search(r'^    ar p [^\n]+\|\n        python3 [^\n]+package_deb_control_profile\.py[^\n]+$',
+                                   BUILDER.read_text(), flags=re.MULTILINE).group(0)
+        callbacks = {"--before-install": "preinst", "--after-install": "postinst",
+                     "--before-remove": "prerm", "--after-remove": "postrm"}
+        for version in ("4.10.4", "5.00.0"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                environment = workflow_fixture(root, version, prepare_deb=True)
+                shell = fixture_shell(environment)
+                capture = bash(shell + DEB_ARCHIVE_PROCESSOR_STUB
+                               + """fpm() { printf '%s\\0' "$@"; printf '\\0'; }\n"""
+                               + workflow_step("Build Debian Package (.deb)"))
+                self.assertEqual(capture.returncode, 0, capture.stderr)
+                for args in nul_calls(capture.stdout):
+                    name = args[args.index("-n") + 1]
+                    variant = "compatibility" if name == "syswarden" else "minimal"
+                    expected = metadata(variant)
+                    payload = root / ("native-control-" + name)
+                    control = payload / "DEBIAN"
+                    control.mkdir(parents=True)
+                    stage_cli_test_image(payload)
+                    fields = [
+                        f"Package: {name}", f"Version: {version}", "Architecture: amd64",
+                        "Maintainer: Package tests <fixture@example.invalid>", "Description: Public metadata fixture",
+                        "Homepage: https://github.com/public-test/syswarden", "License: GPL-3.0-or-later",
+                        "Depends: " + ", ".join(expected["deb"]),
+                    ]
+                    if version.startswith("5."):
+                        fields.append("Conflicts: " + expected["conflict"][0])
+                    (control / "control").write_text("\n".join(fields) + "\n", encoding="ascii")
+                    if version.startswith("4."):
+                        (control / "triggers").write_text("interest-noawait fixture-event\n", encoding="ascii")
+                    members = {hook for option, hook in callbacks.items() if option in args}
+                    expected_hooks = {"preinst", "postinst", "prerm"}
+                    if version.startswith("4."):
+                        expected_hooks.add("postrm")
+                    self.assertEqual(members, expected_hooks)
+                    for option, hook in callbacks.items():
+                        if hook in members:
+                            shutil.copy2(args[args.index(option) + 1], control / hook)
+                    if version.startswith("5."):
+                        image = payload / "opt/syswarden/bin/syswarden-cli"
+                        digest = hashlib.sha256(image.read_bytes()).hexdigest().encode()
+                        self.assertIn(digest, (control / "preinst").read_bytes())
+                        self.assertIn(digest, (control / "postinst").read_bytes())
+                        self.assertIn(b"internal-native-removal-seal", (control / "prerm").read_bytes())
+                        self.assertIn(b"SYSWARDEN_SIGNED_DEB_TERMINAL_V2", (control / "prerm").read_bytes())
+                    package = root / f"{name}-{version}.deb"
+
+                    def build_and_validate(expect_success: bool) -> None:
+                        subprocess.run(["dpkg-deb", "-Zgzip", "--root-owner-group", "--build", payload, package],
+                                       check=True, capture_output=True)
+                        hosted = bash(shell + validate + f"syswarden_select_workflow_package_variant {version} {variant}\n"
+                                      + 'validate_deb "$1" amd64', str(package))
+                        local = bash('set -o pipefail\n' + shell + 'SOURCE_ROOT="$1"\nDEB_PACKAGE_FILENAME="$2"\nDEB_SCRIPTS="$3"\n'
+                                     + local_validate, str(ROOT), package.name, str(Path(environment["PACKAGE_WORKSPACE"]) / ("deb-scripts-" + name)))
+                        for result in (local, hosted):
+                            self.assertEqual(result.returncode == 0, expect_success, result.stderr)
+
+                    build_and_validate(True)
+                    original = (control / "preinst").read_bytes()
+                    (control / "preinst").write_bytes(original + b"# different final bytes\n")
+                    build_and_validate(False)
+                    (control / "preinst").write_bytes(original)
+                    if version.startswith("5."):
+                        shutil.copy2(Path(environment["PACKAGE_SCRIPTS"]) / name / "postrm.sh", control / "postrm")
+                    else:
+                        (control / "postrm").unlink()
+                    build_and_validate(False)
+
     def test_workflow_native_metadata_checks_refuse_identity_and_policy_drift(self) -> None:
         functions = workflow_step("Validate Package Metadata").rsplit('for variant in "${WORKFLOW_PACKAGE_VARIANTS[@]}"; do', 1)[0]
         native_stub = r"""import json
@@ -453,6 +606,11 @@ sys.stdout.write(state[family][key])
                     hooks = {hook: f"#!/bin/sh\n# Synthetic {name} {hook}\nexit 0\n".encode() for hook in ("preinst.sh", "preupgrade.sh", "postinst.sh", "postupgrade.sh", "prerm.sh", "postrm.sh")}
                     for hook, data in hooks.items():
                         (scripts / hook).write_bytes(data)
+                    if family == "deb":
+                        deb_scripts = root / ("deb-scripts-" + name)
+                        deb_scripts.mkdir()
+                        for hook, data in hooks.items():
+                            (deb_scripts / hook).write_bytes(data)
                     stub, fixture, archive = root / "native-stub.py", root / "native.json", root / "package.tar.gz"
                     stub.write_text(native_stub)
                     deb = {
@@ -487,14 +645,14 @@ sys.stdout.write(state[family][key])
                     ]).encode()
                     apk_hooks = {".pre-install": "preinst.sh", ".pre-upgrade": "preupgrade.sh", ".post-install": "postinst.sh", ".post-upgrade": "postupgrade.sh", ".pre-deinstall": "prerm.sh", ".post-deinstall": "postrm.sh"}
                     cases = {
-                        "deb": ("valid", "name", "version", "architecture", "extra dependency", "duplicate dependency", "conflict", "replacement", "hook", "extra hook", "query error"),
+                        "deb": ("valid", "name", "version", "architecture", "extra dependency", "duplicate dependency", "conflict", "replacement", "hook", "extra hook", "registered postrm", "duplicate hook", "oversized member", "trailing data", "hook mode", "query error"),
                         "rpm": ("valid", "name", "epoch", "extra dependency", "duplicate dependency", "conflict", "replacement", "provides", "hook", "extra hook", "weak dependency", "requires error", "provides error"),
                         "apk": ("valid", "name", "version", "missing revision", "wrong revision", "architecture", "extra dependency", "duplicate dependency", "conflict", "replacement", "hook", "extra hook", "duplicate hook"),
                     }[family]
                     for case in cases:
                         with self.subTest(case=case):
                             state = {"deb": dict(deb), "rpm": dict(rpm), "control_tar": str(archive)}
-                            entries = [(hook.removesuffix(".sh"), data) for hook, data in hooks.items() if hook != "postupgrade.sh"]
+                            entries = [(hook, hooks[hook + ".sh"]) for hook in ("preinst", "postinst", "prerm")]
                             if family == "deb":
                                 changes = {"name": ("Package", conflict), "version": ("Version", "5.0.0"), "architecture": ("Architecture", "all"), "extra dependency": ("Depends", deb["Depends"] + ", unexpected"), "duplicate dependency": ("Depends", deb["Depends"] + ", nftables"), "conflict": ("Conflicts", ""), "replacement": ("Replaces", conflict)}
                                 if case in changes:
@@ -506,6 +664,13 @@ sys.stdout.write(state[family][key])
                                     entries[-1] = (entries[-1][0], b"different hook\n")
                                 if case == "extra hook":
                                     entries.append(("config", b"unexpected hook\n"))
+                                if case == "registered postrm":
+                                    entries.append(("./postrm", hooks["postrm.sh"]))
+                                if case == "duplicate hook":
+                                    entries.append(("./prerm", hooks["prerm.sh"]))
+                                if case == "oversized member":
+                                    entries.append(("md5sums", b"0" * (1 + (256 << 10))))
+                                entries.append(("control", b"Package: fixture\n"))
                             elif family == "rpm":
                                 changes = {"name": ("%{NAME}", conflict), "epoch": ("%{EPOCHNUM}", "1"), "extra dependency": ("--requires", rpm["--requires"] + "\nunexpected"), "duplicate dependency": ("--requires", rpm["--requires"] + "\nnftables"), "conflict": ("--conflicts", ""), "replacement": ("--obsoletes", conflict), "provides": ("--provides", rpm["--provides"] + f"\n{conflict} = 5.00.0-1"), "hook": ("%{POSTUN}", "different hook")}
                                 if case in changes:
@@ -541,7 +706,12 @@ sys.stdout.write(state[family][key])
                                 for member, data in entries:
                                     header = tarfile.TarInfo(member)
                                     header.size, header.mode = len(data), 0o755
+                                    if family == "deb" and (member in ("control", "md5sums") or case == "hook mode" and member == "prerm"):
+                                        header.mode = 0o644
                                     writer.addfile(header, io.BytesIO(data))
+                            if family == "deb" and case == "trailing data":
+                                with archive.open("ab") as extra:
+                                    extra.write(b"unreviewed trailing record")
                             command = (
                                 fixture_shell(environment)
                                 + f"NATIVE_STUB={shlex.quote(str(stub))}\nNATIVE_FIXTURE={shlex.quote(str(fixture))}\n"
@@ -591,11 +761,7 @@ with Path(log).open("a") as output:
                 environment = workflow_fixture(root, version)
                 for name in workflow_assets(version):
                     (Path(environment["PACKAGE_ASSETS"]) / name).write_text(f"synthetic {name}\n")
-                profile_name = f"syswarden-{version}-1.rhelpo.x86_64.rpm"
                 checksums = workflow_step("Generate Checksums")
-                if version.startswith("4."):
-                    (Path(environment["RHEL_PROFILE_ASSETS"]) / profile_name).write_text("synthetic RHEL opt-in fixture\n")
-                    checksums += workflow_step("Generate Opt-in RHEL Package-owned Checksums")
                 result = bash(fixture_shell(environment) + checksums)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 result = bash(fixture_shell(environment) + "python3() { printf '%s\\0' \"$@\"; printf '\\0'; }\n" + workflow_step("Validate Exact Package Artifact"))
@@ -620,7 +786,7 @@ with Path(log).open("a") as output:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 records = [json.loads(line) for line in log.read_text().splitlines()]
                 names = ("syswarden",) if version.startswith("4.") else ("syswarden", "syswarden-base")
-                self.assertEqual(len(records), 3 * len(names) + (1 if version.startswith("4.") else 0))
+                self.assertEqual(len(records), 3 * len(names))
                 expected_roots = {}
                 for name in names:
                     namespace = root / "payload-attestation"
@@ -628,10 +794,6 @@ with Path(log).open("a") as output:
                         namespace /= name
                     for family, filename in zip(("deb", "rpm", "apk"), (f"{name}_{version}_amd64.deb", f"{name}-{version}-1.x86_64.rpm", f"{name}_{version}_x86_64.apk"), strict=True):
                         expected_roots[str(namespace / family)] = filename
-                if version.startswith("4."):
-                    expected_roots[str(root / "payload-attestation/rpm-rhel-package-owned")] = profile_name
-                else:
-                    self.assertEqual(list(Path(environment["RHEL_PROFILE_ASSETS"]).iterdir()), [])
                 actual_roots = [record["args"][record["args"].index("--root") + 1] for record in records]
                 self.assertEqual(sorted(actual_roots), sorted(expected_roots))
                 for record in records:

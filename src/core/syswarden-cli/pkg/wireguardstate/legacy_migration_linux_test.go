@@ -272,3 +272,59 @@ func TestPendingLegacyMigrationBlocksOrdinaryLifecycleMutation(t *testing.T) {
 		t.Fatal("ordinary lifecycle changed migration evidence", err)
 	}
 }
+
+func TestLegacyPredecessorInspectionUnderServiceFenceRetainsAdmissionAndIntegrity(t *testing.T) {
+	root, uid, gid := migrationFixture(t)
+	legacy, err := InspectLegacyMigration(root, uid, gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginLegacyMigration(root, legacy, exactTestServerConfiguration(), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err = InspectLegacyMigration(root, uid, gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ContinueLegacyMigration(root, legacy, exactTestServerConfiguration(), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	files := legacyTestFiles(t, root)
+	if err := files.MkdirAll("etc/systemd/system", 0700); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := InspectOwnedPolicy(root, uid, gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginSystemdPolicyFence(root, policy, strings.Repeat("a", 64), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAndVerify(root, uid, gid); err == nil {
+		t.Fatal("ordinary manifest admission ignored the pending service fence")
+	}
+	if _, err := InspectLegacyMigration(root, uid, gid); err == nil {
+		t.Fatal("ordinary legacy admission ignored the pending service fence")
+	}
+	before := observeOwnedPolicyFiles(t, root)
+	current, err := InspectOwnedPolicy(root, uid, gid)
+	if err != nil || !reflect.DeepEqual(current, policy) {
+		t.Fatal("explicit inspection could not verify its preserved predecessor", err)
+	}
+	if !reflect.DeepEqual(before, observeOwnedPolicyFiles(t, root)) {
+		t.Fatal("read-only predecessor inspection modified evidence")
+	}
+	if err := files.WriteFile(strings.TrimPrefix(ClientConfigurationPath, "/"), []byte("changed client must be preserved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before = observeOwnedPolicyFiles(t, root)
+	if _, err := InspectOwnedPolicy(root, uid, gid); err == nil {
+		t.Fatal("explicit predecessor inspection accepted altered owned content")
+	}
+	if err := ContinueSystemdPolicyFence(root, requireSystemdPolicyFence(t, root, uid, gid), uid, gid); err == nil {
+		t.Fatal("service fence publication accepted altered predecessor content")
+	}
+	if !reflect.DeepEqual(before, observeOwnedPolicyFiles(t, root)) {
+		t.Fatal("refused continuation modified source or retained evidence")
+	}
+}

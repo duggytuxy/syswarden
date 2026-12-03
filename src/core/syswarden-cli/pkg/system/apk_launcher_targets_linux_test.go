@@ -3,6 +3,7 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -11,6 +12,34 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestAPKLauncherHistoricalProposalRequiresNewReplacementReview(t *testing.T) {
+	f := newAPKLauncherTargetFixture(t, false)
+	h := f.prepareTargets(t)
+	historical := *f.proposal
+	historical.Schema = apkLauncherTargetSchema
+	historical.OriginalObjects = nil
+	if err := h.validateTargetProposal(historical); err != nil {
+		t.Fatal("historical target evidence is unreadable", err)
+	}
+	raw, err := apkLauncherCanonical(historical)
+	if err != nil || bytes.Contains(raw, []byte("original_objects")) {
+		t.Fatal("historical target proposal encoding changed", err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.plan.LauncherTargets = &historical
+	f.plan.LauncherTargetsSHA256 = apkTransitionDigest(raw)
+	f.seal(t)
+	held, err := prepareAPKLauncherCustodyWithTargetsAt(t.Context(), f.host, f.transaction, f.binding, f.original, f.inventory, f.effect)
+	if held != nil {
+		_ = held.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "new explicit review") {
+		t.Fatal("historical proposal did not require a new replacement review", err)
+	}
+}
 
 type apkLauncherTargetFixture struct {
 	apkLauncherFixture
@@ -123,6 +152,9 @@ func (f *apkLauncherTargetFixture) installTargets(t *testing.T) {
 		if err := f.root.WriteFile(path+".candidate", f.candidate[i], 0750); err != nil {
 			t.Fatal(err)
 		}
+		if err := f.root.Chmod(path+".candidate", 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+			t.Fatal(err)
+		}
 		if err := f.root.Rename(path+".candidate", path); err != nil {
 			t.Fatal(err)
 		}
@@ -133,6 +165,11 @@ func TestAPKLauncherTargetsUpgradePreservesUnownedAliasesAndRemovalDebt(t *testi
 	for _, relative := range []bool{false, true} {
 		t.Run(map[bool]string{false: "absolute", true: "relative"}[relative], func(t *testing.T) {
 			f := newAPKLauncherTargetFixture(t, relative)
+			for i, alias := range f.proposal.OriginalObjects.AliasHandleSHA256 {
+				if !validSHA256(alias) || alias == f.proposal.OriginalObjects.HandleSHA256[i] {
+					t.Fatal("review did not bind the original launcher link independently of its target")
+				}
+			}
 			h := f.prepareTargets(t)
 			if err := h.RefuseProductTargetDependencies(); err != nil {
 				t.Fatal(err)

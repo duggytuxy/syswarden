@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"syswarden-cli/pkg/sshpolicy"
 
@@ -11,7 +12,7 @@ func newSSHPolicyCommand(inspect func() (sshpolicy.PlanSummary, error), verify f
 	command := &cobra.Command{
 		Use:   "ssh-policy",
 		Short: "Inspect the dedicated SSH policy migration",
-		Long:  "Inspect SSH policy and interrupted activation, or explicitly restore retained original configuration with a separately approved recovery plan. Forward migration application and completed recovery acceptance are not available yet.",
+		Long:  "Inspect SSH policy and interrupted activation, or explicitly restore retained original configuration with a separately approved recovery plan. Explicit activation and accepted restoration additionally require a qualified stock build and a private exchange with an independently administered controller.",
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -75,6 +76,13 @@ func init() {
 	command.AddCommand(newSSHActivationAssessmentCommand(sshpolicy.AssessSystemdActivation))
 	command.AddCommand(newSSHRestoreOriginalCommand(sshpolicy.InspectSystemdRecovery, sshpolicy.RestoreOriginalSystemd))
 	command.AddCommand(newSSHRestorationAssessmentCommand(sshpolicy.AssessSystemdRecovery))
+	command.AddCommand(newSSHCompletionCommand(false, func(ctx context.Context, plan, _ string, enrollment string, exchange sshpolicy.ActivationExchange) (sshpolicy.ActivationCompletion, error) {
+		return sshpolicy.ActivateSystemdPolicy(ctx, plan, enrollment, exchange)
+	}))
+	command.AddCommand(newSSHCompletionCommandWithRecovery(true, sshpolicy.RestoreSystemdPolicy, sshpolicy.RestoreSystemdPolicyWithExchangeRecovery))
+	command.AddCommand(newSSHExchangeRecoveryInspectionCommand(sshpolicy.InspectSystemdRestorationExchangeRecovery))
+	command.AddCommand(newSSHRecoveryBootCommand(sshpolicy.ReviewSystemdRecoveryBoot))
+	command.AddCommand(newSSHRetirementRecoveryCommand(sshpolicy.InspectSystemdRetirementRecovery, sshpolicy.RecoverSystemdRetirement))
 	rootCmd.AddCommand(command)
 }
 
@@ -129,8 +137,12 @@ func readOnlySSHPolicyCommand(cmd *cobra.Command) bool {
 		return err == nil && !apply
 	}
 	path := cmd.CommandPath()
+	if path == "syswarden ssh-policy recover-retirement" || path == "syswarden ssh-policy recover-boot-target" {
+		return !cmd.Flags().Changed("approve-plan")
+	}
 	return path == "syswarden ssh-policy" || path == "syswarden ssh-policy plan" ||
 		path == "syswarden ssh-policy verify" || path == "syswarden ssh-policy ports" ||
 		path == "syswarden ssh-policy verify-owned" || path == "syswarden ssh-policy assess-activation" ||
-		path == "syswarden ssh-policy assess-restoration" || path == "syswarden ssh-policy restoration-access-inspect"
+		path == "syswarden ssh-policy assess-restoration" || path == "syswarden ssh-policy restoration-access-inspect" ||
+		path == "syswarden ssh-policy inspect-restoration-exchange"
 }

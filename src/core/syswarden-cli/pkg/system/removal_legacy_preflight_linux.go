@@ -3,6 +3,7 @@
 package system
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -193,6 +194,8 @@ func historicalRemovalCandidatePresent(root *os.Root, path string, uid, gid uint
 	return exists, nil
 }
 
+var ErrUnresolvedHistoricalBashCompletion = errors.New("/etc/bash_completion.d/syswarden has unresolved file ownership")
+
 func preflightHistoricalHostRemovalUsing(final bool, present func(string) (bool, error), readCron func() (string, bool, error)) error {
 	found, err := inspectHistoricalHostRemovalRemainders(final, present, readCron)
 	if err != nil {
@@ -212,6 +215,9 @@ func preflightHistoricalHostRemovalUsing(final bool, present func(string) (bool,
 	if legacyCron {
 		reasons = append(reasons, "inspect exact root cron retirement with sudo syswarden recover-removal --retire-legacy-cron")
 	}
+	if len(found) == 1 && found[0].path == "/etc/bash_completion.d/syswarden" {
+		return fmt.Errorf("%w: retain the file and verify its administrator source before retrying removal", ErrUnresolvedHistoricalBashCompletion)
+	}
 	return fmt.Errorf("complete product removal requires verified retirement of retained historical artifacts; preserve these sources and the product executable for bounded recovery: %s", strings.Join(reasons, "; "))
 }
 
@@ -219,16 +225,44 @@ func preflightHistoricalHostRemovalUsing(final bool, present func(string) (bool,
 // complete uninstall while known historical candidates or scheduling records
 // remain. This gate neither establishes ownership nor removes those sources.
 func PreflightHistoricalHostRemoval() error {
-	return inspectHistoricalHostRemoval(false)
+	return inspectHistoricalHostRemoval(false, nil)
 }
 
 // AttestHistoricalHostRemovalComplete also checks optional artifacts after
 // their exact cleanup phases. It must run before deleting recovery resources.
 func AttestHistoricalHostRemovalComplete() error {
-	return inspectHistoricalHostRemoval(true)
+	return inspectHistoricalHostRemoval(true, nil)
 }
 
-func inspectHistoricalHostRemoval(final bool) error {
+// AttestHistoricalHostRemovalWithDeclaredCompletion rechecks the complete inventory
+// and requires independent approval for the one declared Debian completion.
+func AttestHistoricalHostRemovalWithDeclaredCompletion(ctx context.Context, verify func() error) (result error) {
+	backend, err := openDEBFinishBackend("/var/lib/dpkg", 0, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, backend.close()) }()
+	if verify == nil {
+		return errors.New("missing administrator completion verification")
+	}
+	return withDebNativePrerm(ctx, backend, func(dir *pinnedServiceDirectory, prerm debNativePrerm) error {
+		if _, err := prerm.barrier(dir, false); err != nil {
+			return err
+		}
+		if h := prerm.intent.Prepared; h != nil {
+			if err := confirmDebPreparedHandoff(prerm.intent.Origin, h); err != nil {
+				return err
+			}
+		}
+		if err := inspectHistoricalHostRemoval(true, verify); err != nil {
+			return err
+		}
+		_, err := prerm.barrier(dir, false)
+		return err
+	})
+}
+
+func inspectHistoricalHostRemoval(final bool, verify func() error) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("historical host removal inspection requires root")
 	}
@@ -237,9 +271,21 @@ func inspectHistoricalHostRemoval(final bool) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	return preflightHistoricalHostRemovalUsing(final, func(path string) (bool, error) {
-		return historicalRemovalCandidatePresent(root, path, 0, 0, nil)
+	err = preflightHistoricalHostRemovalUsing(final, func(path string) (bool, error) {
+		present, err := historicalRemovalCandidatePresent(root, path, 0, 0, nil)
+		if err != nil || verify == nil || path != "/etc/bash_completion.d/syswarden" {
+			return present, err
+		}
+		if !present {
+			return false, errors.New("previously approved administrator completion is missing during native inventory")
+		}
+		return false, nil
 	}, ReadOnlyRootCrontabEvidence)
+	if err != nil || verify == nil {
+		return err
+	}
+	return verify()
+
 }
 
 // Native package managers remove their own completion payload after the shared

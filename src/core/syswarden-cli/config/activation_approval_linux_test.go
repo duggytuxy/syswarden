@@ -109,12 +109,12 @@ func TestActivationApprovalConsumptionAndAppliedAreDistinct(t *testing.T) {
 	if _, err := policy.useApprovedAt(t.Context(), store); err != nil {
 		t.Fatal(err)
 	}
-	if CurrentLoadState().Degraded || GlobalConfig.InstallProfile != UnconfiguredInstallProfile || GlobalConfig.ListChoice != "4" {
+	if CurrentLoadState().Degraded || GlobalConfig.InstallProfile != UnconfiguredInstallProfile || GlobalConfig.ListChoice != ThreatListNone {
 		t.Fatal("approved capture was not installed")
 	}
 	GlobalConfig.ListChoice = "1"
 	candidate, err := policy.Configuration(t.Context())
-	if err != nil || candidate.ListChoice != "4" {
+	if err != nil || candidate.ListChoice != ThreatListNone {
 		t.Fatal("global config aliases immutable capture", err)
 	}
 	if err := approval.MarkApplied(t.Context()); err != nil {
@@ -549,5 +549,41 @@ func TestActivationApprovalAppliedMarkerDoesNotBypassCurrentAuthority(t *testing
 				t.Fatal("refusal changed the existing application marker", err)
 			}
 		})
+	}
+}
+
+func TestActivationApprovalExecutableBindingPreservesHistoricalBytes(t *testing.T) {
+	policy, store, request := activationApprovalFixture(t)
+	old := approveActivationFixture(t, policy, store, request)
+	before, err := os.ReadFile(filepath.Join(store.path, activationApprovedName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(before, []byte("core_executable_sha256")) || old.Review().CoreExecutableSHA256 != "" {
+		t.Fatal("historical contract changed")
+	}
+	request.PreviousApprovalSHA256 = old.Review().SHA256
+	request.CoreExecutableSHA256 = strings.Repeat("c", 64)
+	next := approveActivationFixture(t, policy, store, request)
+	if next.Review().CoreExecutableSHA256 != request.CoreExecutableSHA256 || next.record.Schema != activationExecutableApprovalSchema {
+		t.Fatal("candidate binding was lost")
+	}
+	raw, err := activationCanonical(old.record)
+	if err != nil || !bytes.Equal(before, raw) {
+		t.Fatal("retained historical bytes changed")
+	}
+	for _, scenario := range []string{"v1-with-image", "v2-no-image", "v2-bad-image"} {
+		record := *next.record
+		switch scenario {
+		case "v1-with-image":
+			record.Schema = activationApprovalSchema
+		case "v2-no-image":
+			record.CoreExecutableSHA256 = ""
+		case "v2-bad-image":
+			record.CoreExecutableSHA256 = "INVALID"
+		}
+		if err := validateActivationRecord(&record, store.uid); err == nil {
+			t.Fatal("invalid runtime binding accepted", scenario)
+		}
 	}
 }

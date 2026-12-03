@@ -12,11 +12,23 @@ func ModulePlan(c *Config) []string {
 	if profile == "" {
 		profile = "historical (preserved)"
 	}
-	lines := []string{"Installation profile: " + profile, "Firewall policy: " + c.FirewallPolicyMode, "Threat list choice: " + c.ListChoice, "Managed list sources: Data-Shield only; legacy OSINT selection is inactive."}
+	lines := []string{"Installation profile: " + profile, "Firewall policy: " + c.FirewallPolicyMode}
+	switch c.ListChoice {
+	case ThreatListStandard:
+		lines = append(lines, "Threat list choice: 1 (Standard Data-Shield)")
+	case ThreatListCustom:
+		lines = append(lines, "Threat list choice: 2 (Custom feeds)")
+	case ThreatListNone:
+		lines = append(lines, "Threat list choice: 3 (No lists)")
+	}
+	if c.OSINTEnabled {
+		lines = append(lines, "The legacy OSINT supplement is inactive.")
+	}
 	for _, entry := range []struct {
 		name    string
 		enabled bool
 	}{
+		{"Feed refresh", FeedRefreshSelected(c)},
 		{"WAAP", c.WAAPEnabled}, {"WAF log bridge", c.LogBridgeEnabled},
 		{"Local detection", c.DetectionEnabled}, {"GeoIP", c.EnableGeo}, {"ASN", c.EnableASN},
 		{"Layer 2 detection", c.EnableL2}, {"ARP protection", c.ArpProtect}, {"WireGuard", c.EnableWG},

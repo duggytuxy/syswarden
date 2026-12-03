@@ -81,7 +81,7 @@ syswarden_require_fresh_native_install() {
     if [ "${SYSWARDEN_NATIVE_INSTALL_PHASE:-unknown}" = fresh ]; then
         return 0
     fi
-    printf '%s\n' 'Non-fresh native installation is refused before SysWarden hook effects. A separately approved coordinated native transaction is required.' >&2
+    printf '%s\n' 'Non-fresh native installation is refused before SYSwarden hook effects. A separately approved coordinated native transaction is required.' >&2
     return 1
 }
 

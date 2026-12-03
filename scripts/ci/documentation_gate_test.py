@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the SysWarden current-documentation truth gate."""
+"""Tests for the SYSwarden current-documentation truth gate."""
 
 from __future__ import annotations
 
@@ -93,8 +93,8 @@ class DocumentationGateTest(unittest.TestCase):
         self.assertIn("`.packages.signed`", lifecycle)
         self.assertIn("`RPM_NATIVE_VERIFICATION.json`", lifecycle)
         self.assertIn("node05-almalinux9.8.json", lifecycle)
-        self.assertEqual(lifecycle.count("29 exact JSON captures"), 5)
-        self.assertIn("five observation files and their exact 145-file raw inventory", lifecycle)
+        self.assertEqual(lifecycle.count("29 exact JSON captures"), 3)
+        self.assertIn("three observation files and their exact 87-file raw inventory", lifecycle)
         self.assertIn("`.packages.signed`", migration)
 
     def test_operational_wiki_contract_is_required_without_network_access(self) -> None:
@@ -104,7 +104,7 @@ class DocumentationGateTest(unittest.TestCase):
             documentation_gate.validate_wiki_phrase_contract(wiki_contract), []
         )
         changed = json.loads(json.dumps(wiki_contract))
-        changed.pop("RHEL-9-Image-Extensions.md")
+        changed.pop("BunkerWeb-Integration.md")
         errors = documentation_gate.validate_wiki_phrase_contract(changed)
         self.assertTrue(any("missing required operational wiki pages" in error for error in errors))
 
@@ -132,6 +132,40 @@ class DocumentationGateTest(unittest.TestCase):
                 documentation_gate.DocumentationGateError
             ):
                 documentation_gate.current_operational_wiki_pages(changed)
+
+    def test_tutorial_commands_match_the_two_sources_named_by_the_page(self) -> None:
+        snapshots = {
+            "baseline": b'[{"path":"syswarden install"},{"path":"syswarden help"}]',
+            "candidate": b'[{"path":"syswarden install"},{"path":"syswarden repair"}]',
+        }
+        pins = {
+            role: {"version": version, "commit": commit, "sha256": hashlib.sha256(snapshots[role]).hexdigest()}
+            for role, version, commit in (("baseline", "v4.04.3", "a" * 40), ("candidate", "v4.10.0", "b" * 40))
+        }
+        section = (
+            "## 11. Command inventory\n\n"
+            f"See the version-specific v4.10.0 source at commit `{'b' * 40}`.\n\n"
+            "| Command | Purpose |\n|---|---|\n"
+            "| `install` | Install the runtime |\n"
+            "| `repair` | Source candidate only: inspect package repair |\n"
+        )
+        cases = {
+            "versioned rows": (section, False),
+            "missing scope": (section.replace("Source candidate only: ", ""), True),
+            "duplicate row": (section + "| `repair` | Source candidate only: extra |\n", True),
+            "missing command": (section.split("| `repair`")[0], True),
+            "unreleased command": (section + "| `future` | Start the candidate |\n", True),
+            "wrong revision": (section.replace("b" * 40, "c" * 40), True),
+        }
+        for name, (page, should_fail) in cases.items():
+            with self.subTest(name=name), mock.patch.object(
+                subprocess, "check_output", side_effect=snapshots.values()
+            ):
+                errors = documentation_gate.validate_deployment_tutorial_cli(page, REPO_ROOT, pins, "v4.04.3")
+                self.assertEqual(bool(errors), should_fail, errors)
+        with mock.patch.object(subprocess, "check_output", return_value=b"changed"):
+            errors = documentation_gate.validate_deployment_tutorial_cli(section, REPO_ROOT, pins, "v4.04.3")
+        self.assertIn("snapshot digest differs", " ".join(errors))
 
     def test_home_release_status_contract_is_explicit(self) -> None:
         contract = documentation_gate.load_contract(REPO_ROOT)
@@ -163,7 +197,6 @@ class DocumentationGateTest(unittest.TestCase):
         )
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         changelog = (REPO_ROOT / "changelog.md").read_text(encoding="utf-8")
-        report = REPORT.read_text(encoding="utf-8")
         self.assertEqual(
             readme.splitlines().count(
                 f"Current source version: **{SOURCE_CANDIDATE_VERSION}**."
@@ -181,21 +214,13 @@ class DocumentationGateTest(unittest.TestCase):
             "Later source builds do not inherit a published release verdict.",
             documentation_gate.normalized(readme),
         )
-        self.assertEqual(report.count("## Post-publication record"), 1)
-        self.assertLess(
-            report.index("## Post-publication record"),
-            report.index("## Document status"),
-        )
-        self.assertIn(
-            "The `NO-GO` decision and candidate wording retained below are the "
-            "historical pre-publication contract.",
-            documentation_gate.normalized(report),
-        )
+        reference = contract["public_report_contract"]["historical_reference"]
+        self.assertEqual(reference, documentation_gate.ARCHIVED_PUBLIC_REPORTS[PUBLIC_REPORT_VERSION])
+        self.assertNotIn(contract["public_report_contract"]["path"], contract["active_surface_contract"]["documents"])
         self.assertIn(
             "does not authorize a tag or publication",
             documentation_gate.normalized(changelog),
         )
-        self.assertIn("does not authorize a tag or public Release", report)
 
     def test_stable_public_version_contract_fails_closed(self) -> None:
         contract = documentation_gate.load_contract(REPO_ROOT)
@@ -408,27 +433,39 @@ class DocumentationGateTest(unittest.TestCase):
         self.assertEqual(changelog.count(pointer), 1)
         self.assertEqual(changelog.count("\n---\n" + pointer + "\n"), 1)
 
-    def test_current_public_report_inventory_is_exact(self) -> None:
+    def test_historical_public_report_reference_is_exact(self) -> None:
         contract = documentation_gate.load_contract(REPO_ROOT)
-        surface = contract["active_surface_contract"]
-        report_contract = contract["public_report_contract"]
-        report_directory = REPO_ROOT / surface["report_directory"]
-        actual = sorted(
-            path.relative_to(REPO_ROOT).as_posix()
-            for path in report_directory.iterdir()
-            if path.is_file()
-        )
-        self.assertEqual(actual, [report_contract["path"]])
+        report = contract["public_report_contract"]
+        self.assertNotIn(report["path"], contract["active_surface_contract"]["documents"])
+        archived = REPO_ROOT / report["path"]
+        self.assertFalse(archived.is_symlink())
         self.assertEqual(
-            documentation_gate.validate_active_public_surfaces(
-                REPO_ROOT,
-                contract,
-                documentation_gate.cobra_commands(REPO_ROOT),
-                documentation_gate.config_schema(REPO_ROOT),
-                contract["forbidden_phrases"],
-            ),
-            [],
+            hashlib.sha256(archived.read_bytes()).hexdigest(),
+            report["historical_reference"]["sha256"],
         )
+        self.assertEqual(report["historical_reference"], documentation_gate.ARCHIVED_PUBLIC_REPORTS[PUBLIC_REPORT_VERSION])
+        for field, value in [("source_commit", "a" * 40), ("path", "other.md"),
+                             ("sha256", "b" * 64), ("url", "https://example.invalid/record"),
+                             ("mode", "current-acceptance")]:
+            changed = json.loads(json.dumps(contract))
+            changed["public_report_contract"]["historical_reference"][field] = value
+            errors = documentation_gate.validate_active_public_surfaces(REPO_ROOT, changed,
+                documentation_gate.cobra_commands(REPO_ROOT), documentation_gate.config_schema(REPO_ROOT),
+                changed["forbidden_phrases"])
+            self.assertTrue(any("historical public report reference differs" in error for error in errors), (field, errors))
+
+    def test_additional_historical_report_requires_separate_review(self) -> None:
+        contract = documentation_gate.load_contract(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            archived = root / contract["public_report_contract"]["path"]
+            archived.parent.mkdir(parents=True)
+            archived.write_bytes(REPORT.read_bytes())
+            (archived.parent / "unexpected.md").write_text("extra file", encoding="utf-8")
+            errors = documentation_gate.validate_active_public_surfaces(
+                root, contract, set(), set(), contract["forbidden_phrases"]
+            )
+        self.assertIn("historical public report inventory differs from its reviewed paths", errors)
 
     def test_detailed_release_report_contract_is_three_packages_and_ten_assets(
         self,
@@ -450,6 +487,7 @@ class DocumentationGateTest(unittest.TestCase):
             contract["active_surface_contract"]["public_asset_count"], 10
         )
 
+
     def test_optional_image_extension_is_active_and_bounded(self) -> None:
         contract = documentation_gate.load_contract(REPO_ROOT)
         relative = "extensions/rhel-image/README.md"
@@ -460,87 +498,6 @@ class DocumentationGateTest(unittest.TestCase):
         self.assertIn("Package scriptlets and triggers are disabled", normalized)
         self.assertIn("does not enter the root, execute a product binary", normalized)
         self.assertIn("nor establishes runtime qualification", normalized)
-
-    def test_local_release_preflight_is_active_and_non_authorizing(self) -> None:
-        contract = documentation_gate.load_contract(REPO_ROOT)
-        relative = "docs/maintainers/LOCAL_RELEASE_PREFLIGHT.md"
-        self.assertIn(relative, contract["active_surface_contract"]["documents"])
-        procedure = (REPO_ROOT / relative).read_text(encoding="utf-8")
-        self.assertTrue(procedure.isascii())
-        for forbidden in ("\u2011", "\u2013", "\u2014"):
-            self.assertNotIn(forbidden, procedure)
-        normalized = " ".join(procedure.split())
-        self.assertIn("read-only with respect to GitHub and release state", normalized)
-        self.assertIn("must not create or update a remote branch, tag", normalized)
-        self.assertIn(
-            "Only the protected remote sequence may authorize a lot closure, tag or Release",
-            normalized,
-        )
-        self.assertIn(
-            "exactly one recognized `Patch :`, `Minor :`, `Major :` or "
-            "`Upgrade :` transition",
-            normalized,
-        )
-        self.assertIn(
-            "only non-versioning follow-ups that preserve every version target "
-            "and `changelog.md` byte-for-byte",
-            normalized,
-        )
-        self.assertIn(
-            "The release validator must trace that chain back to the exact transition.",
-            normalized,
-        )
-        self.assertIn(
-            "This generic chain contract validates v4.03.3 and later releases.",
-            normalized,
-        )
-        self.assertIn(
-            "Earlier immutable releases are revalidated from their published tag, "
-            "asset and digest evidence, not replayed through the current release "
-            "orchestrator.",
-            normalized,
-        )
-        self.assertIn("complete mandatory pre-push gate", normalized)
-        self.assertIn("tracked `.github/act/push.json` fixture is test-only", normalized)
-        self.assertIn("Pass `--eventpath \"${SW_EVENT}\"` explicitly", normalized)
-        self.assertIn("git clone --no-hardlinks --local", normalized)
-        self.assertIn("--workflows .github/workflows/auto-versioning.yml", normalized)
-        self.assertIn("--bind", normalized)
-        self.assertIn("--pull=true", normalized)
-        self.assertNotIn("--pull=false", normalized)
-        self.assertIn("Never bind the maintainer's primary worktree", normalized)
-        actrc = (REPO_ROOT / ".actrc").read_text(encoding="ascii")
-        expected_act_image = (
-            "catthehacker/ubuntu:act-24.04@sha256:"
-            "b839c14c4410998529ec18f951262bdf87a2b23bc1467304d07b491b9455e074"
-        )
-        for runner_label in ("ubuntu-24.04", "ubuntu-latest"):
-            self.assertEqual(
-                [
-                    line
-                    for line in actrc.splitlines()
-                    if line.startswith(f"-P {runner_label}=")
-                ],
-                [f"-P {runner_label}={expected_act_image}"],
-            )
-        self.assertNotIn("--pull=false", actrc)
-        self.assertIn("Act's sandbox shortcut is not an AppArmor proof", normalized)
-        self.assertIn("AppArmor host proof may be marked `REMOTE-ONLY`", normalized)
-        self.assertIn(
-            "If native AMD64 hardware is unavailable, do not claim complete local qualification.",
-            normalized,
-        )
-        self.assertIn("evidence files are not byte-comparable", normalized)
-        self.assertIn("Compare evidence schemas, bindings, inventories", normalized)
-        self.assertIn("post-preflight action", normalized)
-        self.assertIn("user-approved merge", normalized)
-        actual_workflows = {
-            path.name for path in (REPO_ROOT / ".github/workflows").glob("*.yml")
-        }
-        documented_workflows = set(re.findall(r"`([a-z0-9-]+\.yml)`", procedure))
-        self.assertEqual(documented_workflows, actual_workflows)
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertNotIn("docs/maintainers/LOCAL_RELEASE_PREFLIGHT.md", readme)
 
     def test_optional_image_policy_manifest_set_is_exact_and_executable(self) -> None:
         recipes: list[str] = []
@@ -700,17 +657,96 @@ class DocumentationGateTest(unittest.TestCase):
             recipes.append(recipe)
         self.assertEqual(len(recipes), 1)
 
-    def test_report_numbered_asset_inventory_matches_release_gate_order(self) -> None:
-        report = REPORT.read_text(encoding="utf-8")
-        section = report.split("## Exact public release inventory\n", 1)[1].split(
-            "\n## ", 1
-        )[0]
-        listed = []
-        for line in section.splitlines():
-            if line[:1].isdigit() and "`" in line:
-                listed.append(line.split("`", 2)[1])
+    def test_local_release_preflight_is_active_and_non_authorizing(self) -> None:
         contract = documentation_gate.load_contract(REPO_ROOT)
-        self.assertEqual(listed, contract["public_report_contract"]["expected_assets"])
+        relative = "docs/maintainers/LOCAL_RELEASE_PREFLIGHT.md"
+        self.assertIn(relative, contract["active_surface_contract"]["documents"])
+        procedure = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        self.assertTrue(procedure.isascii())
+        for forbidden in ("\u2011", "\u2013", "\u2014"):
+            self.assertNotIn(forbidden, procedure)
+        normalized = " ".join(procedure.split())
+        self.assertIn("read-only with respect to GitHub and release state", normalized)
+        self.assertIn("must not create or update a remote branch, tag", normalized)
+        self.assertIn(
+            "Only the protected remote sequence may authorize a lot closure, tag or Release",
+            normalized,
+        )
+        self.assertIn(
+            "exactly one recognized `Patch :`, `Minor :`, `Major :` or "
+            "`Upgrade :` transition",
+            normalized,
+        )
+        self.assertIn(
+            "only non-versioning follow-ups that preserve every version target "
+            "and `changelog.md` byte-for-byte",
+            normalized,
+        )
+        self.assertIn(
+            "The release validator must trace that chain back to the exact transition.",
+            normalized,
+        )
+        self.assertIn(
+            "This generic chain contract validates v4.03.3 and later releases.",
+            normalized,
+        )
+        self.assertIn(
+            "Earlier immutable releases are revalidated from their published tag, "
+            "asset and digest evidence, not replayed through the current release "
+            "orchestrator.",
+            normalized,
+        )
+        self.assertIn("complete mandatory pre-push gate", normalized)
+        self.assertIn("tracked `.github/act/push.json` fixture is test-only", normalized)
+        self.assertIn("Pass `--eventpath \"${SW_EVENT}\"` explicitly", normalized)
+        self.assertIn("git clone --no-hardlinks --local", normalized)
+        self.assertIn("--workflows .github/workflows/auto-versioning.yml", normalized)
+        self.assertIn("--bind", normalized)
+        self.assertIn("--pull=true", normalized)
+        self.assertNotIn("--pull=false", normalized)
+        self.assertIn("Never bind the maintainer's primary worktree", normalized)
+        actrc = (REPO_ROOT / ".actrc").read_text(encoding="ascii")
+        expected_act_image = (
+            "catthehacker/ubuntu:act-24.04@sha256:"
+            "b839c14c4410998529ec18f951262bdf87a2b23bc1467304d07b491b9455e074"
+        )
+        for runner_label in ("ubuntu-24.04", "ubuntu-latest"):
+            self.assertEqual(
+                [
+                    line
+                    for line in actrc.splitlines()
+                    if line.startswith(f"-P {runner_label}=")
+                ],
+                [f"-P {runner_label}={expected_act_image}"],
+            )
+        self.assertNotIn("--pull=false", actrc)
+        self.assertIn("Act's sandbox shortcut is not an AppArmor proof", normalized)
+        self.assertIn("AppArmor host proof may be marked `REMOTE-ONLY`", normalized)
+        self.assertIn(
+            "If native AMD64 hardware is unavailable, do not claim complete local qualification.",
+            normalized,
+        )
+        self.assertIn("evidence files are not byte-comparable", normalized)
+        self.assertIn("Compare evidence schemas, bindings, inventories", normalized)
+        self.assertIn("post-preflight action", normalized)
+        self.assertIn("user-approved merge", normalized)
+        actual_workflows = {
+            path.name for path in (REPO_ROOT / ".github/workflows").glob("*.yml")
+        }
+        documented_workflows = set(re.findall(r"`([a-z0-9-]+\.yml)`", procedure))
+        self.assertEqual(documented_workflows, actual_workflows)
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("docs/maintainers/LOCAL_RELEASE_PREFLIGHT.md", readme)
+
+
+
+
+    def test_historical_standard_asset_inventory_matches_release_gate(self) -> None:
+        contract = documentation_gate.load_contract(REPO_ROOT)
+        listed = contract["public_report_contract"]["expected_assets"]
+        self.assertEqual(len(listed), 10)
+        self.assertEqual(len(set(listed)), 10)
+        self.assertEqual(set(listed), release_gate.expected_release_assets(PUBLIC_REPORT_VERSION))
 
     def test_report_asset_mutation_fails_closed(self) -> None:
         contract = documentation_gate.load_contract(REPO_ROOT)
@@ -841,11 +877,10 @@ class DocumentationGateTest(unittest.TestCase):
             "${PACKAGE_NAME}_${VERSION}_amd64.deb",
             "${PACKAGE_NAME}-${VERSION}-1.x86_64.rpm",
             "${PACKAGE_NAME}_${VERSION}_x86_64.apk",
-            "syswarden-${VERSION}-1.rhelpo.x86_64.rpm",
         ]
         for mutation in (None, "missing", "foreign-version", "foreign-name", "extra-rpm"):
             with self.subTest(mutation=mutation):
-                changed = list(templates)
+                changed = [*templates, "syswarden-${VERSION}-1.rhelpo.x86_64.rpm"]
                 if mutation == "missing":
                     changed.pop(0)
                 elif mutation == "foreign-version":
@@ -866,14 +901,11 @@ class DocumentationGateTest(unittest.TestCase):
 
     def test_native_tui_and_retired_current_surface_gate(self) -> None:
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        report = REPORT.read_text(encoding="utf-8")
         normalized_readme = documentation_gate.normalized(readme)
-        normalized_report = documentation_gate.normalized(report)
         self.assertIn(
             "Native local terminal dashboard with no browser service or listening port.",
             normalized_readme,
         )
-        self.assertIn("native local TUI", normalized_report)
 
         contract = documentation_gate.load_contract(REPO_ROOT)
         with mock.patch.object(
@@ -891,20 +923,6 @@ class DocumentationGateTest(unittest.TestCase):
         self.assertTrue(any("retired platform" in error for error in errors))
 
     def test_ha_partner_contract_is_unambiguous(self) -> None:
-        report = REPORT.read_text(encoding="utf-8")
-        for text in (report,):
-            text = documentation_gate.normalized(text)
-            self.assertIn("X-SysWarden-HA-Fence-Condition", text)
-            self.assertIn("active_drained", text)
-            self.assertIn("membership_sha256", text)
-            self.assertIn("legacy_writer_inventory_sha256", text)
-            self.assertIn("opaque, case-sensitive strings", text)
-            self.assertIn("does not recalculate", text)
-            self.assertIn("HTTP 428", text)
-            self.assertIn("HTTP 400", text)
-            self.assertIn("HTTP 412", text)
-            self.assertIn("one-hour", text)
-            self.assertIn("It is never proof of drain", text)
         contract = documentation_gate.load_contract(REPO_ROOT)
         wiki_contract = documentation_gate.normalized(
             "\n".join(
@@ -914,6 +932,8 @@ class DocumentationGateTest(unittest.TestCase):
         for phrase in (
             "X-SysWarden-HA-Fence-Condition",
             "active_drained",
+            "membership_sha256",
+            "legacy_writer_inventory_sha256",
             "opaque, case-sensitive strings",
             "does not recalculate",
             "HTTP 428",
@@ -924,13 +944,8 @@ class DocumentationGateTest(unittest.TestCase):
         ):
             self.assertIn(phrase, wiki_contract)
 
+
     def test_ha_delete_semantics_are_explicit(self) -> None:
-        report = REPORT.read_text(encoding="utf-8")
-        for text in (report,):
-            self.assertIn('DELETE {"bans": [...]}` removes provenance ledger entries only', text)
-            self.assertIn('DELETE {"ips": [...]}`', text)
-            self.assertIn("durable", text)
-            self.assertIn("ownership is never inferred", text.casefold())
         contract = documentation_gate.load_contract(REPO_ROOT)
         wiki_contract = documentation_gate.normalized(
             "\n".join(
@@ -940,33 +955,16 @@ class DocumentationGateTest(unittest.TestCase):
         self.assertIn('DELETE {"bans": [...]}', wiki_contract)
         self.assertIn('DELETE {"ips": [...]}', wiki_contract)
 
+
     def test_config_saas_and_persistent_list_contract_is_source_bound(self) -> None:
-        report = documentation_gate.normalized(REPORT.read_text(encoding="utf-8"))
         manual = documentation_gate.normalized(
             (REPO_ROOT / "src/core/syswarden-cli/cmd/manual.go").read_text(
                 encoding="utf-8"
             )
         )
-        for text in (report,):
-            self.assertIn("schema_version = 1", text)
-            self.assertIn("historical input", text)
-            self.assertIn("config validate", text)
-            self.assertIn("unknown and deprecated", text)
-            self.assertIn("config migrate --dry-run", text)
-            self.assertIn("zero source or destination writes", text)
-            self.assertIn("network.saas.allow_monitors", text)
-            self.assertIn("integrations.saas.enabled", text)
-            self.assertIn("lock-coordinated atomic pair", text)
-            self.assertIn("whitelist", text)
-            self.assertIn("--port", text)
-            self.assertIn("effective SSH port", text)
-            self.assertIn("fails closed", text)
-            self.assertIn("revalidates the file identity and type after every rotation", text)
-            self.assertIn("parent directory protected against untrusted replacement", text)
-            self.assertIn("destination grammars", text)
-            self.assertIn("SSH/HA port separation", text)
         for phrase in (
-            "schema_version = 1",
+            "schema_version = 2",
+            "Schema 1 and an absent schema_version identify historical input.",
             "config validate --path /etc/syswarden/config is read-only",
             "config migrate --dry-run performs zero source or destination writes",
             "network.saas.allow_monitors",
@@ -1010,8 +1008,8 @@ class DocumentationGateTest(unittest.TestCase):
         }
         self.assertTrue(
             {
-                "cli-config-schema-v1",
-                "core-config-schema-v1",
+                "cli-config-schema-v2",
+                "core-config-schema-v2",
                 "config-validate-read-only",
                 "config-dry-run-recovery-guard",
                 "config-deprecated-saas-alias",
@@ -1064,7 +1062,7 @@ class DocumentationGateTest(unittest.TestCase):
         )
         self.assertIn("only currently available RHEL 9+ image extension", rhel)
         self.assertIn(
-            "runtime-only, package-owned system-integration extension is not available",
+            "runtime-only, package-owned system-integration extension is not available in {version}.",
             rhel,
         )
         self.assertIn("Go binaries runtime-only", rhel)
@@ -1072,12 +1070,15 @@ class DocumentationGateTest(unittest.TestCase):
 
     def test_cli_command_inventory_and_exact_add_remove_approvals(self) -> None:
         commands = documentation_gate.cobra_commands(REPO_ROOT)
-        self.assertEqual(len(commands), 27)
+        self.assertEqual(len(commands), 30)
         self.assertIn("ssh-policy", commands)
         self.assertIn("runtime-unblock", commands)
         self.assertIn("ha-fence", commands)
         self.assertIn("recover-wireguard", commands)
         self.assertIn("recover-removal", commands)
+        self.assertIn("repair", commands)
+        self.assertIn("prepare-apk-removal", commands)
+        self.assertIn("verify-deb", commands)
         self.assertIn("tui", commands)
 
         contract = documentation_gate.load_contract(REPO_ROOT)
@@ -1102,6 +1103,11 @@ class DocumentationGateTest(unittest.TestCase):
             ("present", None),
         )
         for path in (
+            "syswarden install native-apk",
+            "syswarden install native-deb",
+            "syswarden recover-removal deb",
+            "syswarden recover-removal deb finish",
+            "syswarden verify-deb",
             "syswarden ha-fence",
             "syswarden ha-fence manifest",
             "syswarden ha-fence manifest create",
@@ -1113,6 +1119,15 @@ class DocumentationGateTest(unittest.TestCase):
             "syswarden config validate",
             "syswarden config migrate",
             "syswarden runtime-unblock",
+            "syswarden repair",
+            "syswarden repair native",
+            "syswarden repair native prepare",
+            "syswarden repair native review",
+            "syswarden repair native apply",
+            "syswarden repair native recover",
+            "syswarden prepare-apk-removal",
+            "syswarden prepare-apk-removal assess",
+            "syswarden prepare-apk-removal apply",
             "syswarden recover-removal",
             "syswarden ssh-policy",
             "syswarden ssh-policy plan",
@@ -1143,12 +1158,15 @@ class DocumentationGateTest(unittest.TestCase):
         manual_commands = set(documentation_gate.MANUAL_COMMAND_RE.findall(manual))
         commands = documentation_gate.cobra_commands(REPO_ROOT)
         self.assertEqual(manual_commands, commands)
-        self.assertEqual(len(commands), 27)
+        self.assertEqual(len(commands), 30)
         self.assertIn("ssh-policy", manual_commands)
+        self.assertIn("prepare-apk-removal", manual_commands)
         self.assertIn("runtime-unblock", manual_commands)
         self.assertIn("ha-fence", manual_commands)
         self.assertIn("recover-wireguard", manual_commands)
         self.assertIn("recover-removal", manual_commands)
+        self.assertIn("repair", manual_commands)
+        self.assertIn("verify-deb", manual_commands)
         self.assertIn("tui", manual_commands)
 
     def test_svg_assets_are_safe_self_contained_and_current(self) -> None:
@@ -1175,7 +1193,7 @@ class DocumentationGateTest(unittest.TestCase):
                 # This retired diagram is explicitly legacy and is not linked by README.
                 self.assertEqual(root.attrib.get("data-theme-status"), "legacy")
                 self.assertIn(
-                    "SysWarden v4.10.0 candidate architecture",
+                    "SYSwarden v4.10.0 candidate architecture",
                     text,
                 )
 
@@ -1232,8 +1250,8 @@ class DocumentationGateTest(unittest.TestCase):
                 "> Status: Current\n"
                 "> Documentation baseline: v4.03.3\n\n"
                 "[Deployment](Deployment-Tutorial)\n"
-                "[RHEL image extensions](RHEL-9-Image-Extensions)\n"
                 "[Use cases](Use-cases)\n"
+                "[RHEL image extensions](RHEL-9-Image-Extensions)\n"
                 "[Historical migration](Migration-v4.02.8-to-v4.03.2)\n"
                 "[Version-specific current migration](Migration-v4.03.2-to-v4.03.3)\n",
                 encoding="utf-8",

@@ -56,7 +56,7 @@ func TestNFTPersistenceGeneratedDefaultDoesNotLeaveGlobalFlush(t *testing.T) {
 	if err != nil || string(plan.content) != "#!/usr/sbin/nft -f\n" {
 		t.Fatalf("exact generated default was not retired safely: %v", err)
 	}
-	// A customized file no longer proves that SysWarden owns the global flush.
+	// A customized file no longer proves that SYSwarden owns the global flush.
 	for _, suffix := range []string{"# custom\n", "table inet custom {}\n"} {
 		if _, err := planLegacyNFTIncludeRetirement([]byte(input + suffix)); err == nil {
 			t.Fatal("planner accepted a customized unmarked default file")

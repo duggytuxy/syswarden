@@ -35,7 +35,13 @@ func signalWireGuardRemovalCrash(path string) error {
 	if err := os.WriteFile(path, []byte("ready\n"), 0600); err != nil {
 		return err
 	}
-	select {}
+	// Keep a bounded timer pending so a quiescent Go runtime cannot classify
+	// the intentional crash boundary as a process-wide deadlock. The owner
+	// has ten seconds to observe readiness and deliver the real SIGKILL.
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	<-timer.C
+	return errors.New("WireGuard crash boundary was not interrupted before its deadline")
 }
 
 func runWireGuardRemovalCrashWorker(t *testing.T) {

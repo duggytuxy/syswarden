@@ -165,7 +165,7 @@ func observeSSHActivationAccessEvidence(ctx context.Context, journal *sshJournal
 	}
 	_, err = withSSHActivationAccessAssessment(ctx, journal, approved, parser, run,
 		func() error { return errors.Join(guard(), parserCheck(), ctx.Err()) }, observe, &image, issuance,
-		func(_ context.Context, a *sshActivationAssessment, summary ActivationAssessment, recheck func() error) error {
+		true, func(_ context.Context, a *sshActivationAssessment, summary ActivationAssessment, recheck func() error) error {
 			history, err := sshActivationDigest(a.owned.records)
 			if err != nil || record.Records != history || record.Transaction != a.owned.prepared.Transaction ||
 				record.Plan != approved || record.Parser != parser || record.Intent != digestBytes(a.intent.data) || record.Target != a.target {

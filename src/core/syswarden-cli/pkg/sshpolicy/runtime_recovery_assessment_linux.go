@@ -48,20 +48,31 @@ type sshRuntimeRecoveryReload struct {
 
 func assessSSHRuntimeRecovery(ctx context.Context, journal *sshJournal, original, recovery, parser string,
 	run sshParserRun, parserCheck func() error, observe sshEndpointObserver) (RecoveryAssessment, error) {
-	return withSSHRestoredAccessAssessment(ctx, journal, original, recovery, parser, run, parserCheck, observe, nil, nil, nil)
+	return readSSHRestoredAccessAssessment(ctx, journal, original, recovery, parser, run, parserCheck, observe, nil, nil, true, nil)
 }
 
 type sshRestoredAccessAssessment struct {
-	journal  *sshJournal
-	plan     migrationPlan
-	records  map[string]string
-	issuance *sshFileImage
-	evidence *sshFileImage
+	journal    *sshJournal
+	plan       migrationPlan
+	records    map[string]string
+	issuance   *sshFileImage
+	evidence   *sshFileImage
+	acceptance *sshFileImage
+	// Only immutable restoration-history resynchronization may use this fence.
+	// It retains exact file, configuration, build and authority custody without
+	// repeating a live endpoint observation for each descriptor synchronization.
+	synchronizationGuard func() error
 }
 
 func withSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, original, recovery, parser string,
 	run sshParserRun, parserCheck func() error, observe sshEndpointObserver, issuance, evidence *sshFileImage,
 	action func(*sshRestoredAccessAssessment, RecoveryAssessment, func() error) error) (RecoveryAssessment, error) {
+	return readSSHRestoredAccessAssessment(ctx, journal, original, recovery, parser, run, parserCheck, observe, issuance, evidence, false, action)
+}
+
+func readSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, original, recovery, parser string,
+	run sshParserRun, parserCheck func() error, observe sshEndpointObserver, issuance, evidence *sshFileImage,
+	historical bool, action func(*sshRestoredAccessAssessment, RecoveryAssessment, func() error) error) (RecoveryAssessment, error) {
 	if err := validSSHRecoveryRequest(ctx, original, recovery, true); err != nil {
 		return RecoveryAssessment{}, err
 	}
@@ -86,7 +97,7 @@ func withSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, o
 		return RecoveryAssessment{}, ErrInventoryUnsafe
 	}
 	canonical, err := json.Marshal(intent)
-	if err != nil || !bytes.Equal(wire, canonical) || digestBytes(wire) != recovery {
+	if err != nil || !bytes.Equal(wire, canonical) {
 		return RecoveryAssessment{}, errors.Join(ErrInventoryChanged, err)
 	}
 	prepared, plan, err := validateSSHRuntimeRecovery(journal, intent, original, parser, records)
@@ -95,7 +106,7 @@ func withSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, o
 	}
 	// No missing completion, extra phase or original record may be inferred
 	// from matching live files. Require the full recorded inverse transition.
-	expectedRecords := len(intent.Records) + 6
+	expectedRecords := len(intent.Records) + 6 + sshRecoveryBindingCount(records)
 	if _, present := records[sshRuntimeRecoveryObservationName]; present {
 		expectedRecords++
 	}
@@ -111,12 +122,19 @@ func withSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, o
 		return RecoveryAssessment{}, err
 	}
 	start := sshRollbackStart{1, prepared.Transaction, preparedDigest, 3, intent.Before}
-	position, _, err := matchSSHRecordedRollback(journal, prepared, start, current, sshRuntimeRecoveryPhase)
+	authority, err := sealedSSHRecoveryApproval(journal, prepared, intent, records, digestBytes(wire))
+	if err != nil || authority.Digest != recovery || (authority.Selection != "" && authority.Selection != current.SelectionGeneration) {
+		return RecoveryAssessment{}, errors.Join(ErrInventoryChanged, err)
+	}
+	intent.Target = authority.Target
+	boundLegacy := records[sshLegacyResumeName] != "" || records[sshBootTargetName] != ""
+	history := current.forHistoricalRead(prepared, (historical || boundLegacy) && intent.Before.SelectionGeneration == "")
+	position, _, err := matchSSHRecordedRollback(journal, prepared, start, history, sshRuntimeRecoveryPhase)
 	if err != nil || position != (sshPublicationPosition{2, "complete"}) ||
 		!matchesSSHRecovery(current, MainPath, prepared.MainBefore) || current.Nodes[DropInPath] != (sshStoredStamp{}) {
 		return RecoveryAssessment{}, errors.Join(ErrInventoryChanged, err)
 	}
-	restored, err := sshActivationDigest(current)
+	restored, err := sshActivationDigest(history)
 	if err != nil {
 		return RecoveryAssessment{}, err
 	}
@@ -140,13 +158,14 @@ func withSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, o
 		if err := errors.Join(ctx.Err(), parserCheck()); err != nil {
 			return err
 		}
-		currentRecords, err := observeSSHRuntimeRecoveryRecordsWithAccess(journal, a.issuance, a.evidence)
+		currentRecords, err := observeSSHRuntimeRecoveryRecordsWithTerminal(journal, a.issuance, a.evidence, a.acceptance)
 		if err != nil || !reflect.DeepEqual(currentRecords, a.records) {
 			return errors.Join(ErrInventoryChanged, err)
 		}
 		return ctx.Err()
 	}
 	guard := sshRollbackInventoryGuard(ctx, journal, prepared.Transaction, current, parserCheck, baseFence)
+	a.synchronizationGuard = guard
 	if err := verifySSHRollbackCandidates(ctx, plan, run, guard); err != nil {
 		return RecoveryAssessment{}, err
 	}

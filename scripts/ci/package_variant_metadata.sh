@@ -2,6 +2,35 @@
 # Metadata for local builds and unsigned v4/v5 workflow artifacts.
 # Both identities carry the complete payload; neither replaces the other.
 
+syswarden_stage_deb_removal_policy() {
+    local version="$1" source="$2" staging="$3"
+    local destination="${staging}/etc/dpkg/dpkg.cfg.d/70-syswarden-removal-admission"
+    install -d -m 0755 "${staging}/etc/dpkg/dpkg.cfg.d" || return 1
+    if [[ "${version}" == 5.* ]]; then
+        python3 -B "${source}/scripts/ci/package_deb_removal_policy.py" \
+            "${staging}/opt/syswarden/bin/syswarden-cli" "${destination}" || return 1
+        chmod 0644 "${destination}" || return 1
+    else
+        install -m 0644 "${source}/scripts/ci/package_native_removal_admission.cfg" "${destination}" || return 1
+    fi
+}
+
+# Called after generating the identity-specific scripts, before the DEB build.
+# Only the v5 profile moves the post-unlink program into the signed prerm.
+syswarden_prepare_deb_removal_hooks() {
+    local version="$1" source="$2" staging="$3" scripts="$4" package="$5"
+    DEB_POST_REMOVE_OPTIONS=(--after-remove "${scripts}/postrm.sh")
+    if [[ "${version}" == 5.* ]]; then
+        python3 -B "${source}/scripts/ci/package_deb_removal_policy.py" \
+            "${staging}/opt/syswarden/bin/syswarden-cli" "${staging}/etc/dpkg/dpkg.cfg.d/70-syswarden-removal-admission" \
+            --hooks "${scripts}" --package "${package}" || return 1
+        python3 -B "${source}/scripts/ci/package_deb_terminal_v2.py" "${scripts}" "${package}" || return 1
+        # Used by both FPM entry points in their caller's shell.
+        # shellcheck disable=SC2034
+        DEB_POST_REMOVE_OPTIONS=()
+    fi
+}
+
 syswarden_select_local_package_variant() {
     if [ "$#" -ne 1 ]; then
         printf '%s\n' 'Exactly one local package variant is required.' >&2
@@ -104,6 +133,25 @@ syswarden_select_workflow_package_variant() {
         PACKAGE_CONFLICT=
         APK_PACKAGE_DEPENDENCIES_YAML="$(printf '  - %s\n' "${APK_PACKAGE_DEPENDENCIES[@]}")"
     fi
+}
+
+# Only the historical v4 package registers the recovery hook below /etc.
+syswarden_apk_hook_member() {
+    case "$1" in
+        4.*) printf '%s\n' 'etc/apk/commit_hooks.d/syswarden-recovery' ;;
+        5.*) printf '%s\n' 'usr/lib/syswarden/apk-recovery-hook' ;;
+        *) return 1 ;;
+    esac
+}
+
+syswarden_apk_extra_hook_contents() {
+    local member
+    member=$(syswarden_apk_hook_member "$1") || return 1
+    case "${member}" in
+        etc/*)
+            printf '  - src: "%s/%s"\n    dst: "/%s"\n    file_info:\n      mode: 0755\n' "$2" "${member}" "${member}"
+            ;;
+    esac
 }
 
 # Bind only APK hook context selectors. Product paths and runtime payload names

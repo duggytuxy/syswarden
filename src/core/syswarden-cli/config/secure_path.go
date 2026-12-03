@@ -220,16 +220,39 @@ func readSecureRegularFileSnapshotBoundedWithHook(
 			return nil, nil, fmt.Errorf("run configuration file %s read-boundary check: %w", displayPath, err)
 		}
 	}
+	// Ext4 can assign identical timestamps to successive writes. Compare the
+	// exact bytes through the original descriptor again before trusting the
+	// final named entry. Bound the second pass to the first observation.
+	if int64(len(content)) != openedBefore.Size() || !confirmedConfigRead(file, content) {
+		return nil, nil, fmt.Errorf("configuration file %s changed while reading", displayPath)
+	}
+	confirmed, err := file.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("reinspect opened configuration file %s: %w", displayPath, err)
+	}
 	after, err := root.Lstat(name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reinspect configuration file %s: %w", displayPath, err)
 	}
 	if after.Mode()&os.ModeSymlink != 0 || after.Mode().Perm()&0037 != 0 ||
 		!sameSecureFileMetadata(openedBefore, openedAfter) ||
-		!sameSecureFileMetadata(openedAfter, after) {
+		!sameSecureFileMetadata(openedAfter, confirmed) || !sameSecureFileMetadata(confirmed, after) {
 		return nil, nil, fmt.Errorf("configuration file %s changed while reading", displayPath)
 	}
 	return bytes.Clone(content), openedAfter, nil
+}
+
+func confirmedConfigRead(file *os.File, content []byte) bool {
+	var buffer [32 * 1024]byte
+	for offset := 0; offset < len(content); {
+		part := buffer[:min(len(buffer), len(content)-offset)]
+		n, err := file.ReadAt(part, int64(offset))
+		if err != nil || n != len(part) || !bytes.Equal(part, content[offset:offset+n]) {
+			return false
+		}
+		offset += n
+	}
+	return true
 }
 
 func sameSecureFileMetadata(left, right os.FileInfo) bool {

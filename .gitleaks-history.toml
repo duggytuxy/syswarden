@@ -1,4 +1,14 @@
-title = "SysWarden Git history Gitleaks policy"
+title = "SYSwarden Git history Gitleaks policy"
 
 [extend]
 useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Exact Debian 13 qualified library alias, not a credential."
+condition = "AND"
+regexTarget = "line"
+paths = ['''^src/core/syswarden-cli/pkg/sshpolicy/qualified_debian13_manifest\.json$''']
+regexes = ['''^\n?    "/usr/lib/x86_64-linux-gnu/libgssapi_krb5\.so\.2": "libgssapi_krb5\.so\.2\.2",$''']

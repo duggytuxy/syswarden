@@ -800,9 +800,15 @@ func PreflightCronScheduling(haEnabled bool) (cronstate.Inspection, error) {
 
 // PreflightRuntimeCronScheduling is the mandatory live install/reload gate.
 func PreflightRuntimeCronScheduling(haEnabled bool) (cronstate.Inspection, error) {
+	return PreflightRuntimeSelectedCronScheduling(true, haEnabled)
+}
+
+// PreflightRuntimeSelectedCronScheduling preserves the live provider and
+// ownership gates while binding feed retirement to explicit profile selection.
+func PreflightRuntimeSelectedCronScheduling(feedEnabled, haEnabled bool) (cronstate.Inspection, error) {
 	options := cronstate.DefaultOptions(ReadOnlyRootCrontabEvidence)
 	options.AttestCronDProvider = AttestRuntimeCronDProvider
-	return cronstate.Preflight(options, haEnabled)
+	return cronstate.PreflightSelected(options, feedEnabled, haEnabled)
 }
 
 // PreflightOfflineCronScheduling is the mandatory package/ISO chroot gate.

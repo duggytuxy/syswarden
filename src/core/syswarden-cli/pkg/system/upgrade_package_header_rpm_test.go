@@ -206,7 +206,7 @@ func TestAuthenticatedRPMIdentityRejectsAmbiguousTypedTags(t *testing.T) {
 		{"nonzero-epoch", rpmIdentityFixtureTag{tag: 1003, kind: 4, count: 1, data: []byte{0, 0, 0, 1}}},
 		{"string-epoch", rpmIdentityFixtureString(1003, "0")},
 		{"wide-epoch", rpmIdentityFixtureTag{tag: 1003, kind: 5, count: 1, data: make([]byte, 8)}},
-		{"variant-release", rpmIdentityFixtureString(1002, "1.rhelpo")},
+		{"variant-release", rpmIdentityFixtureString(1002, "1.custom")},
 		{"other-release", rpmIdentityFixtureString(1002, "2")},
 		{"other-os", rpmIdentityFixtureString(1021, "freebsd")},
 		{"other-payload", rpmIdentityFixtureString(1124, "tar")},

@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"syscall"
+	"syswarden-cli/config"
 )
 
 const apkTransitionGateName = "syswarden-transition-v1"
@@ -36,11 +38,19 @@ func captureAPKNativeHooksWithGate(ctx context.Context, host string, gate *apkTr
 
 // Ordinary capture always passes nil. Only the independently reconstructed
 // terminal authority supplies its exact already-recorded moved gate observation.
-func captureAPKNativeHooksWithTerminalQuarantine(ctx context.Context, host string, gate *apkTransitionHostEntry, quarantine *apkTerminalGateQuarantine) (_ *apkNativeHookProposal, result error) {
+func captureAPKNativeHooksWithTerminalQuarantine(ctx context.Context, host string, gate *apkTransitionHostEntry, quarantine *apkTerminalGateQuarantine) (*apkNativeHookProposal, error) {
+	return captureAPKNativeHooksWithNamedGate(ctx, host, gate, quarantine, apkTransitionGateName)
+}
+
+func captureAPKNativeHooksWithNamedGate(ctx context.Context, host string, gate *apkTransitionHostEntry, quarantine *apkTerminalGateQuarantine, gateName string) (_ *apkNativeHookProposal, result error) {
+	if gateName != apkTransitionGateName && gateName != apkRemovalGateName || quarantine != nil && gateName != apkTransitionGateName {
+		return nil, errors.New("APK hook capture has no recognized gate namespace")
+	}
 	if quarantine != nil && (gate != nil || quarantine.host != host) {
 		return nil, errors.New("APK terminal quarantine observation conflicts with hook capture")
 	}
 	quarantineSeen := false
+	markerSeen := false
 	if ctx == nil {
 		return nil, errors.New("APK hook context is unavailable")
 	}
@@ -75,9 +85,9 @@ func captureAPKNativeHooksWithTerminalQuarantine(ctx context.Context, host strin
 		if err != nil {
 			return nil, err
 		}
-		names, readErr := dir.Readdirnames(4)
+		names, readErr := dir.Readdirnames(5)
 		closeErr := dir.Close()
-		if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil || len(names) > 2 {
+		if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil || len(names) > 3 {
 			return nil, errors.New("APK commit hooks require a bounded recognized inventory")
 		}
 		for _, name := range names {
@@ -85,7 +95,14 @@ func captureAPKNativeHooksWithTerminalQuarantine(ctx context.Context, host strin
 				if err := quarantine.requireNamedAbsence(root); err != nil {
 					return nil, err
 				}
-				observed, err := readAPKNativeHook(root, filepath.Join(path, name))
+				var observed apkTransitionHostEntry
+				var err error
+				if quarantine.marker != nil {
+					observed, err = readAPKObservedMarkerEntry(quarantine.marker, root, path, name)
+					observed.Path = filepath.Join(path, name)
+				} else {
+					observed, err = readAPKNativeHook(root, filepath.Join(path, name))
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -99,7 +116,7 @@ func captureAPKNativeHooksWithTerminalQuarantine(ctx context.Context, host strin
 				quarantineSeen = true
 				continue
 			}
-			if path == apkTransitionGateDirectory && name == apkTransitionGateName && gate != nil {
+			if path == apkTransitionGateDirectory && name == gateName && gate != nil {
 				observed, err := readAPKNativeHook(root, filepath.Join(path, name))
 				if err != nil {
 					return nil, err
@@ -109,6 +126,32 @@ func captureAPKNativeHooksWithTerminalQuarantine(ctx context.Context, host strin
 					return nil, errors.New("APK transition gate identity changed")
 				}
 				proposal.Entries = append(proposal.Entries, observed)
+				continue
+			}
+			if path == apkTransitionGateDirectory && strings.HasPrefix(name, config.APKHookDirectoryMarkerPrefix) {
+				if markerSeen || quarantine != nil && quarantine.marker != nil {
+					return nil, errors.New("APK hook directory contains multiple marker claims")
+				}
+				markerSeen = true
+				digest := strings.TrimPrefix(name, config.APKHookDirectoryMarkerPrefix)
+				parent, err := root.OpenRoot(path)
+				if err != nil {
+					return nil, err
+				}
+				uid, gid, err := nativeRemovalEffectiveIDs()
+				if err != nil {
+					return nil, errors.Join(err, parent.Close())
+				}
+				file, err := config.ObserveClosedAPKHookMarker(host, digest, parent, uid, gid)
+				if err != nil {
+					return nil, errors.Join(err, parent.Close())
+				}
+				info, err := file.Stat()
+				id, idErr := apkLauncherIdentity(info)
+				if err := errors.Join(err, idErr, file.Close(), parent.Close()); err != nil {
+					return nil, err
+				}
+				proposal.Entries = append(proposal.Entries, apkTransitionHostEntry{Path: filepath.Join(path, name), Identity: id})
 				continue
 			}
 			if path != apkTransitionGateDirectory || name != "syswarden-recovery" {

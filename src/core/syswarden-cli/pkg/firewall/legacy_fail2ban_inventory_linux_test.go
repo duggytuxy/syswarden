@@ -4,12 +4,15 @@ package firewall
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"syswarden-cli/internal/changeguard"
 )
 
 func fixtureLegacyFail2banInventory(t *testing.T) (string, nftPersistenceFilesystem) {
@@ -180,23 +183,30 @@ func TestLegacyFail2banInventoryRejectsUnsafeEntries(t *testing.T) {
 }
 
 func TestLegacyFail2banInventoryRechecksEarlierFilesAndDirectoryMembership(t *testing.T) {
-	for _, kind := range []string{"earlier_file", "new_file"} {
+	for _, kind := range []string{"earlier_file", "new_file", "late_hidden_file"} {
 		t.Run(kind, func(t *testing.T) {
 			root, host := fixtureLegacyFail2banInventory(t)
+			changeAt := 3
+			if kind == "late_hidden_file" {
+				// Change an earlier directory on the last file recheck.
+				changeAt = 2 * len(readLegacyFail2banInventoryFixture(t, host).sources)
+			}
 			reads := 0
 			host.afterRead = func() {
 				reads++
-				if reads != 3 {
+				if reads != changeAt {
 					return
 				}
 				path := "/filter.d/custom.d/settings.local"
 				if kind == "new_file" {
 					path = "/filter.d/custom.d/new.local"
+				} else if kind == "late_hidden_file" {
+					path = "/filter.d/custom.d/.retained.local"
 				}
 				writeNFTPersistenceFixture(t, root, legacyFail2banDirectory+path, "[Definition]\nignoreregex = changed\n")
 			}
-			if _, err := inspectLegacyFail2banInventory(host); err == nil {
-				t.Fatal("change during inventory was missed")
+			if _, err := inspectLegacyFail2banInventory(host); err == nil || reads < changeAt {
+				t.Fatal("the observed change during inventory was missed")
 			}
 		})
 	}
@@ -259,6 +269,42 @@ func TestLegacyFail2banInventoryBoundsTreeSize(t *testing.T) {
 			}
 			if _, err := inspectLegacyFail2banInventory(host); err == nil {
 				t.Fatal("unbounded configuration tree accepted")
+			}
+		})
+	}
+}
+
+func TestLegacyFail2banInventoryBatchesFileWatches(t *testing.T) {
+	for _, modify := range []bool{false, true} {
+		t.Run(fmt.Sprintf("change-%t", modify), func(t *testing.T) {
+			root, host := fixtureNFTPersistenceFilesystem(t)
+			if err := host.root.MkdirAll("etc/fail2ban/filter.d", 0700); err != nil {
+				t.Fatal(err)
+			}
+			const count = 180
+			path := func(index int) string {
+				return fmt.Sprintf("%s/filter.d/local-%03d.conf", legacyFail2banDirectory, index)
+			}
+			for index := 0; index < count; index++ {
+				writeNFTPersistenceFixture(t, root, path(index), "[Definition]\n")
+			}
+			reads := 0
+			host.afterRead = func() {
+				reads++
+				if modify && reads == 67 {
+					// The preceding file is still protected while the next file is read.
+					writeNFTPersistenceFixture(t, root, path(65), "[Definition]\n")
+				}
+			}
+			inventory, err := inspectLegacyFail2banInventory(host)
+			if modify {
+				if !errors.Is(err, changeguard.ErrChanged) {
+					t.Fatalf("previously read file changed without invalidating the watch batch: %v", err)
+				}
+				return
+			}
+			if err != nil || len(inventory.sources) != count || reads != 2*count {
+				t.Fatalf("incomplete two-pass inventory: %d files, %d reads, %v", len(inventory.sources), reads, err)
 			}
 		})
 	}

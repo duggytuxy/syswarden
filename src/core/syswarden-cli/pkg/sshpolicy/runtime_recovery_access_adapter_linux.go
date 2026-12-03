@@ -78,7 +78,7 @@ func IssueSystemdRestoredAccessChallenge(ctx context.Context, plan, recovery, en
 	if err := validateSSHRestoredAccessAdapter(ctx, plan, recovery, enrollment, true); err != nil {
 		return AccessChallengePublication{}, err
 	}
-	return issueSystemdRestoredAccessChallenge(ctx, plan, recovery, enrollment, request, lifetime, openSSHRestoredAccessSession)
+	return issueSystemdRestoredAccessChallenge(ctx, plan, recovery, enrollment, request, lifetime, openSSHMutatingRestoredAccessSession)
 }
 
 func issueSystemdRestoredAccessChallenge(ctx context.Context, plan, recovery, enrollment, request string, lifetime time.Duration, open sshRestoredAccessSessionOpen) (result AccessChallengePublication, err error) {
@@ -103,7 +103,7 @@ func RecordSystemdRestoredAccessReceipt(ctx context.Context, plan, recovery, enr
 	if err := validateSSHRestoredAccessAdapter(ctx, plan, recovery, enrollment, true); err != nil {
 		return AccessReceiptPublication{}, err
 	}
-	return recordSystemdRestoredAccessReceipt(ctx, plan, recovery, enrollment, issuance, image, receipt, openSSHRestoredAccessSession)
+	return recordSystemdRestoredAccessReceipt(ctx, plan, recovery, enrollment, issuance, image, receipt, openSSHMutatingRestoredAccessSession)
 }
 
 func recordSystemdRestoredAccessReceipt(ctx context.Context, plan, recovery, enrollment, issuance, image string, receipt []byte, open sshRestoredAccessSessionOpen) (result AccessReceiptPublication, err error) {

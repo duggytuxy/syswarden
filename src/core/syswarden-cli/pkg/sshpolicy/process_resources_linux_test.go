@@ -59,9 +59,9 @@ func TestSSHResourcesOwnAndCloseEveryDescriptor(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer r.Close()
-			files := []*os.File{r.root, r.tool.file, r.daemon.file}
+			files := []*os.File{r.root, r.tool.file, r.daemon.file, r.managerSocket}
 			if startup {
-				files = append(files, r.bus.file)
+				files = append(files, r.bus.file, r.systemSocket)
 			}
 			for _, file := range files {
 				if _, err := file.Stat(); err != nil {
@@ -117,7 +117,7 @@ func TestSSHResourcesClosePartialAcquisitions(t *testing.T) {
 }
 
 func TestSSHResourcesRefuseChangedOrClosedHelpers(t *testing.T) {
-	for _, scenario := range []string{"tool-close", "daemon-close", "bus-close", "root-close", "/usr/bin/systemctl", "/usr/bin/sshd", "/usr/bin/busctl", "/run/systemd/private", "/run/dbus/system_bus_socket"} {
+	for _, scenario := range []string{"tool-close", "daemon-close", "bus-close", "socket-close", "system-socket-close", "manager-replaced", "root-close", "/usr/bin/systemctl", "/usr/bin/sshd", "/usr/bin/busctl", "/run/systemd/private", "/run/dbus/system_bus_socket"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := sshResourcesFixture(t)
 			r, err := ownSSHProcessResources(context.Background(), sshResourcesRoot(t, f), os.Geteuid(), true)
@@ -132,6 +132,14 @@ func TestSSHResourcesRefuseChangedOrClosedHelpers(t *testing.T) {
 				err = r.daemon.file.Close()
 			case "bus-close":
 				err = r.bus.file.Close()
+			case "manager-replaced":
+				if err = os.Remove(f.path("/run/systemd/private")); err == nil {
+					sshManagerSocketFixture(t, f)
+				}
+			case "socket-close":
+				err = r.managerSocket.Close()
+			case "system-socket-close":
+				err = r.systemSocket.Close()
 			case "root-close":
 				err = r.root.Close()
 			default:

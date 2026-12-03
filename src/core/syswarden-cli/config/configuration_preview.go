@@ -89,19 +89,21 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 		add("Firewall backend", "Keep mode preserves the selected host firewall authority; product overlays still require compatibility and ownership checks.")
 	}
 	switch c.Network.Blocklists.ListChoice {
-	case "1":
-		add("Threat lists", "Standard Data-Shield lists are selected. Activation or refresh can download data and change product block sets.")
-	case "2":
-		add("Threat lists", "Critical Data-Shield lists are selected. Activation or refresh can download data and change product block sets.")
-	case "3":
-		add("Threat lists", "Custom feeds are selected. Review both address families, HTTPS sources and expected hashes in TOML before activation.")
-	default:
-		add("Threat lists", "No managed threat list is selected. Existing owned feed state may need reconciliation; persistent administrator entries are a separate policy.")
+	case ThreatListStandard:
+		add("Threat lists", "Standard Data-Shield is selected. Activation or refresh can download the IPv4 list, verify mirror quorum and update product block sets.")
+	case ThreatListCustom:
+		add("Threat lists", "Custom feeds are selected. Each selected address family uses its configured HTTPS source and expected SHA-256 digest.")
+	case ThreatListNone:
+		add("Threat lists", "No managed threat list is selected. Activation can reconcile previously owned feed state. Persistent administrator entries have a separate policy.")
 	}
 	if c.Network.Blocklists.UseSpamhaus {
-		add("Additional feeds", "The additional Spamhaus feed is selected; it can add remote downloads and product block entries.")
+		add("Additional feeds", "The selected Spamhaus ASN source is non-authoritative. Install and refresh skip downloading or applying this source; existing operator-provisioned files remain unchanged. This selection does not select a feed refresh schedule.")
 	}
-	add("Scheduling and services", "Install/reload can reconcile product feed scheduling and service state even with no threat list selected. Reload normally restarts the core; suppressing that restart does not suppress other host changes.")
+	if !feedRefreshSelection(c.Core.InstallProfile, c.Network.Blocklists.ListChoice, c.Security.L2.LanMode) {
+		add("Scheduling and services", "Remote threat-list refresh is unselected or suppressed by LAN mode in the new profile. Activation creates no feed refresh schedule and retires only a verified owned feed entry, preserving HA and unrelated schedules. A legacy root entry requires separate recovery. Reload normally restarts the core.")
+	} else {
+		add("Scheduling and services", "Selected remote sources or retained historical policy require product feed refresh. Install/reload reconcile that schedule and service state. Reload normally restarts the core; suppressing that restart does not suppress other host changes.")
+	}
 	if c.Network.Geo.Enabled || c.Network.ASN.Enabled {
 		add("GeoIP and ASN", "Selected geographic or ASN policy changes address-based filtering. Allow selections are restrictive and need nonempty validated IPv4 and IPv6 populations; this preview does not resolve those populations.")
 	}
@@ -121,7 +123,7 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 		add("Detection", detail)
 	}
 	if c.WAAP.LogBridgeEnabled {
-		add("WAF log bridge", "The selected bridge can change owned rsyslog configuration and service state to forward configured application logs. Review trusted producers and local log access.")
+		add("WAF log bridge", "The selected bridge can change owned rsyslog configuration and service state to forward configured application logs. Only explicit exact file-producer grants or kernel-authenticated syslog producer grants can authorize detection effects. Root-owned aggregate files, tags and raw relayed messages are insufficient. Review trusted producers and local log access.")
 	} else {
 		add("WAF log bridge", "The bridge is not selected. Activation can retire verified owned bridge configuration and reload rsyslog while preserving unrelated logging.")
 	}
@@ -147,7 +149,7 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 		add("HA synchronization", "Synchronization is not selected. Activation can remove the product synchronization schedule; independently managed peers and protection remain separate.")
 	}
 	if c.Integrations.BunkerWeb.Enabled {
-		add("BunkerWeb", "The selected integration remains independent from native HA. Its settings, source ownership, expiry and synchronization need separate verification; selection does not transfer ownership of BunkerWeb policy to SysWarden.")
+		add("BunkerWeb", "The selected integration remains independent from native HA. Its settings, source ownership, expiry and synchronization need separate verification; selection does not transfer ownership of BunkerWeb policy to SYSwarden.")
 	}
 	switch c.SSH.Hardening {
 	case "forwarding":

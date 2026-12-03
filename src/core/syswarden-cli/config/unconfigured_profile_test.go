@@ -135,7 +135,7 @@ func TestUnconfiguredPublicationRetainsCompleteAdministratorPolicyAndHistoricalM
 	if err := EnsureDefaults(root); err != nil {
 		t.Fatal(err)
 	}
-	override := "[network.blocklists]\nlist_choice='2'\n[waap]\nenabled=true\n"
+	override := "[network.blocklists]\nselector_version=2\nlist_choice='2'\ncustom_url='https://fixture.invalid/list'\ncustom_hash='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n[waap]\nenabled=true\n"
 	if err := os.WriteFile(filepath.Join(root, "modules/99-user.toml"), []byte(override), 0600); err != nil {
 		t.Fatal(err)
 	}

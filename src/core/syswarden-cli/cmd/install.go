@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -16,12 +17,19 @@ import (
 
 var preflightLegacyWireGuardForInstall = network.PreflightLegacyWireGuardConflict
 
+type standaloneCronWriterPrepared struct{}
+
 var installCmd = &cobra.Command{
 	Use:   "install",
-	Short: "Install SYSWARDEN and configure security modules",
-	Long:  "Installs the selected firewall services and feed scheduler. Fresh packages stage an unconfigured profile without activating lists or services. SSH, CIS and OS hardening require a separate explicit configuration operation.",
+	Short: "Install SYSwarden and configure security modules",
+	Long:  "Installs the selected firewall services and feed scheduler. Fresh packages stage an inactive profile. If the standalone scheduling file is missing, review and approve its creation first, then run install again to review runtime activation. SSH, CIS and OS hardening require a separate configuration operation.",
 	RunE: func(cmd *cobra.Command, args []string) (result error) {
-		defer func() { recordConfigurationActivationFailure(cmd, result) }()
+		defer func() { result = closeConfigurationActivation(cmd, result) }()
+		if ctx := cmd.Context(); ctx != nil && ctx.Value(standaloneCronWriterPrepared{}) == true {
+			cmd.SetContext(context.WithValue(ctx, standaloneCronWriterPrepared{}, false))
+			fmt.Fprintln(cmd.OutOrStdout(), "Created the approved private scheduling asset. Run 'syswarden install' again to review the runtime activation plan.")
+			return nil
+		}
 		if err := preflightWireGuardPolicyTransition(); err != nil {
 			return fmt.Errorf("WireGuard policy transition requires recovery before lifecycle mutation: %w", err)
 		}
@@ -29,7 +37,7 @@ var installCmd = &cobra.Command{
 			if err := stageFreshNativeConfiguration("/etc/syswarden/config"); err != nil {
 				return installStageError("fresh package configuration staging failed", err)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "[INFO] Package installed without activating lists, modules, hardening, services or firewall rules. Configure TOML with 'syswarden config', run 'syswarden config validate', then explicitly run 'syswarden install' when ready.")
+			fmt.Fprintln(cmd.OutOrStdout(), "[INFO] Package installed without activating lists, modules, hardening, services or firewall rules. Configure TOML with 'syswarden config', run 'syswarden config validate', then use 'syswarden config activate' to review and explicitly approve the selected effects.")
 			return nil
 		}
 		plan := nativeServicePlanForInstall(cmd)
@@ -40,7 +48,7 @@ var installCmd = &cobra.Command{
 		if err := plan.Revalidate(); err != nil {
 			return installStageError("native service state changed before installation", err)
 		}
-		fmt.Printf("[SYSWARDEN] Starting %s Installation Pipeline...\n", system.Version)
+		fmt.Printf("[SYSwarden] Starting %s Installation Pipeline...\n", system.Version)
 		if err := preflightSystemdFirewallOrderingForInstall(); err != nil {
 			return installStageError("systemd firewall ordering preflight failed before host mutation", err)
 		}
@@ -118,7 +126,7 @@ var installCmd = &cobra.Command{
 		for _, line := range config.ModulePlan(config.GlobalConfig) {
 			fmt.Println("[PLAN] " + line)
 		}
-		if err := installDependenciesForInstall(); err != nil {
+		if err := prepareDependenciesForInstall(cmd); err != nil {
 			return installStageError("dependency installation failed", err)
 		}
 		if err := recoverPendingWireGuardForwardingForInstall(); err != nil {
@@ -159,7 +167,7 @@ var installCmd = &cobra.Command{
 		}
 
 		// Phase 2: Firewall Orchestration
-		fmt.Println("[SYSWARDEN] Starting Firewall Engine...")
+		fmt.Println("[SYSwarden] Starting Firewall Engine...")
 
 		if err := plan.Revalidate(); err != nil {
 			return installStageError("native service state changed before firewall mutation", err)
@@ -176,11 +184,11 @@ var installCmd = &cobra.Command{
 		}
 
 		if err := applyPoliciesForInstall(); err != nil {
-			return installStageError("failed to apply SYSWARDEN overlay rules", err)
+			return installStageError("failed to apply SYSwarden overlay rules", err)
 		}
 
 		// Phase 3: External Integrations & Log Bridges
-		fmt.Println("[SYSWARDEN] Starting Integrations & Log Bridges...")
+		fmt.Println("[SYSwarden] Starting Integrations & Log Bridges...")
 		if err := setupRsyslogIntegrationsForInstall(); err != nil {
 			return err
 		}
@@ -195,7 +203,7 @@ var installCmd = &cobra.Command{
 		}
 
 		// Phase 2.5: Private Network & HA (Wave 2 of Grand Purge)
-		fmt.Println("[SYSWARDEN] Starting Private Network & HA Cluster...")
+		fmt.Println("[SYSwarden] Starting Private Network & HA Cluster...")
 		if err := setupWireGuardWithoutQualificationEgress(); err != nil {
 			return installStageError("WireGuard setup failed", err)
 		}
@@ -204,18 +212,18 @@ var installCmd = &cobra.Command{
 		}
 
 		// Phase 5: Deployment Orchestration
-		fmt.Println("[SYSWARDEN] Starting Systemd Orchestration...")
+		fmt.Println("[SYSwarden] Starting Systemd Orchestration...")
 		if err := system.SetupServiceWithInstallation(plan); err != nil {
 			return installStageError("service setup failed", err)
 		}
-		if err := removeExactLegacyCompletionAfterInstall(); err != nil {
+		if err := reconcileLegacyCompletionAfterInstall(cmd); err != nil {
 			return installStageError("legacy shell completion reconciliation failed", err)
 		}
 
 		if err := markConfigurationActivationApplied(cmd); err != nil {
 			return installStageError("record successful activation", err)
 		}
-		fmt.Println("[SYSWARDEN] v4.10.4 installation operations completed; final qualification remains separate.")
+		fmt.Printf("[SYSwarden] %s installation operations completed; final qualification remains separate.\n", system.Version)
 		return nil
 	},
 }
@@ -235,7 +243,18 @@ func nativeServicePlanForInstall(cmd *cobra.Command) *system.NativeServiceInstal
 var installConfigPreflight = prepareInstallConfiguration
 var preflightSystemdFirewallOrderingForInstall = system.PreflightSystemdFirewallOrdering
 var installDependenciesForInstall = system.InstallDependencies
-var removeExactLegacyCompletionAfterInstall = integration.RemoveExactLegacyBashCompletion
+
+func reconcileLegacyCompletionAfterInstall(cmd *cobra.Command) error {
+	execution := configurationActivationExecution(cmd)
+	if execution == nil || execution.command != cmd || execution.operation != "install" || execution.phase != activationApplying || execution.completion == nil {
+		return errors.New("missing reviewed legacy Bash completion installation effect")
+	}
+	if err := revalidateConfigurationActivation(cmd); err != nil {
+		return err
+	}
+	return applyActivationLegacyCompletion(*execution.completion, execution.completionPlan, execution.completionPlanSHA, func() error { return revalidateConfigurationActivation(cmd) })
+}
+
 var quarantineLegacyDynamicBanIntervals = firewall.QuarantineLegacyDynamicBanIntervals
 var restartCoreServiceForInstall = restartCoreService
 var setupSIEMForInstall = integration.SetupSIEM
@@ -251,9 +270,9 @@ var recoverPendingWireGuardForwardingForInstall = network.RecoverPendingWireGuar
 var recoverPendingWireGuardForInstall = network.RecoverPendingWireguardState
 var preflightWireGuardForInstall = network.PreflightWireguard
 var setupWireGuardForInstall = network.SetupWireguard
-var applyPoliciesForInstall = firewall.ApplyPolicies
+var applyPoliciesForInstall = firewall.ApplyPoliciesAndRetireUnselectedFeeds
 var hostCronSchedulingPreflight = func(haEnabled bool) error {
-	_, err := system.PreflightRuntimeCronScheduling(haEnabled)
+	_, err := system.PreflightRuntimeSelectedCronScheduling(config.FeedRefreshSelected(config.GlobalConfig), haEnabled)
 	return err
 }
 
@@ -362,21 +381,18 @@ func setupWireGuardWithoutQualificationEgress() error {
 }
 
 func prepareNetworkIntelligenceForInstall() error {
-	if config.GlobalConfig == nil {
-		return installStageError("network intelligence configuration is unavailable", errors.New("global configuration is nil"))
-	}
-	mirrorURL := config.GlobalConfig.CustomURL
-	if mirrorURL == "" && config.GlobalConfig.ListChoice != "3" {
-		mirrorURL = "https://codeberg.org/"
+	selection, err := network.ConfiguredThreatIntelSelection()
+	if err != nil {
+		return installStageError("network intelligence configuration is unavailable", err)
 	}
 	if system.OfflineQualificationOperation() {
-		fmt.Println("[SYSWARDEN] Attesting existing Network Intelligence feeds without network access...")
+		fmt.Println("[SYSwarden] Attesting existing Network Intelligence feeds without network access...")
 		if err := attestOfflineQualificationFeedsForInstall(
-			mirrorURL,
-			config.GlobalConfig.CustomURLIPv6,
-			config.GlobalConfig.CustomHash,
-			config.GlobalConfig.CustomHashIPv6,
-			config.GlobalConfig.ListChoice,
+			selection.CustomURL,
+			selection.CustomURLIPv6,
+			selection.CustomHash,
+			selection.CustomHashIPv6,
+			selection.ListChoice,
 			config.GlobalConfig.GeoCodes,
 			config.GlobalConfig.GeoAllowed,
 			config.GlobalConfig.LANMode,
@@ -389,13 +405,13 @@ func prepareNetworkIntelligenceForInstall() error {
 	// Feed availability is established by verified downloads and quorum.
 	// A provider homepage HEAD probe does not attest an actual feed.
 	// Phase 2: Network Intelligence
-	fmt.Println("[SYSWARDEN] Starting Network Intelligence Downloader...")
+	fmt.Println("[SYSwarden] Starting Network Intelligence Downloader...")
 	if err := downloadFeedsForInstall(
-		mirrorURL,
-		config.GlobalConfig.CustomURLIPv6,
-		config.GlobalConfig.CustomHash,
-		config.GlobalConfig.CustomHashIPv6,
-		config.GlobalConfig.ListChoice,
+		selection.CustomURL,
+		selection.CustomURLIPv6,
+		selection.CustomHash,
+		selection.CustomHashIPv6,
+		selection.ListChoice,
 		config.GlobalConfig.GeoCodes,
 		config.GlobalConfig.ASNList,
 		config.GlobalConfig.GeoAllowed,
@@ -529,4 +545,13 @@ var preflightModuleDependencies = func() error {
 		return err
 	}
 	return integration.PreflightWazuh()
+}
+
+var attestBaseDependenciesForActivation = system.AttestBaseDependenciesForActivation
+
+func prepareDependenciesForInstall(cmd *cobra.Command) error {
+	if cmd != nil && cmd.CommandPath() == "syswarden config activate" {
+		return attestBaseDependenciesForActivation(cmd.Context())
+	}
+	return installDependenciesForInstall()
 }

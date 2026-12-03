@@ -52,7 +52,7 @@ func recheckSSHAccessEvidence(a *sshActivationAssessment) error {
 	if err != nil || !reflect.DeepEqual(current, a.owned.inventory) {
 		return errors.Join(ErrInventoryChanged, err)
 	}
-	records, err := observeSSHIssuedRecordMembership(a.owned.journal, true, a.evidence != nil, a.issuance != nil)
+	records, err := observeSSHAcceptedRecordMembership(a.owned.journal, true, a.evidence != nil, a.issuance != nil, a.observation != nil, a.acceptance != nil)
 	if err != nil || records[sshActivationIntentName] != sshImageDigest(a.intent) {
 		return errors.Join(ErrInventoryChanged, err)
 	}
@@ -62,6 +62,14 @@ func recheckSSHAccessEvidence(a *sshActivationAssessment) error {
 	if a.issuance != nil && records[sshAccessIssuanceName] != sshImageDigest(*a.issuance) {
 		return ErrInventoryChanged
 	}
+	if a.observation != nil && records[sshActivationObservationName] != sshImageDigest(*a.observation) {
+		return ErrInventoryChanged
+	}
+	if a.acceptance != nil && records[sshActivationAcceptedName] != sshImageDigest(*a.acceptance) {
+		return ErrInventoryChanged
+	}
+	delete(records, sshActivationAcceptedName)
+	delete(records, sshActivationObservationName)
 	delete(records, sshAccessIssuanceName)
 	delete(records, sshAccessEvidenceName)
 	delete(records, sshActivationIntentName)

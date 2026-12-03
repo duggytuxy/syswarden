@@ -65,3 +65,28 @@ func TestSecureRegularFileReadRejectsSameSizeMutationWithRestoredMtime_SW_OPPOL_
 		t.Fatalf("same-size concurrent mutation error = %v, want changed-while-reading refusal", err)
 	}
 }
+
+func TestSecureRegularFileConfirmsFinalReadChunk(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const name = "snapshot.toml"
+	content := []byte(strings.Repeat("a", 70*1024))
+	if err := root.WriteFile(name, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if !confirmedConfigRead(file, content) || !confirmedConfigRead(file, nil) {
+		t.Fatal("unchanged file span was rejected")
+	}
+	content[len(content)-1] = 'b'
+	if confirmedConfigRead(file, content) {
+		t.Fatal("changed last byte of multipart read was accepted")
+	}
+}

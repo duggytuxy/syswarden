@@ -1,4 +1,4 @@
-# SysWarden v5 foundation
+# SYSwarden v5 foundation
 
 Status: initial reviewable foundation, started on October 12, 2026 at the
 owner's request. These design documents do not implement v5 or establish its
@@ -13,10 +13,28 @@ The [minimal native installation contract](MINIMAL_NATIVE_INSTALL.md) tracks
 issue #422, mandatory platform dependencies and preservation during updates.
 The [configuration lifecycle guide](CONFIGURATION_LIFECYCLE.md) distinguishes
 current TOML editing and validation from activation, removal and owned recovery.
-The [managed feed source contract](FEED_SOURCES.md) retires the additional OSINT
-supplement from standard and critical lists while keeping Data-Shield validation.
+The [managed feed source contract](FEED_SOURCES.md) covers Standard Data-Shield,
+pinned Custom feeds, No lists and replacement of a historical Critical selection.
+
+## Release assurance decision, November 4, 2026
+
+The owner has adopted **IVV (Integration, Verification and Validation)** for
+v5.00.0 and every future release, including generation changes. Financial
+constraints make a separate full qualification campaign unsustainable. The
+[release validation policy](../maintainers/RELEASE_VALIDATION_POLICY.md) replaces
+the earlier IVVQ requirement prospectively. This is a change in the required
+assurance claim, not a completed validation or a v5 release announcement.
+
+Retain security, regression, native lifecycle, migration and recovery checks
+selected by documented change impact and supported claims. A missing required
+check remains incomplete. Record exclusions and untested profiles explicitly.
+Do not relabel historical evidence or promise coverage beyond the tested scope.
 
 ## Release change traceability
+
+The [development changelog](changelog.md) records the work in progress. At
+the v5.00.0 source version transition, integrate its verified changes into
+the repository changelog and keep the published release history intact.
 
 The v5.00.0 entry in `changelog.md` must reference every GitHub issue that
 contributed to the release, including closed issues. Reconcile the milestone
@@ -25,7 +43,7 @@ issues outside the current milestone are not silently omitted. Link each issue
 to the verified change it supports, distinguish delivered behavior from deferred
 work, and do not treat issue closure as release acceptance. Keep confidential
 operational feedback, reporter identities and private evidence out of this
-public record. Final publication remains subject to the v5.00.0 IVVQ contract.
+public record. Final publication remains subject to the v5.00.0 IVV contract.
 
 ## Review order
 
@@ -190,7 +208,7 @@ recorded evidence satisfy every remaining acceptance criterion of that issue.
 Do not close a work package merely because an intermediate PR merged.
 
 Record the merged commit and remaining work in the relevant issue. Keep
-runtime implementation, local tests, native IVV and full v5 Upgrade IVVQ
+runtime implementation, local tests, native IVV and release IVV
 acceptance distinct. Preserve the published v4 tags, evidence and change
 records. Version transitions follow the existing reviewed release process.
 
@@ -405,7 +423,7 @@ deterministic resolver for the three node percentage formulas. Exact membership
 deduplication preserves missing/stale nodes, rejects scope or epoch mismatches and
 retains conflicting assessments as unknown with their evidence. The immutable
 private manifest binds the same scope, membership, policy and measurement instant.
-Producer authentication, policy evaluation, consumer integration and native IVVQ
+Producer authentication, policy evaluation, consumer integration and native IVV
 remain open; the 500-node fixture is simulation only. BunkerWeb stays independent.
 
 The [bounded core process log sink](CORE_PROCESS_LOG_RETENTION.md) adds independent
@@ -422,12 +440,12 @@ The [complete authorized node-state inventory](NODE_STATE_INVENTORY.md) now
 retains missing and stale members without inventing current reachability or
 protection. Its bound manifest, source quality, resource limits and synthetic
 500-node outage cases are component evidence; consumer integration, enrollment
-and native v5.00.0 IVVQ acceptance remain open.
+and native v5.00.0 IVV acceptance remain open.
 
 [Population-bound node rate reports](NODE_RATE_REPORTS.md) now connect resolved
 node populations to the existing codec and percentage projection. Exact basis,
 manifest, partition and current report checks prevent cross-population reuse.
-Authenticated producers, consumer wiring and native IVVQ remain open.
+Authenticated producers, consumer wiring and native IVV remain open.
 
 The SSH sequence also includes [signed controller observations and protected
 read-only appraisal](SSH_CONTROLLER_RECEIPTS.md). Expiring independent challenge

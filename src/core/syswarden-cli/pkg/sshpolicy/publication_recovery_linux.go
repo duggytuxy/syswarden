@@ -35,7 +35,9 @@ func inspectSSHPublication(journal *sshJournal) (sshPublicationPosition, error) 
 	if err := journal.requireNoRollbackRecords(); err != nil {
 		return sshPublicationPosition{}, err
 	}
-	return matchSSHPublication(journal, prepared, current)
+	// Only this inspection can compare a live observation using an old
+	// sealed schema. A legacy plan cannot begin a new rollback.
+	return matchSSHPublication(journal, prepared, current.forHistoricalRead(prepared, true))
 }
 
 // Validate immutable publication history against an explicitly supplied

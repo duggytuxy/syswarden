@@ -1,7 +1,7 @@
 // Package geoip exposes the release-bound country allocation snapshot embedded
-// in the SysWarden CLI. The snapshot is generated from an exact, digest-pinned
+// in the SYSwarden CLI. The snapshot is generated from an exact, digest-pinned
 // ipverse/country-ip-blocks commit archive published under CC0-1.0 and is
-// validated again at runtime. An official signed SysWarden release authenticates
+// validated again at runtime. An official signed SYSwarden release authenticates
 // the binary and therefore the exact embedded snapshot bytes.
 package geoip
 

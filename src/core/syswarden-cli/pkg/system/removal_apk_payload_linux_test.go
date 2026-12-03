@@ -56,6 +56,47 @@ func TestAPKRecoveryCopySurvivesPayloadEraseAndReusesExactBackup(t *testing.T) {
 	}
 }
 
+func TestAPKRecoveryReuseRequiresOriginalBackupName(t *testing.T) {
+	base, root, expected := standalonePayloadFixture(t)
+	source, backups := filepath.Join(base, "syswarden"), filepath.Join(base, "backups")
+	path, err := preserveAPKPayload(source, backups, expected, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := filepath.Rel(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := root.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retained = "reviewed-backup"
+	var replacement os.FileInfo
+	changeName := func() {
+		if err := root.Rename(name, retained); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Mkdir(name, 0750); err != nil {
+			t.Fatal(err)
+		}
+		replacement, err = root.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := preserveAPKPayload(source, backups, expected, changeName)
+	if err == nil || got != "" || !strings.Contains(err.Error(), path) {
+		t.Fatalf("changed backup name returned %q, %v", got, err)
+	}
+	for entry, want := range map[string]os.FileInfo{retained: original, name: replacement} {
+		info, err := root.Stat(entry)
+		if err != nil || want == nil || !os.SameFile(info, want) {
+			t.Fatalf("backup review did not preserve %s: %v", entry, err)
+		}
+	}
+}
+
 func TestAPKRecoveryRefusesUnsafeInputsAndNeverOverwritesBackup(t *testing.T) {
 	for _, scenario := range []string{"changed-source", "source-symlink", "source-hardlink", "missing-binding", "unsafe-parent", "backup-symlink", "backup-changed", "source-raced", "parent-raced", "existing-extra"} {
 		t.Run(scenario, func(t *testing.T) {

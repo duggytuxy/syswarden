@@ -418,3 +418,36 @@ func TestRemoveExactCISHardeningPoliciesForRemovalPropagatesRenameFailure(t *tes
 		t.Fatalf("policy was not preserved after rename failure: %v", err)
 	}
 }
+
+func TestCISRemovalKeepsLaterPolicyIdentityAcrossPlan(t *testing.T) {
+	host := hardeningTestHost(t, hardeningExecutor{})
+	first := writeCISRemovalFixture(t, host, cisFilesystemPolicyPath, []byte(cisFilesystemPolicy), 0600)
+	next := writeCISRemovalFixture(t, host, cisNetworkPolicyPath, []byte(cisNetworkPolicy), 0600)
+	var replacement fs.FileInfo
+	rename := func(oldDir int, oldName string, newDir int, newName string, flags uint) error {
+		if oldName == filepath.Base(first) && replacement == nil {
+			if err := os.Remove(next); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeHardeningFixtureFile(next, []byte(cisNetworkPolicy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			replacement, err = os.Lstat(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return unix.Renameat2(oldDir, oldName, newDir, newName, flags)
+	}
+	if err := removeExactCISHardeningPoliciesForRemovalOn(host, rename); err == nil {
+		t.Fatal("accepted a replacement for the second reviewed policy")
+	}
+	retained, err := os.Lstat(next)
+	if err != nil || replacement == nil || !os.SameFile(replacement, retained) {
+		t.Fatal("lost the administrator's replacement", err)
+	}
+	if _, err := os.Lstat(first); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("the first policy removal did not complete", err)
+	}
+}

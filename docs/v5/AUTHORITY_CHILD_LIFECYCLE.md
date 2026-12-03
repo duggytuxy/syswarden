@@ -95,6 +95,6 @@ This component does not install a signal handler or supervisor executable, forwa
 service-manager signals, notify systemd, provision accounts, constrain the resident
 supervisor, approve dynamic dependencies or implement restart/recovery policy.
 Those integrations, native OS isolation/IVV, human MFA and audit providers, fleet
-enrollment and full v5 Upgrade IVVQ remain open. BunkerWeb's independent API,
+enrollment and release IVV remain open. BunkerWeb's independent API,
 source-owned temporary bans, expiry, retries and HA acquire no dashboard or
 supervisor dependency.

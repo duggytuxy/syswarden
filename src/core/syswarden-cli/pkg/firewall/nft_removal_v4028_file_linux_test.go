@@ -157,11 +157,11 @@ func TestNFTV4028FileLiveFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		part := document.tables[0]
-		if _, err := inspectNFTNetdevTemplateTopology([]byte(fixture.source[part.start:part.end]), nft(nil, "-t", "-j", "list", "table", "netdev", "syswarden_hw_drop")); err != nil {
+		if _, err := inspectNFTNetdevTemplateTopology([]byte(fixture.source[part.start:part.end]), fixtureNFTTableObservation(t, nft, "netdev", "syswarden_hw_drop", true)); err != nil {
 			t.Fatal(err)
 		}
 		part = document.tables[1]
-		if _, err := inspectNFTInetTemplateTopology([]byte(fixture.source[part.start:part.end]), nft(nil, "-t", "-j", "list", "table", "inet", "syswarden"), fixture.input.Inet); err != nil {
+		if _, err := inspectNFTInetTemplateTopology([]byte(fixture.source[part.start:part.end]), fixtureNFTTableObservation(t, nft, "inet", "syswarden", true), fixture.input.Inet); err != nil {
 			t.Fatal(err)
 		}
 		if fixture.input.ARP {

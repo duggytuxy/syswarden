@@ -1,6 +1,7 @@
 """Protected producer provenance, environment and non-transfer regressions."""
 import copy
 import unittest
+from scripts.ci import release_ivv_test_fixtures as fixture
 from scripts.ci import release_ivv_producer as producer
 
 
@@ -12,18 +13,18 @@ class ProtectedProducerTests(unittest.TestCase):
             GITHUB_ACTOR='duggytuxy',GITHUB_TRIGGERING_ACTOR='duggytuxy',
             GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_REF='refs/heads/main',
             GITHUB_SHA=sha,GITHUB_WORKFLOW_SHA=sha,GITHUB_RUN_ATTEMPT='1',GITHUB_RUN_ID='123',
-            GITHUB_WORKFLOW_REF='duggytuxy/syswarden/.github/workflows/release-ivv.yml@refs/heads/main',
+            GITHUB_WORKFLOW_REF='duggytuxy/syswarden/'+fixture.WORKFLOW+'@refs/heads/main',
             RUNNER_ENVIRONMENT='self-hosted',RUNNER_OS='Linux',RUNNER_ARCH='X64')
 
     def test_exact_owner_context(self):
         sha,env=self.context()
-        self.assertEqual(producer.verify_context(env,sha)['workflow_run_id'],123)
+        self.assertEqual(producer.verify_context(env,sha,fixture.WORKFLOW)['workflow_run_id'],123)
         for key,value in [('GITHUB_SHA','b'*40),('GITHUB_WORKFLOW_SHA','b'*40),
             ('GITHUB_RUN_ATTEMPT','2'),('GITHUB_RUN_ID','0123'),('GITHUB_ACTOR','other'),
             ('GITHUB_EVENT_NAME','pull_request'),('GITHUB_REF','refs/tags/v4.10.0'),
             ('RUNNER_ENVIRONMENT','github-hosted'),('GITHUB_REPOSITORY_ID','12')]:
             with self.subTest(key=key),self.assertRaises(producer.frozen.PlanError):
-                producer.verify_context(dict(env,**{key:value}),sha)
+                producer.verify_context(dict(env,**{key:value}),sha,fixture.WORKFLOW)
 
     def test_exact_environment_rejects_bypass_or_extra_access(self):
         env=dict(name=producer.ENVIRONMENT,can_admins_bypass=False,

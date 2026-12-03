@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strings"
 	"testing"
 )
 
@@ -56,7 +57,10 @@ func TestNFTRemovalMetadataRetiresLastAndResumesInterruptedReceipt(t *testing.T)
 					if err != nil {
 						t.Fatal("fresh invocation could not resume", err)
 					}
-					if err := resumed.retire(ctx, runner, defaultLegacyRetirementFileOps()); err != nil {
+					if err := resumed.retireRuntime(ctx, runner, defaultLegacyRetirementFileOps()); err != nil {
+						t.Fatal("firewall runtime retirement failed to resume", err)
+					}
+					if err := resumed.retireMetadata(ctx, runner, defaultLegacyRetirementFileOps()); err != nil {
 						t.Fatal("complete firewall coordinator failed to resume", err)
 					}
 				}
@@ -82,6 +86,42 @@ func TestNFTRemovalMetadataRetiresLastAndResumesInterruptedReceipt(t *testing.T)
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestNFTRemovalMetadataRequiresOriginalProgressGeneration(t *testing.T) {
+	session := fixtureNFTRemovalSession(t, "include")
+	ctx := t.Context()
+	ops := defaultLegacyRetirementFileOps()
+	if err := applyNFTOwnedRemovalSources(session.host, session.plan, session.guard(ctx), ops); err != nil {
+		t.Fatal(err)
+	}
+	if session.progress == nil {
+		t.Fatal("source retirement did not bind the progress generation")
+	}
+	resumed, err := prepareNFTRemovalSession(ctx, session.host, session.producers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Set up a distinct private file with identical canonical content.
+	name := strings.TrimPrefix(nftRemovalProgressPath, "/")
+	root := session.host.root
+	if err := root.WriteFile(name+".fixture", session.progress.content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Rename(name+".fixture", name); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []*nftRemovalSession{session, resumed} {
+		err := candidate.retireMetadata(ctx, &nftRemovalFixtureRunner{}, ops)
+		if err == nil || !strings.Contains(err.Error(), "progress generation changed") {
+			t.Fatalf("different progress generation admitted: %v", err)
+		}
+	}
+	for _, path := range []string{nftRemovalProgressPath, nftStateDirectory + "/" + nftPolicyOwnershipName} {
+		if _, err := session.host.snapshot(path); err != nil {
+			t.Fatalf("metadata moved on refusal: %v", err)
 		}
 	}
 }

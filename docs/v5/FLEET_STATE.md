@@ -3,7 +3,7 @@
 Status: inactive read-model composition for #224, #233 and #315. Stable remains
 v4.10.4. This joins the [fleet context](FLEET_CONTEXT.md) with the
 [complete node-state inventory](NODE_STATE_INVENTORY.md). It does not activate
-a dashboard, remote ingestion, enrollment or final v5.00.0 IVVQ acceptance.
+a dashboard, remote ingestion, enrollment or final v5.00.0 IVV acceptance.
 
 The [node percentage adapter](FLEET_NODE_RATES.md) binds independent eligibility
 and assessments to one exact selection of this state, retaining nonresponders.
@@ -97,5 +97,5 @@ contract regressions remain required.
 
 This is a shared library read model. Consumer wiring, enrollment, authenticated
 ingestion, field RBAC, operational UI, percentage KPIs, exports, native lifecycle
-and final v5.00.0 IVVQ remain open. BunkerWeb's API, authentication, TTL, source
+and final v5.00.0 IVV remain open. BunkerWeb's API, authentication, TTL, source
 ownership, retries, HA and withdrawal checks remain independent of this model.

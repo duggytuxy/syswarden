@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove SysWarden nftables contracts in an isolated network namespace.
+"""Prove SYSwarden nftables contracts in an isolated network namespace.
 
 This laboratory never applies rules to the host namespace. It also proves that
 the historical 236379 regression is rejected before any ruleset mutation, then

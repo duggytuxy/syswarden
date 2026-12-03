@@ -1,14 +1,23 @@
 package cmd
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"syswarden-cli/config"
 	"syswarden-cli/pkg/integration"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // Pipeline tests supply package authority independently of the developer host.
 func init() {
+	checkAppliedCompletionForRemoval = func() (bool, error) { return false, nil }
+	preflightSSHPolicyForRemoval = func() error { return nil }
+	retireSSHPolicyEvidenceForRemoval = func() error { return nil }
 	preflightUninstall = func() error { return nil }
 	preflightHistoricalFail2banForRemoval = func() error { return nil }
 	preflightAdministratorPolicyForRemoval = func() error { return nil }
@@ -33,7 +42,7 @@ func TestUninstallRefusesBeforeHostMutationWhenServicePreparationFails_SW2_FWBAC
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousRemoveServices := removePreparedServiceArtifacts
 	previousRemoveRuntimeLock := removePreparedFirewallRuntimeLock
@@ -45,7 +54,7 @@ func TestUninstallRefusesBeforeHostMutationWhenServicePreparationFails_SW2_FWBAC
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		removePreparedServiceArtifacts = previousRemoveServices
 		removePreparedFirewallRuntimeLock = previousRemoveRuntimeLock
@@ -61,7 +70,7 @@ func TestUninstallRefusesBeforeHostMutationWhenServicePreparationFails_SW2_FWBAC
 	removeOwnedCronStateForRemoval = func() error { cronCalls++; return nil }
 	prepareFirewallStateForRemoval = func() error { return sentinel }
 	removeOwnedWireGuardStateForRemoval = func() error { wireGuardCalls++; return nil }
-	cleanupFirewallStateForRemoval = func() error {
+	cleanupFirewallStateForRemoval = func(context.Context) error {
 		cleanupCalls++
 		return nil
 	}
@@ -115,7 +124,7 @@ func TestUninstallRefusesBeforeServiceOrFirewallMutationWhenTombstonePublication
 	removeOwnedCronStateForRemoval = func() error { return nil }
 	prepareFirewallStateForRemoval = func() error { prepareCalls++; return nil }
 	removeOwnedWireGuardStateForRemoval = func() error { wireGuardCalls++; return nil }
-	cleanupFirewallStateForRemoval = func() error { cleanupCalls++; return nil }
+	cleanupFirewallStateForRemoval = func(context.Context) error { cleanupCalls++; return nil }
 	removePreparedServiceArtifacts = func() error { return nil }
 	removePreparedFirewallRuntimeLock = func() error { return nil }
 	uninstallHostSystem = func() error { uninstallCalls++; return nil }
@@ -154,7 +163,7 @@ func TestUninstallRefusesBeforeHostMutationWhenFirewallCleanupFails_SW2_FWBACKEN
 	removeOwnedCronStateForRemoval = func() error { return nil }
 	prepareFirewallStateForRemoval = func() error { return nil }
 	removeOwnedWireGuardStateForRemoval = func() error { return nil }
-	cleanupFirewallStateForRemoval = func() error { return sentinel }
+	cleanupFirewallStateForRemoval = func(context.Context) error { return sentinel }
 	removePreparedServiceArtifacts = func() error { return nil }
 	removePreparedFirewallRuntimeLock = func() error { return nil }
 	uninstallHostSystem = func() error {
@@ -196,7 +205,7 @@ func TestRemovalScansProcessesBeforeCronStateRemoval_SW2_FWBACKEND_001(t *testin
 	removeOwnedCronStateForRemoval = func() error { return sentinel }
 	prepareFirewallStateForRemoval = func() error { processScanCalls++; return nil }
 	removeOwnedWireGuardStateForRemoval = func() error { wireGuardCalls++; return nil }
-	cleanupFirewallStateForRemoval = func() error { cleanupCalls++; return nil }
+	cleanupFirewallStateForRemoval = func(context.Context) error { cleanupCalls++; return nil }
 	removePreparedServiceArtifacts = func() error { return nil }
 	removePreparedFirewallRuntimeLock = func() error { return nil }
 	err := preparePackageRemovalCmd.RunE(preparePackageRemovalCmd, nil)
@@ -215,7 +224,7 @@ func TestUninstallRunsHostRemovalOnlyAfterVerifiedFirewallPreparation_SW2_FWBACK
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousCISTombstone := requireRemovalTombstoneForCISPolicyRemoval
 	previousCISPolicies := removeExactCISHardeningPoliciesForRemoval
@@ -229,7 +238,7 @@ func TestUninstallRunsHostRemovalOnlyAfterVerifiedFirewallPreparation_SW2_FWBACK
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		requireRemovalTombstoneForCISPolicyRemoval = previousCISTombstone
 		removeExactCISHardeningPoliciesForRemoval = previousCISPolicies
@@ -255,7 +264,7 @@ func TestUninstallRunsHostRemovalOnlyAfterVerifiedFirewallPreparation_SW2_FWBACK
 		order = append(order, "wireguard-removal")
 		return nil
 	}
-	cleanupFirewallStateForRemoval = func() error {
+	cleanupFirewallStateForRemoval = func(context.Context) error {
 		order = append(order, "firewall-cleanup")
 		return nil
 	}
@@ -263,7 +272,7 @@ func TestUninstallRunsHostRemovalOnlyAfterVerifiedFirewallPreparation_SW2_FWBACK
 		order = append(order, "rsyslog-artifact-removal-and-restart")
 		return integration.RsyslogPackageRemovalActiveQuiesced, nil
 	}
-	removeExactRuntimeSocketForRemoval = func() error {
+	attestRuntimeSocketsAbsentForRemoval = func() error {
 		order = append(order, "runtime-socket-removal")
 		return nil
 	}
@@ -306,7 +315,7 @@ func TestPackageRemovalUsesVerifiedFirewallPreparationOnly_SW2_FWBACKEND_001(t *
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousCISTombstone := requireRemovalTombstoneForCISPolicyRemoval
 	previousCISPolicies := removeExactCISHardeningPoliciesForRemoval
@@ -319,7 +328,7 @@ func TestPackageRemovalUsesVerifiedFirewallPreparationOnly_SW2_FWBACKEND_001(t *
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		requireRemovalTombstoneForCISPolicyRemoval = previousCISTombstone
 		removeExactCISHardeningPoliciesForRemoval = previousCISPolicies
@@ -344,7 +353,7 @@ func TestPackageRemovalUsesVerifiedFirewallPreparationOnly_SW2_FWBACKEND_001(t *
 		order = append(order, "wireguard-removal")
 		return nil
 	}
-	cleanupFirewallStateForRemoval = func() error {
+	cleanupFirewallStateForRemoval = func(context.Context) error {
 		order = append(order, "firewall-cleanup")
 		return nil
 	}
@@ -352,7 +361,7 @@ func TestPackageRemovalUsesVerifiedFirewallPreparationOnly_SW2_FWBACKEND_001(t *
 		order = append(order, "rsyslog-artifact-removal-and-restart")
 		return integration.RsyslogPackageRemovalActiveQuiesced, nil
 	}
-	removeExactRuntimeSocketForRemoval = func() error {
+	attestRuntimeSocketsAbsentForRemoval = func() error {
 		order = append(order, "runtime-socket-removal")
 		return nil
 	}
@@ -391,7 +400,7 @@ func TestPackageRemovalBranchesOnTypedRsyslogOutcome_SW2_PKG_001(t *testing.T) {
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousCISTombstone := requireRemovalTombstoneForCISPolicyRemoval
 	previousCISPolicies := removeExactCISHardeningPoliciesForRemoval
@@ -404,7 +413,7 @@ func TestPackageRemovalBranchesOnTypedRsyslogOutcome_SW2_PKG_001(t *testing.T) {
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		requireRemovalTombstoneForCISPolicyRemoval = previousCISTombstone
 		removeExactCISHardeningPoliciesForRemoval = previousCISPolicies
@@ -417,7 +426,7 @@ func TestPackageRemovalBranchesOnTypedRsyslogOutcome_SW2_PKG_001(t *testing.T) {
 		prepareFirewallStateForRemoval = func() error { return nil }
 		removeOwnedCronStateForRemoval = func() error { return nil }
 		removeOwnedWireGuardStateForRemoval = func() error { return nil }
-		cleanupFirewallStateForRemoval = func() error { return nil }
+		cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
 	}
 
 	t.Run("offline complete skips socket and policy mutators", func(t *testing.T) {
@@ -427,7 +436,7 @@ func TestPackageRemovalBranchesOnTypedRsyslogOutcome_SW2_PKG_001(t *testing.T) {
 			order = append(order, "offline-attestation")
 			return integration.RsyslogPackageRemovalOfflineAlreadyComplete, nil
 		}
-		removeExactRuntimeSocketForRemoval = func() error {
+		attestRuntimeSocketsAbsentForRemoval = func() error {
 			order = append(order, "forbidden-socket-mutation")
 			return nil
 		}
@@ -452,11 +461,51 @@ func TestPackageRemovalBranchesOnTypedRsyslogOutcome_SW2_PKG_001(t *testing.T) {
 			return nil
 		}
 
-		if err := prepareVerifiedFirewallRemoval(); err != nil {
+		if err := prepareVerifiedFirewallRemoval(t.Context(), false); err != nil {
 			t.Fatalf("offline-complete removal preparation: %v", err)
 		}
 		if got := strings.Join(order, ","); got != "offline-attestation,tombstone-reattest,cis-hardening-policy-removal,service-artifact-removal,runtime-lock-removal" {
 			t.Fatalf("offline-complete order = %q", got)
+		}
+	})
+
+	t.Run("optional absent skips socket and policy mutators", func(t *testing.T) {
+		configureEarlierPhases()
+		var order []string
+		removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
+			order = append(order, "optional-absence")
+			return integration.RsyslogPackageRemovalOptionalAbsent, nil
+		}
+		attestRuntimeSocketsAbsentForRemoval = func() error {
+			order = append(order, "forbidden-socket-mutation")
+			return nil
+		}
+		removeOwnedRsyslogSELinuxPolicyForRemoval = func() error {
+			order = append(order, "forbidden-policy-mutation")
+			return nil
+		}
+		requireRemovalTombstoneForCISPolicyRemoval = func() error {
+			order = append(order, "tombstone-reattest")
+			return nil
+		}
+		removeExactCISHardeningPoliciesForRemoval = func() error {
+			order = append(order, "cis-hardening-policy-removal")
+			return nil
+		}
+		removePreparedServiceArtifacts = func() error {
+			order = append(order, "service-artifact-removal")
+			return nil
+		}
+		removePreparedFirewallRuntimeLock = func() error {
+			order = append(order, "runtime-lock-removal")
+			return nil
+		}
+
+		if err := prepareVerifiedFirewallRemoval(t.Context(), false); err != nil {
+			t.Fatalf("optional-absent removal preparation: %v", err)
+		}
+		if got := strings.Join(order, ","); got != "optional-absence,tombstone-reattest,cis-hardening-policy-removal,service-artifact-removal,runtime-lock-removal" {
+			t.Fatalf("optional-absent order = %q", got)
 		}
 	})
 
@@ -466,14 +515,14 @@ func TestPackageRemovalBranchesOnTypedRsyslogOutcome_SW2_PKG_001(t *testing.T) {
 		removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 			return integration.RsyslogPackageRemovalOutcomeUnknown, nil
 		}
-		removeExactRuntimeSocketForRemoval = func() error { laterCalls++; return nil }
+		attestRuntimeSocketsAbsentForRemoval = func() error { laterCalls++; return nil }
 		removeOwnedRsyslogSELinuxPolicyForRemoval = func() error { laterCalls++; return nil }
 		requireRemovalTombstoneForCISPolicyRemoval = func() error { laterCalls++; return nil }
 		removeExactCISHardeningPoliciesForRemoval = func() error { laterCalls++; return nil }
 		removePreparedServiceArtifacts = func() error { laterCalls++; return nil }
 		removePreparedFirewallRuntimeLock = func() error { laterCalls++; return nil }
 
-		err := prepareVerifiedFirewallRemoval()
+		err := prepareVerifiedFirewallRemoval(t.Context(), false)
 		if err == nil || !strings.Contains(err.Error(), "unrecognized rsyslog package-removal outcome") ||
 			!strings.Contains(err.Error(), "durable removal barrier is retained") {
 			t.Fatalf("unknown rsyslog outcome refusal = %v", err)
@@ -491,7 +540,7 @@ func TestPackageRemovalRetainsBarrierWhenIntegrationCleanupFails_SW2_PKG_001(t *
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousRemoveServices := removePreparedServiceArtifacts
 	previousRemoveRuntimeLock := removePreparedFirewallRuntimeLock
@@ -502,7 +551,7 @@ func TestPackageRemovalRetainsBarrierWhenIntegrationCleanupFails_SW2_PKG_001(t *
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		removePreparedServiceArtifacts = previousRemoveServices
 		removePreparedFirewallRuntimeLock = previousRemoveRuntimeLock
@@ -514,7 +563,7 @@ func TestPackageRemovalRetainsBarrierWhenIntegrationCleanupFails_SW2_PKG_001(t *
 	prepareFirewallStateForRemoval = func() error { return nil }
 	removeOwnedCronStateForRemoval = func() error { return nil }
 	removeOwnedWireGuardStateForRemoval = func() error { return nil }
-	cleanupFirewallStateForRemoval = func() error { return nil }
+	cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
 	removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 		return integration.RsyslogPackageRemovalOutcomeUnknown, sentinel
 	}
@@ -540,7 +589,7 @@ func TestPackageRemovalKeepsSELinuxPolicyUntilProducerAndSocketTeardownSucceed_S
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousRemoveServices := removePreparedServiceArtifacts
 	previousRemoveRuntimeLock := removePreparedFirewallRuntimeLock
@@ -551,7 +600,7 @@ func TestPackageRemovalKeepsSELinuxPolicyUntilProducerAndSocketTeardownSucceed_S
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		removePreparedServiceArtifacts = previousRemoveServices
 		removePreparedFirewallRuntimeLock = previousRemoveRuntimeLock
@@ -583,12 +632,12 @@ func TestPackageRemovalKeepsSELinuxPolicyUntilProducerAndSocketTeardownSucceed_S
 			prepareFirewallStateForRemoval = func() error { return nil }
 			removeOwnedCronStateForRemoval = func() error { return nil }
 			removeOwnedWireGuardStateForRemoval = func() error { return nil }
-			cleanupFirewallStateForRemoval = func() error { return nil }
+			cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
 			removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 				order = append(order, "rsyslog-restart")
 				return integration.RsyslogPackageRemovalActiveQuiesced, nil
 			}
-			removeExactRuntimeSocketForRemoval = func() error {
+			attestRuntimeSocketsAbsentForRemoval = func() error {
 				order = append(order, "socket")
 				if test.failPhase == "socket" {
 					return sentinel
@@ -611,7 +660,7 @@ func TestPackageRemovalKeepsSELinuxPolicyUntilProducerAndSocketTeardownSucceed_S
 				return nil
 			}
 
-			err := prepareVerifiedFirewallRemoval()
+			err := prepareVerifiedFirewallRemoval(t.Context(), false)
 			if err == nil || !errors.Is(err, sentinel) || !strings.Contains(err.Error(), test.wantText) {
 				t.Fatalf("%s refusal = %v", test.failPhase, err)
 			}
@@ -629,7 +678,7 @@ func TestPackageRemovalRefusesCISCleanupWhenTombstoneReattestationFails_SW2_PKG_
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousCISTombstone := requireRemovalTombstoneForCISPolicyRemoval
 	previousCISPolicies := removeExactCISHardeningPoliciesForRemoval
@@ -642,7 +691,7 @@ func TestPackageRemovalRefusesCISCleanupWhenTombstoneReattestationFails_SW2_PKG_
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		requireRemovalTombstoneForCISPolicyRemoval = previousCISTombstone
 		removeExactCISHardeningPoliciesForRemoval = previousCISPolicies
@@ -656,12 +705,12 @@ func TestPackageRemovalRefusesCISCleanupWhenTombstoneReattestationFails_SW2_PKG_
 	prepareFirewallStateForRemoval = func() error { return nil }
 	removeOwnedCronStateForRemoval = func() error { return nil }
 	removeOwnedWireGuardStateForRemoval = func() error { return nil }
-	cleanupFirewallStateForRemoval = func() error { return nil }
+	cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
 	removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 		order = append(order, "rsyslog-restart")
 		return integration.RsyslogPackageRemovalActiveQuiesced, nil
 	}
-	removeExactRuntimeSocketForRemoval = func() error {
+	attestRuntimeSocketsAbsentForRemoval = func() error {
 		order = append(order, "runtime-socket")
 		return nil
 	}
@@ -686,7 +735,7 @@ func TestPackageRemovalRefusesCISCleanupWhenTombstoneReattestationFails_SW2_PKG_
 		return nil
 	}
 
-	err := prepareVerifiedFirewallRemoval()
+	err := prepareVerifiedFirewallRemoval(t.Context(), false)
 	if err == nil || !errors.Is(err, sentinel) ||
 		!strings.Contains(err.Error(), "durable removal barrier could not be reattested") ||
 		!strings.Contains(err.Error(), "CIS policies, prepared service artifacts, and runtime lock are retained") {
@@ -704,7 +753,7 @@ func TestPackageRemovalRetainsBarrierWhenCISHardeningPolicyCleanupFails_SW2_PKG_
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousCISTombstone := requireRemovalTombstoneForCISPolicyRemoval
 	previousCISPolicies := removeExactCISHardeningPoliciesForRemoval
@@ -717,7 +766,7 @@ func TestPackageRemovalRetainsBarrierWhenCISHardeningPolicyCleanupFails_SW2_PKG_
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		requireRemovalTombstoneForCISPolicyRemoval = previousCISTombstone
 		removeExactCISHardeningPoliciesForRemoval = previousCISPolicies
@@ -731,12 +780,12 @@ func TestPackageRemovalRetainsBarrierWhenCISHardeningPolicyCleanupFails_SW2_PKG_
 	prepareFirewallStateForRemoval = func() error { return nil }
 	removeOwnedCronStateForRemoval = func() error { return nil }
 	removeOwnedWireGuardStateForRemoval = func() error { return nil }
-	cleanupFirewallStateForRemoval = func() error { return nil }
+	cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
 	removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 		order = append(order, "rsyslog-restart")
 		return integration.RsyslogPackageRemovalActiveQuiesced, nil
 	}
-	removeExactRuntimeSocketForRemoval = func() error {
+	attestRuntimeSocketsAbsentForRemoval = func() error {
 		order = append(order, "runtime-socket")
 		return nil
 	}
@@ -761,7 +810,7 @@ func TestPackageRemovalRetainsBarrierWhenCISHardeningPolicyCleanupFails_SW2_PKG_
 		return nil
 	}
 
-	err := prepareVerifiedFirewallRemoval()
+	err := prepareVerifiedFirewallRemoval(t.Context(), false)
 	if err == nil || !errors.Is(err, sentinel) ||
 		!strings.Contains(err.Error(), "before exact CIS hardening policy cleanup") ||
 		!strings.Contains(err.Error(), "durable removal barrier") ||
@@ -780,7 +829,7 @@ func TestPackageRemovalRetainsBarrierWhenRuntimeLockCleanupFails_SW2_PKG_001(t *
 	previousWireGuard := removeOwnedWireGuardStateForRemoval
 	previousCleanup := cleanupFirewallStateForRemoval
 	previousIntegration := removeOwnedIntegrationArtifactsForRemoval
-	previousSocket := removeExactRuntimeSocketForRemoval
+	previousSocket := attestRuntimeSocketsAbsentForRemoval
 	previousPolicy := removeOwnedRsyslogSELinuxPolicyForRemoval
 	previousCISTombstone := requireRemovalTombstoneForCISPolicyRemoval
 	previousCISPolicies := removeExactCISHardeningPoliciesForRemoval
@@ -793,7 +842,7 @@ func TestPackageRemovalRetainsBarrierWhenRuntimeLockCleanupFails_SW2_PKG_001(t *
 		removeOwnedWireGuardStateForRemoval = previousWireGuard
 		cleanupFirewallStateForRemoval = previousCleanup
 		removeOwnedIntegrationArtifactsForRemoval = previousIntegration
-		removeExactRuntimeSocketForRemoval = previousSocket
+		attestRuntimeSocketsAbsentForRemoval = previousSocket
 		removeOwnedRsyslogSELinuxPolicyForRemoval = previousPolicy
 		requireRemovalTombstoneForCISPolicyRemoval = previousCISTombstone
 		removeExactCISHardeningPoliciesForRemoval = previousCISPolicies
@@ -806,11 +855,11 @@ func TestPackageRemovalRetainsBarrierWhenRuntimeLockCleanupFails_SW2_PKG_001(t *
 	prepareFirewallStateForRemoval = func() error { return nil }
 	removeOwnedCronStateForRemoval = func() error { return nil }
 	removeOwnedWireGuardStateForRemoval = func() error { return nil }
-	cleanupFirewallStateForRemoval = func() error { return nil }
+	cleanupFirewallStateForRemoval = func(context.Context) error { return nil }
 	removeOwnedIntegrationArtifactsForRemoval = func() (integration.RsyslogPackageRemovalOutcome, error) {
 		return integration.RsyslogPackageRemovalActiveQuiesced, nil
 	}
-	removeExactRuntimeSocketForRemoval = func() error { return nil }
+	attestRuntimeSocketsAbsentForRemoval = func() error { return nil }
 	removeOwnedRsyslogSELinuxPolicyForRemoval = func() error { return nil }
 	requireRemovalTombstoneForCISPolicyRemoval = func() error { return nil }
 	removeExactCISHardeningPoliciesForRemoval = func() error { return nil }
@@ -840,6 +889,18 @@ func TestPackageRemovalCommandRemainsInternalAndArgumentFree_SW2_FWBACKEND_001(t
 }
 
 func TestUninstallPackageAuthorityRefusesBeforeAnyProductMutation(t *testing.T) {
+	// This test selects a healthy installation owned by a package manager.
+	// Independent debt and policy gates have their own refusal tests.
+	apkDebt, updateDebt := verifyAPKRemovalDebtHook, verifyNativeUpdateDebtHook
+	launchers, transition := preflightAPKLaunchersForRemoval, preflightWireGuardPolicyTransition
+	t.Cleanup(func() {
+		verifyAPKRemovalDebtHook, verifyNativeUpdateDebtHook = apkDebt, updateDebt
+		preflightAPKLaunchersForRemoval, preflightWireGuardPolicyTransition = launchers, transition
+	})
+	verifyAPKRemovalDebtHook = func(context.Context) error { return nil }
+	verifyNativeUpdateDebtHook = func(context.Context) error { return nil }
+	preflightAPKLaunchersForRemoval = func() error { return nil }
+	preflightWireGuardPolicyTransition = func() error { return nil }
 	previousAuthority := preflightUninstall
 	previousBegin := beginRemoval
 	previousRecovery := recoverPendingFirewallTransactionHook
@@ -861,5 +922,96 @@ func TestUninstallPackageAuthorityRefusesBeforeAnyProductMutation(t *testing.T) 
 	}
 	if err := uninstallCmd.RunE(uninstallCmd, nil); !errors.Is(err, sentinel) {
 		t.Fatalf("run refusal: %v", err)
+	}
+}
+
+func TestStandaloneFinalizationCobraLifecycle(t *testing.T) {
+	apkDebt, updateDebt := verifyAPKRemovalDebtHook, verifyNativeUpdateDebtHook
+	launchers, transition := preflightAPKLaunchersForRemoval, preflightWireGuardPolicyTransition
+	edit, authority := refusePendingModuleEditHook, preflightUninstall
+	inspect, resume := standaloneFinalizationPending, resumeStandaloneFinalization
+	recoverFirewall, inspectFirewall := recoverPendingFirewallTransactionHook, refusePendingFirewallTransactionHook
+	loadConfig, begin := initConfigHook, beginRemoval
+	t.Cleanup(func() {
+		verifyAPKRemovalDebtHook, verifyNativeUpdateDebtHook = apkDebt, updateDebt
+		preflightAPKLaunchersForRemoval, preflightWireGuardPolicyTransition = launchers, transition
+		refusePendingModuleEditHook, preflightUninstall = edit, authority
+		standaloneFinalizationPending, resumeStandaloneFinalization = inspect, resume
+		recoverPendingFirewallTransactionHook, refusePendingFirewallTransactionHook = recoverFirewall, inspectFirewall
+		initConfigHook, beginRemoval = loadConfig, begin
+	})
+	verifyAPKRemovalDebtHook = func(context.Context) error { return nil }
+	verifyNativeUpdateDebtHook = func(context.Context) error { return nil }
+	preflightAPKLaunchersForRemoval = func() error { return nil }
+	preflightWireGuardPolicyTransition = func() error { return nil }
+	refusePendingModuleEditHook = func() error { return nil }
+	preflightUninstall = func() error { return nil }
+	recoveryErr := errors.New("pending firewall transaction requires recovery")
+	terminalErr := errors.New("original standalone receipt was refused")
+	for _, tc := range []struct {
+		name                                                 string
+		marker, pending, changed                             bool
+		resumeErr                                            error
+		wantError                                            string
+		wantInspection, wantRecovery, wantResume, wantConfig bool
+	}{
+		{name: "terminal", marker: true, wantInspection: true, wantResume: true},
+		{name: "terminal refused", marker: true, resumeErr: terminalErr, wantError: terminalErr.Error(), wantInspection: true, wantResume: true},
+		{name: "terminal pending firewall transaction", marker: true, pending: true, wantError: recoveryErr.Error(), wantInspection: true},
+		{name: "terminal disappeared", marker: true, changed: true, wantError: "marker disappeared", wantInspection: true},
+		{name: "ordinary pending firewall transaction", pending: true, wantError: recoveryErr.Error(), wantRecovery: true},
+		{name: "terminal appeared after ordinary preparation", changed: true, wantError: "marker appeared", wantRecovery: true, wantConfig: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lock := filepath.Join(t.TempDir(), "syswarden-firewall.lock")
+			inspected, resumed, loaded := false, false, false
+			reads := 0
+			standaloneFinalizationPending = func() (bool, error) {
+				reads++
+				if tc.changed && reads == 2 {
+					return !tc.marker, nil
+				}
+				return tc.marker, nil
+			}
+			refusePendingFirewallTransactionHook = func() error {
+				inspected = true
+				if tc.pending {
+					return recoveryErr
+				}
+				return nil
+			}
+			recoverPendingFirewallTransactionHook = func() error {
+				if err := os.WriteFile(lock, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if tc.pending {
+					return recoveryErr
+				}
+				return nil
+			}
+			initConfigHook = func() { loaded = true }
+			resumeStandaloneFinalization = func(context.Context, func() (config.LegacyCompletionDecision, error)) (bool, error) {
+				if tc.changed {
+					return false, nil
+				}
+				resumed = true
+				return true, tc.resumeErr
+			}
+			beginRemoval = func() error { t.Fatal("started a new removal"); return nil }
+			root := &cobra.Command{Use: "syswarden", PersistentPreRunE: rootCmd.PersistentPreRunE, SilenceUsage: true, SilenceErrors: true}
+			root.AddCommand(&cobra.Command{Use: "uninstall", RunE: uninstallCmd.RunE})
+			root.SetArgs([]string{"uninstall"})
+			err := root.ExecuteContext(t.Context())
+			if (err == nil) != (tc.wantError == "") || err != nil && !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("uninstall returned %v, want %q", err, tc.wantError)
+			}
+			_, lockErr := os.Lstat(lock)
+			if tc.wantRecovery && lockErr != nil || !tc.wantRecovery && !errors.Is(lockErr, os.ErrNotExist) {
+				t.Fatalf("firewall lock inspection returned %v, want recovery %t", lockErr, tc.wantRecovery)
+			}
+			if inspected != tc.wantInspection || resumed != tc.wantResume || loaded != tc.wantConfig {
+				t.Fatalf("firewall inspection=%t, terminal resume=%t, configuration load=%t", inspected, resumed, loaded)
+			}
+		})
 	}
 }

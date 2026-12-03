@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"syswarden-cli/config"
 )
 
 type apkExecutionTestBoundary struct {
@@ -774,6 +775,27 @@ func TestAPKExecutionComposesRealTargetCustodyAndRetainsRemovalDebt(t *testing.T
 			t.Fatal(err)
 		}
 	})
+	review, err := os.OpenRoot(f.review.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer review.Close()
+	reviewed, err := review.ReadFile("execution-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan apkExecutionPlan
+	if err := decodeAPKTransitionJSON(reviewed, &plan); err != nil || apkTransitionDigest(reviewed) != f.review.PlanSHA256 || plan.LauncherTargets == nil {
+		t.Fatal("retained execution review is incomplete", err)
+	}
+	targets, err := apkExecutionJSON(plan.LauncherTargets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.VerifyAPKLauncherTargetProposal(targets, plan.OriginalLaunchersSHA256, plan.InventorySHA256, plan.LauncherTargetsSHA256); err != nil {
+		t.Fatal("startup reader rejected the original review before apply", err)
+	}
+	assertAPKExecutionState(t, f, "execution-approval", false)
 	inventory, _, err := readAPKTransitionInventory(t.Context(), f.candidate.file)
 	if err != nil {
 		t.Fatal(err)
@@ -790,6 +812,9 @@ func TestAPKExecutionComposesRealTargetCustodyAndRetainsRemovalDebt(t *testing.T
 			path := filepath.Join(f.services.hostRoot, strings.TrimPrefix(target, "/"))
 			content := []byte("public inert fixture: " + strings.TrimPrefix(target, "/") + "\n")
 			if err := os.WriteFile(path+".candidate", content, 0750); err != nil { // #nosec G306 -- Compiled CLI/TUI roles beneath t.TempDir model executable payload replacement without executing fixture bytes.
+				return err
+			}
+			if err := os.Chmod(path+".candidate", 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 				return err
 			}
 			if err := os.Rename(path+".candidate", path); err != nil {

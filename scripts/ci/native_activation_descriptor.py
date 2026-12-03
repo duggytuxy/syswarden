@@ -118,13 +118,15 @@ def expected_descriptor(root: Path) -> bytes:
         return Capture(root, stack).expected()
 
 
-def descriptor_for_digests(cli: str, core: str, *, legacy: bool = False) -> bytes:
+def descriptor_for_digests(cli: str, core: str, *, legacy: bool = False, publication_v2: bool = False, executable_v3: bool = False) -> bytes:
     if any(re.fullmatch(r"[0-9a-f]{64}", value) is None for value in (cli, core)):
         raise ValueError("runtime capability requires exact lowercase SHA-256 digests")
+    if sum((legacy, publication_v2, executable_v3)) > 1:
+        raise ValueError("select exactly one historical descriptor contract")
     value = {
-        "schema": "syswarden-native-activation-v1" if legacy else "syswarden-native-activation-v2",
+        "schema": "syswarden-native-activation-v1" if legacy else "syswarden-native-activation-v2" if publication_v2 else "syswarden-native-activation-v3" if executable_v3 else "syswarden-native-activation-v4",
         "architecture": "linux-amd64",
-        "approval_schema": "syswarden-activation-approval-v1",
+        "approval_schema": "syswarden-activation-approval-v1" if legacy or publication_v2 else "syswarden-activation-approval-v2",
         "source_contract": "syswarden-toml-source-v1",
         "environment": "toml-only-reject-modular-environment-v1",
         "cli_sha256": cli,
@@ -132,6 +134,8 @@ def descriptor_for_digests(cli: str, core: str, *, legacy: bool = False) -> byte
     }
     if not legacy:
         value["publication_exclusion"] = "config-directory-flock-and-native-debt-v1"
+    if not (legacy or publication_v2 or executable_v3):
+        value["native_payload_protocol"] = "source-and-candidate-bound-native-preservation-v1"
     return (json.dumps(value, separators=(",", ":")) + "\n").encode("ascii")
 
 

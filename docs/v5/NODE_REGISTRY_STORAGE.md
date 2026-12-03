@@ -4,7 +4,7 @@ Status: inactive FA-02 persistence prerequisite. Refs #224, #233 and #315.
 This adds a bounded storage format and Linux reader after the
 [continuity contract](NODE_REGISTRY_CONTINUITY.md). It does not install a service,
 provision trust or implement a registry writer. Stable remains v4.10.4 and final
-v5.00.0 IVVQ remains open.
+v5.00.0 IVV remains open.
 
 ## One complete object and independent expected state
 
@@ -62,7 +62,11 @@ path. Only the fixed filename `registry-v1.swr` is opened.
 - Directory, opened file and named entry are compared before and after every
   complete read. Device/inode, ownership, permissions, link count, size and
   modification/change timestamps must remain consistent. Access time is not an
-  integrity signal. Even unrelated directory mutation invalidates this dedicated
+  integrity signal. A descriptor-bound inotify queue also records directory
+  entry changes and snapshot writes observed during the lease, including a
+  rewrite of identical bytes in the same filesystem clock tick. A pending
+  event, overflow or lost watch invalidates the handle. Even unrelated
+  directory mutation invalidates this dedicated
   storage lease; this is not a shared administrator directory.
 - An I/O error, changed metadata, replaced entry, malformed body or unexpected
   continuity returns no snapshot and poisons that handle. Restoring an older

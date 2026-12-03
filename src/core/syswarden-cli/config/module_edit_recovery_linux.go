@@ -7,11 +7,30 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+
+	"syswarden-cli/internal/changeguard"
 )
 
-func applyModuleEditRecovery(state *moduleEditRecoveryState, guard func() error) error {
+func applyModuleEditRecovery(state *moduleEditRecoveryState, guard func() error) (result error) {
 	journal := newModuleEditJournal(&moduleProposalState{root: state.root, target: state.target, snapshot: state.snapshot})
 	journal.intent, journal.identity = state.observed.intent, state.observed.identity
+	if journal.identity == nil || journal.identity.info == nil || journal.intent == nil {
+		return errors.New("configuration edit recovery requires the original reviewed record")
+	}
+	defer func() { result = errors.Join(result, journal.close()) }()
+	events, err := changeguard.New()
+	if err != nil {
+		return err
+	}
+	journal.events = events
+	root, err := openConfigDirectory(state.root, false, 0)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(watchInstalledModuleEditRecord(root, journal.identity.info, events), root.Close()); err != nil {
+		return err
+	}
+
 	directory, err := openConfigDirectory(state.target.directory(state.root), false, 0)
 	if err != nil {
 		return err

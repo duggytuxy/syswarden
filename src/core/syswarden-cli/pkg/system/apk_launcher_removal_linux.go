@@ -15,9 +15,12 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"syswarden-cli/config"
 )
 
 type apkLauncherLifecycleRemoval struct {
+	allowExecutionRetirement   bool
 	store                      *apkLauncherLifecycleStore
 	journal                    *pinnedServiceDirectory
 	currentIdentity            apkTransitionIdentity
@@ -101,6 +104,10 @@ func preflightAPKLauncherRemovalAt(ctx context.Context, host string) (result err
 	if err != nil || !applicable {
 		return err
 	}
+	if present, err := attestReviewedUnregisteredLaunchersIfPresent(ctx, host, standalonePayloadDigests); err != nil || present {
+		return err
+	}
+
 	h, err := inspectAPKLauncherLifecycleRemovalAt(ctx, host)
 	if err != nil {
 		return err
@@ -128,6 +135,10 @@ func retireAPKLaunchersForRemovalAt(ctx context.Context, host string) (result er
 	if err != nil || !applicable {
 		return err
 	}
+	if present, err := attestReviewedUnregisteredLaunchersIfPresent(ctx, host, standalonePayloadDigests); err != nil || present {
+		return err
+	}
+
 	h, err := inspectAPKLauncherLifecycleRemovalAt(ctx, host)
 	if err != nil {
 		return err
@@ -139,18 +150,34 @@ func retireAPKLaunchersForRemovalAt(ctx context.Context, host string) (result er
 // attestAPKLauncherRetirement returns true only for the APK lineage boundary.
 // Generic target-based unlinking must not run when this boundary applies.
 func attestAPKLauncherRetirement() (bool, error) {
+	return inspectAPKLauncherRetirement(false)
+}
+
+func inspectAPKLauncherRetirement(publishForPostRemove bool) (bool, error) {
 	applicable, err := apkLauncherLifecycleAppliesAt("/")
 	if err != nil || !applicable {
 		return applicable, err
 	}
+	if present, err := attestReviewedUnregisteredLaunchersIfPresent(context.Background(), "/", standalonePayloadDigests); err != nil || present {
+		return true, err
+	}
+
 	h, err := inspectAPKLauncherLifecycleRemovalAt(context.Background(), "/")
 	if err != nil {
 		return true, err
 	}
-	return true, errors.Join(h.attestTerminal(), h.close())
+	err = h.attestTerminal()
+	if err == nil && publishForPostRemove {
+		err = h.publishNativeAliasRetention()
+	}
+	return true, errors.Join(err, h.close())
 }
 
-func inspectAPKLauncherLifecycleRemovalAt(ctx context.Context, host string) (_ *apkLauncherLifecycleRemoval, result error) {
+func inspectAPKLauncherLifecycleRemovalAt(ctx context.Context, host string) (*apkLauncherLifecycleRemoval, error) {
+	return inspectAPKLauncherLifecycleAt(ctx, host, true)
+}
+
+func inspectAPKLauncherLifecycleAt(ctx context.Context, host string, allowExecutionRetirement bool) (_ *apkLauncherLifecycleRemoval, result error) {
 	s, err := openAPKLauncherLifecycleStore(ctx, host, false)
 	if err != nil {
 		return nil, fmt.Errorf("APK launcher ownership evidence is unavailable; preserve aliases and product targets: %w", err)
@@ -160,7 +187,7 @@ func inspectAPKLauncherLifecycleRemovalAt(ctx context.Context, host string) (_ *
 			result = errors.Join(result, s.close())
 		}
 	}()
-	return inspectAPKLauncherLifecycleRemovalStore(s, false)
+	return inspectAPKLauncherLifecycleSource(s, false, nil, false, allowExecutionRetirement)
 }
 
 func inspectAPKLauncherLifecycleRemovalStore(s *apkLauncherLifecycleStore, allowPending bool) (*apkLauncherLifecycleRemoval, error) {
@@ -168,7 +195,34 @@ func inspectAPKLauncherLifecycleRemovalStore(s *apkLauncherLifecycleStore, allow
 }
 
 func inspectAPKLauncherLifecycleRemovalSourceStore(s *apkLauncherLifecycleStore, allowPending bool, source *apkLauncherLifecycleReference, sourceOnly bool) (*apkLauncherLifecycleRemoval, error) {
-	h := &apkLauncherLifecycleRemoval{store: s, observed: make(map[string][]byte)}
+	return inspectAPKLauncherLifecycleSource(s, allowPending, source, sourceOnly, false)
+}
+
+func inspectAPKLauncherLifecycleSource(s *apkLauncherLifecycleStore, allowPending bool, source *apkLauncherLifecycleReference, sourceOnly, allowExecutionRetirement bool) (*apkLauncherLifecycleRemoval, error) {
+	h, err := inspectAPKLauncherLifecycleEvidenceStore(s, allowPending, source, allowExecutionRetirement)
+	if err != nil {
+		return nil, err
+	}
+	if sourceOnly {
+		err = h.revalidateEvidence()
+	} else {
+		err = h.revalidate()
+	}
+	if err != nil {
+		return nil, errors.Join(err, h.closeAuxiliary())
+	}
+	return h, nil
+}
+
+// This constructor only loads protected lineage evidence. Removal and
+// activation apply their separate operation-specific predicates afterward.
+func inspectAPKLauncherLifecycleEvidenceStore(s *apkLauncherLifecycleStore, allowPending bool, source *apkLauncherLifecycleReference, allowExecutionRetirement bool) (_ *apkLauncherLifecycleRemoval, result error) {
+	h := &apkLauncherLifecycleRemoval{store: s, allowExecutionRetirement: allowExecutionRetirement, observed: make(map[string][]byte)}
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, h.closeAuxiliary())
+		}
+	}()
 	if _, err := s.directory.root.Lstat("pending.json"); !allowPending && !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("APK launcher lifecycle has pending recovery debt")
 	}
@@ -206,8 +260,27 @@ func inspectAPKLauncherLifecycleRemovalSourceStore(s *apkLauncherLifecycleStore,
 		}
 		h.publication = &publication
 		h.publicationJournal = h.journal
+		if allowExecutionRetirement {
+			// A previous removal may have published an intent after the update closed.
+			// Its name alone cannot extend the update's terminal inventory.
+			retirement := filepath.Join(strings.TrimPrefix(apkTransitionRoot, "/"), "execution-"+h.reference.PlanSHA256, "launcher-retirement.json")
+			if _, err := s.anchor.Lstat(retirement); err == nil {
+				h.execution, err = inspectAPKLaunchersForRemovalAt(s.ctx, s.host, h.reference.PlanSHA256, h.reference.ReceiptSHA256)
+				if err != nil {
+					return nil, err
+				}
+				if len(h.execution.retirement) == 0 || h.execution.transfer != nil {
+					return nil, errors.New("APK removal intent has no direct execution custody")
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+		}
 		if err := h.attestExecutionFinalization(); err != nil {
 			return nil, err
+		}
+		if h.execution != nil {
+			return h, nil
 		}
 		if transferred, err := h.tryTransferredRemoval(); err != nil {
 			return nil, errors.Join(err, h.closeAuxiliary())
@@ -217,9 +290,6 @@ func inspectAPKLauncherLifecycleRemovalSourceStore(s *apkLauncherLifecycleStore,
 		h.execution, err = inspectAPKLaunchersForRemovalAt(s.ctx, s.host, h.reference.PlanSHA256, h.reference.ReceiptSHA256)
 		if err != nil {
 			return nil, err
-		}
-		if err := h.revalidate(); err != nil {
-			return nil, errors.Join(err, h.execution.Close())
 		}
 		return h, nil
 	}
@@ -233,6 +303,9 @@ func inspectAPKLauncherLifecycleRemovalSourceStore(s *apkLauncherLifecycleStore,
 	raw, err = readAPKTransitionBytes(s.journal, "intent.json", apkLauncherMaximumBytes)
 	if err != nil || apkTransitionDigest(raw) != h.reference.PlanSHA256 || decodeAPKTransitionJSON(raw, &h.intent) != nil || h.intent.Schema != apkFreshLauncherSchema || h.intent.Purpose != "fresh-intent-no-alias-mutation" || !validFreshAPKPreviousIntent(h.intent) {
 		return nil, errors.New("APK original fresh launcher intent is invalid")
+	}
+	if err := validateFreshAPKConfigurationCompletion(s.journal, h.reference.PlanSHA256, h.intent.ConfigurationRequired); err != nil {
+		return nil, err
 	}
 	before, err := readAPKTransitionBytes(s.journal, "before-installed", maximumAPKInstalledDatabaseSize)
 	if err != nil || apkTransitionDigest(before) != h.intent.DatabaseSHA256 {
@@ -255,6 +328,26 @@ func inspectAPKLauncherLifecycleRemovalSourceStore(s *apkLauncherLifecycleStore,
 		return nil, errors.New("APK fresh launcher receipt version is invalid")
 	}
 	allowed := map[string]bool{"intent.json": true, "before-installed": true, "receipt.json": true, "retirement.json": true, "terminal.json": true}
+	if apkPayloadUsesManagedHook(h.intent.Payload) {
+		if _, err := h.store.managedHookPublication(h.journal, h.intent, h.reference.PlanSHA256, h.receipt.Native, h.receipt.Hook); err != nil {
+			return nil, err
+		}
+		allowed[apkManagedArmed], allowed[apkManagedHookRetirement], allowed[apkManagedMoved] = true, true, true
+		if h.intent.HookParent.Absent {
+			allowed[apkParentCreated], allowed[apkParentWithdraw], allowed[apkParentShared] = true, true, true
+		}
+		if h.intent.ManagedInstall != nil {
+			allowed[apkManagedInstallRecord] = true
+		}
+		for index := 1; index <= h.receipt.Hook.Attempts; index++ {
+			allowed[apkManagedHookAttemptName(index)] = true
+		}
+	} else if h.receipt.Hook != nil || h.intent.HookParent != nil || h.intent.ManagedInstall != nil {
+		return nil, errors.New("unexpected managed hook evidence for a historical APK")
+	}
+	if h.intent.ConfigurationRequired {
+		allowed["configuration-staged.json"] = true
+	}
 	if h.intent.PreviousSHA256 != "" {
 		allowed["previous-current.json"], allowed["displaced-current.json"] = true, true
 		if err := h.store.verifyPreviousFreshLineage(h.journal, h.intent); err != nil {
@@ -328,12 +421,34 @@ func inspectAPKLauncherLifecycleRemovalSourceStore(s *apkLauncherLifecycleStore,
 		return nil, errors.New("APK fresh launcher journal exceeds its inventory bound")
 	}
 	for _, name := range names {
+		if name == apkParentRetired && h.intent.HookParent != nil && h.intent.HookParent.Absent && h.receipt.Hook != nil {
+			// The directory is checked by generation and membership after reading retirement.json.
+			continue
+		}
+		if name == apkManagedInstallArchive && h.intent.ManagedInstall != nil && h.receipt.Hook != nil {
+			// The signed closure reader verifies the bounded archive by descriptor.
+			// The JSON inventory must never retain an entire package in memory.
+			continue
+		}
+		if name == apkManagedQuarantine && h.receipt.Hook != nil {
+			p, err := h.store.managedHookPublication(h.journal, h.intent, h.reference.PlanSHA256, h.receipt.Native, h.receipt.Hook)
+			if err != nil {
+				return nil, err
+			}
+			if err := attestMovedAPKManagedHook(h.journal, name, p); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if !allowed[name] {
 			return nil, errors.New("APK fresh launcher journal contains unknown evidence")
 		}
 		limit := int64(apkLauncherMaximumBytes)
-		if name == "before-installed" {
+		switch name {
+		case "before-installed":
 			limit = maximumAPKInstalledDatabaseSize
+		case apkManagedInstallRecord:
+			limit = maxAPKManagedInstallRecord
 		}
 		contents, err := readAPKTransitionBytes(s.journal, name, limit)
 		if err != nil {
@@ -358,13 +473,21 @@ func inspectAPKLauncherLifecycleRemovalSourceStore(s *apkLauncherLifecycleStore,
 	if len(h.terminal) != 0 && (len(h.retirement) == 0 || !bytes.Equal(h.terminal, h.retirement)) {
 		return nil, errors.New("APK fresh launcher terminal evidence is invalid")
 	}
-	if sourceOnly {
-		return h, h.revalidateEvidence()
-	}
-	return h, h.revalidate()
+	return h, nil
 }
 
 func (h *apkLauncherLifecycleRemoval) revalidateEvidence() error {
+	if err := h.revalidateLifecycleEvidence(); err != nil {
+		return err
+	}
+	if h.execution != nil {
+		return h.execution.refuseRemovalTargetDependencies()
+	}
+	return nil
+}
+
+// Shared read-only integrity does not grant deletion or target replacement.
+func (h *apkLauncherLifecycleRemoval) revalidateLifecycleEvidence() error {
 	if h == nil || h.store == nil {
 		return errors.New("APK launcher removal custody is unavailable")
 	}
@@ -387,7 +510,7 @@ func (h *apkLauncherLifecycleRemoval) revalidateEvidence() error {
 		}
 	}
 	if h.execution != nil {
-		return h.execution.refuseRemovalTargetDependencies()
+		return h.execution.Revalidate()
 	}
 	if h.ownership != nil {
 		if err := attestAPKLauncherTransferRecords(h.ownership, h.transfer); err != nil {
@@ -414,7 +537,16 @@ func (h *apkLauncherLifecycleRemoval) revalidate() error {
 		return err
 	}
 	if h.execution != nil {
-		return h.execution.refuseRemovalTargetDependencies()
+		if err := h.execution.refuseRemovalTargetDependencies(); err != nil {
+			return err
+		}
+		// The separate archived-CLI barrier route must revalidate terminal
+		// withdrawal even during the preliminary lifecycle check.
+		erased := h.store.erasedOperatorGate
+		return h.historicalManagedHookRemoval(false, erased != nil && erased.barrier != nil)
+	}
+	if err := h.checkManagedRecoveryHook(len(h.terminal) != 0); err != nil {
+		return err
 	}
 	parents, aliases, err := captureFreshAPKLauncherPaths(h.store.anchor)
 	if err != nil {
@@ -476,7 +608,10 @@ func (h *apkLauncherLifecycleRemoval) retire() error {
 		return err
 	}
 	if h.execution != nil {
-		return h.execution.RetireOwned()
+		if err := h.execution.RetireOwned(); err != nil {
+			return err
+		}
+		return h.historicalManagedHookRemoval(true, true)
 	}
 	if len(h.terminal) != 0 {
 		return h.attestTerminal()
@@ -501,6 +636,9 @@ func (h *apkLauncherLifecycleRemoval) retire() error {
 		h.observed["retirement.json"] = h.retirement
 	} else if !bytes.Equal(raw, h.retirement) {
 		return errors.New("APK launcher removal barrier differs from retained retirement")
+	}
+	if err := h.retireManagedRecoveryHook(barrier); err != nil {
+		return err
 	}
 	for i, alias := range h.receipt.Aliases {
 		if alias.Disposition != "product-created" {
@@ -564,6 +702,9 @@ func (h *apkLauncherLifecycleRemoval) retire() error {
 }
 
 func (h *apkLauncherLifecycleRemoval) attestRetiredAliases() error {
+	if err := h.checkManagedRecoveryHook(true); err != nil {
+		return err
+	}
 	if err := h.revalidate(); err != nil {
 		return err
 	}
@@ -602,7 +743,10 @@ func (h *apkLauncherLifecycleRemoval) attestRetiredAliases() error {
 
 func (h *apkLauncherLifecycleRemoval) attestTerminal() error {
 	if h.execution != nil {
-		return h.execution.AttestTerminal()
+		if err := h.execution.AttestTerminal(); err != nil {
+			return err
+		}
+		return h.historicalManagedHookRemoval(false, true)
 	}
 	if len(h.terminal) == 0 {
 		return errors.New("APK launcher removal is not terminal")
@@ -893,6 +1037,41 @@ func (h *apkLauncherLifecycleRemoval) attestExecutionFinalization() error {
 	return h.attestExecutionFinalizationForSuccessor("")
 }
 
+func (h *apkLauncherLifecycleRemoval) finalizationBarrier() (apkLauncherEvidence, error) {
+	if gate := h.store.erasedOperatorGate; gate != nil && gate.barrier != nil && gate.barrier.successor != nil {
+		return gate.barrier.archivedOriginal(h)
+	}
+	barrier, err := h.execution.removalBarrier()
+	if err != nil && h.store.erasedOperatorGate != nil && h.store.erasedOperatorGate.barrier != nil {
+		return h.store.erasedOperatorGate.barrier.archivedOriginal(h)
+	}
+	return barrier, err
+}
+
+// Only the original removal handle can admit its own later records. A previous
+// update, a successor or activation still requires the closed update inventory.
+func (h *apkLauncherLifecycleRemoval) inspectFinalizationInventory(directory *pinnedServiceDirectory, successor string) error {
+	owner := h.execution
+	if !h.allowExecutionRetirement || successor != "" || owner == nil || len(owner.retirement) == 0 {
+		return inspectAPKTerminalInventory(directory)
+	}
+	if owner.transfer != nil || owner.record.Binding.PlanSHA256 != h.currentReference.PlanSHA256 || apkTransitionDigest(owner.receipt) != h.currentReference.ReceiptSHA256 {
+		return errors.New("APK removal inventory differs from the current launcher lineage")
+	}
+	barrier, err := h.finalizationBarrier()
+	if err != nil {
+		return err
+	}
+	want, err := apkLauncherCanonical(apkLauncherRetirement{apkLauncherCustodySchema, "owned-launcher-retirement", h.currentReference.ReceiptSHA256, barrier})
+	if err != nil || !bytes.Equal(want, owner.retirement) {
+		return errors.New("APK removal inventory does not bind the current removal barrier")
+	}
+	if err := owner.Revalidate(); err != nil {
+		return err
+	}
+	return inspectAPKTerminalInventoryWithRetirement(directory, owner)
+}
+
 // Historical evidence may coexist only with the exact separately approved
 // successor dispatcher. Its own quarantine and unresolved debt must be absent.
 func (h *apkLauncherLifecycleRemoval) attestExecutionFinalizationForSuccessor(successor string) (result error) {
@@ -931,6 +1110,13 @@ func (h *apkLauncherLifecycleRemoval) attestExecutionFinalizationForSuccessor(su
 			return errors.New("APK execution launcher removal refuses unresolved terminal debt")
 		}
 	}
+	if err := h.inspectFinalizationInventory(directory, successor); err != nil {
+		return err
+	}
+	journalNames, err := apkRecoveryNames(directory)
+	if err != nil {
+		return err
+	}
 	observed := make(map[string]apkLauncherFinalizationRecord)
 	read := func(name string, limit int64) ([]byte, error) {
 		raw, err := readAPKTransitionBytes(directory, name, limit)
@@ -962,7 +1148,7 @@ func (h *apkLauncherLifecycleRemoval) attestExecutionFinalizationForSuccessor(su
 	}
 	handoffRaw, err := read("native-handoff.json", 16384)
 	var handoff apkNativeHandoffRecord
-	if err != nil || decodeAPKTransitionJSON(handoffRaw, &handoff) != nil || handoff.Schema != apkNativeHandoffSchema || handoff.PlanSHA256 != reference.PlanSHA256 {
+	if err != nil || decodeAPKTransitionJSON(handoffRaw, &handoff) != nil || !validAPKNativeHandoffRecord(handoff) || handoff.PlanSHA256 != reference.PlanSHA256 {
 		return errors.New("APK execution finalization handoff is invalid")
 	}
 	custodyRaw, err := read("launcher-custody.json", apkLauncherMaximumBytes)
@@ -992,7 +1178,57 @@ func (h *apkLauncherLifecycleRemoval) attestExecutionFinalizationForSuccessor(su
 		return errors.New("APK execution terminal receipt does not bind the current launcher lineage")
 	}
 	closed, err := read("terminal-closed.json", 4096)
-	wantClosed, canonicalErr := apkExecutionJSON(apkTerminalClosureRecord{apkExecutionSchema, reference.PlanSHA256, apkTransitionDigest(handoffRaw), reference.ReceiptSHA256, apkTransitionDigest(finalized)})
+	recoverySHA := ""
+	var plan apkExecutionPlan
+	if decodeAPKTransitionJSON(planRaw, &plan) != nil {
+		return errors.New("APK recovery execution plan is invalid")
+	}
+	if err := verifyAPKRecoveryPreCommitJournal(plan, handoff, apkTransitionDigest(handoffRaw), read); err != nil {
+		return err
+	}
+	var recoveryOriginal *apkOriginalPayloadCustody
+	if plan.RecoveryPreCommitRequired {
+		recoveryOriginal, err = reopenAPKOriginalPayloadAt(s.ctx, s.host, filepath.Join(s.host, path), plan.OriginalPayload, plan.OriginalPayloadSHA256)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, recoveryOriginal.Close()) }()
+	}
+	if err := validateAPKHistoricalFenceFromPlan(plan, handoff, read); err != nil {
+		return err
+	}
+	if raw, err := readAPKPreservationRecoveryApproval(plan, read); err == nil {
+		if err := validateAPKInactiveRecoveryApproval(raw, reference.PlanSHA256, plan, read); err != nil {
+			return err
+		}
+		recoverySHA = apkTransitionDigest(raw)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	markerSHA := ""
+	if plan.HookDirectoryOrigin != nil {
+		raw, err := read(config.APKHookDirectoryMarkerRecord, 4096)
+		if err != nil {
+			return err
+		}
+		uid, gid, err := nativeRemovalEffectiveIDs()
+		if err != nil {
+			return err
+		}
+		if _, err := config.ReadAPKHookMarkerBinding(directory.root, reference.PlanSHA256, uid, gid); err != nil {
+			return err
+		}
+		markerSHA = apkTransitionDigest(raw)
+	}
+	managedSHA := ""
+	if plan.ManagedHookParent != nil {
+		raw, err := read(historicalAPKManagedPublicationName, 32768)
+		if err != nil {
+			return err
+		}
+		managedSHA = apkTransitionDigest(raw)
+	}
+	wantClosed, canonicalErr := apkExecutionJSON(apkTerminalClosureRecord{apkExecutionSchema, reference.PlanSHA256, apkTransitionDigest(handoffRaw), reference.ReceiptSHA256, apkTransitionDigest(finalized), recoverySHA, markerSHA, managedSHA})
 	if err != nil || canonicalErr != nil || !bytes.Equal(closed, wantClosed) {
 		return errors.New("APK execution launcher removal requires exact successful terminal resource closure")
 	}
@@ -1019,6 +1255,22 @@ func (h *apkLauncherLifecycleRemoval) attestExecutionFinalizationForSuccessor(su
 		canonical, err := apkExecutionJSON(record)
 		if err != nil || !bytes.Equal(raw, canonical) {
 			return errors.New("APK execution terminal gate quarantine proof is not canonical")
+		}
+		if s.erasedOperatorGate != nil && item.parent == apkTransitionGateDirectory && successor == "" &&
+			h.allowExecutionRetirement && h.reference == h.currentReference && h.execution != nil && len(h.execution.retirement) != 0 && h.execution.transfer == nil {
+			absent, err := config.AbsentAPKOperatorRetentionGate(s.host, planRaw, raw)
+			if err != nil {
+				return err
+			}
+			if absent {
+				for _, parent := range []string{"etc", "etc/apk", "lib", "lib/apk"} {
+					if err := s.pin(parent); err != nil {
+						return err
+					}
+				}
+				s.erasedOperatorGate.absent = true
+				continue
+			}
 		}
 		parentPath := ""
 		for _, component := range strings.Split(item.parent, "/") {
@@ -1051,6 +1303,45 @@ func (h *apkLauncherLifecycleRemoval) attestExecutionFinalizationForSuccessor(su
 	}
 	if err := s.check(); err != nil {
 		return err
+	}
+	if recoveryOriginal != nil {
+		if err := recoveryOriginal.RevalidateRetained(s.ctx); err != nil {
+			return err
+		}
+		// The subtree hash is followed by exact named record revalidation.
+		for name, want := range observed {
+			raw, err := readAPKTransitionBytes(directory, name, apkLauncherMaximumBytes)
+			info, statErr := directory.root.Lstat(name)
+			identity, identityErr := apkLauncherIdentity(info)
+			if err != nil || statErr != nil || identityErr != nil || identity != want.Identity || apkTransitionDigest(raw) != want.SHA256 {
+				return errors.New("APK recovery finalization evidence changed before admission")
+			}
+			if s.fault != nil {
+				if err := s.fault("after-recovery-finalization-record-" + name); err != nil {
+					return err
+				}
+			}
+		}
+		if err := s.check(); err != nil {
+			return err
+		}
+		if err := recoveryOriginal.revalidateRecoveryNames(s.ctx); err != nil {
+			return err
+		}
+		if err := h.inspectFinalizationInventory(directory, successor); err != nil {
+			return err
+		}
+		finalNames, err := apkRecoveryNames(directory)
+		if err != nil || !reflect.DeepEqual(finalNames, journalNames) {
+			return errors.New("APK recovery finalization journal membership changed")
+		}
+		for name, want := range observed {
+			info, err := directory.root.Lstat(name)
+			identity, identityErr := apkLauncherIdentity(info)
+			if err != nil || identityErr != nil || identity != want.Identity {
+				return errors.New("APK recovery finalization named record changed after reads")
+			}
+		}
 	}
 	h.finalization = observed
 	return nil

@@ -15,17 +15,8 @@ import (
 func operatorRetentionFixture(t *testing.T) (string, string) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "config")
-	if err := os.MkdirAll(filepath.Join(directory, "modules"), 0700); err != nil {
+	if err := config.EnsureDefaults(directory); err != nil {
 		t.Fatal(err)
-	}
-	models, err := config.DefaultModularFileModels(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for relative, content := range models {
-		if err := os.WriteFile(filepath.Join(directory, relative), []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	custom := filepath.Join(directory, "modules/75-custom.toml")
 	if err := os.WriteFile(custom, []byte("# Administrator settings\n[core]\nlog_level = \"debug\"\n"), 0600); err != nil {

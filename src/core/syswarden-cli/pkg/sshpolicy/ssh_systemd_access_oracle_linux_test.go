@@ -26,7 +26,7 @@ func isolatedSSHEnrollAccess(t *testing.T, plan string) *isolatedAccessEnrollmen
 	t.Helper()
 	requireSSHIsolatedSystemdFixture(t)
 	public, key := receiptController(t)
-	identity, err := os.ReadFile("/run/syswarden-ssh-native-oracle/client")
+	identity, err := isolatedSSHFixtureClientKey(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +66,10 @@ func isolatedSSHExerciseForwardSession(t *testing.T, ctx context.Context, plan s
 	exchange := sshForwardAccessExchange{
 		review: func(_ context.Context, request AccessRequestPreview) (string, error) {
 			before = isolatedSSHRecoveryHistory(t, ctx)
+			parsed, parseErr := parseSSHAccessRequest(request.Request, request.RequestSHA256)
+			if parseErr != nil || parsed.Schema != 2 || parsed.Domain != sshObservedActivationAccessRequestDomain || before[sshActivationObservationName] == "" {
+				return "", ErrInventoryUnsafe
+			}
 			if !request.RecoveryRequired || digestBytes(request.Request) != request.RequestSHA256 {
 				return "", ErrInventoryUnsafe
 			}
@@ -81,7 +85,7 @@ func isolatedSSHExerciseForwardSession(t *testing.T, ctx context.Context, plan s
 	}
 	result, err := runSSHForwardSession(ctx, plan, x.approval, open, exchange)
 	if err != nil || !result.Migration.Published || !result.Migration.IntentDurable || !result.Migration.RequestReturned ||
-		!result.Migration.RecoveryRequired || !result.RecoveryRequired || !result.IssuanceDurable || !result.RecordDurable ||
+		!result.Migration.RecoveryRequired || !result.Migration.ObservationDurable || !lowerDigest.MatchString(result.Migration.ObservationSHA256) || !result.RecoveryRequired || !result.IssuanceDurable || !result.RecordDurable ||
 		result.RecordSHA256 == "" || before == nil || len(receipt) == 0 {
 		t.Fatal("production forward composition did not retain exact access and recovery facts", result, err)
 	}

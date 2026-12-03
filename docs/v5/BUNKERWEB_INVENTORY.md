@@ -6,7 +6,7 @@ classification and binds BunkerWeb relevance to the selected fleet group.
 Status: inactive v5 read-model component for #224 and #315, dependent on the
 [presence snapshot](BUNKERWEB_PRESENCE.md). Stable remains v4.10.4. This helper
 implements no enrollment service, authenticated endpoint, persistent registration
-store, visual dashboard or final v5.00.0 IVVQ acceptance.
+store, visual dashboard or final v5.00.0 IVV acceptance.
 
 ## Start from authorized membership, not responding nodes
 
@@ -121,4 +121,4 @@ need their own architecture review under the lightweight console contract.
 BunkerWeb authentication, synchronization, per-source temporary ownership, TTL,
 retry behavior and HA fencing remain independent of the dashboard. No existing
 API, log collector, firewall or installed service is changed. Native lifecycle
-and final v5.00.0 IVVQ acceptance remain open.
+and final v5.00.0 IVV acceptance remain open.

@@ -115,11 +115,11 @@ func TestMain(m *testing.M) {
 	// Keep their preparation in that fixture instead of inspecting the developer
 	// host. Writer-bound filesystem retirement has separate component and native
 	// lifecycle coverage; even this fixture must reject an existing product table.
-	prepareNFTCleanupForUninstall = func(ctx context.Context, runner nftCommandRunner) (func() error, func(), error) {
+	prepareNFTCleanupForUninstall = func(ctx context.Context, runner nftCommandRunner) (*preparedNFTCleanup, func(), error) {
 		if err := cleanupReservedNFTablesForUninstall(ctx, runner); err != nil {
 			return nil, nil, err
 		}
-		return func() error { return cleanupReservedNFTablesForUninstall(ctx, runner) }, func() {}, nil
+		return &preparedNFTCleanup{retire: func() error { return cleanupReservedNFTablesForUninstall(ctx, runner) }}, func() {}, nil
 	}
 	code := m.Run()
 	_ = os.RemoveAll(directory)
@@ -1607,10 +1607,31 @@ func TestUninstallFirewallCleanupIsBracketedByServiceReattestation_SW2_FWBACKEND
 		uninstallNFTRunnerFactory = previousRunnerFactory
 	})
 
-	prepareNFTCleanupForUninstall = func(ctx context.Context, runner nftCommandRunner) (func() error, func(), error) {
-		return func() error { return cleanupReservedNFTablesForUninstall(ctx, runner) }, func() {}, nil
-	}
 	var order []string
+	var runtimeErr, metadataErr error
+	var cancelAtBoundary context.CancelFunc
+	prepareNFTCleanupForUninstall = func(initial context.Context, runner nftCommandRunner) (*preparedNFTCleanup, func(), error) {
+		work := &preparedNFTCleanup{
+			retire: func() error {
+				order = append(order, "runtime")
+				if cancelAtBoundary != nil {
+					cancelAtBoundary()
+				}
+				return runtimeErr
+			},
+			retireMetadata: func(terminal context.Context) error {
+				order = append(order, "metadata")
+				initialLimit, initialBound := initial.Deadline()
+				limit, bounded := terminal.Deadline()
+				if !initialBound || !bounded || !errors.Is(initial.Err(), context.Canceled) || terminal.Err() != nil ||
+					!limit.After(initialLimit) || time.Until(limit) > 5*time.Minute {
+					return errors.New("metadata did not receive a fresh bounded phase after runtime retirement")
+				}
+				return metadataErr
+			},
+		}
+		return work, func() { order = append(order, "close") }, nil
+	}
 	reattestCalls := 0
 	firewallCleanupEffectiveUserID = func() int { return 0 }
 	firewallRemovalServiceReattest = func() error {
@@ -1627,12 +1648,40 @@ func TestUninstallFirewallCleanupIsBracketedByServiceReattestation_SW2_FWBACKEND
 		return &fakeUninstallNFTRunner{}, nil
 	}
 
-	if err := CleanupOwnedCompatibilityRulesForUninstall(); err != nil {
-		t.Fatal(err)
+	sentinel := errors.New("retirement guard refused")
+	for _, tc := range []struct {
+		name     string
+		runtime  error
+		metadata error
+		want     string
+	}{
+		{"success", nil, nil, "reattest-1,nft-cleanup,wrapper-cleanup,runtime,metadata,reattest-2,close"},
+		{"runtime refusal", sentinel, nil, "reattest-1,nft-cleanup,wrapper-cleanup,runtime,close"},
+		{"metadata refusal", nil, sentinel, "reattest-1,nft-cleanup,wrapper-cleanup,runtime,metadata,close"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtimeErr, metadataErr, reattestCalls, order = tc.runtime, tc.metadata, 0, nil
+			err := CleanupOwnedCompatibilityRulesForUninstall()
+			if (err == nil) != (runtimeErr == nil && metadataErr == nil) || err != nil && !errors.Is(err, sentinel) {
+				t.Fatalf("wrong retirement result: %v", err)
+			}
+			if got := strings.Join(order, ","); got != tc.want {
+				t.Fatalf("cleanup order = %q, want %q", got, tc.want)
+			}
+		})
 	}
-	if got := strings.Join(order, ","); got != "reattest-1,nft-cleanup,wrapper-cleanup,reattest-2" {
-		t.Fatalf("cleanup order = %q", got)
-	}
+	t.Run("caller cancels at phase boundary", func(t *testing.T) {
+		caller, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cancelAtBoundary = cancel
+		defer func() { cancelAtBoundary = nil }()
+		runtimeErr, metadataErr, reattestCalls, order = nil, nil, 0, nil
+		err := CleanupOwnedCompatibilityRulesForUninstallContext(caller)
+		if !errors.Is(err, context.Canceled) || strings.Join(order, ",") != "reattest-1,nft-cleanup,wrapper-cleanup,runtime,close" {
+			t.Fatalf("canceled caller crossed the phase boundary: %v, %v", err, order)
+		}
+	})
+
 }
 
 func TestExecNFTRunnerUsesPinnedTrustedPathAndMinimalEnvironment_SW2_FWBACKEND_001(t *testing.T) {

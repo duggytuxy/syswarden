@@ -25,7 +25,7 @@ func apkTerminalLifecycleFixture(t *testing.T) (*verifiedPreparedAPKTransition, 
 		t.Fatal(err)
 	}
 	effects := binding.plan
-	prepared := &verifiedPreparedAPKTransition{capability: binding.candidate, plan: apkTransitionPlan{
+	prepared := &verifiedPreparedAPKTransition{services: apkTransitionServices{hostRoot: "/"}, capability: binding.candidate, plan: apkTransitionPlan{
 		EffectPlanSHA256: binding.digest, PackageName: effects.PackageName, Installer: effects.Installer, CandidateVersion: effects.CandidateVersion,
 		Artifact: effects.Artifact, ManifestSHA256: effects.ManifestSHA256, SignatureSHA256: effects.SignatureSHA256, InstalledVersion: effects.InstalledVersion,
 		InstalledCLISHA256: effects.Installed.CLI.SHA256, Policy: effects.RuntimePolicy, Offline: effects.Offline,

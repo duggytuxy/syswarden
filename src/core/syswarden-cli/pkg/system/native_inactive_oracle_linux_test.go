@@ -113,7 +113,7 @@ func TestNativeInactiveOpenRCOracle(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("isolated test stimulus: %v %s", err, output)
 	}
-	if _, err := observe(); err == nil || !strings.Contains(err.Error(), "possible SysWarden state") {
+	if _, err := observe(); err == nil || !strings.Contains(err.Error(), "possible SYSwarden state") {
 		t.Fatal("product-looking kernel state accepted", err)
 	}
 	command = exec.CommandContext(ctx, "/usr/sbin/nft", "delete", "table", "inet", "syswarden_oracle_refusal")

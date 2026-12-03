@@ -91,7 +91,7 @@ unsafe executables/endpoints and output bounds through the actual copy path.
 An opt-in installed-manager oracle executes only the fixed read-only queries.
 When run without root it validates the real property format via the system
 bus, not the root adapter's private-bus transport. Native root validation is
-still required before acceptance under the v5.00.0 IVVQ contract. The separate
+still required before acceptance under the v5.00.0 IVV contract. The separate
 [isolated production binder oracle](SSH_SYSTEMD_ORACLE.md) now exercises
 root-adapter transport and real reloads in a disposable rootless Debian fixture.
 

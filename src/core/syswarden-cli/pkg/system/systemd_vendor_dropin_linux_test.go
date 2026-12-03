@@ -49,6 +49,9 @@ func testApprovedSystemdServiceDropIn(t *testing.T) (string, uint32, uint32) {
 	if err := os.WriteFile(path, []byte(approvedSystemdServiceDropInContent), 0644); err != nil { // #nosec G306 -- vendor fixture intentionally models the exact package-owned 0644 mode
 		t.Fatal(err)
 	}
+	if err := os.Chmod(path, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+		t.Fatal(err)
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -275,6 +278,9 @@ func testSysWardenSystemdOrderingFixture(t *testing.T) (string, string, uint32, 
 	}
 	path := filepath.Join(directory, "10-syswarden-wireguard-ordering.conf")
 	if err := os.WriteFile(path, []byte(systemdFirewallWireGuardOrderingDropIn), 0644); err != nil { // #nosec G306 -- fixture models the exact package-owned mode
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	info, err := os.Lstat(path)

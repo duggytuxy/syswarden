@@ -7,7 +7,25 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"strings"
 )
+
+const freshUserTemplateHeader = "# SysWarden fresh user template.\n"
+
+// DeclaresGeneratedUserTemplate identifies a declaration requiring a provenance
+// check. On its own the declaration never authorizes file removal.
+func DeclaresGeneratedUserTemplate(content []byte) bool {
+	return bytes.HasPrefix(content, []byte(freshUserTemplateHeader)) || bytes.HasPrefix(content, []byte(migratedDefaultsHeader))
+}
+
+func markFreshUserTemplate(modules []renderedModule) {
+	for i := range modules {
+		if modules[i].name == userModuleName {
+			modules[i].content = freshUserTemplateHeader + modules[i].content
+			return
+		}
+	}
+}
 
 // An unpublished fresh profile can resume only while every existing module
 // matches its exact template. The master is published last. Once present, a
@@ -46,7 +64,13 @@ func preflightMissingDefaults(outputDir, master string, modules []renderedModule
 	for _, module := range modules {
 		known[module.name] = true
 		content, err := readSecureRegularFile(moduleRoot, module.name, filepath.Join(outputDir, "modules", module.name))
-		if err := inspect(content, module.content, err); err != nil {
+		expected := module.content
+		if prior, ok := strings.CutPrefix(expected, freshUserTemplateHeader); module.name == userModuleName && ok && bytes.Equal(content, []byte(prior)) {
+			// An interrupted earlier installation can finish a missing master.
+			// The existing override stays in place and acquires no creation mark.
+			expected = prior
+		}
+		if err := inspect(content, expected, err); err != nil {
 			return err
 		}
 	}

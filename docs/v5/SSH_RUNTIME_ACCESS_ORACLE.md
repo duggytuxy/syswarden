@@ -93,7 +93,7 @@ connection-sharing and ProxyJump settings in the
 
 ## Remaining production gates
 
-This is intermediate native evidence within the v5.00.0 IVVQ campaign, not final
+This is intermediate native evidence within the v5.00.0 IVV campaign, not final
 acceptance. The production controller still needs independently authenticated
 fresh access bound to the approved transaction, causal policy-consumption
 acknowledgement, runtime-aware recovery, already-owned updates and separately

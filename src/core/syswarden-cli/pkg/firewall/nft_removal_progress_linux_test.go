@@ -182,7 +182,9 @@ func TestNFTRemovalPreparationFailurePreservesCompatibilityPermissions(t *testin
 	firewallRemovalServiceReattest = func() error { return nil }
 	uninstallNFTRunnerFactory = func() (nftCommandRunner, error) { return &fakeUninstallNFTRunner{}, nil }
 	sentinel := errors.New("runtime ownership is unproven")
-	prepareNFTCleanupForUninstall = func(context.Context, nftCommandRunner) (func() error, func(), error) { return nil, nil, sentinel }
+	prepareNFTCleanupForUninstall = func(context.Context, nftCommandRunner) (*preparedNFTCleanup, func(), error) {
+		return nil, nil, sentinel
+	}
 	applyLinuxFirewallWrappersForUninstall = func([]string, []string) error {
 		t.Fatal("compatibility permissions changed before ownership validation")
 		return nil

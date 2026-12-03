@@ -16,20 +16,24 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"syswarden-cli/config"
 )
 
 const apkNativeHandoffSchema = "syswarden-apk-native-handoff/v1"
+const apkNativeHandoffSchemaV2 = "syswarden-apk-native-handoff/v2"
 const apkNativeSocketName = "native-handoff.sock"
 const apkNativeHookTimeout = 30 * time.Second
 
 type apkNativeHandoffRecord struct {
-	Schema         string                      `json:"schema"`
-	PlanSHA256     string                      `json:"plan_sha256"`
-	ApprovalSHA256 string                      `json:"approval_sha256"`
-	Helper         nativeActivationRuntimeFile `json:"helper"`
-	Coordinator    apkNativeProcess            `json:"coordinator"`
-	Hook           apkTransitionHostEntry      `json:"hook"`
-	Active         apkTransitionHostEntry      `json:"active_dispatcher"`
+	RecoveryPreCommitRequired bool                        `json:"recovery_pre_commit_required,omitempty"`
+	Schema                    string                      `json:"schema"`
+	PlanSHA256                string                      `json:"plan_sha256"`
+	ApprovalSHA256            string                      `json:"approval_sha256"`
+	Helper                    nativeActivationRuntimeFile `json:"helper"`
+	Coordinator               apkNativeProcess            `json:"coordinator"`
+	Hook                      apkTransitionHostEntry      `json:"hook"`
+	Active                    apkTransitionHostEntry      `json:"active_dispatcher"`
 }
 type apkNativeHookPacket struct {
 	Schema        string `json:"schema"`
@@ -46,6 +50,8 @@ type apkNativeHookAcknowledgment struct {
 }
 
 type apkTransitionHandoff struct {
+	hookOrigin             *config.APKHookDirectoryOrigin
+	managedHookParent      *apkManagedHookParent
 	expectedRecoverySHA256 string
 	host                   string
 	directory              *pinnedServiceDirectory
@@ -56,8 +62,9 @@ type apkTransitionHandoff struct {
 	record                 apkNativeHandoffRecord
 	digest                 string
 	hooks                  *apkNativeHookProposal
-	revalidate             func() error
+	revalidate             func(context.Context) error
 	phases                 int
+	recoveryPreCommit      *apkRecoveryPreCommitObservation
 }
 
 func apkTransitionGateBytes(digest string) ([]byte, error) {
@@ -68,14 +75,21 @@ func apkTransitionGateBytes(digest string) ([]byte, error) {
 	return []byte("#!/bin/sh\nset -eu\ncase \"${1:-}\" in\npre-commit|pre-upgrade|post-commit) helper=" + path + " ;;\npost-upgrade) helper=/opt/syswarden/bin/syswarden-cli ;;\n*) exit 1 ;;\nesac\nexec \"$helper\" internal-apk-transition-hook --execution-plan " + digest + " --phase \"$1\"\n"), nil
 }
 
-func prepareAPKTransitionHandoff(ctx context.Context, prepared *verifiedPreparedAPKTransition, directory *pinnedServiceDirectory, plan apkExecutionPlan, approval string, revalidate func() error) (_ *apkTransitionHandoff, result error) {
+func prepareAPKTransitionHandoff(ctx context.Context, prepared *verifiedPreparedAPKTransition, directory *pinnedServiceDirectory, plan apkExecutionPlan, approval string, revalidate func(context.Context) error) (_ *apkTransitionHandoff, result error) {
 	if ctx == nil || prepared == nil || directory == nil || revalidate == nil || plan.NativeHooks == nil || !validSHA256(approval) {
 		return nil, errors.New("APK native handoff lacks exact approved custody")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	expectedHooks := map[string]string{".pre-upgrade": APKTransitionUpgradeHookSHA256("pre-upgrade"), ".post-upgrade": APKTransitionUpgradeHookSHA256("post-upgrade"), "etc/apk/commit_hooks.d/syswarden-recovery": APKRecoveryHookSHA256()}
+	required, err := apkRecoveryPreCommitRequired(plan.NativeHooks)
+	if err != nil || required != plan.RecoveryPreCommitRequired {
+		return nil, errors.Join(errors.New("APK recovery pre-commit obligation differs from reviewed source hooks"), err)
+	}
+	if _, err := apkTransitionRecoveryHook(prepared.plan.Inventory); err != nil {
+		return nil, err
+	}
+	expectedHooks := map[string]string{".pre-upgrade": APKTransitionUpgradeHookSHA256("pre-upgrade"), ".post-upgrade": APKTransitionUpgradeHookSHA256("post-upgrade")}
 	for _, member := range prepared.plan.Inventory {
 		if expected, ok := expectedHooks[member.Path]; ok {
 			if member.SHA256 != expected {
@@ -100,7 +114,7 @@ func prepareAPKTransitionHandoff(ctx context.Context, prepared *verifiedPrepared
 	}
 	for _, entry := range plan.NativeHooks.Entries {
 		if entry.Path == apkTransitionGateDirectory && entry.Absent {
-			return nil, errors.New("APK native handoff requires the reviewed existing protected commit hook directory")
+			return nil, errors.New("APK native handoff requires the reviewed existing protected commit hook directory /etc/apk/commit_hooks.d; provision an absent directory explicitly, then create and review a fresh preparation")
 		}
 	}
 	helper, err := openAPKExecutionHelper(directory, plan.CandidateCLISHA256)
@@ -116,17 +130,20 @@ func prepareAPKTransitionHandoff(ctx context.Context, prepared *verifiedPrepared
 	if err != nil {
 		return nil, err
 	}
-	h := &apkTransitionHandoff{host: prepared.services.hostRoot, directory: directory, revalidate: revalidate, parent: prepared.parent, postVerify: prepared.activation.VerifyInstalledCandidate, expectedRecoverySHA256: APKRecoveryHookSHA256()}
+	h := &apkTransitionHandoff{managedHookParent: prepared.plan.ManagedHookParent, hookOrigin: plan.HookDirectoryOrigin, host: prepared.services.hostRoot, directory: directory, revalidate: revalidate, parent: prepared.parent, postVerify: prepared.activation.VerifyInstalledCandidate, expectedRecoverySHA256: APKRecoveryHookSHA256()}
 	defer func() {
 		if result != nil {
 			result = errors.Join(result, h.Close())
 		}
 	}()
-	h.record = apkNativeHandoffRecord{Schema: apkNativeHandoffSchema, PlanSHA256: digest, ApprovalSHA256: approval, Helper: nativeActivationRuntimeFile{apkTransitionStat(info.Sys().(*syscall.Stat_t)), plan.CandidateCLISHA256}, Coordinator: coordinator}
+	h.record = apkNativeHandoffRecord{RecoveryPreCommitRequired: required, Schema: apkNativeHandoffSchemaV2, PlanSHA256: digest, ApprovalSHA256: approval, Helper: nativeActivationRuntimeFile{apkTransitionStat(info.Sys().(*syscall.Stat_t)), plan.CandidateCLISHA256}, Coordinator: coordinator}
 	// The bounded transport requires existing protected ancestry. It never
 	// repairs a missing directory or revises the original host snapshot.
 	h.hookDirectory, err = openExistingPinnedServiceDirectory(filepath.Join(h.host, apkTransitionGateDirectory))
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyAPKSharedHookDirectoryOrigin(h.hookDirectory, h.hookOrigin); err != nil {
 		return nil, err
 	}
 	body, err := apkTransitionGateBytes(digest)
@@ -143,30 +160,42 @@ func prepareAPKTransitionHandoff(ctx context.Context, prepared *verifiedPrepared
 	if err := writeAPKTransitionBytes(directory, "native-gate-intent.json", intent); err != nil {
 		return nil, err
 	}
-	active, err := prepared.parent.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
-	if err != nil {
-		return nil, err
+	if plan.SourceExecutableFence == nativeHistoricalExecutionFence {
+		h.record, err = publishAPKHistoricalGates(ctx, directory, prepared.parent, h.hookDirectory, h.record, body)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		active, err := prepared.parent.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
+		if err != nil {
+			return nil, err
+		}
+		_, activeWrite := active.Write(body)
+		if err := errors.Join(activeWrite, active.Sync(), active.Close(), prepared.parent.sync()); err != nil {
+			return nil, err
+		}
+		h.record.Active, err = readAPKNativeHookMode(prepared.parent.root, "active-hook", 0700)
+		if err != nil {
+			return nil, err
+		}
+		file, err := h.hookDirectory.root.OpenFile(apkTransitionGateName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0755)
+		if err != nil {
+			return nil, err
+		}
+		_, writeErr := file.Write(body)
+		// The descriptor was created exclusively; inherited umask must not narrow
+		// the reviewed native commit-hook mode. Existing entries remain refused.
+		err = errors.Join(writeErr, file.Chmod(0755), file.Sync(), file.Close(), h.hookDirectory.sync())
+		if err != nil {
+			return nil, err
+		}
+		h.record.Hook, err = readAPKNativeHook(h.hookDirectory.root, apkTransitionGateName)
+		if err != nil {
+			return nil, err
+		}
 	}
-	_, activeWrite := active.Write(body)
-	if err := errors.Join(activeWrite, active.Sync(), active.Close(), prepared.parent.sync()); err != nil {
-		return nil, err
-	}
-	h.record.Active, err = readAPKNativeHookMode(prepared.parent.root, "active-hook", 0700)
-	if err != nil {
-		return nil, err
-	}
-	file, err := h.hookDirectory.root.OpenFile(apkTransitionGateName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0755)
-	if err != nil {
-		return nil, err
-	}
-	_, writeErr := file.Write(body)
-	err = errors.Join(writeErr, file.Sync(), file.Close(), h.hookDirectory.sync())
-	if err != nil {
-		return nil, err
-	}
-	h.record.Hook, err = readAPKNativeHook(h.hookDirectory.root, apkTransitionGateName)
-	if err != nil {
-		return nil, err
+	if h.managedHookParent != nil {
+		prepared.managedGate = &h.record.Hook
 	}
 	h.hooks, err = captureAPKNativeHooksWithGate(ctx, h.host, &h.record.Hook)
 	if err != nil {
@@ -211,6 +240,9 @@ func (h *apkTransitionHandoff) Revalidate(ctx context.Context) error {
 		return errors.New("APK native handoff is unavailable")
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := verifyAPKSharedHookDirectoryOrigin(h.hookDirectory, h.hookOrigin); err != nil {
 		return err
 	}
 	got, err := captureAPKNativeHooksWithGate(ctx, h.host, &h.record.Hook)
@@ -310,7 +342,8 @@ func writeAPKHookPacket(conn *net.UnixConn, packet apkNativeHookPacket) error {
 }
 
 func (h *apkTransitionHandoff) serve(ctx context.Context, child apkNativeProcess) error {
-	for _, phase := range []string{"pre-commit", "pre-upgrade", "post-upgrade", "post-commit"} {
+	for h.phases < 4 {
+		phase := []string{"pre-commit", "pre-upgrade", "post-upgrade", "post-commit"}[h.phases]
 		conn, err := h.listener.AcceptUnix()
 		if err != nil {
 			return err
@@ -328,21 +361,26 @@ func (h *apkTransitionHandoff) serve(ctx context.Context, child apkNativeProcess
 		if err != nil {
 			return err
 		}
-		h.phases++
 	}
 	return nil
 }
 
 func (h *apkTransitionHandoff) authorize(ctx context.Context, conn *net.UnixConn, child apkNativeProcess, phase string) error {
-	stop := context.AfterFunc(ctx, func() {
+	join := retainNativeHookCancellation(ctx, func() {
 		// Cancellation must not release a failed package hook before APK stops.
 		_ = stopAPKNativeChild(child.PID)
 		_ = conn.Close()
 	})
-	defer stop()
+	defer join()
 	request, credentials, err := readAPKHookPacket(conn)
 	if err != nil {
 		return err
+	}
+	if request.Phase == apkRecoveryPreCommitPhase {
+		return h.authorizeRecoveryPreCommit(ctx, conn, child, request, credentials)
+	}
+	if phase == "pre-upgrade" && h.record.RecoveryPreCommitRequired && h.recoveryPreCommit == nil {
+		return errors.New("APK pre-upgrade requires its authenticated recovery pre-commit observation")
 	}
 	if request.Schema != apkNativeHandoffSchema || request.PlanSHA256 != h.record.PlanSHA256 || request.HandoffSHA256 != h.digest || request.Phase != phase || request.Status != "request" || int64(credentials.Uid) != int64(os.Geteuid()) || int64(credentials.Gid) != int64(os.Getegid()) {
 		return errors.New("APK native hook request differs from approved handoff")
@@ -379,7 +417,7 @@ func (h *apkTransitionHandoff) authorize(ctx context.Context, conn *net.UnixConn
 		if err := h.Revalidate(ctx); err != nil {
 			return err
 		}
-		if err := h.revalidate(); err != nil {
+		if err := h.revalidate(ctx); err != nil {
 			return err
 		}
 	} else {
@@ -391,7 +429,25 @@ func (h *apkTransitionHandoff) authorize(ctx context.Context, conn *net.UnixConn
 		}
 		// Production always binds this digest from authenticated candidate inventory.
 		// Only the private transport oracle deliberately omits a product hook.
-		if h.expectedRecoverySHA256 != "" {
+		if h.managedHookParent != nil {
+			parent, err := inspectManagedDirectory(h.hookDirectory)
+			if err != nil || parent != *h.managedHookParent {
+				return errors.Join(errors.New("APK original managed hook parent changed under the native lock"), err)
+			}
+			for _, entry := range currentHooks.Entries {
+				if entry.Path == apkRecoveryHookInstalledPath {
+					return errors.New("APK managed recovery hook appeared before successful native exit")
+				}
+			}
+			root, err := openAPKLauncherLifecycleAnchor(ctx, h.host)
+			if err != nil {
+				return err
+			}
+			source, _, readErr := apkLauncherReadFile(ctx, root, apkRecoveryHookSourcePath, 8192, syscall.S_IFREG|0755, false)
+			if err := errors.Join(readErr, root.Close()); err != nil || source.SHA256 != h.expectedRecoverySHA256 {
+				return errors.Join(errors.New("APK installed private hook differs from its authenticated package"), err)
+			}
+		} else if h.expectedRecoverySHA256 != "" {
 			if err := verifyAPKPostHookInventory(currentHooks, h.expectedRecoverySHA256); err != nil {
 				return err
 			}
@@ -423,7 +479,11 @@ func (h *apkTransitionHandoff) authorize(ctx context.Context, conn *net.UnixConn
 		return err
 	}
 	request.Status = "continue"
-	return writeAPKHookPacket(conn, request)
+	if err := writeAPKHookPacket(conn, request); err != nil {
+		return err
+	}
+	h.phases++
+	return nil
 }
 
 func (h *apkTransitionHandoff) run(ctx context.Context, command *exec.Cmd, output io.Writer) error {
@@ -522,7 +582,7 @@ func (h *apkTransitionHandoff) run(ctx context.Context, command *exec.Cmd, outpu
 	}
 	waitErr := finishAPKNativeProcess(bounded, command, capture, errors.Join(runErr, serviceErr))
 	// No authority is inferred from a null/no-change transaction or exit zero.
-	if h.phases != 4 {
+	if h.phases != 4 || h.record.RecoveryPreCommitRequired && h.recoveryPreCommit == nil {
 		serviceErr = errors.Join(serviceErr, errors.New("APK did not complete all four exact native hook acknowledgments"))
 	}
 	if errors.Is(closeErr, net.ErrClosed) {

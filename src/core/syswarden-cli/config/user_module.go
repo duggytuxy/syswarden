@@ -97,7 +97,7 @@ func WriteValidatedUserModule(configDir string, content []byte) error {
 	return writeValidatedUserModuleLocked(configDir, content, expected)
 }
 
-func writeValidatedUserModuleLocked(configDir string, content []byte, expected *secureFileIdentity) error {
+func writeValidatedUserModuleLocked(configDir string, content []byte, expected *secureFileIdentity) (result error) {
 	if int64(len(content)) > maximumUserModuleSize {
 		return fmt.Errorf("operator user module exceeds the %d-byte limit", maximumUserModuleSize)
 	}
@@ -108,6 +108,11 @@ func writeValidatedUserModuleLocked(configDir string, content []byte, expected *
 	if err != nil {
 		return fmt.Errorf("validate merged user configuration: %w", err)
 	}
+	lease, err := holdConfigurationPublication(configDir, snapshot.configRootInfo)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, lease.Close()) }()
 	preCommit := func() error {
 		return snapshot.revalidate(configDir, false, nil)
 	}

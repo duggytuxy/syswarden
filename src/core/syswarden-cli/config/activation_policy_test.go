@@ -30,7 +30,7 @@ func TestActivationPolicyCapturePreservesSourcesAndGlobalState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if effective.InstallProfile != UnconfiguredInstallProfile || effective.ListChoice != "4" || effective.EnableWG || effective.WAAPEnabled || effective.Hardening {
+	if effective.InstallProfile != UnconfiguredInstallProfile || effective.ListChoice != ThreatListNone || effective.EnableWG || effective.WAAPEnabled || effective.Hardening {
 		t.Fatal("inactive effective policy changed")
 	}
 	again, err := CaptureActivationPolicy(t.Context(), root)
@@ -47,7 +47,7 @@ func TestActivationPolicyCapturePreservesSourcesAndGlobalState(t *testing.T) {
 
 func TestActivationPolicyEffectiveMergeAndReturnedCopies(t *testing.T) {
 	root, _ := initializedUserModule(t)
-	content := "[network]\npolicy_mode='host'\n[network.blocklists]\nlist_choice='1'\n" +
+	content := "[network]\npolicy_mode='host'\n[network.blocklists]\nselector_version=2\nlist_choice='1'\n" +
 		"[integrations.ha]\npeer_cert_sha256=['" + strings.Repeat("a", 64) + "']\n" +
 		"[user]\nprofile_name='PRIVATE-NAME'\n" +
 		"[private_extension]\ncredential='PRIVATE-CREDENTIAL'\n" +
@@ -55,7 +55,7 @@ func TestActivationPolicyEffectiveMergeAndReturnedCopies(t *testing.T) {
 	if err := writeModuleFixture(filepath.Join(root, "modules", userModuleName), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeModuleFixture(filepath.Join(root, "modules", "zz-local.toml"), []byte("[network.blocklists]\nlist_choice='2'\n"), 0600); err != nil {
+	if err := writeModuleFixture(filepath.Join(root, "modules", "zz-local.toml"), []byte("[network.blocklists]\nselector_version=2\nlist_choice='2'\ncustom_url='https://private-feed.invalid/list'\ncustom_hash='"+strings.Repeat("b", 64)+"'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	policy, err := CaptureActivationPolicy(t.Context(), root)
@@ -63,31 +63,31 @@ func TestActivationPolicyEffectiveMergeAndReturnedCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	review := policy.Review()
-	if review.InputCount != 8 || review.UnknownKeyCount != 1 || !strings.Contains(effectText(review.Effects), "Critical Data-Shield") {
+	if review.InputCount != 8 || review.UnknownKeyCount != 1 || !strings.Contains(effectText(review.Effects), "Custom feeds") {
 		t.Fatalf("effective lexical override lost: %+v", review)
 	}
 	wire, err := json.Marshal(review)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{"PRIVATE-", "private_extension", "192.0.2.", root} {
+	for _, private := range []string{"PRIVATE-", "private-feed.invalid", strings.Repeat("b", 64), "private_extension", "192.0.2.", root} {
 		if strings.Contains(string(wire), private) {
 			t.Fatal("review disclosed private input")
 		}
 	}
 	first, err := policy.Configuration(t.Context())
-	if err != nil || first.ListChoice != "2" || len(first.HAPeerCertSHA256) != 1 || len(first.OperatorPolicy.Rules) != 1 || first.operatorPolicySource == nil {
+	if err != nil || first.ListChoice != ThreatListCustom || len(first.HAPeerCertSHA256) != 1 || len(first.OperatorPolicy.Rules) != 1 || first.operatorPolicySource == nil {
 		t.Fatal("effective configuration or provenance is incomplete", err)
 	}
 	review.ModulePlan[0] = "changed"
 	review.Effects[0].Detail = "changed"
-	first.ListChoice = "4"
+	first.ListChoice = ThreatListNone
 	first.HAPeerCertSHA256[0] = "changed"
 	first.OperatorPolicy.Rules[0].Source = "198.51.100.0/24"
 	first.operatorPolicySource.policy.Rules[0].Source = "203.0.113.0/24"
 	first.operatorPolicySource.identity.digest[0] ^= 1
 	second, err := policy.Configuration(t.Context())
-	if err != nil || second.ListChoice != "2" || second.HAPeerCertSHA256[0] != strings.Repeat("a", 64) || second.OperatorPolicy.Rules[0].Source != "192.0.2.0/24" || second.operatorPolicySource.policy.Rules[0].Source != "192.0.2.0/24" {
+	if err != nil || second.ListChoice != ThreatListCustom || second.HAPeerCertSHA256[0] != strings.Repeat("a", 64) || second.OperatorPolicy.Rules[0].Source != "192.0.2.0/24" || second.operatorPolicySource.policy.Rules[0].Source != "192.0.2.0/24" {
 		t.Fatal("returned configuration aliases immutable capture", err)
 	}
 	if policy.Review().ModulePlan[0] == "changed" || policy.Review().Effects[0].Detail == "changed" {
@@ -199,7 +199,7 @@ func TestActivationPolicyRefusesSourceAndBarrierDrift(t *testing.T) {
 			path := filepath.Join(root, "modules", userModuleName)
 			switch scenario {
 			case "bytes":
-				err = os.WriteFile(path, []byte("[network.blocklists]\nlist_choice='2'\n"), 0600)
+				err = os.WriteFile(path, []byte("[network.blocklists]\nselector_version=2\nlist_choice='1'\n"), 0600)
 			case "same-bytes-replacement":
 				var content []byte
 				content, err = os.ReadFile(path) // #nosec G304 -- fixed fixture path in the test-owned root

@@ -91,6 +91,9 @@ func readCoreActivationApproval(path string, uid uint32) (*coreActivationApprova
 // the same protected record and source inventory again before publishing any
 // runtime settings, independently of the CLI process or service invocation.
 func loadApprovedConfigDirectory(ctx context.Context, configPath, statePath string, uid uint32) (Diagnostics, error) {
+	loadMu.Lock()
+	defer loadMu.Unlock()
+	loadedActivation = nil
 	diagnostics := Diagnostics{}
 	if ctx == nil {
 		return diagnostics, errors.New("approved core startup requires a context")
@@ -112,8 +115,6 @@ func loadApprovedConfigDirectory(ctx context.Context, configPath, statePath stri
 	if err != nil {
 		return diagnostics, err
 	}
-	loadMu.Lock()
-	defer loadMu.Unlock()
 	consumed := make(map[string]bool, len(inputs))
 	reader := func(_ *os.Root, _ string, display string) ([]byte, error) {
 		relative, err := filepath.Rel(configPath, display)
@@ -159,6 +160,9 @@ func loadApprovedConfigDirectory(ctx context.Context, configPath, statePath stri
 	target := viper.GetViper()
 	for name, value := range settings {
 		target.Set(name, value)
+	}
+	if err := recordLoadedActivation(approval); err != nil {
+		return diagnostics, fmt.Errorf("record consumed runtime configuration: %w", err)
 	}
 	return diagnostics, nil
 }

@@ -126,6 +126,8 @@ func TestUninstallAllowsOnlyExactlyAttestedSingleRPMProfile(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		managers   []string
+		base       bool
+		both       bool
 		present    bool
 		profileErr error
 		queryErr   error
@@ -133,6 +135,8 @@ func TestUninstallAllowsOnlyExactlyAttestedSingleRPMProfile(t *testing.T) {
 		wantError  bool
 	}{
 		{name: "exact optional profile", managers: []string{"rpm"}, present: true, wantCall: true},
+		{name: "base RPM", managers: []string{"rpm"}, present: true, base: true, wantError: true},
+		{name: "both RPM identities", managers: []string{"rpm"}, present: true, both: true, wantError: true},
 		{name: "ordinary RPM", managers: []string{"rpm"}, wantCall: true, wantError: true},
 		{name: "modified profile", managers: []string{"rpm"}, present: true, profileErr: sentinel, wantCall: true, wantError: true},
 		{name: "multiple managers", managers: []string{"rpm", "apk"}, present: true, wantError: true},
@@ -149,16 +153,16 @@ func TestUninstallAllowsOnlyExactlyAttestedSingleRPMProfile(t *testing.T) {
 				manager := filepath.Base(path)
 				name, matched := nativeRegistrationTestQuery(manager, args)
 				if !matched {
-					t.Fatal("unexpected native registration query")
+					t.Fatal("unexpected package registration query")
 				}
-				state := "installed"
-				if name == baseNativePackageName {
-					state = ""
+				installed := ""
+				if test.both || (name == baseNativePackageName) == test.base {
+					installed = "installed"
 				}
-				return nativeRegistrationTestOutput(manager, name, state)
+				return nativeRegistrationTestOutput(manager, name, installed)
 			})
-			err := preflightUninstallWithProfile(executor, func(string) (bool, error) { return false, nil }, func() (bool, error) { called = true; return test.present, test.profileErr })
-			if called != test.wantCall || (err != nil) != test.wantError {
+			allowed, err := inspectUninstallAuthority(executor, func(string) (bool, error) { return false, nil }, func() (bool, error) { called = true; return test.present, test.profileErr })
+			if called != test.wantCall || (err != nil) != test.wantError || allowed != (test.wantCall && test.present && !test.wantError) {
 				t.Fatalf("profile inspection=%v error=%v", called, err)
 			}
 			if test.profileErr != nil && !errors.Is(err, sentinel) {

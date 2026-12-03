@@ -19,7 +19,7 @@ import (
 
 const (
 	migrationMarkerName    = ".migration-in-progress"
-	migrationMarkerVersion = 1
+	migrationMarkerVersion = 2
 	migrationPublishing    = "publishing"
 	migrationPublished     = "published"
 	migrationWipeStaged    = "wipe_staged"
@@ -38,6 +38,8 @@ type legacySourceSnapshot struct {
 
 type migrationMarker struct {
 	Version        int               `json:"version"`
+	Generation     string            `json:"generation,omitempty"`
+	InitialUser    string            `json:"initial_user,omitempty"`
 	State          string            `json:"state"`
 	SourcePath     string            `json:"source_path"`
 	SourceSHA256   string            `json:"source_sha256"`
@@ -56,10 +58,14 @@ type migrationMarker struct {
 }
 
 type migrationArtifact struct {
-	relative  string
-	content   []byte
-	preserve  bool
-	noReplace bool
+	initialUser        string
+	relative           string
+	content            []byte
+	preserve           bool
+	noReplace          bool
+	generatedOnly      bool
+	operatorProjection bool
+	generation         string
 }
 
 // ArchiveMigratedLegacySource moves a completed retained migration source to
@@ -117,14 +123,29 @@ func ArchiveMigratedLegacySource(retainedPath, archivePath string) error {
 	return syncRootDirectory(root)
 }
 
-type migrationArtifactPublisher func(directory, name string, content []byte, noReplace bool) error
+type migrationArtifactPublisher func(directory, name string, artifact migrationArtifact) error
 
 var (
-	publishMigrationFile migrationArtifactPublisher = func(directory, name string, content []byte, noReplace bool) error {
-		if noReplace {
-			return writeMissingSecureFile(directory, name, content)
+	publishMigrationFile migrationArtifactPublisher = func(directory, name string, artifact migrationArtifact) error {
+		if artifact.operatorProjection {
+			return publishMigrationDestination(directory, name, artifact.relative, artifact.content, false)
 		}
-		return writeSecureFileAtomically(directory, name, content)
+		if artifact.generatedOnly {
+			if artifact.relative == "config.toml" {
+				return publishScopedMigrationMaster(directory, artifact.content, artifact.generation, artifact.initialUser)
+			}
+			if artifact.noReplace {
+				if artifact.relative == "modules/99-user.toml" {
+					return publishNewMigrationUserFile(directory, name, artifact.content, artifact.generation)
+				}
+				return publishNewGeneratedConfigFile(directory, name, artifact.relative, artifact.content)
+			}
+			return publishGeneratedMigrationFile(directory, name, artifact.relative, artifact.content)
+		}
+		if artifact.noReplace {
+			return writeMissingSecureFile(directory, name, artifact.content)
+		}
+		return resumeLegacyMigrationFile(directory, name, artifact.content)
 	}
 	renameLegacyFile     = secureRenameLegacySource
 	shredLegacyFile      = secureWipeLegacySource
@@ -553,7 +574,9 @@ func readMigrationMarker(outputDir string) (*migrationMarker, error) {
 	if err := json.Unmarshal(content, &marker); err != nil {
 		return nil, fmt.Errorf("decode migration marker: %w", err)
 	}
-	if marker.Version != migrationMarkerVersion ||
+	if (marker.Version != 1 && marker.Version != migrationMarkerVersion) ||
+		(marker.Version == 1 && marker.Generation != "" || marker.Version == migrationMarkerVersion && !validMigrationGeneration(marker.Generation)) ||
+		(marker.InitialUser != "" && (marker.Version == 1 || !validInitialMigrationUser(marker.InitialUser))) ||
 		(marker.State != migrationPublishing && marker.State != migrationPublished && marker.State != migrationWipeStaged) ||
 		marker.SourcePath == "" || marker.SourceSHA256 == "" || marker.SourceInode == 0 ||
 		marker.SourceMode == 0 || marker.ParentInode == 0 || marker.ParentMode == 0 || len(marker.ArtifactSHA256) == 0 {
@@ -570,7 +593,60 @@ func readMigrationMarker(outputDir string) (*migrationMarker, error) {
 	return &marker, nil
 }
 
-func (m *Migrator) migrationArtifacts(master string, modules []renderedModule, marker *migrationMarker) ([]migrationArtifact, bool, error) {
+func validMigrationGeneration(generation string) bool {
+	b, err := hex.DecodeString(generation)
+	return err == nil && len(b) == sha256.Size && hex.EncodeToString(b) == generation
+}
+
+func currentMigrationUserScope(outputDir string, marker *migrationMarker, generation string) (string, error) {
+	dir := filepath.Join(outputDir, "modules")
+	root, err := openConfigDirectory(dir, false, 0)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	data, info, err := readSecureRegularFileSnapshotBounded(root, userModuleName, filepath.Join(dir, userModuleName), maximumUserModuleSize)
+	if err != nil {
+		return "", err
+	}
+	if digestBytes(data) != marker.ArtifactSHA256["modules/"+userModuleName] {
+		return "", fmt.Errorf("migration user module content changed")
+	}
+	return observeMigrationUserScope(root, info, data, generation)
+}
+
+func migrationOwnsCurrentUserModule(outputDir string, marker *migrationMarker) (bool, error) {
+	scope, err := currentMigrationUserScope(outputDir, marker, marker.Generation)
+	return scope == marker.Generation, err
+}
+
+func verifyCommittedMigrationInventory(directory string, marker *migrationMarker) error {
+	if err := verifyMigrationArtifacts(directory, marker.ArtifactSHA256); err != nil {
+		return err
+	}
+	if marker.Version == 1 {
+		return nil
+	}
+	if marker.PreserveUser {
+		if marker.InitialUser != "" {
+			scope, err := currentMigrationUserScope(directory, marker, "")
+			if err != nil || scope != marker.InitialUser {
+				return errors.Join(fmt.Errorf("original user override changed before source finalization"), err)
+			}
+		}
+		return nil
+	}
+	owned, err := migrationOwnsCurrentUserModule(directory, marker)
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return fmt.Errorf("migration user module lost its original publication before source finalization")
+	}
+	return nil
+}
+
+func (m *Migrator) migrationArtifacts(master string, modules []renderedModule, marker *migrationMarker, generatedMaster bool) ([]migrationArtifact, bool, error) {
 	artifacts := make([]migrationArtifact, 0, len(modules)+1)
 	preserveUser := marker != nil && marker.PreserveUser
 	modulesDir := filepath.Join(m.OutputDir, "modules")
@@ -582,8 +658,10 @@ func (m *Migrator) migrationArtifacts(master string, modules []renderedModule, m
 
 	for _, module := range modules {
 		artifact := migrationArtifact{
-			relative: filepath.ToSlash(filepath.Join("modules", module.name)),
-			content:  []byte(module.content),
+			relative:           filepath.ToSlash(filepath.Join("modules", module.name)),
+			content:            []byte(module.content),
+			generatedOnly:      module.generatedOnly,
+			operatorProjection: generatedMaster && !module.generatedOnly && module.name != userModuleName,
 		}
 		if module.name == "99-user.toml" {
 			info, statErr := modulesRoot.Lstat(module.name)
@@ -593,14 +671,35 @@ func (m *Migrator) migrationArtifacts(master string, modules []renderedModule, m
 				if readErr != nil {
 					return nil, false, readErr
 				}
-				if marker == nil || marker.PreserveUser || marker.State == migrationPublishing {
+				owned := false
+				if marker != nil && marker.Version == migrationMarkerVersion && !marker.PreserveUser {
+					owned, readErr = migrationOwnsUserModule(modulesRoot, info, content, marker.Generation)
+					if readErr != nil {
+						return nil, false, readErr
+					}
+					if !owned && marker.State != migrationPublishing {
+						return nil, false, fmt.Errorf("published migration user module lost its creation authority")
+					}
+				}
+				if owned {
+					if digestBytes(content) != marker.ArtifactSHA256[artifact.relative] {
+						return nil, false, fmt.Errorf("generated user module differs from the original transaction")
+					}
+					artifact.preserve = true
+				} else if marker == nil || marker.PreserveUser || marker.State == migrationPublishing {
 					artifact.content = content
 					artifact.preserve = true
+					artifact.generatedOnly = false
 					preserveUser = true
+					if marker == nil && generatedMaster {
+						artifact.initialUser, readErr = observeMigrationUserScope(modulesRoot, info, content, "")
+						if readErr != nil {
+							return nil, false, readErr
+						}
+					}
 				} else if digestBytes(content) != marker.ArtifactSHA256[artifact.relative] {
 					return nil, false, fmt.Errorf("operator user module changed after migration publication")
 				}
-				_ = info
 			case errors.Is(statErr, fs.ErrNotExist):
 				if marker != nil && marker.PreserveUser {
 					return nil, false, fmt.Errorf("preserved operator user module disappeared during migration transaction")
@@ -614,7 +713,7 @@ func (m *Migrator) migrationArtifacts(master string, modules []renderedModule, m
 		}
 		artifacts = append(artifacts, artifact)
 	}
-	artifacts = append(artifacts, migrationArtifact{relative: "config.toml", content: []byte(master)})
+	artifacts = append(artifacts, migrationArtifact{relative: "config.toml", content: []byte(master), generatedOnly: generatedMaster})
 	return artifacts, preserveUser, nil
 }
 
@@ -635,14 +734,16 @@ func (m *Migrator) validateEffectiveMigrationArtifacts(master string, artifacts 
 	return m.validateRenderedMigration(master, modules)
 }
 
-func (m *Migrator) publishMigrationArtifacts(artifacts []migrationArtifact) error {
+func (m *Migrator) publishMigrationArtifacts(artifacts []migrationArtifact, marker *migrationMarker) error {
 	for _, artifact := range artifacts {
 		outputPath := filepath.Join(m.OutputDir, filepath.FromSlash(artifact.relative))
 		if artifact.preserve {
 			fmt.Printf("Preserved: %s\n", outputPath)
 			continue
 		}
-		if err := publishMigrationFile(filepath.Dir(outputPath), filepath.Base(outputPath), artifact.content, artifact.noReplace); err != nil {
+		artifact.generation = marker.Generation
+		artifact.initialUser = marker.InitialUser
+		if err := publishMigrationFile(filepath.Dir(outputPath), filepath.Base(outputPath), artifact); err != nil {
 			return fmt.Errorf("publish migration artifact %s: %w", artifact.relative, err)
 		}
 		fmt.Printf("Created: %s\n", outputPath)
@@ -658,7 +759,7 @@ func (m *Migrator) recoverPublishedMigration(marker *migrationMarker, sourceErr 
 	if !errors.Is(sourceErr, fs.ErrNotExist) {
 		return fmt.Errorf("migration source cannot be safely recovered: %w", sourceErr)
 	}
-	if err := verifyMigrationArtifacts(m.OutputDir, marker.ArtifactSHA256); err != nil {
+	if err := verifyCommittedMigrationInventory(m.OutputDir, marker); err != nil {
 		return err
 	}
 	if marker.SecureWipe {

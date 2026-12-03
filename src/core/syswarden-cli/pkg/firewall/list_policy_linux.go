@@ -4,12 +4,15 @@ package firewall
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"syswarden-cli/pkg/nftpublication"
 )
 
-const listPolicyVersion = "list-filter-v1"
+const listPolicyVersion = nftpublication.ListPolicyVersion
 
 func listPolicyKeepsRule(chain, line string) bool {
 	line = strings.TrimSpace(line)
@@ -68,13 +71,7 @@ func listPolicySource(source []byte) ([]byte, error) {
 }
 
 func validateListPolicyGeneration(mode string, base nftV4028PersistenceInputs) error {
-	if mode == "" {
-		return nil
-	}
-	if mode != listPolicyVersion || base.ARP || base.Inet.Geo || base.Inet.ASN || base.Inet.Strict || base.Inet.WireGuard || base.Inet.Honey {
-		return fmt.Errorf("invalid list-only firewall generation")
-	}
-	return nil
+	return nftpublication.ValidateListPolicy(mode, base)
 }
 
 // Restore the reference representation only after exact equality with its
@@ -179,7 +176,7 @@ func renderListPolicyReference(input nftV4028PersistenceInputs) ([]byte, []byte,
 	return nil, nil, fmt.Errorf("list-policy reference is unavailable")
 }
 
-func verifyListPolicyRuntimeShape(content []byte, generation nftPolicyGeneration) error {
+func verifyListPolicyRuntimeShape(ctx context.Context, runner nftCommandRunner, content []byte, generation nftPolicyGeneration) error {
 	if generation.PolicyMode == "" {
 		return nil
 	}
@@ -238,6 +235,15 @@ func verifyListPolicyRuntimeShape(content []byte, generation nftPolicyGeneration
 		wire, err := json.Marshal(map[string]any{"nftables": selected})
 		if err != nil {
 			return err
+		}
+		// Bind fields omitted by nft 1.0.9 to this same ruleset snapshot.
+		// The transaction verifies element counts and leases from its original
+		// full observation and its original capture window.
+		wire, err = bindNFT109Table(wire, nftTableTarget{target.family, target.table}, func() ([]byte, error) {
+			return runner.Run(ctx, nil, "-ta", "list", "table", target.family, target.table)
+		})
+		if err != nil {
+			return fmt.Errorf("corroborate list-only %s declarations: %w", target.family, err)
 		}
 		wire, err = normalizeIPv6ControlPlaneRuntime(wire, target.family, generation.IPv6ControlPlane)
 		if err != nil {

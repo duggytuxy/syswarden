@@ -63,7 +63,8 @@ class PackageInstallPhaseTests(unittest.TestCase):
             (("01",), "unknown"), (("-1",), "unknown"), (("1x",), "unknown"),
             (("1", "2"), "unknown"), (("configure", "4.10.4", "extra"), "unknown"),
             (("configure", "invalid version"), "unknown"), (("configure", "bad"), "unknown"),
-            (("abort-upgrade", "4.10.4"), "unknown"), (("2\n",), "unknown"),
+            (("abort-upgrade", "4.10.4"), "unknown"), (("abort-remove",), "unknown"),
+            (("abort-remove", "in-favour", "foreign", "5.00.0"), "unknown"), (("2\n",), "unknown"),
         )
         for inherited in ("fresh", "upgrade", "unknown", "spoofed"):
             for arguments, expected in cases:
@@ -136,7 +137,12 @@ class PackageInstallPhaseTests(unittest.TestCase):
             local, public = self.contract.local_build_script(name), self.contract.script(name)
             self.assertEqual(local, public)
             body = local[local.rindex("\nset -e\nexport SYSWARDEN_PKG_INSTALL=1") + 1:]
-            self.assertEqual(body.splitlines()[2:4], [phase, REFUSAL_CALL])
+            dispatch = "pre-install" if name == "preinst.sh" else "post-install"
+            expected = [phase]
+            if name == "preinst.sh":
+                expected.append('case "${1:-}" in install|upgrade) syswarden_preflight_native_removal_admission before || exit 1 ;; esac')
+            expected += [f'syswarden_dispatch_native_payload_upgrade {dispatch} "$@" || exit 1', REFUSAL_CALL]
+            self.assertEqual(body.splitlines()[2:2 + len(expected)], expected)
             for sentinel in ("secure_private_directory", "migrate_legacy_configuration", "syswarden_retire_legacy_webtui /", "/opt/syswarden/bin/syswarden-cli install"):
                 if sentinel in body:
                     self.assertLess(body.index(REFUSAL_CALL), body.index(sentinel))
@@ -175,7 +181,7 @@ class PackageInstallPhaseTests(unittest.TestCase):
         self.assertIn('preupgrade: "${SELECTED_PACKAGE_SCRIPTS}/preupgrade.sh"', workflow)
         self.assertIn('postupgrade: "./postupgrade.sh"', local)
         self.assertIn('postupgrade: "${SELECTED_PACKAGE_SCRIPTS}/postupgrade.sh"', workflow)
-        self.assertIn("chmod +x preinst.sh preupgrade.sh postinst.sh postupgrade.sh postrm.sh prerm.sh", local)
+        self.assertIn("chmod 0755 preinst.sh preupgrade.sh postinst.sh postupgrade.sh postrm.sh prerm.sh", local)
         self.assertRegex(workflow, r'chmod 0755 \\\n(?:.*\\\n)*\s*"\$\{PACKAGE_SCRIPTS\}/postupgrade.sh"')
         self.assertIn("    postupgrade.sh \\\n", local)
         for source in (local, workflow):
@@ -236,6 +242,48 @@ class PackageInstallPhaseTests(unittest.TestCase):
                     capture_output=True, check=False, timeout=5,
                 )
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
+class NativePayloadDispatchTests(unittest.TestCase):
+    def test_upgrade_dispatch_cannot_fall_through_into_fresh_effects(self):
+        helper = (ROOT / "scripts/ci/package_native_update_hook.sh").read_text()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dispatcher = root / "dispatcher"
+            dispatcher.write_text('#!/bin/sh\nprintf "authenticated-dispatch:%s\\n" "$1"\nexit 23\n')
+            dispatcher.chmod(0o700)
+            helper = helper.replace("/var/backups/syswarden-native-updates-v1/active-hook", str(dispatcher))
+            helper = helper.replace("/etc/alpine-release", str(root / "alpine-release"))
+            for phase, arguments, dispatched in (
+                ("pre-remove", ("upgrade", "4.10.4"), True),
+                ("post-remove", ("upgrade", "5.00.0"), True),
+                ("pre-remove", ("1",), True), ("post-remove", ("1",), True),
+                ("pre-remove", ("remove",), False), ("post-remove", ("purge",), False),
+                ("pre-remove", ("0",), False), ("post-remove", ("0",), False),
+            ):
+                result = subprocess.run(["/bin/sh", "-eu", "-c", helper +
+                    '\nsyswarden_dispatch_native_payload_upgrade "$@"\nprintf "ordinary-lifecycle\\n"\n',
+                    "dispatch-test", phase, *arguments], capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 23 if dispatched else 0, result.stderr)
+                self.assertEqual("ordinary-lifecycle" in result.stdout, not dispatched)
+            for phase, arguments in (("pre-remove", ("upgrade",)), ("post-remove", ("upgrade", "bad")),
+                                      ("post-remove", ("1", "extra")), ("install", ("2",)),
+                                      ("pre-remove", ("failed-upgrade", "5.00.0", "5.00.1")),
+                                      ("post-remove", ("failed-upgrade", "5.00.0", "5.00.1")),
+                                      ("post-remove", ("abort-upgrade", "5.00.0", "5.00.1")),
+                                      ("post-install", ("abort-remove",)),
+                                      ("post-install", ("abort-upgrade", "5.00.1")),
+                                      ("pre-install", ("abort-upgrade", "5.00.1"))):
+                result = subprocess.run(["/bin/sh", "-eu", "-c", helper +
+                    '\nsyswarden_dispatch_native_payload_upgrade "$@"\n',
+                    "dispatch-test", phase, *arguments], capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("authenticated-dispatch", result.stdout)
+            (root / "alpine-release").write_text("3.24\n")
+            result = subprocess.run(["/bin/sh", "-eu", "-c", helper +
+                '\nsyswarden_dispatch_native_payload_upgrade post-remove 1\n'],
+                capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("authenticated-dispatch", result.stdout)
 
 class PackageLauncherPreflightTests(unittest.TestCase):
     def setUp(self) -> None:

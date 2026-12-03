@@ -101,10 +101,11 @@ func nftOpenRCProcessIDs(proc *os.Root) ([]string, error) {
 }
 
 type nftOpenRCProcessIdentity struct {
-	start  uint64
-	comm   string
-	kernel bool
-	dead   bool
+	start     uint64
+	comm      string
+	kernel    bool
+	workqueue bool
+	dead      bool
 }
 
 func decodeNFTOpenRCProcessIdentity(content []byte, pid string) (nftOpenRCProcessIdentity, error) {
@@ -126,7 +127,21 @@ func decodeNFTOpenRCProcessIdentity(content []byte, pid string) (nftOpenRCProces
 	}
 	// PF_KTHREAD distinguishes genuine kernel tasks with empty cmdline from
 	// userspace processes whose arguments cannot establish a safe observation.
-	return nftOpenRCProcessIdentity{start, text[len(prefix):end], flags&0x00200000 != 0, strings.Contains("ZXx", fields[0])}, nil
+	return nftOpenRCProcessIdentity{
+		start: start, comm: text[len(prefix):end], kernel: flags&0x00200000 != 0,
+		workqueue: flags&0x00000020 != 0, dead: strings.Contains("ZXx", fields[0]),
+	}, nil
+}
+
+// Linux exposes a workqueue description, including an active-work marker, in
+// /proc/PID/stat. That description can change without replacing the worker.
+// Permit only that label change for a live, positively identified kernel
+// workqueue with empty command lines. Every other identity field stays bound.
+func sameNFTOpenRCProcessIdentity(first, next nftOpenRCProcessIdentity, firstArgs, nextArgs []byte) bool {
+	if first.start != next.start || first.kernel != next.kernel || first.workqueue != next.workqueue || first.dead != next.dead {
+		return false
+	}
+	return first.comm == next.comm || first.kernel && first.workqueue && !first.dead && len(firstArgs) == 0 && len(nextArgs) == 0
 }
 
 func inspectNFTOpenRCProcess(host nftPersistenceFilesystem, proc *os.Root, pid string) (nftPersistenceRead, error) {
@@ -176,7 +191,7 @@ func inspectNFTOpenRCProcess(host nftPersistenceFilesystem, proc *os.Root, pid s
 	confirmedStat, statErr := readLegacyFail2banProcessFile(process, "stat", 8192)
 	confirmed, decodeErr := decodeNFTOpenRCProcessIdentity(confirmedStat, pid)
 	named, pathErr := proc.Lstat(pid)
-	if argsErr != nil || statErr != nil || decodeErr != nil || pathErr != nil || identity != confirmed ||
+	if argsErr != nil || statErr != nil || decodeErr != nil || pathErr != nil || !sameNFTOpenRCProcessIdentity(identity, confirmed, arguments, confirmedArguments) ||
 		!bytes.Equal(arguments, confirmedArguments) || !os.SameFile(before, named) || named.Mode()&os.ModeSymlink != 0 {
 		return nftPersistenceRead{}, fmt.Errorf("process identity or command line changed during observation")
 	}

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"syswarden-cli/pkg/nftpublication"
 )
 
-const strictAllowForwardVersion = "protected-ingress-v1"
+const strictAllowForwardVersion = nftpublication.StrictAllowForwardVersion
 
 // Only explicitly configured protected ingress interfaces authorize this
 // scope. Route discovery must never silently narrow a strict allow policy.
@@ -27,21 +29,7 @@ func strictAllowForwardSource(interfaces []string) string {
 }
 
 func validateStrictAllowForwardGeneration(version string, base nftV4028PersistenceInputs) error {
-	if version == "" {
-		return nil
-	}
-	if version != strictAllowForwardVersion || !base.Inet.Strict || len(base.Interfaces) == 0 || len(base.Interfaces) > 32 {
-		return fmt.Errorf("unsupported strict allow forward generation or missing protected scope")
-	}
-	seen := make(map[string]bool)
-	for _, name := range base.Interfaces {
-		canonical, err := canonicalInterfaceName(name)
-		if err != nil || canonical != name || seen[name] {
-			return fmt.Errorf("strict allow forward scope has a noncanonical or duplicate interface")
-		}
-		seen[name] = true
-	}
-	return nil
+	return nftpublication.ValidateStrictForward(version, base)
 }
 
 // The receipt binds the exact new source to the historical removal model.

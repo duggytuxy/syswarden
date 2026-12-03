@@ -6,13 +6,51 @@ import (
 	"syswarden-cli/pkg/system"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
+
+type apkOperatorRetentionContext struct{}
+
+var registeredOperatorRetention *cobra.Command
+
+func init() { registeredOperatorRetention = recoverRemovalCmd }
+
+func apkOperatorRetentionCommand(cmd *cobra.Command) bool {
+	if cmd == nil || cmd != registeredOperatorRetention {
+		return false
+	}
+	flags := cmd.Flags()
+	retain, err := flags.GetBool("retain-operator-config")
+	if err != nil || !retain || !flags.Changed("retain-operator-config") {
+		return false
+	}
+	apply, err := flags.GetBool("apply")
+	digest, digestErr := flags.GetString("plan-sha256")
+	exact := err == nil && digestErr == nil && (!apply && digest == "" || apply && inactiveAPKDigest(digest))
+	flags.Visit(func(flag *pflag.Flag) {
+		if flag.Name != "retain-operator-config" && (!apply || flag.Name != "apply" && flag.Name != "plan-sha256") {
+			exact = false
+		}
+	})
+	return exact
+}
 
 func runOperatorConfigurationRetention(cmd *cobra.Command, apply bool, digest string) error {
 	var plan system.OperatorConfigurationRetentionPlan
 	var decision string
 	var err error
-	if apply {
+	postErase := cmd.Context() != nil && cmd.Context().Value(apkOperatorRetentionContext{}) == true
+	if postErase {
+		if !apkOperatorRetentionCommand(cmd) {
+			return fmt.Errorf("the APK recovery selection changed after admission")
+		}
+		plan, decision, err = system.RetainErasedAPKOperatorConfiguration(cmd.Context(), apply, digest)
+	} else if cmd.Context() != nil && cmd.Context().Value(installedAPKRetentionContext{}) == true {
+		if !apkOperatorRetentionCommand(cmd) {
+			return fmt.Errorf("the installed APK retention selection changed after admission")
+		}
+		plan, decision, err = system.RetainInstalledAPKOperatorConfiguration(cmd.Context(), apply, digest)
+	} else if apply {
 		plan, decision, err = applyOperatorConfigurationRetention(digest)
 	} else {
 		plan, err = inspectOperatorConfigurationRetention()
@@ -29,6 +67,10 @@ func runOperatorConfigurationRetention(cmd *cobra.Command, apply bool, digest st
 		return err
 	}
 	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n\nPlan SHA-256: %s\n", wire, actual); err != nil {
+		return err
+	}
+	if apply && postErase {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Administrator configuration remains at its original paths. Private retention decision: %s\nThe APK registration was already absent. Remaining product artifacts require separate recovery.\n", decision)
 		return err
 	}
 	if apply {

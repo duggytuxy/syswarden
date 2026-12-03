@@ -21,8 +21,9 @@ type nativeOpenRCObserver struct {
 }
 
 type nativeOpenRCProof struct {
-	identity os.FileInfo
-	content  string
+	identity      os.FileInfo
+	content       string
+	contentSHA256 string // Set only for files hashed from a retained descriptor.
 }
 
 type nativeOpenRCRead struct {
@@ -30,6 +31,9 @@ type nativeOpenRCRead struct {
 	root   *os.Root
 	proofs map[string]nativeOpenRCProof
 	bytes  int64
+	// A private retained-image observer supplies only a deny set here. It
+	// cannot permit a read or substitute for original executable custody.
+	avoidImageReads [3]apkTransitionIdentity
 }
 
 type nativeOpenRCCoreObserver func(*nativeOpenRCRead) (string, error)
@@ -58,7 +62,7 @@ func sameNativeOpenRCProofs(a, b map[string]nativeOpenRCProof) bool {
 	}
 	for key, first := range a {
 		second, exists := b[key]
-		if !exists || first.content != second.content {
+		if !exists || first.content != second.content || first.contentSHA256 != second.contentSHA256 {
 			return false
 		}
 		if first.identity == nil || second.identity == nil {
@@ -189,6 +193,15 @@ func (r *nativeOpenRCRead) file(relative string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = directory.Close() }()
+	for _, image := range r.avoidImageReads {
+		if image.Inode == 0 {
+			continue
+		}
+		stat, ok := before.Sys().(*syscall.Stat_t)
+		if !ok || fixedNativeExecutableFencePath(relative) || stat.Dev == image.Device && stat.Ino == image.Inode {
+			return nil, errors.New("OpenRC observation refuses to reopen an excluded installed image")
+		}
+	}
 	if !r.trusted(before, false, false) || before.Size() > limit {
 		return nil, errors.New("unsafe or oversized OpenRC observation file")
 	}
@@ -236,13 +249,17 @@ func (r *nativeOpenRCRead) link(relative string, targets ...string) (bool, error
 }
 
 func captureNativeOpenRCServices(host nativeOpenRCObserver, core nativeOpenRCCoreObserver) (installationServiceSnapshot, map[string]nativeOpenRCProof, error) {
+	return captureNativeOpenRCServicesAvoidingImages(host, core, [3]apkTransitionIdentity{})
+}
+
+func captureNativeOpenRCServicesAvoidingImages(host nativeOpenRCObserver, core nativeOpenRCCoreObserver, avoid [3]apkTransitionIdentity) (installationServiceSnapshot, map[string]nativeOpenRCProof, error) {
 	var snapshot installationServiceSnapshot
 	root, err := os.OpenRoot(host.root)
 	if err != nil {
 		return snapshot, nil, err
 	}
 	defer func() { _ = root.Close() }()
-	r := &nativeOpenRCRead{host: host, root: root, proofs: make(map[string]nativeOpenRCProof)}
+	r := &nativeOpenRCRead{host: host, root: root, proofs: make(map[string]nativeOpenRCProof), avoidImageReads: avoid}
 	info, err := root.Stat(".")
 	if err != nil || !r.trusted(info, true, false) {
 		return snapshot, nil, errors.New("unsafe OpenRC observation root")

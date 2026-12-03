@@ -164,8 +164,8 @@ func TestConfigMenuPreflightIsExactAndPreservesChildPolicies(t *testing.T) {
 				if err := command.Flags().Set("dry-run", "false"); err != nil {
 					t.Fatal(err)
 				}
-				if !commandRequiresEarlyFirewallRecovery(command) {
-					t.Fatal("mutation lost its existing firewall recovery barrier")
+				if commandRequiresEarlyFirewallRecovery(command) || !configurationMigrationWritesFiles(command) {
+					t.Fatal("file migration must refuse pending firewall state without recovery")
 				}
 				if err := command.Flags().Set("dry-run", "true"); err != nil {
 					t.Fatal(err)

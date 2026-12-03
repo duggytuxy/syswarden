@@ -7,6 +7,24 @@ package system
 const apkInactivePreservationMode = "inactive-preservation-v1"
 const apkInactivePreparationSchema = "syswarden-apk-transition-preparation/v2"
 const nativeInactiveBindingSchema = "syswarden-native-activation-binding-v2"
+const apkActivePreservationMode = "active-payload-preservation-v1"
+const apkActivePreparationSchema = "syswarden-apk-transition-preparation/v3"
+const nativeActiveBindingSchema = "syswarden-native-activation-binding-v3"
+
+func (policy apkTransitionPolicyBinding) activePreservation() bool {
+	return policy.LifecycleMode == apkActivePreservationMode
+}
+
+func (policy apkTransitionPolicyBinding) preservation() bool {
+	return policy.inactive() || policy.activePreservation()
+}
+
+func (policy apkTransitionPolicyBinding) custodySHA256() string {
+	if policy.activePreservation() {
+		return policy.AppliedWitnessSHA256
+	}
+	return policy.AbsenceSHA256
+}
 
 func (policy apkTransitionPolicyBinding) inactive() bool {
 	return policy.LifecycleMode == apkInactivePreservationMode
@@ -18,15 +36,20 @@ func (policy apkTransitionPolicyBinding) valid() bool {
 	}
 	switch policy.LifecycleMode {
 	case "":
-		return validSHA256(policy.ApprovalSHA256) && policy.AbsenceSHA256 == ""
+		return validSHA256(policy.ApprovalSHA256) && policy.AbsenceSHA256 == "" && policy.AppliedWitnessSHA256 == ""
 	case apkInactivePreservationMode:
-		return policy.ApprovalSHA256 == "" && validSHA256(policy.AbsenceSHA256)
+		return policy.ApprovalSHA256 == "" && validSHA256(policy.AbsenceSHA256) && policy.AppliedWitnessSHA256 == ""
+	case apkActivePreservationMode:
+		return validSHA256(policy.ApprovalSHA256) && policy.AbsenceSHA256 == "" && validSHA256(policy.AppliedWitnessSHA256)
 	default:
 		return false
 	}
 }
 
 func (policy apkTransitionPolicyBinding) preparationSchema() string {
+	if policy.activePreservation() {
+		return apkActivePreparationSchema
+	}
 	if policy.inactive() {
 		return apkInactivePreparationSchema
 	}
@@ -34,6 +57,9 @@ func (policy apkTransitionPolicyBinding) preparationSchema() string {
 }
 
 func (policy apkTransitionPolicyBinding) effectSchema() string {
+	if policy.activePreservation() {
+		return nativeActiveBindingSchema
+	}
 	if policy.inactive() {
 		return nativeInactiveBindingSchema
 	}
@@ -44,19 +70,41 @@ func (plan nativeActivationBindingPlan) validPublicationBinding(candidate Native
 	if !plan.RuntimePolicy.valid() || plan.Schema != plan.RuntimePolicy.effectSchema() {
 		return false
 	}
-	if plan.RuntimePolicy.inactive() {
+	if plan.RuntimePolicy.activePreservation() {
+		if !plan.ActiveProtection.valid() || plan.ActiveProtection.HostSHA256 != plan.HostObservationSHA256 || plan.ActiveProtection.Core.Executable != plan.Installed.Core || plan.ActiveProtection.Core.Executable.Identity.Links != 1 || !plan.RuntimeActivationPending {
+			return false
+		}
+	} else if plan.ActiveProtection != nil || plan.RuntimeActivationPending {
+		return false
+	}
+	if plan.RuntimePolicy.preservation() {
 		if plan.Format != packageFormatAPK || !candidate.publicationExclusion() {
 			return false
 		}
-		// The exact protocol has one canonical descriptor for this source pair.
-		// This checks the original record without adopting replacement binaries
-		// as proof of the source's publication capability.
-		raw, err := canonicalNativeActivationDescriptor(nativeActivationDescriptorFor(plan.Installed.CLI.SHA256, plan.Installed.Core.SHA256))
-		if err != nil {
+		if plan.HistoricalSource != nil {
+			return plan.HistoricalSource.valid(plan)
+		}
+		// Match the actual retained source descriptor generation. An earlier
+		// publication-capable runtime never acquires the candidate's approval
+		// schema implicitly, and replacement bytes cannot rebase this proof.
+		if !validSHA256(plan.SourcePublicationSHA256) {
 			return false
 		}
-		source, err := parseNativeActivationDescriptor(raw)
-		return err == nil && source.publicationExclusion() && validSHA256(plan.SourcePublicationSHA256) && source.SHA256() == plan.SourcePublicationSHA256
+		for _, descriptor := range []nativeActivationDescriptor{
+			nativeActivationPublicationV2DescriptorFor(plan.Installed.CLI.SHA256, plan.Installed.Core.SHA256),
+			nativeActivationExecutableV3DescriptorFor(plan.Installed.CLI.SHA256, plan.Installed.Core.SHA256),
+			nativeActivationDescriptorFor(plan.Installed.CLI.SHA256, plan.Installed.Core.SHA256),
+		} {
+			raw, err := canonicalNativeActivationDescriptor(descriptor)
+			if err != nil {
+				return false
+			}
+			source, err := parseNativeActivationDescriptor(raw)
+			if err == nil && source.publicationExclusion() && source.SHA256() == plan.SourcePublicationSHA256 {
+				return true
+			}
+		}
+		return false
 	}
-	return plan.SourcePublicationSHA256 == ""
+	return plan.SourcePublicationSHA256 == "" && plan.HistoricalSource == nil
 }

@@ -28,11 +28,24 @@ import (
 
 const (
 	coreRemovalTombstonePath   = "/var/lib/syswarden/removal-in-progress-v1"
+	coreRemovalFinalizingPath  = "/var/lib/.syswarden-removal-finalizing-v1"
 	coreRemovalTombstoneRecord = "SYSWARDEN_REMOVAL_V1\nstate=in-progress\n"
 )
 
+// The package finalizer atomically renames the original marker to its external
+// location before removing the state directory. Read the source first so a
+// concurrent rename cannot make both observations report an absent marker.
+func inspectCoreStartupRemoval(inspect func(string, uint32, uint32) (bool, error)) (bool, error) {
+	present, err := inspect(coreRemovalTombstonePath, 0, 0)
+	if err != nil || present {
+		return true, err
+	}
+	return inspect(coreRemovalFinalizingPath, 0, 0)
+}
+
 func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (bool, error) {
-	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) != "removal-in-progress-v1" {
+	name := filepath.Base(path)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || (name != "removal-in-progress-v1" && name != ".syswarden-removal-finalizing-v1") {
 		return true, fmt.Errorf("removal tombstone path is not fixed, clean, and absolute")
 	}
 	parentPath := filepath.Dir(path)
@@ -63,7 +76,7 @@ func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (
 	if parentStatErr != nil || afterParentErr != nil || !os.SameFile(parent, openedParent) || !os.SameFile(openedParent, afterParent) {
 		return true, errors.Join(fmt.Errorf("removal state directory changed while pinning"), parentStatErr, afterParentErr)
 	}
-	fileFD, err := unix.Openat(parentFD, filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fileFD, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return false, nil
 	}
@@ -77,11 +90,14 @@ func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (
 	}
 	defer file.Close()
 	opened, statErr := file.Stat()
+	if statErr != nil {
+		return true, fmt.Errorf("inspect pinned removal tombstone: %w", statErr)
+	}
 	fileStat, fileOK := opened.Sys().(*syscall.Stat_t)
-	if statErr != nil || !fileOK || opened.Mode()&os.ModeSymlink != 0 || !opened.Mode().IsRegular() ||
+	if !fileOK || opened.Mode()&os.ModeSymlink != 0 || !opened.Mode().IsRegular() ||
 		opened.Mode().Perm() != 0600 || fileStat.Uid != expectedUID || fileStat.Gid != expectedGID ||
 		fileStat.Nlink != 1 || opened.Size() != int64(len(coreRemovalTombstoneRecord)) {
-		return true, errors.Join(fmt.Errorf("refusing unsafe or modified removal tombstone"), statErr)
+		return true, fmt.Errorf("refusing unsafe or modified removal tombstone")
 	}
 	content, readErr := io.ReadAll(io.LimitReader(file, int64(len(coreRemovalTombstoneRecord)+1)))
 	var after unix.Stat_t
@@ -103,16 +119,22 @@ func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (
 }
 
 func main() {
-	removalInProgress, err := inspectCoreRemovalTombstone(coreRemovalTombstonePath, 0, 0)
+	removalInProgress, err := inspectCoreStartupRemoval(inspectCoreRemovalTombstone)
 	if err != nil {
 		log.Fatalf("[SYSWARDEN-Core] Refusing startup while removal state is unsafe: %v", err)
 	}
 	if removalInProgress {
-		log.Fatalf("[SYSWARDEN-Core] Refusing startup while %s is present", coreRemovalTombstonePath)
+		log.Fatal("[SYSWARDEN-Core] Refusing startup while the removal barrier is present")
 	}
 
-	if err := config.LoadConfig(); err != nil {
+	if err := config.VerifyNativeUpdateDebt(context.Background()); err != nil {
+		log.Fatalf("[SYSWARDEN-Core] Refusing unresolved native update state: %v", err)
+	}
+	if err := config.LoadRuntimeConfig(); err != nil {
 		log.Fatalf("[SYSWARDEN-Core] Refusing invalid modular config: %v", err)
+	}
+	if err := config.RequireExecutableBoundActivation(); err != nil {
+		log.Fatalf("[SYSWARDEN-Core] Refusing unapproved executable activation: %v", err)
 	}
 	firewallBackend, err := config.FirewallBackendForMutation()
 	if err != nil {
@@ -141,7 +163,7 @@ func main() {
 	// Ensure the native package root exists for runtime assets.
 	_ = os.MkdirAll(runtimepaths.InstallRoot(), 0750)
 	telemetryLogger := logger.NewLogger("/var/log/syswarden/waf.json")
-	telemetryLogger.Info("SYSWARDEN Core Daemon initialized")
+	telemetryLogger.Info("SYSwarden Core Daemon initialized")
 
 	// Initialize Firewall Manager
 	fwManager, err := firewall.NewManager(firewallBackend)
@@ -189,8 +211,9 @@ func main() {
 
 	var udsServer *network.UDSServer
 	if waapEnabled && bridgeEnabled {
-		udsServer = network.NewUDSServer(ctx, "/var/run/syswarden.sock", threatEngine, fwManager, telemetryLogger)
+		udsServer = network.NewUDSServer(ctx, "/run/syswarden.sock", threatEngine, fwManager, telemetryLogger)
 		if err := udsServer.Start(); err != nil {
+			controlServer.Stop()
 			log.Fatalf("[SYSWARDEN-Core] Failed to start UDS server: %v", err)
 		}
 	}
@@ -243,6 +266,7 @@ func main() {
 	// Start the selected local hardening checks. These checks are not a
 	// compliance assessment.
 	security.StartComplianceWatchdog(ctx, &wg, telemetryLogger)
+	controlServer.MarkInitialized()
 
 	// Handle Graceful Shutdown
 	sigChan := make(chan os.Signal, 1)

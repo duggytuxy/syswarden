@@ -252,6 +252,7 @@ func testAuthorityChildSupervision(t *testing.T, binary executableImages, c proc
 		}
 		if child == nil || !errors.Is(err, os.ErrClosed) {
 			t.Fatal("lost partial creation ownership", err)
+			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

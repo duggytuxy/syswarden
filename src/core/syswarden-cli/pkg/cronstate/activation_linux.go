@@ -5,12 +5,11 @@ package cronstate
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -57,24 +56,41 @@ func activationDirectoryEvidence(options Options) ([]activationDirectoryIdentity
 	return identities, nil
 }
 
-func lockDirectoryForActivation(directory *os.Root) (*os.File, error) {
-	file, err := directory.OpenFile(".", os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open activation cron directory lock: %w", err)
-	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("activation cron directory is busy or unavailable: %w", err)
-	}
-	return file, nil
-}
-
 // PreflightForActivation is read-only and never waits for another cron writer.
 // The root-crontab reader must be command-free and read-only; provider attestation
 // must be read-only. Its digest binds the protected directory ancestry, exact
 // legacy bytes/absence and owned cron inode.
 // A digest records evidence; it is not approval or proof of applied scheduling.
 func PreflightForActivation(options Options, haEnabled bool) (Inspection, string, error) {
+	return preflightForActivation(options, haEnabled, nil)
+}
+
+// PreflightForActivation reads the same scheduling evidence under this exact
+// retained lease. It never acquires, releases or transfers writer custody.
+func (lease *WriterLease) PreflightForActivation(options Options, haEnabled bool) (inspection Inspection, digest string, result error) {
+	options = normalizeOptions(options)
+	if err := lease.validateObservationOptions(options); err != nil {
+		return Inspection{}, "", err
+	}
+	defer func() {
+		result = errors.Join(result, lease.validateObservationOptions(options))
+		if result != nil {
+			inspection, digest = Inspection{}, ""
+		}
+	}()
+	return preflightForActivation(options, haEnabled, lease)
+}
+
+func (lease *WriterLease) validateObservationOptions(options Options) error {
+	if lease == nil || options.RootPath != lease.options.RootPath ||
+		options.FileOwnerUID != lease.options.FileOwnerUID || options.FileOwnerGID != lease.options.FileOwnerGID ||
+		options.DirectoryOwnerUID != lease.options.DirectoryOwnerUID || options.DirectoryOwnerGID != lease.options.DirectoryOwnerGID {
+		return errors.New("scheduling observation requires the exact retained writer lease and filesystem owner")
+	}
+	return lease.Validate()
+}
+
+func preflightForActivation(options Options, haEnabled bool, lease *WriterLease) (Inspection, string, error) {
 	options = normalizeOptions(options)
 	if err := validateOptions(options); err != nil {
 		return Inspection{}, "", err
@@ -84,7 +100,7 @@ func PreflightForActivation(options Options, haEnabled bool) (Inspection, string
 		return Inspection{}, "", err
 	}
 	var digest string
-	inspection, err := inspectScheduling(options, lockDirectoryForActivation, func(directory openedDirectory, legacy legacyState, owned journalIdentity) error {
+	inspection, err := inspectSchedulingWithLease(options, lease, func(directory openedDirectory, legacy legacyState, owned journalIdentity) error {
 		after, err := activationDirectoryEvidence(options)
 		if err != nil {
 			return err
@@ -115,7 +131,9 @@ func PreflightForActivation(options Options, haEnabled bool) (Inspection, string
 	if err != nil {
 		return Inspection{}, "", err
 	}
-	if !haEnabled && (inspection.LegacyHACount == 1 || inspection.OwnedHA) {
+	// Exact owned HA scheduling is retired by the approved reconciliation.
+	// A root-crontab entry needs its separate administrator review.
+	if !haEnabled && inspection.LegacyHACount == 1 {
 		return Inspection{}, "", fmt.Errorf("HA synchronization remains scheduled while HA is disabled")
 	}
 	return inspection, digest, nil

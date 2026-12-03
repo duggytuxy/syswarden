@@ -28,9 +28,10 @@ func TestActivationOperationScopeCannotPromoteReloadToInstall(t *testing.T) {
 	}
 }
 
-func TestActivationApprovalPrecedesEveryRootMutation(t *testing.T) {
+func TestActivationApprovalPrecedesEveryRuntimeMutation(t *testing.T) {
 	previousPrepare := prepareConfigurationActivationHook
 	previousServices := prepareNativeServicesForInstall
+	previousCronAsset := prepareInstallationCronWriterAsset
 	previousRemoval := inspectRemovalTombstone
 	previousModule := refusePendingModuleEditHook
 	previousWireGuard := preflightWireGuardPolicyTransition
@@ -40,6 +41,7 @@ func TestActivationApprovalPrecedesEveryRootMutation(t *testing.T) {
 	t.Cleanup(func() {
 		prepareConfigurationActivationHook = previousPrepare
 		prepareNativeServicesForInstall = previousServices
+		prepareInstallationCronWriterAsset = previousCronAsset
 		inspectRemovalTombstone = previousRemoval
 		refusePendingModuleEditHook = previousModule
 		preflightWireGuardPolicyTransition = previousWireGuard
@@ -54,6 +56,16 @@ func TestActivationApprovalPrecedesEveryRootMutation(t *testing.T) {
 	preflightWireGuardPolicyTransition = func() error { return nil }
 	preflightLegacyWireGuardForInstall = func() error { return nil }
 	prepareNativeServicesForInstall = func() (*system.NativeServiceInstallation, error) { return nil, nil }
+	// A present writer needs only inspection. Missing standalone assets use
+	// their own review before activation can begin.
+	assetPreparations := 0
+	prepareInstallationCronWriterAsset = func(digest string) (bool, error) {
+		if digest != "" {
+			t.Fatal("unapproved install supplied an asset approval")
+		}
+		assetPreparations++
+		return false, nil
+	}
 	recoverPendingFirewallTransactionHook = func() error { t.Fatal("unapproved policy reached automatic recovery"); return nil }
 	initConfigHook = func() { t.Fatal("unapproved policy reached normalizing parser") }
 	refusal := errors.New("explicit approval is absent")
@@ -63,6 +75,36 @@ func TestActivationApprovalPrecedesEveryRootMutation(t *testing.T) {
 		if err := rootCmd.PersistentPreRunE(command, nil); !errors.Is(err, refusal) {
 			t.Fatalf("%s: %v", command.CommandPath(), err)
 		}
+	}
+	if assetPreparations != 1 {
+		t.Fatalf("inert asset preparation count=%d, want only explicit install", assetPreparations)
+	}
+	// File-only approval stops the install before recovery and application.
+	flag := installCmd.Flags().Lookup("approve-plan")
+	previousValue, previousChanged := flag.Value.String(), flag.Changed
+	t.Cleanup(func() {
+		_ = flag.Value.Set(previousValue)
+		flag.Changed = previousChanged
+		installCmd.SetContext(context.Background())
+	})
+	if err := installCmd.Flags().Set("approve-plan", "file-only-review"); err != nil {
+		t.Fatal(err)
+	}
+	prepareInstallationCronWriterAsset = func(digest string) (bool, error) {
+		if digest != "file-only-review" {
+			t.Fatal("lost the reviewed file approval")
+		}
+		return true, nil
+	}
+	prepareConfigurationActivationHook = func(*cobra.Command) error {
+		t.Fatal("file publication entered runtime activation")
+		return nil
+	}
+	if err := rootCmd.PersistentPreRunE(installCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := installCmd.RunE(installCmd, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

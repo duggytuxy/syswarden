@@ -6,11 +6,18 @@ v5_apk_removal_profile() {
     package_uses_apk_recovery_payload candidate
 }
 
+reviewed_removal_fixture() {
+    case "${PACKAGE_FAMILY:-}:${EXPECTED_CANDIDATE_VERSION:-}:${SCENARIO}" in
+        deb:5.*:remove|deb:5.*:purge) return 0 ;;
+    esac
+    v5_apk_removal_profile
+}
+
 configure_operator_fixture_paths() {
     FIXTURE_CONFIG=/etc/syswarden/config/lifecycle-operator.conf
     FIXTURE_DATA=/var/lib/syswarden/ui/lifecycle-operator.json
     FIXTURE_CERTIFICATE=/etc/syswarden/tls/operator.pem
-    if v5_apk_removal_profile; then
+    if reviewed_removal_fixture; then
         FIXTURE_CONFIG=/etc/lifecycle-operator/lifecycle-operator.conf
         FIXTURE_DATA=/var/lib/lifecycle-operator/lifecycle-operator.json
         FIXTURE_CERTIFICATE=/etc/lifecycle-operator/operator.pem
@@ -25,9 +32,12 @@ fixture_plan_digest() {
 }
 
 review_fixture_cron() {
-    v5_apk_removal_profile || return 1
+    reviewed_removal_fixture || return 1
     /opt/syswarden/bin/syswarden-cli recover-removal --retire-legacy-cron > /results/cron-plan || return 1
     digest=$(fixture_plan_digest /results/cron-plan) || return 1
+    if [ "${PACKAGE_FAMILY:-}" = deb ]; then
+        verify_deb_fixture_cron_plan || return 1
+    fi
     /opt/syswarden/bin/syswarden-cli recover-removal --retire-legacy-cron --apply --plan-sha256 "${digest}" || return 1
     # Authorization covers only the exact laboratory record. Every other byte
     # must survive, including comments, whitespace and unrelated cron entries.
@@ -37,8 +47,24 @@ review_fixture_cron() {
     cp /results/reviewed-cron-expected /tmp/syswarden-root-cron-before || return 1
 }
 
+# Debian's native cron can prepend spool headers. Select the fixture line
+# in the original spool bytes, including those headers, before granting review.
+verify_deb_fixture_cron_plan() (
+    spool=/var/spool/cron/crontabs/root
+    expected='17 * * * * /opt/syswarden/bin/syswarden-cli update-feeds >/dev/null 2>&1'
+    sed '/^Plan SHA-256:/,$d' /results/cron-plan > /results/cron-plan.json || exit 1
+    [ -f "${spool}" ] && [ ! -L "${spool}" ] || exit 1
+    line="$(awk -v expected="${expected}" '$0 == expected { line=NR; count++ } END { if (count != 1) exit 1; print line }' "${spool}")" || exit 1
+    original="$(sha256sum "${spool}")" || exit 1
+    jq -e --argjson line "${line}" --arg digest "${original%% *}" '
+        .schema == "syswarden-legacy-root-cron-retirement-v1" and
+        .original.path == "/var/spool/cron/crontabs/root" and .original.sha256 == $digest and
+        .removed_lines == [$line] and .preserves_other_records_byte_for_byte == true
+    ' /results/cron-plan.json >/dev/null
+)
+
 review_fixture_lists() {
-    v5_apk_removal_profile || return 1
+    reviewed_removal_fixture || return 1
     /opt/syswarden/bin/syswarden-cli recover-removal --retain-legacy-lists > /results/lists-plan || return 1
     digest=$(fixture_plan_digest /results/lists-plan) || return 1
     sed '/^Plan SHA-256:/,$d' /results/lists-plan > /results/lists-plan.json || return 1
@@ -56,7 +82,7 @@ review_fixture_lists() {
 }
 
 review_fixture_ui_and_config() {
-    v5_apk_removal_profile || return 1
+    reviewed_removal_fixture || return 1
     /opt/syswarden/bin/syswarden-cli recover-removal --retain-legacy-ui > /results/ui-plan || return 1
     digest=$(fixture_plan_digest /results/ui-plan) || return 1
     sed '/^Plan SHA-256:/,$d' /results/ui-plan > /results/ui-plan.json || return 1
@@ -91,6 +117,11 @@ capture_retained_config() {
 
 prepare_v5_apk_removal() {
     v5_apk_removal_profile || return 0
+    prepare_reviewed_removal_fixture
+}
+
+prepare_reviewed_removal_fixture() {
+    reviewed_removal_fixture || return 1
     run_step reviewed-cron-recovery review_fixture_cron || return 1
     run_step reviewed-list-recovery review_fixture_lists || return 1
     run_step reviewed-ui-config-recovery review_fixture_ui_and_config || return 1

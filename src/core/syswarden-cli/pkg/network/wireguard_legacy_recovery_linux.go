@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"syswarden-cli/pkg/system"
 	"syswarden-cli/pkg/wireguardstate"
 	"unicode/utf8"
 )
@@ -113,31 +114,33 @@ type legacyWireGuardGenerationCandidate struct {
 }
 
 type legacyWireGuardRecoveryHost struct {
-	filesystemRoot    string
-	expectedUID       uint32
-	expectedGID       uint32
-	effectiveUID      func() int
-	managerState      func() (string, error)
-	isAlpine          func() bool
-	commandOutput     wireGuardServiceOutputRunner
-	nftRunner         wireGuardNFTCommandRunner
-	nftBatch          func(context.Context, string) ([]byte, error)
-	guard             func() (func() error, error)
-	migrationNFTPath  func() (string, error)
-	migrationTruePath func() (string, error)
-	migrationToken    func() (string, error)
+	inspectOwnedOpenRC func() error
+	filesystemRoot     string
+	expectedUID        uint32
+	expectedGID        uint32
+	effectiveUID       func() int
+	managerState       func() (string, error)
+	isAlpine           func() bool
+	commandOutput      wireGuardServiceOutputRunner
+	nftRunner          wireGuardNFTCommandRunner
+	nftBatch           func(context.Context, string) ([]byte, error)
+	guard              func() (func() error, error)
+	migrationNFTPath   func() (string, error)
+	migrationTruePath  func() (string, error)
+	migrationToken     func() (string, error)
 }
 
 func productionLegacyWireGuardRecoveryHost() legacyWireGuardRecoveryHost {
 	return legacyWireGuardRecoveryHost{
-		filesystemRoot: wireGuardFilesystemRoot,
-		expectedUID:    wireGuardExpectedOwnerUID,
-		expectedGID:    wireGuardExpectedOwnerGID,
-		effectiveUID:   os.Geteuid,
-		managerState:   wireGuardManagerRuntimeState,
-		isAlpine:       wireGuardIsAlpine,
-		commandOutput:  runWireGuardServiceOutput,
-		nftRunner:      execWireGuardNFTCommandRunner{},
+		inspectOwnedOpenRC: system.InspectInactiveOpenRCWireGuard,
+		filesystemRoot:     wireGuardFilesystemRoot,
+		expectedUID:        wireGuardExpectedOwnerUID,
+		expectedGID:        wireGuardExpectedOwnerGID,
+		effectiveUID:       os.Geteuid,
+		managerState:       wireGuardManagerRuntimeState,
+		isAlpine:           wireGuardIsAlpine,
+		commandOutput:      runWireGuardServiceOutput,
+		nftRunner:          execWireGuardNFTCommandRunner{},
 		nftBatch: func(ctx context.Context, script string) ([]byte, error) {
 			return runBoundedWireGuardCommandContext(
 				ctx, "nft", []string{"-f", "-"}, script,
@@ -339,11 +342,11 @@ func validateHistoricalWireGuardConfiguration(
 		validPostUp = validPostUp || postUp == legacyWireGuardPostUp(interfaceName, egress, true)
 	}
 	if !validPostUp {
-		return fmt.Errorf("historical WireGuard PostUp does not match a supported SysWarden generation")
+		return fmt.Errorf("historical WireGuard PostUp does not match a supported SYSwarden generation")
 	}
 	postDown, err := exactLegacyWireGuardConfigurationValue(lines[5], "PostDown")
 	if err != nil || postDown != legacyWireGuardPostDown(interfaceName) {
-		return fmt.Errorf("historical WireGuard PostDown does not match a supported SysWarden generation")
+		return fmt.Errorf("historical WireGuard PostDown does not match a supported SYSwarden generation")
 	}
 	allowedRaw, err := exactLegacyWireGuardConfigurationValue(lines[10], "AllowedIPs")
 	if err != nil {

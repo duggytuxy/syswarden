@@ -51,13 +51,20 @@ func (host legacyWireGuardRecoveryHost) observeOwnedPolicy() (OwnedWireGuardPoli
 	var present bool
 	blockers := []string{}
 	if host.isAlpine() {
-		// rc-service status executes an init script. Until a bounded provider
-		// observer is available, do not invoke it or infer activity/enablement.
+		// The bounded observer reads protected manager, package and service
+		// evidence without running any init script. An unsuccessful observation
+		// remains unknown and cannot authorize migration.
 		serviceManager = "openrc"
 		service = LegacyWireGuardServiceEvidence{Name: "wg-quick.wg-syswarden",
 			LoadState: "unobserved", ActiveState: "unobserved", EnabledState: "unobserved"}
+		if host.inspectOwnedOpenRC == nil {
+			blockers = append(blockers, "bounded OpenRC service observation is unavailable; no init script was executed")
+		} else if observationErr := host.inspectOwnedOpenRC(); observationErr != nil {
+			blockers = append(blockers, "bounded OpenRC service observation refused: "+observationErr.Error())
+		} else {
+			service.LoadState, service.ActiveState, service.EnabledState = "loaded", "inactive", "disabled"
+		}
 		present, err = host.inspectHistoricalInterface("wg-syswarden")
-		blockers = append(blockers, "bounded OpenRC service observation is not available; no init status script was executed")
 	} else {
 		observedHost := host
 		observedHost.isAlpine = func() bool { return false }
@@ -95,7 +102,7 @@ func (host legacyWireGuardRecoveryHost) observeOwnedPolicy() (OwnedWireGuardPoli
 	}
 	if files.Source.PolicyVersion == 0 {
 		result.State = "v1-transition-required"
-		result.Blockers = append(result.Blockers, "production policy migration requires a durable service-start fence and runtime acceptance beyond the internal file transaction")
+		result.Blockers = append(result.Blockers, "owned v1 policy requires a separately reviewed inactive migration with native service-start exclusion and independent runtime acceptance")
 		if serviceManager == "systemd" {
 			result.Blockers = append(result.Blockers, retirementServiceBlockers("owned wg-syswarden", service, present)...)
 		} else if present {

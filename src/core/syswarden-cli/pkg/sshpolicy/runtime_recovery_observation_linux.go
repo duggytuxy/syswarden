@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	sshRuntimeRecoveryObservationName    = "runtime-recovery-observation.json"
-	sshRuntimeRecoveryObservationPurpose = "syswarden-ssh-restoring-reload-observation-v1"
-	sshRuntimeRecoveryObservationMethod  = "pidfd-sighup-retired-address-space-new-listeners-v1"
+	sshRuntimeRecoveryObservationName     = "runtime-recovery-observation.json"
+	sshRuntimeRecoveryObservationPurpose  = "syswarden-ssh-restoring-reload-observation-v1"
+	sshConsumedRecoveryObservationPurpose = "syswarden-ssh-qualified-restoring-policy-consumption-v2"
+	sshRuntimeRecoveryObservationMethod   = "pidfd-sighup-retired-address-space-new-listeners-v1"
 )
 
 // This record preserves bounded kernel observations from the one permitted
@@ -36,6 +37,10 @@ type sshRuntimeRecoveryObservation struct {
 	ProcessSummarySHA256 string `json:"process_summary_sha256"`
 	BeforeSocketsSHA256  string `json:"before_sockets_sha256"`
 	AfterSocketsSHA256   string `json:"after_sockets_sha256"`
+	Build                string `json:"qualified_build_sha256,omitempty"`
+	Inputs               string `json:"qualified_inputs_sha256,omitempty"`
+	Environment          string `json:"qualified_environment_sha256,omitempty"`
+	Configuration        string `json:"consumed_configuration_sha256,omitempty"`
 }
 
 // The production target alone constructs this private capability after its
@@ -46,6 +51,7 @@ type sshRestoringReloadObservation struct {
 	listeners              *sshListenerReload
 	execution              *sshExecReload
 	after                  []sshListenerSocket
+	consumption            *sshConsumedPolicy
 }
 
 func (o *sshRestoringReloadObservation) recheck(ctx context.Context, guard func() error) error {
@@ -134,7 +140,7 @@ func readSSHRuntimeRecoveryObservation(journal *sshJournal, intent sshRuntimeRec
 			return sshRuntimeRecoveryObservation{}, nil, ErrInventoryUnsafe
 		}
 	}
-	if record.Schema != 1 || record.Purpose != sshRuntimeRecoveryObservationPurpose || record.Method != sshRuntimeRecoveryObservationMethod ||
+	if !validSSHRestoredConsumptionObservation(record) || record.Method != sshRuntimeRecoveryObservationMethod ||
 		record.Transaction != intent.Transaction || record.Plan != intent.Plan || record.Recovery != recovery ||
 		record.ReloadIntent != digestBytes(reloadWire) || record.ReloadIntentImage != sshImageDigest(reload) ||
 		record.Restored != restored || record.Parser != intent.Parser || record.Target != intent.Target ||
@@ -170,6 +176,11 @@ func publishSSHRuntimeRecoveryObservation(ctx context.Context, journal *sshJourn
 		ReloadIntent: digestBytes(reload.data), ReloadIntentImage: sshImageDigest(reload), Restored: restored,
 		Parser: intent.Parser, Target: intent.Target, Method: sshRuntimeRecoveryObservationMethod,
 		ProcessSummarySHA256: observed.processSummary, BeforeSocketsSHA256: before, AfterSocketsSHA256: after}
+	if observed.consumption != nil {
+		c := observed.consumption
+		record.Schema, record.Purpose = 2, sshConsumedRecoveryObservationPurpose
+		record.Build, record.Inputs, record.Environment, record.Configuration = c.Build, c.Inputs, c.Environment, c.Configuration
+	}
 	wire, err := json.Marshal(record)
 	if err != nil {
 		return sshFileImage{}, err
@@ -190,4 +201,14 @@ func publishSSHRuntimeRecoveryObservation(ctx context.Context, journal *sshJourn
 		return sshFileImage{}, err
 	}
 	return image, nil
+}
+
+func validSSHRestoredConsumptionObservation(record sshRuntimeRecoveryObservation) bool {
+	if record.Schema == 1 {
+		return record.Purpose == sshRuntimeRecoveryObservationPurpose && record.Build == "" && record.Inputs == "" && record.Environment == "" && record.Configuration == ""
+	}
+	if record.Schema != 2 || record.Purpose != sshConsumedRecoveryObservationPurpose {
+		return false
+	}
+	return validSSHConsumptionObservation(2, sshConsumedActivationObservationPurpose, record.Build, record.Inputs, record.Environment, record.Configuration)
 }

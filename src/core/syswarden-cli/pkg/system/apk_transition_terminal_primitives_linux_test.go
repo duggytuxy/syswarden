@@ -167,6 +167,9 @@ func TestAPKTerminalGateRetirementPreservesSubstitutionAndInterruption(t *testin
 			if err := os.WriteFile(filepath.Join(path, "gate"), body, 0755); err != nil { // #nosec G306 -- private temporary gate fixture models required executable0755 metadata
 				t.Fatal(err)
 			}
+			if err := os.Chmod(filepath.Join(path, "gate"), 0755); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+				t.Fatal(err)
+			}
 			expected, err := readAPKNativeHook(directory.root, "gate")
 			if err != nil {
 				t.Fatal(err)

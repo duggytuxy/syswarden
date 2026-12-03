@@ -127,7 +127,7 @@ func TestLogBridgeRequiresExplicitWAAPWithoutGrantingOtherModules(t *testing.T) 
 }
 
 func TestUnconfiguredListDefaultIsSeparateFromExistingStandard(t *testing.T) {
-	for _, test := range []struct{ profile, choice string }{{StandardInstallProfile, "1"}, {UnconfiguredInstallProfile, "4"}} {
+	for _, test := range []struct{ profile, choice string }{{StandardInstallProfile, "1"}, {UnconfiguredInstallProfile, ThreatListNone}} {
 		for _, explicit := range []bool{false, true} {
 			v := viper.New()
 			v.SetConfigType("toml")
@@ -135,13 +135,20 @@ func TestUnconfiguredListDefaultIsSeparateFromExistingStandard(t *testing.T) {
 			document := "[core]\ninstall_profile='" + test.profile + "'\n"
 			want := test.choice
 			if explicit {
-				document += "[network.blocklists]\nlist_choice='2'\n"
+				document += "[network.blocklists]\nselector_version=2\nlist_choice='2'\n"
 				want = "2"
 			}
 			if err := v.ReadConfig(strings.NewReader(document)); err != nil {
 				t.Fatal(err)
 			}
 			if err := resolveOptionalModules(v); err != nil {
+				t.Fatal(err)
+			}
+			var selection threatListSelection
+			if explicit {
+				selection = threatListSelection{source: "modules/99-user.toml", version: 2, raw: "2"}
+			}
+			if err := selection.resolve(v); err != nil {
 				t.Fatal(err)
 			}
 			if got := v.GetString("network.blocklists.list_choice"); got != want {
@@ -178,7 +185,7 @@ func TestUnconfiguredMissingModuleConsentAndEnvironmentCannotActivate(t *testing
 	if err := v.ReadConfig(strings.NewReader("[core]\ninstall_profile='unconfigured-v1'\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := resolveOptionalModules(v); err == nil {
+	if err := (threatListSelection{}).resolve(v); err == nil {
 		t.Fatal("environment selected a threat list")
 	}
 }

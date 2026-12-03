@@ -45,6 +45,28 @@ func resolveUDSProducerIdentity(ownerUID, ownerGID int, lookupUser func(string) 
 	return identity, nil
 }
 
+func listenUDSProducer(path string, configure func(*net.UnixConn, string) (udsProducerIdentity, error)) (*net.UnixConn, udsProducerIdentity, func() error, error) {
+	var identity udsProducerIdentity
+	socket, err := openCoreSocketPath(path, os.Geteuid())
+	if err != nil {
+		return nil, identity, nil, err
+	}
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket.bindPath(), Net: "unixgram"})
+	if err != nil {
+		return nil, identity, nil, errors.Join(fmt.Errorf("bind logging socket: %w", err), socket.close())
+	}
+	if err = socket.pinBoundNode(); err == nil {
+		identity, err = configure(conn, coreSocketFDPath(socket.node))
+	}
+	if err == nil {
+		err = socket.verify()
+	}
+	if err != nil {
+		return nil, identity, nil, errors.Join(err, conn.Close(), socket.close())
+	}
+	return conn, identity, socket.close, nil
+}
+
 func configureUDSProducerAccess(conn *net.UnixConn, path string) (udsProducerIdentity, error) {
 	identity, err := resolveUDSProducerIdentity(os.Geteuid(), os.Getegid(), user.Lookup, user.LookupGroup)
 	if err != nil {

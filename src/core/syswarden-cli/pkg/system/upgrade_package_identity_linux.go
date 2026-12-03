@@ -15,6 +15,28 @@ type nativeUpdateIdentity struct {
 	name, manager, state string
 }
 
+type nativeUpdateMode uint8
+
+const (
+	nativeUpdateStandard nativeUpdateMode = iota
+	nativeUpdateInactiveAPKPreparation
+	nativeUpdateActiveAPKPreparation
+)
+
+func (identity nativeUpdateIdentity) validateFor(mode nativeUpdateMode) error {
+	switch mode {
+	case nativeUpdateStandard:
+		return identity.validate()
+	case nativeUpdateInactiveAPKPreparation, nativeUpdateActiveAPKPreparation:
+		if !validNativeProductPackageName(identity.name) || identity.manager != "apk" || identity.state != "installed" {
+			return errors.New("inactive preparation requires one fully installed exact APK identity")
+		}
+		return nil
+	default:
+		return errors.New("native update mode is unsupported")
+	}
+}
+
 func (identity nativeUpdateIdentity) validate() error {
 	if identity.name == baseNativePackageName {
 		return fmt.Errorf("syswarden-base updates are unavailable pending coordinated native signature and lifecycle qualification; refusing compatibility-package substitution")
@@ -23,7 +45,7 @@ func (identity nativeUpdateIdentity) validate() error {
 		return fmt.Errorf("standard updater requires the registered compatibility package identity")
 	}
 	if identity.state != "installed" {
-		return fmt.Errorf("native SysWarden package requires repair before an update")
+		return fmt.Errorf("native SYSwarden package requires repair before an update")
 	}
 	switch identity.manager {
 	case "dpkg-query", "rpm", "apk":
@@ -33,10 +55,22 @@ func (identity nativeUpdateIdentity) validate() error {
 	}
 }
 
-// The v5 inventory represents both identities, but production base transactions
-// remain closed pending native signature and lifecycle qualification.
+// The ordinary updater retains its compatibility-only boundary. The separate
+// inactive APK workflow admits either exact identity for reviewed preparation.
 // Base installations must not select a compatibility artifact or retain for it.
 func preflightStandardNativeUpdate(ctx context.Context) (nativeUpdateIdentity, error) {
+	return preflightNativeUpdate(ctx, nativeUpdateStandard)
+}
+
+func preflightActiveAPKUpdate(ctx context.Context) (nativeUpdateIdentity, error) {
+	return preflightNativeUpdate(ctx, nativeUpdateActiveAPKPreparation)
+}
+
+func preflightInactiveAPKUpdate(ctx context.Context) (nativeUpdateIdentity, error) {
+	return preflightNativeUpdate(ctx, nativeUpdateInactiveAPKPreparation)
+}
+
+func preflightNativeUpdate(ctx context.Context, mode nativeUpdateMode) (nativeUpdateIdentity, error) {
 	executor := hostFirewallExecutor()
 	executor.output = func(path string, arguments ...string) ([]byte, error) {
 		if !allowedNativeProductRegistrationQuery(path, arguments) {
@@ -50,10 +84,14 @@ func preflightStandardNativeUpdate(ctx context.Context) (nativeUpdateIdentity, e
 		}
 		return output, err
 	}
-	return preflightStandardNativeUpdateWith(ctx, executor, uninstallAuthorityPathExists)
+	return preflightNativeUpdateWith(ctx, executor, uninstallAuthorityPathExists, mode)
 }
 
 func preflightStandardNativeUpdateWith(ctx context.Context, executor firewallManagerExecutor, exists func(string) (bool, error)) (nativeUpdateIdentity, error) {
+	return preflightNativeUpdateWith(ctx, executor, exists, nativeUpdateStandard)
+}
+
+func preflightNativeUpdateWith(ctx context.Context, executor firewallManagerExecutor, exists func(string) (bool, error), mode nativeUpdateMode) (nativeUpdateIdentity, error) {
 	if ctx == nil {
 		return nativeUpdateIdentity{}, fmt.Errorf("native update identity context is unavailable")
 	}
@@ -68,10 +106,10 @@ func preflightStandardNativeUpdateWith(ctx context.Context, executor firewallMan
 		return nativeUpdateIdentity{}, err
 	}
 	if len(registrations) != 1 {
-		return nativeUpdateIdentity{}, fmt.Errorf("standard updater requires exactly one registered SysWarden package identity; repair ambiguous native registration or use the documented installation procedure for an unregistered installation")
+		return nativeUpdateIdentity{}, fmt.Errorf("standard updater requires exactly one registered SYSwarden package identity; repair ambiguous native registration or use the documented installation procedure for an unregistered installation")
 	}
 	identity := nativeUpdateIdentity{name: registrations[0].name, manager: registrations[0].manager, state: registrations[0].state}
-	if err := identity.validate(); err != nil {
+	if err := identity.validateFor(mode); err != nil {
 		return nativeUpdateIdentity{}, err
 	}
 	return identity, nil
@@ -96,7 +134,7 @@ func (u *updater) preflightStandardNativeIdentity(ctx context.Context, timeout t
 	if err != nil {
 		return nativeUpdateIdentity{}, err
 	}
-	if err := identity.validate(); err != nil {
+	if err := identity.validateFor(u.nativeMode); err != nil {
 		return nativeUpdateIdentity{}, err
 	}
 	return identity, nil

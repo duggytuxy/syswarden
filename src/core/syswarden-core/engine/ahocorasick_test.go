@@ -86,6 +86,7 @@ func assertIngressCorrelationInvariants(t *testing.T, engine *Engine) {
 	for fingerprint, pair := range engine.ingressPending {
 		if pair == nil {
 			t.Fatalf("fingerprint %x has a nil pair", fingerprint)
+			return
 		}
 		udsLen := pair.uds.len()
 		directLen := pair.direct.len()
@@ -114,6 +115,7 @@ func assertIngressCorrelationInvariants(t *testing.T, engine *Engine) {
 				observation := queue.items[itemIndex]
 				if observation == nil {
 					t.Fatalf("fingerprint %x source %d has nil active entry at %d", fingerprint, source, itemIndex)
+					return
 				}
 				if observation.fingerprint != fingerprint || observation.source != source {
 					t.Fatalf("fingerprint %x source %d has mismatched observation %#v", fingerprint, source, observation)
@@ -395,6 +397,7 @@ func TestStructuralRecordHostPrecedesInjectableRegexCapture_SW2_H1(t *testing.T)
 	match := engine.Scan(line)
 	if match == nil {
 		t.Fatal("adversarial SSH line did not match")
+		return
 	}
 	want := netip.MustParseAddr("198.51.100.7")
 	if match.Host != want {
@@ -414,6 +417,7 @@ func TestAccessLogCannotRedirectHostThroughAnotherServiceSignature_SW2_H1(t *tes
 	match := engine.Scan(line)
 	if match == nil {
 		t.Fatal("injected cross-service signature did not match")
+		return
 	}
 	want := netip.MustParseAddr("8.8.4.4")
 	if match.Host != want {
@@ -430,6 +434,7 @@ func TestDetectionOnlySignatureCannotMaskInstantBan_SW2_H1(t *testing.T) {
 	match := engine.Scan(line)
 	if match == nil {
 		t.Fatal("combined detect and ban signatures did not match")
+		return
 	}
 	if match.Action == "detect" || match.Action == "track" {
 		t.Fatalf("lower-impact signature masked an instant ban: %#v", match)
@@ -446,6 +451,7 @@ func TestHostlessBanCannotMaskValidatedSyslogCapture_SW2_H5(t *testing.T) {
 	match := engine.Scan(line)
 	if match == nil {
 		t.Fatal("adversarial SSH line did not match")
+		return
 	}
 	if match.RuleID != "ssh-auth" || match.Action != "track" {
 		t.Fatalf("hostless ban masked the validated SSH match: %#v", match)
@@ -462,6 +468,7 @@ func TestLaterCrossServiceCaptureCannotReplaceSyslogAuthority_SW2_H5(t *testing.
 	match := engine.Scan(line)
 	if match == nil {
 		t.Fatal("adversarial SSH line did not match")
+		return
 	}
 	if match.RuleID != "ssh-auth" || match.Action != "track" {
 		t.Fatalf("cross-service capture replaced the SSH match: %#v", match)
@@ -478,6 +485,7 @@ func TestSSHUsernameCannotInjectEarlierSourceAddress_SW2_H5(t *testing.T) {
 	match := engine.Scan(line)
 	if match == nil {
 		t.Fatal("adversarial SSH line did not match")
+		return
 	}
 	if match.RuleID != "ssh-auth" || match.Action != "track" {
 		t.Fatalf("injected username changed the SSH rule: %#v", match)
@@ -510,6 +518,7 @@ func TestServiceIdentityCannotInjectEarlierCapturedAddress_SW2_H1(t *testing.T) 
 			match := engine.Scan(test.line)
 			if match == nil {
 				t.Fatal("adversarial service line did not match")
+				return
 			}
 			if match.RuleID != test.wantRule || match.Action != "track" {
 				t.Fatalf("injected identity changed the service rule: %#v", match)
@@ -559,6 +568,7 @@ func TestRegexMatchHostIsCanonicalNetip(t *testing.T) {
 	match := engine.Scan("Failed password for root from 2001:0DB8:0:0::5 port 22")
 	if match == nil {
 		t.Fatal("IPv6 SSH line did not match")
+		return
 	}
 	want := netip.MustParseAddr("2001:db8::5")
 	if match.Host != want {
@@ -596,6 +606,7 @@ func TestNginxInjectedJSONCannotOverrideHost_SW2_H1(t *testing.T) {
 			match := engine.Scan(test.line)
 			if match == nil {
 				t.Fatal("adversarial nginx line did not match")
+				return
 			}
 			if match.RuleID != test.wantRule {
 				t.Fatalf("Match.RuleID = %q, want %q", match.RuleID, test.wantRule)
@@ -651,6 +662,7 @@ func TestAhoMatchUsesOnlyAuthoritativeRecordHost_SW2_H1(t *testing.T) {
 			match := detector.Scan(test.line)
 			if match == nil {
 				t.Fatal("Aho-Corasick rule did not match")
+				return
 			}
 			if match.Host != test.want {
 				t.Fatalf("Match.Host = %v, want %v", match.Host, test.want)
@@ -696,6 +708,7 @@ func TestHostlessRegexUsesOnlyAuthoritativeRecordHost_SW2_H1(t *testing.T) {
 			match := detector.Scan(test.line)
 			if match == nil {
 				t.Fatal("hostless regex rule did not match")
+				return
 			}
 			if match.Host != test.want {
 				t.Fatalf("Match.Host = %v, want %v", match.Host, test.want)
@@ -762,6 +775,7 @@ func TestProductionSyslogMatchesCarryCanonicalHost_SW2_H5(t *testing.T) {
 			match := engine.Scan(test.line)
 			if match == nil {
 				t.Fatal("production syslog line did not match")
+				return
 			}
 			if match.RuleID != test.wantRule {
 				t.Fatalf("Match.RuleID = %q, want %q", match.RuleID, test.wantRule)
@@ -782,6 +796,7 @@ func TestDetectionPipelineContract_SW_WAAP_001(t *testing.T) {
 	match := engine.Scan(line)
 	if match == nil {
 		t.Fatal("realistic SSH log did not match")
+		return
 	}
 	if match.RuleID != "ssh-auth" || match.Service != "sshd" || match.Action != "track" || match.Threshold != 3 || match.Window != 60 {
 		t.Fatalf("match contract changed: %#v", match)
@@ -1224,6 +1239,7 @@ func TestProductionCatalogMatchCarriesAttestedRiskPolicy_SW_KPI_001(t *testing.T
 	match := engine.Scan("192.0.2.51 GET /?q=UNION%20SELECT HTTP/1.1")
 	if match == nil {
 		t.Fatal("production SQL injection record did not match")
+		return
 	}
 	if match.RuleID != "sqli" || match.Action != "ban" || match.RiskCategory != "exploit" || !match.MetricEligible {
 		t.Fatalf("production risk policy = %#v", match)

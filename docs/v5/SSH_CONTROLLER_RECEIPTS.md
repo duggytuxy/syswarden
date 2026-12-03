@@ -1,7 +1,8 @@
 # Signed SSH controller observations and protected appraisal
 
 Status: private v5.00.0 component. Refs #235, #337 and #422.
-No production CLI, installer or activation-completion path is enabled. Fixed-path
+The explicit [qualified completion coordinator](SSH_QUALIFIED_ACTIVATION.md)
+uses this component; no installer invokes it. Fixed-path
 target enrollment and issuance are described in [the access exchange](SSH_ACCESS_ISSUANCE.md).
 
 ## Independent challenge and controller identity
@@ -97,7 +98,7 @@ synthetic. Native oracle success is not independent production enrollment.
 Protected controller-side delivery and enrollment, causal consumed-policy
 acknowledgement, complete runtime recovery acceptance, owned updates
 and separate native uninstall/remove/purge remain open. No migration-ready
-package or final v5.00.0 IVVQ acceptance is claimed.
+package or final v5.00.0 IVV acceptance is claimed.
 
 Issue #422 requires fresh native installation to select no list and defer
 activation until explicit configuration through `syswarden config`, with

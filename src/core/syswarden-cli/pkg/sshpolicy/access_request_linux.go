@@ -149,7 +149,7 @@ func makeSSHActivationAccessRequest(a *sshActivationAssessment, summary Activati
 	}
 	request := sshAccessRequest{Schema: 1, Domain: sshAccessRequestDomain, Transaction: a.owned.prepared.Transaction,
 		Plan: a.owned.prepared.PlanSHA256, Intent: digestBytes(a.intent.data), Target: a.target, Assessment: assessment, Routes: routes}
-	wire, err := json.Marshal(request)
+	wire, err := marshalSSHActivationAccessRequest(request, summary)
 	if err != nil || len(wire) > maxSSHAccessRequestBytes {
 		return nil, errors.Join(ErrInventoryUnsafe, err)
 	}
@@ -193,8 +193,8 @@ func parseSSHAccessRequest(wire []byte, approved string) (sshAccessRequest, erro
 	if err := json.Unmarshal(wire, &request); err != nil {
 		return sshAccessRequest{}, ErrInventoryUnsafe
 	}
-	canonical, err := json.Marshal(request)
-	if err != nil || !bytes.Equal(wire, canonical) || request.Schema != 1 || request.Domain != sshAccessRequestDomain || len(request.Routes) == 0 || len(request.Routes) > MaxAccessContexts {
+	canonical, err := canonicalSSHActivationAccessRequest(wire, request)
+	if err != nil || !bytes.Equal(wire, canonical) || len(request.Routes) == 0 || len(request.Routes) > MaxAccessContexts {
 		return sshAccessRequest{}, ErrInventoryUnsafe
 	}
 	for _, digest := range []string{request.Transaction, request.Plan, request.Intent, request.Target, request.Assessment} {

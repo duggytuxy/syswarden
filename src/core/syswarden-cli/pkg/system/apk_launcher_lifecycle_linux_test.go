@@ -37,6 +37,9 @@ func freshAPKFixture(t *testing.T, parents bool) string {
 			if err := os.MkdirAll(filepath.Join(root, path), 0755); err != nil { // #nosec G301 -- exact test-owned native directory fixture
 				t.Fatal(err)
 			}
+			if err := os.Chmod(filepath.Join(root, path), 0755); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+				t.Fatal(err)
+			}
 			continue
 		}
 		freshAPKFixtureWrite(t, root, path, []byte("fixture:"+path+"\n"), os.FileMode(mode&0777))
@@ -48,16 +51,25 @@ func freshAPKFixture(t *testing.T, parents bool) string {
 		t.Fatal(err)
 	}
 	freshAPKFixtureWrite(t, root, nativeActivationDescriptorPath, descriptor, 0644)
+	freshAPKFixtureWrite(t, root, nativeCronWriterPath, []byte(nativeCronWriterContent), 0600)
 	freshAPKFixtureWrite(t, root, "etc/apk/commit_hooks.d/syswarden-recovery", []byte(apkRecoveryHookSource), 0755)
 	freshAPKFixtureWrite(t, root, "lib/apk/db/installed", []byte("P:base\nV:1.0-r0\nA:x86_64\n\n"), 0644)
 	freshAPKFixtureWrite(t, root, "etc/alpine-release", []byte("3.22.0\n"), 0644)
 	if err := os.MkdirAll(filepath.Join(root, "var"), 0755); err != nil {
 		t.Fatal(err)
 	} // #nosec G301 -- test-owned native parent
+	if err := os.Chmod(filepath.Join(root, "var"), 0755); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+		t.Fatal(err)
+	}
 	if parents {
 		if err := os.MkdirAll(filepath.Join(root, "usr/local/bin"), 0755); err != nil {
 			t.Fatal(err)
 		} // #nosec G301 -- inherited shared parent fixture
+		for _, parent := range []string{"usr/local", "usr/local/bin"} {
+			if err := os.Chmod(filepath.Join(root, parent), 0755); err != nil { // #nosec G302 -- fixture explicitly models both inherited shared launcher parents
+				t.Fatal(err)
+			}
+		}
 	}
 	return root
 }
@@ -79,8 +91,12 @@ func freshAPKFixtureCommit(t *testing.T, root string, sha256Files bool) {
 	for _, file := range files {
 		byPath[file.Path] = file
 	}
+	modes := apkLauncherPayloadModes
+	if apkPayloadUsesManagedHook(files) {
+		modes = apkManagedHookPayloadModes()
+	}
 	var dirs []string
-	for path, mode := range apkLauncherPayloadModes {
+	for path, mode := range modes {
 		if mode&syscall.S_IFMT == syscall.S_IFDIR {
 			dirs = append(dirs, path)
 		}
@@ -102,7 +118,7 @@ func freshAPKFixtureCommit(t *testing.T, root string, sha256Files bool) {
 		sort.Strings(names)
 		for _, path := range names {
 			file := byPath[path]
-			fmt.Fprintf(&record, "R:%s\na:0:0:%o\n", filepath.Base(path), apkLauncherPayloadModes[path]&0777)
+			fmt.Fprintf(&record, "R:%s\na:0:0:%o\n", filepath.Base(path), modes[path]&0777)
 			checksum := file.NativeSHA1
 			if sha256Files {
 				checksum = file.NativeSHA256160

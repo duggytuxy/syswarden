@@ -164,14 +164,14 @@ func newAbuseReportPayload(ip, jail, payload string, now time.Time) abuseReportP
 	switch {
 	case strings.Contains(jailLower, "ssh") || strings.Contains(jailLower, "bruteforce") || strings.Contains(jailLower, "auth"):
 		port := reportedPort(payload, "22")
-		comment = fmt.Sprintf("[%s] Attempted SSH brute-force on port %s by IP %s (Reported by SysWarden https://github.com/duggytuxy/syswarden)", ts, port, ip)
+		comment = fmt.Sprintf("[%s] Attempted SSH brute-force on port %s by IP %s (Reported by SYSwarden https://github.com/duggytuxy/syswarden)", ts, port, ip)
 	case strings.Contains(jailLower, "scan") || strings.Contains(jailLower, "zero-trust") || strings.Contains(jailLower, "catch-all"):
 		port := reportedPort(payload, "unknown")
-		comment = fmt.Sprintf("[%s] Attempted port scan on port %s by IP %s (Reported by SysWarden https://github.com/duggytuxy/syswarden)", ts, port, ip)
+		comment = fmt.Sprintf("[%s] Attempted port scan on port %s by IP %s (Reported by SYSwarden https://github.com/duggytuxy/syswarden)", ts, port, ip)
 	case isL7ExploitJail(jail):
-		comment = fmt.Sprintf("[%s] Attempted web exploit (request target redacted) by IP %s (Reported by SysWarden https://github.com/duggytuxy/syswarden)", ts, ip)
+		comment = fmt.Sprintf("[%s] Attempted web exploit (request target redacted) by IP %s (Reported by SYSwarden https://github.com/duggytuxy/syswarden)", ts, ip)
 	default:
-		comment = fmt.Sprintf("[%s] Attempted attack by IP %s (Reported by SysWarden https://github.com/duggytuxy/syswarden)", ts, ip)
+		comment = fmt.Sprintf("[%s] Attempted attack by IP %s (Reported by SYSwarden https://github.com/duggytuxy/syswarden)", ts, ip)
 	}
 
 	return abuseReportPayload{

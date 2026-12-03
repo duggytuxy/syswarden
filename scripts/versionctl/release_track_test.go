@@ -24,8 +24,8 @@ func TestReleaseTrackUsesOriginatingTransitionBeforeAndAfterTag(t *testing.T) {
 		{"Patch", "v4.03.3", "v4.03.4", "intermediate-validation"},
 		{"Minor", "v4.03.3", "v4.04.0", "intermediate-validation"},
 		{"Major", "v4.03.3", "v4.10.0", "intermediate-validation"},
-		{"Upgrade", "v4.10.0", "v5.00.0", "full-qualification"},
-		{"Upgrade", "v5.32.7", "v6.00.0", "full-qualification"},
+		{"Upgrade", "v4.10.0", "v5.00.0", "intermediate-validation"},
+		{"Upgrade", "v5.32.7", "v6.00.0", "intermediate-validation"},
 	} {
 		t.Run(tc.prefix+tc.target, func(t *testing.T) {
 			t.Parallel()
@@ -133,7 +133,7 @@ func TestReleaseTrackArithmeticExamples(t *testing.T) {
 		{BumpPatch, "v0.00.1", "intermediate-validation"},
 		{BumpMinor, "v0.01.0", "intermediate-validation"},
 		{BumpMajor, "v0.10.0", "intermediate-validation"},
-		{BumpUpgrade, "v1.00.0", "full-qualification"},
+		{BumpUpgrade, "v1.00.0", "intermediate-validation"},
 	} {
 		version, err := nextVersion(Version{}, tc.bump)
 		if err != nil || version.String() != tc.version {

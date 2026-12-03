@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="940" viewBox="0 0 1600 940" role="img" aria-labelledby="title description" data-theme="dark" data-theme-status="legacy">
-  <title id="title">SysWarden and BunkerWeb integration contract</title>
-  <desc id="description">Client traffic crosses SysWarden nftables input and docker_protect forward protection before BunkerWeb. Banned traffic is dropped by the kernel, while allowed traffic reaches BunkerWeb and its protected upstream. The BunkerWeb scheduler sends source-owned temporary Layer 7 bans directly to each configured SysWarden peer. Durable authenticated SysWarden node synchronization remains active whether the optional enriched BunkerWeb gate is disabled or enabled. This is the SysWarden-side contract; BunkerWeb plugin, UI, cache, latency and no-reload behavior require external partner evidence.</desc>
+  <title id="title">SYSwarden and BunkerWeb integration contract</title>
+  <desc id="description">Client traffic crosses SYSwarden nftables input and docker_protect forward protection before BunkerWeb. Banned traffic is dropped by the kernel, while allowed traffic reaches BunkerWeb and its protected upstream. The BunkerWeb scheduler sends source-owned temporary Layer 7 bans directly to each configured SYSwarden peer. Durable authenticated SYSwarden node synchronization remains active whether the optional enriched BunkerWeb gate is disabled or enabled. This is the SysWarden-side contract; BunkerWeb plugin, UI, cache, latency and no-reload behavior require external partner evidence.</desc>
 
   <defs>
     <linearGradient id="brandGradient" x1="0" y1="0" x2="1" y2="1">
@@ -45,7 +45,7 @@
     </g>
     <g id="syswardenOfficialLogo" data-brand-source="assets/syswarden_logo.svg">
       <use href="#syswardenOfficialMark" transform="translate(30, 15)"/>
-      <text x="160" y="90" class="official-logo-text">SYSWARDEN</text>
+      <text x="160" y="90" class="official-logo-text">SYSwarden</text>
       <text x="165" y="118" class="official-logo-sub">ACTIVE DEFENSE HIDS/HIPS</text>
     </g>
     <marker id="arrowCyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -118,7 +118,7 @@
 
     <g transform="translate(350 158)">
       <rect width="240" height="184" rx="20" fill="#111D2A" stroke="#00A3FF" stroke-width="2"/>
-      <text x="120" y="27" fill="#00A3FF" font-size="13" font-weight="750" text-anchor="middle" letter-spacing="1.4">SYSWARDEN HOST EDGE</text>
+      <text x="120" y="27" fill="#00A3FF" font-size="13" font-weight="750" text-anchor="middle" letter-spacing="1.4">SYSwarden HOST EDGE</text>
       <use href="#syswardenOfficialMark" transform="translate(84 45) scale(0.72)"/>
       <text x="120" y="160" fill="#F0F6FC" font-size="14" font-weight="700" text-anchor="middle">nftables input</text>
       <text x="120" y="177" fill="#C9D1D9" font-size="13" text-anchor="middle">docker_protect forward</text>
@@ -209,13 +209,13 @@
     <path d="M250 653V666" class="flow" stroke="#00A3FF" stroke-width="3" marker-end="url(#arrowCyan)"/>
     <path d="M232 666V653" class="flow" stroke="#00A3FF" stroke-width="3" marker-end="url(#arrowCyan)"/>
     <rect x="72" y="801" width="356" height="30" rx="15" fill="#1B1725" stroke="#6E4AA8"/>
-    <text x="250" y="821" fill="#A371F7" font-size="12" font-weight="700" text-anchor="middle">NO SYSWARDEN FILE, CLI OR SOCKET ACCESS</text>
+    <text x="250" y="821" fill="#A371F7" font-size="12" font-weight="700" text-anchor="middle">NO SYSwarden FILE, CLI OR SOCKET ACCESS</text>
   </g>
 
-  <!-- SysWarden control plane -->
+  <!-- SYSwarden control plane -->
   <g class="sans" filter="url(#softShadow)">
     <rect x="500" y="452" width="650" height="402" rx="24" fill="url(#controlGradient)" stroke="#00A3FF" stroke-width="2.5"/>
-    <text x="532" y="490" class="eyebrow" fill="#00A3FF">SYSWARDEN CONTROL PLANE: PEER A</text>
+    <text x="532" y="490" class="eyebrow" fill="#00A3FF">SYSwarden CONTROL PLANE: PEER A</text>
     <g transform="translate(532 518)">
       <rect width="250" height="104" rx="16" fill="#111D2A" stroke="#00A3FF"/>
       <path d="M24 27H56V55H24Z" fill="none" stroke="#00A3FF" stroke-width="2.5"/>
@@ -268,10 +268,10 @@
     <path d="M832 659V642H974V622" class="flow" stroke="#00E676" stroke-width="3" marker-end="url(#arrowCyan)"/>
   </g>
 
-  <!-- Other SysWarden peer -->
+  <!-- Other SYSwarden peer -->
   <g class="sans" filter="url(#softShadow)">
     <rect x="1190" y="452" width="370" height="402" rx="24" class="panel"/>
-    <text x="1222" y="490" class="eyebrow">OTHER SYSWARDEN PEER B</text>
+    <text x="1222" y="490" class="eyebrow">OTHER SYSwarden PEER B</text>
     <g transform="translate(1222 522)">
       <rect width="306" height="126" rx="17" fill="#111D2A" stroke="#00A3FF"/>
       <use href="#syswardenOfficialMark" transform="translate(16 16) scale(0.65)"/>
@@ -317,6 +317,6 @@
   <!-- Contract boundary -->
   <g class="sans">
     <rect x="40" y="900" width="1520" height="32" rx="16" fill="#111820" stroke="#30363D"/>
-    <text x="800" y="921" fill="#8B949E" font-size="12" font-weight="650" text-anchor="middle">SYSWARDEN-SIDE CONTRACT ONLY: PARTNER PLUGIN, UI, CACHE AND NO-RELOAD BEHAVIOR REQUIRE EXTERNAL BUNKERWEB EVIDENCE</text>
+    <text x="800" y="921" fill="#8B949E" font-size="12" font-weight="650" text-anchor="middle">SYSwarden SIDE CONTRACT ONLY: PARTNER PLUGIN, UI, CACHE AND NO-RELOAD BEHAVIOR REQUIRE EXTERNAL BUNKERWEB EVIDENCE</text>
   </g>
 </svg>

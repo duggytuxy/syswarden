@@ -112,7 +112,7 @@ func TestNativePackageLifecycleBaseRPMOverlapKeepsOneIdentity(t *testing.T) {
 	}
 	for _, invalid := range []string{
 		strings.ReplaceAll(old, "syswarden-base", "syswarden") + current,
-		strings.ReplaceAll(current, "4.10.4-1", "4.10.4-1.rhelpo"),
+		strings.ReplaceAll(current, "4.10.4-1", "4.10.4-1.custom"),
 		current + current + current,
 	} {
 		if _, err := parseSysWardenRPMDropInOwners([]byte(invalid), true); err == nil {

@@ -6,21 +6,23 @@ import "fmt"
 // inventory. This is completeness evidence, never authority to activate it.
 // Historical and standard-v1 layouts retain their existing missing-file rules.
 type unconfiguredProfileInventory struct {
+	selector threatListSelection
 	files    map[string]bool
 	profiles map[string]string
 }
 
-func (inventory *unconfiguredProfileInventory) record(relative string, document map[string]any) {
+func (inventory *unconfiguredProfileInventory) record(relative string, document map[string]any, raw []byte) {
 	if inventory.files == nil {
 		inventory.files = make(map[string]bool)
 	}
 	inventory.files[relative] = true
-	inventory.recordProfile(relative, document)
+	inventory.recordProfile(relative, document, raw)
 }
 
 // A proposed new user module contributes its declaration, but cannot count as
 // an already published file when checking the existing installation inventory.
-func (inventory *unconfiguredProfileInventory) recordProfile(relative string, document map[string]any) {
+func (inventory *unconfiguredProfileInventory) recordProfile(relative string, document map[string]any, raw []byte) {
+	inventory.selector.record(relative, document, raw)
 	if inventory.profiles == nil {
 		inventory.profiles = make(map[string]string)
 	}

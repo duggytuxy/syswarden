@@ -213,38 +213,17 @@ func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*Modul
 	setDefaults(v, root)
 	observed := make(map[string]struct{})
 	var inventory unconfiguredProfileInventory
-	merge := func(directory, name, relative string, expected *secureFileIdentity) error {
-		opened, err := openConfigDirectory(directory, false, 0)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = opened.Close() }()
-		raw, actual, err := readEditFileIdentity(opened, name, filepath.Join(directory, name))
-		if err != nil {
-			return err
-		}
-		if !sameUserModuleIdentity(expected, actual) {
-			return errors.New("activation policy source changed during effective decoding")
-		}
+	err := snapshot.visitSources(root, func(relative string, raw []byte) error {
 		document, err := parseTOMLDocument(raw, relative)
 		if err != nil {
 			return err
 		}
-		inventory.record(relative, document)
+		inventory.record(relative, document, raw)
 		flattenTOMLKeys("", document, observed)
 		return v.MergeConfig(bytes.NewReader(raw))
-	}
-	if err := merge(root, "config.toml", "config.toml", snapshot.master); err != nil {
+	})
+	if err != nil {
 		return nil, nil, err
-	}
-	for _, name := range snapshot.moduleNames {
-		identity := snapshot.modules[name]
-		if name == userModuleName {
-			identity = snapshot.user
-		}
-		if err := merge(filepath.Join(root, "modules"), name, "modules/"+name, identity); err != nil {
-			return nil, nil, err
-		}
 	}
 	if err := inventory.validate(); err != nil {
 		return nil, nil, err
@@ -253,6 +232,9 @@ func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*Modul
 		return nil, nil, err
 	}
 	resolveModularSaaSAliasFromTOML(v, observed)
+	if err := inventory.selector.resolve(v); err != nil {
+		return nil, nil, err
+	}
 	if err := resolveOptionalModules(v); err != nil {
 		return nil, nil, err
 	}

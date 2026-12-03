@@ -389,6 +389,8 @@ func mergeHistoricalDefaultFirewallCandidate(
 	if err != nil {
 		return ModularConfig{}, err
 	}
+	var selector threatListSelection
+	selector.record("config.toml", masterDocument, master)
 	flattenTOMLKeys("", masterDocument, observed)
 	if err := v.MergeConfig(bytes.NewReader(master)); err != nil {
 		return ModularConfig{}, err
@@ -398,14 +400,19 @@ func mergeHistoricalDefaultFirewallCandidate(
 		if module.name == historicalDefaultCoreModuleName && replacement != nil {
 			content = replacement
 		}
-		document, err := parseTOMLDocument(content, filepath.ToSlash(filepath.Join("modules", module.name)))
+		relative := filepath.ToSlash(filepath.Join("modules", module.name))
+		document, err := parseTOMLDocument(content, relative)
 		if err != nil {
 			return ModularConfig{}, err
 		}
+		selector.record(relative, document, content)
 		flattenTOMLKeys("", document, observed)
 		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
 			return ModularConfig{}, err
 		}
+	}
+	if err := selector.resolve(v); err != nil {
+		return ModularConfig{}, err
 	}
 	resolveModularSaaSAlias(v, observed)
 	var candidate ModularConfig

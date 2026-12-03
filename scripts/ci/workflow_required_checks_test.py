@@ -12,11 +12,11 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPOSITORY / ".github" / "workflows"
 PLUMBER_ACTION = (
-    "getplumber/plumber@93ea968a173204b9a7f91df270a4e853845aefa3"
-    " # v0.7.9"
+    "getplumber/plumber@ec8cb3a7edd6a324b33e85109b627b2df6023d94"
+    " # v0.7.23"
 )
 OFFICIAL_LOGO_SHA256 = (
-    "616227e08ee7a93e27582976af16664c86d049319f2a8d6774ec5da4c7881895"
+    "34a8363b4d4c2f0c5afaee64b379a7a0a39a4a6179ee9277ae8f71f1258f4db4"
 )
 OFFICIAL_MARK_CONTRACTS = (
     'd="M50 0 L100 20 V60 C100 90 75 110 50 120 C25 110 0 90 0 60 V20 L50 0 Z"',
@@ -74,6 +74,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
             encoding="utf-8"
         )
         cls.scorecard = (WORKFLOWS / "scorecard.yml").read_text(encoding="utf-8")
+        cls.scorecard_pr = (WORKFLOWS / "scorecard-pr.yml").read_text(encoding="utf-8")
 
     def assert_security_publication_result_contract(self, gate: str) -> None:
         required = (
@@ -217,7 +218,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
                     1,
                 )
                 self.assertIn("<text x=\"160\" y=\"90\"", visual)
-                self.assertIn(">SYSWARDEN</text>", visual)
+                self.assertIn(">SYSwarden</text>", visual)
                 self.assertIn(">ACTIVE DEFENSE HIDS/HIPS</text>", visual)
                 for contract in OFFICIAL_MARK_CONTRACTS:
                     self.assertEqual(visual.count(contract), 1)
@@ -313,7 +314,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
         )
         wordmark = re.search(
             r'<text x="(?P<x>[0-9.]+)" y="90" '
-            r'class="official-logo-text">SYSWARDEN</text>',
+            r'class="official-logo-text">SYSwarden</text>',
             hero,
         )
         self.assertIsNotNone(mark_placement)
@@ -447,6 +448,36 @@ github:
         )
         self.assertEqual(len(trusted_actions), len(set(trusted_actions)))
 
+    def test_only_superseded_pull_request_analyses_share_a_concurrency_group(self) -> None:
+        # A rerun of an older SHA must not cancel checks on the current PR head.
+        for workflow in (self.package, self.security, self.scorecard, self.compliance):
+            with self.subTest(workflow=workflow.splitlines()[0]):
+                self.assertEqual(workflow.count("\nconcurrency:\n"), 1)
+                self.assertIn(
+                    "concurrency:\n"
+                    "  group: ${{ github.workflow }}-${{ github.event_name }}-"
+                    "${{ github.run_attempt }}-${{ github.run_attempt == '1' && "
+                    "github.event.pull_request.number || github.run_id }}\n"
+                    "  cancel-in-progress: ${{ github.event_name == 'pull_request' "
+                    "&& github.run_attempt == '1' }}\n",
+                    workflow,
+                )
+        self.assertNotIn("concurrency:", self.scorecard_pr)
+
+    def test_dependabot_groups_only_routine_action_updates(self) -> None:
+        actions, go_modules = self.dependabot.split('  - package-ecosystem: "gomod"', 1)
+        self.assertIn(
+            "    groups:\n"
+            "      routine-actions:\n"
+            "        applies-to: version-updates\n"
+            '        patterns:\n          - "*"\n'
+            '        update-types:\n          - "minor"\n          - "patch"\n',
+            actions,
+        )
+        self.assertNotIn('          - "major"', actions)
+        self.assertNotIn("security-updates", actions)
+        self.assertNotIn("    groups:", go_modules)
+
     def test_dependabot_covers_every_go_module_weekly_once(self) -> None:
         github_actions_entry = (
             '  - package-ecosystem: "github-actions"\n'
@@ -469,10 +500,11 @@ github:
                 "/src/core/syswarden-cli",
                 "/src/core/syswarden-tui",
                 "/scripts/versionctl",
+                "/scripts/gosecscan",
             ],
         )
         self.assertEqual(len(gomod_entries), len(set(gomod_entries)))
-        self.assertEqual(self.dependabot.count("  - package-ecosystem:"), 5)
+        self.assertEqual(self.dependabot.count("  - package-ecosystem:"), 6)
 
     def test_package_terminal_check_reflects_the_existing_build(self) -> None:
         gate = job_block(self.package, "package")
@@ -587,6 +619,17 @@ github:
                 with self.assertRaises(AssertionError):
                     self.assert_security_publication_result_contract(mutation)
 
+    def test_gosec_checks_both_reports_from_the_same_scan(self) -> None:
+        scan = job_block(self.security, "gosec")
+        self.assertEqual(scan.count('"${RUNNER_TEMP}/gosecscan" -dir "${MODULE}"'), 1)
+        self.assertIn('-fmt=json -out="${report}" -sarif-out="${sarif}" 2>"${diagnostics}"', scan)
+        self.assertIn("security_gate.py gosec-self", scan)
+        for command in ("security_gate.py gosec-log", "security_gate.py gosec ", "sarif_gate.py"):
+            self.assertIn(command, scan)
+        self.assertIn('--report "${sarif}"', scan)
+        self.assertIn('--json-report "${report}"', scan)
+        self.assertIn('--diagnostic-log "${diagnostics}"', scan)
+
     def test_security_publication_remains_conditional(self) -> None:
         publication = job_block(self.security, "github-publication")
         self.assertIn("    name: Publish Security Evidence\n", publication)
@@ -605,8 +648,15 @@ github:
         self.assertIn("    permissions:\n      contents: read\n", analysis)
         self.assertNotIn("security-events: write", analysis)
         self.assertNotIn("id-token: write", analysis)
-        self.assertIn("          publish_results: false\n", analysis)
-        self.assertNotIn("upload-sarif", analysis)
+        self.assertIn("    uses: ./.github/workflows/scorecard-pr.yml\n", analysis)
+        self.assertNotIn("secrets:", analysis)
+        self.assertIn("\non:\n  workflow_call:\n\npermissions:\n  contents: read\n", self.scorecard_pr)
+        self.assertNotIn(": write", self.scorecard_pr)
+        self.assertNotIn("upload-sarif", self.scorecard_pr)
+        scan = job_block(self.scorecard_pr, "analyze")
+        self.assertIn("          persist-credentials: false\n", scan)
+        self.assertIn("          publish_results: false\n", scan)
+        self.assertNotIn("publish_results: true", self.scorecard_pr)
 
     def test_scorecard_publication_is_push_or_schedule_only(self) -> None:
         publication = job_block(self.scorecard, "published-analysis")
@@ -619,7 +669,12 @@ github:
         self.assertIn("          publish_results: true\n", publication)
         self.assertIn("github/codeql-action/upload-sarif@", publication)
         self.assertEqual(self.scorecard.count("publish_results: true"), 1)
-        self.assertEqual(self.scorecard.count("publish_results: false"), 1)
+        # The OpenSSF verifier selects the first direct Scorecard job it finds.
+        scorecard_step = r"(?m)^ +uses: ossf/scorecard-action@([0-9a-f]{40}) "
+        direct_pins = re.findall(scorecard_step, self.scorecard)
+        self.assertEqual(len(direct_pins), 1)
+        self.assertEqual(re.findall(scorecard_step, publication), direct_pins)
+        self.assertEqual(re.findall(scorecard_step, self.scorecard_pr), direct_pins)
         self.assertEqual(self.scorecard.count("github/codeql-action/upload-sarif@"), 1)
         self.assertEqual(self.scorecard.count("security-events: write"), 1)
         self.assertEqual(self.scorecard.count("id-token: write"), 1)

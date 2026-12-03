@@ -12,7 +12,7 @@ import (
 )
 
 var noRestart bool
-var applyPoliciesForReload = firewall.ApplyPolicies
+var applyPoliciesForReload = firewall.ApplyPoliciesAndRetireUnselectedFeeds
 var ensurePersistentBlocklistPairForReload = firewall.EnsurePersistentBlocklistPair
 var ensurePersistentWhitelistPairForReload = firewall.EnsurePersistentWhitelistPair
 var recoverPendingWireGuardForwardingForReload = network.RecoverPendingWireGuardForwardingState
@@ -27,7 +27,7 @@ var reloadCmd = &cobra.Command{
 	Use:   "reload",
 	Short: "Reapply policy and normally restart syswarden-core",
 	RunE: func(cmd *cobra.Command, args []string) (result error) {
-		defer func() { recordConfigurationActivationFailure(cmd, result) }()
+		defer func() { result = closeConfigurationActivation(cmd, result) }()
 		if err := preflightWireGuardPolicyTransition(); err != nil {
 			return fmt.Errorf("WireGuard policy transition requires recovery before lifecycle mutation: %w", err)
 		}
@@ -63,7 +63,7 @@ var reloadCmd = &cobra.Command{
 		if err := ensurePersistentWhitelistPairForReload(); err != nil {
 			return fmt.Errorf("persistent whitelist initialization failed before policy reload: %w", err)
 		}
-		fmt.Println("[*] Reloading SYSWARDEN configuration from memory...")
+		fmt.Println("[*] Reloading SYSwarden configuration from memory...")
 		var failures []error
 
 		// Re-apply Firewall and Whitelists based on new config
@@ -89,7 +89,7 @@ var reloadCmd = &cobra.Command{
 		failures = append(failures, rsyslogFailures...)
 		// Never activate producer grants while an older generic imfile bridge is
 		// still active. Standard startup also uses this reload as a dependency.
-		if config.GlobalConfig != nil && config.GlobalConfig.TrustedLogProducers != "" && len(rsyslogFailures) > 0 {
+		if config.GlobalConfig != nil && (config.GlobalConfig.TrustedLogProducers != "" || config.GlobalConfig.TrustedSyslogProducers != "") && len(rsyslogFailures) > 0 {
 			return fmt.Errorf("explicit log producer policy cannot activate before verified rsyslog reconciliation: %w", errors.Join(failures...))
 		}
 

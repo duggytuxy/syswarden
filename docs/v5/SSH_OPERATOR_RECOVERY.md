@@ -34,6 +34,44 @@ to private retention, verifies the original graph, and records a separate
 restoring-reload intent before one request to the retained process. It never
 uses a service-manager restart, numeric PID fallback or automatic retry.
 
+## A V3 inverse that must cross a reboot
+
+Before losing the original SSH process, a root operator can witness the
+existing interrupted inverse. The original V3 writer must already have
+recorded an inverse phase. This command checks the exact live target, boot,
+selection file generation, active file graph and journal record images.
+
+```sh
+syswarden ssh-policy recover-boot-target --plan-sha256 "$ORIGINAL_PLAN"
+syswarden ssh-policy recover-boot-target --plan-sha256 "$ORIGINAL_PLAN" --approve-plan "$WARM_WITNESS"
+```
+
+Use the approval digest from the first inspection. Keep the returned
+`witness_sha256` with the original plan after the second invocation reports
+a durable witness. It identifies the original record inode and bytes. This step writes
+one private record while the original target can still be verified.
+
+After a distinct boot, review the new target against that witness. The same
+selection generation, interrupted phase, file graph and record images must
+survive. Existing reload evidence fences this operation.
+
+```sh
+syswarden ssh-policy recover-boot-target --plan-sha256 "$ORIGINAL_PLAN" --witness-sha256 "$WITNESS_IMAGE"
+syswarden ssh-policy recover-boot-target --plan-sha256 "$ORIGINAL_PLAN" --witness-sha256 "$WITNESS_IMAGE" --approve-plan "$NEW_RECOVERY"
+```
+
+The second approval seals one new target for that kernel boot. Use its
+`recovery_sha256` as the recovery digest for the separate restoration
+command or the qualified restoration and access exchange. The original
+records retain their bytes. Both records accompany any accepted private
+archive. A runtime change or a further reboot invalidates this target.
+
+A machine first presented after reboot with only a V3 journal has no
+preexisting witness of the original boot and selection generation. Keep the
+intact journal and original staged files. A saved original plan, an old
+recovery digest or a newly calculated digest cannot create the missing
+witness after the original target has exited.
+
 ## Input isolation and outcomes
 
 Both forms bypass global configuration loading and normalization, legacy config
@@ -75,7 +113,7 @@ history and is not the next step after restoration. Post-reload recovery
 completion, protected independent fresh access evidence, consumed
 policy qualification and lifecycle retirement remain under integration.
 
-The native service-manager, upgrade and removal matrix and final v5.00.0 IVVQ
+The native service-manager, upgrade and removal matrix and final v5.00.0 IVV
 remain open. Fresh APK/DEB/RPM packages must select no list and defer activation
 until explicit configuration through `syswarden config`. SSH/CIS/OS and optional
 integrations require independent TOML selection.

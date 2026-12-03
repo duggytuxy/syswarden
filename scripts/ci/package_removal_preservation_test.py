@@ -163,6 +163,42 @@ class PackageRemovalPreservationTests(unittest.TestCase):
                         self.assertEqual(user.read_bytes(), content)
                         self.assertEqual((before.st_ino, before.st_mode), (after.st_ino, after.st_mode))
 
+    def test_ssh_operator_files_survive_remove_and_purge_finalizers(self) -> None:
+        names = ("ssh-policy.json", "ssh-access-controller-v1.json", "ssh-restoration-access-controller-v1.json")
+        for source_name, source in self.scripts.items():
+            for purpose in ("remove", "purge"):
+                for kind in ("valid", "mode", "symlink", "hardlink", "unknown"):
+                    with self.subTest(source=source_name, purpose=purpose, kind=kind), tempfile.TemporaryDirectory(prefix="sw-ssh-retention-", dir="/tmp") as temporary:
+                        root = Path(temporary) / "configuration"
+                        root.mkdir(mode=0o700)
+                        originals = {}
+                        for name in names:
+                            file = root / name
+                            file.write_bytes(b"administrator intent or public enrollment\n")
+                            file.chmod(0o600)
+                            originals[name] = file.stat()
+                        target = root / names[0]
+                        if kind == "mode":
+                            target.chmod(0o640)
+                        elif kind == "symlink":
+                            outside = Path(temporary) / "outside"
+                            target.rename(outside)
+                            target.symlink_to(outside)
+                        elif kind == "hardlink":
+                            os.link(target, Path(temporary) / "outside")
+                        elif kind == "unknown":
+                            (root / "ssh-unknown.json").write_bytes(b"preserve unknown configuration")
+                        helper = lifecycle_contract.REMOVAL_STATE_HELPER.read_text().replace("/etc/syswarden", str(root))
+                        prefix = "syswarden_path_absent() { [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; }\nsyswarden_refuse_mounted_path_tree() { return 0; }\n"
+                        script = (prefix + shell_function(source, "syswarden_attest_dedicated_root") + "\n" + helper).replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
+                        script += "\nsyswarden_finalize_retained_operator_configuration\nsyswarden_assert_retained_operator_configuration\n"
+                        result = subprocess.run(("/bin/sh", "-eu", "-c", script), capture_output=True, timeout=10, check=False)
+                        self.assertEqual(result.returncode == 0, kind == "valid", result.stderr)
+                        for name, before in originals.items():
+                            after = (root / name).stat()
+                            self.assertEqual((before.st_dev, before.st_ino), (after.st_dev, after.st_ino))
+                            self.assertEqual((root / name).read_bytes(), b"administrator intent or public enrollment\n")
+
     def test_deferred_state_refuses_leftovers_and_preserves_its_barrier(self) -> None:
         for source_name, source in self.scripts.items():
             with self.subTest(source=source_name), tempfile.TemporaryDirectory(prefix="sw-state-finalize-", dir="/tmp") as temporary:

@@ -231,11 +231,111 @@ func TestCoreActivationStartupCannotUseInspectionLoader(t *testing.T) {
 	if !found {
 		t.Fatal("production LoadConfig does not consume approval")
 	}
+	runtimeFile, err := parser.ParseFile(files, "runtime_activation_linux.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findFunction := func(name string) *ast.FuncDecl {
+		for _, declaration := range runtimeFile.Decls {
+			if function, ok := declaration.(*ast.FuncDecl); ok && function.Name.Name == name {
+				return function
+			}
+		}
+		t.Fatalf("runtime custody function %s is absent", name)
+		return nil
+	}
+	callName := func(call *ast.CallExpr) string {
+		if name, ok := call.Fun.(*ast.Ident); ok {
+			return name.Name
+		}
+		if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
+			if receiver, ok := selector.X.(*ast.Ident); ok {
+				return receiver.Name + "." + selector.Sel.Name
+			}
+		}
+		return ""
+	}
+	public := findFunction("LoadRuntimeConfig")
+	loadRuntimePosition, retainedPosition := token.NoPos, token.NoPos
+	loadRuntimeCalls, retainedAssignments := 0, 0
+	ast.Inspect(public.Body, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			switch callName(call) {
+			case "LoadConfig", "LoadConfigDirectory", "loadConfigDirectory", "loadApprovedConfigDirectory":
+				t.Fatal("runtime startup bypasses the custody-owning loader")
+			case "loadRuntimeConfigDirectory":
+				loadRuntimeCalls++
+				loadRuntimePosition = call.Pos()
+				if len(call.Args) != 5 {
+					t.Fatal("runtime startup loader arguments changed")
+				}
+				approved, ok := call.Args[4].(*ast.Ident)
+				if !ok || approved.Name != "loadApprovedConfigDirectory" {
+					t.Fatal("runtime startup does not inject the approved loader")
+				}
+			}
+		}
+		if assignment, ok := node.(*ast.AssignStmt); ok {
+			for index, target := range assignment.Lhs {
+				if name, ok := target.(*ast.Ident); ok && name.Name == "processRuntimeActivation" {
+					retainedAssignments++
+					retainedPosition = assignment.Pos()
+					if len(assignment.Rhs) != len(assignment.Lhs) {
+						t.Fatal("runtime owner retention is ambiguous")
+					}
+					owner, ok := assignment.Rhs[index].(*ast.Ident)
+					if !ok || owner.Name != "owner" {
+						t.Fatal("successful runtime owner was not retained by the process")
+					}
+				}
+			}
+		}
+		return true
+	})
+	if loadRuntimeCalls != 1 || retainedAssignments != 1 || retainedPosition <= loadRuntimePosition {
+		t.Fatal("runtime loader must transfer its successful original custody to the process")
+	}
+	loader := findFunction("loadRuntimeConfigDirectory")
+	opened, acquired, consumed, loaded := token.NoPos, token.NoPos, token.NoPos, token.NoPos
+	openCalls, acquireCalls, consumeCalls := 0, 0, 0
+	ast.Inspect(loader.Body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch callName(call) {
+		case "LoadConfig", "LoadConfigDirectory", "loadConfigDirectory", "loadApprovedConfigDirectory":
+			t.Fatal("runtime custody loader bypasses its approved consumer")
+		case "openActivationRuntimeCustody":
+			openCalls++
+			opened = call.Pos()
+		case "owner.acquire":
+			acquireCalls++
+			acquired = call.Pos()
+			if len(call.Args) != 1 {
+				t.Fatal("runtime shared custody arguments changed")
+			}
+			shared, ok := call.Args[0].(*ast.Ident)
+			if !ok || shared.Name != "false" {
+				t.Fatal("runtime startup must retain shared OFD custody")
+			}
+		case "load":
+			consumeCalls++
+			consumed = call.Pos()
+		case "LoadedActivationPolicy":
+			loaded = call.Pos()
+		}
+		return true
+	})
+	if openCalls != 1 || acquireCalls != 1 || consumeCalls != 1 || opened >= acquired || acquired >= consumed || loaded <= consumed {
+		t.Fatal("approved core consumption must follow original runtime custody and precede loaded-policy confirmation")
+	}
 	mainFile, err := parser.ParseFile(files, "../main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadPosition := token.NoPos
+	loadPosition, executablePosition := token.NoPos, token.NoPos
+	runtimeCalls := 0
 	firstMutation := token.NoPos
 	ast.Inspect(mainFile, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
@@ -246,21 +346,25 @@ func TestCoreActivationStartupCannotUseInspectionLoader(t *testing.T) {
 		if !ok {
 			return true
 		}
-		if selector.Sel.Name == "LoadConfig" {
+		if selector.Sel.Name == "LoadRuntimeConfig" {
+			runtimeCalls++
 			loadPosition = call.Pos()
+		}
+		if selector.Sel.Name == "RequireExecutableBoundActivation" {
+			executablePosition = call.Pos()
 		}
 		switch selector.Sel.Name {
 		case "ReserveHAStartupLease", "MkdirAll", "NewManager":
 			if firstMutation == token.NoPos || call.Pos() < firstMutation {
 				firstMutation = call.Pos()
 			}
-		case "LoadConfigDirectory":
-			t.Fatal("core main calls unapproved inspection loader")
+		case "LoadConfig", "LoadConfigDirectory":
+			t.Fatal("core main bypasses process-lifetime runtime custody")
 		}
 		return true
 	})
-	if loadPosition == token.NoPos || firstMutation == token.NoPos || loadPosition >= firstMutation {
-		t.Fatal("core mutation precedes approved configuration")
+	if runtimeCalls != 1 || firstMutation == token.NoPos || executablePosition <= loadPosition || executablePosition >= firstMutation {
+		t.Fatal("core mutation must follow runtime custody, approved consumption and executable-bound activation")
 	}
 }
 

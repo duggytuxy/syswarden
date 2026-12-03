@@ -190,6 +190,13 @@ func TestRHELPackageOwnedProfileAttestationFailsClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("ordinary v5 requires no RHEL profile dependency", func(t *testing.T) {
+		host := rhelPackageOwnedAttestationHost{root: t.TempDir(), runningVersion: "v5.00.0"}
+		if present, err := host.attest(); err != nil || present {
+			t.Fatalf("ordinary v5 acquired a historical profile dependency: present=%t, err=%v", present, err)
+		}
+	})
+
 	t.Run("standard package preun does not query rpm", func(t *testing.T) {
 		root := t.TempDir()
 		uid, gid := testRHELPackageOwnedOwner(t, root)
@@ -1022,15 +1029,18 @@ func TestRHELPackageOwnedIdentityRejectsDifferentRunningRelease(t *testing.T) {
 	}
 }
 
-func TestRHELPackageOwnedIdentityMatchesCurrentRelease(t *testing.T) {
-	if Version != "v"+rhelPackageOwnedRPMVersion {
-		t.Fatalf("RHEL package identity %q differs from current source %q", rhelPackageOwnedRPMVersion, Version)
-	}
-	if err := exactRHELPackageOwnedRPMIdentity(testRHELPackageOwnedIdentity(), Version); err != nil {
+func TestRHELPackageOwnedIdentityIsLimitedToTheReleasedProfile(t *testing.T) {
+	if err := exactRHELPackageOwnedRPMIdentity(testRHELPackageOwnedIdentity(), "v4.10.4"); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range nativeProductPackageNames {
+		wire := []byte(name + "\t0\t5.00.0\t1.rhelpo\tx86_64\n")
+		if err := exactRHELPackageOwnedRPMIdentity(wire, "v5.00.0"); err == nil {
+			t.Fatalf("unpublished profile %q acquired runtime removal authority", name)
+		}
 	}
 	expectedRecord := "SYSWARDEN_RHELPO_ERASE_READY_V1\nnevra=" + strings.TrimSuffix(rhelPackageOwnedRPMFilename, ".rpm") + "\n"
 	if rhelPackageOwnedEraseReadyRecord != expectedRecord {
-		t.Fatalf("erase marker is not bound to current package identity")
+		t.Fatal("erase marker is not bound to the historical package identity")
 	}
 }

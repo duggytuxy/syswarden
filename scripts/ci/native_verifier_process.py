@@ -41,13 +41,23 @@ def capture(
     escape their group; such adapters must own and verify their cleanup separately.
     Kernel execution stalls are outside a userspace hard-deadline guarantee.
     """
+    return _capture(command, environment, timeout, channel_limit, MAX_SECONDS)
+
+
+def capture_go_header_tests(command: list[str], environment: dict[str, str]) -> VerifierProcessResult:
+    """Allow compilation plus the package workflow's three-minute Go test run."""
+    return _capture(command, environment, 300, MAX_CHANNEL_BYTES, 300)
+
+
+def _capture(command: list[str], environment: dict[str, str], timeout: float,
+             channel_limit: int, maximum_seconds: int) -> VerifierProcessResult:
     if (not isinstance(command, list) or not command or
             any(not isinstance(value, str) or '\x00' in value for value in command) or
             not command[0] or not isinstance(environment, dict) or
             any(not isinstance(key, str) or not key or not isinstance(value, str) or
                 "\x00" in key or "\x00" in value for key, value in environment.items()) or
             type(channel_limit) is not int or not 0 < channel_limit <= MAX_CHANNEL_BYTES or
-            type(timeout) not in (int, float) or not 0 < timeout <= MAX_SECONDS):
+            type(timeout) not in (int, float) or not 0 < timeout <= maximum_seconds):
         raise VerifierProcessError('native verifier selection or bounds are invalid')
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise VerifierProcessError('native verifier requires default child-reaping behavior')

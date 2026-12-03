@@ -18,10 +18,16 @@ func openRCWireGuardFixture(t *testing.T) (openRCWireGuardDefinitionPaths, strin
 		if err := os.MkdirAll(filepath.Join(root, directory), 0755); err != nil { // #nosec G301 -- fixture models OpenRC and APK system directory modes under a private root
 			t.Fatal(err)
 		}
+		if err := os.Chmod(filepath.Join(root, directory), 0755); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+			t.Fatal(err)
+		}
 	}
 	scriptPath := filepath.Join(root, "etc/init.d/wg-quick")
 	script := []byte("#!/sbin/openrc-run\ncommand=/usr/bin/wg-quick\n")
 	if err := os.WriteFile(scriptPath, script, 0755); err != nil { // #nosec G306 -- executable mode is required for the isolated OpenRC fixture
+		t.Fatal(err)
+	}
+	if err := os.Chmod(scriptPath, 0755); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	checksum := sha1.Sum(script) // #nosec G401 -- fixture mirrors APK package metadata
@@ -41,6 +47,9 @@ func openRCWireGuardFixture(t *testing.T) (openRCWireGuardDefinitionPaths, strin
 	}, "\n")
 	databasePath := filepath.Join(root, "lib/apk/db/installed")
 	if err := os.WriteFile(databasePath, []byte(database), 0644); err != nil { // #nosec G306 -- fixture models the read-only APK database mode under a private root
+		t.Fatal(err)
+	}
+	if err := os.Chmod(databasePath, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	linkPath := filepath.Join(root, "etc/init.d/wg-quick.wg-syswarden")

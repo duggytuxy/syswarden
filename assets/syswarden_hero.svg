@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="340" viewBox="0 0 1600 340" role="img" aria-labelledby="title description">
-  <title id="title">Official SysWarden logo</title>
-  <desc id="description">The official SysWarden Linux host defense logo on the website graphite background.</desc>
+  <title id="title">Official SYSwarden logo</title>
+  <desc id="description">The official SYSwarden Linux host defense logo on the website graphite background.</desc>
   <defs>
     <linearGradient id="officialShieldGradient" x1="0" y1="0" x2="0" y2="100">
       <stop offset="0%" stop-color="#00A3FF"/>
@@ -18,7 +18,7 @@
     </g>
     <g id="syswardenOfficialLogo" data-brand-source="assets/syswarden_logo.svg">
       <use href="#syswardenOfficialMark" transform="translate(30, 15)"/>
-      <text x="160" y="90" class="official-logo-text">SYSWARDEN</text>
+      <text x="160" y="90" class="official-logo-text">SYSwarden</text>
       <text x="165" y="118" class="official-logo-sub">ACTIVE DEFENSE HIDS/HIPS</text>
     </g>
     <style>

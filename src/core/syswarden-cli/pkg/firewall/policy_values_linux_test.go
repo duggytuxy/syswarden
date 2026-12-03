@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -706,7 +707,51 @@ func TestExplicitNftablesBackendRejectsActiveCompatibilityFrontend_SW2_FWBACKEND
 	}
 }
 
+// The loader keeps process-wide state separately from GlobalConfig. Keep the
+// original test process untouched, including its initial degraded state.
+func isolatedFirewallConfigTest(t *testing.T) bool {
+	t.Helper()
+	const marker = "SYSWARDEN_TEST_FIREWALL_CONFIG_CHILD"
+	if os.Getenv(marker) == t.Name() {
+		return true
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), binary, "-test.run=^"+t.Name()+"$") // #nosec G204 G702 -- only reexecutes the current test binary and named top-level test
+	child.Env = append(os.Environ(), marker+"="+t.Name())
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("isolated firewall configuration test: %v\n%s", err, output)
+	}
+	return false
+}
+
+func loadNoListsFirewallConfig(t *testing.T) *config.Config {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "config")
+	if err := config.InitializeDefaults(root); err != nil {
+		t.Fatal(err)
+	}
+	// The existing field-validation cases exercise host policy, including its
+	// SSH port checks. Fresh native defaults otherwise select list-only policy.
+	override := "[core]\nssh_port='22'\n[network]\npolicy_mode='host'\ninterfaces='eth0'\n[network.blocklists]\nselector_version=2\nlist_choice='3'\n"
+	if err := os.WriteFile(filepath.Join(root, "modules", "99-user.toml"), []byte(override), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.ParseConfigForInspection(root); err != nil {
+		t.Fatal(err)
+	}
+	if state := config.CurrentLoadState(); state.Degraded || state.Source != root || config.GlobalConfig.ListChoice != config.ThreatListNone {
+		t.Fatal("firewall fixture requires the validated No lists configuration")
+	}
+	return config.GlobalConfig
+}
+
 func TestFirewallMutationEntryPointsPreflightBeforePersistentState_SW2_FWBACKEND_001(t *testing.T) {
+	if !isolatedFirewallConfigTest(t) {
+		return
+	}
 	previousConfig := config.GlobalConfig
 	previousPreflight := firewallBackendPreflight
 	t.Cleanup(func() {
@@ -714,6 +759,7 @@ func TestFirewallMutationEntryPointsPreflightBeforePersistentState_SW2_FWBACKEND
 		firewallBackendPreflight = previousPreflight
 	})
 
+	loaded := loadNoListsFirewallConfig(t)
 	mutationCalls := []struct {
 		name string
 		call func() error
@@ -730,7 +776,9 @@ func TestFirewallMutationEntryPointsPreflightBeforePersistentState_SW2_FWBACKEND
 	}
 
 	t.Run("iptables", func(t *testing.T) {
-		config.GlobalConfig = &config.Config{FirewallBackend: "iptables"}
+		value := *loaded
+		value.FirewallBackend = "iptables"
+		config.GlobalConfig = &value
 		firewallBackendPreflight = func(string) error {
 			t.Fatal("iptables must be rejected before host backend inspection")
 			return nil
@@ -746,7 +794,9 @@ func TestFirewallMutationEntryPointsPreflightBeforePersistentState_SW2_FWBACKEND
 	})
 
 	t.Run("nftables-service-preflight", func(t *testing.T) {
-		config.GlobalConfig = &config.Config{FirewallBackend: "nftables"}
+		value := *loaded
+		value.FirewallBackend = "nftables"
+		config.GlobalConfig = &value
 		sentinel := errors.New("synthetic inactive nftables service")
 		firewallBackendPreflight = func(backend string) error {
 			if backend != "nftables" {
@@ -2161,6 +2211,9 @@ func useLinuxWrapperStateFile(t *testing.T, path string) {
 }
 
 func TestApplyPoliciesRejectsInjectedValuesBeforeTransaction_SW_FW_001(t *testing.T) {
+	if !isolatedFirewallConfigTest(t) {
+		return
+	}
 	previous := config.GlobalConfig
 	previousPreflight := firewallBackendPreflight
 	firewallBackendPreflight = func(string) error { return nil }
@@ -2168,6 +2221,7 @@ func TestApplyPoliciesRejectsInjectedValuesBeforeTransaction_SW_FW_001(t *testin
 		config.GlobalConfig = previous
 		firewallBackendPreflight = previousPreflight
 	})
+	loaded := loadNoListsFirewallConfig(t)
 	tests := []struct {
 		name      string
 		configure func(*config.Config)
@@ -2222,9 +2276,9 @@ func TestApplyPoliciesRejectsInjectedValuesBeforeTransaction_SW_FW_001(t *testin
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			value := &config.Config{Interfaces: "eth0", SSHPort: "22"}
-			test.configure(value)
-			config.GlobalConfig = value
+			value := *loaded
+			test.configure(&value)
+			config.GlobalConfig = &value
 			err := ApplyPolicies()
 			if err == nil || !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("ApplyPolicies() error = %v, want validation error containing %q", err, test.wantError)

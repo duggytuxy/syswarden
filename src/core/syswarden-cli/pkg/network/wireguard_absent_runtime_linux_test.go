@@ -57,7 +57,7 @@ func TestOrphanWireGuardAbsenceDoesNotRequireRemovedTools(t *testing.T) {
 		kernelReads++
 		return []net.Interface{{Name: "lo"}, {Name: "eth0"}, {Name: "wg-administrator"}}, nil
 	}
-	if err := attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(output, interfaces); err != nil {
+	if err := attestAbsentSystemdWireGuardRuntime(output, interfaces); err != nil {
 		t.Fatal(err)
 	}
 	if queries != 2 || kernelReads != 2 {
@@ -76,7 +76,7 @@ func TestOrphanWireGuardMissingToolsStillRequireExactTableAndRuntime(t *testing.
 				return attestInactiveWireGuardOrphanRuntime(false, func() (wireGuardServiceState, error) {
 					return wireGuardServiceState{}, errors.New("WireGuard tools are absent")
 				}, func() error {
-					return attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(func(string, ...string) ([]byte, error) {
+					return attestAbsentSystemdWireGuardRuntime(func(string, ...string) ([]byte, error) {
 						return []byte(absentWireGuardSystemdFixture), nil
 					}, func() ([]net.Interface, error) {
 						if remains {
@@ -122,7 +122,7 @@ func TestOrphanWireGuardAbsenceRejectsAmbiguousSystemdEvidence(t *testing.T) {
 	for name, wire := range cases {
 		t.Run(name, func(t *testing.T) {
 			output := func(string, ...string) ([]byte, error) { return []byte(wire), nil }
-			if err := attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(output, func() ([]net.Interface, error) {
+			if err := attestAbsentSystemdWireGuardRuntime(output, func() ([]net.Interface, error) {
 				t.Fatal("ambiguous unit evidence reached the kernel absence check")
 				return nil, nil
 			}); err == nil {
@@ -133,7 +133,7 @@ func TestOrphanWireGuardAbsenceRejectsAmbiguousSystemdEvidence(t *testing.T) {
 }
 
 func TestOrphanWireGuardAbsenceRejectsRuntimeRacesAndFailures(t *testing.T) {
-	for _, failure := range []string{"systemd-error", "kernel-error", "interface-present", "unit-returned", "interface-returned"} {
+	for _, failure := range []string{"systemd-error", "kernel-error", "kernel-empty", "interface-present", "unit-returned", "interface-returned"} {
 		t.Run(failure, func(t *testing.T) {
 			reads, kernelReads := 0, 0
 			output := func(string, ...string) ([]byte, error) {
@@ -148,6 +148,9 @@ func TestOrphanWireGuardAbsenceRejectsRuntimeRacesAndFailures(t *testing.T) {
 			}
 			interfaces := func() ([]net.Interface, error) {
 				kernelReads++
+				if failure == "kernel-empty" {
+					return nil, nil
+				}
 				if failure == "kernel-error" {
 					return nil, errors.New("netlink unavailable")
 				}
@@ -156,12 +159,12 @@ func TestOrphanWireGuardAbsenceRejectsRuntimeRacesAndFailures(t *testing.T) {
 				}
 				return []net.Interface{{Name: "lo"}}, nil
 			}
-			if err := attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(output, interfaces); err == nil {
+			if err := attestAbsentSystemdWireGuardRuntime(output, interfaces); err == nil {
 				t.Fatal("failed or changing runtime evidence accepted")
 			}
 		})
 	}
-	if attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(nil, net.Interfaces) == nil || attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(runWireGuardServiceOutput, nil) == nil {
+	if attestAbsentSystemdWireGuardRuntime(nil, net.Interfaces) == nil || attestAbsentSystemdWireGuardRuntime(runWireGuardServiceOutput, nil) == nil {
 		t.Fatal("incomplete independent inspectors accepted")
 	}
 }

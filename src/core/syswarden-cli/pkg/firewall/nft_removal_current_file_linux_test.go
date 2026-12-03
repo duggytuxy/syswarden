@@ -16,6 +16,9 @@ import (
 )
 
 type nftCurrentFileFixture struct {
+	forwardStrictAllow string
+	ipv6ControlPlane   string
+
 	InetFixture  nftInetSourceFixture   `json:"inet_fixture"`
 	Interfaces   []string               `json:"interfaces"`
 	ARP          bool                   `json:"arp"`
@@ -249,6 +252,22 @@ func TestNFTCurrentFileChunkBoundaryAndDynamicRefusal(t *testing.T) {
 	}
 }
 
+func fixtureNFTTableObservation(t *testing.T, nft func([]byte, ...string) []byte, family, name string, terse bool) []byte {
+	t.Helper()
+	args := []string{"-j", "list", "table", family, name}
+	if terse {
+		args = append([]string{"-t"}, args...)
+	}
+	raw := nft(nil, args...)
+	bound, err := bindNFT109Table(raw, nftTableTarget{family, name}, func() ([]byte, error) {
+		return nft(nil, "-ta", "list", "table", family, name), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bound
+}
+
 func TestNFTCurrentFileLiveFixture(t *testing.T) {
 	if os.Getenv("SYSWARDEN_TEST_NFT_CURRENT_FILE_LIVE") != "1" {
 		t.Skip("requires a disposable current-persistence namespace")
@@ -287,7 +306,7 @@ func TestNFTCurrentFileLiveFixture(t *testing.T) {
 			if fixture.ARP {
 				arp = nft(nil, "-j", "list", "table", "arp", "syswarden_arp")
 			}
-			return nft(nil, "-j", "list", "table", "inet", "syswarden"), nft(nil, "-j", "list", "table", "netdev", "syswarden_hw_drop"), arp
+			return fixtureNFTTableObservation(t, nft, "inet", "syswarden", false), fixtureNFTTableObservation(t, nft, "netdev", "syswarden_hw_drop", false), arp
 		}
 		inet, ingress, arp := observe()
 		if _, err := inspectNFTCurrentPersistenceRuntime([]byte(fixture.Source), inet, ingress, arp, fixture.inputs()); err != nil {

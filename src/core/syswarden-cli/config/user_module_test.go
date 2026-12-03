@@ -224,8 +224,18 @@ func TestValidatedUserModuleCASIncludesMigrationMarkerThroughPublication_SW_CFG_
 }
 
 func TestValidatedUserModulePreservesPreviousInodeWhenMigrationRunsBeforeExchange_SW_CFG_002(t *testing.T) {
-	root, userPath := initializedUserModule(t)
-	const previousUser = "# authoritative operator state\n[user]\nprofile_name = \"must-remain-effective\"\n"
+	// The operator override contains a complete valid configuration. All
+	// generated destinations are absent when the real migration starts.
+	root := filepath.Join(t.TempDir(), "config")
+	modules := filepath.Join(root, "modules")
+	if err := os.MkdirAll(modules, 0700); err != nil {
+		t.Fatal(err)
+	}
+	userPath := filepath.Join(modules, userModuleName)
+	// The legacy fixture enables WireGuard with nftables. The later-loading
+	// operator override must remain valid when those modules appear.
+	userConfig := strings.Replace(minimalModularConfig, `firewall_backend = "keep"`, `firewall_backend = "nftables"`, 1)
+	previousUser := userConfig + "# authoritative operator state\n[user]\nprofile_name = \"must-remain-effective\"\n"
 	if err := WriteValidatedUserModule(root, []byte(previousUser)); err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +284,7 @@ func TestValidatedUserModulePreservesPreviousInodeWhenMigrationRunsBeforeExchang
 	}
 	t.Cleanup(func() { publishValidatedUserModule = previousPublisher })
 
-	err = WriteValidatedUserModule(root, []byte("[user]\nprofile_name = \"candidate\"\n"))
+	err = WriteValidatedUserModule(root, []byte(userConfig+"[user]\nprofile_name = \"candidate\"\n"))
 	if err == nil || !strings.Contains(err.Error(), "final pre-publication configuration CAS") {
 		t.Fatalf("writer/migration publication conflict error = %v", err)
 	}

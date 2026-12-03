@@ -124,6 +124,9 @@ func makeSSHRestoredAccessRequest(a *sshRestoredAccessAssessment, summary Recove
 	request := sshRestoredAccessRequest{1, sshRestoredAccessRequestDomain, summary.Transaction, summary.PlanSHA256, summary.RecoverySHA256,
 		summary.ReloadIntentSHA256, summary.RestoredSHA256, summary.RecordedTargetSHA256, assessment, routes}
 	wire, err := marshalSSHRestoredAccessRequest(request, summary)
+	if err == nil && a.journal.generation != nil && a.journal.generation.image != nil {
+		wire, err = marshalSSHGenerationRestoredAccessRequest(wire, a.journal.generation)
+	}
 	if err != nil || len(wire) > maxSSHAccessRequestBytes {
 		return nil, errors.Join(ErrInventoryBounds, err)
 	}
@@ -262,6 +265,9 @@ func issueSSHAuthorizedRestoredAccessChallenge(ctx context.Context, journal *ssh
 			if summary.ReloadObservationObserved {
 				record.Schema, record.Domain = 2, sshObservedRestoredAccessIssuanceDomain
 			}
+			if journal.generation != nil && journal.generation.image != nil {
+				record.Schema, record.Domain = 3, sshGenerationRestoredAccessIssuanceDomain
+			}
 			wire, err := json.Marshal(record)
 			if err != nil || len(wire) > maxSSHAccessIssuanceBytes {
 				return errors.Join(ErrInventoryBounds, err)
@@ -325,7 +331,7 @@ func readSSHRestoredAccessIssuance(journal *sshJournal, authority *sshAccessAuth
 	if !lowerDigest.MatchString(approvedImage) {
 		return sshRestoredAccessIssuance{}, sshFileImage{}, ErrInventoryUnsafe
 	}
-	image, err := readSSHPrivateChild(journal.directory, sshRestoredAccessIssuanceName, journal.uid, maxSSHAccessIssuanceBytes)
+	image, err := readSSHPrivateChild(journal.directory, sshRestorationRecordName(journal, sshRestoredAccessIssuanceName), journal.uid, maxSSHAccessIssuanceBytes)
 	if err != nil || sshImageDigest(image) != approvedImage {
 		return sshRestoredAccessIssuance{}, sshFileImage{}, errors.Join(ErrInventoryChanged, err)
 	}
@@ -387,6 +393,9 @@ func recordSSHAuthorizedRestoredAccessEvidence(ctx context.Context, journal *ssh
 			if record.Schema == 2 {
 				evidence.Schema, evidence.Domain = 2, sshObservedRestoredAccessEvidenceDomain
 			}
+			if record.Schema == 3 {
+				evidence.Schema, evidence.Domain = 3, sshGenerationRestoredAccessEvidenceDomain
+			}
 			wire, err := json.Marshal(evidence)
 			if err != nil || len(wire) > maxSSHAccessEvidenceBytes {
 				return errors.Join(ErrInventoryBounds, err)
@@ -435,7 +444,7 @@ func inspectSSHAuthorizedRestoredAccess(ctx context.Context, journal *sshJournal
 		if !lowerDigest.MatchString(approvedRecord) {
 			return result, ErrInventoryUnsafe
 		}
-		got, err := readSSHPrivateChild(journal.directory, sshRestoredAccessEvidenceName, journal.uid, maxSSHAccessEvidenceBytes)
+		got, err := readSSHPrivateChild(journal.directory, sshRestorationRecordName(journal, sshRestoredAccessEvidenceName), journal.uid, maxSSHAccessEvidenceBytes)
 		if err != nil || digestBytes(got.data) != approvedRecord {
 			return result, errors.Join(ErrInventoryChanged, err)
 		}
@@ -449,8 +458,8 @@ func inspectSSHAuthorizedRestoredAccess(ctx context.Context, journal *sshJournal
 		evidenceImage = &got
 	}
 	authorize, last := sshRestoredAccessClockGuard(ctx, authority, clock, &record.Challenge)
-	_, err = withSSHRestoredAccessAssessment(ctx, journal, plan, recovery, parser, run,
-		func() error { return errors.Join(authorize(), parserCheck()) }, observe, &image, evidenceImage,
+	_, err = readSSHRestoredAccessAssessment(ctx, journal, plan, recovery, parser, run,
+		func() error { return errors.Join(authorize(), parserCheck()) }, observe, &image, evidenceImage, true,
 		func(a *sshRestoredAccessAssessment, summary RecoveryAssessment, guard func() error) error {
 			if err := matchSSHRestoredAccessIssuance(a, summary, parser, authority, record); err != nil {
 				return err

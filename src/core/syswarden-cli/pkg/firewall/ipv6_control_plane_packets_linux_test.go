@@ -130,7 +130,7 @@ func runIPv6ControlPlanePackets(t *testing.T, nft func(string, ...string) []byte
 			source = ipv6ControlPlaneFixtureSource(t, source)
 		}
 		// An independent frontend allows traffic first. Its accept must not
-		// conceal a later SysWarden drop. The observer runs after both chains.
+		// conceal a later SYSwarden drop. The observer runs after both chains.
 		monitor := "table inet sw_ipv6_frontend { chain input { type filter hook input priority -20; policy accept; }\n}\n" +
 			"table inet sw_ipv6_probe { chain input { type filter hook input priority 100; policy accept; ip6 daddr 2001:db8:ffff::2 counter; }\n}\n"
 		nft("flush ruleset\n"+source+monitor, "-f", "-")

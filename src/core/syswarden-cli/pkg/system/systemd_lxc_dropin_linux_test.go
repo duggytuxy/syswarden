@@ -28,6 +28,9 @@ func writeLXCProfile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil { // #nosec G306 -- fixture models the exact root-owned runtime profile mode
 		t.Fatal(err)
 	}
+	if err := os.Chmod(path, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+		t.Fatal(err)
+	}
 }
 
 func lxcDetectorFixture(t *testing.T, query func() ([]byte, error)) firewallManagerExecutor {

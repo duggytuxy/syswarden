@@ -23,8 +23,11 @@ FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 GOSEC_MODULE_LINE = re.compile(
     r"^\s*mod\s+github\.com/securego/gosec/v2\s+(v[^\s]+)\s+", re.MULTILINE
 )
+GOSEC_ADAPTER_VERSION = "v2.28.0"
+GOSEC_ADAPTER_SUM = "h1:ZsSdiDb0AtTpLFVol5z91gbMei9ZiLEPG/pZjZujp7c="
+GOSEC_ADAPTER_MODULE = "scripts/gosecscan"
 GOSEC_FATAL_LOG = re.compile(
-    r"(?i)(error building the ssa representation|package has type errors|failed to build package|panic:)"
+    r"(?i)(error building the ssa representation|error running analyzer|error waiting for analyzers|panic when running ssa analyzer|rule error:|package has type errors|failed to build package|panic:)"
 )
 GOSEC_CHECKING_FILE = re.compile(r"Checking file:\s+(.+?)\s*$", re.MULTILINE)
 GOSEC_RETIRED_SCAN_TRANSITION_ID = "v4.03.0-linux-only"
@@ -243,7 +246,7 @@ def expected_gosec_inventory(
     environment.update(
         {"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": cgo_enabled}
     )
-    if module == "scripts/versionctl":
+    if module in ("scripts/versionctl", GOSEC_ADAPTER_MODULE):
         environment["GOWORK"] = "off"
     target = "." if module == "scripts/versionctl" else "./..."
     try:
@@ -462,12 +465,53 @@ def gosec_binary_version(binary: Path) -> str:
     except (OSError, subprocess.CalledProcessError) as exc:
         stderr = getattr(exc, "stderr", "")
         raise ValueError(f"cannot inspect gosec binary {binary}: {stderr or exc}") from exc
-    match = GOSEC_MODULE_LINE.search(process.stdout)
-    if match is None:
-        raise ValueError(
-            f"binary {binary} does not declare github.com/securego/gosec/v2 build metadata"
-        )
-    return match.group(1)
+    return gosec_build_version(process.stdout)
+
+
+def gosec_build_version(metadata: str) -> str:
+    """Recognize the upstream CLI or the reviewed adapter's exact dependency."""
+    fields = [line.split() for line in metadata.splitlines()]
+    if any(line and line[0] == "=>" for line in fields):
+        raise ValueError("gosec build metadata contains a module replacement")
+    upstream = GOSEC_MODULE_LINE.findall(metadata)
+    if len(upstream) == 1:
+        return upstream[0]
+    adapter_path = [line for line in fields if line and line[0] == "path"]
+    adapter_main = [line for line in fields if line and line[0] == "mod"]
+    dependency = [
+        line for line in fields
+        if len(line) > 1 and line[0] == "dep"
+        and line[1] == "github.com/securego/gosec/v2"
+    ]
+    if (
+        adapter_path == [["path", "syswarden-gosecscan"]]
+        and adapter_main == [["mod", "syswarden-gosecscan", "(devel)"]]
+        and dependency == [["dep", "github.com/securego/gosec/v2",
+                            GOSEC_ADAPTER_VERSION, GOSEC_ADAPTER_SUM]]
+    ):
+        return GOSEC_ADAPTER_VERSION
+    raise ValueError("binary does not declare a supported pinned gosec scanner")
+
+
+def check_gosec_self(
+    report_path: Path, repository: Path, tool_binary: Path, diagnostic_log: Path,
+) -> int:
+    """The adapter has no debt allowance and must scan its complete test graph."""
+    if gosec_binary_version(tool_binary) != GOSEC_ADAPTER_VERSION:
+        raise ValueError("adapter self-scan uses an unexpected gosec version")
+    report = read_json(report_path)
+    if not isinstance(report, dict):
+        raise ValueError("adapter self-scan report must be an object")
+    errors, issues, stats = gosec_report_schema(report)
+    if errors or issues or stats["lines"] <= 0:
+        raise ValueError("adapter self-scan has loading errors, findings or empty coverage")
+    actual = gosec_log_inventory(diagnostic_log, repository, GOSEC_ADAPTER_MODULE)
+    expected = expected_gosec_inventory(
+        repository, GOSEC_ADAPTER_MODULE, "linux", "amd64", "0"
+    )
+    validate_gosec_file_inventory(stats["files"], actual, expected)
+    print(f"gosec adapter self-scan: files={stats['files']}, findings=0")
+    return 0
 
 
 def check_gosec(
@@ -685,7 +729,8 @@ def nosec_inventory(files: Iterable[tuple[str, str]]) -> tuple[collections.Count
 
 def current_go_files(repository: Path) -> list[tuple[str, str]]:
     files: list[tuple[str, str]] = []
-    for root in (repository / "src" / "core", repository / "scripts" / "versionctl"):
+    for root in (repository / "src" / "core", repository / "scripts" / "versionctl",
+                 repository / GOSEC_ADAPTER_MODULE):
         for path in sorted(root.rglob("*.go")):
             files.append(
                 (path.relative_to(repository).as_posix(), path.read_text(encoding="utf-8"))
@@ -739,6 +784,7 @@ def baseline_go_files(repository: Path, commit: str) -> list[tuple[str, str]]:
         "--",
         "src/core",
         "scripts/versionctl",
+        GOSEC_ADAPTER_MODULE,
     ).splitlines()
     files: list[tuple[str, str]] = []
     for path in paths:
@@ -888,6 +934,13 @@ def build_parser() -> argparse.ArgumentParser:
     gosec_parser.add_argument("--module", required=True)
     gosec_parser.add_argument("--diagnostic-log", type=Path, required=True)
 
+    gosec_self_parser = subparsers.add_parser(
+        "gosec-self", help="require a complete zero-finding adapter self-scan"
+    )
+    gosec_self_parser.add_argument("--report", type=Path, required=True)
+    gosec_self_parser.add_argument("--tool-binary", type=Path, required=True)
+    gosec_self_parser.add_argument("--diagnostic-log", type=Path, required=True)
+
     gosec_log_parser = subparsers.add_parser(
         "gosec-log", help="reject fatal gosec diagnostics"
     )
@@ -931,6 +984,10 @@ def main() -> int:
                 args.cgo_enabled,
                 args.module,
                 args.diagnostic_log,
+            )
+        if args.command == "gosec-self":
+            return check_gosec_self(
+                args.report, repository, args.tool_binary, args.diagnostic_log
             )
         if args.command == "gosec-log":
             validate_gosec_log(args.log)

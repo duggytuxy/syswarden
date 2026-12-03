@@ -221,6 +221,9 @@ func TestLegacyWireGuardRetirementRejectsUnprovenInputs(t *testing.T) {
 				if err := os.Mkdir(archiveDir, 0755); err != nil {
 					t.Fatal(err)
 				} // #nosec G301 -- deliberate public directory must be rejected
+				if err := os.Chmod(archiveDir, 0755); err != nil { // #nosec G302 -- keep the rejection fixture public under a restrictive umask
+					t.Fatal(err)
+				}
 			case "nft-inventory-failure":
 				runner.failInventory = true
 			case "egress-mismatch":

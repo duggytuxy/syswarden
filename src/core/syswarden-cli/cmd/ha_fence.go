@@ -34,7 +34,7 @@ The inventory must be a root-owned regular JSON file with mode 0600 and this exa
   "members": [{"address": "203.0.113.10", "port": 62026}]
 }
 
-Both paths must be absolute. The inventory must be smaller than one MiB. Use an empty legacy_writer_ids array only when the operator has verified that no legacy writer exists. Writer IDs must match [a-z0-9][a-z0-9._-]{0,63}. Addresses must be canonical IP literals, ports must be in 1..65535, endpoint pairs must be unique, and every receiving SysWarden node must appear exactly once. Unknown or duplicate JSON keys are rejected.`,
+Both paths must be absolute. The inventory must be smaller than one MiB. Use an empty legacy_writer_ids array only when the operator has verified that no legacy writer exists. Writer IDs must match [a-z0-9][a-z0-9._-]{0,63}. Addresses must be canonical IP literals, ports must be in 1..65535, endpoint pairs must be unique, and every receiving SYSwarden node must appear exactly once. Unknown or duplicate JSON keys are rejected.`,
 		Example: `  syswarden ha-fence manifest create \
     --inventory /root/syswarden-ha-inventory.json \
     --output /root/syswarden-ha-manifest.json \

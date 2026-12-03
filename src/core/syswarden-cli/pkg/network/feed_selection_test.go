@@ -19,7 +19,7 @@ func TestStandardOnlySelectionDoesNotInheritSupplementalAuthorities(t *testing.T
 	if base.IncludesFamily(4) || base.IncludesFamily(6) {
 		t.Fatal("LAN selection requested internet feeds")
 	}
-	base = ThreatIntelSelection{ListChoice: "3", CustomURLIPv6: "https://feeds.example.test/list6", CustomHashIPv6: "unused-in-selection"}
+	base = ThreatIntelSelection{ListChoice: "2", CustomURLIPv6: "https://feeds.example.test/list6", CustomHashIPv6: "unused-in-selection"}
 	if base.IncludesFamily(4) || !base.IncludesFamily(6) {
 		t.Fatal("custom family selection changed")
 	}
@@ -54,26 +54,25 @@ func TestUnselectedFeedRefusesBeforeFilesystemRead(t *testing.T) {
 	}
 }
 
-func TestBothManagedListsExcludeRetiredSourcesRegardlessOfLegacySelection(t *testing.T) {
-	for _, choice := range []string{"1", "2"} {
-		for _, legacyEnabled := range []bool{false, true} {
-			selection := ThreatIntelSelection{ListChoice: choice, OSINTEnabled: legacyEnabled}
-			if !selection.IncludesFamily(4) || selection.IncludesFamily(6) {
-				t.Fatalf("managed list %s inherited retired supplemental family", choice)
-			}
-			content := []byte("1.1.1.1/32\n")
-			evidence := dataShieldOfflineQualificationStatus("syswarden_threatintel.ipv4", content, choice)
-			if err := validateManagedThreatIntelEvidence(evidence, choice, 4, legacyEnabled); err != nil {
-				t.Fatal("matching Data-Shield quorum rejected", err)
-			}
-			for _, retired := range retiredOSINTFixtureSources() {
-				origins := append(append([]string(nil), system.ThreatIntelMirrors(choice)[:2]...), retired)
-				evidence.status.SourceOrigin, evidence.sourceIdentity = offlineQualificationSources(origins)
-				for _, quality := range []string{feedEvidenceOriginQuorum, feedEvidenceAuthenticatedUnion} {
-					evidence.status.EvidenceQuality = quality
-					if err := validateManagedThreatIntelEvidence(evidence, choice, 4, legacyEnabled); err == nil {
-						t.Fatalf("list %s accepted retired source under quality %s", choice, quality)
-					}
+func TestStandardExcludesRetiredSourcesRegardlessOfLegacySelection(t *testing.T) {
+	const choice = "1"
+	for _, legacyEnabled := range []bool{false, true} {
+		selection := ThreatIntelSelection{ListChoice: choice, OSINTEnabled: legacyEnabled}
+		if !selection.IncludesFamily(4) || selection.IncludesFamily(6) {
+			t.Fatalf("managed list %s inherited retired supplemental family", choice)
+		}
+		content := []byte("1.1.1.1/32\n")
+		evidence := dataShieldOfflineQualificationStatus("syswarden_threatintel.ipv4", content, choice)
+		if err := validateManagedThreatIntelEvidence(evidence, choice, 4, legacyEnabled); err != nil {
+			t.Fatal("matching Data-Shield quorum rejected", err)
+		}
+		for _, retired := range retiredOSINTFixtureSources() {
+			origins := append(append([]string(nil), system.ThreatIntelMirrors(choice)[:2]...), retired)
+			evidence.status.SourceOrigin, evidence.sourceIdentity = offlineQualificationSources(origins)
+			for _, quality := range []string{feedEvidenceOriginQuorum, feedEvidenceAuthenticatedUnion} {
+				evidence.status.EvidenceQuality = quality
+				if err := validateManagedThreatIntelEvidence(evidence, choice, 4, legacyEnabled); err == nil {
+					t.Fatalf("list %s accepted retired source under quality %s", choice, quality)
 				}
 			}
 		}

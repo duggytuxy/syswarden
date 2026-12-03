@@ -4,7 +4,7 @@ Status: inactive v5 component for #224, #233 and #315. Stable remains v4.10.4.
 This connects [fleet selection](FLEET_STATE.md), its
 [complete node populations](FLEET_NODE_RATES.md) and
 [population-bound reports](NODE_RATE_REPORTS.md). It does not implement a browser
-endpoint, authenticate ingestion or establish final v5.00.0 IVVQ acceptance.
+endpoint, authenticate ingestion or establish final v5.00.0 IVV acceptance.
 
 ## One selection and three independent indicators
 
@@ -80,4 +80,4 @@ The component adds no network listener, dependency, background task or new
 wire format. BunkerWeb API authentication, TTL, source ownership, retries, HA
 and withdrawal/cache behavior remain independent of the dashboard. Producer
 admission, verified assessments, field RBAC, enrollment, UI/export wiring,
-native lifecycle and final major-version IVVQ remain open.
+native lifecycle and final release IVV remain open.

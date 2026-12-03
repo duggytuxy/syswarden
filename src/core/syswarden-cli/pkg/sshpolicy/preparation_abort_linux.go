@@ -38,7 +38,8 @@ func abortSSHPreparation(ctx context.Context, journal *sshJournal, prepared sshP
 	if err != nil {
 		return err
 	}
-	if plan.intent.Owner != "syswarden" || plan.summary.PlanSHA256 != prepared.PlanSHA256 ||
+	if prepared.Schema != 2 || prepared.SelectionGeneration != plan.inventory.selectionGeneration ||
+		plan.intent.Owner != "syswarden" || plan.summary.PlanSHA256 != prepared.PlanSHA256 ||
 		!bytes.Equal(plan.main, prepared.MainAfter.Data) || !bytes.Equal(plan.candidate.Bytes(), prepared.DropIn.Data) {
 		return ErrInventoryChanged
 	}

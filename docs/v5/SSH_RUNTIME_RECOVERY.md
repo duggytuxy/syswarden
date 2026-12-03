@@ -4,8 +4,10 @@ Development integration for v5.00.0. Refs #235, #337 and #422.
 The coordinator restores the original retained configuration and issues one
 separately recorded restoring reload. An explicit root-only
 [operator recovery command](SSH_OPERATOR_RECOVERY.md) now connects it to fixed
-live systemd paths. Forward migration activation, installer wiring, completed
-recovery acceptance and migration-ready packages remain unavailable.
+live systemd paths. The separate
+[qualified completion commands](SSH_QUALIFIED_ACTIVATION.md) add exact build and
+policy consumption, independent access and durable terminal acceptance. No
+installer wiring or release acceptance follows from this component.
 
 ## Independent approval and live process
 
@@ -42,8 +44,15 @@ Every mutation rechecks the current inventory, parser, record identities and
 retained process. The ordinary file-only rollback path keeps its original
 activation fence; it cannot enter this recovery operation implicitly.
 
-An interrupted inverse can resume after reopening and independently approving
-the same recovery digest. The recorded before-state repeats only the missing
+While the original SSH service is still running, an interrupted inverse can
+resume after reopening and independently approving the same recovery digest.
+To carry an interrupted V3 inverse across a planned reboot, first record a
+witness on the original boot. After reboot, review and approve the new SSH
+service as described in [SSH operator recovery](SSH_OPERATOR_RECOVERY.md#a-v3-inverse-that-must-cross-a-reboot).
+Without that original witness the files and journal remain available for
+review and the new service cannot resume the inverse.
+
+The recorded before-state repeats only the missing
 transition. An exact after-state repairs directory durability and completes its
 record without repeating the rename. A completed transition is skipped. An
 unexpected inode, extra record, changed target or changed configuration refuses
@@ -121,14 +130,17 @@ survives disk restoration until the separate reload, then checks restored
 forwarding and fresh direct/ProxyJump authentication. It does not exercise the
 production systemd binder or establish an enrolled independent controller.
 
-Complete production activation, post-reload recovery completion, owned policy
-updates, native SSH lifecycle, minimal native package transitions and final
-v5.00.0 IVVQ remain open. BunkerWeb independence and Linux AMD64 scope are
-unchanged. All remaining #422 work stays in the consolidated implementation.
+These preliminary component and adapter fixtures alone do not establish
+production activation, accepted recovery or native lifecycle completion. The
+[current qualified CLI evidence](SSH_QUALIFIED_ACTIVATION.md#native-evidence-and-remaining-lifecycle-cases)
+records the later source-bound activation, causal consumption, independent
+access, recovery and package-lifecycle results with their exact deployment
+limits. Final v5.00.0 IVV acceptance remains separate. BunkerWeb independence
+and Linux AMD64 scope are unchanged; remaining #422 work stays consolidated.
 
 ## Production recovery adapter oracle
 
-The [isolated systemd oracle](SSH_SYSTEMD_ORACLE.md#integrated-recovery-scenarios)
+The [isolated systemd oracle](SSH_SYSTEMD_ORACLE.md#integrated-forward-and-recovery-scenarios)
 connects the real parser/publication engine to the production activation binder
 and fixed-path inspection, restoration and post-reload assessment adapters. It
 checks forwarding, CIS and explicitly attributed legacy CIS profiles, exact
@@ -145,7 +157,7 @@ authority or the native package lifecycle.
 record. Original restoration preserves it opaquely alongside any receipt, even
 when expired, malformed or associated with a revoked controller. Its image is
 bound by the independent restoration approval. The closed history can contain
-18 entries after the six inverse/reload records and optional production observation. Controller availability never
+19 entries after the six inverse/reload records, optional forward observation and optional production restoration observation. Controller availability never
 authorizes restoration and is not required to inspect or apply this recovery.
 
 ## Separately authorized restored access
@@ -153,7 +165,7 @@ authorizes restoration and is not required to inspect or apply this recovery.
 The [restoration access commands](SSH_ACCESS_COMMANDS.md#access-after-restoring-the-original-policy)
 require a separate enrollment binding the original plan and approved recovery.
 They add at most two purpose-specific records after the complete inverse
-transition. The ordinary 18-entry observer remains strict; the access path admits
+transition. The ordinary 19-entry observer remains strict; the access path admits
 only the exact approved, pinned record images, outside the original history
 digest. Original records are never rewritten.
 
@@ -169,3 +181,24 @@ any durable partial history. Read-only inspection does not reconstruct writer
 durability and refuses expired enrollment or challenges. Even valid freshly
 authenticated restored access leaves `recovery_required=true`; policy consumption
 and terminal recovery acceptance require separate qualification.
+
+
+## Accepted recovery continuation and archive custody
+
+The [qualified completion workflow](SSH_QUALIFIED_ACTIVATION.md#restoration-uncertainty-and-retained-backups)
+adds explicit continuation above these lower-level inspection and access APIs.
+It preserves an unanswered unexpired issuance exactly, or requires separately
+reviewed append-only generation recovery for an expired or occupied exchange.
+The version-3 request binds its numbered generation, original restoration and
+prior record images. Existing version-1/version-2 request and historical observer
+contracts are unchanged. Up to four new generations can be retained; malformed
+or ambiguous prior records are preserved and refused. No old receipt substitutes
+for fresh independent access or current qualified policy consumption.
+
+`ssh-policy recover-retirement` handles only an existing interrupted private
+archive relocation. Inspection is read-only. Application requires the exact
+fresh `--approve-plan`; optional `--retirement-sha256` selects an existing record
+inside the fixed owned store. Completion reports archival custody with
+`current_access_verified: false`, performs no reload and creates no runtime
+acceptance. This dedicated path validates the expanded immutable history without
+weakening the original strict lower-level observer.

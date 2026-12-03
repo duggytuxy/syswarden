@@ -10,7 +10,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"time"
 )
 
 type nftRemovalSession struct {
@@ -19,6 +18,7 @@ type nftRemovalSession struct {
 	origin    nftPolicyOwnershipInspection
 	producers nftRemovalProducerInspection
 	history   *nftRuntimeHistoryLease
+	progress  *nftPersistenceRead
 }
 
 // Reopen only the exact selected progress record, or prepare a new source
@@ -30,7 +30,8 @@ func prepareNFTRemovalSession(ctx context.Context, host nftPersistenceFilesystem
 	if err := producers.verify(ctx); err != nil {
 		return nil, err
 	}
-	plan, origin, present, err := readNFTRemovalProgress(host)
+	snapshot, err := host.snapshot(nftRemovalProgressPath)
+	plan, origin, present, err := verifyNFTRemovalProgress(host, snapshot, err)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +47,9 @@ func prepareNFTRemovalSession(ctx context.Context, host nftPersistenceFilesystem
 		return nil, fmt.Errorf("current loader or producer evidence differs from the selected removal plan")
 	}
 	session := &nftRemovalSession{host: host, plan: plan, origin: origin, producers: producers}
+	if present {
+		session.progress = &snapshot
+	}
 	return session, session.check(ctx)
 }
 
@@ -68,12 +72,19 @@ func (session *nftRemovalSession) check(ctx context.Context) error {
 	if err := verifyNFTHistoricalPersistencePlan(session.host, session.plan); err != nil {
 		return err
 	}
-	selected, _, present, err := readNFTRemovalProgress(session.host)
+	snapshot, err := session.host.snapshot(nftRemovalProgressPath)
+	selected, _, present, err := verifyNFTRemovalProgress(session.host, snapshot, err)
 	if err != nil {
 		return err
 	}
+	if session.progress != nil && (!present || !sameLegacyFail2banSource(*session.progress, snapshot)) {
+		return fmt.Errorf("firewall removal progress generation changed during the operation")
+	}
 	if present && !reflect.DeepEqual(selected, session.plan) {
 		return fmt.Errorf("removal progress changed during the operation")
+	}
+	if present && session.progress == nil {
+		session.progress = &snapshot
 	}
 	if !present {
 		state, err := inspectNFTPersistenceGraphState(session.host, session.plan.graph)
@@ -128,15 +139,13 @@ func (session *nftRemovalSession) inspectRuntime(ctx context.Context, runner nft
 		return err
 	}
 	windows := map[string]nftRuntimeCapture{}
-	start := time.Now().UTC()
-	inet, err := runner.Run(ctx, nil, "-j", "list", "table", "inet", "syswarden")
-	windows["inet"] = nftRuntimeCapture{start, time.Now().UTC()}
+	inet, window, err := observeNFTRemovalTable(ctx, runner, nftTableTarget{family: "inet", name: "syswarden"})
+	windows["inet"] = window
 	if err != nil {
 		return err
 	}
-	start = time.Now().UTC()
-	ingress, err := runner.Run(ctx, nil, "-j", "list", "table", "netdev", "syswarden_hw_drop")
-	windows["netdev"] = nftRuntimeCapture{start, time.Now().UTC()}
+	ingress, window, err := observeNFTRemovalTable(ctx, runner, nftTableTarget{family: "netdev", name: "syswarden_hw_drop"})
+	windows["netdev"] = window
 	if err != nil {
 		return err
 	}
@@ -157,7 +166,7 @@ func (session *nftRemovalSession) inspectRuntime(ctx context.Context, runner nft
 	return session.check(ctx)
 }
 
-func (session *nftRemovalSession) retire(ctx context.Context, runner nftCommandRunner, ops legacyRetirementFileOps) error {
+func (session *nftRemovalSession) retireRuntime(ctx context.Context, runner nftCommandRunner, ops legacyRetirementFileOps) error {
 	if err := session.inspectRuntime(ctx, runner); err != nil {
 		return err
 	}
@@ -165,20 +174,23 @@ func (session *nftRemovalSession) retire(ctx context.Context, runner nftCommandR
 	if err := applyNFTOwnedRemovalSources(session.host, session.plan, guard, ops); err != nil {
 		return err
 	}
-	if err := retireNFTCurrentRuntime(ctx, session.host, session.plan, session.plan.sha256, guard, runner, ops, session.history); err != nil {
-		return err
-	}
-	return session.retireMetadata(ctx, runner, ops)
+	return retireNFTCurrentRuntime(ctx, session.host, session.plan, session.plan.sha256, guard, runner, ops, session.history)
 }
 
-func prepareOwnedNFTCleanup(ctx context.Context, runner nftCommandRunner) (func() error, func(), error) {
+// The original session and its locks stay held across runtime and metadata retirement.
+type preparedNFTCleanup struct {
+	retire         func() error
+	retireMetadata func(context.Context) error
+}
+
+func prepareOwnedNFTCleanup(ctx context.Context, runner nftCommandRunner) (*preparedNFTCleanup, func(), error) {
 	root, err := os.OpenRoot("/")
 	if err != nil {
 		return nil, nil, err
 	}
 	host := nftPersistenceFilesystem{root: root}
 	closeRoot := func() { _ = root.Close() }
-	fail := func(err error) (func() error, func(), error) { closeRoot(); return nil, nil, err }
+	fail := func(err error) (*preparedNFTCleanup, func(), error) { closeRoot(); return nil, nil, err }
 	var found bool
 	for _, path := range []string{legacyNFTIncludePath, nftStateDirectory + "/" + nftPolicyOwnershipName, nftRemovalProgressPath} {
 		_, err := host.snapshot(path)
@@ -194,7 +206,7 @@ func prepareOwnedNFTCleanup(ctx context.Context, runner nftCommandRunner) (func(
 		if err := cleanupReservedNFTablesForUninstall(ctx, runner); err != nil {
 			return fail(err)
 		}
-		return func() error { return cleanupReservedNFTablesForUninstall(ctx, runner) }, closeRoot, nil
+		return &preparedNFTCleanup{retire: func() error { return cleanupReservedNFTablesForUninstall(ctx, runner) }}, closeRoot, nil
 	}
 	producers, err := inspectNFTRemovalProducers(ctx, host)
 	if err != nil {
@@ -214,5 +226,9 @@ func prepareOwnedNFTCleanup(ctx context.Context, runner nftCommandRunner) (func(
 	if err := session.inspectRuntime(ctx, runner); err != nil {
 		return fail(err)
 	}
-	return func() error { return session.retire(ctx, runner, defaultLegacyRetirementFileOps()) }, closeRoot, nil
+	ops := defaultLegacyRetirementFileOps()
+	return &preparedNFTCleanup{
+		retire:         func() error { return session.retireRuntime(ctx, runner, ops) },
+		retireMetadata: func(terminal context.Context) error { return session.retireMetadata(terminal, runner, ops) },
+	}, closeRoot, nil
 }

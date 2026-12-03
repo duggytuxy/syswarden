@@ -63,15 +63,39 @@ func observeSSHRuntimeRecoveryRecords(journal *sshJournal) (map[string]string, e
 // New purpose records require explicit pinned images. They never enter the
 // original recovery history digest or widen the ordinary recovery observer.
 func observeSSHRuntimeRecoveryRecordsWithAccess(journal *sshJournal, issuance, evidence *sshFileImage) (map[string]string, error) {
+	return observeSSHRuntimeRecoveryRecordsWithTerminal(journal, issuance, evidence, nil)
+}
+
+func observeSSHRuntimeRecoveryRecordsWithTerminal(journal *sshJournal, issuance, evidence, accepted *sshFileImage) (map[string]string, error) {
+	if journal == nil {
+		return nil, ErrInventoryUnsafe
+	}
+	if accepted != nil && (issuance == nil || evidence == nil) {
+		return nil, ErrInventoryUnsafe
+	}
 	if evidence != nil && issuance == nil {
 		return nil, ErrInventoryUnsafe
 	}
-	limit := 18
+	limit := 23 // Three fixed bindings may extend a V3 recovery.
+	if accepted != nil {
+		limit++
+	}
 	if issuance != nil {
 		limit++
 	}
 	if evidence != nil {
 		limit++
+	}
+	previous := map[string]string{}
+	if journal.generation != nil {
+		previous = maps.Clone(journal.generation.intent.Previous)
+		if journal.generation.image != nil {
+			previous[sshRestorationGenerationName(journal.generation.intent.Generation, "intent")] = sshImageDigest(*journal.generation.image)
+		}
+		limit += len(previous)
+		if limit > 26+4*maxSSHRestorationGenerations {
+			return nil, ErrInventoryBounds
+		}
 	}
 	if err := journal.recheck(); err != nil {
 		return nil, err
@@ -82,8 +106,8 @@ func observeSSHRuntimeRecoveryRecordsWithAccess(journal *sshJournal, issuance, e
 	}
 	records := make(map[string]string, len(names))
 	allowed := map[string]bool{sshMarkerName: true, sshPreparedRecord: true,
-		sshActivationIntentName: true, sshAccessEvidenceName: true, sshAccessIssuanceName: true,
-		sshRuntimeRecoveryName: true, sshRuntimeRecoveryReloadName: true, sshRuntimeRecoveryObservationName: true}
+		sshActivationAcceptedName: true, sshActivationIntentName: true, sshAccessEvidenceName: true, sshAccessIssuanceName: true, sshActivationObservationName: true,
+		sshRuntimeRecoveryName: true, sshLegacyResumeName: true, sshBootWitnessName: true, sshBootTargetName: true, sshRuntimeRecoveryReloadName: true, sshRuntimeRecoveryObservationName: true}
 	for step := 1; step <= 3; step++ {
 		allowed[sshPublicationName(step, false)], allowed[sshPublicationName(step, true)] = true, true
 	}
@@ -91,10 +115,19 @@ func observeSSHRuntimeRecoveryRecordsWithAccess(journal *sshJournal, issuance, e
 		allowed[sshRuntimeRecoveryPhase(step, false)], allowed[sshRuntimeRecoveryPhase(step, true)] = true, true
 	}
 	if issuance != nil {
-		allowed[sshRestoredAccessIssuanceName] = true
+		allowed[sshRestorationRecordName(journal, sshRestoredAccessIssuanceName)] = true
 	}
 	if evidence != nil {
-		allowed[sshRestoredAccessEvidenceName] = true
+		allowed[sshRestorationRecordName(journal, sshRestoredAccessEvidenceName)] = true
+	}
+	if accepted != nil {
+		allowed[sshRestorationRecordName(journal, sshRestorationAcceptedName)] = true
+	}
+	for name := range previous {
+		if !sshRestorationExchangeRecord(name) || allowed[name] {
+			return nil, ErrInventoryUnsafe
+		}
+		allowed[name] = true
 	}
 	for _, name := range names {
 		if !allowed[name] {
@@ -106,11 +139,24 @@ func observeSSHRuntimeRecoveryRecordsWithAccess(journal *sshJournal, issuance, e
 		}
 		records[name] = sshImageDigest(image)
 	}
-	for name, expected := range map[string]*sshFileImage{sshRestoredAccessIssuanceName: issuance, sshRestoredAccessEvidenceName: evidence} {
+	for name, expected := range previous {
+		if records[name] != expected {
+			return nil, ErrInventoryChanged
+		}
+		delete(records, name)
+	}
+	for name, expected := range map[string]*sshFileImage{sshRestoredAccessIssuanceName: issuance, sshRestoredAccessEvidenceName: evidence, sshRestorationAcceptedName: accepted} {
+		name = sshRestorationRecordName(journal, name)
 		if expected != nil && records[name] != sshImageDigest(*expected) {
 			return nil, ErrInventoryChanged
 		}
 		delete(records, name)
+	}
+	if journal.generation != nil && journal.generation.image != nil {
+		digest, err := sshActivationDigest(records)
+		if err != nil || digest != journal.generation.intent.BaseRecords {
+			return nil, errors.Join(ErrInventoryChanged, err)
+		}
 	}
 	return records, journal.recheck()
 }
@@ -158,10 +204,20 @@ func validateSSHRuntimeRecoveryHistory(journal *sshJournal, intent sshRuntimeRec
 	if _, exists := intent.Records[sshAccessIssuanceName]; exists {
 		expected[sshAccessIssuanceName] = true
 	}
+	if _, exists := intent.Records[sshActivationObservationName]; exists {
+		expected[sshActivationObservationName] = true
+	}
+	if _, exists := intent.Records[sshActivationAcceptedName]; exists {
+		expected[sshActivationAcceptedName] = true
+	}
+
 	if len(intent.Records) != len(expected) {
 		return fail(ErrInventoryUnsafe)
 	}
 	for name := range records {
+		if (name == sshLegacyResumeName && intent.Before.SelectionGeneration == "" || name == sshBootWitnessName || name == sshBootTargetName) && records[sshRuntimeRecoveryName] != "" {
+			continue
+		}
 		if name == sshRuntimeRecoveryName || name == sshRuntimeRecoveryReloadName || name == sshRuntimeRecoveryObservationName ||
 			name == sshRuntimeRecoveryPhase(1, false) || name == sshRuntimeRecoveryPhase(1, true) ||
 			name == sshRuntimeRecoveryPhase(2, false) || name == sshRuntimeRecoveryPhase(2, true) {
@@ -198,7 +254,12 @@ func validateSSHRuntimeRecoveryHistory(journal *sshJournal, intent sshRuntimeRec
 	if err != nil || intent.Before.Nodes[dropStage] != (sshStoredStamp{}) {
 		return fail(err)
 	}
-	baseline := intent.Before
+	if prepared.Schema == 2 && intent.Before.SelectionGeneration != prepared.SelectionGeneration {
+		return fail(ErrInventoryChanged)
+	}
+	// The historical activation commits to exactly the inventory its writer
+	// observed. A fresh inverse separately commits to the live generation.
+	baseline := intent.Before.forHistoricalRead(prepared, true)
 	baseline.Nodes = maps.Clone(baseline.Nodes)
 	delete(baseline.Nodes, dropStage)
 	position, err := matchSSHRecordedPublication(journal, prepared, baseline)
@@ -221,6 +282,8 @@ func validateSSHRuntimeRecoveryHistory(journal *sshJournal, intent sshRuntimeRec
 	delete(originalRecords, sshActivationIntentName)
 	delete(originalRecords, sshAccessEvidenceName)
 	delete(originalRecords, sshAccessIssuanceName)
+	delete(originalRecords, sshActivationObservationName)
+	delete(originalRecords, sshActivationAcceptedName)
 	owned := &sshOwnedPublication{journal, prepared, plan, stage, baseline, originalRecords}
 	wanted, err := makeSSHActivationIntent(owned, activation.Target)
 	if err != nil || wanted != activation {
@@ -241,6 +304,11 @@ func validateSSHRuntimeRecoveryHistory(journal *sshJournal, intent sshRuntimeRec
 // A reload intent always prohibits replay, even if dispatch may not have run.
 func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, original, parser, recoveryApproval string,
 	run sshParserRun, parserCheck func() error, bind sshRecoveryBind, ops sshPublicationOps) (result sshRuntimeRecoveryResult, err error) {
+	return recoverSSHWithBootReview(ctx, journal, original, parser, recoveryApproval, run, parserCheck, bind, ops, nil)
+}
+
+func recoverSSHWithBootReview(ctx context.Context, journal *sshJournal, original, parser, recoveryApproval string,
+	run sshParserRun, parserCheck func() error, bind sshRecoveryBind, ops sshPublicationOps, bootRequest *sshRecoveryBootRequest) (result sshRuntimeRecoveryResult, err error) {
 	if ctx == nil || journal == nil || journal.retained != nil || run == nil || parserCheck == nil || bind == nil ||
 		ops.sync == nil || ops.rename == nil || !lowerDigest.MatchString(original) || !lowerDigest.MatchString(parser) ||
 		(recoveryApproval != "" && !lowerDigest.MatchString(recoveryApproval)) {
@@ -249,6 +317,10 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := errors.Join(ctx.Err(), parserCheck()); err != nil {
+		return result, err
+	}
+	sealed, err := journal.read()
+	if err != nil {
 		return result, err
 	}
 	records, err := observeSSHRuntimeRecoveryRecords(journal)
@@ -260,6 +332,9 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 	}
 	var intent sshRuntimeRecoveryIntent
 	fresh := records[sshRuntimeRecoveryName] == ""
+	if bootRequest != nil && (fresh || sealed.Schema != 1) {
+		return result, errors.New("boot authorization requires an already recorded V3 restoration intent")
+	}
 	if fresh {
 		var evidence *sshFileImage
 		if _, exists := records[sshAccessEvidenceName]; exists {
@@ -277,7 +352,15 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 			}
 			issuance = &image // Preserve opaque history even after expiry or revocation.
 		}
-		a, err := inspectSSHActivationAccessHistory(journal, original, parser, evidence, issuance)
+		var acceptance *sshFileImage
+		if _, exists := records[sshActivationAcceptedName]; exists {
+			image, err := readSSHPrivateChild(journal.directory, sshActivationAcceptedName, journal.uid, maxSSHJournalBytes)
+			if err != nil {
+				return result, err
+			}
+			acceptance = &image // Historical acceptance never authorizes this restoration.
+		}
+		a, err := inspectSSHActivationRecoveryHistory(journal, original, parser, evidence, issuance, acceptance, sealed.Schema == 1)
 		if err != nil {
 			return result, err
 		}
@@ -312,13 +395,25 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 		return result, err
 	}
 	start := sshRollbackStart{1, prepared.Transaction, digest, 3, intent.Before}
-	position, _, err := matchSSHRecordedRollback(journal, prepared, start, current, sshRuntimeRecoveryPhase)
+	unboundInverse := prepared.Schema == 1 && intent.Before.SelectionGeneration == ""
+	if !lowerDigest.MatchString(current.SelectionGeneration) || (unboundInverse && fresh) {
+		return result, ErrInventoryUnsafe
+	}
+	history := current.forHistoricalRead(prepared, unboundInverse)
+	position, _, err := matchSSHRecordedRollback(journal, prepared, start, history, sshRuntimeRecoveryPhase)
 	if err != nil {
 		return result, err
 	}
 	// A fresh target is independently approved, not equated with the historical
 	// activation target. Before resume, its original socket generation must hold.
+	var expectedBoot string
 	baseFence := func() error {
+		if expectedBoot != "" {
+			boot, err := sshRecoveryBootID()
+			if err != nil || boot != expectedBoot {
+				return errors.Join(ErrInventoryChanged, err)
+			}
+		}
 		return errors.Join(ctx.Err(), parserCheck(), recheckSSHRuntimeRecoveryRecords(journal, records))
 	}
 	guard := sshRollbackInventoryGuard(ctx, journal, intent.Transaction, current, parserCheck, baseFence)
@@ -344,12 +439,37 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 	}
 	if fresh {
 		intent.Target = lease.identity()
-	} else if intent.Target != lease.identity() {
-		return result, ErrInventoryChanged
 	}
 	if _, _, err := validateSSHRuntimeRecovery(journal, intent, original, parser, records); err != nil {
 		return result, err
 	}
+	originalIntent, err := sshActivationDigest(intent)
+	if err != nil {
+		return result, err
+	}
+	if bootRequest != nil {
+		return result, bootRequest.inspect(ctx, journal, prepared, intent, originalIntent, records, current, position, lease, guard)
+	}
+	authority, err := sealedSSHRecoveryApproval(journal, prepared, intent, records, originalIntent)
+	if err != nil {
+		return result, err
+	}
+	if authority.Selection != "" && authority.Selection != current.SelectionGeneration {
+		return result, ErrInventoryChanged
+	}
+	if authority.Witness != nil && position.Step == authority.Witness.Step && position.State == authority.Witness.State {
+		graph, err := sshActivationDigest(current)
+		if err != nil || graph != authority.Witness.Inventory {
+			return result, errors.Join(ErrInventoryChanged, err)
+		}
+	}
+	expectedBoot = authority.Boot
+	if authority.Target != lease.identity() {
+		return result, errors.Join(errors.New("the recorded SSH recovery target changed. A new boot needs its preexisting witness and a separately approved target"), ErrInventoryChanged)
+	}
+	// The sealed original remains unchanged. Reload records name the separately
+	// authorized target after verification of the full immutable extension.
+	intent.Target = authority.Target
 	fence := func() error {
 		if lease.identity() != intent.Target {
 			return ErrInventoryChanged
@@ -360,9 +480,14 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 	if err := guard(); err != nil {
 		return result, err
 	}
-	recoveryDigest, err := sshActivationDigest(intent)
-	if err != nil {
-		return result, err
+	recoveryDigest := authority.Digest
+	var binding sshLegacyResume
+	needsLegacyApproval := unboundInverse && records[sshBootTargetName] == ""
+	if needsLegacyApproval {
+		binding, recoveryDigest, err = inspectSSHLegacyResume(journal, records, current.SelectionGeneration, originalIntent)
+		if err != nil {
+			return result, err
+		}
 	}
 	if recoveryApproval == "" {
 		return sshRuntimeRecoveryResult{Transaction: intent.Transaction, RecoverySHA256: recoveryDigest, RecoveryRequired: true}, nil
@@ -392,6 +517,11 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 			return result, err
 		}
 	}
+	if needsLegacyApproval && records[sshLegacyResumeName] == "" {
+		if err := write(sshLegacyResumeName, binding); err != nil {
+			return result, err
+		}
+	}
 	// Repair durability explicitly on resume before another inode transition.
 	if err := syncSSHRollbackGuarded(ctx, journal, intent.Transaction, current, parserCheck, ops, fence); err != nil {
 		return result, err
@@ -402,28 +532,35 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 		next = position.Step
 	}
 	for step := next; step <= 2; step++ {
-		phase, readErr := journal.readSSHPhase(sshRuntimeRecoveryPhase(step, false), step, false, prepared, digest)
+		phase, readErr := journal.readSSHPhaseWithSelection(sshRuntimeRecoveryPhase(step, false), step, false, prepared, digest, intent.Before.SelectionGeneration)
 		if errors.Is(readErr, unix.ENOENT) {
-			phase = sshPublicationRecord{1, prepared.Transaction, digest, step, current, nil}
+			phase = sshPublicationRecord{1, prepared.Transaction, digest, step, current.forHistoricalRead(prepared, unboundInverse), nil}
 			if err := write(sshRuntimeRecoveryPhase(step, false), phase); err != nil {
 				return result, err
 			}
 		} else if readErr != nil {
 			return result, readErr
 		}
-		if reflect.DeepEqual(phase.Before, current) {
-			current, err = executeSSHRollbackGuarded(ctx, journal, phase, prepared, 3, parserCheck, ops, fence)
+		// Old partial phases retain their original canonical encoding. Compare
+		// and execute using the independently approved generation throughout.
+		livePhase := phase
+		if unboundInverse {
+			livePhase.Before.SelectionGeneration = current.SelectionGeneration
+		}
+		if reflect.DeepEqual(livePhase.Before, current) {
+			current, err = executeSSHRollbackGuarded(ctx, journal, livePhase, prepared, 3, parserCheck, ops, fence)
 			if err != nil {
 				return result, err
 			}
-		} else if err := checkSSHRollbackTransition(phase.Before, current, prepared, 3, step); err != nil {
+		} else if err := checkSSHRollbackTransition(livePhase.Before, current, prepared, 3, step); err != nil {
 			return result, err
 		}
 		guard = sshRollbackInventoryGuard(ctx, journal, intent.Transaction, current, parserCheck, fence)
 		if err := syncSSHRollbackGuarded(ctx, journal, intent.Transaction, current, parserCheck, ops, fence); err != nil {
 			return result, err
 		}
-		phase.After = &current
+		after := current.forHistoricalRead(prepared, unboundInverse)
+		phase.After = &after
 		if err := write(sshRuntimeRecoveryPhase(step, true), phase); err != nil {
 			return result, err
 		}
@@ -435,7 +572,7 @@ func recoverSSHActivatedConfiguration(ctx context.Context, journal *sshJournal, 
 		return result, err
 	}
 	result.ConfigurationRestored = true
-	restored, err := sshActivationDigest(current)
+	restored, err := sshActivationDigest(current.forHistoricalRead(prepared, unboundInverse))
 	if err != nil {
 		return result, err
 	}

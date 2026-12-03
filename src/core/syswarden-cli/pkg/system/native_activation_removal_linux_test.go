@@ -10,7 +10,7 @@ import (
 )
 
 func TestNativeActivationDescriptorRemovalRequiresExactDerivedBytes(t *testing.T) {
-	for _, outcome := range []string{"historical-absent", "legacy-v1", "exact", "changed-contract", "changed-core-hash", "writable", "symlink"} {
+	for _, outcome := range []string{"historical-absent", "legacy-v1", "publication-v2", "exact", "changed-contract", "changed-core-hash", "writable", "symlink"} {
 		t.Run(outcome, func(t *testing.T) {
 			base, root, expected := standalonePayloadFixture(t)
 			name := "syswarden/" + filepath.Base(nativeActivationDescriptorPath)
@@ -24,13 +24,21 @@ func TestNativeActivationDescriptorRemovalRequiresExactDerivedBytes(t *testing.T
 				if err != nil {
 					t.Fatal(err)
 				}
+			case "publication-v2":
+				raw, err = canonicalNativeActivationDescriptor(nativeActivationPublicationV2DescriptorFor(expected["bin/syswarden-cli"], expected["bin/syswarden-core"]))
+				if err != nil {
+					t.Fatal(err)
+				}
 			case "changed-contract":
-				raw = bytes.ReplaceAll(raw, []byte("approval-v1"), []byte("approval-v9"))
+				raw = bytes.ReplaceAll(raw, []byte("approval-v2"), []byte("approval-v9"))
 			case "changed-core-hash":
 				raw = bytes.ReplaceAll(raw, []byte(expected["bin/syswarden-core"]), []byte(expected["bin/syswarden-cli"]))
 			}
 			if outcome != "historical-absent" {
 				if err := root.WriteFile(name, raw, 0644); err != nil { // #nosec G306 -- test-owned fixture models the native descriptor mode
+					t.Fatal(err)
+				}
+				if err := root.Chmod(name, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 					t.Fatal(err)
 				}
 			}
@@ -53,7 +61,7 @@ func TestNativeActivationDescriptorRemovalRequiresExactDerivedBytes(t *testing.T
 			}
 			defer directory.close()
 			snapshot, err := inspectStandalonePayload(directory, expected)
-			wantValid := outcome == "historical-absent" || outcome == "legacy-v1" || outcome == "exact"
+			wantValid := outcome == "historical-absent" || outcome == "legacy-v1" || outcome == "publication-v2" || outcome == "exact"
 			if (err == nil) != wantValid {
 				t.Fatalf("ownership outcome %s: %v", outcome, err)
 			}
@@ -72,6 +80,9 @@ func TestNativeActivationDescriptorAPKRecoveryPreservesExactBytes(t *testing.T) 
 	}
 	name := filepath.Base(nativeActivationDescriptorPath)
 	if err := root.WriteFile("syswarden/"+name, raw, 0644); err != nil { // #nosec G306 -- exact test-owned package descriptor fixture
+		t.Fatal(err)
+	}
+	if err := root.Chmod("syswarden/"+name, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	backup, err := preserveAPKPayload(filepath.Join(base, "syswarden"), filepath.Join(base, "backups"), expected, nil)

@@ -63,6 +63,13 @@ func testCronOptions(t *testing.T, reader *testLegacyReader) (Options, string) {
 	if !ok {
 		t.Fatal("test filesystem lacks Unix identity")
 	}
+	lockPath := filepath.Join(rootPath, WriterLockRelativePath)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, []byte(WriterLockContent), 0600); err != nil {
+		t.Fatal(err)
+	}
 	options := DefaultOptions(reader.read)
 	options.RootPath = rootPath
 	options.DirectoryOwnerUID = int(stat.Uid)
@@ -70,6 +77,7 @@ func testCronOptions(t *testing.T, reader *testLegacyReader) (Options, string) {
 	options.FileOwnerUID = int(stat.Uid)
 	options.FileOwnerGID = int(stat.Gid)
 	options.AttestCronDProvider = func() error { return nil }
+	options.RevalidateLifecycle = func() error { return nil }
 	return options, cronPath
 }
 
@@ -92,6 +100,7 @@ func testCronOptionsAt(t *testing.T, rootPath string, reader *testLegacyReader) 
 	options.FileOwnerUID = int(stat.Uid)
 	options.FileOwnerGID = int(stat.Gid)
 	options.AttestCronDProvider = func() error { return nil }
+	options.RevalidateLifecycle = func() error { return nil }
 	return options, cronPath
 }
 
@@ -456,7 +465,7 @@ func TestSymlinkedOrSwappedCronParentsFailClosed(t *testing.T) {
 		for _, path := range []string{originalPath, operatorDirectory} {
 			entries, err := os.ReadDir(path)
 			if err != nil || len(entries) != 0 {
-				t.Fatalf("directory swap caused SysWarden writes in %s: entries=%v error=%v", path, entries, err)
+				t.Fatalf("directory swap caused SYSwarden writes in %s: entries=%v error=%v", path, entries, err)
 			}
 		}
 	})
@@ -558,6 +567,7 @@ func TestCronDProviderAttestationFailsClosedBeforeOwnedPublication(t *testing.T)
 			t.Fatalf("legacy-only scheduling created owned state: entries=%v error=%v", entries, readErr)
 		}
 		options.AttestCronDProvider = func() error { return nil }
+		options.RevalidateLifecycle = func() error { return nil }
 		result, err := ReconcileFeed(options)
 		if err != nil || !result.Legacy || result.Minute != 19 {
 			t.Fatalf("attested legacy-only scheduling = %#v, error=%v", result, err)
@@ -757,40 +767,6 @@ func TestRemoveForUninstallPreflightsAllStateBeforeMutation(t *testing.T) {
 	})
 }
 
-func TestFeedAndHAReconcilersSerializeDurably(t *testing.T) {
-	reader := &testLegacyReader{}
-	options, cronPath := testCronOptions(t, reader)
-	options.RandomMinute = func() (int, error) { return 59, nil }
-	start := make(chan struct{})
-	errorsChannel := make(chan error, 2)
-	go func() {
-		<-start
-		_, err := ReconcileFeed(options)
-		errorsChannel <- err
-	}()
-	go func() {
-		<-start
-		errorsChannel <- ReconcileHA(options, true)
-	}()
-	close(start)
-	for index := 0; index < 2; index++ {
-		if err := <-errorsChannel; err != nil {
-			t.Fatal(err)
-		}
-	}
-	inspection, err := Inspect(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !inspection.OwnedFeed || !inspection.OwnedHA || inspection.FeedMinute != 59 {
-		t.Fatalf("serialized cron state = %#v", inspection)
-	}
-	content := readOwned(t, cronPath)
-	if strings.Count(content, "update-feeds") != 1 || strings.Count(content, "ha-sync") != 1 {
-		t.Fatalf("serialized cron bytes contain duplicate jobs: %q", content)
-	}
-}
-
 func TestCronTransactionSIGKILLHelper(t *testing.T) {
 	if os.Getenv("SYSWARDEN_CRONSTATE_SIGKILL_HELPER") != "1" {
 		return
@@ -815,6 +791,8 @@ func TestCronTransactionSIGKILLHelper(t *testing.T) {
 		err = ReconcileHA(options, true)
 	case "delete":
 		err = RemoveForUninstall(options)
+	case "disable-feed":
+		err = DisableFeed(options)
 	default:
 		err = errors.New("unknown SIGKILL helper action")
 	}

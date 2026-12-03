@@ -8,124 +8,100 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"syswarden-core/config"
 	"syswarden-core/firewall"
 )
 
 const runtimeControlSocketPath = "/run/syswarden-control.sock"
 
 type runtimeControlRequest struct {
-	Version int    `json:"version"`
-	Action  string `json:"action"`
-	Entry   string `json:"entry"`
+	Version   int    `json:"version"`
+	Action    string `json:"action"`
+	Entry     string `json:"entry"`
+	Challenge string `json:"challenge,omitempty"`
 }
 
 type runtimeControlResponse struct {
-	Version int    `json:"version"`
-	OK      bool   `json:"ok"`
-	Error   string `json:"error,omitempty"`
+	Version      int                      `json:"version"`
+	OK           bool                     `json:"ok"`
+	Error        string                   `json:"error,omitempty"`
+	Challenge    string                   `json:"challenge,omitempty"`
+	LoadedPolicy *config.LoadedActivation `json:"loaded_policy,omitempty"`
 }
 
 type RuntimeControlServer struct {
-	listener  *net.UnixListener
-	root      *os.Root
-	name      string
-	identity  os.FileInfo
-	ownerUID  int
-	manager   firewall.Manager
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	listener     *net.UnixListener
+	socket       *coreSocketPath
+	ownerUID     int
+	manager      firewall.Manager
+	wg           sync.WaitGroup
+	closeOnce    sync.Once
+	initialized  atomic.Bool
+	loadedPolicy func() (config.LoadedActivation, error)
 }
 
 // StartRuntimeControlServer exposes a separate root-authenticated stream
 // socket. The rsyslog datagram input can never submit operator commands.
 func StartRuntimeControlServer(manager firewall.Manager) (*RuntimeControlServer, error) {
-	return startRuntimeControlServerAt(runtimeControlSocketPath, 0, manager)
+	return startRuntimeControlServerWithPolicy(runtimeControlSocketPath, 0, manager, config.LoadedActivationPolicy)
+}
+
+// MarkInitialized opens only the read-only consumption query after main has
+// completed synchronous initialization. It does not attest asynchronous worker
+// health, external daemon policy, or native package transaction completion.
+func (server *RuntimeControlServer) MarkInitialized() {
+	server.initialized.Store(true)
 }
 
 func startRuntimeControlServerAt(path string, ownerUID int, manager firewall.Manager) (*RuntimeControlServer, error) {
-	if manager == nil || ownerUID < 0 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, fmt.Errorf("invalid runtime control server configuration")
+	return startRuntimeControlServerWithPolicy(path, ownerUID, manager, nil)
+}
+
+func startRuntimeControlServerWithPolicy(path string, ownerUID int, manager firewall.Manager, policy func() (config.LoadedActivation, error)) (*RuntimeControlServer, error) {
+	if manager == nil {
+		return nil, errors.New("runtime control requires a firewall manager")
 	}
-	parent := filepath.Dir(path)
-	info, err := os.Lstat(parent)
+	socket, err := openCoreSocketPath(path, ownerUID)
 	if err != nil {
 		return nil, err
 	}
-	owner, ownerErr := haFenceOwnerUID(info)
-	if ownerErr != nil || owner != ownerUID || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
-		return nil, fmt.Errorf("runtime control parent is not an owner-controlled real directory")
-	}
-	root, err := os.OpenRoot(parent)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
-		_ = root.Close()
-		return nil, fmt.Errorf("runtime control directory changed while opening")
-	}
-	server := &RuntimeControlServer{root: root, name: filepath.Base(path), ownerUID: ownerUID, manager: manager}
+	server := &RuntimeControlServer{socket: socket, ownerUID: ownerUID, manager: manager, loadedPolicy: policy}
 	succeeded := false
 	defer func() {
 		if !succeeded {
 			server.Stop()
 		}
 	}()
-	if previous, err := root.Lstat(server.name); err == nil {
-		if err := attestRuntimeControlSocket(previous, ownerUID); err != nil {
-			return nil, err
-		}
-		connection, dialErr := net.DialTimeout("unix", path, 250*time.Millisecond)
-		if dialErr == nil {
-			_ = connection.Close()
-			return nil, fmt.Errorf("a live runtime control socket already exists")
-		}
-		if !errors.Is(dialErr, syscall.ECONNREFUSED) {
-			return nil, fmt.Errorf("existing runtime control socket cannot be safely classified: %w", dialErr)
-		}
-		current, err := root.Lstat(server.name)
-		if err != nil || !os.SameFile(previous, current) {
-			return nil, fmt.Errorf("stale runtime control socket changed before removal")
-		}
-		if err := root.Remove(server.name); err != nil {
-			return nil, err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket.bindPath(), Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
 	listener.SetUnlinkOnClose(false)
 	server.listener = listener
-	identity, err := root.Lstat(server.name)
+	if err := socket.pinBoundNode(); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(coreSocketFDPath(socket.node), 0600); err != nil {
+		return nil, err
+	}
+	info, err := socket.node.Stat()
 	if err != nil {
 		return nil, err
 	}
-	server.identity = identity
-	if err := root.Chmod(server.name, 0600); err != nil {
+	if err := attestRuntimeControlSocket(info, ownerUID); err != nil {
 		return nil, err
 	}
-	identity, err = root.Lstat(server.name)
-	if err != nil || !os.SameFile(server.identity, identity) {
-		return nil, fmt.Errorf("runtime control socket changed after binding")
-	}
-	if err := attestRuntimeControlSocket(identity, ownerUID); err != nil {
+	if err := socket.verify(); err != nil {
 		return nil, err
 	}
-	currentParent, err := os.Lstat(parent)
-	if err != nil || !os.SameFile(info, currentParent) {
-		return nil, fmt.Errorf("runtime control parent changed after binding")
-	}
-	server.identity = identity
 	server.wg.Add(1)
 	go server.serve()
 	succeeded = true
@@ -202,7 +178,11 @@ func (server *RuntimeControlServer) handle(connection *net.UnixConn) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return
 	}
-	if request.Version != 1 || !canonicalRuntimeLifecycleEntry(request.Entry) || request.Action != "unban" && request.Action != "preflight" {
+	if request.Version == 2 && request.Action == "loaded-policy" {
+		server.handleLoadedPolicy(connection, request)
+		return
+	}
+	if request.Version != 1 || request.Challenge != "" || !canonicalRuntimeLifecycleEntry(request.Entry) || request.Action != "unban" && request.Action != "preflight" {
 		return
 	}
 	response := runtimeControlResponse{Version: 1}
@@ -250,16 +230,16 @@ func (server *RuntimeControlServer) handle(connection *net.UnixConn) {
 }
 
 func (server *RuntimeControlServer) Stop() {
+	server.initialized.Store(false)
 	server.closeOnce.Do(func() {
 		if server.listener != nil {
 			_ = server.listener.Close()
 		}
 		server.wg.Wait()
-		if server.root != nil {
-			if current, err := server.root.Lstat(server.name); err == nil && server.identity != nil && os.SameFile(server.identity, current) {
-				_ = server.root.Remove(server.name)
+		if server.socket != nil {
+			if err := server.socket.close(); err != nil {
+				log.Printf("[Runtime control] Failed to retire the original control socket: %v", err)
 			}
-			_ = server.root.Close()
 		}
 	})
 }

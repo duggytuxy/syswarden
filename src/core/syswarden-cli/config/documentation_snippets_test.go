@@ -15,6 +15,12 @@ func TestPublicTOMLSnippetsLoadWithApplicationParser_SW_DOC_001(t *testing.T) {
 		filepath.Join(repoRoot, "README.md"),
 		filepath.Join(repoRoot, "extensions", "rhel-image", "README.md"),
 	}
+	// The maintained v5 guides contain the examples for ordinary source checkouts.
+	guides, err := filepath.Glob(filepath.Join(repoRoot, "docs", "v5", "*.md"))
+	if err != nil || len(guides) == 0 {
+		t.Fatalf("discover versioned operator guides: matches=%d error=%v", len(guides), err)
+	}
+	paths = append(paths, guides...)
 	if wikiRoot := os.Getenv("SYSWARDEN_WIKI_ROOT"); wikiRoot != "" {
 		info, err := os.Stat(wikiRoot) // #nosec G703 -- the maintainer explicitly supplies the separate local wiki checkout used only by this test
 		if err != nil || !info.IsDir() {
@@ -43,7 +49,7 @@ func TestPublicTOMLSnippetsLoadWithApplicationParser_SW_DOC_001(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(minimalModularConfig), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(modules, "99-documentation.toml"), []byte(block.content), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(modules, block.module), []byte(block.content), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				previous := GlobalConfig
@@ -74,6 +80,7 @@ const documentationInvalidASNMarker = "<!-- syswarden-doc-toml-expect-invalid-as
 
 type documentationTOMLBlock struct {
 	content          string
+	module           string
 	expectInvalidASN bool
 }
 
@@ -90,6 +97,7 @@ func documentationTOMLBlocks(t *testing.T, path string) []documentationTOMLBlock
 	inTOML := false
 	expectInvalidASN := false
 	currentExpectInvalidASN := false
+	var previousText, module string
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -104,6 +112,11 @@ func documentationTOMLBlocks(t *testing.T, path string) []documentationTOMLBlock
 		if !inTOML && trimmed == "```toml" {
 			inTOML = true
 			current = nil
+			module = "99-documentation.toml"
+			if previousText == "`/etc/syswarden/config/modules/05-ssh.toml`." {
+				module = "05-ssh.toml"
+			}
+			previousText = ""
 			currentExpectInvalidASN = expectInvalidASN
 			expectInvalidASN = false
 			continue
@@ -114,6 +127,7 @@ func documentationTOMLBlocks(t *testing.T, path string) []documentationTOMLBlock
 		if inTOML && strings.HasPrefix(trimmed, "```") {
 			blocks = append(blocks, documentationTOMLBlock{
 				content:          strings.Join(current, "\n") + "\n",
+				module:           module,
 				expectInvalidASN: currentExpectInvalidASN,
 			})
 			inTOML = false
@@ -122,6 +136,8 @@ func documentationTOMLBlocks(t *testing.T, path string) []documentationTOMLBlock
 		}
 		if inTOML {
 			current = append(current, line)
+		} else if trimmed != "" {
+			previousText = trimmed
 		}
 	}
 	if err := scanner.Err(); err != nil {

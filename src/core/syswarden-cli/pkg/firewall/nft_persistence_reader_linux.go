@@ -12,6 +12,9 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
+	"syswarden-cli/internal/changeguard"
 	"syswarden-cli/pkg/wireguardstate"
 )
 
@@ -106,6 +109,10 @@ func (host nftPersistenceFilesystem) read(path string) ([]byte, error) {
 }
 
 func (host nftPersistenceFilesystem) snapshot(path string) (nftPersistenceRead, error) {
+	return host.snapshotWatching(path, nil)
+}
+
+func (host nftPersistenceFilesystem) snapshotWatching(path string, changes *changeguard.Guard) (nftPersistenceRead, error) {
 	if !canonicalNFTPersistencePath(path, false) {
 		return nftPersistenceRead{}, fmt.Errorf("nftables persistence source path is not canonical and absolute")
 	}
@@ -127,6 +134,18 @@ func (host nftPersistenceFilesystem) snapshot(path string) (nftPersistenceRead, 
 		return nftPersistenceRead{}, fmt.Errorf("open nftables persistence source without following links: %w", err)
 	}
 	defer func() { _ = file.Close() }()
+	// Observe the held inode before sampling its metadata or bytes. A rewrite
+	// on the same filesystem clock tick can preserve every sampled stat field.
+	if changes == nil {
+		changes, err = changeguard.New()
+		if err != nil {
+			return nftPersistenceRead{}, err
+		}
+		defer func() { _ = changes.Close() }()
+	}
+	if err := changes.Watch(file, unix.IN_MODIFY|unix.IN_ATTRIB|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF); err != nil {
+		return nftPersistenceRead{}, err
+	}
 	opened, err := file.Stat()
 	if err != nil || !sameNFTPersistenceIdentity(before, opened) {
 		return nftPersistenceRead{}, fmt.Errorf("nftables persistence source changed while opening")
@@ -159,6 +178,9 @@ func (host nftPersistenceFilesystem) snapshot(path string) (nftPersistenceRead, 
 	current, err := currentParent.Lstat(name)
 	if err != nil || !sameNFTPersistenceIdentity(before, current) {
 		return nftPersistenceRead{}, fmt.Errorf("nftables persistence source path changed while reading")
+	}
+	if err := changes.Check(); err != nil {
+		return nftPersistenceRead{}, fmt.Errorf("nftables persistence source changed while reading: %w", err)
 	}
 	return nftPersistenceRead{content: content, identity: after, filesystemUUID: filesystemUUID}, nil
 }

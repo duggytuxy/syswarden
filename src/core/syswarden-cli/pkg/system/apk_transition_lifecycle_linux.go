@@ -40,6 +40,9 @@ func verifyAPKTerminalEffectPlan(raw []byte, prepared *verifiedPreparedAPKTransi
 	if !result.RuntimePolicy.valid() || result.Schema != result.RuntimePolicy.effectSchema() || result.PackageName != plan.PackageName || result.Format != packageFormatAPK || result.Installer != plan.Installer || result.CandidateVersion != plan.CandidateVersion || result.Artifact != plan.Artifact || result.ManifestSHA256 != plan.ManifestSHA256 || result.SignatureSHA256 != plan.SignatureSHA256 || result.InstalledVersion != plan.InstalledVersion || result.Installed.CLI.SHA256 != plan.InstalledCLISHA256 || !validSHA256(result.Installed.Core.SHA256) || result.RuntimePolicy != plan.Policy || result.Offline != plan.Offline || !reflect.DeepEqual(result.Capability, capability) || prepared.capability.SHA256() != plan.CandidateCapabilitySHA256 || capability.CLISHA256 != plan.CandidateCLISHA256 || !validSHA256(result.HostObservationSHA256) {
 		return result, errors.New("APK terminal effect review disagrees with authenticated preparation")
 	}
+	if !sameAPKHistoricalSource(result.HistoricalSource, prepared.plan.HistoricalSource) {
+		return result, errors.New("APK historical source proof differs from retained preparation")
+	}
 	if !result.validPublicationBinding(prepared.capability) {
 		return result, errors.New("APK terminal runtime policy review is incomplete")
 	}
@@ -47,6 +50,7 @@ func verifyAPKTerminalEffectPlan(raw []byte, prepared *verifiedPreparedAPKTransi
 }
 
 type apkTerminalLifecycle struct {
+	host       string
 	digest     string
 	original   nativeActivationBindingPlan
 	record     []byte
@@ -60,8 +64,8 @@ func openAPKTerminalLifecycle(ctx context.Context, prepared *verifiedPreparedAPK
 	if prepared == nil || prepared.closed || prepared.directory == nil {
 		return nil, errors.New("APK terminal preparation is unavailable")
 	}
-	if prepared.plan.Policy.inactive() {
-		return nil, errors.New("inactive APK terminal verification requires an independent complete inactivity observer")
+	if prepared.plan.Policy.preservation() {
+		return nil, errors.New("APK preservation terminal verification requires retained independent lifecycle custody")
 	}
 	return openAPKTerminalLifecycleWith(ctx, prepared, apkTerminalEffectReader(prepared), captureNativeActivationPolicy, prepared.capability.VerifyInstalled)
 }
@@ -114,7 +118,7 @@ func openAPKTerminalLifecycleWith(ctx context.Context, prepared *verifiedPrepare
 	if err != nil {
 		return nil, err
 	}
-	result := &apkTerminalLifecycle{digest: prepared.plan.EffectPlanSHA256, original: original, record: bytes.Clone(raw), readRecord: readRecord, policy: policy, installed: installed}
+	result := &apkTerminalLifecycle{host: prepared.services.hostRoot, digest: prepared.plan.EffectPlanSHA256, original: original, record: bytes.Clone(raw), readRecord: readRecord, policy: policy, installed: installed}
 	if err := result.AttestResult(ctx); err != nil {
 		return nil, err
 	}
@@ -151,12 +155,23 @@ func (boundary *apkTerminalLifecycle) AttestResult(ctx context.Context) error {
 	if err := checkRecord(); err != nil {
 		return err
 	}
+	// Reconstruct historical admission from the authenticated original on every
+	// terminal check, including checks made with a fresh caller context.
+	ctx, err := withNativeInactiveHistorical(ctx, boundary.host, boundary.original)
+	if err != nil {
+		return err
+	}
 	observed, err := boundary.policy(ctx)
 	if err != nil {
 		return err
 	}
 	if observed.binding != boundary.original.RuntimePolicy || observed.hostSHA256 != boundary.original.HostObservationSHA256 || observed.revalidate == nil || observed.verifyPolicy == nil {
 		return errors.New("APK result changed original policy, applied approval or host observation")
+	}
+	if boundary.original.RuntimePolicy.activePreservation() {
+		if err := attestNativeActiveProtection(boundary.original.ActiveProtection, observed.activeProtection, true); err != nil {
+			return err
+		}
 	}
 	if err := observed.revalidate(ctx); err != nil {
 		return err

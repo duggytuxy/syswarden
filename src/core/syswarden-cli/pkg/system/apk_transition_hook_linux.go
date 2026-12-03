@@ -3,12 +3,15 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"syscall"
 )
 
 func verifyAPKNativeHandoffAuthority(directory *pinnedServiceDirectory, digest, approvalSHA string, started bool) error {
@@ -51,8 +54,14 @@ func verifyAPKNativeHandoffAuthority(directory *pinnedServiceDirectory, digest, 
 		if err := decodeAPKTransitionJSON(raw, &event); err != nil {
 			return err
 		}
-		if event.Schema != apkExecutionSchema || event.State != "native-started" || event.PlanSHA256 != digest || event.ApprovalSHA256 != approvalSHA || event.ProductAccepted {
+		if event.Schema != apkExecutionSchema || event.State != "native-started" || event.PlanSHA256 != digest || event.ApprovalSHA256 != approvalSHA || event.ProductAccepted || plan.SourceExecutableFence != "" && (plan.SourceExecutableFence != nativeHistoricalExecutionFence || !validSHA256(event.SourceFenceSHA256)) || plan.SourceExecutableFence == "" && event.SourceFenceSHA256 != "" {
 			return errors.New("APK native start intent differs from approval")
+		}
+		if plan.SourceExecutableFence != "" {
+			fenced, err := readAPKTransitionBytes(directory, "source-fenced.json", 16384)
+			if err != nil || apkTransitionDigest(fenced) != event.SourceFenceSHA256 {
+				return errors.New("APK native start lacks its exact source fence witness")
+			}
 		}
 	}
 	return nil
@@ -77,8 +86,15 @@ func RunAPKTransitionHook(ctx context.Context, executionPlanSHA256, phase string
 	return runAPKTransitionHookAt(ctx, "/", executionPlanSHA256, phase)
 }
 
-func runAPKTransitionHookAt(ctx context.Context, host, digest, phase string) (result error) {
-	if ctx == nil || !validSHA256(digest) || !validAPKHookPhase(phase) {
+func runAPKTransitionHookAt(ctx context.Context, host, digest, phase string) error {
+	if !validAPKHookPhase(phase) {
+		return errors.New("APK transition hook phase is not compiled")
+	}
+	return runAPKTransitionHookClientAt(ctx, host, digest, phase)
+}
+
+func runAPKTransitionHookClientAt(ctx context.Context, host, digest, phase string) (result error) {
+	if ctx == nil || !validSHA256(digest) || (!validAPKHookPhase(phase) && phase != apkRecoveryPreCommitPhase) {
 		return errors.New("APK native hook requires an exact execution digest and compiled phase")
 	}
 	bounded, cancel := context.WithTimeout(ctx, apkNativeHookTimeout)
@@ -109,7 +125,7 @@ func runAPKTransitionHookAt(ctx context.Context, host, digest, phase string) (re
 	if err := decodeAPKTransitionJSON(raw, &record); err != nil {
 		return err
 	}
-	if record.Schema != apkNativeHandoffSchema || record.PlanSHA256 != digest || !validSHA256(record.ApprovalSHA256) || !validSHA256(record.Helper.SHA256) {
+	if !validAPKNativeHandoffRecord(record) || record.PlanSHA256 != digest || !validSHA256(record.ApprovalSHA256) || !validSHA256(record.Helper.SHA256) {
 		return errors.New("APK retained handoff record is malformed")
 	}
 	if err := verifyAPKNativeHandoffAuthority(directory, digest, record.ApprovalSHA256, true); err != nil {
@@ -119,7 +135,33 @@ func runAPKTransitionHookAt(ctx context.Context, host, digest, phase string) (re
 	if err != nil {
 		return err
 	}
-	if phase != "post-upgrade" && current.Executable != record.Helper {
+	var recoveryNative apkNativeProcess
+	var recoveryOriginal []byte
+	if phase == apkRecoveryPreCommitPhase {
+		_, source, original, err := loadAPKRecoveryPreCommitAuthority(directory, record)
+		if err != nil {
+			return err
+		}
+		if current.Executable != source {
+			return errors.New("APK recovery hook is not the approved source CLI")
+		}
+		childRaw, err := readAPKTransitionBytes(directory, "native-child.json", 16384)
+		if err != nil {
+			return err
+		}
+		if decodeAPKTransitionJSON(childRaw, &recoveryNative) != nil || recoveryNative.PID <= 1 || current.ParentPID != recoveryNative.PID {
+			return errors.New("APK recovery hook has no exact native parent")
+		}
+		live, err := observeAPKNativeProcess(bounded, recoveryNative.PID)
+		if err != nil || live != recoveryNative {
+			return errors.New("APK recovery native parent changed")
+		}
+		active, err := readAPKNativeHookMode(parent.root, "active-hook", 0700)
+		if err != nil || !reflect.DeepEqual(active, record.Active) {
+			return errors.New("APK recovery active dispatcher differs from handoff")
+		}
+		recoveryOriginal = original
+	} else if phase != "post-upgrade" && current.Executable != record.Helper {
 		return errors.New("APK hook is not the exact retained candidate helper")
 	}
 	if phase == "post-upgrade" && current.Executable.SHA256 != record.Helper.SHA256 {
@@ -161,6 +203,37 @@ func runAPKTransitionHookAt(ctx context.Context, host, digest, phase string) (re
 	server, err = observeAPKNativeProcess(bounded, record.Coordinator.PID)
 	if err != nil || !sameAPKCoordinatorProcess(server, record.Coordinator, phase) {
 		return errors.New("APK coordinator changed during authorization")
+	}
+	if phase == apkRecoveryPreCommitPhase {
+		if err := verifyAPKNativeHandoffAuthority(directory, digest, record.ApprovalSHA256, true); err != nil {
+			return err
+		}
+		_, source, original, err := loadAPKRecoveryPreCommitAuthority(directory, record)
+		if err != nil || source != current.Executable || !bytes.Equal(original, recoveryOriginal) {
+			return errors.New("APK recovery authority changed before completion")
+		}
+		again, err := observeAPKNativeProcess(bounded, current.PID)
+		if err != nil || again != current {
+			return errors.New("APK recovery source changed before completion")
+		}
+		live, err := observeAPKNativeProcess(bounded, recoveryNative.PID)
+		if err != nil || live != recoveryNative {
+			return errors.New("APK recovery native parent changed before completion")
+		}
+		active, err := readAPKNativeHookMode(parent.root, "active-hook", 0700)
+		if err != nil || !reflect.DeepEqual(active, record.Active) {
+			return errors.New("APK recovery dispatcher changed before completion")
+		}
+		named, err := os.Lstat(filepath.Join(host, "opt/syswarden/bin/syswarden-cli")) // #nosec G703 -- Read-only name revalidation must match the retained authenticated source identity before recovery completion.
+		if err != nil || !named.Mode().IsRegular() || apkTransitionStat(named.Sys().(*syscall.Stat_t)) != source.Identity {
+			return errors.New("APK recovery source name changed before completion")
+		}
+		if err := attestRetainedDirectoryParent(path, directory, false); err != nil {
+			return err
+		}
+		if err := attestRetainedDirectoryParent(filepath.Join(host, apkTransitionRoot), parent, false); err != nil {
+			return err
+		}
 	}
 	return bounded.Err()
 }

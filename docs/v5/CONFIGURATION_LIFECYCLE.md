@@ -16,9 +16,14 @@ Existing installations must retain their administrator-selected behavior.
 The normal root is `/etc/syswarden/config`. Keep each setting in its relevant
 domain rather than copying a complete configuration into several files.
 
+Each new threat-list selection pairs `selector_version = 2` with `list_choice`
+in the same `[network.blocklists]` table. Choose `"1"` for Standard Data-Shield,
+`"2"` for Custom feeds, or `"3"` for No lists. A historical Critical selection
+requires explicit replacement. See [managed feed sources](FEED_SOURCES.md).
+
 | File relative to the root | Purpose |
 | --- | --- |
-| `config.toml` | Master metadata, including the supported `schema_version = 1`. |
+| `config.toml` | Master metadata and generated fallbacks from flat-file migration. New configurations use `schema_version = 2`. Schema 1 and an absent version identify historical inputs. |
 | `modules/00-core.toml` | Core profile, firewall backend and host settings. |
 | `modules/05-ssh.toml` | Dedicated SSH selection with its separate ownership and approval rules. |
 | `modules/10-network.toml` | Lists, address policies, WireGuard and network choices. |
@@ -57,6 +62,29 @@ policy; existing live and persistent policy stays unchanged by that refused
 application. Recovery of an earlier transaction is a separate operation. This
 check does not change rule ordering or the existing country/ASN union semantics.
 
+### Migrating a flat configuration
+
+New migrations keep explicit settings in their domain modules, including an
+explicit `false` or a value equal to its default. When a module would combine
+administrator choices and generated fallbacks, the fallbacks go in
+`config.toml`, which loads first. An existing `99-user.toml` keeps its
+contents and highest module priority. Run `syswarden config validate` to
+check the result. For example, `syswarden config-get core.firewall_backend`
+shows the effective firewall backend.
+
+Removal checks a generated file's creation record, identity and contents.
+An administrator's retained module can therefore contain only the settings
+they selected. For the unconfigured profile, both the master and the core
+module carry the profile marker. Removal must establish the retained copy
+before retiring the generated master. A missing creation record or an
+unexpected replacement can require operator recovery.
+
+Resume an interrupted flat-file migration with the original source and output
+paths. A transaction started by the earlier CLI completes against its original
+file digests. If an existing destination differs from the recorded result,
+review and preserve the conflicting file before retrying. Newly started
+transactions record the separated configuration.
+
 ## Commands available now
 
 | Command | Current boundary |
@@ -67,7 +95,7 @@ check does not change rule ordering or the existing country/ASN union semantics.
 | `syswarden config validate --path /etc/syswarden/config` | Reads and validates the merged TOML, prints the selected module plan and reports unknown/deprecated keys without changing configuration or runtime. |
 | `syswarden config-get KEY` | Reads one validated effective modular value. Some legacy-compatible settings can still reflect environment overrides, unlike file-only validation. |
 | `syswarden config migrate --dry-run` | Validates historical flat-file migration without source or destination writes. `--source` and `--output` select its paths. |
-| `syswarden config migrate` | Performs transactional configuration migration; normal preflight can recover pending firewall state. `syswarden migrate-config` is its compatibility alias. It does not activate the migrated choices. |
+| `syswarden config migrate` | Converts the configuration and preserves its original backup. Both this command and its `syswarden migrate-config` alias refuse pending firewall recovery before writing either configuration. Activation requires separate review. |
 | `syswarden reload` | Requires exact approved TOML or an explicit current `--approve-plan` digest before reapplying policy, integrations and scheduling and normally restarting the core. |
 | `syswarden config activate` / `syswarden install` | Reviews the complete TOML and live service, scheduling and interface observations; an exact `--approve-plan` digest is required for an explicit install. Native fresh staging remains inactive. |
 
@@ -168,7 +196,7 @@ approval; invalid current policy prevents cleanup. Missing, modified, unsafe or 
 evidence is retained and is not treated as completed recovery. Do not delete
 the intent to bypass the barrier. A completed file recovery still requires
 configuration validation and does not reload services or establish host,
-SSH-access, native migration or final IVVQ acceptance.
+SSH-access, native migration or final IVV acceptance.
 
 Use `syswarden config preview` to review the current merged file selections and
 significant effects before activation. The publication prompt shows the same
@@ -209,6 +237,19 @@ native executables for bounded read-only queries. Unknown or changed evidence
 requires a new review; these observations do not authorize modifying independent
 administrator services.
 
+For the `keep` backend, this review can retain the exact stock Alpine
+`iptables` and `ip6tables` service pair. The executable package `iptables` and
+service package `iptables-openrc` must share the same supported version,
+`1.8.11-r1` or `1.8.13-r0`. Mixed or unknown versions require separate review.
+Both services must be inactive and disabled. Their definition and default
+configuration bytes, native package ownership and checksums, protected metadata,
+and all six nft-backed frontend links must match the supported layout. Retained
+default rule files, service variants or aliases, overrides, ambiguous bookkeeping
+and changing evidence require separate review. The pair is shown in the activation
+plan and is never started, stopped or removed by this observation. This bounded
+coexistence check does not establish the state of a separate legacy iptables
+backend or authorize changes to administrator firewall policy.
+
 A newly approved command retains its original live-host and administrator
 connection observation until the first possible host effect. It checks policy
 authority after publishing approval, during consumption, and immediately before
@@ -218,6 +259,26 @@ authority before entering application. Failure or a repeated phase refuses
 application within that command invocation and cannot publish successful
 completion. Existing exact approval
 used for an ordinary reload does not fabricate a new live-host review.
+
+An approved install, reload or `config activate` command retains shared custody
+of the original configuration directory and existing approval lock through
+recovery and application. Cooperating TOML publication, edit recovery, new
+approval publication and approval retirement refuse immediately while that
+custody is held. The file editor does not turn this refusal into activation or
+retry an already consumed publication proposal. Native preservation custody
+also excludes these configuration writers. Read-only inspection remains
+available, and nested reloads may consume the same unchanged authority.
+
+The owning command releases its custody on success and every returned error,
+including failure before its application handler starts. A nested reload cannot
+record completion of its parent installation. Recording a previously pending
+completion requires exclusive approval-lock custody after nested readers have
+finished. Failed lock conversion makes that command's custody unusable; it does
+not write completion or automatically retry. Existing completed evidence is
+only revalidated, without rewriting it. Kernel transactions, process crash
+recovery and independent SSH access still require their own guards. These
+cooperative locks do not stop arbitrary privileged file changes, so original
+inode, byte and policy checks remain mandatory throughout the operation.
 
 Successful-application publication revalidates the exact TOML and approval after
 writing and synchronizing the completion record. Repeated completion requests
@@ -392,27 +453,50 @@ Responses are drained by at most 4 KiB and closed under the existing ten-second
 HTTP timeout. These bounds do not authenticate the original event producer or
 prove that every report was delivered.
 
-## Significant changes and missing activation steps
+## General configuration and dedicated SSH approval
 
-The configuration-led workflow still needs complete reviewable host effects,
-explicit activation of the exact approved policy and complete native recovery qualification.
+Use `syswarden config activate` to review the general activation plan. A new
+or changed policy requires the displayed `--approve-plan` digest. Complete
+live host-effect coverage and native recovery qualification remain open.
 Ordinary TOML proposals retain the original configuration identities across
 human review and recheck read-only WireGuard, removal and firewall barriers
 around the journaled atomic publication primitive. Those
 barriers are point-in-time checks, not cross-process locks or host activation
 authority. Do not replace this original snapshot with a newly captured baseline
 after approval, or write invalid live policy and then attempt a generic repair.
-The dedicated SSH module needs its own protected publication boundary. There is currently no `config apply`
-command; `config preview` grants no activation authority, the menu has no dedicated `05-ssh.toml` item, and editor exit is not
-confirmation of a host change.
+The general editor excludes `05-ssh.toml`. Exiting the editor or running
+`config preview` leaves the SSH policy untouched.
 
-For SSH, `ssh-policy ports`, `plan` and `verify` expose bounded observation and
-parser checks. Explicit TOML selection is separate from ownership, access
-contexts and approval of an exact migration plan. Forward SSH application is
-not available through the CLI, installer or generic reload. Existing SSH/CIS/OS
-policy is preserved by install/reload; a changed selection does not undo it.
-See [SSH selection](SSH_SELECTION.md) and [access commands](SSH_ACCESS_COMMANDS.md)
-for the remaining independent access and policy-consumption boundaries.
+For SSH, `ssh-policy ports`, `plan` and `verify` inspect the target and check the
+proposed policy. On the qualified Debian 13 AMD64 systemd configuration,
+`syswarden ssh-policy activate` applies a separately approved plan and requires
+a signed receipt from an independent access controller. Keep an independent
+administrative route open throughout the exchange. Fresh package installation
+and generic reload preserve existing SSH policy. Changing the TOML selection
+alone cannot reverse an earlier activation.
+See [SSH selection](SSH_SELECTION.md) and
+[qualified SSH activation and restoration](SSH_QUALIFIED_ACTIVATION.md) for the
+exact deployment requirements and recovery procedure.
+
+### Interrupted nftables policy publication
+
+A firewall reload records the previous and candidate persistent policy objects
+before applying kernel changes. If publication has already exchanged the files,
+recovery can restore the original inode, including its permissions and extended
+attributes. Otherwise it leaves the previous file in place. A changed active
+file, changed ownership receipt or unrecognized staged object keeps the recovery
+journal open. The policy filesystem must expose the object's creation time and
+kernel file handle for a new journal. A crash while a private staging
+directory is empty can leave custody unresolved. Keep that directory with the
+journal and policy files for the same reviewed recovery procedure.
+
+An older journal records policy bytes but cannot identify a candidate inode.
+If recovery reports ambiguous ownership, keep the live policy, the private
+journal and its staging files together. Preserve a stopped checkpoint, including
+any later administrator changes. On a separate copy, restore the last verified
+pre-transaction state, reload the firewall and verify independent traffic and
+operator rules. Reconcile later changes there before switching back. Removing
+the journal would discard the evidence used to distinguish these states.
 
 ## Upgrades, removal and restoration
 
@@ -459,5 +543,5 @@ The current behavior is implemented in the CLI
 the [merged validator](../../src/core/syswarden-cli/config/validation_report.go),
 the [validated publisher](../../src/core/syswarden-cli/config/user_module.go),
 and the [network value boundaries](../../src/core/syswarden-cli/pkg/firewall/policy_values.go).
-This guide does not replace their required native lifecycle and v5.00.0 IVVQ
+This guide does not replace their required native lifecycle and v5.00.0 IVV
 acceptance.

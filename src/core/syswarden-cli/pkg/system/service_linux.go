@@ -657,7 +657,7 @@ func openPinnedServiceDirectory(path string) (*pinnedServiceDirectory, error) {
 // directory without creating or repairing any path. Removal recovery uses this
 // read-only boundary before it is safe to mutate service-manager state.
 func openExistingPinnedServiceDirectory(path string) (*pinnedServiceDirectory, error) {
-	before, err := os.Lstat(path)
+	before, err := os.Lstat(path) // #nosec G703 -- Read-only observation precedes no-follow opening and exact held-directory identity comparison.
 	if err != nil {
 		return nil, fmt.Errorf("inspect service directory %s: %w", path, err)
 	}
@@ -682,7 +682,7 @@ func openExistingPinnedServiceDirectory(path string) (*pinnedServiceDirectory, e
 	}
 	rootInfo, rootErr := root.Stat(".")
 	fdInfo, fdErr := file.Stat()
-	after, afterErr := os.Lstat(path)
+	after, afterErr := os.Lstat(path) // #nosec G703 -- Read-only name revalidation must match both retained directory handles.
 	if rootErr != nil || fdErr != nil || afterErr != nil || !os.SameFile(before, rootInfo) ||
 		!os.SameFile(rootInfo, fdInfo) || !os.SameFile(fdInfo, after) {
 		_ = file.Close()
@@ -930,49 +930,25 @@ func restoreQuarantinedServiceArtifact(
 	quarantineName string,
 	rename serviceArtifactRename,
 ) error {
+	activePath := filepath.Join(directory.root.Name(), name)
+	quarantinePath := filepath.Join(directory.root.Name(), quarantineName)
 	quarantined, err := directory.root.Lstat(quarantineName)
 	if err != nil {
-		return fmt.Errorf("inspect quarantined service artifact %s: %w", quarantineName, err)
+		return fmt.Errorf("inspect quarantine %q before restoring %q: %w", quarantinePath, activePath, err)
 	}
-	for attempt := 0; attempt < 4; attempt++ {
-		err = rename(directory.fd, quarantineName, directory.fd, name, unix.RENAME_NOREPLACE)
-		if err == nil {
-			restored, inspectErr := directory.root.Lstat(name)
-			syncErr := directory.sync()
-			if inspectErr != nil || !sameServiceArtifactIdentity(quarantined, restored) || syncErr != nil {
-				return errors.Join(
-					fmt.Errorf("quarantined service artifact %s was not exactly restored", name),
-					inspectErr,
-					syncErr,
-				)
-			}
-			return nil
-		}
-		if !errors.Is(err, unix.EEXIST) {
-			return fmt.Errorf("restore quarantined service artifact %s without replacement: %w", name, err)
-		}
-		err = rename(directory.fd, quarantineName, directory.fd, name, unix.RENAME_EXCHANGE)
-		if errors.Is(err, unix.ENOENT) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("restore quarantined service artifact %s by exchange: %w", name, err)
-		}
-		restored, inspectErr := directory.root.Lstat(name)
-		displaced, displacedErr := directory.root.Lstat(quarantineName)
-		syncErr := directory.sync()
-		if inspectErr != nil || !sameServiceArtifactIdentity(quarantined, restored) || displacedErr != nil ||
-			displaced == nil || syncErr != nil {
-			return errors.Join(
-				fmt.Errorf("quarantined service artifact %s was not exactly restored by exchange", name),
-				inspectErr,
-				displacedErr,
-				syncErr,
-			)
-		}
-		return nil
+	if err := rename(directory.fd, quarantineName, directory.fd, name, unix.RENAME_NOREPLACE); err != nil {
+		// A newly published unit or enablement link must stay at its active name.
+		return errors.Join(
+			fmt.Errorf("service artifact rollback is incomplete. Preserve and review the active path %q and quarantine %q before retrying: %w", activePath, quarantinePath, err),
+			directory.sync(),
+		)
 	}
-	return fmt.Errorf("restore quarantined service artifact %s after concurrent changes", name)
+	restored, inspectErr := directory.root.Lstat(name)
+	syncErr := directory.sync()
+	if inspectErr != nil || !sameServiceArtifactIdentity(quarantined, restored) || syncErr != nil {
+		return errors.Join(fmt.Errorf("quarantined service artifact %q was not exactly restored", activePath), inspectErr, syncErr)
+	}
+	return nil
 }
 
 func quarantineAndRemoveServiceArtifactUsing(
@@ -981,6 +957,18 @@ func quarantineAndRemoveServiceArtifactUsing(
 	missingOK bool,
 	attest serviceArtifactAttestor,
 	rename serviceArtifactRename,
+) error {
+	return quarantineAndRemoveServiceArtifactWithFinalCheck(directory, name, missingOK, attest, rename, directory.sync, nil)
+}
+
+func quarantineAndRemoveServiceArtifactWithFinalCheck(
+	directory *pinnedServiceDirectory,
+	name string,
+	missingOK bool,
+	attest serviceArtifactAttestor,
+	rename serviceArtifactRename,
+	syncQuarantine func() error,
+	beforeUnlink func() error,
 ) error {
 	expected, err := attest(directory, name)
 	if missingOK && errors.Is(err, os.ErrNotExist) {
@@ -1010,7 +998,7 @@ func quarantineAndRemoveServiceArtifactUsing(
 	}
 
 	moved, attestErr := attest(directory, quarantineName)
-	syncErr := directory.sync()
+	syncErr := syncQuarantine()
 	if attestErr != nil || !sameServiceArtifactIdentity(expected, moved) || syncErr != nil {
 		restoreErr := restoreQuarantinedServiceArtifact(directory, name, quarantineName, rename)
 		return errors.Join(
@@ -1019,6 +1007,12 @@ func quarantineAndRemoveServiceArtifactUsing(
 			syncErr,
 			restoreErr,
 		)
+	}
+	if beforeUnlink != nil {
+		if err := beforeUnlink(); err != nil {
+			restoreErr := restoreQuarantinedServiceArtifact(directory, name, quarantineName, rename)
+			return errors.Join(fmt.Errorf("final check before removal of %s: %w", name, err), restoreErr)
+		}
 	}
 	if err := unix.Unlinkat(directory.fd, quarantineName, 0); err != nil {
 		restoreErr := restoreQuarantinedServiceArtifact(directory, name, quarantineName, rename)
@@ -2217,10 +2211,10 @@ func SetupServiceWithInstallation(plan *NativeServiceInstallation) error {
 		return fmt.Errorf("retire legacy Web-TUI service: %w", err)
 	}
 	if err := os.MkdirAll("/var/lib/syswarden/ui", 0750); err != nil {
-		return fmt.Errorf("create SysWarden UI state directory: %w", err)
+		return fmt.Errorf("create SYSwarden UI state directory: %w", err)
 	}
 	if err := os.MkdirAll("/var/log/syswarden", 0750); err != nil {
-		return fmt.Errorf("create SysWarden log directory: %w", err)
+		return fmt.Errorf("create SYSwarden log directory: %w", err)
 	}
 
 	if alpine {

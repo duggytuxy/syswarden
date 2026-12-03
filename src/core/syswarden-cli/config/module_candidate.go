@@ -92,9 +92,9 @@ func validateModuleCandidateWithIntent(configDir string, target tomlEditTarget, 
 			return err
 		}
 		if present {
-			inventory.record(relative, document)
+			inventory.record(relative, document, raw)
 		} else {
-			inventory.recordProfile(relative, document)
+			inventory.recordProfile(relative, document, raw)
 		}
 		flattenTOMLKeys("", document, observed)
 		if relative == target.relative {
@@ -154,6 +154,9 @@ func validateModuleCandidateWithIntent(configDir string, target tomlEditTarget, 
 		return nil, err
 	}
 	resolveModularSaaSAliasFromTOML(v, observed)
+	if err := inventory.selector.resolve(v); err != nil {
+		return nil, err
+	}
 	if err := resolveOptionalModules(v); err != nil {
 		return nil, err
 	}
@@ -201,4 +204,37 @@ func readBoundedEditEntries(directory *os.File) ([]os.DirEntry, error) {
 		return nil, errors.New("configuration directory exceeds the edit/preview inventory limit")
 	}
 	return entries, nil
+}
+
+func (snapshot *mergedConfigSnapshot) visitSources(root string, visit func(string, []byte) error) error {
+	read := func(directory, name, relative string, expected *secureFileIdentity) error {
+		opened, err := openConfigDirectory(directory, false, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = opened.Close() }()
+		raw, actual, err := readEditFileIdentity(opened, name, filepath.Join(directory, name))
+		if err != nil {
+			return err
+		}
+		if !sameUserModuleIdentity(expected, actual) {
+			return errors.New("configuration source changed during effective decoding")
+		}
+		return visit(relative, raw)
+	}
+	if snapshot.master != nil {
+		if err := read(root, "config.toml", "config.toml", snapshot.master); err != nil {
+			return err
+		}
+	}
+	for _, name := range snapshot.moduleNames {
+		identity := snapshot.modules[name]
+		if name == userModuleName {
+			identity = snapshot.user
+		}
+		if err := read(filepath.Join(root, "modules"), name, "modules/"+name, identity); err != nil {
+			return err
+		}
+	}
+	return nil
 }

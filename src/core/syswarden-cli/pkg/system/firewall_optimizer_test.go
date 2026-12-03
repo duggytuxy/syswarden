@@ -63,10 +63,15 @@ func historicalDefaultDormantNftablesTestUnits() map[string]firewallTestUnit {
 }
 
 func firewallValidationExecutor(
+	t *testing.T,
 	units map[string]firewallTestUnit,
 	lookups *[]string,
 	queries *[]string,
 ) firewallManagerExecutor {
+	t.Helper()
+	dir := t.TempDir()
+	systemctl := writeFirewallPreflightTestExecutable(t, dir, "systemctl", "exit 1", 0700)
+	nft := writeFirewallPreflightTestExecutable(t, dir, "nft", "exit 1", 0700)
 	return firewallManagerExecutor{
 		lookPath: func(name string) (string, error) {
 			if lookups != nil {
@@ -74,16 +79,16 @@ func firewallValidationExecutor(
 			}
 			switch name {
 			case "systemctl":
-				return "/usr/bin/systemctl", nil
+				return systemctl, nil
 			case "nft":
-				return "/usr/sbin/nft", nil
+				return nft, nil
 			default:
 				return "", exec.ErrNotFound
 			}
 		},
 		validate: func(string) error { return nil },
 		output: func(name string, args ...string) ([]byte, error) {
-			if name != "/usr/bin/systemctl" {
+			if name != systemctl {
 				return nil, fmt.Errorf("unexpected executable %q", name)
 			}
 			if len(args) != 4 || args[0] != "show" || args[2] != "--value" {
@@ -150,7 +155,7 @@ func TestPreflightHostFirewallBackendKeepAttestsLegacyServicesWithoutTransition_
 			queries := []string{}
 			if err := preflightHostFirewallBackend(
 				backend,
-				firewallValidationExecutor(validNftablesTestUnits(), &lookups, &queries),
+				firewallValidationExecutor(t, validNftablesTestUnits(), &lookups, &queries),
 				func() bool { return false },
 				activeSystemd,
 			); err != nil {
@@ -188,7 +193,7 @@ func TestPreflightHostFirewallBackendKeepRejectsActiveOrEnabledLegacyServices_SW
 			units[test.unit] = state
 			err := preflightHostFirewallBackend(
 				"keep",
-				firewallValidationExecutor(units, nil, nil),
+				firewallValidationExecutor(t, units, nil, nil),
 				func() bool { return false },
 				activeSystemd,
 			)
@@ -647,6 +652,7 @@ func TestPreflightHostFirewallBackendRequiresActiveServiceManager_SW2_FWBACKEND_
 }
 
 func TestPreflightHostFirewallBackendRequiresAbsoluteExecutables_SW2_FWBACKEND_005(t *testing.T) {
+	systemctl := writeFirewallPreflightTestExecutable(t, t.TempDir(), "systemctl", "exit 1", 0700)
 	tests := []struct {
 		name     string
 		lookPath func(string) (string, error)
@@ -670,7 +676,7 @@ func TestPreflightHostFirewallBackendRequiresAbsoluteExecutables_SW2_FWBACKEND_0
 			name: "missing-nft",
 			lookPath: func(name string) (string, error) {
 				if name == "systemctl" {
-					return "/usr/bin/systemctl", nil
+					return systemctl, nil
 				}
 				return "", exec.ErrNotFound
 			},
@@ -680,7 +686,7 @@ func TestPreflightHostFirewallBackendRequiresAbsoluteExecutables_SW2_FWBACKEND_0
 			name: "relative-nft",
 			lookPath: func(name string) (string, error) {
 				if name == "systemctl" {
-					return "/usr/bin/systemctl", nil
+					return systemctl, nil
 				}
 				return "../nft", nil
 			},
@@ -932,7 +938,7 @@ func TestPreflightHostFirewallBackendAcceptsStablePreconfiguredNftables_SW2_FWBA
 	queries := []string{}
 	err := preflightHostFirewallBackend(
 		"nftables",
-		firewallValidationExecutor(validNftablesTestUnits(), &lookups, &queries),
+		firewallValidationExecutor(t, validNftablesTestUnits(), &lookups, &queries),
 		func() bool { return false },
 		activeSystemd,
 	)
@@ -953,7 +959,7 @@ func TestPreflightHostFirewallBackendHistoricalDefaultSentinelRequiresExactDoubl
 		queries := []string{}
 		err := preflightHostFirewallBackend(
 			"nftables",
-			firewallValidationExecutor(historicalDefaultDormantNftablesTestUnits(), &lookups, &queries),
+			firewallValidationExecutor(t, historicalDefaultDormantNftablesTestUnits(), &lookups, &queries),
 			func() bool { return false },
 			activeSystemd,
 		)
@@ -1032,7 +1038,7 @@ func TestPreflightHostFirewallBackendHistoricalDefaultSentinelRequiresExactDoubl
 			test.mutate(units)
 			err := preflightHostFirewallBackend(
 				"nftables",
-				firewallValidationExecutor(units, nil, nil),
+				firewallValidationExecutor(t, units, nil, nil),
 				func() bool { return false },
 				activeSystemd,
 			)
@@ -1047,7 +1053,7 @@ func TestPreflightHostFirewallBackendHistoricalDefaultSentinelRequiresExactDoubl
 
 	t.Run("nft-validation-failure", func(t *testing.T) {
 		queries := []string{}
-		executor := firewallValidationExecutor(historicalDefaultDormantNftablesTestUnits(), nil, &queries)
+		executor := firewallValidationExecutor(t, historicalDefaultDormantNftablesTestUnits(), nil, &queries)
 		validatedExecutables := 0
 		executor.validate = func(string) error {
 			validatedExecutables++
@@ -1070,7 +1076,7 @@ func TestPreflightHostFirewallBackendHistoricalDefaultSentinelRequiresExactDoubl
 
 	t.Run("second-snapshot-drift", func(t *testing.T) {
 		units := historicalDefaultDormantNftablesTestUnits()
-		base := firewallValidationExecutor(units, nil, nil)
+		base := firewallValidationExecutor(t, units, nil, nil)
 		baseOutput := base.output
 		activeQueries := 0
 		base.output = func(name string, args ...string) ([]byte, error) {
@@ -1102,7 +1108,7 @@ func TestPreflightHostFirewallBackendHistoricalDefaultSentinelMatchesAlmaProbeSt
 	queries := []string{}
 	err := preflightHostFirewallBackend(
 		"nftables",
-		firewallValidationExecutor(units, &lookups, &queries),
+		firewallValidationExecutor(t, units, &lookups, &queries),
 		func() bool { return false },
 		activeSystemd,
 	)
@@ -1165,7 +1171,7 @@ func TestPreflightHostFirewallBackendRejectsUnreadyTarget_SW2_FWBACKEND_007(t *t
 			test.mutate(units)
 			err := preflightHostFirewallBackend(
 				"nftables",
-				firewallValidationExecutor(units, nil, nil),
+				firewallValidationExecutor(t, units, nil, nil),
 				func() bool { return false },
 				activeSystemd,
 			)
@@ -1199,7 +1205,7 @@ func TestPreflightHostFirewallBackendRejectsActiveFrontends_SW2_FWBACKEND_008(t 
 			}
 			err := preflightHostFirewallBackend(
 				"nftables",
-				firewallValidationExecutor(units, nil, nil),
+				firewallValidationExecutor(t, units, nil, nil),
 				func() bool { return false },
 				activeSystemd,
 			)
@@ -1226,7 +1232,7 @@ func TestPreflightHostFirewallBackendRejectsEnabledFrontends_SW2_FWBACKEND_008(t
 			units[unit] = state
 			err := preflightHostFirewallBackend(
 				"nftables",
-				firewallValidationExecutor(units, nil, nil),
+				firewallValidationExecutor(t, units, nil, nil),
 				func() bool { return false },
 				activeSystemd,
 			)
@@ -1260,7 +1266,7 @@ func TestPreflightHostFirewallBackendRejectsAmbiguousFrontendStates_SW2_FWBACKEN
 			units[test.unit] = state
 			err := preflightHostFirewallBackend(
 				"nftables",
-				firewallValidationExecutor(units, nil, nil),
+				firewallValidationExecutor(t, units, nil, nil),
 				func() bool { return false },
 				activeSystemd,
 			)
@@ -1273,7 +1279,7 @@ func TestPreflightHostFirewallBackendRejectsAmbiguousFrontendStates_SW2_FWBACKEN
 
 func TestPreflightHostFirewallBackendRejectsStateChangeDuringAttestation_SW2_FWBACKEND_010(t *testing.T) {
 	units := validNftablesTestUnits()
-	base := firewallValidationExecutor(units, nil, nil)
+	base := firewallValidationExecutor(t, units, nil, nil)
 	activeQueries := 0
 	baseOutput := base.output
 	base.output = func(name string, args ...string) ([]byte, error) {
@@ -1304,15 +1310,10 @@ func TestOptimizeHostFirewallKeepUsesFailSafeDefaultWithReadOnlyAttestation_SW2_
 	previousClassifier := firewallRuntimeClassifier
 	previousAlpine := firewallPlatformIsAlpine
 	config.GlobalConfig = nil
-	firewallCommandLookPath = func(name string) (string, error) {
-		if name != "systemctl" {
-			return "", fmt.Errorf("unexpected executable lookup %q", name)
-		}
-		return "/usr/bin/systemctl", nil
-	}
-	firewallCommandValidate = func(string) error { return nil }
-	units := validNftablesTestUnits()
-	firewallCommandOutput = firewallValidationExecutor(units, nil, nil).output
+	executor := firewallValidationExecutor(t, validNftablesTestUnits(), nil, nil)
+	firewallCommandLookPath = executor.lookPath
+	firewallCommandValidate = executor.validate
+	firewallCommandOutput = executor.output
 	firewallRuntimeClassifier = activeSystemd
 	firewallPlatformIsAlpine = func() bool { return false }
 	t.Cleanup(func() {

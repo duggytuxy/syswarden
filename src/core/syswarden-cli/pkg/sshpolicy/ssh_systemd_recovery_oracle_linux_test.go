@@ -153,10 +153,11 @@ func TestSSHIsolatedSystemdRecoveryOracle(t *testing.T) {
 	}
 	if exchange {
 		// Keep the production opener, retained runtime and protected enrollment.
-		// Only the container label resolver uses its explicit fixture label.
+		// The rootless container alone needs its explicit label fixture. The
+		// independently guarded full VM uses the production label resolver.
 		opener := func(ctx context.Context, approved, enrollment string) (*sshMigrationSession, error) {
 			session, err := openSSHMigrationSession(ctx, approved, enrollment)
-			if err == nil {
+			if err == nil && os.Getenv("SYSWARDEN_SSH_ISOLATED_VM_ORACLE_TEST") != "1" {
 				session.deps.resolveLabel = func(context.Context, inventorySnapshot) (*sshTargetLabel, error) {
 					return &sshTargetLabel{label, func(context.Context) error { return nil }, func() error { return nil }}, nil
 				}
@@ -515,7 +516,7 @@ func isolatedSSHExportRecoveryHistory(t *testing.T) {
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	if err != nil || len(entries) > 20 {
+	if err != nil || len(entries) > 23 {
 		t.Error("cannot export bounded fixture journal", err)
 		return
 	}

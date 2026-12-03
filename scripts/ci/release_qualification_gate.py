@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed aggregation of SysWarden release-qualification evidence.
+"""Fail-closed aggregation of SYSwarden release-qualification evidence.
 
 The gate consumes two *normalized, bound envelopes*, not the current raw lab
 reports. Raw nftables and package reports intentionally fail with exit 2
@@ -595,7 +595,7 @@ def build_bound_report(
 def version_tuple(version: str) -> tuple[int, int, int]:
     match = VERSION_RE.fullmatch(version)
     if match is None:
-        raise EvidenceError(f"non-canonical SysWarden version: {version!r}")
+        raise EvidenceError(f"non-canonical SYSwarden version: {version!r}")
     return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
 
 

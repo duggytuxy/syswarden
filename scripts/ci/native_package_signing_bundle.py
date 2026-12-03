@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import ctypes
 import datetime as dt
 import hashlib
 import io
@@ -14,6 +15,8 @@ import re
 import stat
 import sys
 import tarfile
+import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 from typing import Any
@@ -868,9 +871,178 @@ def validate_policy_transition(
     return actual_foundation_digest
 
 
+MAX_BOOTSTRAP_ARCHIVE_BYTES = 128 * 1024 * 1024
+MAX_BOOTSTRAP_MEMBERS = 64
+MAX_BOOTSTRAP_EXPANDED_BYTES = 256 * 1024 * 1024
+
+
+def reviewed_bootstrap_archive(archive: Path) -> tuple[dict[str, bytes], set[str]]:
+    """Authenticate the exact original archive before interpreting its envelope."""
+    ensure_protected_directory(archive.parent, "bootstrap archive parent")
+    wire = regular_bytes(archive, MAX_BOOTSTRAP_ARCHIVE_BYTES, "original bootstrap archive")
+    if (
+        len(wire) != BOOTSTRAP_SIGNED_ARTIFACT_SIZE
+        or "sha256:" + sha256(wire) != BOOTSTRAP_SIGNED_ARTIFACT_DIGEST
+    ):
+        fail("original bootstrap archive differs from the reviewed size or digest")
+    files: dict[str, bytes] = {}
+    directories: set[str] = set()
+    seen: set[str] = set()
+    expanded = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(wire)) as stream:
+            entries = stream.infolist()
+            if not entries or len(entries) > MAX_BOOTSTRAP_MEMBERS:
+                fail("bootstrap archive member count is invalid")
+            for entry in entries:
+                name = entry.filename.removesuffix("/") if entry.is_dir() else entry.filename
+                parts = name.split("/")
+                if (
+                    not name or len(name) > 512 or len(parts) > 8
+                    or any(part in {"", ".", ".."} for part in parts)
+                    or re.fullmatch(r"[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*", name) is None
+                    or name in seen
+                ):
+                    fail("bootstrap archive member path is unsafe or duplicated")
+                seen.add(name)
+                kind = stat.S_IFMT(entry.external_attr >> 16)
+                if entry.flag_bits & 1 or entry.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+                    fail("bootstrap archive compression or encryption is unsupported")
+                if kind not in ({0, stat.S_IFDIR} if entry.is_dir() else {0, stat.S_IFREG}):
+                    fail("bootstrap archive member type is unsafe")
+                for index in range(1, len(parts)):
+                    directories.add("/".join(parts[:index]))
+                if entry.is_dir():
+                    if entry.file_size != 0:
+                        fail("bootstrap archive directory has a payload")
+                    directories.add(name)
+                    continue
+                expanded += entry.file_size
+                if (
+                    entry.file_size <= 0 or entry.file_size > MAX_PACKAGE_BYTES
+                    or expanded > MAX_BOOTSTRAP_EXPANDED_BYTES
+                ):
+                    fail("bootstrap archive expanded size is invalid")
+                with stream.open(entry) as source:
+                    payload = source.read(entry.file_size + 1)
+                if len(payload) != entry.file_size:
+                    fail("bootstrap archive member length differs")
+                files[name] = payload
+    except SigningBundleError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, OSError, EOFError, zlib.error) as exc:
+        raise SigningBundleError(f"original bootstrap archive is invalid: {exc}") from exc
+    if set(files) & directories:
+        fail("bootstrap archive file and directory paths collide")
+    seal = files.get("SIGNED_ARTIFACT_SHA256SUMS.txt")
+    members = {name: payload for name, payload in files.items() if name != "SIGNED_ARTIFACT_SHA256SUMS.txt"}
+    if seal is None or seal != canonical_manifest(members):
+        fail("original bootstrap seal does not bind its exact complete inventory")
+    return files, directories
+
+
+def publish_directory_no_replace(source: Path, destination: Path) -> None:
+    """Publish on Linux atomically, refusing every existing destination type."""
+    if source.parent != destination.parent:
+        fail("bootstrap publication requires one protected parent")
+    library = ctypes.CDLL(None, use_errno=True)
+    try:
+        rename = library.renameat2
+    except AttributeError as exc:
+        raise SigningBundleError("atomic no-replace publication is unavailable") from exc
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    parent_fd = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        # RENAME_NOREPLACE is essential: an earlier path check cannot close this race.
+        result = rename(parent_fd, os.fsencode(source.name), parent_fd, os.fsencode(destination.name), 1)
+        if result != 0:
+            error = ctypes.get_errno()
+            raise SigningBundleError(f"atomic bootstrap publication refused: {os.strerror(error)}")
+    finally:
+        os.close(parent_fd)
+
+
+def extract_reviewed_bootstrap_archive(archive: Path, output: Path) -> None:
+    files, directories = reviewed_bootstrap_archive(archive)
+    ensure_protected_directory(output.parent, "bootstrap extraction parent")
+    try:
+        output.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        fail("bootstrap extraction destination must be absent")
+    with tempfile.TemporaryDirectory(prefix="syswarden-bootstrap-extract-", dir=output.parent) as directory:
+        temporary = Path(directory)
+        for relative in sorted(directories, key=lambda name: (name.count("/"), name)):
+            (temporary / relative).mkdir(mode=0o700)
+        for relative, payload in files.items():
+            write_exclusive(temporary / relative, payload)
+        publish_directory_no_replace(temporary, output)
+
+
+def verify_reviewed_bootstrap_envelope(root: Path, archive: Path) -> dict[str, Any]:
+    files, directories = reviewed_bootstrap_archive(archive)
+    ensure_protected_directory(root, "reviewed bootstrap directory")
+    actual_files: set[str] = set()
+    actual_directories: set[str] = set()
+    for current, children, names in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        ensure_protected_directory(current_path, "bootstrap member directory")
+        for child in children:
+            path = current_path / child
+            ensure_protected_directory(path, "bootstrap member directory")
+            actual_directories.add(path.relative_to(root).as_posix())
+        for name in names:
+            path = current_path / name
+            relative = path.relative_to(root).as_posix()
+            if relative not in files:
+                fail("reviewed bootstrap tree has an extra file")
+            if regular_bytes(path, MAX_PACKAGE_BYTES, "bootstrap member") != files[relative]:
+                fail("reviewed bootstrap tree differs from the original archive")
+            actual_files.add(relative)
+    if actual_files != set(files) or actual_directories != directories:
+        fail("reviewed bootstrap tree inventory differs from the original archive")
+    package_files, evidence_files = expected_bundle_files(BOOTSTRAP_RELEASE_TAG)
+    exact_directory_files(root / "packages", package_files, "bootstrap standard packages")
+    exact_directory_files(root / "evidence", evidence_files, "bootstrap standard evidence")
+    standard_names = {"packages/" + name for name in package_files} | {
+        "evidence/" + name for name in evidence_files
+    }
+    profile_names = {name for name in files if name.startswith(RHEL_PACKAGE_OWNED_DIRECTORY + "/")}
+    members = {name: files[name] for name in standard_names | profile_names}
+    # This derived internal seal is never published and never replaces the original.
+    with tempfile.TemporaryDirectory(prefix="syswarden-bootstrap-standard-") as directory:
+        projection = Path(directory)
+        (projection / "packages").mkdir(mode=0o700)
+        (projection / "evidence").mkdir(mode=0o700)
+        profile_root = projection / RHEL_PACKAGE_OWNED_DIRECTORY
+        profile_root.mkdir(mode=0o700)
+        (profile_root / "packages").mkdir(mode=0o700)
+        (profile_root / "evidence").mkdir(mode=0o700)
+        for name, payload in members.items():
+            write_exclusive(projection / name, payload)
+        write_exclusive(projection / "SIGNED_ARTIFACT_SHA256SUMS.txt", canonical_manifest(members))
+        verify_bundle(projection, BOOTSTRAP_RELEASE_TAG, BOOTSTRAP_RELEASE_SHA, mode=BOOTSTRAP_BUNDLE_MODE)
+        provenance = load_json(projection / "evidence/NATIVE_SIGNING_PROVENANCE.json", "bootstrap standard provenance")
+    if (
+        provenance["repository"] != BOOTSTRAP_REPOSITORY
+        or provenance["policy_sha256"] != FOUNDATION_POLICY_SHA256
+        or provenance["source"]["release_tag"] != BOOTSTRAP_RELEASE_TAG
+        or provenance["source"]["release_sha"] != BOOTSTRAP_RELEASE_SHA
+        or provenance["signing_run"]["id"] != BOOTSTRAP_SIGNING_RUN_ID
+        or provenance["signing_run"]["attempt"] != 1
+        or provenance["signing_run"]["workflow"] != ".github/workflows/native-package-signing.yml"
+        or provenance["signing_run"]["workflow_sha"] != BOOTSTRAP_RELEASE_SHA
+    ):
+        fail("bootstrap standard provenance differs from the reviewed identity")
+    return provenance
+
+
 def validate_bootstrap_binding(
     *,
     bundle_root: Path,
+    archive_path: Path,
     release: str,
     repository: str,
     foundation_release_sha: str,
@@ -922,16 +1094,7 @@ def validate_bootstrap_binding(
         foundation_policy_sha256,
         day,
     )
-    verify_bundle(
-        bundle_root,
-        BOOTSTRAP_RELEASE_TAG,
-        foundation_release_sha,
-        mode=BOOTSTRAP_BUNDLE_MODE,
-    )
-    provenance = load_json(
-        bundle_root / "evidence" / "NATIVE_SIGNING_PROVENANCE.json",
-        "bootstrap native signing provenance",
-    )
+    provenance = verify_reviewed_bootstrap_envelope(bundle_root, archive_path)
     signing_run = provenance["signing_run"]
     if (
         provenance["repository"] != repository
@@ -1078,6 +1241,7 @@ def finalize(args: argparse.Namespace) -> None:
         fail("APK signer image must be pinned by SHA-256 digest")
     bootstrap_fields = (
         "bootstrap_bundle",
+        "bootstrap_archive",
         "bootstrap_release_sha",
         "bootstrap_policy",
         "bootstrap_policy_sha256",
@@ -1166,6 +1330,7 @@ def finalize(args: argparse.Namespace) -> None:
         )
         bootstrap_reference = validate_bootstrap_binding(
             bundle_root=args.bootstrap_bundle,
+            archive_path=args.bootstrap_archive,
             release=release,
             repository=args.repository,
             foundation_release_sha=args.bootstrap_release_sha,
@@ -2002,6 +2167,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    bootstrap_extract = subparsers.add_parser("extract-reviewed-bootstrap")
+    bootstrap_extract.add_argument("--archive", required=True, type=Path)
+    bootstrap_extract.add_argument("--output", required=True, type=Path)
+
     inventory = subparsers.add_parser("inventory")
     inventory.add_argument("--packages", required=True, type=Path)
     inventory.add_argument("--release", required=True)
@@ -2050,6 +2219,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     final.add_argument("--bootstrap-qualification", action="store_true")
     final.add_argument("--bootstrap-bundle", type=Path)
+    final.add_argument("--bootstrap-archive", type=Path)
     final.add_argument("--bootstrap-release-sha")
     final.add_argument("--bootstrap-policy", type=Path)
     final.add_argument("--bootstrap-policy-sha256")
@@ -2079,7 +2249,9 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
-        if args.command == "inventory":
+        if args.command == "extract-reviewed-bootstrap":
+            extract_reviewed_bootstrap_archive(args.archive, args.output)
+        elif args.command == "inventory":
             inventory_command(args)
         elif args.command == "rhel-package-owned-inventory":
             rhel_inventory_command(args)

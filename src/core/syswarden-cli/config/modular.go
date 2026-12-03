@@ -2,7 +2,7 @@ package config
 
 import "syswarden-cli/pkg/sshselection"
 
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 // ModularConfig represents the new hierarchical TOML structure
 type ModularConfig struct {

@@ -28,12 +28,15 @@ import package_lifecycle_lab as lab
 PROFILE = "alpine-prepared-standalone-uninstall-v1"
 SCENARIO = "standalone-uninstall"
 MAX_PACKAGE_BYTES = 256 << 20
+CRON_WRITER_PATH = "usr/lib/syswarden/cron-writer.lock"
+CRON_WRITER_CONTENT = b"syswarden-cron-writer-lock/v1\n"
 PAYLOAD_MODES = {
     "opt/syswarden/bin/syswarden-cli": 0o750,
     "opt/syswarden/bin/syswarden-core": 0o750,
     "opt/syswarden/bin/syswarden-tui": 0o750,
     "opt/syswarden/signatures.json": 0o640,
     "usr/share/bash-completion/completions/syswarden": 0o644,
+    CRON_WRITER_PATH: 0o600,
 }
 PAYLOAD_LINKS = {
     "usr/local/bin/syswarden": "/opt/syswarden/bin/syswarden-cli",
@@ -42,7 +45,7 @@ PAYLOAD_LINKS = {
 REQUIRED_CHECKS = (
     "architecture", "unregistered.before", "payload.stage", "policy.seed",
     "state.seed", "operator.before", "fixture.activate", "product.active",
-    "operator.installed", "runtime.seed", "recovery.review", "uninstall",
+    "operator.installed", "runtime.seed", "recovery.review", "launchers.review", "uninstall",
     "generated.removed", "absent.removed", "operator.removed", "operator.reload",
     "absent.reloaded", "runtime.restart", "absent.restart", "operator.restart",
 )
@@ -115,7 +118,7 @@ def inspect_payload(data: bytes) -> tuple[str, dict[str, bytes]]:
                 if not member.issym() or member.linkname != PAYLOAD_LINKS[name]:
                     raise lab.LifecycleLabError(f"candidate launcher is not exact: {name}")
                 continue
-            limit = 64 << 10 if name == ".PKGINFO" else 128 << 20
+            limit = len(CRON_WRITER_CONTENT) if name == CRON_WRITER_PATH else 64 << 10 if name == ".PKGINFO" else 128 << 20
             if not member.isfile() or not 0 < member.size <= limit:
                 raise lab.LifecycleLabError(f"candidate entry is not a bounded regular file: {name}")
             if name in PAYLOAD_MODES and member.mode != PAYLOAD_MODES[name]:
@@ -126,11 +129,18 @@ def inspect_payload(data: bytes) -> tuple[str, dict[str, bytes]]:
             content = reader.read(limit + 1)
             if len(content) != member.size:
                 raise lab.LifecycleLabError(f"candidate entry is truncated: {name}")
+            if name == CRON_WRITER_PATH and content != CRON_WRITER_CONTENT:
+                raise lab.LifecycleLabError("candidate scheduling asset content differs")
             if name == ".PKGINFO":
                 metadata = content
             else:
                 selected[name] = content
-    if seen != set(PAYLOAD_MODES) | set(PAYLOAD_LINKS) | {".PKGINFO"} or metadata is None:
+    # Current APKs create launchers through native custody hooks. The standalone
+    # fixture explicitly creates its own aliases and cannot claim native origin.
+    # Legacy archive aliases remain accepted only as a complete exact pair.
+    aliases = seen & set(PAYLOAD_LINKS)
+    required = set(PAYLOAD_MODES) | {".PKGINFO"}
+    if seen - set(PAYLOAD_LINKS) != required or aliases not in (set(), set(PAYLOAD_LINKS)) or metadata is None:
         raise lab.LifecycleLabError("candidate lacks the exact standalone payload inventory")
     values: dict[str, str] = {}
     for line in metadata.decode("utf-8").splitlines():
@@ -140,7 +150,7 @@ def inspect_payload(data: bytes) -> tuple[str, dict[str, bytes]]:
                 raise lab.LifecycleLabError("duplicate APK identity metadata")
             values[key] = value
     if values.get("pkgname") != "syswarden" or values.get("arch") != "x86_64":
-        raise lab.LifecycleLabError("candidate is not a SysWarden Linux AMD64 APK")
+        raise lab.LifecycleLabError("candidate is not a SYSwarden Linux AMD64 APK")
     version = values.get("pkgver", "").removesuffix("-r0")
     # The APK packager normalizes a two-digit minor to its numeric form.
     # Convert only this known spelling, retaining the source version bounds.

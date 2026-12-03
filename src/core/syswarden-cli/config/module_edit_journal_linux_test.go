@@ -24,6 +24,7 @@ func exerciseReviewedJournal(t *testing.T, root, boundary string, stop func()) e
 	proposal := prepareProfileProposal(t, edit)
 	state := proposal.state
 	journal := newModuleEditJournal(state)
+	defer journal.close()
 	journal.persisted = func(phase string) {
 		if phase == boundary {
 			stop()
@@ -267,6 +268,7 @@ func TestModuleEditJournalDetectsInPlaceRecordRestoration(t *testing.T) {
 	}
 	proposal := prepareProfileProposal(t, edit)
 	journal := newModuleEditJournal(proposal.state)
+	defer journal.close()
 	ops := defaultConfigReplacementOps()
 	ops.hooks = journal.hooks()
 	journal.persisted = func(phase string) {

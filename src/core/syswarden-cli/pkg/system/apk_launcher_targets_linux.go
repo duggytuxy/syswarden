@@ -14,9 +14,13 @@ import (
 	"reflect"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
+	"syswarden-cli/config"
 )
 
 const apkLauncherTargetSchema = "syswarden-apk-launcher-targets/v1"
+const apkLauncherTargetProposalSchemaV2 = "syswarden-apk-launcher-targets/v2"
 
 var apkLauncherTargetParents = [3]string{"opt", "opt/syswarden", "opt/syswarden/bin"}
 
@@ -33,17 +37,88 @@ type apkLauncherTargetReplacement struct {
 	CandidateMode   int64                  `json:"candidate_mode"`
 }
 
-// The immutable proposal precedes execution approval. It describes only direct,
-// role-correct target replacement, never ownership or arbitrary wrapper behavior.
+// The immutable proposal binds direct target replacement. Historical native
+// alias retirement requires a distinct explicit source grant in version 3.
 // The enclosing execution plan binds the package, capability and effect plan.
 type apkLauncherTargetProposal struct {
-	Schema                 string                          `json:"schema"`
-	Purpose                string                          `json:"purpose"`
-	OriginalSnapshotSHA256 string                          `json:"original_snapshot_sha256"`
-	InventorySHA256        string                          `json:"inventory_sha256"`
-	Parents                [3]apkLauncherParent            `json:"parents"`
-	Aliases                [2]apkLauncherEvidence          `json:"aliases"`
-	Targets                [2]apkLauncherTargetReplacement `json:"targets"`
+	Schema                 string                                 `json:"schema"`
+	Purpose                string                                 `json:"purpose"`
+	OriginalSnapshotSHA256 string                                 `json:"original_snapshot_sha256"`
+	InventorySHA256        string                                 `json:"inventory_sha256"`
+	Parents                [3]apkLauncherParent                   `json:"parents"`
+	Aliases                [2]apkLauncherEvidence                 `json:"aliases"`
+	Targets                [2]apkLauncherTargetReplacement        `json:"targets"`
+	OriginalObjects        *apkLauncherTargetObjects              `json:"original_objects,omitempty"`
+	HistoricalOwnership    *config.APKHistoricalLauncherOwnership `json:"historical_ownership,omitempty"`
+}
+
+type apkLauncherTargetObjects struct {
+	HandleSHA256      [2]string `json:"handle_sha256"`
+	AliasHandleSHA256 [2]string `json:"alias_handle_sha256"`
+	BinNamesSHA256    string    `json:"bin_names_sha256"`
+}
+
+func (h *APKLauncherCustody) targetBinNamesSHA256() (string, error) {
+	for _, parent := range h.parents {
+		if parent.path != apkLauncherTargetParents[2] {
+			continue
+		}
+		names, err := apkRecoveryNames(&pinnedServiceDirectory{root: parent.root})
+		if err != nil {
+			return "", errors.New("APK launcher target directory is unreadable or exceeds the 64-entry inventory bound")
+		}
+		digest := sha256.New()
+		for i, name := range names {
+			if i > 0 && names[i-1] == name {
+				return "", errors.New("APK launcher target directory inventory is ambiguous")
+			}
+			_, _ = io.WriteString(digest, name+"\x00")
+		}
+		return hex.EncodeToString(digest.Sum(nil)), nil
+	}
+	return "", errors.New("APK launcher target directory is not pinned")
+}
+
+// Never follow a named alias to its executable or reopen an object by handle.
+func apkLauncherHandleDigest(fd int, name string, flags int) (string, error) {
+	return config.APKFilesystemHandleSHA256(fd, name, flags)
+}
+
+func (h *APKLauncherCustody) aliasObjectHandles(aliases [2]apkLauncherEvidence) (digests [2]string, result error) {
+	directory, err := h.aliases.Open(".")
+	if err != nil {
+		return digests, err
+	}
+	defer func() { result = errors.Join(result, directory.Close()) }()
+	for i, alias := range aliases {
+		digest, err := apkLauncherHandleDigest(int(directory.Fd()), filepath.Base(apkLauncherPaths[i]), 0)
+		if alias.Absent && errors.Is(err, unix.ENOENT) {
+			continue
+		}
+		if err != nil || alias.Absent {
+			return digests, errors.Join(errors.New("APK launcher alias generation is unavailable or differs from the reviewed presence"), err)
+		}
+		digests[i] = digest
+	}
+	return digests, nil
+}
+
+func (h *APKLauncherCustody) originalTargetObjects(files [2]*os.File, aliases [2]apkLauncherEvidence) (apkLauncherTargetObjects, error) {
+	var proof apkLauncherTargetObjects
+	for i, file := range files {
+		digest, err := apkLauncherHandleDigest(int(file.Fd()), "", unix.AT_EMPTY_PATH)
+		if err != nil {
+			return proof, errors.Join(errors.New("APK direct launcher replacement needs filesystem object handles; preserve the original targets and request a new review on supported storage"), err)
+		}
+		proof.HandleSHA256[i] = digest
+	}
+	var err error
+	proof.AliasHandleSHA256, err = h.aliasObjectHandles(aliases)
+	if err != nil {
+		return proof, err
+	}
+	proof.BinNamesSHA256, err = h.targetBinNamesSHA256()
+	return proof, err
 }
 
 type apkLauncherTargetObservation struct {
@@ -119,6 +194,15 @@ func readAPKLauncherTargetImage(ctx context.Context, root *os.Root, path string,
 	before, err := file.Stat()
 	identity, identityErr := apkLauncherIdentity(before)
 	checkIdentity := identity
+	if executable && err == nil && identityErr == nil {
+		owner, observationErr := historicalNativeObservationOwner(ctx, filepath.Join(root.Name(), path), identity)
+		if observationErr != nil {
+			return image, observationErr
+		}
+		if owner != nil {
+			checkIdentity = owner.original.Identity
+		}
+	}
 	if !executable {
 		checkIdentity.Mode |= 0100
 	}
@@ -158,6 +242,13 @@ func readAPKLauncherTargetImage(ctx context.Context, root *os.Root, path string,
 		return image, errors.New("APK launcher target changed while reading")
 	}
 	image.Identity, image.SHA256 = identity, hex.EncodeToString(digest.Sum(nil))
+	if executable {
+		normalized, err := normalizeHistoricalNativeObservation(ctx, filepath.Join(root.Name(), path), nativeActivationRuntimeFile{image.Identity, image.SHA256})
+		if err != nil {
+			return image, err
+		}
+		image.Identity = normalized.Identity
+	}
 	return image, nil
 }
 
@@ -201,7 +292,7 @@ func captureAPKLauncherTargetProposalAt(ctx context.Context, hostPath string, or
 	if err != nil || !reflect.DeepEqual(current, original) {
 		return nil, errors.New("APK launcher target proposal has stale original aliases")
 	}
-	proposal := &apkLauncherTargetProposal{Schema: apkLauncherTargetSchema, Purpose: "upgrade-direct-targets-only"}
+	proposal := &apkLauncherTargetProposal{Schema: apkLauncherTargetProposalSchemaV2, Purpose: "upgrade-direct-targets-only"}
 	needed := false
 	for i := range proposal.Aliases {
 		proposal.Aliases[i] = apkLauncherEntryEvidence(original[i+4])
@@ -214,6 +305,10 @@ func captureAPKLauncherTargetProposalAt(ctx context.Context, hostPath string, or
 	}
 	if !needed {
 		return nil, nil
+	}
+	aliasHandles, err := h.aliasObjectHandles(proposal.Aliases)
+	if err != nil {
+		return nil, err
 	}
 	members, err := apkLauncherTargetMembers(inventory)
 	if err != nil {
@@ -234,11 +329,20 @@ func captureAPKLauncherTargetProposalAt(ctx context.Context, hostPath string, or
 		}
 		proposal.Parents[i] = apkLauncherParent{path, h.parents[len(h.parents)-1].identity}
 	}
+	binNames, err := h.targetBinNamesSHA256()
+	if err != nil {
+		return nil, err
+	}
 	files, images, err := h.openTargetFiles()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { result = errors.Join(result, closeAPKLauncherTargetFiles(files)) }()
+	objects, err := h.originalTargetObjects(files, proposal.Aliases)
+	if err != nil || objects.BinNamesSHA256 != binNames || objects.AliasHandleSHA256 != aliasHandles {
+		return nil, errors.Join(err, errors.New("APK launcher target inventory changed during proposal"))
+	}
+	proposal.OriginalObjects = &objects
 	for i, member := range members {
 		proposal.Targets[i] = apkLauncherTargetReplacement{images[i], member.SHA256, member.Size, member.Mode}
 	}
@@ -277,6 +381,9 @@ func prepareAPKLauncherCustodyWithTargetsFaultAt(ctx context.Context, hostPath, 
 			return err
 		}
 		proposal := *plan.LauncherTargets
+		if (proposal.Schema != apkLauncherTargetProposalSchemaV2 && proposal.Schema != config.APKHistoricalLauncherTargetSchema) || proposal.OriginalObjects == nil {
+			return errors.New("historical APK launcher target approval requires a new explicit review before replacement")
+		}
 		for i, member := range members {
 			if proposal.Targets[i].CandidateSHA256 != member.SHA256 || proposal.Targets[i].CandidateMode != member.Mode || proposal.Targets[i].CandidateSize != member.Size {
 				return errors.New("APK launcher proposed target differs from authenticated inventory")
@@ -298,6 +405,13 @@ func prepareAPKLauncherCustodyWithTargetsFaultAt(ctx context.Context, hostPath, 
 			if image != proposal.Targets[i].Original {
 				return errors.Join(errors.New("APK launcher original target changed before approved execution"), closeAPKLauncherTargetFiles(files))
 			}
+		}
+		objects, err := h.originalTargetObjects(files, proposal.Aliases)
+		if err != nil || objects != *proposal.OriginalObjects {
+			return errors.Join(err, errors.New("APK launcher original objects or directory membership changed before approved execution"), closeAPKLauncherTargetFiles(files))
+		}
+		if err := h.bindHistoricalLauncherOwnership(plan, true); err != nil {
+			return errors.Join(err, closeAPKLauncherTargetFiles(files))
 		}
 		h.targetAuthority = &apkLauncherTargetCapability{proposal, files, images, proposal.Parents}
 		h.targetRecords = records
@@ -328,7 +442,7 @@ func (h *APKLauncherCustody) readTargetExecutionApproval(expectedEffect string) 
 		}
 	} else {
 		raw, err := apkLauncherCanonical(plan.LauncherTargets)
-		if err != nil || apkTransitionDigest(raw) != plan.LauncherTargetsSHA256 || h.validateTargetProposal(*plan.LauncherTargets) != nil {
+		if err != nil || config.VerifyAPKLauncherTargetProposal(raw, plan.OriginalLaunchersSHA256, plan.InventorySHA256, plan.LauncherTargetsSHA256) != nil || h.validateTargetProposal(*plan.LauncherTargets) != nil {
 			return plan, nil, errors.New("APK launcher target proposal is invalid")
 		}
 	}
@@ -337,7 +451,7 @@ func (h *APKLauncherCustody) readTargetExecutionApproval(expectedEffect string) 
 
 func (h *APKLauncherCustody) validateTargetProposal(proposal apkLauncherTargetProposal) error {
 	binding := h.record.Binding
-	if proposal.Schema != apkLauncherTargetSchema || proposal.Purpose != "upgrade-direct-targets-only" || proposal.OriginalSnapshotSHA256 != binding.OriginalSnapshotSHA256 || proposal.InventorySHA256 != binding.InventorySHA256 {
+	if (proposal.Purpose != "upgrade-direct-targets-only" && proposal.Purpose != config.APKHistoricalLauncherTargetPurpose) || proposal.OriginalSnapshotSHA256 != binding.OriginalSnapshotSHA256 || proposal.InventorySHA256 != binding.InventorySHA256 {
 		return errors.New("APK launcher target proposal binding differs")
 	}
 	needed := false
@@ -346,7 +460,7 @@ func (h *APKLauncherCustody) validateTargetProposal(proposal apkLauncherTargetPr
 			return errors.New("APK launcher target proposal aliases differ")
 		}
 		if alias.ProductDependency {
-			if (alias.Disposition != "retained-administrator" && !(alias.Disposition == "product-transferred" && h.transfer != nil && h.record.TransferSHA256 != "")) || !apkLauncherDirectTarget(i, alias.Original.LinkTarget) {
+			if (alias.Disposition != "retained-administrator" && !(alias.Disposition == historicalNativeLauncher && proposal.HistoricalOwnership != nil) && !(alias.Disposition == "product-transferred" && h.transfer != nil && h.record.TransferSHA256 != "")) || !apkLauncherDirectTarget(i, alias.Original.LinkTarget) {
 				return errors.New("APK launcher target role is unsupported")
 			}
 			needed = true
@@ -394,7 +508,17 @@ func (h *APKLauncherCustody) revalidateTargetRecords(checkTargets bool) error {
 	if err := h.validateOriginalTargets(); err != nil {
 		return err
 	}
+	if h.targetAuthority != nil {
+		aliasHandles, err := h.aliasObjectHandles(h.targetAuthority.proposal.Aliases)
+		if err != nil || aliasHandles != h.targetAuthority.proposal.OriginalObjects.AliasHandleSHA256 {
+			return errors.Join(errors.New("APK launcher alias generation changed during approved upgrade"), err)
+		}
+	}
 	if checkTargets && h.targetAuthority != nil {
+		names, err := h.targetBinNamesSHA256()
+		if err != nil || names != h.targetAuthority.proposal.OriginalObjects.BinNamesSHA256 {
+			return errors.Join(err, errors.New("APK launcher target directory membership changed"))
+		}
 		for _, parent := range h.targetAuthority.parents {
 			info, err := h.anchor.Lstat(parent.Path)
 			identity, identityErr := apkLauncherIdentity(info)
@@ -427,6 +551,9 @@ func (h *APKLauncherCustody) AttestUpgradeTargets() (result error) {
 			h.failed = true
 		}
 	}()
+	if h.historical != nil {
+		h.historical.phase = historicalLauncherCommitted
+	}
 	if len(h.targetRecords.observation) != 0 {
 		return h.Revalidate()
 	}
@@ -453,6 +580,10 @@ func (h *APKLauncherCustody) AttestUpgradeTargets() (result error) {
 		return err
 	}
 	var parents [3]apkLauncherParent
+	names, err := h.targetBinNamesSHA256()
+	if err != nil || names != h.targetAuthority.proposal.OriginalObjects.BinNamesSHA256 {
+		return errors.Join(err, errors.New("APK installed launcher target directory differs from the approved membership"))
+	}
 	for i, path := range apkLauncherTargetParents {
 		info, err := h.anchor.Lstat(path)
 		identity, identityErr := apkLauncherIdentity(info)
@@ -517,6 +648,9 @@ func (h *APKLauncherCustody) loadTargetRecordsForRemoval() error {
 		if image.Path != target.Original.Path || !apkLauncherTargetIdentityValid(image.Identity) || target.CandidateMode != 0750 || image.Identity.Mode != syscall.S_IFREG|0750 || image.Identity.Size != target.CandidateSize || image.SHA256 != target.CandidateSHA256 {
 			return errors.New("APK launcher target observation does not match candidate")
 		}
+	}
+	if err := h.bindHistoricalLauncherOwnership(plan, false); err != nil {
+		return err
 	}
 	records.observation = raw
 	records.originals, err = h.readRecord("launcher-target-originals.json")
@@ -649,7 +783,11 @@ func (h *APKLauncherCustody) readRetainedOriginalTarget(name string) (_ apkLaunc
 			result = errors.Join(result, errors.New("APK original launcher target evidence close failed"))
 		}
 	}()
-	return readAPKLauncherTargetImage(h.ctx, h.journal, name, file, false)
+	image, err := readAPKLauncherTargetImage(h.ctx, h.journal, name, file, false)
+	if err == nil && h.fault != nil {
+		err = h.fault("after-read-" + name)
+	}
+	return image, err
 }
 
 func (h *APKLauncherCustody) validateOriginalTargets() error {

@@ -74,7 +74,7 @@ The independent 132-case cross-UID campaign remains mandatory and unchanged.
 The composed API does not discover trusted parents or the null device, create an
 installed supervisor entry point, approve dynamic-loader dependencies, implement
 fleet enrollment or replace human MFA/approval. Trusted provisioning, native
-service-manager isolation/IVV and full v5 Upgrade IVVQ remain open. BunkerWeb's
+service-manager isolation/IVV and release IVV remain open. BunkerWeb's
 independent API, temporary-ban source ownership, expiry, retries and HA acquire
 no dependency on this component, the dashboard or its identity provider.
 

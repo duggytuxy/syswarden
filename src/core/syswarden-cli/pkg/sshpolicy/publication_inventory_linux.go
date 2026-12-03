@@ -11,6 +11,7 @@ import (
 	"path"
 	"reflect"
 	"slices"
+	"syswarden-cli/pkg/sshselection"
 
 	"golang.org/x/sys/unix"
 )
@@ -31,11 +32,12 @@ type sshStoredStamp struct {
 }
 
 type sshStoredInventory struct {
-	Files      map[string][]byte            `json:"files"`
-	Nodes      map[string]sshStoredStamp    `json:"nodes"`
-	Entries    map[string][]string          `json:"entries"`
-	Links      map[string]string            `json:"links"`
-	Attributes map[string]map[string][]byte `json:"attributes"`
+	Files               map[string][]byte            `json:"files"`
+	Nodes               map[string]sshStoredStamp    `json:"nodes"`
+	Entries             map[string][]string          `json:"entries"`
+	Links               map[string]string            `json:"links"`
+	Attributes          map[string]map[string][]byte `json:"attributes"`
+	SelectionGeneration string                       `json:"selection_generation_sha256,omitempty"`
 }
 
 func storeSSHInventory(value inventorySnapshot) sshStoredInventory {
@@ -43,10 +45,22 @@ func storeSSHInventory(value inventorySnapshot) sshStoredInventory {
 	for name, n := range value.nodes {
 		nodes[name] = sshStoredStamp{n.exists, n.dev, n.ino, n.links, n.mode, n.uid, n.gid, n.size, n.modified, n.changed}
 	}
-	return sshStoredInventory{value.files, nodes, value.entries, value.links, value.attributes}
+	return sshStoredInventory{value.files, nodes, value.entries, value.links, value.attributes, value.selectionGeneration}
+}
+
+// Reproduce a sealed V3 inventory solely for historical comparisons and
+// canonical records. Live guards keep the complete current observation.
+func (value sshStoredInventory) forHistoricalRead(prepared sshPreparation, historical bool) sshStoredInventory {
+	if historical && prepared.Schema == 1 {
+		value.SelectionGeneration = ""
+	}
+	return value
 }
 
 func (value sshStoredInventory) validate() error {
+	if value.SelectionGeneration != "" && (!lowerDigest.MatchString(value.SelectionGeneration) || !value.Nodes[sshselection.Path].Exists || value.Files[sshselection.Path] == nil) {
+		return ErrInventoryUnsafe
+	}
 	if value.Files == nil || value.Nodes == nil || value.Entries == nil || value.Links == nil || value.Attributes == nil ||
 		len(value.Files) > MaxFiles || len(value.Nodes) > MaxInventoryNodes ||
 		len(value.Entries) > MaxInventoryNodes || len(value.Links) > MaxInventoryNodes || len(value.Attributes) > MaxInventoryNodes {

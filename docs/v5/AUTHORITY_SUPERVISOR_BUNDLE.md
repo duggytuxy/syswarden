@@ -80,7 +80,7 @@ The independent 132-case cross-UID campaign remains mandatory and unchanged.
 
 Synthetic root fixtures and user namespaces do not establish native OS acceptance.
 Trusted provisioning, dynamic dependencies, service-manager policy, MAC/seccomp,
-operational shutdown policy, native IVV and full v5 Upgrade IVVQ remain open.
+operational shutdown policy, native IVV and release IVV remain open.
 BunkerWeb's independent API, source-owned temporary bans, expiry, retries and HA
 contract acquire no dependency on this acquisition component or the dashboard.
 

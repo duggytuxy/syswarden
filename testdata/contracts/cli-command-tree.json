@@ -2,8 +2,8 @@
   {
     "path": "syswarden",
     "use": "syswarden",
-    "short": "SYSWARDEN Security Orchestrator",
-    "long": "SYSWARDEN is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF.",
+    "short": "SYSwarden Security Orchestrator",
+    "long": "SYSwarden is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF.",
     "flags": [
       {
         "name": "config",
@@ -91,7 +91,7 @@
   {
     "path": "syswarden audit",
     "use": "audit",
-    "short": "Run a local SYSWARDEN operational diagnostic",
+    "short": "Run a local SYSwarden operational diagnostic",
     "long": "Checks selected local services, files, firewall state, and configuration. Its output is not a compliance certification.",
     "flags": [
       {
@@ -473,6 +473,41 @@
     }
   },
   {
+    "path": "syswarden config recover-cron",
+    "use": "recover-cron",
+    "short": "Review and recover an interrupted owned scheduling transaction",
+    "flags": [
+      {
+        "name": "approve-plan",
+        "type": "string",
+        "default": "",
+        "usage": "Approve the exact current cron recovery plan SHA256"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for recover-cron"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden config recover-cron\"",
+      "2": "unknown command \"arg-1\" for \"syswarden config recover-cron\"",
+      "3": "unknown command \"arg-1\" for \"syswarden config recover-cron\"",
+      "4": "unknown command \"arg-1\" for \"syswarden config recover-cron\""
+    }
+  },
+  {
     "path": "syswarden config recover-edit",
     "use": "recover-edit",
     "short": "Review and recover an interrupted TOML file publication",
@@ -663,7 +698,7 @@
     "path": "syswarden ha-fence manifest create",
     "use": "create",
     "short": "Create a verified canonical HA fence manifest",
-    "long": "Create a verified canonical HA fence manifest from a protected operator inventory.\n\nThe inventory must be a root-owned regular JSON file with mode 0600 and this exact schema:\n{\n  \"schema_version\": 1,\n  \"membership_scope\": \"one_receiving_api_endpoint_per_syswarden_node\",\n  \"legacy_writer_ids\": [\"writer-id\"],\n  \"members\": [{\"address\": \"203.0.113.10\", \"port\": 62026}]\n}\n\nBoth paths must be absolute. The inventory must be smaller than one MiB. Use an empty legacy_writer_ids array only when the operator has verified that no legacy writer exists. Writer IDs must match [a-z0-9][a-z0-9._-]{0,63}. Addresses must be canonical IP literals, ports must be in 1..65535, endpoint pairs must be unique, and every receiving SysWarden node must appear exactly once. Unknown or duplicate JSON keys are rejected.",
+    "long": "Create a verified canonical HA fence manifest from a protected operator inventory.\n\nThe inventory must be a root-owned regular JSON file with mode 0600 and this exact schema:\n{\n  \"schema_version\": 1,\n  \"membership_scope\": \"one_receiving_api_endpoint_per_syswarden_node\",\n  \"legacy_writer_ids\": [\"writer-id\"],\n  \"members\": [{\"address\": \"203.0.113.10\", \"port\": 62026}]\n}\n\nBoth paths must be absolute. The inventory must be smaller than one MiB. Use an empty legacy_writer_ids array only when the operator has verified that no legacy writer exists. Writer IDs must match [a-z0-9][a-z0-9._-]{0,63}. Addresses must be canonical IP literals, ports must be in 1..65535, endpoint pairs must be unique, and every receiving SYSwarden node must appear exactly once. Unknown or duplicate JSON keys are rejected.",
     "example": "  syswarden ha-fence manifest create \\\n    --inventory /root/syswarden-ha-inventory.json \\\n    --output /root/syswarden-ha-manifest.json \\\n    --assert-complete",
     "flags": [
       {
@@ -921,14 +956,14 @@
   {
     "path": "syswarden install",
     "use": "install",
-    "short": "Install SYSWARDEN and configure security modules",
-    "long": "Installs the selected firewall services and feed scheduler. Fresh packages stage an unconfigured profile without activating lists or services. SSH, CIS and OS hardening require a separate explicit configuration operation.",
+    "short": "Install SYSwarden and configure security modules",
+    "long": "Installs the selected firewall services and feed scheduler. Fresh packages stage an inactive profile. If the standalone scheduling file is missing, review and approve its creation first, then run install again to review runtime activation. SSH, CIS and OS hardening require a separate configuration operation.",
     "flags": [
       {
         "name": "approve-plan",
         "type": "string",
         "default": "",
-        "usage": "exact SHA256 of the reviewed current activation plan; never implied by package installation"
+        "usage": "exact SHA-256 from the current standalone scheduling-file review or runtime activation review"
       },
       {
         "name": "config",
@@ -952,6 +987,127 @@
       "2": "ok",
       "3": "ok",
       "4": "ok"
+    }
+  },
+  {
+    "path": "syswarden install native-apk",
+    "use": "native-apk",
+    "short": "Install a signed first APK and complete its managed recovery hook",
+    "long": "Install an exact local release bundle using the native APK trust store and a sealed archive. This requires installed dependencies. An existing protected /etc/apk/commit_hooks.d is preserved. A missing, unclaimed directory is enrolled during the signed installation. Resume only completes a recorded successful native transaction.",
+    "flags": [
+      {
+        "name": "candidate-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact signed release version"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for native-apk"
+      },
+      {
+        "name": "package-name",
+        "type": "string",
+        "default": "",
+        "usage": "exact APK product identity"
+      },
+      {
+        "name": "qualification-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected local signed release bundle"
+      },
+      {
+        "name": "resume",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "complete the positively witnessed existing installation without running apk again"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden install native-apk\"",
+      "2": "unknown command \"arg-1\" for \"syswarden install native-apk\"",
+      "3": "unknown command \"arg-1\" for \"syswarden install native-apk\"",
+      "4": "unknown command \"arg-1\" for \"syswarden install native-apk\""
+    }
+  },
+  {
+    "path": "syswarden install native-deb",
+    "use": "native-deb",
+    "short": "Install a fresh Debian package from its signed bundle and retain its installation origin",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "Complete the reviewed original installation using its exact recovery approval"
+      },
+      {
+        "name": "archive-fd",
+        "type": "int32",
+        "default": "-1",
+        "usage": "Install the verified bytes from this inherited sealed DEB descriptor (at least 3)"
+      },
+      {
+        "name": "bundle",
+        "type": "string",
+        "default": "",
+        "usage": "Root-owned signed qualification bundle directory"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for native-deb"
+      },
+      {
+        "name": "package",
+        "type": "string",
+        "default": "",
+        "usage": "Native Debian package identity"
+      },
+      {
+        "name": "resume",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "Review the original successful dpkg exit after a cold boot without rerunning the installation"
+      },
+      {
+        "name": "version",
+        "type": "string",
+        "default": "",
+        "usage": "Signed release version"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden install native-deb\"",
+      "2": "unknown command \"arg-1\" for \"syswarden install native-deb\"",
+      "3": "unknown command \"arg-1\" for \"syswarden install native-deb\"",
+      "4": "unknown command \"arg-1\" for \"syswarden install native-deb\""
     }
   },
   {
@@ -1065,6 +1221,136 @@
     }
   },
   {
+    "path": "syswarden prepare-apk-removal",
+    "use": "prepare-apk-removal",
+    "short": "Assess signed APK removal preparation without package erasure",
+    "long": "Prepare only an exact inactive APK installation with absent product services from its signed local source. Assessment retains an identified private source backup and observes the stopped native transaction without changing executable permissions or confirming package removal. Apply requires fresh approval of the combined image-fencing and first-hook scope, original live custody and unused preparation and retirement namespaces. It temporarily removes executable permissions from the three signed product images, advances the same native transaction only to its verified blocked first hook, then restores the original modes and records restoration before aborting the transaction. Its temporary gate is removed only after original process closure. It creates no service-manager names. Neither operation erases the package, uninstalls the product, acknowledges a package hook or activates protection. Lost original owners or ambiguous effects retain explicit recovery debt.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for prepare-apk-removal"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal\"",
+      "2": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal\"",
+      "3": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal\"",
+      "4": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal\""
+    }
+  },
+  {
+    "path": "syswarden prepare-apk-removal apply",
+    "use": "apply",
+    "short": "Fence images, hold the first native hook and restore without package erasure",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "explicit approval of the exact assessed image-fencing and first-hook scope SHA-256"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for apply"
+      },
+      {
+        "name": "package",
+        "type": "string",
+        "default": "",
+        "usage": "exact installed APK identity: syswarden or syswarden-base"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed bundle for the exact installed source; no network fallback"
+      },
+      {
+        "name": "source-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact signed installed source version"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "--package must explicitly select syswarden or syswarden-base",
+      "1": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal apply\"",
+      "2": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal apply\"",
+      "3": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal apply\"",
+      "4": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal apply\""
+    }
+  },
+  {
+    "path": "syswarden prepare-apk-removal assess",
+    "use": "assess",
+    "short": "Assess image fencing and the first native hook without changing executable modes",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for assess"
+      },
+      {
+        "name": "package",
+        "type": "string",
+        "default": "",
+        "usage": "exact installed APK identity: syswarden or syswarden-base"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed bundle for the exact installed source; no network fallback"
+      },
+      {
+        "name": "source-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact signed installed source version"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "--package must explicitly select syswarden or syswarden-base",
+      "1": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal assess\"",
+      "2": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal assess\"",
+      "3": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal assess\"",
+      "4": "unknown command \"arg-1\" for \"syswarden prepare-apk-removal assess\""
+    }
+  },
+  {
     "path": "syswarden recover-removal",
     "use": "recover-removal",
     "short": "Inspect bounded recovery for complete product removal",
@@ -1090,6 +1376,13 @@
         "default": "false",
         "no_option": "true",
         "usage": "Confirm the reviewed HA files have no other consumer or producer and may leave their active paths"
+      },
+      {
+        "name": "confirm-exclusive-launchers",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "Confirm the reviewed aliases have no other consumer and may leave their active paths"
       },
       {
         "name": "confirm-historical-inputs",
@@ -1235,6 +1528,13 @@
         "default": "false",
         "no_option": "true",
         "usage": "Inspect exact historical IPv4 iptables rule retirement from independent original captures; preserve shared administrator rules"
+      },
+      {
+        "name": "retire-unregistered-launchers",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "Review private retention of two exact standalone Alpine aliases without native creation history"
       }
     ],
     "arg_outcomes": {
@@ -1246,10 +1546,416 @@
     }
   },
   {
+    "path": "syswarden recover-removal apk",
+    "use": "apk",
+    "short": "Inspect retained APK removal evidence without changing the host",
+    "long": "Inspect one exact original journal, manager-preparation attempt or archival producer in the protected APK removal store. Manager and producer receipts report incomplete retained debt, without authenticating the receipt tail or proving live custody. This read-only command does not restore state, replay package operations, acknowledge a hook or clear recovery debt.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for apk"
+      },
+      {
+        "name": "manager-candidate-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact lowercase SHA-256 of candidate.json in one retained manager-preparation attempt"
+      },
+      {
+        "name": "original-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact lowercase SHA-256 of the independently retained original journal record"
+      },
+      {
+        "name": "producer-candidate-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact lowercase candidate SHA-256 of retained archival producer debt"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal apk\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal apk\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal apk\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal apk\""
+    }
+  },
+  {
+    "path": "syswarden recover-removal apk finish-hook-directory",
+    "use": "finish-hook-directory",
+    "short": "Review or finish release of an original historical APK hook directory marker",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "Exact SHA-256 from the current review by this original archived CLI"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "execution-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact SHA-256 of the approved original historical upgrade execution plan"
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for finish-hook-directory"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-hook-directory\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-hook-directory\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-hook-directory\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-hook-directory\""
+    }
+  },
+  {
+    "path": "syswarden recover-removal apk finish-preparation",
+    "use": "finish-preparation",
+    "short": "Finish a reviewed terminal APK preparation after reboot",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "approval SHA-256 from inspect-preparation on this boot"
+      },
+      {
+        "name": "commit-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "SHA-256 of the independently retained terminal commit.json"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for finish-preparation"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-preparation\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-preparation\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-preparation\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal apk finish-preparation\""
+    }
+  },
+  {
+    "path": "syswarden recover-removal apk inspect-preparation",
+    "use": "inspect-preparation",
+    "short": "Inspect an interrupted APK retirement by exact record digest",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for inspect-preparation"
+      },
+      {
+        "name": "record-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "SHA-256 of the retained commit.json or, before its publication, intent.json"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal apk inspect-preparation\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal apk inspect-preparation\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal apk inspect-preparation\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal apk inspect-preparation\""
+    }
+  },
+  {
+    "path": "syswarden recover-removal archive-apk-removal-barrier",
+    "use": "archive-apk-removal-barrier",
+    "short": "Preserve reviewed directories and archive the original barrier after historical APK erasure",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "Approve the exact current barrier disposition SHA-256"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for archive-apk-removal-barrier"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-removal-barrier\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-removal-barrier\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-removal-barrier\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-removal-barrier\""
+    }
+  },
+  {
+    "path": "syswarden recover-removal archive-apk-source-directories",
+    "use": "archive-apk-source-directories",
+    "short": "Review three original empty source directories against two verified installation backups",
+    "flags": [
+      {
+        "name": "after-root",
+        "type": "string",
+        "default": "",
+        "usage": "Read-only mounted ext4 backup immediately after installation"
+      },
+      {
+        "name": "after-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Independent SHA-256 of the entire after image"
+      },
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "Approve this exact historical directory plan SHA-256"
+      },
+      {
+        "name": "before-root",
+        "type": "string",
+        "default": "",
+        "usage": "Read-only mounted ext4 backup before installation"
+      },
+      {
+        "name": "before-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Independent SHA-256 of the entire before image"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "execution-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Original closed historical APK execution SHA-256"
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for archive-apk-source-directories"
+      },
+      {
+        "name": "installation-log",
+        "type": "string",
+        "default": "",
+        "usage": "Absolute path of the original native transcript inside the after backup"
+      },
+      {
+        "name": "witness",
+        "type": "string",
+        "default": "",
+        "usage": "Protected signed kernel observation from the original independent installation witness"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-source-directories\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-source-directories\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-source-directories\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal archive-apk-source-directories\""
+    }
+  },
+  {
+    "path": "syswarden recover-removal deb",
+    "use": "deb",
+    "short": "Inspect a Debian package removal with retained original evidence",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for deb"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "ok",
+      "2": "ok",
+      "3": "ok",
+      "4": "ok"
+    }
+  },
+  {
+    "path": "syswarden recover-removal deb finish",
+    "use": "finish",
+    "short": "Review or finish an interrupted Debian removal from an independently trusted original CLI",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "stringArray",
+        "default": "[]",
+        "usage": "Approve one exact SHA-256 from the current review"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for finish"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal deb finish\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal deb finish\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal deb finish\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal deb finish\""
+    }
+  },
+  {
+    "path": "syswarden recover-removal deb historical-config",
+    "use": "historical-config",
+    "short": "Review v4.10.4 generated modules against two independently verified read-only ext4 backups",
+    "flags": [
+      {
+        "name": "after-root",
+        "type": "stringArray",
+        "default": "[]",
+        "usage": "Root of the verified post-installation ext4 backup mounted read-only with journal replay disabled"
+      },
+      {
+        "name": "after-sha256",
+        "type": "stringArray",
+        "default": "[]",
+        "usage": "Independently verified SHA-256 of the entire after-backup block device"
+      },
+      {
+        "name": "approve",
+        "type": "stringArray",
+        "default": "[]",
+        "usage": "Approve the exact review and archive only its four original generated modules"
+      },
+      {
+        "name": "before-root",
+        "type": "stringArray",
+        "default": "[]",
+        "usage": "Root of the verified pre-installation ext4 backup mounted read-only with journal replay disabled"
+      },
+      {
+        "name": "before-sha256",
+        "type": "stringArray",
+        "default": "[]",
+        "usage": "Independently verified SHA-256 of the entire before-backup block device"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for historical-config"
+      },
+      {
+        "name": "publication-log",
+        "type": "stringArray",
+        "default": "[]",
+        "usage": "Absolute path of the original installation transcript inside the after backup"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden recover-removal deb historical-config\"",
+      "2": "unknown command \"arg-1\" for \"syswarden recover-removal deb historical-config\"",
+      "3": "unknown command \"arg-1\" for \"syswarden recover-removal deb historical-config\"",
+      "4": "unknown command \"arg-1\" for \"syswarden recover-removal deb historical-config\""
+    }
+  },
+  {
     "path": "syswarden recover-wireguard",
     "use": "recover-wireguard",
-    "short": "Inspect and explicitly recover exact historical WireGuard nftables state",
-    "long": "Inspects supported historical SysWarden WireGuard state without changing the host. Use --retire-legacy-wg0 to explicitly retire the exact historical wg0 configuration, including proven unmanifested historical wg-syswarden. Use --migrate-legacy-wg-syswarden to preserve that VPN and migrate its exact generated hooks after historical wg0 retirement. Use --assess-owned-policy for a read-only assessment of an already manifest-owned policy; it cannot apply changes. Historical recovery is fail-closed and requires a second invocation with --apply and the exact SHA-256 digest printed by the dry run.",
+    "short": "Inspect and explicitly recover WireGuard runtime and ownership state",
+    "long": "Inspects supported historical SYSwarden WireGuard state without changing the host. Use --retire-legacy-wg0 to explicitly retire the exact historical wg0 configuration, including proven unmanifested historical wg-syswarden. Use --migrate-legacy-wg-syswarden to preserve that VPN and migrate its exact generated hooks after historical wg0 retirement. Use --assess-owned-policy for a read-only assessment of an already manifest-owned policy; it cannot apply changes. Use --migrate-owned-policy for a separately reviewed inactive native v1 policy transition with a persistent service fence. Use --retire-owned-lineage after complete owned removal to preserve closed recovery records in private archives before a fresh installation. Historical recovery is fail-closed and requires a second invocation with --apply and the exact SHA-256 digest printed by the dry run.",
     "flags": [
       {
         "name": "apply",
@@ -1288,6 +1994,13 @@
         "usage": "Inspect preservation of the exact historical wg-syswarden VPN, with private backups and manifest-bound hooks"
       },
       {
+        "name": "migrate-owned-policy",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "Review or explicitly migrate an exact owned inactive v1 policy with native service fencing and separate activation"
+      },
+      {
         "name": "plan-sha256",
         "type": "string",
         "default": "",
@@ -1299,6 +2012,13 @@
         "default": "false",
         "no_option": "true",
         "usage": "Inspect explicit historical wg0 retirement with a private backup, including proven historical wg-syswarden without a manifest"
+      },
+      {
+        "name": "retire-owned-lineage",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "Review and archive exact completed recovery records after owned removal; preserve private evidence without activating a VPN"
       }
     ],
     "arg_outcomes": {
@@ -1349,6 +2069,199 @@
       "2": "ok",
       "3": "ok",
       "4": "ok"
+    }
+  },
+  {
+    "path": "syswarden repair",
+    "use": "repair",
+    "short": "Review bounded native package repair",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for repair"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden repair\"",
+      "2": "unknown command \"arg-1\" for \"syswarden repair\"",
+      "3": "unknown command \"arg-1\" for \"syswarden repair\"",
+      "4": "unknown command \"arg-1\" for \"syswarden repair\""
+    }
+  },
+  {
+    "path": "syswarden repair native",
+    "use": "native",
+    "short": "Prepare an exact DEB reinstall from a closed update origin",
+    "long": "Reauthenticate the original signed archive retained by one completed native update. Preserve the original runtime, administrator policy and existing activation authority. Fresh-install provenance, changed payload, interrupted native state and partly configured packages remain unsupported.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for native"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden repair native\"",
+      "2": "unknown command \"arg-1\" for \"syswarden repair native\"",
+      "3": "unknown command \"arg-1\" for \"syswarden repair native\"",
+      "4": "unknown command \"arg-1\" for \"syswarden repair native\""
+    }
+  },
+  {
+    "path": "syswarden repair native apply",
+    "use": "apply EXECUTION_SHA256",
+    "short": "Approve the exact original-archive reinstall",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for apply"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden repair native prepare",
+    "use": "prepare",
+    "short": "Retain an authenticated original-archive preparation",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for prepare"
+      },
+      {
+        "name": "mode",
+        "type": "string",
+        "default": "",
+        "usage": "explicit active or inactive original-runtime policy"
+      },
+      {
+        "name": "origin-update",
+        "type": "string",
+        "default": "",
+        "usage": "exact completed update execution SHA-256; no replacement bundle"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "--mode must explicitly select active or inactive",
+      "1": "unknown command \"arg-1\" for \"syswarden repair native prepare\"",
+      "2": "unknown command \"arg-1\" for \"syswarden repair native prepare\"",
+      "3": "unknown command \"arg-1\" for \"syswarden repair native prepare\"",
+      "4": "unknown command \"arg-1\" for \"syswarden repair native prepare\""
+    }
+  },
+  {
+    "path": "syswarden repair native recover",
+    "use": "recover EXECUTION_SHA256",
+    "short": "Review exact repair closure without replaying the package manager",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "explicit approval of the separate no-replay recovery review"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for recover"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden repair native review",
+    "use": "review PREPARATION_SHA256",
+    "short": "Reobserve the exact original state for independent execution review",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for review"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
     }
   },
   {
@@ -1414,7 +2327,7 @@
     "path": "syswarden ssh-policy",
     "use": "ssh-policy",
     "short": "Inspect the dedicated SSH policy migration",
-    "long": "Inspect SSH policy and interrupted activation, or explicitly restore retained original configuration with a separately approved recovery plan. Forward migration application and completed recovery acceptance are not available yet.",
+    "long": "Inspect SSH policy and interrupted activation, or explicitly restore retained original configuration with a separately approved recovery plan. Explicit activation and accepted restoration additionally require a qualified stock build and a private exchange with an independently administered controller.",
     "flags": [
       {
         "name": "config",
@@ -1663,6 +2576,54 @@
     }
   },
   {
+    "path": "syswarden ssh-policy activate",
+    "use": "activate",
+    "short": "Apply an explicitly approved SSH policy and verify its consumption and independent access",
+    "long": "Apply only the exact reviewed plan on a qualified systemd SSH installation. Keep an independent administrative route open. The private exchange directory must be new and mode 0700. Review request.json independently, then atomically publish approved-request.sha256 with mode 0600. Transfer delivery.json to the independently administered controller and atomically return its signed receipt.json with mode 0600. Controller credentials must remain on the controller. Cancellation, timeout or incomplete evidence leaves recovery required; preserve all files and inspect the journal before recovery.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "enrollment-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact separately provisioned public controller enrollment SHA-256"
+      },
+      {
+        "name": "exchange-dir",
+        "type": "string",
+        "default": "",
+        "usage": "New existing private directory with mode 0700; no credential files on the target"
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for activate"
+      },
+      {
+        "name": "plan-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact independently reviewed original migration plan SHA-256"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden ssh-policy activate\"",
+      "2": "unknown command \"arg-1\" for \"syswarden ssh-policy activate\"",
+      "3": "unknown command \"arg-1\" for \"syswarden ssh-policy activate\"",
+      "4": "unknown command \"arg-1\" for \"syswarden ssh-policy activate\""
+    }
+  },
+  {
     "path": "syswarden ssh-policy assess-activation",
     "use": "assess-activation",
     "short": "Inspect an interrupted SSH activation without recovering or retrying it",
@@ -1740,6 +2701,54 @@
     }
   },
   {
+    "path": "syswarden ssh-policy inspect-restoration-exchange",
+    "use": "inspect-restoration-exchange",
+    "short": "Review an append-only recovery generation for an interrupted restoration exchange",
+    "long": "Inspect exact preserved exchange history and the current qualified restored generation without changing files, signalling SSH or authenticating. Review the generation SHA-256 independently before passing it to restore-accepted with a new private exchange directory. Earlier challenges, receipts and acceptance records remain unchanged. A preview is not recovery acceptance.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "enrollment-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact separately provisioned public restoration controller enrollment SHA-256"
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for inspect-restoration-exchange"
+      },
+      {
+        "name": "plan-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Original independently reviewed migration plan SHA-256"
+      },
+      {
+        "name": "recovery-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact independently reviewed original-policy recovery SHA-256"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden ssh-policy inspect-restoration-exchange\"",
+      "2": "unknown command \"arg-1\" for \"syswarden ssh-policy inspect-restoration-exchange\"",
+      "3": "unknown command \"arg-1\" for \"syswarden ssh-policy inspect-restoration-exchange\"",
+      "4": "unknown command \"arg-1\" for \"syswarden ssh-policy inspect-restoration-exchange\""
+    }
+  },
+  {
     "path": "syswarden ssh-policy plan",
     "use": "plan",
     "short": "Print a read-only SSH policy plan without configuration contents",
@@ -1795,6 +2804,96 @@
       "2": "unknown command \"arg-1\" for \"syswarden ssh-policy ports\"",
       "3": "unknown command \"arg-1\" for \"syswarden ssh-policy ports\"",
       "4": "unknown command \"arg-1\" for \"syswarden ssh-policy ports\""
+    }
+  },
+  {
+    "path": "syswarden ssh-policy recover-boot-target",
+    "use": "recover-boot-target",
+    "short": "Witness an interrupted V3 SSH inverse or review its target after reboot",
+    "long": "Before reboot, review the original live SSH target and approve the witness. After reboot, supply its digest to review the current target. Each step requires its own independent approval to seal one private record. Apply the resulting recovery digest separately to resume restoration.",
+    "flags": [
+      {
+        "name": "approve-plan",
+        "type": "string",
+        "default": "",
+        "usage": "Exact independently reviewed SHA-256 for the current witness or new target"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for recover-boot-target"
+      },
+      {
+        "name": "plan-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Original independently reviewed V3 migration plan SHA-256"
+      },
+      {
+        "name": "witness-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact durable witness of the original boot and interrupted inverse"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-boot-target\"",
+      "2": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-boot-target\"",
+      "3": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-boot-target\"",
+      "4": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-boot-target\""
+    }
+  },
+  {
+    "path": "syswarden ssh-policy recover-retirement",
+    "use": "recover-retirement",
+    "short": "Inspect or finish an existing private SSH archive relocation",
+    "long": "Without approval, inspect the unique incomplete retirement in the fixed protected store. An optional retirement SHA-256 selects exact existing custody, including a completed archive whose final synchronization was interrupted. Independently review the returned approval SHA-256, then pass --approve-plan. Recovery preserves all history and only completes existing archival moves and synchronization. It never reloads SSH or proves current authenticated access.",
+    "flags": [
+      {
+        "name": "approve-plan",
+        "type": "string",
+        "default": "",
+        "usage": "Exact independently reviewed current archival recovery inspection SHA-256"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for recover-retirement"
+      },
+      {
+        "name": "retirement-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Select an exact existing private retirement by its digest, never a pathname"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-retirement\"",
+      "2": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-retirement\"",
+      "3": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-retirement\"",
+      "4": "unknown command \"arg-1\" for \"syswarden ssh-policy recover-retirement\""
     }
   },
   {
@@ -2104,6 +3203,66 @@
     }
   },
   {
+    "path": "syswarden ssh-policy restore-accepted",
+    "use": "restore-accepted",
+    "short": "Restore the reviewed original SSH policy and verify its consumption and independent access",
+    "long": "Apply only the exact reviewed plan on a qualified systemd SSH installation. Keep an independent administrative route open. The private exchange directory must be new and mode 0700. Review request.json independently, then atomically publish approved-request.sha256 with mode 0600. Transfer delivery.json to the independently administered controller and atomically return its signed receipt.json with mode 0600. Controller credentials must remain on the controller. Cancellation, timeout or incomplete evidence leaves recovery required; preserve all files and inspect the journal before recovery.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "enrollment-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact separately provisioned public controller enrollment SHA-256"
+      },
+      {
+        "name": "exchange-dir",
+        "type": "string",
+        "default": "",
+        "usage": "New existing private directory with mode 0700; no credential files on the target"
+      },
+      {
+        "name": "exchange-recovery-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact separately reviewed append-only exchange generation SHA-256; preserve all earlier records"
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for restore-accepted"
+      },
+      {
+        "name": "plan-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact independently reviewed original migration plan SHA-256"
+      },
+      {
+        "name": "recovery-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "Exact separately reviewed original-policy recovery SHA-256"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden ssh-policy restore-accepted\"",
+      "2": "unknown command \"arg-1\" for \"syswarden ssh-policy restore-accepted\"",
+      "3": "unknown command \"arg-1\" for \"syswarden ssh-policy restore-accepted\"",
+      "4": "unknown command \"arg-1\" for \"syswarden ssh-policy restore-accepted\""
+    }
+  },
+  {
     "path": "syswarden ssh-policy restore-original",
     "use": "restore-original",
     "short": "Inspect or explicitly restore retained SSH configuration after an activation attempt",
@@ -2219,7 +3378,7 @@
   {
     "path": "syswarden tui",
     "use": "tui",
-    "short": "Launch the local SYSWARDEN terminal dashboard",
+    "short": "Launch the local SYSwarden terminal dashboard",
     "flags": [
       {
         "name": "config",
@@ -2277,8 +3436,8 @@
   {
     "path": "syswarden uninstall",
     "use": "uninstall",
-    "short": "Delete SysWarden services, rules, configuration, data, and logs",
-    "long": "Removes a standalone installation after verified cleanup. Standard native packages require their package manager. An exactly attested optional RHEL package-owned profile permits runtime preparation only; RPM then removes its preserved payload. This operation does not restore every prior host setting.",
+    "short": "Delete SYSwarden services, rules, configuration, data, and logs",
+    "long": "Removes a standalone installation after verified cleanup. Standard native packages require their package manager. An exactly attested optional RHEL package-owned profile permits runtime preparation only. RPM then removes its preserved payload. This operation does not restore every prior host setting.",
     "flags": [
       {
         "name": "config",
@@ -2382,6 +3541,796 @@
     }
   },
   {
+    "path": "syswarden update active",
+    "use": "active",
+    "short": "Review an Alpine payload update while preserving the running protection",
+    "long": "Preserve the original Alpine daemon, policy and administrator protection while replacing only the authenticated native payload. Preparation, execution approval and recovery review are separate steps. The candidate runtime remains pending and requires a separate activation review. This command never restarts the daemon.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for active"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update active\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update active\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update active\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update active\""
+    }
+  },
+  {
+    "path": "syswarden update active apply",
+    "use": "apply EXECUTION_SHA256",
+    "short": "Approve and execute the exact retained active payload update",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for apply"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update active prepare",
+    "use": "prepare",
+    "short": "Authenticate and retain a candidate without installing it",
+    "flags": [
+      {
+        "name": "candidate-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact version required from the local bundle"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for prepare"
+      },
+      {
+        "name": "qualification-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected local signed bundle; no network fallback"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed historical source bundle; no network fallback"
+      },
+      {
+        "name": "source-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact historical source version, currently v4.10.4"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update active prepare\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update active prepare\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update active prepare\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update active prepare\""
+    }
+  },
+  {
+    "path": "syswarden update active recover",
+    "use": "recover EXECUTION_SHA256",
+    "short": "Review a witnessed native result before approving terminal recovery",
+    "long": "Review either positively witnessed native completion or an exact historical source fence before any native dispatch. --approve authorizes the separate review. Source restoration restores only the original executable permissions after full source and administrator-state revalidation. APK is never replayed; attempted or ambiguous native execution remains blocked.",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "explicit approval of the separate recovery-review digest"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for recover"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update active review",
+    "use": "review PREPARATION_SHA256",
+    "short": "Review retained preparation and produce a separate execution proposal",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for review"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update inactive",
+    "use": "inactive",
+    "short": "Review and update an inactive Alpine installation",
+    "long": "Preserve an already inactive Alpine installation. Preparation, execution approval and recovery review are separate steps. No list, VPN, SSH hardening, service or schedule is activated. Active or ambiguous installations are refused.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for inactive"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update inactive\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update inactive\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update inactive\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update inactive\""
+    }
+  },
+  {
+    "path": "syswarden update inactive apply",
+    "use": "apply EXECUTION_SHA256",
+    "short": "Approve and execute the exact retained inactive update",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for apply"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update inactive prepare",
+    "use": "prepare",
+    "short": "Authenticate and retain a candidate without installing it",
+    "flags": [
+      {
+        "name": "candidate-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact version required from the local bundle"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for prepare"
+      },
+      {
+        "name": "qualification-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected local signed bundle; no network fallback"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed historical source bundle; no network fallback"
+      },
+      {
+        "name": "source-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact historical source version, currently v4.10.4"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update inactive prepare\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update inactive prepare\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update inactive prepare\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update inactive prepare\""
+    }
+  },
+  {
+    "path": "syswarden update inactive recover",
+    "use": "recover EXECUTION_SHA256",
+    "short": "Review a witnessed native result before approving terminal recovery",
+    "long": "Review either positively witnessed native completion or an exact historical source fence before any native dispatch. --approve authorizes the separate review. Source restoration restores only the original executable permissions after full source and administrator-state revalidation. APK is never replayed; attempted or ambiguous native execution remains blocked.",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "explicit approval of the separate recovery-review digest"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for recover"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update inactive review",
+    "use": "review PREPARATION_SHA256",
+    "short": "Review retained preparation and produce a separate execution proposal",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for review"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update native",
+    "use": "native",
+    "short": "Review a source-bound native payload update",
+    "long": "Authenticate the installed source and candidate archives for a separately approved DEB transaction. Preserve administrator configuration and the original running protection. Candidate runtime activation requires a later explicit configuration review. For a cooperative syswarden-base RPM, prepare checks the pair against the installed state and reports the first unmet prerequisite. Online RPM execution is blocked. For an inactive cooperative base package on a stopped local QEMU target, see rpm-rescue --help.",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for native"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update native\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native\""
+    }
+  },
+  {
+    "path": "syswarden update native apply",
+    "use": "apply EXECUTION_SHA256",
+    "short": "Execute the exact reviewed native payload transaction",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for apply"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update native prepare",
+    "use": "prepare",
+    "short": "Retain an authenticated source and candidate proposal",
+    "flags": [
+      {
+        "name": "candidate-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed bundle for the candidate; no network fallback"
+      },
+      {
+        "name": "candidate-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact candidate version"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for prepare"
+      },
+      {
+        "name": "mode",
+        "type": "string",
+        "default": "",
+        "usage": "explicit active or inactive source-runtime policy"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed bundle for the exact installed source"
+      },
+      {
+        "name": "source-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact installed source version"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "--mode must explicitly select active or inactive",
+      "1": "unknown command \"arg-1\" for \"syswarden update native prepare\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native prepare\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native prepare\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native prepare\""
+    }
+  },
+  {
+    "path": "syswarden update native recover",
+    "use": "recover EXECUTION_SHA256",
+    "short": "Review a witnessed native result without replaying the package manager",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "explicit approval of the separate recovery-review digest"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for recover"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update native review",
+    "use": "review PREPARATION_SHA256",
+    "short": "Bind the reviewed source preparation to an execution proposal",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for review"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "accepts 1 arg(s), received 0",
+      "1": "the plan requires exactly 64 lowercase hexadecimal SHA-256 characters",
+      "2": "accepts 1 arg(s), received 2",
+      "3": "accepts 1 arg(s), received 3",
+      "4": "accepts 1 arg(s), received 4"
+    }
+  },
+  {
+    "path": "syswarden update native rpm-rescue",
+    "use": "rpm-rescue",
+    "short": "Review a stopped-target RPM rescue scope",
+    "flags": [
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for rpm-rescue"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue\""
+    }
+  },
+  {
+    "path": "syswarden update native rpm-rescue apply",
+    "use": "apply",
+    "short": "Apply the separately approved RPM change on the controller-held stopped target",
+    "flags": [
+      {
+        "name": "approve-execution",
+        "type": "string",
+        "default": "",
+        "usage": "separately approved stopped-scope SHA-256 for execution"
+      },
+      {
+        "name": "approve-ordinary",
+        "type": "string",
+        "default": "",
+        "usage": "approved ordinary machine, package and reboot review SHA-256"
+      },
+      {
+        "name": "candidate-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed candidate bundle"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for apply"
+      },
+      {
+        "name": "review-file",
+        "type": "string",
+        "default": "",
+        "usage": "protected ordinary-boot review"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed source bundle"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue apply\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue apply\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue apply\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue apply\""
+    }
+  },
+  {
+    "path": "syswarden update native rpm-rescue prepare",
+    "use": "prepare",
+    "short": "Print an ordinary-boot review of an inactive base RPM upgrade",
+    "flags": [
+      {
+        "name": "candidate-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed bundle for the candidate base RPM"
+      },
+      {
+        "name": "candidate-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact candidate version"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for prepare"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed bundle for the installed base RPM"
+      },
+      {
+        "name": "source-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact installed source version"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare\""
+    }
+  },
+  {
+    "path": "syswarden update native rpm-rescue verify-return",
+    "use": "verify-return",
+    "short": "Verify the cold RPM return against the original controller and pending receipt",
+    "flags": [
+      {
+        "name": "approve-ordinary",
+        "type": "string",
+        "default": "",
+        "usage": "approved ordinary machine, package and reboot review SHA-256"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "execution",
+        "type": "string",
+        "default": "",
+        "usage": "retained stopped RPM execution SHA-256"
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for verify-return"
+      },
+      {
+        "name": "pending-sha256",
+        "type": "string",
+        "default": "",
+        "usage": "independently retained stopped RPM receipt SHA-256"
+      },
+      {
+        "name": "record-closure",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "Record the verified cold return and close this exact stopped RPM transaction"
+      },
+      {
+        "name": "review-file",
+        "type": "string",
+        "default": "",
+        "usage": "protected ordinary-boot review"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-return\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-return\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-return\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-return\""
+    }
+  },
+  {
+    "path": "syswarden update native rpm-rescue verify-scope",
+    "use": "verify-scope",
+    "short": "Check an explicitly approved ordinary review from the mounted rescue target",
+    "flags": [
+      {
+        "name": "approve",
+        "type": "string",
+        "default": "",
+        "usage": "explicit approval of this machine, package pair and two-reboot scope for verification"
+      },
+      {
+        "name": "candidate-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed candidate bundle"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for verify-scope"
+      },
+      {
+        "name": "review-file",
+        "type": "string",
+        "default": "",
+        "usage": "protected ordinary-boot review"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "protected signed source bundle"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-scope\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-scope\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-scope\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue verify-scope\""
+    }
+  },
+  {
     "path": "syswarden update-feeds",
     "use": "update-feeds",
     "short": "Refresh remote intelligence, validate embedded GeoIP data, and reapply firewall policy",
@@ -2408,6 +4357,66 @@
       "2": "ok",
       "3": "ok",
       "4": "ok"
+    }
+  },
+  {
+    "path": "syswarden verify-deb",
+    "use": "verify-deb",
+    "short": "Verify a sealed Debian archive against its signed release bundle",
+    "long": "Run this independently trusted verifier before a first Debian installation. The caller must retain the same sealed archive descriptor for the package manager. The JSON result identifies the verified bytes. This command performs no installation and grants no manager authorization.",
+    "flags": [
+      {
+        "name": "archive-fd",
+        "type": "int32",
+        "default": "-1",
+        "usage": "Inherited descriptor of the immutable DEB, at least 3"
+      },
+      {
+        "name": "bundle",
+        "type": "string",
+        "default": "",
+        "usage": "Root-owned signed qualification bundle directory"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for verify-deb"
+      },
+      {
+        "name": "opened-fd",
+        "type": "int32",
+        "default": "-1",
+        "usage": "Compare a separately supplied read-only descriptor to the same immutable file object"
+      },
+      {
+        "name": "package",
+        "type": "string",
+        "default": "",
+        "usage": "Native Debian package identity"
+      },
+      {
+        "name": "version",
+        "type": "string",
+        "default": "",
+        "usage": "Signed release version"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden verify-deb\"",
+      "2": "unknown command \"arg-1\" for \"syswarden verify-deb\"",
+      "3": "unknown command \"arg-1\" for \"syswarden verify-deb\"",
+      "4": "unknown command \"arg-1\" for \"syswarden verify-deb\""
     }
   },
   {

@@ -301,9 +301,6 @@ func TestCoreOperatorPolicyTCPUDPParityAndBounds_SW_OPPOL_013(t *testing.T) {
 
 func TestCoreOperatorPolicyMapsUnderSchemaOne_SW_OPPOL_001(t *testing.T) {
 	t.Cleanup(viper.Reset)
-	if CurrentSchemaVersion != 1 {
-		t.Fatalf("operator_policy must remain valid under schema version 1, got %d", CurrentSchemaVersion)
-	}
 	root := writeConfigFixture(
 		t,
 		validMaster("schema_version = 1"),

@@ -96,7 +96,7 @@ the lab:
 
 After the scenarios, the lab stops the fixture and restores `/etc/hosts` and the
 Ubuntu CA store byte for byte. It intentionally does not restore the synthetic
-feed or nftables state and never resumes cron or SysWarden. The same process
+feed or nftables state and never resumes cron or SYSwarden. The same process
 identities must remain stopped and the three systemd units must remain blocked
 by the durable marker.
 

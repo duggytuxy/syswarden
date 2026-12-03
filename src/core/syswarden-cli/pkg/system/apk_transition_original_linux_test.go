@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -19,6 +21,9 @@ func originalRuntimeFixture(t *testing.T, descriptor bool) (string, string, *apk
 	execution := filepath.Join(executionParent, "execution")
 	for _, name := range []string{host, filepath.Join(host, "opt"), filepath.Join(host, "opt/syswarden"), filepath.Join(host, "opt/syswarden/bin"), executionParent, execution} {
 		if err := os.Mkdir(name, 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(name, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 			t.Fatal(err)
 		}
 	}
@@ -33,6 +38,9 @@ func originalRuntimeFixture(t *testing.T, descriptor bool) (string, string, *apk
 		if err := os.WriteFile(filepath.Join(host, "opt/syswarden", name), []byte("original inert "+name+"\n"), mode); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(filepath.Join(host, "opt/syswarden", name), mode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+			t.Fatal(err)
+		}
 	}
 	if descriptor {
 		raw, err := canonicalNativeActivationDescriptor(nativeActivationDescriptorFor(apkTransitionDigest([]byte("original inert bin/syswarden-cli\n")), apkTransitionDigest([]byte("original inert bin/syswarden-core\n"))))
@@ -40,6 +48,9 @@ func originalRuntimeFixture(t *testing.T, descriptor bool) (string, string, *apk
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(host, "opt/syswarden/activation-contract-v1.json"), raw, 0644); err != nil { // #nosec G306 -- fixed temporary descriptor models the public native0644 member
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(host, "opt/syswarden/activation-contract-v1.json"), 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 			t.Fatal(err)
 		}
 	}
@@ -166,12 +177,21 @@ func TestAPKOriginalRuntimeRefusesDriftBeforeRetention(t *testing.T) {
 }
 
 func TestAPKOriginalRuntimeRefusesRetainedMutationAndClosedCustody(t *testing.T) {
-	for _, mutation := range []string{"bytes", "mode", "link", "parent", "execution-link", "ancestor-link", "receipt", "receipt-replacement", "receipt-metadata-aba", "unrelated", "cancel", "close"} {
+	for _, mutation := range []string{"bytes", "mode", "link", "parent", "execution-link", "ancestor-link", "receipt", "receipt-replacement", "receipt-metadata-aba", "reopened-receipt-metadata-aba", "receipt-watch-loss", "unrelated", "cancel", "close"} {
 		t.Run(mutation, func(t *testing.T) {
 			host, execution, proposal, digest := originalRuntimeFixture(t, false)
 			custody, err := retainAPKOriginalPayloadAt(t.Context(), host, execution, proposal, digest)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if mutation == "reopened-receipt-metadata-aba" {
+				if err := custody.Close(); err != nil {
+					t.Fatal(err)
+				}
+				custody, err = reopenAPKOriginalPayloadAt(t.Context(), host, execution, proposal, digest)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			defer custody.Close()
 			path := filepath.Join(execution, "original-runtime/bin/syswarden-tui")
@@ -206,12 +226,14 @@ func TestAPKOriginalRuntimeRefusesRetainedMutationAndClosedCustody(t *testing.T)
 				if err == nil {
 					err = os.WriteFile(path, raw, 0600) // #nosec G703 -- fixed original-runtime.json record inside this test private execution directory is replaced with the same inert bytes
 				}
-			case "receipt-metadata-aba":
+			case "receipt-metadata-aba", "reopened-receipt-metadata-aba":
 				path := filepath.Join(execution, "original-runtime.json")
 				err = os.Chmod(path, 0640) // #nosec G302 -- private temporary receipt deliberately has unsafe group-readable metadata
 				if err == nil {
 					err = os.Chmod(path, 0600)
 				}
+			case "receipt-watch-loss":
+				err = custody.closeReceiptWatch()
 			case "receipt":
 				err = os.WriteFile(filepath.Join(execution, "original-runtime.json"), []byte("changed"), 0600)
 			case "unrelated":
@@ -228,6 +250,9 @@ func TestAPKOriginalRuntimeRefusesRetainedMutationAndClosedCustody(t *testing.T)
 			}
 			if err := custody.RevalidateRetained(ctx); err == nil {
 				t.Fatal("accepted retained mutation")
+			}
+			if strings.HasSuffix(mutation, "metadata-aba") && custody.revalidateRecoveryNames(ctx) == nil {
+				t.Fatal("final recovery read accepted an intermediate change to the original receipt")
 			}
 		})
 	}
@@ -284,5 +309,43 @@ func TestAPKOriginalRuntimeCompleteSnapshotRejectsEarlierLeafDrift(t *testing.T)
 				t.Fatal("accepted mixed-time payload snapshot")
 			}
 		})
+	}
+}
+
+// Umask is process-wide, so isolate this production constructor regression.
+func TestAPKOriginalRuntimeRetainsExactModesWithPrivateUmask(t *testing.T) {
+	if os.Getenv("SYSWARDEN_APK_ORIGINAL_UMASK_CHILD") != "1" {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command(executable, "-test.run=^TestAPKOriginalRuntimeRetainsExactModesWithPrivateUmask$") // #nosec G204 -- current test binary and fixed isolated regression
+		command.Env = append(os.Environ(), "SYSWARDEN_APK_ORIGINAL_UMASK_CHILD=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("private umask regression: %v: %s", err, output)
+		}
+		return
+	}
+	host, execution, proposal, digest := originalRuntimeFixture(t, true)
+	syscall.Umask(0077)
+	custody, err := retainAPKOriginalPayloadAt(t.Context(), host, execution, proposal, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custody.Close()
+	if err := custody.RevalidateSource(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := custody.RevalidateRetained(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]os.FileMode{"original-runtime": 0750, "original-runtime/bin": 0750, "original-runtime/bin/syswarden-cli": 0750, "original-runtime/signatures.json": 0640, "original-runtime/activation-contract-v1.json": 0644} {
+		info, err := os.Lstat(filepath.Join(execution, name))
+		if err != nil || info.Mode().Perm() != mode {
+			t.Fatalf("retained exact mode %s: %v, %v", name, info, err)
+		}
+	}
+	if _, err := retainAPKOriginalPayloadAt(t.Context(), host, execution, proposal, digest); err == nil {
+		t.Fatal("existing retention tree was repaired or reused")
 	}
 }

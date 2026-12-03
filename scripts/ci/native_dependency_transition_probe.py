@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in inert DEB/RPM dependency transitions in disposable rootless containers.
 
-This laboratory is not SysWarden lifecycle acceptance. Only synthetic local RPM
+This laboratory is not SYSwarden lifecycle acceptance. Only synthetic local RPM
 fixtures permit --nogpgcheck; no product updater command accepts that option.
 Existing exact Linux AMD64 images are required. No network or host mounts are requested.
 Engine-default mounts are not attested; subprocess output has no byte cap.

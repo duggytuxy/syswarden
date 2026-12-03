@@ -99,7 +99,7 @@ func TestConfigValidateCommandReportsCurrentSchema_SW_CFG_002(t *testing.T) {
 	if err := configValidateCmd.RunE(configValidateCmd, nil); err != nil {
 		t.Fatalf("config validate error = %v", err)
 	}
-	if !strings.Contains(output.String(), "Configuration is valid (schema: 1).") {
+	if !strings.Contains(output.String(), "Configuration is valid (schema: 2).") {
 		t.Fatalf("config validate output = %q", output.String())
 	}
 }

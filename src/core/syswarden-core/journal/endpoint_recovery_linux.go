@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
+	"syswarden-core/internal/changeguard"
 )
 
 var ErrEndpointRecoveryApproval = errors.New("endpoint recovery requires independent ownership, quiescence, exact-plan authorization and audit")
@@ -72,17 +75,18 @@ type EndpointRecoveryResult struct {
 }
 
 type endpointRecoveryDocument struct {
-	Schema       string               `json:"schema"`
-	Operation    string               `json:"operation"`
-	RecordSHA256 string               `json:"record_sha256"`
-	Record       json.RawMessage      `json:"record"`
-	Directory    recoveryResource     `json:"directory"`
-	Socket       recoveryResource     `json:"socket"`
-	RecordFile   recoveryResource     `json:"record_file"`
-	Pin          *endpointRecoveryPin `json:"pin,omitempty"`
-	UID          string               `json:"actor_uid"`
-	GID          string               `json:"actor_gid"`
-	PID          string               `json:"actor_pid"`
+	Schema         string               `json:"schema"`
+	Operation      string               `json:"operation"`
+	RecordSHA256   string               `json:"record_sha256"`
+	Record         json.RawMessage      `json:"record"`
+	Directory      recoveryResource     `json:"directory"`
+	Socket         recoveryResource     `json:"socket"`
+	RecordFile     recoveryResource     `json:"record_file"`
+	SiblingsSHA256 string               `json:"siblings_sha256,omitempty"`
+	Pin            *endpointRecoveryPin `json:"pin,omitempty"`
+	UID            string               `json:"actor_uid"`
+	GID            string               `json:"actor_gid"`
+	PID            string               `json:"actor_pid"`
 }
 
 type endpointRecoveryPin struct {
@@ -95,6 +99,7 @@ type endpointRecoveryPin struct {
 // that method belongs exclusively to a live creator's lifecycle.
 type endpointRecoveryLease struct {
 	s        authoritySocket
+	changes  *changeguard.Guard
 	config   EndpointRecoveryConfig
 	peer     unix.Ucred
 	last     time.Time
@@ -102,7 +107,7 @@ type endpointRecoveryLease struct {
 }
 
 func (l *endpointRecoveryLease) close() error {
-	err := l.s.pin.close()
+	err := errors.Join(l.s.pin.close(), l.changes.Close())
 	if l.s.recordFile != nil {
 		err = errors.Join(err, l.s.recordFile.Close())
 	}
@@ -147,6 +152,13 @@ func openEndpointRecovery(c EndpointRecoveryConfig) (_ *endpointRecoveryLease, e
 	}
 	s := &l.s
 	s.directory = os.NewFile(uintptr(fd), "endpoint-recovery-directory")
+	l.changes, err = changeguard.New()
+	if err == nil {
+		err = l.changes.Watch(s.directory, unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_FROM|unix.IN_MOVED_TO|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF|unix.IN_ATTRIB|unix.IN_MODIFY)
+	}
+	if err != nil {
+		return nil, errors.Join(ErrAuthorityEndpoint, err)
+	}
 	s.dirStamp, err = authoritySocketDirectory(s.directory, c.GroupID)
 	if err != nil {
 		return nil, err
@@ -225,7 +237,57 @@ func (l *endpointRecoveryLease) attest() error {
 	if !errors.Is(err, unix.ECONNREFUSED) || closeErr != nil {
 		return errors.Join(ErrAuthorityEndpoint, err, closeErr)
 	}
-	return l.s.attestLocked()
+	if err = l.s.attestLocked(); err != nil {
+		return err
+	}
+	return l.checkChanges()
+}
+
+func (l *endpointRecoveryLease) checkChanges() error {
+	if err := l.changes.Check(); err != nil {
+		return errors.Join(ErrAuthorityEndpoint, err)
+	}
+	return nil
+}
+
+// Bind persistent siblings between independent reviews. A fresh open description
+// starts at offset zero on every plan and never follows the siblings themselves.
+func (l *endpointRecoveryLease) siblingDigest() (_ string, err error) {
+	fd, err := unix.Openat(int(l.s.directory.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	dir := os.NewFile(uintptr(fd), "endpoint-recovery-inventory")
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	const maxEntries = 4096
+	names, err := dir.Readdirnames(maxEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) || len(names) > maxEntries {
+		return "", errors.Join(ErrAuthorityEndpoint, err)
+	}
+	sort.Strings(names)
+	type entry struct {
+		Name          []byte
+		Device, Inode uint64
+	}
+	var siblings []entry
+	for _, name := range names {
+		if name == AuthoritySocketName || name == AuthorityEndpointRecordName {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return "", errors.Join(ErrAuthorityEndpoint, err)
+		}
+		siblings = append(siblings, entry{Name: []byte(name), Device: st.Dev, Inode: st.Ino})
+	}
+	if len(siblings) == 0 {
+		return "", nil
+	}
+	data, err := json.Marshal(siblings)
+	if err != nil {
+		return "", err
+	}
+	return recoveryDigest(data), nil
 }
 
 func (l *endpointRecoveryLease) plan() (EndpointRecoveryPlan, error) {
@@ -244,11 +306,18 @@ func (l *endpointRecoveryLease) plan() (EndpointRecoveryPlan, error) {
 		}
 		pin = &endpointRecoveryPin{Directory: bindRecoveryResource(st), File: bindRecoveryResource(p.stamp), SHA256: recoveryDigest(p.data)}
 	}
+	siblings, err := l.siblingDigest()
+	if err != nil {
+		return EndpointRecoveryPlan{}, err
+	}
+	if err = l.checkChanges(); err != nil {
+		return EndpointRecoveryPlan{}, err
+	}
 	data, err := json.Marshal(endpointRecoveryDocument{
 		Schema: "syswarden.authority-endpoint-recovery.v1", Operation: "retire-stale-endpoint",
 		RecordSHA256: l.config.ExpectedRecordSHA256, Record: l.s.record,
 		Directory: bindRecoveryResource(dir), Socket: bindRecoveryResource(l.s.entry), RecordFile: bindRecoveryResource(l.s.recordStamp),
-		Pin: pin,
+		Pin: pin, SiblingsSHA256: siblings,
 		UID: strconv.FormatUint(uint64(l.peer.Uid), 10), GID: strconv.FormatUint(uint64(l.peer.Gid), 10), PID: strconv.FormatInt(int64(l.peer.Pid), 10),
 	})
 	if err != nil {
@@ -346,6 +415,9 @@ func applyEndpointRecovery(c EndpointRecoveryConfig, approved string, ops endpoi
 		return result, err
 	}
 	fd := int(l.s.directory.Fd())
+	if err = l.checkChanges(); err != nil {
+		return result, err
+	}
 	mutated = true // Once attempted, an I/O error must not imply a known outcome.
 	if err = ops.unlink(fd, AuthoritySocketName, 0); err != nil {
 		return result, err

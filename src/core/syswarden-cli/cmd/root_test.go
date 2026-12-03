@@ -21,9 +21,11 @@ func TestTopLevelCommandContract(t *testing.T) {
 		"list",
 		"manual",
 		"migrate-config",
+		"prepare-apk-removal",
 		"recover-removal",
 		"recover-wireguard",
 		"reload",
+		"repair",
 		"revoke-ssh",
 		"runtime-unblock",
 		"ssh-policy",
@@ -33,6 +35,7 @@ func TestTopLevelCommandContract(t *testing.T) {
 		"unwhitelist",
 		"update",
 		"update-feeds",
+		"verify-deb",
 		"whitelist",
 		"whitelist-infra",
 	}
@@ -153,6 +156,7 @@ func TestRootPersistentConfigFlagContract(t *testing.T) {
 	flag := rootCmd.PersistentFlags().Lookup("config")
 	if flag == nil {
 		t.Fatal("persistent --config flag is missing")
+		return
 	}
 	// SW-CFG-002: retain the legacy path during the documented migration window.
 	if flag.DefValue != "/opt/syswarden/syswarden-auto.conf" {

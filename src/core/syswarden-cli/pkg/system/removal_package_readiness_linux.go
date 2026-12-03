@@ -3,8 +3,10 @@
 package system
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +18,10 @@ import (
 // package payload or directory contents; the native manager retains its own
 // package integrity and payload removal responsibilities.
 func AttestRuntimeRetirementBeforeNativeErase() error {
-	if _, err := attestAPKLauncherRetirement(); err != nil {
+	if err := attestSSHPolicyRemovalComplete(); err != nil {
+		return err
+	}
+	if err := AttestRuntimeSocketAbsentForPackageRemoval(); err != nil {
 		return err
 	}
 	if err := RequireRemovalTombstone(); err != nil {
@@ -29,8 +34,21 @@ func AttestRuntimeRetirementBeforeNativeErase() error {
 	if err != nil {
 		return err
 	}
+	history, err := currentDebPrermHistory()
+	if err != nil {
+		return err
+	}
 	for _, path := range hostRemovalMountRoots {
-		if err := attestRuntimeRetirementRootWithRetention(path, path, 0, 0, nil, retained); err != nil {
+		if err := attestRuntimeRetirementRootWithPayload(path, path, 0, 0, nil, retained, standalonePayloadDigests, history); err != nil {
+			return err
+		}
+	}
+	apkLaunchers, err := inspectAPKLauncherRetirement(true)
+	if err != nil {
+		return err
+	}
+	if !apkLaunchers {
+		if err := preflightPackagedLauncherPaths("/", 0, 0); err != nil {
 			return err
 		}
 	}
@@ -44,7 +62,9 @@ func AttestRuntimeRetirementBeforeNativeErase() error {
 func packageRetirementChildren(path string) ([]string, []string) {
 	switch path {
 	case "/opt/syswarden":
-		return []string{"bin"}, []string{"signatures.json"}
+		// The descriptor is native payload, independently bound below before
+		// this inventory check can admit it. It is not runtime residue.
+		return []string{"bin"}, []string{"signatures.json", filepath.Base(nativeActivationDescriptorPath)}
 	case "/opt/syswarden/bin":
 		return nil, []string{"syswarden-cli", "syswarden-core", "syswarden-tui"}
 	case "/etc/syswarden":
@@ -67,6 +87,10 @@ func attestRuntimeRetirementRoot(path, logicalPath string, uid, gid uint32, afte
 }
 
 func attestRuntimeRetirementRootWithRetention(path, logicalPath string, uid, gid uint32, afterInventory func(), retained map[string]bool) error {
+	return attestRuntimeRetirementRootWithPayload(path, logicalPath, uid, gid, afterInventory, retained, standalonePayloadDigests)
+}
+
+func attestRuntimeRetirementRootWithPayload(path, logicalPath string, uid, gid uint32, afterInventory func(), retained map[string]bool, expectedPayload func() (map[string]string, error), history ...*debHistoryPlan) (result error) {
 	tree, err := openPinnedSharedRemovalTree(path, uid, gid, uid, sharedRemovalRaceHooks{})
 	if err != nil {
 		return err
@@ -76,34 +100,56 @@ func attestRuntimeRetirementRootWithRetention(path, logicalPath string, uid, gid
 		return nil
 	}
 	bindings := make(map[string]removalArtifactIdentity)
-	if err := attestRuntimeRetirementTreeWithRetention(tree, logicalPath, uid, gid, bindings, retained); err != nil {
+	var pins removalInventoryPins
+	defer func() { result = errors.Join(result, pins.close()) }()
+	if err := attestRuntimeRetirementTreeWithRetention(tree, logicalPath, uid, gid, bindings, retained, &pins, history...); err != nil {
 		return err
+	}
+	var payload *retainedDirectorySnapshot
+	if _, present := bindings["/"+nativeActivationDescriptorPath]; present {
+		if expectedPayload == nil {
+			return errors.New("native removal descriptor requires compiled payload bindings")
+		}
+		expected, err := expectedPayload()
+		if err != nil {
+			return err
+		}
+		// The original inventory keeps these inodes allocated through the
+		// byte checks and final walk. Its membership selects the obligation.
+		var flat *debHistoryOriginal
+		if _, ok := bindings[debHistoricalBackup]; ok && len(history) == 1 && history[0] != nil {
+			flat = &history[0].Files[7]
+		}
+		observed, err := inspectBoundPayloadWithHistorical(context.Background(), &pinnedServiceDirectory{root: tree.root}, expected, false, flat)
+		if err != nil {
+			return err
+		}
+		payload = &observed
 	}
 	if afterInventory != nil {
 		afterInventory()
 	}
-	// Keep every directory and entry identity, including nested directories.
-	// A change in a child directory need not change its parent's timestamps.
-	for candidate, expected := range bindings {
-		relative, err := filepath.Rel(logicalPath, candidate)
-		if err != nil {
-			return err
-		}
-		current, err := tree.root.Lstat(relative)
-		identity, identityErr := exactRemovalArtifactIdentity(current)
-		if err != nil || identityErr != nil || identity != expected {
-			return fmt.Errorf("package retirement inventory changed before completion: %q", candidate)
-		}
+	// Repeat the bounded walk so new and missing children are both visible,
+	// even when a nested directory keeps the same size and timestamps.
+	confirmed := make(map[string]removalArtifactIdentity)
+	if err := attestRuntimeRetirementTreeWithRetention(tree, logicalPath, uid, gid, confirmed, retained, nil, history...); err != nil {
+		return err
+	}
+	if !maps.Equal(bindings, confirmed) {
+		return fmt.Errorf("package retirement inventory changed before completion: %q", logicalPath)
 	}
 	current, err := tree.parent.root.Lstat(tree.name)
 	identity, identityErr := exactRemovalArtifactIdentity(current)
 	if err != nil || identityErr != nil || identity != tree.identity {
 		return fmt.Errorf("package retirement root changed before completion: %q", logicalPath)
 	}
+	if payload != nil {
+		return attestBoundPayloadLeaves(tree.root, *payload)
+	}
 	return nil
 }
 
-func attestRuntimeRetirementTreeWithRetention(tree *pinnedSharedRemovalTree, path string, uid, gid uint32, bindings map[string]removalArtifactIdentity, retained map[string]bool) error {
+func attestRuntimeRetirementTreeWithRetention(tree *pinnedSharedRemovalTree, path string, uid, gid uint32, bindings map[string]removalArtifactIdentity, retained map[string]bool, pins *removalInventoryPins, history ...*debHistoryPlan) error {
 	bindings[path] = tree.identity
 	entries, err := readBoundedSharedRemovalEntries(tree.root)
 	if err != nil {
@@ -113,7 +159,18 @@ func attestRuntimeRetirementTreeWithRetention(tree *pinnedSharedRemovalTree, pat
 	for _, entry := range entries {
 		name := entry.Name()
 		candidate := filepath.Join(path, name)
-		if !slices.Contains(directories, name) && !slices.Contains(payload, name) && !isRetainedOperatorConfiguration(candidate, retained) {
+		historicalFlat := candidate == debHistoricalBackup && len(history) == 1 && history[0] != nil
+		if historicalFlat {
+			holder := &pinnedServiceDirectory{root: tree.root}
+			original, err := debHistoryFileAt(holder, name, history[0].Files[7])
+			if err != nil {
+				return err
+			}
+			if err := original.Close(); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(directories, name) && !slices.Contains(payload, name) && !isRetainedOperatorConfiguration(candidate, retained) && !historicalFlat {
 			if candidate == haRetentionDirectory {
 				return fmt.Errorf("unretired HA state remains at %q; preserve the CLI and removal barrier; review exclusive private archival with 'sudo syswarden recover-removal --retain-ha-state' before retrying removal", candidate)
 			}
@@ -135,6 +192,12 @@ func attestRuntimeRetirementTreeWithRetention(tree *pinnedSharedRemovalTree, pat
 			return errors.Join(fmt.Errorf("unsafe package retirement entry %q", candidate), identityErr)
 		}
 		bindings[candidate] = identity
+		if err := pins.hold(tree.root, name, identity); err != nil {
+			return err
+		}
+		if isSSHOperatorConfiguration(candidate) && before.Mode().Perm() != 0600 {
+			return fmt.Errorf("SSH operator configuration requires private permissions: %q", candidate)
+		}
 		if isRetainedOperatorConfiguration(candidate, retained) &&
 			before.Mode().Perm() != 0600 && before.Mode().Perm() != 0640 {
 			return fmt.Errorf("retained operator configuration has unsafe permissions: %q", candidate)
@@ -155,7 +218,7 @@ func attestRuntimeRetirementTreeWithRetention(tree *pinnedSharedRemovalTree, pat
 			}
 			// The parent descriptor is borrowed only for this recursive check.
 			nested := &pinnedSharedRemovalTree{parent: &pinnedServiceDirectory{root: tree.root}, root: child, name: name, identity: identity}
-			err = attestRuntimeRetirementTreeWithRetention(nested, candidate, uid, gid, bindings, retained)
+			err = attestRuntimeRetirementTreeWithRetention(nested, candidate, uid, gid, bindings, retained, pins, history...)
 			closeErr := child.Close()
 			if err != nil || closeErr != nil {
 				return errors.Join(err, closeErr)

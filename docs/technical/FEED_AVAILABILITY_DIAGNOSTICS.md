@@ -2,7 +2,7 @@
 
 Applies to: published v4.10.4 after signed native testing, protected Patch IVV
 and independent public asset verification. The
-[publication record](../releases/v4.10.4/README.md) defines the accepted scope.
+[publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.4/README.md) defines the accepted scope.
 
 Older installers displayed a generic mirror latency check before downloading
 network intelligence. That check sent an HTTP HEAD request to provider root

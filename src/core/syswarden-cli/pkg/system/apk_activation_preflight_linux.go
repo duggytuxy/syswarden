@@ -27,13 +27,8 @@ func preflightAPKConfigurationActivationAt(ctx context.Context, host string) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, location := range []struct{ parent, name string }{
-		{strings.TrimPrefix(apkTransitionRoot, "/"), "active-hook"},
-		{apkTransitionGateDirectory, apkTransitionGateName},
-	} {
-		if err := refuseAPKActivationGate(filepath.Join(host, location.parent), location.name); err != nil {
-			return err
-		}
+	if err := preflightAPKActivationExclusionsAt(ctx, host); err != nil {
+		return err
 	}
 	// Finalization publishes execution lineage before retiring either hook.
 	// Its independent reader requires the positive post-Close proof. Thus a
@@ -49,8 +44,25 @@ func preflightAPKConfigurationActivationAt(ctx context.Context, host string) err
 	if err := closeAPKExecutionDirectory(directory); err != nil {
 		return err
 	}
-	if err := preflightAPKLauncherRemovalAt(ctx, host); err != nil {
+	if err := preflightAPKLauncherActivationAt(ctx, host); err != nil {
 		return errors.Join(errors.New("APK lifecycle must be resolved before configuration activation"), err)
+	}
+	// The inner observer repeats exclusions while target custody remains open,
+	// before its final cheap target/parent sweep. No long reads follow it here.
+	return ctx.Err()
+}
+
+func preflightAPKActivationExclusionsAt(ctx context.Context, host string) error {
+	for _, location := range []struct{ parent, name string }{
+		{strings.TrimPrefix(apkTransitionRoot, "/"), "active-hook"},
+		{apkTransitionGateDirectory, apkTransitionGateName},
+	} {
+		if err := refuseAPKActivationGate(filepath.Join(host, location.parent), location.name); err != nil {
+			return err
+		}
+	}
+	if err := preflightAPKHistoricalRestorationAt(ctx, host); err != nil {
+		return err
 	}
 	return ctx.Err()
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"syswarden-cli/config"
 
 	_ "embed"
 )
@@ -30,21 +30,10 @@ const (
 	packageFormatRPM                  = "rpm"
 	packageFormatAPK                  = "apk"
 	aptDPkgLockTimeoutOption          = "DPkg::Lock::Timeout=300"
-	releaseTrustRootsSchema           = "syswarden-release-trust-roots/v1"
 )
 
 //go:embed release_trust_roots.json
 var embeddedReleaseTrustRoots []byte
-
-type releaseTrustRootSet struct {
-	Schema string             `json:"schema"`
-	Keys   []releaseTrustRoot `json:"keys"`
-}
-
-type releaseTrustRoot struct {
-	ID        string `json:"id"`
-	PublicKey string `json:"public_key"`
-}
 
 type updateManifest struct {
 	Schema           string           `json:"schema"`
@@ -83,49 +72,7 @@ type releaseVersion struct {
 // compiled into the updater. Any missing or malformed identity fails closed
 // before package bytes are downloaded or installed.
 func embeddedTrustedReleaseKeys() (map[string]ed25519.PublicKey, error) {
-	decoder := json.NewDecoder(bytes.NewReader(embeddedReleaseTrustRoots))
-	decoder.DisallowUnknownFields()
-	var roots releaseTrustRootSet
-	if err := decoder.Decode(&roots); err != nil {
-		return nil, fmt.Errorf("decode embedded release trust roots: %w", err)
-	}
-	if err := requireJSONEOF(decoder); err != nil {
-		return nil, fmt.Errorf("decode embedded release trust roots: %w", err)
-	}
-	canonical, err := json.Marshal(&roots)
-	if err != nil {
-		return nil, fmt.Errorf("encode embedded release trust roots: %w", err)
-	}
-	canonical = append(canonical, '\n')
-	if !bytes.Equal(canonical, embeddedReleaseTrustRoots) {
-		return nil, errors.New("embedded release trust roots are not canonical JSON")
-	}
-	if roots.Schema != releaseTrustRootsSchema {
-		return nil, fmt.Errorf("unsupported embedded release trust-root schema %q", roots.Schema)
-	}
-	keys := make(map[string]ed25519.PublicKey, len(roots.Keys))
-	previousID := ""
-	for _, root := range roots.Keys {
-		if !validKeyID(root.ID) {
-			return nil, fmt.Errorf("embedded release key ID %q is invalid", root.ID)
-		}
-		if previousID != "" && root.ID <= previousID {
-			return nil, errors.New("embedded release keys must have unique, sorted IDs")
-		}
-		decoded, err := base64.StdEncoding.Strict().DecodeString(root.PublicKey)
-		if err != nil {
-			return nil, fmt.Errorf("decode embedded release key %q: %w", root.ID, err)
-		}
-		if len(decoded) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("embedded release key %q has length %d, want %d", root.ID, len(decoded), ed25519.PublicKeySize)
-		}
-		if base64.StdEncoding.EncodeToString(decoded) != root.PublicKey {
-			return nil, fmt.Errorf("embedded release key %q is not canonical base64", root.ID)
-		}
-		keys[root.ID] = ed25519.PublicKey(bytes.Clone(decoded))
-		previousID = root.ID
-	}
-	return keys, nil
+	return config.DecodeReleaseTrustRoots(embeddedReleaseTrustRoots)
 }
 
 func parseLatestRelease(data []byte) (string, error) {
@@ -143,25 +90,25 @@ func parseLatestRelease(data []byte) (string, error) {
 
 func parseReleaseVersion(raw string) (releaseVersion, error) {
 	if len(raw) < len("v1.00.0") || raw[0] != 'v' {
-		return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+		return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	parts := strings.Split(raw[1:], ".")
 	if len(parts) != 3 || parts[0] == "" || len(parts[1]) != 2 || parts[2] == "" {
-		return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+		return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	if (len(parts[0]) > 1 && parts[0][0] == '0') || (len(parts[2]) > 1 && parts[2][0] == '0') {
-		return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+		return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	values := make([]int64, len(parts))
 	for index, part := range parts {
 		for _, character := range part {
 			if character < '0' || character > '9' {
-				return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+				return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 			}
 		}
 		value, err := strconv.ParseInt(part, 10, 31)
 		if err != nil {
-			return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q: %w", raw, err)
+			return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q: %w", raw, err)
 		}
 		values[index] = value
 	}
@@ -206,12 +153,8 @@ func verifySignedManifest(
 	if len(publicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("trusted key %q has invalid length", manifest.KeyID)
 	}
-	signature, err := parseCanonicalSignature(signatureBytes)
-	if err != nil {
+	if err := config.VerifyNativeReleaseSignature(manifestBytes, signatureBytes, publicKey); err != nil {
 		return nil, err
-	}
-	if !ed25519.Verify(publicKey, manifestBytes, signature) {
-		return nil, errors.New("Ed25519 manifest signature is invalid")
 	}
 	if err := manifest.validate(); err != nil {
 		return nil, err
@@ -264,27 +207,6 @@ func requireJSONEOF(decoder *json.Decoder) error {
 	return nil
 }
 
-func parseCanonicalSignature(data []byte) ([]byte, error) {
-	if len(data) == 0 || len(data) > maxSignatureAssetBytes || data[len(data)-1] != '\n' {
-		return nil, errors.New("manifest signature asset is not canonical base64")
-	}
-	encoded := string(data[:len(data)-1])
-	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil {
-		return nil, fmt.Errorf("decode manifest signature: %w", err)
-	}
-	if len(decoded) != ed25519.SignatureSize {
-		return nil, fmt.Errorf("manifest signature length is %d, want %d", len(decoded), ed25519.SignatureSize)
-	}
-	if base64.StdEncoding.EncodeToString(decoded)+"\n" != string(data) {
-		return nil, errors.New("manifest signature asset is not canonical base64")
-	}
-	return decoded, nil
-}
-
-// manifestSchemaForVersion makes the dependency-retaining updater a requirement
-// for v5 and later. Legacy verifiers reject v3 before downloading package bytes.
-// The fixed asset locator is retained so an old updater sees an explicit refusal.
 func manifestSchemaForVersion(version string) (string, error) {
 	parsed, err := parseReleaseVersion(version)
 	if err != nil {
@@ -396,13 +318,17 @@ func detectPackageTarget(
 	identity nativeUpdateIdentity,
 	lookPath func(string) (string, error),
 ) (packageTarget, error) {
+	return detectPackageTargetForMode(goos, goarch, version, identity, lookPath, nativeUpdateStandard)
+}
+
+func detectPackageTargetForMode(goos, goarch, version string, identity nativeUpdateIdentity, lookPath func(string) (string, error), mode nativeUpdateMode) (packageTarget, error) {
 	if goos != "linux" {
 		return packageTarget{}, fmt.Errorf("in-place updater does not support operating system %q", goos)
 	}
 	if goarch != "amd64" {
 		return packageTarget{}, fmt.Errorf("in-place updater does not support architecture %q", goarch)
 	}
-	if err := identity.validate(); err != nil {
+	if err := identity.validateFor(mode); err != nil {
 		return packageTarget{}, err
 	}
 	if lookPath == nil {

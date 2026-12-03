@@ -199,8 +199,14 @@ func apkTransitionFixtureForName(t *testing.T, selected string) (authenticatedAP
 		if err := os.WriteFile(filepath.Join(host, "opt/syswarden/bin", name), []byte("original inert "+name+" bytes\n"), 0750); err != nil { // #nosec G306 -- fixed temporary inert runtime files model required executable0750 metadata
 			t.Fatal(err)
 		}
+		if err := os.Chmod(filepath.Join(host, "opt/syswarden/bin", name), 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(host, "opt/syswarden/signatures.json"), []byte("{}\n"), 0640); err != nil { // #nosec G306 -- fixed temporary signatures fixture models native0640 payload metadata
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(host, "opt/syswarden/signatures.json"), 0640); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	if err := os.Symlink("/opt/administrator-tool", filepath.Join(host, "usr/local/bin/syswarden-tui")); err != nil {

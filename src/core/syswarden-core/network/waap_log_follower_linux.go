@@ -33,16 +33,17 @@ const (
 // opens the final component with O_NOFOLLOW. A pathname is never reopened by
 // os.Open, including after rotation.
 type secureWAAPLogFollower struct {
-	path         string
-	dirFD        int
-	name         string
-	file         *os.File
-	reader       *bufio.Reader
-	identity     unix.Stat_t
-	offset       int64
-	pollInterval time.Duration
-	expectedUID  int64
-	producerUID  *uint32
+	path              string
+	dirFD             int
+	name              string
+	file              *os.File
+	reader            *bufio.Reader
+	identity          unix.Stat_t
+	offset            int64
+	pollInterval      time.Duration
+	expectedUID       int64
+	producerUID       *uint32
+	lastRecordTrusted bool
 }
 
 func newSecureWAAPLogFollower(path string, startAtEnd bool) (*secureWAAPLogFollower, error) {
@@ -129,7 +130,9 @@ func (f *secureWAAPLogFollower) Next(ctx context.Context) (string, error) {
 		ctx = context.Background()
 	}
 
+	f.lastRecordTrusted = false
 	var pending strings.Builder
+	pendingTrusted := true
 	for {
 		select {
 		case <-ctx.Done():
@@ -140,7 +143,14 @@ func (f *secureWAAPLogFollower) Next(ctx context.Context) (string, error) {
 			return "", err
 		}
 
+		trustedBefore := f.hasOriginalProducerAuthority()
 		chunk, readErr := f.reader.ReadSlice('\n')
+		if err := f.attestOpenFile(); err != nil {
+			return "", err
+		}
+		if len(chunk) > 0 {
+			pendingTrusted = pendingTrusted && trustedBefore && f.hasOriginalProducerAuthority()
+		}
 		f.offset += int64(len(chunk))
 		if pending.Len()+len(chunk) > maxWAAPLogLineBytes {
 			return "", fmt.Errorf("WAAP log %q contains a line larger than %d bytes", f.path, maxWAAPLogLineBytes)
@@ -149,6 +159,7 @@ func (f *secureWAAPLogFollower) Next(ctx context.Context) (string, error) {
 
 		switch {
 		case readErr == nil:
+			f.lastRecordTrusted = pendingTrusted
 			return strings.TrimSuffix(strings.TrimSuffix(pending.String(), "\n"), "\r"), nil
 		case errors.Is(readErr, bufio.ErrBufferFull):
 			continue
@@ -163,11 +174,13 @@ func (f *secureWAAPLogFollower) Next(ctx context.Context) (string, error) {
 		switch refresh {
 		case waapLogRotated:
 			if pending.Len() > 0 {
+				f.lastRecordTrusted = pendingTrusted
 				return strings.TrimSuffix(pending.String(), "\r"), nil
 			}
 			continue
 		case waapLogTruncated:
 			pending.Reset()
+			pendingTrusted = true
 			continue
 		}
 
@@ -184,6 +197,17 @@ func (f *secureWAAPLogFollower) Next(ctx context.Context) (string, error) {
 		case <-timer.C:
 		}
 	}
+}
+
+// Authority travels with the inode that supplied this record, including a
+// partial final line from a rotated file. Root-owned aggregate logs do not
+// establish the identity of the application that wrote the original message.
+func (f *secureWAAPLogFollower) hasOriginalProducerAuthority() bool {
+	if f.producerUID == nil || *f.producerUID == 0 || *f.producerUID == 65534 || *f.producerUID == ^uint32(0) {
+		return false
+	}
+	var opened unix.Stat_t
+	return unix.Fstat(int(f.file.Fd()), &opened) == nil && sameWAAPLogIdentity(opened, f.identity) && opened.Uid == *f.producerUID && f.access().ValidateFile(opened, true) == nil
 }
 
 func (f *secureWAAPLogFollower) attestOpenFile() error {

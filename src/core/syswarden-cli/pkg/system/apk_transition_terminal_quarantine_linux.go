@@ -10,13 +10,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syswarden-cli/config"
 )
 
 // Only independent terminal reconstruction can mint this observation. It does
 // not authorize deletion, native replay, restoration or a pretransaction hook.
 type apkTerminalGateQuarantine struct {
-	host  string
-	entry apkTransitionHostEntry
+	marker *config.APKHookMarkerBinding
+	host   string
+	entry  apkTransitionHostEntry
 }
 
 func (authority *apkTerminalAuthority) inspectGateQuarantine(ctx context.Context) (_ *apkTerminalGateQuarantine, result error) {
@@ -82,6 +84,46 @@ func (authority *apkTerminalAuthority) inspectGateQuarantine(ctx context.Context
 	}
 	if err := attestRetainedDirectoryParent(path, directory, false); err != nil {
 		return nil, err
+	}
+	if authority.plan.HookDirectoryOrigin != nil {
+		_, err := retain(config.APKHookDirectoryMarkerRecord, 4096)
+		if errors.Is(err, os.ErrNotExist) {
+			actual, err := readAPKNativeHook(directory.root, apkTransitionGateName)
+			if err != nil || !reflect.DeepEqual(actual, record.Original) {
+				return nil, errors.Join(errors.New("APK marker intent is missing after public gate retirement"), err)
+			}
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		binding, err := config.ReadAPKHookMarkerBinding(authority.directory.root, authority.digest, authority.database.proposal.Lock.UID, authority.database.proposal.Lock.GID)
+		if err != nil {
+			return nil, err
+		}
+		var observed *apkTerminalGateQuarantine
+		for _, name := range []string{record.Quarantine, binding.Name()} {
+			entry, err := readAPKObservedMarkerEntry(binding, directory.root, ".", name)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if observed != nil {
+				return nil, errors.New("APK marker has competing quarantine and terminal names")
+			}
+			observed = &apkTerminalGateQuarantine{host: authority.host, entry: entry, marker: binding}
+		}
+		if observed == nil {
+			actual, err := readAPKNativeHook(directory.root, apkTransitionGateName)
+			if err != nil || !reflect.DeepEqual(actual, record.Original) {
+				return nil, errors.Join(errors.New("original APK gate and marker are absent or changed"), err)
+			}
+		} else if _, err := directory.root.Lstat(apkTransitionGateName); !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.Join(errors.New("APK marker conflicts with its public gate"), err)
+		}
+		return observed, nil
 	}
 	observed, err := readAPKNativeHook(directory.root, record.Quarantine)
 	if errors.Is(err, os.ErrNotExist) {

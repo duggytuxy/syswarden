@@ -254,7 +254,11 @@ func TestSSHStartupSystemBusEndpointProtection(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before, err := readSSHSystemBusEndpoint(f.root, uid)
+			var socket *os.File
+			before, err := inspectSSHBusSocket(f.root, uid, false, &socket)
+			if socket != nil {
+				t.Cleanup(func() { _ = socket.Close() })
+			}
 			if scenario != "public-socket" && scenario != "replacement" {
 				if err == nil {
 					t.Fatal("accepted untrusted bus endpoint")

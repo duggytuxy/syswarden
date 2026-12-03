@@ -365,7 +365,7 @@ func removeRsyslogArtifactProvenanceInDirectoryUsing(
 			uid,
 			gid,
 			exactContentExpectation(
-				"SysWarden rsyslog provenance registry",
+				"SYSwarden rsyslog provenance registry",
 				rsyslogProvenanceName,
 				content,
 				0600,

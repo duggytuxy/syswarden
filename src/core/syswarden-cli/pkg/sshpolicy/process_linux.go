@@ -143,6 +143,7 @@ type sshProcessBinding struct {
 	root             *os.File
 	verifier         *os.File
 	requireSameMount bool
+	imageCustody     *sshConfigurationCustody // borrowed only after initial full-image verification
 }
 
 func openSSHProcDirectory(parent *os.File, name string) (*os.File, error) {
@@ -423,6 +424,11 @@ func (b *sshProcessBinding) observe() (sshProcessIdentity, error) {
 }
 
 func (b *sshProcessBinding) checkExecutable() error {
+	if b.imageCustody != nil {
+		if err := b.imageCustody.check(); err != nil {
+			return err
+		}
+	}
 	f, err := openSSHProcessLink(b.proc, "exe")
 	if err != nil {
 		return err
@@ -431,6 +437,16 @@ func (b *sshProcessBinding) checkExecutable() error {
 	var before, after unix.Stat_t
 	if err = unix.Fstat(int(f.Fd()), &before); err != nil || stamp(before) != b.executable || before.Size < 1 || before.Size > maxSSHDBytes {
 		return errors.Join(fmt.Errorf("running SSH executable differs from the protected installed binary"), err)
+	}
+	// The resource owner initially hashed this exact inode and retains its
+	// read lease and directory event custody. Keep every proc/exe identity
+	// check; no repeated content read is needed while that custody is intact.
+	if b.imageCustody != nil {
+		err = errors.Join(unix.Fstat(int(f.Fd()), &after), b.imageCustody.check())
+		if err != nil || stamp(after) != b.executable {
+			return errors.Join(ErrInventoryChanged, err)
+		}
+		return nil
 	}
 	h := sha256.New()
 	n, readErr := io.Copy(h, io.LimitReader(f, maxSSHDBytes+1))

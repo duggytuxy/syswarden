@@ -123,7 +123,7 @@ func TestAPKNativeTransportOracle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &apkTransitionHandoff{host: "/", directory: directory, parent: parent, hookDirectory: hookDirectory, revalidate: func() error { return ctx.Err() }, postVerify: func(check context.Context) error {
+	h := &apkTransitionHandoff{host: "/", directory: directory, parent: parent, hookDirectory: hookDirectory, revalidate: func(context.Context) error { return ctx.Err() }, postVerify: func(check context.Context) error {
 		data, err := os.ReadFile("/opt/syswarden/bin/syswarden-cli")
 		if err != nil {
 			return err

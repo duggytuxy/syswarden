@@ -319,7 +319,7 @@ func withSSHIssuedAccessReceipt(ctx context.Context, journal *sshJournal, approv
 	// No authorization callback runs after those final inode checks.
 	_, err = withSSHActivationAccessAssessment(ctx, journal, approved, parser, run,
 		func() error { return errors.Join(guard(), parserCheck(), ctx.Err()) }, observe, nil, issuance,
-		func(_ context.Context, a *sshActivationAssessment, summary ActivationAssessment, recheck func() error) error {
+		false, func(_ context.Context, a *sshActivationAssessment, summary ActivationAssessment, recheck func() error) error {
 			current, err := makeSSHActivationAccessRequest(a, summary, pins)
 			if err != nil || !bytes.Equal(current, input.Request) {
 				return errors.Join(ErrInventoryChanged, err)

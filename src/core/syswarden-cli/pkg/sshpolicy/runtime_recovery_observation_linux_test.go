@@ -65,6 +65,9 @@ func restoringReloadObservationFixture(t *testing.T) *sshRestoringReloadObservat
 	if line, err := reader.ReadString('\n'); err != nil || line != "after\n" {
 		t.Fatal("fixture did not exec", err)
 	}
+	if err := waitSSHExecMemoryFixtureRetired(ctx, memory); err != nil {
+		t.Fatal("fixture old address space did not retire", err)
+	}
 	if err := execution.observe(ctx, func() error { return ctx.Err() }); err != nil {
 		t.Fatal(err)
 	}

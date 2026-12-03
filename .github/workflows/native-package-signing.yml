@@ -279,12 +279,13 @@ jobs:
           rhel_signed_dir="${signing_root}/rhel-package-owned-signed"
           apk_work_dir="${signing_root}/apk-work"
           bootstrap_dir="${signing_root}/bootstrap-bundle"
+          bootstrap_archive="${signing_root}/reviewed-bootstrap.zip"
           proof_dir="${signing_root}/proof"
           secret_dir="${signing_root}/private"
           install -d -m 0700 \
             "${unsigned_dir}" "${signed_dir}" \
             "${rhel_unsigned_dir}" "${rhel_signed_dir}" "${apk_work_dir}" \
-            "${bootstrap_dir}" "${proof_dir}" "${secret_dir}"
+            "${proof_dir}" "${secret_dir}"
           {
             printf 'SIGNING_ROOT=%s\n' "${signing_root}"
             printf 'UNSIGNED_DIR=%s\n' "${unsigned_dir}"
@@ -293,6 +294,7 @@ jobs:
             printf 'RHEL_SIGNED_DIR=%s\n' "${rhel_signed_dir}"
             printf 'APK_WORK_DIR=%s\n' "${apk_work_dir}"
             printf 'BOOTSTRAP_DIR=%s\n' "${bootstrap_dir}"
+            printf 'BOOTSTRAP_ARCHIVE=%s\n' "${bootstrap_archive}"
             printf 'PROOF_DIR=%s\n' "${proof_dir}"
             printf 'SECRET_DIR=%s\n' "${secret_dir}"
           } >> "${GITHUB_ENV}"
@@ -468,14 +470,21 @@ jobs:
 
       - name: Download Exact Prior Bootstrap Artifact by ID
         if: ${{ inputs.qualification_mode == 'qualified-policy' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ inputs.bootstrap_signed_artifact_id }}
-          path: ${{ steps.workspace.outputs.bootstrap_dir }}
-          merge-multiple: true
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ inputs.bootstrap_signing_run_id }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_ARTIFACT_ID: ${{ inputs.bootstrap_signed_artifact_id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "${GITHUB_REPOSITORY}" = "${APPROVED_BOOTSTRAP_REPOSITORY}"
+          test "${REQUESTED_ARTIFACT_ID}" = "${APPROVED_BOOTSTRAP_ARTIFACT_ID}"
+          set -o noclobber
+          gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/artifacts/${REQUESTED_ARTIFACT_ID}/zip" | \
+            head -c "$(( APPROVED_BOOTSTRAP_ARTIFACT_SIZE + 1 ))" > "${BOOTSTRAP_ARCHIVE}"
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/native_package_signing_bundle.py \
+            extract-reviewed-bootstrap --archive "${BOOTSTRAP_ARCHIVE}" --output "${BOOTSTRAP_DIR}"
 
       - name: Validate Exact Bootstrap Policy Transition and Bundle
         if: ${{ inputs.qualification_mode == 'qualified-policy' }}
@@ -507,7 +516,7 @@ jobs:
           git cat-file blob "${policy_object}" > "${bootstrap_policy}"
           chmod 0600 "${bootstrap_policy}"
           PYTHONDONTWRITEBYTECODE=1 python3 - \
-            "${BOOTSTRAP_DIR}" "${bootstrap_policy}" "${policy_path}" <<'PY'
+            "${BOOTSTRAP_DIR}" "${BOOTSTRAP_ARCHIVE}" "${bootstrap_policy}" "${policy_path}" <<'PY'
           import os
           import sys
           from pathlib import Path
@@ -515,7 +524,7 @@ jobs:
           from scripts.ci import native_package_signature_gate as gate
           from scripts.ci import native_package_signing_bundle as bundle
 
-          bootstrap_bundle, bootstrap_policy, qualified_policy = map(Path, sys.argv[1:])
+          bootstrap_bundle, bootstrap_archive, bootstrap_policy, qualified_policy = map(Path, sys.argv[1:])
           foundation_bytes = bundle.regular_bytes(
               bootstrap_policy, bundle.MAX_JSON_BYTES, "bootstrap signature policy"
           )
@@ -523,6 +532,7 @@ jobs:
           day = gate.parse_day(os.environ["SIGNING_DATE"], "signing date")
           bundle.validate_bootstrap_binding(
               bundle_root=bootstrap_bundle,
+              archive_path=bootstrap_archive,
               release=os.environ["RELEASE_TAG"],
               repository=os.environ["GITHUB_REPOSITORY"],
               foundation_release_sha=os.environ["BOOTSTRAP_RELEASE_SHA"],
@@ -1299,6 +1309,7 @@ jobs:
           elif [[ "${QUALIFICATION_MODE}" == "qualified-policy" ]]; then
             prior_bootstrap_args+=(
               --bootstrap-bundle "${BOOTSTRAP_DIR}"
+              --bootstrap-archive "${BOOTSTRAP_ARCHIVE}"
               --bootstrap-release-sha "${BOOTSTRAP_RELEASE_SHA}"
               --bootstrap-policy "${BOOTSTRAP_POLICY_PATH}"
               --bootstrap-policy-sha256 "${BOOTSTRAP_POLICY_SHA256}"

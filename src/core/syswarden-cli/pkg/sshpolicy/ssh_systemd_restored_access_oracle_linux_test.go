@@ -18,7 +18,7 @@ func isolatedSSHEnrollRestoredAccess(t *testing.T, plan, recovery string) *isola
 	t.Helper()
 	requireSSHIsolatedSystemdFixture(t)
 	public, key := receiptController(t)
-	identity, err := os.ReadFile("/run/syswarden-ssh-native-oracle/client")
+	identity, err := isolatedSSHFixtureClientKey(t)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -292,7 +292,7 @@ func setupCLIWebhookPayload(hostname string, timestamp time.Time) (DiscordPayloa
 		Content: nil,
 		Embeds: []DiscordEmbed{
 			{
-				Title:       "🟢 SYSWARDEN Integration Successful",
+				Title:       "🟢 SYSwarden Integration Successful",
 				Description: "Native Go Webhook integration established.",
 				Color:       3066993,
 				Fields: []EmbedField{
@@ -300,7 +300,7 @@ func setupCLIWebhookPayload(hostname string, timestamp time.Time) (DiscordPayloa
 					{Name: "NODE", Value: hostname, Inline: true},
 					{Name: "Status", Value: "Active", Inline: true},
 				},
-				Footer:    EmbedFooter{Text: "SYSWARDEN Advanced Agentic Defense"},
+				Footer:    EmbedFooter{Text: "SYSwarden Advanced Agentic Defense"},
 				Timestamp: timestamp.UTC().Format(time.RFC3339),
 			},
 		},
@@ -315,7 +315,7 @@ func manualBlockCLIWebhookPayload(ip, hostname string, timestamp time.Time) (Dis
 		Content: nil,
 		Embeds: []DiscordEmbed{
 			{
-				Title:       "🚨 SYSWARDEN Manual Block",
+				Title:       "🚨 SYSwarden Manual Block",
 				Description: "An IP was manually blocked by an Administrator via CLI.",
 				Color:       16753920, // Orange
 				Fields: []EmbedField{
@@ -323,7 +323,7 @@ func manualBlockCLIWebhookPayload(ip, hostname string, timestamp time.Time) (Dis
 					{Name: "Action", Value: "Manual Kernel Drop", Inline: true},
 					{Name: "NODE", Value: hostname, Inline: true},
 				},
-				Footer:    EmbedFooter{Text: "SYSWARDEN Advanced Agentic Defense"},
+				Footer:    EmbedFooter{Text: "SYSwarden Advanced Agentic Defense"},
 				Timestamp: timestamp.UTC().Format(time.RFC3339),
 			},
 		},

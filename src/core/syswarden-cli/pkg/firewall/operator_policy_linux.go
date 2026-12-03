@@ -10,12 +10,14 @@ import (
 	"sort"
 	"strings"
 
+	"syswarden-cli/pkg/nftpublication"
+
 	"syswarden-cli/config"
 )
 
 const (
 	maximumCompiledOperatorPolicyRules = 64
-	maximumCompiledOperatorPolicyBytes = 64 << 10
+	maximumCompiledOperatorPolicyBytes = nftpublication.MaximumOperatorBytes
 	operatorPolicyChainName            = "operator-policy"
 	operatorPolicyCommentPrefix        = "syswarden:operator-policy:v1:"
 	operatorPolicyDispatchComment      = operatorPolicyCommentPrefix + "dispatch"

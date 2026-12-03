@@ -919,7 +919,7 @@ def inspect_deb_payload(package: Path) -> dict[str, Any]:
     if return_code != 0 or stderr:
         raise NativeFeedEvidenceError("dpkg-deb payload streaming did not finish cleanly")
     if len(found) != 1:
-        raise NativeFeedEvidenceError("DEB must contain exactly one SysWarden CLI payload")
+        raise NativeFeedEvidenceError("DEB must contain exactly one SYSwarden CLI payload")
     return {
         "package": {
             "name": package.name,

@@ -7,7 +7,7 @@ activate the dedicated file, replace either existing installation writer,
 restart SSH, establish a new connection or authorize publication. A package
 containing these commands can test planning and parser verification, not a
 completed SSH migration.
-Stable v4.10.4 and final v5.00.0 IVVQ acceptance remain unchanged.
+The published v4.10.4 verdict is unchanged. Final v5.00.0 IVV acceptance remains pending.
 
 ## Explicit administrator declaration
 
@@ -58,7 +58,7 @@ The two independent decisions are:
 | Missing or unknown role/owner | Any | Refuse without an inferred default |
 
 External observation refuses an occupied reserved drop-in and unresolved
-historical SysWarden markers. It does not adopt files, remove old contributions,
+historical SYSwarden markers. It does not adopt files, remove old contributions,
 claim that an external manager enforces CIS, or claim a successful login. The
 separate `verify` command checks effective daemon output without changing the
 external policy.
@@ -87,7 +87,7 @@ An optional `legacy` object requires all of these fields:
 
 Only two actions exist:
 
-- `remove`: select an exact historical hardening directive emitted by SysWarden.
+- `remove`: select an exact historical hardening directive emitted by SYSwarden.
   The known six-line CIS block can be removed only with every exact line selected
   together. Modified blocks and arbitrary administrator lines are refused.
 - `restore`: remove exactly one historical `# SYSWARDEN OVERRIDE:` prefix,
@@ -118,12 +118,16 @@ sudo syswarden ssh-policy plan
 
 The command skips general configuration loading, normalization and firewall
 recovery. It remains available during an incomplete removal. Those exemptions
-apply only to the exact read-only `plan` and `verify` paths, not a future apply
-subcommand.
+apply only to the exact read-only `plan` and `verify` paths, not the explicit mutating
+`activate` or `restore-accepted` commands.
 The planner creates no lock, backup, receipt or directory and executes no daemon.
 Errors return no partial plan. JSON output contains bounded counts, operation,
 role/owner/profile and hashes, not usernames, addresses or configuration text.
-`apply_available` is always `false` in this implementation.
+`apply_available` remains `false`: this read-only inspection does not establish
+native build or runtime eligibility. An explicitly authorized non-observe plan
+also reports `explicit_activation_command: "syswarden ssh-policy activate"` and
+`qualification_required: true`. See the
+[qualified activation contract](SSH_QUALIFIED_ACTIVATION.md).
 
 `plan_sha256` binds exact intent/configuration bytes, the transformed main file,
 the candidate drop-in, every observed file and ancestor identity/metadata,
@@ -157,7 +161,7 @@ denies this access causes verification to fail; no weaker filesystem fallback
 or alteration of that policy is attempted.
 
 It runs `sshd -t` and `sshd -T` on the live baseline, its sealed equivalent,
-the intermediate configuration and the final candidate. For SysWarden-owned
+the intermediate configuration and the final candidate. For SYSwarden-owned
 policy, the intermediate configuration adds the new drop-in while retaining
 the exact original main file. This represents publishing the drop-in before
 exchanging the legacy main file. Each configuration is checked against global
@@ -220,5 +224,5 @@ Before a tester can validate an applied package migration, implement and review:
 4. Real independent SSH, ProxyJump and Ansible connection/transfer checks on the
    supported AMD64 laboratories, followed by reload, reboot and failure testing.
 
-Component and parser tests do not satisfy these native checks or final IVVQ.
+Component and parser tests do not satisfy these native checks or final IVV.
 BunkerWeb's independent integration and HA contracts are unchanged.

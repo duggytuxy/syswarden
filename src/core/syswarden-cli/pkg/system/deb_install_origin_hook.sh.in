@@ -1,0 +1,50 @@
+# The optional fresh installer creates fd 3 before starting the original dpkg.
+# Check the peer before the maintainer shell writes or reads even one byte.
+syswarden_deb_origin_hook() {
+    [ "${SYSWARDEN_DEB_FRESH_ORIGIN:-}" = 2 ] || return 0
+    [ "$#" = 1 ] && [ "${DPKG_MAINTSCRIPT_NAME:-}" = "$1" ] || return 1
+    case "$1" in preinst|postinst) ;; *) return 1 ;; esac
+    [ -S /proc/self/fd/3 ] || return 1
+    /usr/bin/env -i /usr/bin/perl -Tf - 3<&3 <<'SYSWARDEN_DEB_ORIGIN_PEER' || return 1
+use strict;
+use warnings;
+use Socket qw(SOL_SOCKET SO_TYPE SO_DOMAIN SO_PEERCRED SO_RCVTIMEO SO_SNDTIMEO AF_UNIX SOCK_SEQPACKET);
+$ENV{PATH} = "/usr/bin:/bin";
+alarm 20;
+open(my $channel, "+<&=3") or die "Missing native enrollment channel\n";
+sub option {
+    my ($which) = @_;
+    my $value = getsockopt($channel, SOL_SOCKET, $which);
+    die "Unverified native enrollment channel\n" unless defined $value;
+    return $value;
+}
+sub parent_of {
+    my ($pid) = @_;
+    open(my $stat, "<", "/proc/$pid/stat") or die "Native parent disappeared\n";
+    my $line = <$stat> // "";
+    close($stat) or die "Cannot close process observation\n";
+    $line =~ /\A\d+ \(.*\) [A-Z] ([1-9][0-9]*) /s or die "Invalid native process\n";
+    return $1;
+}
+die "Expected a bounded UNIX packet channel\n" unless
+    unpack("i", option(SO_DOMAIN)) == AF_UNIX && unpack("i", option(SO_TYPE)) == SOCK_SEQPACKET;
+for my $timeout (SO_RCVTIMEO, SO_SNDTIMEO) {
+    my ($seconds, $micros) = unpack("l!l!", option($timeout));
+    die "Missing bounded enrollment deadline\n" unless $seconds == 120 && $micros == 0;
+}
+my ($peer, $uid, $gid) = unpack("iII", option(SO_PEERCRED));
+my $manager = parent_of(getppid());
+my $coordinator = parent_of($manager);
+die "Native enrollment belongs to a different process\n" unless $uid == 0 && $gid == 0 && $peer == $coordinator;
+my @native = stat("/usr/bin/dpkg");
+my @live = stat("/proc/$manager/exe");
+die "Original dpkg executable is unavailable\n" unless @native && @live && $native[0] == $live[0] && $native[1] == $live[1];
+open(STDIN, "<", "/proc/$coordinator/exe") or die "Cannot read original coordinator\n";
+die "Coordinator image exceeds the enrolled size bound\n" unless -f STDIN && -s STDIN > 0 && -s STDIN <= 134217728;
+my $digest = qx(/usr/bin/sha256sum);
+die "Native enrollment coordinator differs from the signed CLI\n" unless $? == 0 && $digest eq "@CLI_SHA256@  -\n";
+die "Native enrollment parent changed\n" unless parent_of(getppid()) == $manager && parent_of($manager) == $coordinator;
+SYSWARDEN_DEB_ORIGIN_PEER
+    printf '%s\n' "$1" >&3 || return 1
+    IFS= read -r syswarden_origin_ack <&3 && [ -z "${syswarden_origin_ack}" ]
+}

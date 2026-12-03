@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"syswarden-cli/pkg/cronstate"
 )
 
 func apkTransferFixtureCandidate(t *testing.T, candidate *authenticatedAPKCandidate) {
@@ -90,6 +92,9 @@ func apkTransferFixtureSource(t *testing.T, candidate *authenticatedAPKCandidate
 			continue
 		}
 		contents := []byte("fresh source fixture: " + path + "\n")
+		if path == nativeCronWriterPath {
+			contents = []byte(nativeCronWriterContent)
+		}
 		if path == "etc/apk/commit_hooks.d/syswarden-recovery" {
 			contents = []byte(apkRecoveryHookSource)
 		}
@@ -218,6 +223,71 @@ func TestAPKLauncherTransferFreshUpgradeCompleteLauncherRemoval(t *testing.T) {
 				t.Fatal("ownership transfer replayed native execution")
 			}
 		})
+	}
+}
+
+func TestAPKLauncherTransferRevalidatesBeforeCronMutation(t *testing.T) {
+	fixture, factory := apkTerminalCompleteFixtureWithSetup(t, func(candidate *authenticatedAPKCandidate, services *apkTransitionServices) {
+		apkTransferFixtureSource(t, candidate, services, true)
+	})
+	if err := finalizeAPKTransitionWith(t.Context(), fixture.review.PlanSHA256, fixture.candidate.keys, fixture.candidate.attestInstalled, fixture.services, factory); err != nil {
+		t.Fatal(err)
+	}
+	root := fixture.services.hostRoot
+	store, err := openAPKLauncherLifecycleStore(t.Context(), root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalizations := 0
+	store.fault = func(phase string) error {
+		if phase == "after-recovery-finalization-record-terminal-closed.json" {
+			finalizations++
+		}
+		return nil
+	}
+	observer, err := inspectAPKLauncherLifecycleRemovalStore(store, false)
+	if err != nil {
+		t.Fatal(errors.Join(err, store.close()))
+	}
+	if observer.ownership == nil || observer.journal != nil {
+		t.Fatal(errors.Join(errors.New("expected a closed transferred lineage without removal intent"), observer.close()))
+	}
+	if err := observer.close(); err != nil {
+		t.Fatal(err)
+	}
+	if finalizations != 2 {
+		t.Fatalf("expected one initial closure read and one admission revalidation, got %d", finalizations)
+	}
+
+	const administrator = "17 4 * * * root /bin/true\n"
+	freshAPKFixtureWrite(t, root, "etc/cron.d/administrator", []byte(administrator), 0644)
+	options := cronstate.DefaultOptions(func() (string, bool, error) { return "", false, nil })
+	options.RootPath = root
+	options.FileOwnerUID, options.DirectoryOwnerUID = os.Geteuid(), os.Geteuid()
+	options.FileOwnerGID, options.DirectoryOwnerGID = os.Getegid(), os.Getegid()
+	options.AttestCronDProvider = func() error { return nil }
+	guards := 0
+	options.RevalidateLifecycle = func() error {
+		guards++
+		return preflightAPKConfigurationActivationAt(t.Context(), root)
+	}
+	options.RandomMinute = func() (int, error) {
+		if guards != 1 {
+			t.Fatal("the first scheduling guard did not admit the original closure")
+		}
+		// This callback runs after admission and before the first named write.
+		path := filepath.Join(fixture.review.Directory, apkLauncherOriginalTargetName(0))
+		data := freshAPKAtomicRead(t, path)
+		data[0] ^= 1
+		return 17, os.WriteFile(path, data, 0600)
+	}
+	_, err = cronstate.ReconcileFeed(options)
+	if err == nil || !strings.Contains(err.Error(), "retained original launcher target evidence changed") || guards != 2 {
+		t.Fatalf("second scheduling guard did not reject the altered retained image: calls=%d error=%v", guards, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "etc/cron.d"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "administrator" || string(freshAPKAtomicRead(t, filepath.Join(root, "etc/cron.d/administrator"))) != administrator {
+		t.Fatalf("scheduling refusal changed the administrator file or published a product entry: %v", err)
 	}
 }
 

@@ -149,6 +149,48 @@ func TestClassifyServiceManagerRuntime(t *testing.T) {
 	}
 }
 
+// Fixture operations resolve descendants beneath the selected test directory.
+// Each call releases its directory descriptor before the next custody check.
+func openSystemTestFileAt(directory, name string, flags int, mode os.FileMode) (*os.File, error) {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.OpenFile(name, flags, mode)
+}
+
+func changeSystemTestRoot(directory string, change func(*os.Root) error) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return change(root)
+}
+
+func writeSystemTestFileAt(directory, name string, data []byte, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.WriteFile(name, data, mode) })
+}
+func chmodSystemTestPathAt(directory, name string, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.Chmod(name, mode) })
+}
+func mkdirSystemTestAt(directory, name string, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.Mkdir(name, mode) })
+}
+func mkdirAllSystemTestAt(directory, name string, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.MkdirAll(name, mode) })
+}
+
+func systemFixtureRelative(t *testing.T, directory, path string) string {
+	t.Helper()
+	relative, err := filepath.Rel(directory, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		t.Fatalf("fixture path %q outside %q: %v", path, directory, err)
+	}
+	return relative
+}
+
 func mustMkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0700); err != nil {
@@ -1259,7 +1301,7 @@ func TestPublishMigratableServiceFileNeverRepublishesMutatedQuarantine(t *testin
 		err := unix.Renameat2(oldDirectory, oldName, newDirectory, newName, flags)
 		if err == nil && flags == unix.RENAME_EXCHANGE && !mutatedQuarantine {
 			mutatedQuarantine = true
-			if writeErr := os.WriteFile(filepath.Join(directory, oldName), mutated, 0600); writeErr != nil {
+			if writeErr := writeSystemTestFileAt(directory, oldName, mutated, 0600); writeErr != nil {
 				t.Fatal(writeErr)
 			}
 		}
@@ -1460,6 +1502,72 @@ func TestRemoveCreatedServiceFileRestoresConcurrentSubstitution(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != filepath.Base(unit) {
 		t.Fatalf("concurrent substitution cleanup changed operator state: %v", entries)
+	}
+}
+
+func TestServiceArtifactRollbackPreservesOccupiedActivePath(t *testing.T) {
+	for _, kind := range []string{"unit", "enablement"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			pinned, err := openExistingPinnedServiceDirectory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pinned.close()
+			name := "syswarden-core.service"
+			active := filepath.Join(dir, name)
+			staged := filepath.Join(dir, "operator.new")
+			if kind == "enablement" {
+				if err := os.Symlink("../syswarden-core.service", active); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../operator.service", staged); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustWriteFile(t, active, systemdCoreService)
+				mustWriteFile(t, staged, "operator unit\n")
+			}
+			original, err := os.Lstat(active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			operator, err := os.Lstat(staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			injected := errors.New("interrupted service cleanup")
+			var quarantine string
+			err = quarantineAndRemoveServiceArtifactWithFinalCheck(pinned, name, false,
+				func(directory *pinnedServiceDirectory, candidate string) (os.FileInfo, error) {
+					if candidate != name {
+						quarantine = filepath.Join(dir, candidate)
+					}
+					return inspectServiceArtifactIdentity(directory, candidate, original)
+				}, unix.Renameat2, pinned.sync, func() error {
+					if err := os.Rename(staged, active); err != nil {
+						t.Fatal(err)
+					}
+					return injected
+				})
+			if !errors.Is(err, injected) || !errors.Is(err, os.ErrExist) || quarantine == "" ||
+				!strings.Contains(err.Error(), active) || !strings.Contains(err.Error(), quarantine) {
+				t.Fatalf("rollback did not report both paths and failures: %v", err)
+			}
+			for path, want := range map[string]os.FileInfo{active: operator, quarantine: original} {
+				got, err := os.Lstat(path)
+				if err != nil || !sameServiceArtifactIdentity(want, got) {
+					t.Fatalf("entry changed at %s: %v", path, err)
+				}
+			}
+			if kind == "enablement" {
+				assertServiceEnablementTarget(t, active, "../operator.service")
+				assertServiceEnablementTarget(t, quarantine, "../syswarden-core.service")
+			} else if string(mustReadTestFile(t, active)) != "operator unit\n" ||
+				string(mustReadTestFile(t, quarantine)) != systemdCoreService {
+				t.Fatal("unit contents changed during rollback")
+			}
+		})
 	}
 }
 

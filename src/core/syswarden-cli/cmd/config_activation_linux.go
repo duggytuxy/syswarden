@@ -12,6 +12,8 @@ import (
 	"os"
 
 	"syswarden-cli/config"
+	"syswarden-cli/pkg/firewall"
+	"syswarden-cli/pkg/integration"
 	"syswarden-cli/pkg/system"
 
 	"github.com/spf13/cobra"
@@ -19,16 +21,27 @@ import (
 
 type activationExecutionKey struct{}
 
+type activationCommandCustody interface {
+	MarkApplied(context.Context) error
+	Close() error
+}
+
 type activationExecution struct {
-	command         *cobra.Command
-	approval        *config.ActivationApproval
-	operation       string
-	verifyAuthority func(context.Context) error
-	reviewedHost    func(context.Context) error
-	phase           configurationActivationPhase
+	command           *cobra.Command
+	approval          *config.ActivationApproval
+	custody           activationCommandCustody
+	operation         string
+	verifyAuthority   func(context.Context) error
+	reviewedHost      func(context.Context) error
+	completion        *integration.LegacyBashCompletionReview
+	completionPlan    []byte
+	completionPlanSHA string
+	runtimeImage      activationExecutable
+	phase             configurationActivationPhase
 }
 
 type configurationActivationPlan struct {
+	CoreExecutableSHA256   string
 	Schema                 string
 	Operation              string
 	NoRestart              bool
@@ -41,7 +54,11 @@ type configurationActivationPlan struct {
 	ModulePlan             []string
 	Effects                []config.ConfigurationEffect
 	HostSummary            []string
+	LegacyCompletion       *integration.LegacyBashCompletionReview `json:",omitempty"`
 }
+
+var inspectActivationLegacyCompletion = integration.InspectLegacyBashCompletion
+var applyActivationLegacyCompletion = integration.LegacyBashCompletionReview.Apply
 
 var configActivateCmd = &cobra.Command{
 	Use:   "activate",
@@ -51,9 +68,29 @@ var configActivateCmd = &cobra.Command{
 	RunE:  func(cmd *cobra.Command, args []string) error { return installCmd.RunE(cmd, args) },
 }
 
-var preflightAPKActivation = system.PreflightAPKConfigurationActivation
+// Both native families exclude activation while a durable transaction is unresolved.
+var preflightAPKActivation = func(ctx context.Context) error {
+	return errors.Join(system.PreflightAPKConfigurationActivation(ctx), config.VerifyNativeUpdateDebt(ctx))
+}
 var captureActivationPolicy = config.CaptureActivationPolicy
-var captureActivationHost = system.CaptureActivationHost
+var captureActivationHost = func(ctx context.Context, backend string, selected, ha bool) (*system.ActivationHostObservation, error) {
+	return system.CaptureActivationHostWithSelectedFeeds(ctx, backend, selected, ha, firewall.ObserveActivationNFT)
+}
+var preflightActivationFeedSelection = system.PreflightActivationFeedSelection
+var preflightHistoricalDEBLoggingSocket = system.PreflightHistoricalDEBLoggingSocket
+
+func firstLoggingBridgePreflight(configuration *config.Config, previous config.ActivationApprovalReview, coreSHA256 string) func(context.Context) error {
+	if !configuration.WAAPEnabled || !configuration.LogBridgeEnabled {
+		return nil
+	}
+	// An existing receipt permits inspection of the current candidate listener.
+	// It never proves that the selected bridge owns the named socket.
+	checkCandidate := previous.SHA256 != "" && previous.CoreExecutableSHA256 == coreSHA256
+	return func(ctx context.Context) error {
+		return preflightHistoricalDEBLoggingSocket(ctx, coreSHA256, checkCandidate)
+	}
+}
+
 var prepareConfigurationActivationHook = prepareConfigurationActivation
 var consumeApprovedOperationalConfigurationHook = consumeApprovedOperationalConfiguration
 
@@ -74,13 +111,39 @@ func activationOperationAllowed(approved, requested string) bool {
 	return approved == "install" && (requested == "install" || requested == "reload") || approved == "reload" && requested == "reload"
 }
 
-func activationPlanDigest(plan configurationActivationPlan) (string, error) {
+// A plan with no completion change retains the historical wire bytes and grants
+// no authority to remove a future file. Keep the observation for runtime checks.
+func addInstallCompletionEffect(plan *configurationActivationPlan, inspect func() (integration.LegacyBashCompletionReview, error)) (*integration.LegacyBashCompletionReview, error) {
+	if plan.Operation != "install" {
+		return nil, nil
+	}
+	review, err := inspect()
+	if err != nil {
+		return nil, fmt.Errorf("inspect optional legacy Bash completion before activation: %w", err)
+	}
+	switch review.Disposition {
+	case "absent", "preserve":
+	case "remove", "retain-operator":
+		plan.LegacyCompletion = &review
+		plan.Effects = append(plan.Effects, config.ConfigurationEffect{Area: "Shell completion", Detail: review.Detail()})
+	default:
+		return nil, errors.New("unrecognized legacy completion decision")
+	}
+	return &review, nil
+}
+
+func encodeActivationPlan(plan configurationActivationPlan) ([]byte, string, error) {
 	raw, err := json.Marshal(plan)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	digest := sha256.Sum256(raw)
-	return hex.EncodeToString(digest[:]), nil
+	return raw, hex.EncodeToString(digest[:]), nil
+}
+
+func activationPlanDigest(plan configurationActivationPlan) (string, error) {
+	_, digest, err := encodeActivationPlan(plan)
+	return digest, err
 }
 
 func activationEnvironmentDigest(name string) string {
@@ -97,7 +160,7 @@ func activationEnvironmentDigest(name string) string {
 // every lifecycle RunE. Package hooks can consume existing approval but cannot
 // mint it. An environment flag, profile, active service or --no-restart never
 // supplies approval. The command's successful result is recorded separately.
-func prepareConfigurationActivation(cmd *cobra.Command) error {
+func prepareConfigurationActivation(cmd *cobra.Command) (result error) {
 	operation := activationOperation(cmd)
 	if operation == "" {
 		return errors.New("configuration activation command is not recognized")
@@ -137,9 +200,60 @@ func prepareConfigurationActivation(cmd *cobra.Command) error {
 	if err != nil {
 		return fmt.Errorf("inspect existing activation approval: %w", err)
 	}
-	if operation == "reload" && requested == "" && current != nil && activationOperationAllowed(current.Review().Operation, operation) {
+	image, err := captureCoreActivationExecutable(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect installed candidate before activation review: %w", err)
+	}
+	imageRetained := false
+	defer func() {
+		if !imageRetained {
+			result = errors.Join(result, image.Close())
+		}
+	}()
+	if operation == "reload" && requested == "" && current != nil && activationOperationAllowed(current.Review().Operation, operation) && current.Review().CoreExecutableSHA256 == image.SHA256() {
 		if approval, verifyErr := policy.VerifyApproved(ctx); verifyErr == nil {
-			return consumeConfigurationActivation(cmd, policy, approval, operation, nil)
+			configuration, err := policy.Configuration(ctx)
+			if err != nil {
+				return err
+			}
+			if err := preflightActivationFeedSelection(ctx, configuration.FirewallBackend, config.FeedRefreshSelected(configuration), configuration.HAEnabled); err != nil {
+				return fmt.Errorf("inspect selected feed readiness before approved activation: %w", err)
+			}
+			loggingPreflight := firstLoggingBridgePreflight(configuration, current.Review(), image.SHA256())
+			result = consumeConfigurationActivation(cmd, policy, approval, operation, loggingPreflight, image, nil)
+			imageRetained = result == nil
+			return result
+		}
+	}
+	if current != nil && current.Review().Operation == "install" {
+		old := current.Review()
+		pending, err := integration.InspectPendingLegacyCompletion(old.PlanSHA256)
+		if err != nil {
+			return err
+		}
+		if pending {
+			if operation != "install" || requested != old.PlanSHA256 {
+				return fmt.Errorf("pending legacy completion retirement: review the original install plan, then run syswarden config activate --approve-plan %s to settle this effect", old.PlanSHA256)
+			}
+			if old.Applied || old.CoreExecutableSHA256 != image.SHA256() || os.Getenv("SYSWARDEN_PKG_INSTALL") == "1" {
+				return errors.New("completion retirement needs the pending original install approval and its executable")
+			}
+			if err := readonlyConfigurationLifecyclePreflight(cmd); err != nil {
+				return err
+			}
+			custody, err := policy.HoldApprovedUse(ctx, old.SHA256)
+			if err != nil {
+				return err
+			}
+			guard := func() error {
+				return errors.Join(preflightAPKActivation(ctx), custody.Revalidate(ctx), image.Revalidate(ctx))
+			}
+			recoveryErr := integration.RecoverLegacyCompletion(old.PlanSHA256, guard)
+			if err := errors.Join(recoveryErr, custody.Close()); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "The original legacy completion retirement was settled. Review the current installation plan separately.")
+			requested = ""
 		}
 	}
 	if operation == "reload" {
@@ -167,7 +281,13 @@ func prepareConfigurationActivation(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	host, err := captureActivationHost(ctx, configuration.FirewallBackend, configuration.HAEnabled)
+	loggingPreflight := firstLoggingBridgePreflight(configuration, current.Review(), image.SHA256())
+	if loggingPreflight != nil {
+		if err := loggingPreflight(ctx); err != nil {
+			return err
+		}
+	}
+	host, err := captureActivationHost(ctx, configuration.FirewallBackend, config.FeedRefreshSelected(configuration), configuration.HAEnabled)
 	if err != nil {
 		return fmt.Errorf("inspect live activation prerequisites without changes: %w", err)
 	}
@@ -176,10 +296,14 @@ func prepareConfigurationActivation(cmd *cobra.Command) error {
 		return err
 	}
 	plan := configurationActivationPlan{
-		Schema: "syswarden-command-activation-plan-v1", Operation: operation,
+		Schema: "syswarden-command-activation-plan-v2", Operation: operation, CoreExecutableSHA256: image.SHA256(),
 		PolicySHA256: review.Digest, HostSHA256: hostSHA256, ObservationSHA256: host.Digest(),
 		SSHConnectionSHA256: activationEnvironmentDigest("SSH_CONNECTION"), SSHClientSHA256: activationEnvironmentDigest("SSH_CLIENT"),
 		ModulePlan: review.ModulePlan, Effects: review.Effects, HostSummary: host.Summary(),
+	}
+	completion, err := addInstallCompletionEffect(&plan, inspectActivationLegacyCompletion)
+	if err != nil {
+		return err
 	}
 	if operation == "reload" {
 		plan.NoRestart, err = cmd.Flags().GetBool("no-restart")
@@ -190,15 +314,21 @@ func prepareConfigurationActivation(cmd *cobra.Command) error {
 	if current != nil {
 		plan.PreviousApprovalSHA256 = current.Review().SHA256
 	}
-	digest, err := activationPlanDigest(plan)
+	raw, digest, err := encodeActivationPlan(plan)
 	if err != nil {
 		return err
+	}
+	if plan.LegacyCompletion != nil && plan.LegacyCompletion.Disposition == "remove" {
+		if _, err := config.VerifyLegacyCompletionInstallPlan(raw, digest); err != nil {
+			return err
+		}
 	}
 	output := cmd.OutOrStdout()
 	fmt.Fprintf(output, "Configuration activation plan for %s (%d complete TOML inputs).\n", operation, review.InputCount)
 	for _, line := range plan.ModulePlan {
 		fmt.Fprintln(output, line)
 	}
+	fmt.Fprintf(output, "Candidate core executable SHA256: %s\n", plan.CoreExecutableSHA256)
 	fmt.Fprintln(output, "Observed live service, scheduling and interface state:")
 	for _, line := range plan.HostSummary {
 		fmt.Fprintln(output, "- "+line)
@@ -216,6 +346,11 @@ func prepareConfigurationActivation(cmd *cobra.Command) error {
 		return errors.New("activation approval does not match the current exact plan; no change applied")
 	}
 	reviewedHost := func(check context.Context) error {
+		if loggingPreflight != nil {
+			if err := loggingPreflight(check); err != nil {
+				return err
+			}
+		}
 		if err := preflightAPKActivation(check); err != nil {
 			return err
 		}
@@ -225,18 +360,48 @@ func prepareConfigurationActivation(cmd *cobra.Command) error {
 		if plan.SSHConnectionSHA256 != activationEnvironmentDigest("SSH_CONNECTION") || plan.SSHClientSHA256 != activationEnvironmentDigest("SSH_CLIENT") {
 			return errors.New("administrator connection context changed after activation review")
 		}
-		return host.Revalidate(check)
+		if current != nil && current.Review().Operation == "install" {
+			pending, err := integration.InspectPendingLegacyCompletion(current.Review().PlanSHA256)
+			if err != nil || pending {
+				return errors.Join(errors.New("previous completion retirement must be settled before replacing its approval"), err)
+			}
+		}
+		if plan.LegacyCompletion != nil {
+			if err := plan.LegacyCompletion.CheckReservation(digest); err != nil {
+				return err
+			}
+		}
+		if completion != nil {
+			now, err := inspectActivationLegacyCompletion()
+			if err != nil || now != *completion {
+				return errors.Join(errors.New("legacy Bash completion changed after activation review"), err)
+			}
+		}
+		return errors.Join(host.Revalidate(check), image.Revalidate(check))
 	}
-	approval, err := policy.Approve(ctx, config.ActivationApprovalRequest{
-		PlanSHA256: digest, ApprovedPlanSHA256: requested, PreviousApprovalSHA256: plan.PreviousApprovalSHA256, Operation: operation,
-	}, func() error { return reviewedHost(ctx) })
+	request := config.ActivationApprovalRequest{
+		CoreExecutableSHA256: plan.CoreExecutableSHA256, PlanSHA256: digest, ApprovedPlanSHA256: requested, PreviousApprovalSHA256: plan.PreviousApprovalSHA256, Operation: operation,
+	}
+	if completion != nil && completion.Disposition == "retain-operator" {
+		bound := config.LegacyCompletionDecision(*completion)
+		request.LegacyCompletionRetention = &bound
+		request.LegacyCompletionPlan = raw
+	}
+	approval, err := policy.Approve(ctx, request, func() error { return reviewedHost(ctx) })
 	if err != nil {
 		return fmt.Errorf("activation approval did not authorize host effects: %w", err)
 	}
-	return consumeConfigurationActivation(cmd, policy, approval, operation, reviewedHost)
+	result = consumeConfigurationActivation(cmd, policy, approval, operation, reviewedHost, image, completion)
+	if result == nil {
+		execution := configurationActivationExecution(cmd)
+		execution.completionPlan = raw
+		execution.completionPlanSHA = approval.Review().PlanSHA256
+	}
+	imageRetained = result == nil
+	return result
 }
 
-func consumeConfigurationActivation(cmd *cobra.Command, policy *config.ActivationPolicy, approval *config.ActivationApproval, operation string, reviewedHost func(context.Context) error) error {
+func consumeConfigurationActivation(cmd *cobra.Command, policy *config.ActivationPolicy, approval *config.ActivationApproval, operation string, reviewedHost func(context.Context) error, image activationExecutable, completion *integration.LegacyBashCompletionReview) (result error) {
 	if !activationOperationAllowed(approval.Review().Operation, operation) {
 		return errors.New("activation approval does not permit this operation")
 	}
@@ -245,6 +410,18 @@ func consumeConfigurationActivation(cmd *cobra.Command, policy *config.Activatio
 			return fmt.Errorf("activation host changed before approval consumption: %w", err)
 		}
 	}
+	if approval.Review().CoreExecutableSHA256 == "" || approval.Review().CoreExecutableSHA256 != image.SHA256() {
+		return errors.New("installed core requires its own exact executable-bound activation approval")
+	}
+	custody, err := policy.HoldApprovedUse(cmd.Context(), approval.Review().SHA256)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, custody.Close())
+		}
+	}()
 	consumed, err := policy.UseApproved(cmd.Context())
 	if err != nil {
 		return err
@@ -256,10 +433,7 @@ func consumeConfigurationActivation(cmd *cobra.Command, policy *config.Activatio
 		if err := preflightAPKActivation(check); err != nil {
 			return err
 		}
-		if err := policy.Revalidate(check); err != nil {
-			return err
-		}
-		return consumed.Revalidate(check)
+		return errors.Join(custody.Revalidate(check), image.Revalidate(check))
 	}
 	if reviewedHost != nil {
 		if err := reviewedHost(cmd.Context()); err != nil {
@@ -270,7 +444,7 @@ func consumeConfigurationActivation(cmd *cobra.Command, policy *config.Activatio
 		return err
 	}
 	cmd.SetContext(context.WithValue(cmd.Context(), activationExecutionKey{}, &activationExecution{
-		command: cmd, approval: consumed, operation: operation,
+		command: cmd, approval: consumed, custody: custody, operation: operation, runtimeImage: image, completion: completion,
 		verifyAuthority: verifyAuthority, reviewedHost: reviewedHost, phase: activationPrepared,
 	}))
 	return nil
@@ -297,10 +471,28 @@ func revalidateConfigurationActivation(cmd *cobra.Command) error {
 
 func markConfigurationActivationApplied(cmd *cobra.Command) error {
 	execution := configurationActivationExecution(cmd)
-	if execution == nil || execution.approval == nil || execution.phase != activationApplying {
+	if execution == nil || execution.approval == nil || execution.custody == nil || execution.phase != activationApplying {
 		return errors.New("cannot record applied configuration before its guarded application phase")
 	}
 	if err := revalidateConfigurationActivation(cmd); err != nil {
+		return err
+	}
+	noDaemonRestart := false
+	if execution.operation == "reload" {
+		var err error
+		noDaemonRestart, err = cmd.Flags().GetBool("no-restart")
+		if err != nil {
+			return err
+		}
+	}
+	// Loader-only execution cannot create successful whole-runtime evidence,
+	// even when it consumes a pending ordinary reload approval.
+	if noDaemonRestart {
+		execution.phase = activationFinished
+		return nil
+	}
+	if err := verifyActivatedCore(cmd); err != nil {
+		execution.phase = activationFailed
 		return err
 	}
 	// A firewall service reload inside install cannot claim that the parent
@@ -309,7 +501,7 @@ func markConfigurationActivationApplied(cmd *cobra.Command) error {
 		execution.phase = activationFinished
 		return nil
 	}
-	if err := execution.approval.MarkApplied(cmd.Context()); err != nil {
+	if err := execution.custody.MarkApplied(cmd.Context()); err != nil {
 		execution.phase = activationFailed
 		return err
 	}
@@ -318,7 +510,8 @@ func markConfigurationActivationApplied(cmd *cobra.Command) error {
 }
 
 func init() {
-	for _, command := range []*cobra.Command{installCmd, reloadCmd, configActivateCmd} {
+	installCmd.Flags().String("approve-plan", "", "exact SHA-256 from the current standalone scheduling-file review or runtime activation review")
+	for _, command := range []*cobra.Command{reloadCmd, configActivateCmd} {
 		command.Flags().String("approve-plan", "", "exact SHA256 of the reviewed current activation plan; never implied by package installation")
 	}
 	configCmd.AddCommand(configActivateCmd)
@@ -338,11 +531,29 @@ func consumeApprovedOperationalConfiguration(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	_, err = policy.UseApproved(ctx)
+	approval, err := policy.VerifyApproved(ctx)
 	if err != nil {
 		return fmt.Errorf("runtime command requires exact previously approved TOML; review config activate or reload first: %w", err)
 	}
-	return nil
+	custody, err := policy.HoldApprovedUse(ctx, approval.Review().SHA256)
+	if err != nil {
+		return err
+	}
+	return retainOperationalConfiguration(cmd, custody, func(check context.Context) error {
+		if cmd == updateFeedsCmd {
+			if err := custody.VerifyApplied(check); err != nil {
+				return err
+			}
+		}
+		consumed, err := policy.UseApproved(check)
+		if err != nil {
+			return fmt.Errorf("runtime command requires exact previously approved TOML; review config activate or reload first: %w", err)
+		}
+		if consumed.Review().SHA256 != approval.Review().SHA256 {
+			return errors.New("operational configuration approval changed before consumption")
+		}
+		return preflightAPKActivation(check)
+	})
 }
 
 func operationalConfigurationApprovalRequired(cmd *cobra.Command) bool {
@@ -386,4 +597,24 @@ func refuseUnapprovedActiveNativeInstall() error {
 		return errors.New("active native package activation requires a candidate-specific reviewed plan; inspect package and runtime state before continuing")
 	}
 	return nil
+}
+
+// Close on every command outcome, including preparation failures before RunE.
+// Retain all durable evidence; dropping this process lease grants no recovery.
+func closeConfigurationActivation(cmd *cobra.Command, result error) error {
+	result = closeOperationalConfiguration(cmd, result)
+	execution := configurationActivationExecution(cmd)
+	if execution != nil && execution.custody != nil {
+		if result == nil && execution.phase != activationFinished {
+			result = errors.New("activation command returned without verified operation completion")
+		}
+		result = errors.Join(result, execution.custody.Close())
+		if execution.runtimeImage != nil {
+			result = errors.Join(result, execution.runtimeImage.Close())
+			execution.runtimeImage = nil
+		}
+		execution.custody = nil
+	}
+	recordConfigurationActivationFailure(cmd, result)
+	return result
 }

@@ -14,7 +14,7 @@ version before interpreting that fraction.
 
 The earlier v0.4.55 report passed its enabled controls but did not contain the
 new workflow-validity and untrusted-cache-write checks. The current default
-policy includes those checks and revised checkout analysis. SysWarden also
+policy includes those checks and revised checkout analysis. SYSwarden also
 requires the presence of Plumber, Scorecard and build-provenance actions as
 one mandatory group. This presence check complements the workflow contract
 tests; it does not prove that every action executed on every event.
@@ -67,7 +67,7 @@ Local checks can validate the policy, workflows, real scanner output and
 release-reader compatibility without publishing a score. Hosted checks must
 still prove the GitHub token permissions, OIDC publication and uploaded
 artifacts on the exact candidate commit. A CI compliance score is not final
-SysWarden v5.00.0 IVVQ acceptance.
+SYSwarden v5.00.0 IVV acceptance.
 
 References:
 

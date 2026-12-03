@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve deterministic HTTPS origins for SysWarden OSINT qualification.
+"""Serve deterministic HTTPS origins for SYSwarden OSINT qualification.
 
 This fixture is lab and CI infrastructure. It does not provide a product URL,
 trust, validation, or downloader override. An outer disposable-lab harness must
@@ -48,15 +48,10 @@ DATA_SHIELD = (
 
 DATA_SHIELD_PATHS = {
     "/duggytuxy/Data-Shield_IPv4_Blocklist/refs/heads/main/prod_data-shield_ipv4_blocklist.txt",
-    "/duggytuxy/Data-Shield_IPv4_Blocklist/refs/heads/main/prod_critical_data-shield_ipv4_blocklist.txt",
     "/duggytuxy/Data-Shield-IPv4-Blocklist/-/raw/main/prod_data-shield_ipv4_blocklist.txt",
-    "/duggytuxy/Data-Shield-IPv4-Blocklist/-/raw/main/prod_critical_data-shield_ipv4_blocklist.txt",
     "/gh/duggytuxy/Data-Shield_IPv4_Blocklist@refs/heads/main/prod_data-shield_ipv4_blocklist.txt",
-    "/gh/duggytuxy/Data-Shield_IPv4_Blocklist@refs/heads/main/prod_critical_data-shield_ipv4_blocklist.txt",
     "/duggytuxy/data-shield-ipv4-blocklist/raw/HEAD/prod_data-shield_ipv4_blocklist.txt",
-    "/duggytuxy/data-shield-ipv4-blocklist/raw/HEAD/prod_critical_data-shield_ipv4_blocklist.txt",
     "/duggytuxy21/Data-Shield_IPv4_Blocklist/raw/branch/main/prod_data-shield_ipv4_blocklist.txt",
-    "/duggytuxy21/Data-Shield_IPv4_Blocklist/raw/branch/main/prod_critical_data-shield_ipv4_blocklist.txt",
 }
 
 DATA_SHIELD_HOSTS = {

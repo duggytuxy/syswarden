@@ -111,7 +111,7 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 		if err != nil {
 			return err
 		}
-		profileInventory.record("config.toml", document)
+		profileInventory.record("config.toml", document, content)
 		flattenTOMLKeys("", document, observed)
 		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
 			return fmt.Errorf("failed to load master config: %w", err)
@@ -157,7 +157,7 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 			if err != nil {
 				return err
 			}
-			profileInventory.record(filepath.ToSlash(filepath.Join("modules", entry.Name())), document)
+			profileInventory.record(filepath.ToSlash(filepath.Join("modules", entry.Name())), document, content)
 			flattenTOMLKeys("", document, observed)
 			if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
 				return fmt.Errorf("failed to load module %s: %w", file, err)
@@ -177,6 +177,9 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 	}
 	resolveModularSaaSAlias(v, observed)
 
+	if err := profileInventory.selector.resolve(v); err != nil {
+		return err
+	}
 	if err := resolveOptionalModules(v); err != nil {
 		return err
 	}
@@ -241,7 +244,7 @@ func setDefaults(v *viper.Viper, configDir string) {
 	v.SetDefault("core.log_level", "INFO")
 	v.SetDefault("core.firewall_backend", "keep")
 	v.SetDefault("network.whitelist_infra", true)
-	v.SetDefault("network.blocklists.list_choice", "4")
+	v.SetDefault("network.blocklists.list_choice", ThreatListNone)
 	v.SetDefault("network.geo.enabled", true)
 	v.SetDefault("network.asn.enabled", true)
 	v.SetDefault("network.wireguard.port", "51820")
@@ -317,6 +320,7 @@ func mapModularToLegacy(m *ModularConfig) *Config {
 	candidate.WGPort = m.Network.Wireguard.Port
 	candidate.WGSubnet = m.Network.Wireguard.Subnet
 	candidate.ModsecLogs = m.WAAP.ModsecLogs
+	candidate.TrustedSyslogProducers = m.WAAP.TrustedSyslogProducers
 	candidate.TrustedLogProducers = m.WAAP.TrustedLogProducers
 	candidate.BruteforceLogs = m.WAAP.BruteforceLogs
 	candidate.BruteforceThreshold = strconv.Itoa(m.WAAP.BruteforceThreshold)

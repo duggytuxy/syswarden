@@ -170,7 +170,17 @@ func preflightActivationCronAt(ctx context.Context, provider CronDProviderEviden
 		}
 		return revalidateProvider()
 	}
-	inspection, ownedDigest, err := cronstate.PreflightForActivation(options, ha)
+	var inspection cronstate.Inspection
+	var ownedDigest string
+	if borrowed, present := ctx.Value(apkCronObservationKey{}).(*apkCronWriterPolicyLease); present {
+		lease, leaseErr := borrowed.observationLease()
+		if leaseErr != nil {
+			return cronstate.Inspection{}, "", leaseErr
+		}
+		inspection, ownedDigest, err = lease.PreflightForActivation(options, ha)
+	} else {
+		inspection, ownedDigest, err = cronstate.PreflightForActivation(options, ha)
+	}
 	if err != nil {
 		return cronstate.Inspection{}, "", err
 	}

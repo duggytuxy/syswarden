@@ -140,7 +140,7 @@ class BunkerWebCacheRegressionTest(unittest.TestCase):
                 self.assertEqual(cache.contents["blocklist.list"], OLD_LIST)
 
     def test_successful_last_entry_withdrawal_requests_reload(self):
-        # The real SysWarden API preserves {"ips":null} for an empty list.
+        # The real SYSwarden API preserves {"ips":null} for an empty list.
         for empty in (None, []):
             with self.subTest(empty=empty):
                 cache = FakeCache({"blocklist.list": OLD_LIST})

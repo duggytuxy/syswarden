@@ -192,9 +192,9 @@ func TestDefaultRetirementRecognizesHistoricalTemplatesWithoutAdoptingEdits(t *t
 			}
 			for name := range models {
 				_, err := os.Lstat(filepath.Join(directory, name))
-				if changed && name == "modules/00-core.toml" {
+				if name == "modules/99-user.toml" || changed && name == "modules/00-core.toml" {
 					if err != nil {
-						t.Fatal("customized historical file lost", err)
+						t.Fatal("customized file or unproven historical user override lost", err)
 					}
 				} else if !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("exact historical template remains", name, err)

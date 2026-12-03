@@ -222,7 +222,7 @@ func attestRestrictiveRecoverableRemovalRecord(
 		expectedUID,
 		expectedGID,
 		func() (*os.File, error) {
-			return directory.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+			return directory.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 		},
 		func() {},
 	)
@@ -371,14 +371,7 @@ func attestRecoverableRemovalRecordForPublicationUsing(
 		return attestRecoverableRemovalRecord(directory, name, record, expectedUID, expectedGID)
 	}
 
-	openFlags := os.O_RDWR
-	switch permissions {
-	case 0400:
-		openFlags = os.O_RDONLY
-	case 0200:
-		openFlags = os.O_WRONLY
-	}
-	temporary, err := openTemporary(openFlags | syscall.O_NOFOLLOW)
+	temporary, err := openTemporary(os.O_RDONLY | syscall.O_NONBLOCK | syscall.O_NOFOLLOW)
 	if err != nil {
 		return nil, false, fmt.Errorf("open restrictive recoverable removal publication %s: %w", name, err)
 	}
@@ -394,6 +387,18 @@ func attestRecoverableRemovalRecordForPublicationUsing(
 		)
 	}
 	afterOpenedSnapshot()
+	// An interrupted writer can leave a prefix of the exact record. Verify it
+	// on the original descriptor before granting read or write permission.
+	prefix, readErr := io.ReadAll(io.LimitReader(temporary, int64(len(record)+1)))
+	named, nameErr := directory.root.Lstat(name)
+	namedIdentity, nameIdentityErr := exactRemovalArtifactIdentity(named)
+	if readErr != nil || nameErr != nil || nameIdentityErr != nil || namedIdentity != openedIdentity ||
+		int64(len(prefix)) != openedIdentity.size || !bytes.HasPrefix([]byte(record), prefix) {
+		return nil, false, errors.Join(
+			fmt.Errorf("restrictive removal publication %s changed or differs from the expected record", name),
+			readErr, nameErr, nameIdentityErr, temporary.Close(),
+		)
+	}
 	if err := temporary.Chmod(0600); err != nil {
 		closeErr := temporary.Close()
 		return nil, false, errors.Join(
@@ -886,7 +891,7 @@ func BeginRemoval() error {
 	if os.Geteuid() != 0 || os.Getegid() != 0 {
 		return fmt.Errorf("removal preparation must be executed as root")
 	}
-	return ensureRemovalTombstoneAt(RemovalTombstonePath, 0, 0)
+	return beginSSHRemoval()
 }
 
 // InspectRemovalTombstone reports whether the durable removal barrier exists.

@@ -85,7 +85,7 @@ native oracle; the production adapter still refuses unsupported visibility.
 Configuration consumption, activation, independent access, production wiring,
 minimal package defaults and the separate native uninstall/remove/purge paths
 remain qualification gates. This component is not a migration-ready package
-or final v5.00.0 IVVQ acceptance.
+or final v5.00.0 IVV acceptance.
 
 The separate [endpoint comparison](SSH_ENDPOINT_CORRESPONDENCE.md) binds
 these private observations to the protected standard graph's expected addresses

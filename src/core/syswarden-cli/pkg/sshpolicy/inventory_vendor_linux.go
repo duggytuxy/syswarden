@@ -41,18 +41,21 @@ func (reader *inventoryReader) trustedVendorLink(name string, st unix.Stat_t) bo
 		int64(st.Uid) == int64(reader.uid) && st.Nlink == 1 && st.Size > 0 && st.Size <= 1024
 }
 
-func (reader *inventoryReader) readVendorLink(parent *os.File, name string, before unix.Stat_t) ([]byte, bool, error) {
+func openVendorEntry(parent *os.File, name string) (*os.File, error) {
+	fd, err := unix.Openat(int(parent.Fd()), path.Base(name), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), "ssh-inventory-vendor-entry"), nil
+}
+
+func (reader *inventoryReader) readVendorLink(parent, link *os.File, name string, before unix.Stat_t) ([]byte, bool, error) {
 	if !reader.trustedVendorLink(name, before) {
 		return nil, false, ErrInventoryUnsafe
 	}
-	fd, err := unix.Openat(int(parent.Fd()), path.Base(name), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, false, errors.Join(ErrInventoryUnsafe, err)
-	}
-	link := os.NewFile(uintptr(fd), "ssh-inventory-vendor-link")
-	defer link.Close()
+	fd := int(link.Fd())
 	var opened, after, named unix.Stat_t
-	if err := unix.Fstat(fd, &opened); err != nil || stamp(before) != stamp(opened) {
+	if err := errors.Join(unix.Fstat(fd, &opened), unix.Fstatat(int(parent.Fd()), path.Base(name), &named, unix.AT_SYMLINK_NOFOLLOW)); err != nil || stamp(before) != stamp(opened) || stamp(opened) != stamp(named) {
 		return nil, false, errors.Join(ErrInventoryChanged, err)
 	}
 	var buffer [1025]byte
@@ -79,6 +82,13 @@ func (reader *inventoryReader) readVendorLink(parent *os.File, name string, befo
 	}
 	if err := reader.observe(name, stamp(after)); err != nil {
 		return nil, false, err
+	}
+	if reader.keepVendorLink != nil && *reader.keepVendorLink == nil {
+		dup, err := unix.FcntlInt(link.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			return nil, false, errors.Join(ErrInventoryUnsafe, err)
+		}
+		*reader.keepVendorLink = os.NewFile(uintptr(dup), "ssh-inventory-retained-vendor-link")
 	}
 	// Retain both logical Include inputs. This deliberately counts the bytes
 	// twice, matching the bounded pure preparer's path/content inventory.

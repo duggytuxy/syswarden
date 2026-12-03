@@ -39,7 +39,7 @@ const (
 	asyncShutdownGracePeriod    = 2 * time.Second
 	asyncShutdownCancelPeriod   = 2 * time.Second
 
-	// InternalLogMarker identifies process-log records owned by SysWarden. Log
+	// InternalLogMarker identifies process-log records owned by SYSwarden. Log
 	// ingestion boundaries must reject records carrying this marker so an event
 	// cannot be detected again after journald or rsyslog persists it.
 	InternalLogMarker = "[SYSWARDEN-INTERNAL]"
@@ -958,7 +958,7 @@ func (l *Logger) rotateLocked() error {
 	return nil
 }
 
-// IsInternalLogLine reports whether a line was emitted by SysWarden's event
+// IsInternalLogLine reports whether a line was emitted by SYSwarden's event
 // logger and must therefore be excluded from every detection input.
 func IsInternalLogLine(line string) bool {
 	return isInternalLogLineForKey(line, internalProcessHMACKey)

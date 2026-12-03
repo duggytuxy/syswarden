@@ -60,14 +60,7 @@ func resolveOptionalModules(v *viper.Viper) error {
 			}
 			v.Set(key, selected)
 		}
-		listChoice := "1"
-		if profile == UnconfiguredInstallProfile {
-			listChoice = "4"
-			if _, present := os.LookupEnv("SYSWARDEN_NETWORK_BLOCKLISTS_LIST_CHOICE"); present {
-				return fmt.Errorf("SYSWARDEN_NETWORK_BLOCKLISTS_LIST_CHOICE is unsupported for the unconfigured profile; select a list in TOML")
-			}
-		}
-		for key, value := range map[string]string{"network.blocklists.list_choice": listChoice, "waap.bruteforce_logs": "", "waap.modsec_logs": ""} {
+		for key, value := range map[string]string{"waap.bruteforce_logs": "", "waap.modsec_logs": ""} {
 			if !v.InConfig(key) {
 				v.SetDefault(key, value)
 			}
@@ -91,7 +84,7 @@ func resolveOptionalModules(v *viper.Viper) error {
 		}
 		v.Set(key, selected)
 	}
-	// The bridge publishes to the SysWarden WAAP socket. Refuse a selected
+	// The bridge publishes to the SYSwarden WAAP socket. Refuse a selected
 	// producer with no selected consumer instead of enabling either implicitly.
 	if v.GetBool("waap.log_bridge_enabled") && !v.GetBool("waap.enabled") {
 		return fmt.Errorf("waap.log_bridge_enabled requires explicit waap.enabled=true; no module was enabled automatically")
@@ -100,25 +93,15 @@ func resolveOptionalModules(v *viper.Viper) error {
 }
 
 func validateOptionalModuleDocument(relative string, document map[string]any) error {
+	if err := validateThreatListDocument(relative, document); err != nil {
+		return err
+	}
 	keys := append([]string{"core.install_profile", "network.policy_mode"}, optionalModuleKeys...)
 	keys = append(keys, freshModuleKeys...)
 	for _, key := range keys {
-		var value any = document
-		present := true
-		for _, part := range strings.Split(key, ".") {
-			table, ok := value.(map[string]any)
-			if !ok {
-				return fmt.Errorf("%s selection parent must be a TOML table", relative)
-			}
-			for name := range table {
-				if strings.EqualFold(name, part) && name != part {
-					return fmt.Errorf("%s selection keys must use canonical lower case", relative)
-				}
-			}
-			value, present = table[part]
-			if !present {
-				break
-			}
+		value, present, err := canonicalModuleSelection(relative, document, key)
+		if err != nil {
+			return err
 		}
 		if !present {
 			continue
@@ -138,4 +121,25 @@ func validateOptionalModuleDocument(relative string, document map[string]any) er
 		}
 	}
 	return nil
+}
+
+func canonicalModuleSelection(relative string, document map[string]any, key string) (any, bool, error) {
+	var value any = document
+	present := true
+	for _, part := range strings.Split(key, ".") {
+		table, ok := value.(map[string]any)
+		if !ok {
+			return nil, false, fmt.Errorf("%s selection parent must be a TOML table", relative)
+		}
+		for name := range table {
+			if strings.EqualFold(name, part) && name != part {
+				return nil, false, fmt.Errorf("%s selection keys must use canonical lower case", relative)
+			}
+		}
+		value, present = table[part]
+		if !present {
+			break
+		}
+	}
+	return value, present, nil
 }

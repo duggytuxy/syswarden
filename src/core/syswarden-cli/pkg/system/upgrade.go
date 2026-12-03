@@ -48,6 +48,7 @@ type qualificationDependencyAttestor func(context.Context, packageTarget) error
 type qualificationCandidateCLIAttestor func(context.Context, packageTarget, *os.File) (string, error)
 
 type updater struct {
+	nativeMode              nativeUpdateMode
 	client                  *http.Client
 	latestURL               string
 	downloadBaseURL         string
@@ -311,7 +312,7 @@ func (u *updater) run(ctx context.Context) (returnErr error) {
 		return err
 	}
 
-	fmt.Fprintln(u.stdout, "[INFO] Checking for SYSWARDEN updates via GitHub API...")
+	fmt.Fprintln(u.stdout, "[INFO] Checking for SYSwarden updates via GitHub API...")
 	latestVersion, err := u.fetchLatestVersion(ctx)
 	if err != nil {
 		return err
@@ -328,7 +329,7 @@ func (u *updater) run(ctx context.Context) (returnErr error) {
 		if u.attestInstalled == nil {
 			return errors.New("current release cannot be confirmed without installed-package attestation")
 		}
-		target, err := detectPackageTarget(u.goos, u.goarch, latestVersion, identity, u.lookPath)
+		target, err := detectPackageTargetForMode(u.goos, u.goarch, latestVersion, identity, u.lookPath, u.nativeMode)
 		if err != nil {
 			return err
 		}
@@ -360,7 +361,7 @@ func (u *updater) run(ctx context.Context) (returnErr error) {
 		return fmt.Errorf("release %s predates the signed updater contract", latestVersion)
 	}
 
-	target, err := detectPackageTarget(u.goos, u.goarch, latestVersion, identity, u.lookPath)
+	target, err := detectPackageTargetForMode(u.goos, u.goarch, latestVersion, identity, u.lookPath, u.nativeMode)
 	if err != nil {
 		return err
 	}
@@ -465,6 +466,12 @@ func (u *updater) run(ctx context.Context) (returnErr error) {
 	}
 	if err := u.preflightAPKTransition(ctx, target, latestVersion, artifact, packageFile, packagePath, manifestBytes, signatureBytes, expectedCandidateCLISHA256, false); err != nil {
 		return err
+	}
+
+	// Preparation mode never gains native execution authority, including if a
+	// future preparer unexpectedly returns nil instead of a retained review.
+	if u.nativeMode != nativeUpdateStandard {
+		return errors.New("preparation-only updater cannot execute a native package")
 	}
 
 	fmt.Fprintf(u.stdout, "[INFO] Installing authenticated %s package...\n", target.format)

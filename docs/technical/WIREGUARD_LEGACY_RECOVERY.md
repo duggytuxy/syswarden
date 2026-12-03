@@ -1,7 +1,7 @@
 # Historical WireGuard recovery and package removal
 
 This runbook applies to the published v4.10.2 patch. Its targeted IVV scope and
-verified artifacts are recorded in the [publication record](../releases/v4.10.2/README.md).
+verified artifacts are recorded in the [publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.2/README.md).
 Current release instructions are maintained at
 [syswarden.io/docs](https://syswarden.io/docs/).
 
@@ -135,7 +135,7 @@ error requiring inspection.
 
 ## Continue installation or removal
 
-Choose the original operation after retirement. To keep SysWarden, reconcile its
+Choose the original operation after retirement. To keep SYSwarden, reconcile its
 current configuration through the supported installation procedure; restart the
 current VPN only through that verified lifecycle. An existing removal barrier
 must first complete its verified removal. Do not remove the barrier manually.

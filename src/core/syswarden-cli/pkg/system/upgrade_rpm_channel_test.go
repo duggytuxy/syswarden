@@ -119,7 +119,7 @@ func TestValidateInstalledStandardRPMReleaseFailsClosed(t *testing.T) {
 		},
 		{
 			name:           "multiple installed identities",
-			output:         "syswarden\t0\t4.10.4\t1\tx86_64\nsyswarden\t0\t4.10.4\t1.rhelpo\tx86_64\n",
+			output:         "syswarden\t0\t4.10.4\t1\tx86_64\nsyswarden\t0\t4.10.4\t1.custom\tx86_64\n",
 			currentVersion: "v4.10.4",
 			wantError:      "not canonical",
 		},
@@ -139,7 +139,7 @@ func TestValidateInstalledStandardRPMReleaseFailsClosed(t *testing.T) {
 			name:           "invalid running version",
 			output:         "syswarden\t0\t4.10.4\t1\tx86_64\n",
 			currentVersion: "4.10.4",
-			wantError:      "validate running SysWarden version",
+			wantError:      "validate running SYSwarden version",
 		},
 	}
 
@@ -160,7 +160,7 @@ func TestValidateInstalledStandardRPMReleaseFailsClosed(t *testing.T) {
 	}
 }
 
-func TestRHELPackageOwnedRPMIsRefusedBeforeReleaseAssetDownload(t *testing.T) {
+func TestNonstandardRPMIsRefusedBeforeReleaseAssetDownload(t *testing.T) {
 	t.Parallel()
 
 	var releaseAssetRequests atomic.Int32
@@ -172,7 +172,7 @@ func TestRHELPackageOwnedRPMIsRefusedBeforeReleaseAssetDownload(t *testing.T) {
 		return testHTTPResponse(http.StatusInternalServerError, []byte("unexpected release asset request")), nil
 	})
 	u := testUpdater(client, t.TempDir(), "amd64", nil, func(context.Context, string, ...string) error {
-		t.Fatal("installer or activation command ran for the package-owned RPM")
+		t.Fatal("installer or activation command ran for the nonstandard RPM")
 		return nil
 	})
 	u.currentVersion = "v4.10.4"
@@ -190,14 +190,14 @@ func TestRHELPackageOwnedRPMIsRefusedBeforeReleaseAssetDownload(t *testing.T) {
 			t.Fatal("RPM release attestation has no deadline")
 		}
 		return validateInstalledStandardRPMRelease(
-			[]byte("syswarden\t0\t4.10.4\t1.rhelpo\tx86_64\n"),
+			[]byte("syswarden\t0\t4.10.4\t1.custom\tx86_64\n"),
 			currentVersion,
 		)
 	}
 
 	err := u.run(t.Context())
-	if err == nil || !strings.Contains(err.Error(), rhelPackageOwnedRPMFilename) {
-		t.Fatalf("updater.run() error = %v, want package-owned RPM refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "not the standard release") {
+		t.Fatalf("updater.run() error = %v, want nonstandard RPM refusal", err)
 	}
 	if releaseAssetRequests.Load() != 0 {
 		t.Fatalf("release asset requests = %d, want 0", releaseAssetRequests.Load())

@@ -264,7 +264,7 @@ func TestNFTInetTopologyLiveFixture(t *testing.T) {
 	for _, fixture := range fixtures {
 		source := []byte(strings.TrimSuffix(fixture.Source, "\n\n"))
 		nft(append(bytes.Clone(source), '\n'), "-f", "-")
-		if _, err := inspectNFTInetTemplateTopology(source, nft(nil, "-t", "-j", "list", "table", "inet", "syswarden"), fixtureNFTInetInputs(fixture)); err != nil {
+		if _, err := inspectNFTInetTemplateTopology(source, fixtureNFTTableObservation(t, nft, "inet", "syswarden", true), fixtureNFTInetInputs(fixture)); err != nil {
 			t.Fatal(fixture.Profile, err)
 		}
 		nft(nil, "delete", "table", "inet", "syswarden")
@@ -278,7 +278,7 @@ func TestNFTInetTopologyLiveFixture(t *testing.T) {
 	if _, err := inspectNFTInetTemplateTopology(source, full, fixtureNFTInetInputs(fixture)); err == nil {
 		t.Fatal("populated observation was adopted as ownership evidence")
 	}
-	if _, err := inspectNFTInetTemplateTopology(source, nft(nil, "-t", "-j", "list", "table", "inet", "syswarden"), fixtureNFTInetInputs(fixture)); err != nil {
+	if _, err := inspectNFTInetTemplateTopology(source, fixtureNFTTableObservation(t, nft, "inet", "syswarden", true), fixtureNFTInetInputs(fixture)); err != nil {
 		t.Fatal("terse topology recognition failed", err)
 	}
 	if !bytes.Equal(full, nft(nil, "-j", "list", "table", "inet", "syswarden")) {
@@ -286,7 +286,7 @@ func TestNFTInetTopologyLiveFixture(t *testing.T) {
 	}
 	nft(nil, "add", "rule", "inet", "syswarden", "stateful_protect", "ip", "saddr", "203.0.113.1", "drop")
 	before := nft(nil, "-j", "list", "ruleset")
-	if _, err := inspectNFTInetTemplateTopology(source, nft(nil, "-t", "-j", "list", "table", "inet", "syswarden"), fixtureNFTInetInputs(fixture)); err == nil {
+	if _, err := inspectNFTInetTemplateTopology(source, fixtureNFTTableObservation(t, nft, "inet", "syswarden", true), fixtureNFTInetInputs(fixture)); err == nil {
 		t.Fatal("administrator rule was adopted")
 	}
 	if !bytes.Equal(before, nft(nil, "-j", "list", "ruleset")) {

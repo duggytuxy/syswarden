@@ -165,6 +165,10 @@ func publishLegacyRetirementIntent(directory *os.Root, descriptor *os.File, reco
 }
 
 func publishLegacyRetirementJSON(directory *os.Root, descriptor *os.File, kind string, content []byte, ops legacyRetirementFileOps) error {
+	return publishLegacyRetirementJSONWithIdentity(directory, descriptor, kind, content, ops, nil)
+}
+
+func publishLegacyRetirementJSONWithIdentity(directory *os.Root, descriptor *os.File, kind string, content []byte, ops legacyRetirementFileOps, identity *fs.FileInfo) error {
 	limit := 2 << 20
 	if kind == "kernel" || kind == "historical-source" {
 		limit = maximumNFTPersistenceBytes
@@ -206,6 +210,13 @@ func publishLegacyRetirementJSON(directory *os.Root, descriptor *os.File, kind s
 	}
 	if err := ops.sync(descriptor); err != nil {
 		return fmt.Errorf("sync published legacy retirement intent: %w", err)
+	}
+	if identity != nil {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		*identity = info
 	}
 	return nil
 }

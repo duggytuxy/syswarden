@@ -50,9 +50,9 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: false
 
       - name: Verify Native Evidence and Frozen Product Signatures
@@ -69,7 +69,7 @@ jobs:
           output_parent="$(mktemp -d "${RUNNER_TEMP%/}/syswarden-intermediate-ivv.XXXXXXXXXX")"
           printf 'public_root=%s\n' "${output_parent}/result/public" >> "${GITHUB_OUTPUT}"
           python3 -B scripts/ci/release_ivv_producer.py \
-            --repository "${GITHUB_WORKSPACE}" --publication-sha "${GITHUB_SHA}" \
+            --release v4.10.0 --repository "${GITHUB_WORKSPACE}" --publication-sha "${GITHUB_SHA}" \
             --private-inputs "${input_root}/private" \
             --native-bundle "${input_root}/native/bundle" \
             --native-archive "${input_root}/native/artifact.zip" \

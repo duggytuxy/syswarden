@@ -97,7 +97,7 @@ is not independent host enrollment or native production migration acceptance.
 Protected controller delivery/enrollment, causal consumed-policy acknowledgement,
 durable receipt acceptance, runtime recovery, owned updates and separately
 validated native uninstall, remove and purge remain open. There is no
-migration-ready package or final v5.00.0 IVVQ acceptance.
+migration-ready package or final v5.00.0 IVV acceptance.
 
 Issue #422 requires fresh native installation to select no list and defer
 activation until explicit configuration through `syswarden config`, with

@@ -49,6 +49,9 @@ func newPreparedSystemdServiceArtifactTestHostWithUnitMode(
 		if err := os.MkdirAll(directory, 0755); err != nil { // #nosec G301 -- private fixture models trusted service directories
 			t.Fatal(err)
 		}
+		if err := os.Chmod(directory, 0755); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+			t.Fatal(err)
+		}
 	}
 	paths := preparedSystemdServiceArtifactTestPaths{
 		coreUnit:       filepath.Join(unitDirectory, "syswarden-core.service"),
@@ -69,6 +72,9 @@ func newPreparedSystemdServiceArtifactTestHostWithUnitMode(
 		{paths.socketDropIn, systemdCoreSocketCapabilityDropIn, 0644},
 	} {
 		if err := os.WriteFile(fixture.path, []byte(fixture.content), fixture.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(fixture.path, fixture.mode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 			t.Fatal(err)
 		}
 	}
@@ -546,6 +552,9 @@ func TestHistoricalSystemdServiceArtifactRemovalRejectsUnsafeLookalikes_SW2_PKG_
 		t.Run(testCase.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "syswarden-firewall.service")
 			if err := os.WriteFile(path, []byte(systemdFirewallService), testCase.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, testCase.mode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 				t.Fatal(err)
 			}
 			if testCase.mutate != nil {

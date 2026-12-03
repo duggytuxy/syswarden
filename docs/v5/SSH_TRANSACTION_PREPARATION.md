@@ -6,7 +6,7 @@ do not create transaction state. Installation, CIS hardening and removal do not
 call the new storage helpers yet. There is no public forward-application command
 or complete migration package. Existing activation transactions can use the
 separate [original-restoration command](SSH_OPERATOR_RECOVERY.md), which does not
-provision state or accept complete recovery. Final IVVQ acceptance remains open.
+provision state or accept complete recovery. Final IVV acceptance remains open.
 
 ## Exact metadata before publication
 

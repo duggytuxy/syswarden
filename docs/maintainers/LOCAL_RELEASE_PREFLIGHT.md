@@ -1,13 +1,21 @@
-# Local Release Preflight and Prequalification
+# Local Release Preflight and Native Rehearsal
 
 This procedure requires a complete local pre-push gate for every
 repository-local check that can be reproduced safely before a GitHub push. It
-also defines an optional hardware-dependent local prequalification rehearsal.
-Neither phase replaces the required checks on the merged `main` SHA or the
-protected remote qualification.
+also defines an optional hardware-dependent rehearsal of protected native
+workflows. Neither phase replaces the required checks on the merged `main` SHA
+or protected release acceptance.
+
+For new releases, apply the November 4, 2026
+[IVV policy](RELEASE_VALIDATION_POLICY.md) to every version transition. Required
+native checks follow the reviewed change impact and supported claims. They do
+not become optional because rehearsing an entire protected workflow is optional.
+A separate full Qualification campaign is not a generation-change prerequisite.
+Historical plans, evidence and literal workflow or environment identifiers below
+retain their original meaning; they do not establish acceptance of a new release.
 
 The current stable release is v4.10.4. Its
-[publication record](../releases/v4.10.4/README.md) records completed protected
+[publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.4/README.md) records completed protected
 Patch IVV and independent public asset verification. The sealed candidate
 corrections below describe historical preparation boundaries. They do not
 authorize changing the published tag, signed artifacts or original evidence.
@@ -119,17 +127,9 @@ version, complete before and after digests, and unchanged historical suffix.
 Earlier correction policies and published release records remain immutable.
 This correction requires fresh reviewed signatures and native IVV.
 
-## Sealed v4.10.4 removal retry correction
-
-The unpublished record may be completed only after reviewed commit
-`063848c5b0cfdd0e85ad980e4eb2dd07c0464565`, using the exact subject
-`Fix : complete v4.10.4 removal retry boundaries`, optionally followed by
-GitHub's numeric squash suffix. The policy binds this parent, the unchanged
-version, both complete changelog hashes and the unchanged historical suffix.
-It records dependency-absent removal retry, optional RPM runtime preparation,
-operator configuration retention and the upstream `x/net` security update.
-Existing policies remain unchanged.
-Fresh reviewed merge, protected signatures and native IVV are still required.
+Historical correction policies and release-specific replay remain bound to
+[their original source](HISTORICAL_RELEASE_VERIFICATION.md). They do not
+constitute validation of a new candidate.
 
 ## Workflow coverage ledger
 
@@ -146,11 +146,12 @@ remains mandatory on the exact GitHub candidate or merged SHA.
 | `native-package-signing.yml` | Signature policy, two-phase bootstrap, signing-bundle, distinct-identity, family-secret isolation, offline-verifier and workflow contract tests | Protected signing environment, approved deployment, native RPM, APK and DEB signing keys, reviewed bootstrap evidence, policy promotion, signer image and immutable phase 2 signed evidence |
 | `candidate-update-bundle.yml` | Candidate descriptor, exact inventory, signed updater-manifest and no-publication contract tests | Protected qualification environment, approved deployment, updater signing key, exact qualified native-signing artifact, GitHub attestation and immutable candidate artifact identity |
 | `native-release-evidence.yml` | HA v2, native capability and performance evidence validators with candidate-bound manifest rehearsal | Exact protected `syswarden-release-qualification` environment, dedicated ephemeral AMD64 runner, four approved host-key variables, real pre-staged observations, GitHub attestation and immutable artifact identity |
-| `qualification-continuity.yml` | Exact PR257 policy, original raw-proof revalidation, seven retained and four fresh performance metrics, source allocations, portable private-input digests and distinct runtime/tooling provenance | Owner-approved qualification environment, dedicated ephemeral AMD64 runner, exact reviewed input manifest, tooling-bound GitHub attestation and performance-only artifact; all other release gates remain mandatory |
-| `scorecard.yml` | Workflow and policy contract tests | GitHub repository posture, Scorecard service result and SARIF publication |
+| `scorecard-pr.yml` | Read-only reusable workflow contract tests | Hosted pull request analysis |
+| `scorecard.yml` | Event routing, publisher permissions and required check contracts | GitHub repository posture, Scorecard service result and SARIF publication |
 | `compliance.yml` | Workflow and policy contract tests | Plumber service execution, GitHub OIDC result and remote score publication |
-| `release-qualification.yml` | Optional native lifecycle, kernel and evidence-schema rehearsal when matching hardware and inputs exist | Protected environment review, ephemeral runner identity, authoritative run and artifact IDs, hosted sealing and exact reuse of the protected candidate updater material |
+| `qualification-continuity.yml` | Exact PR257 policy, original raw-proof revalidation, seven retained and four fresh performance metrics, source allocations, portable private-input digests and distinct runtime/tooling provenance | Owner-approved qualification environment, dedicated ephemeral AMD64 runner, exact reviewed input manifest, tooling-bound GitHub attestation and performance-only artifact; all other release gates remain mandatory |
 | `release-ivv.yml`, `release-ivv-v4101.yml`, `release-ivv-v4102.yml`, `release-ivv-v4103.yml`, `release-ivv-v4104.yml` | Pinned private-proof integrity, selective continuity review, native publishing signatures, original binary bundle/SBOM, current updater and rejection tests | Exact owner-approved main producer, private ephemeral runner, GitHub attestation, unique immutable result and independent IVV consumers at all three publication boundaries |
+| `release-qualification.yml` | Optional native lifecycle, kernel and evidence-schema rehearsal when matching hardware and inputs exist | Protected environment review, ephemeral runner identity, authoritative run and artifact IDs, hosted sealing and exact reuse of the protected candidate updater material |
 | `release-manager.yml` | Static release gates, version and signature checks, asset inventory and non-mutating negative tests | Ruleset revalidation, protected dispatch, tag creation, production approval and public Release publication |
 
 ## Candidate-bound Act event
@@ -256,7 +257,7 @@ Run the following groups before every push that can affect a release PR.
 
 ### Go modules
 
-For CLI, Core and TUI, run the normal tests, race tests and vet with Go 1.26.10,
+For CLI, Core and TUI, run the normal tests, race tests and vet with Go 1.26.11,
 `GOFLAGS=-mod=readonly`, the repository `go.work` file and the shared local
 compilation cache. Use `-count=1` for fresh test results and at most two local
 CPU workers by default. Run versionctl as its own module with `GOWORK=off`.
@@ -292,18 +293,19 @@ rule and documents the controlled fixture invariant on the same line.
 Run the package, stage, repository-state and release validators with the exact
 Package workflow environment. Build and validate the three candidate packages:
 DEB amd64, RPM x86_64 and APK x86_64. Package
-lifecycle execution belongs to the optional prequalification rehearsal, not
-the mandatory pre-push package build.
+lifecycle execution is separate from the mandatory pre-push package build.
+Complete the native checks selected by the IVV impact plan before claiming the
+corresponding lifecycle supported. An optional protected-workflow rehearsal is
+additional evidence and cannot replace a missing required native result.
 
 No local package output is public release evidence. It is an unsigned preflight
 artifact bound to the candidate SHA.
 
-### Documentation and image staging
+### Documentation
 
 Run the documentation unit tests and `scripts/ci/validate_documentation.sh`
 against the explicit wiki checkout. Preserve its truth report and wiki line
-inventory. Run the RHEL image-staging Bash syntax check, ShellCheck and complete
-adversarial harness.
+inventory.
 
 Public documentation must remain English and ASCII. The reserved DSI term and
 the maintainer identity must remain confined to the private DSI report.
@@ -385,9 +387,10 @@ unchecked force update. The optional local prequalification rehearsal may run
 when matching hardware is available, but it is not a condition for pushing.
 
 After review and user-approved merge, require all main-push checks on the exact
-merged SHA, then run the protected qualification. Compare eligible package
-bytes and semantic evidence contracts with any local rehearsal, never evidence
-file digests. Treat the protected result as authoritative.
+merged SHA, then run the release-specific protected IVV acceptance. Compare
+eligible package bytes and semantic evidence contracts with any local rehearsal,
+never evidence file digests. Treat the protected result as authoritative within
+its accepted scope. Preserve any historical workflow names used by that profile.
 
 Initial native-key enrollment requires two protected signing phases. First,
 merge the reviewed public keys under the non-publishing foundation policy and
@@ -486,13 +489,15 @@ their own protected approvals.
 
 ## Release validation tracks
 
-The [release validation policy](RELEASE_VALIDATION_POLICY.md) distinguishes **IVVQ** (Integration, Verification, Validation and Qualification) for `Upgrade` generation changes from **IVV** (Integration, Verification and Validation) for `Patch`, `Minor` and `Major` intermediate changes. Use `./scripts/versioning.sh release-track --repo . --tag <version>` before creating a tag to identify the originating transition, including across corrective PRs. This classification is recorded by CI but does not satisfy acceptance or authorize publication. The intermediate evidence and publishing contract must be integrated separately; existing qualification and signing gates are still enforced.
+The [release validation policy](RELEASE_VALIDATION_POLICY.md), revised on November 4, 2026, requires **IVV** (Integration, Verification and Validation) for all release types, including `Upgrade` generation changes such as v5.00.0. Use `./scripts/versioning.sh release-track --repo . --tag <version>` to identify the original transition, including across corrective PRs. Version arithmetic and source lineage remain mandatory. Classification does not satisfy acceptance or authorize publication.
 
-For v4.10.1, the [Patch IVV plan](../qualification/INTERMEDIATE_ACCEPTANCE_V4.10.1.md) binds the signed product and original native observations separately. Run the exact `release-ivv-v4101.yml` producer after its reviewed tooling merge and exact-main checks. Its acceptance cannot be inferred from native signing or the older v4.10.0 report. `Upgrade` releases retain the complete IVVQ producer and consumers.
+Every release still needs its own reviewed IVV plan, exact product and publication bindings, protected producer and independent publisher verification. An unknown profile must refuse publication; it cannot borrow an earlier release's report. Existing workflow/artifact identifiers and frozen historical records remain unchanged. The implementation of a new profile must be reviewed and validated before it can publish.
+
+For v4.10.1, the historical [Patch IVV plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_ACCEPTANCE_V4.10.1.md) binds its signed product and original native observations. Its exact [historical protected producer](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/.github/workflows/release-ivv-v4101.yml) producer and verdict remain specific to that release. The November 4 decision does not rewrite that evidence or turn an old qualification report into a v5 validation result.
 
 For v4.10.3, use the separately reviewed
-[Patch IVV plan](../qualification/INTERMEDIATE_ACCEPTANCE_V4.10.3.md) and
-`release-ivv-v4103.yml`. The fresh signed-product campaign includes the actual
+[Patch IVV plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_ACCEPTANCE_V4.10.3.md) and
+[historical protected producer](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/.github/workflows/release-ivv-v4103.yml). The fresh signed-product campaign includes the actual
 historical updater, official half-configured recovery, original VPN client
 preservation, optional-feed recovery and real filesystem device renumbering.
 The producer verifies all 798 complementary native files, four independent

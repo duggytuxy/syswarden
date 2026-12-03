@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"syswarden-cli/pkg/sshselection"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -22,6 +23,7 @@ func preparationFixture(t *testing.T) (*inventoryFixture, migrationPlan, sshFile
 func preparationFixtureWithMain(t *testing.T, content string) (*inventoryFixture, migrationPlan, sshFileImage, *sshAnonymousStage, *sshAnonymousStage) {
 	t.Helper()
 	f := planFixture(t, content)
+	f.write(sshselection.Path, "[ssh]\nhardening = \"forwarding\"\n")
 	if err := os.MkdirAll(f.path(sshStateParent), 0700); err != nil {
 		t.Fatal(err)
 	}

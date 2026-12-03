@@ -114,6 +114,7 @@ func synchronizeAPKTransitionStage(file *os.File, path string, uid int) error {
 var errAPKTransitionExecutionUnavailable = errors.New("APK transition preparation is verified, but native execution remains unavailable pending coordinated hooks, removal and failure qualification; no package transaction performed")
 
 type authenticatedAPKCandidate struct {
+	historicalSource    *apkHistoricalSourceAuthority
 	target              packageTarget
 	version             string
 	artifact            updateArtifact
@@ -157,14 +158,17 @@ type apkTransitionHostEntry struct {
 }
 
 type apkTransitionPolicyBinding struct {
-	ApprovalSHA256 string `json:"approval_sha256"`
-	PolicySHA256   string `json:"policy_sha256"`
-	HostSHA256     string `json:"host_sha256"`
-	LifecycleMode  string `json:"lifecycle_mode,omitempty"`
-	AbsenceSHA256  string `json:"absence_sha256,omitempty"`
+	ApprovalSHA256       string `json:"approval_sha256"`
+	PolicySHA256         string `json:"policy_sha256"`
+	HostSHA256           string `json:"host_sha256"`
+	LifecycleMode        string `json:"lifecycle_mode,omitempty"`
+	AbsenceSHA256        string `json:"absence_sha256,omitempty"`
+	AppliedWitnessSHA256 string `json:"applied_witness_sha256,omitempty"`
 }
 
 type apkTransitionPlan struct {
+	ManagedHookParent         *apkManagedHookParent      `json:"managed_hook_parent,omitempty"`
+	HistoricalSource          *apkHistoricalSourceRecord `json:"historical_source,omitempty"`
 	Schema                    string                     `json:"schema"`
 	PackageName               string                     `json:"package_name"`
 	Installer                 string                     `json:"installer"`
@@ -196,13 +200,14 @@ type apkTransitionActivation interface {
 }
 
 type apkTransitionServices struct {
-	activation    func(context.Context, authenticatedAPKCandidate) (apkTransitionActivation, error)
-	root          string
-	hostRoot      string
-	verifyNative  func(context.Context, authenticatedAPKCandidate) error
-	policy        func(context.Context) (apkTransitionPolicyBinding, error)
-	copyCandidate func(context.Context, *pinnedServiceDirectory, authenticatedAPKCandidate) error
-	publish       func(*pinnedServiceDirectory, string, string) error
+	historicalSource *apkHistoricalSourceRequest
+	activation       func(context.Context, authenticatedAPKCandidate) (apkTransitionActivation, error)
+	root             string
+	hostRoot         string
+	verifyNative     func(context.Context, authenticatedAPKCandidate) error
+	policy           func(context.Context) (apkTransitionPolicyBinding, error)
+	copyCandidate    func(context.Context, *pinnedServiceDirectory, authenticatedAPKCandidate) error
+	publish          func(*pinnedServiceDirectory, string, string) error
 }
 
 func productionAPKTransitionServices() apkTransitionServices {
@@ -239,6 +244,9 @@ func verifyAPKTransitionNativeSignature(ctx context.Context, candidate authentic
 	if candidate.target.installer != "/sbin/apk" && candidate.target.installer != "/usr/sbin/apk" {
 		return errors.New("APK signature verification requires the fixed native manager")
 	}
+	if err := validateResolvedFirewallExecutable(candidate.target.installer); err != nil {
+		return err
+	}
 	if err := verifySecurePackageForInstallation(candidate.file, candidate.path, candidate.artifact, candidate.uid); err != nil {
 		return err
 	}
@@ -262,7 +270,10 @@ func verifyAPKTransitionNativeSignature(ctx context.Context, candidate authentic
 }
 
 func prepareProductionAPKTransition(ctx context.Context, candidate authenticatedAPKCandidate) error {
-	return prepareAPKTransition(ctx, candidate, productionAPKTransitionServices())
+	return prepareAPKTransitionWithAppliedCustody(ctx, candidate, holdNativeAppliedApproval,
+		func(ctx context.Context, candidate authenticatedAPKCandidate) error {
+			return prepareAPKTransition(ctx, candidate, productionAPKTransitionServices())
+		})
 }
 
 func prepareAPKTransition(ctx context.Context, candidate authenticatedAPKCandidate, services apkTransitionServices) (returnErr error) {
@@ -399,6 +410,35 @@ func prepareAPKTransition(ctx context.Context, candidate authenticatedAPKCandida
 	if err != nil {
 		return err
 	}
+	historical, err := retainAPKHistoricalSource(ctx, services.historicalSource, directory, candidate, services)
+	if err != nil {
+		return err
+	}
+	if historical != nil {
+		defer func() { returnErr = errors.Join(returnErr, historical.Close()) }()
+		candidate.historicalSource = historical
+	}
+	var origin *apkManagedHookParent
+	var historicalRecord *apkHistoricalSourceRecord
+	if historical != nil {
+		historicalRecord = &historical.record
+	}
+	hook, err := apkTransitionRecoveryHook(inventory)
+	if err != nil {
+		return err
+	}
+	if hook.Path == apkRecoveryHookSourcePath {
+		if !policy.inactive() || historical == nil {
+			return errors.New("APK update has no transfer for the candidate managed recovery hook")
+		}
+		origin, err = observeAPKHistoricalManagedParent(ctx, services.hostRoot, directory, nil)
+		if err != nil {
+			return err
+		}
+	}
+	if err := admitAPKTransitionTriggersForSource(snapshot, candidate.target.packageName, inventory, historicalRecord); err != nil {
+		return err
+	}
 	activation, err := services.activation(ctx, candidate)
 	if err != nil {
 		return err
@@ -419,10 +459,14 @@ func prepareAPKTransition(ctx context.Context, candidate authenticatedAPKCandida
 	if err := writeAPKTransitionBytes(directory, "native-effects.json", effects); err != nil {
 		return err
 	}
-	plan := apkTransitionPlan{CandidateAPKChecksum: candidateChecksum, CandidateCapabilitySHA256: capability.SHA256(), EffectPlanSHA256: activation.EffectPlanSHA256(), Schema: policy.preparationSchema(), PackageName: candidate.target.packageName, Installer: candidate.target.installer, CandidateVersion: candidate.version,
+	plan := apkTransitionPlan{ManagedHookParent: origin, CandidateAPKChecksum: candidateChecksum, CandidateCapabilitySHA256: capability.SHA256(), EffectPlanSHA256: activation.EffectPlanSHA256(), Schema: policy.preparationSchema(), PackageName: candidate.target.packageName, Installer: candidate.target.installer, CandidateVersion: candidate.version,
 		Artifact: artifact, CandidateCLISHA256: cliDigest, ManifestSHA256: apkTransitionDigest(candidate.manifest), SignatureSHA256: apkTransitionDigest(candidate.signature),
 		InstalledVersion: installed.version, InstalledCLISHA256: installed.cliSHA256, Inventory: inventory, HostSnapshotSHA256: apkTransitionDigest(hostBytes), Policy: policy,
 		RetainedDependencyNames: dependencies, Offline: candidate.offline}
+	if historical != nil {
+		copy := historical.record
+		plan.HistoricalSource = &copy
+	}
 	if policy.inactive() {
 		if _, err := verifyAPKTerminalEffectPlan(effects, &verifiedPreparedAPKTransition{plan: plan, capability: capability}); err != nil {
 			return err
@@ -443,6 +487,11 @@ func prepareAPKTransition(ctx context.Context, candidate authenticatedAPKCandida
 	current, err := captureAPKTransitionHost(ctx, services.hostRoot)
 	if err != nil || !reflect.DeepEqual(snapshot, current) {
 		return errors.Join(errors.New("APK host evidence changed during preparation"), err)
+	}
+	if origin != nil {
+		if err := verifyAPKPreparationHookAdmission(ctx, services.hostRoot, directory, plan, current, nil); err != nil {
+			return err
+		}
 	}
 	currentPolicy, err := services.policy(ctx)
 	if err != nil || currentPolicy != policy {
@@ -483,6 +532,9 @@ func openAPKTransitionRoot(path string, create bool) (*pinnedServiceDirectory, e
 		return nil, errors.New("unsupported APK transition custody path")
 	}
 	parent, err := openExistingPinnedServiceDirectory(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("APK transition custody requires the existing protected backup parent %s; provision an absent parent explicitly before preparing the update: %w", filepath.Dir(path), err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -648,6 +700,9 @@ func captureAPKTransitionHost(ctx context.Context, anchor string) ([]apkTransiti
 			return nil, err
 		}
 	}
+	if err := capture(apkTransitionTriggersPath, false, true); err != nil {
+		return nil, err
+	}
 	for _, path := range []string{"usr/local/bin/syswarden", "usr/local/bin/syswarden-tui"} {
 		if err := capture(path, false, true); err != nil {
 			return nil, err
@@ -686,6 +741,7 @@ func UpgradeSystemWithAPKTransitionApproval(planSHA256 string) error {
 // A verified preparation retains the exact candidate and both custody directory
 // descriptors under the preparation lock. That lock is not an APK database lease.
 type verifiedPreparedAPKTransition struct {
+	managedGate       *apkTransitionHostEntry
 	digest, path      string
 	services          apkTransitionServices
 	parent, directory *pinnedServiceDirectory
@@ -703,6 +759,9 @@ func (prepared *verifiedPreparedAPKTransition) Close() error {
 	}
 	prepared.closed = true
 	var err error
+	if prepared.candidate.historicalSource != nil {
+		err = errors.Join(err, prepared.candidate.historicalSource.Close())
+	}
 	if prepared.candidate.file != nil {
 		err = errors.Join(err, prepared.candidate.file.Close())
 	}
@@ -736,6 +795,9 @@ func (prepared *verifiedPreparedAPKTransition) Revalidate(ctx context.Context) e
 	current, err := captureAPKTransitionHost(ctx, prepared.services.hostRoot)
 	if err != nil || !reflect.DeepEqual(current, prepared.snapshot) {
 		return errors.Join(errors.New("APK original host evidence changed before execution"), err)
+	}
+	if err := verifyAPKPreparationHookAdmission(ctx, prepared.services.hostRoot, prepared.directory, prepared.plan, current, prepared.managedGate); err != nil {
+		return err
 	}
 	policy, err := prepared.services.policy(ctx)
 	if err != nil || policy != prepared.plan.Policy {
@@ -799,7 +861,7 @@ func openRetainedAPKTransition(ctx context.Context, digest string, keys map[stri
 	if err != nil || string(prepared) != wantPrepared {
 		return nil, errors.New("APK plan preparation is incomplete")
 	}
-	if err := inspectAPKTransitionCustodyInventory(directory, plan.Artifact.Filename); err != nil {
+	if err := inspectAPKTransitionCustodyInventoryWithSource(directory, plan.Artifact.Filename, plan.HistoricalSource != nil); err != nil {
 		return nil, err
 	}
 	manifestBytes, err := readAPKTransitionBytes(directory, updateManifestAssetName, maxManifestBytes)
@@ -849,6 +911,18 @@ func openRetainedAPKTransition(ctx context.Context, digest string, keys map[stri
 		return nil, errors.Join(errors.New("APK stored native registration identity differs from authenticated control bytes"), err)
 	}
 
+	if plan.HistoricalSource != nil {
+		sourceTarget, err := historicalAPKSourceTarget(target.installer)
+		if err != nil {
+			return nil, err
+		}
+		historical, err := openAPKHistoricalSource(ctx, historicalAPKSourcePath(directory), services.hostRoot, sourceTarget, keys, services.verifyNative, plan.HistoricalSource, original)
+		if err != nil {
+			return nil, err
+		}
+		candidate.historicalSource = historical
+		opened.candidate.historicalSource = historical
+	}
 	if original {
 		installed, err := attest(ctx, target, candidate.uid)
 		if err != nil || installed.version != plan.InstalledVersion || installed.cliSHA256 != plan.InstalledCLISHA256 {
@@ -873,6 +947,11 @@ func openRetainedAPKTransition(ctx context.Context, digest string, keys map[stri
 			return nil, errors.Join(errors.New("APK current host differs from the explicitly reviewed plan"), err)
 		}
 	}
+	if original {
+		if err := verifyAPKPreparationHookAdmission(ctx, services.hostRoot, directory, plan, snapshot, nil); err != nil {
+			return nil, err
+		}
+	}
 	policy, err := services.policy(ctx)
 	if err != nil || policy != plan.Policy {
 		return nil, errors.Join(errors.New("APK current lifecycle policy differs from the stored plan"), err)
@@ -881,7 +960,7 @@ func openRetainedAPKTransition(ctx context.Context, digest string, keys map[stri
 		return nil, err
 	}
 	capability, err := attestNativeActivationCandidate(ctx, candidate.target, candidate.file)
-	if err != nil || capability.SHA256() != plan.CandidateCapabilitySHA256 || plan.Policy.inactive() && !capability.publicationExclusion() {
+	if err != nil || capability.SHA256() != plan.CandidateCapabilitySHA256 || plan.Policy.preservation() && !capability.publicationExclusion() {
 		return nil, errors.Join(errors.New("APK stored runtime capability changed"), err)
 	}
 	if original {
@@ -899,7 +978,7 @@ func openRetainedAPKTransition(ctx context.Context, digest string, keys map[stri
 	}
 	opened.capability = capability
 	opened.plan, opened.candidate, opened.snapshot = plan, candidate, snapshot
-	if plan.Policy.inactive() {
+	if plan.Policy.preservation() {
 		if _, err := verifyAPKTerminalEffectPlan(effects, opened); err != nil {
 			return nil, err
 		}
@@ -908,14 +987,32 @@ func openRetainedAPKTransition(ctx context.Context, digest string, keys map[stri
 }
 
 func approvePreparedAPKTransition(ctx context.Context, digest string, keys map[string]ed25519.PublicKey,
+	attest installedVersionAttestor, services apkTransitionServices) error {
+	if err := reviewPreparedAPKTransition(ctx, digest, keys, attest, services); err != nil {
+		return err
+	}
+	return errAPKTransitionExecutionUnavailable
+}
+
+// Success here means only that the protected review and all retained resources
+// closed successfully. The legacy API still refuses native execution afterward.
+func reviewPreparedAPKTransition(ctx context.Context, digest string, keys map[string]ed25519.PublicKey,
 	attest installedVersionAttestor, services apkTransitionServices) (returnErr error) {
 	prepared, err := openVerifiedPreparedAPKTransition(ctx, digest, keys, attest, services)
 	if err != nil {
 		return err
 	}
 	defer func() { returnErr = errors.Join(returnErr, prepared.Close()) }()
+	return recordAPKPreparationReview(prepared)
+}
+
+func apkPreparationReviewBytes(prepared *verifiedPreparedAPKTransition) []byte {
+	return []byte("{\"schema\":\"" + prepared.plan.Schema + "\",\"state\":\"reviewed-preparation-only\",\"plan_sha256\":\"" + prepared.digest + "\",\"native_execution_authorized\":false}\n")
+}
+
+func recordAPKPreparationReview(prepared *verifiedPreparedAPKTransition) error {
 	directory := prepared.directory
-	approval := []byte("{\"schema\":\"" + prepared.plan.Schema + "\",\"state\":\"reviewed-preparation-only\",\"plan_sha256\":\"" + digest + "\",\"native_execution_authorized\":false}\n")
+	approval := apkPreparationReviewBytes(prepared)
 	if err := writeAPKTransitionBytes(directory, "approval.json", approval); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return err
@@ -925,7 +1022,7 @@ func approvePreparedAPKTransition(ctx context.Context, digest string, keys map[s
 			return errors.New("APK stored review differs; existing evidence was preserved")
 		}
 	}
-	return errAPKTransitionExecutionUnavailable
+	return nil
 }
 
 func readAPKTransitionBytes(directory *pinnedServiceDirectory, name string, limit int64) ([]byte, error) {
@@ -972,7 +1069,7 @@ func decodeAPKTransitionJSON(data []byte, target any) error {
 	return nil
 }
 
-func inspectAPKTransitionCustodyInventory(directory *pinnedServiceDirectory, filename string) error {
+func inspectAPKTransitionCustodyInventoryWithSource(directory *pinnedServiceDirectory, filename string, historical bool) error {
 	if !safeAssetName(filename) || !strings.HasSuffix(filename, ".apk") {
 		return errors.New("APK custody candidate filename is invalid")
 	}
@@ -980,12 +1077,15 @@ func inspectAPKTransitionCustodyInventory(directory *pinnedServiceDirectory, fil
 	if err != nil {
 		return err
 	}
-	names, readErr := file.Readdirnames(10)
+	names, readErr := file.Readdirnames(11)
 	closeErr := file.Close()
-	if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil || len(names) > 8 {
+	if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil || len(names) > 9 {
 		return errors.New("APK custody inventory is incomplete or excessive")
 	}
 	expected := map[string]bool{filename: true, updateManifestAssetName: true, updateManifestSignatureAssetName: true, "host-snapshot.json": true, "native-effects.json": true, "plan.json": true, "prepared.json": true}
+	if historical {
+		expected["historical-source"] = true
+	}
 	for _, name := range names {
 		if name == "approval.json" {
 			continue

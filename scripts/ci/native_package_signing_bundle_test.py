@@ -12,6 +12,10 @@ import shutil
 import tempfile
 import tarfile
 import unittest
+import zipfile
+import stat
+import warnings
+from unittest import mock
 from argparse import Namespace
 from pathlib import Path
 
@@ -155,6 +159,8 @@ class NativePackageSigningBundleTests(unittest.TestCase):
             self.bootstrap_policy.read_bytes()
         ).hexdigest()
         self.write_bootstrap_policy(json.loads(json.dumps(foundation)))
+        self.original_bootstrap_archive_pin = (bundle.BOOTSTRAP_SIGNED_ARTIFACT_SIZE, bundle.BOOTSTRAP_SIGNED_ARTIFACT_DIGEST)
+        self.bootstrap_archive = self.root / "reviewed-bootstrap.zip"
         self.bootstrap_bundle = self.root / "bootstrap-bundle"
         bootstrap_arguments = list(
             self.finalize_arguments(
@@ -167,11 +173,289 @@ class NativePackageSigningBundleTests(unittest.TestCase):
         bootstrap_arguments.append("--bootstrap-qualification")
         if bundle.main(tuple(bootstrap_arguments)) != 0:
             raise AssertionError("bootstrap bundle fixture could not be created")
+        self.pin_bootstrap_archive()
         self.write_policy()
         self.rewrite_verification_evidence()
 
+    def pin_bootstrap_archive(self, wire: bytes | None = None) -> None:
+        if wire is None:
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
+                for path in sorted(self.bootstrap_bundle.rglob("*")):
+                    if path.is_file():
+                        archive.writestr(path.relative_to(self.bootstrap_bundle).as_posix(), path.read_bytes())
+            wire = stream.getvalue()
+        self.bootstrap_archive.write_bytes(wire)
+        self.bootstrap_signed_artifact_size = len(wire)
+        self.bootstrap_signed_artifact_digest = "sha256:" + hashlib.sha256(wire).hexdigest()
+        bundle.BOOTSTRAP_SIGNED_ARTIFACT_SIZE = self.bootstrap_signed_artifact_size
+        bundle.BOOTSTRAP_SIGNED_ARTIFACT_DIGEST = self.bootstrap_signed_artifact_digest
+
+    @staticmethod
+    def envelope_zip(entries: list[tuple[object, bytes]], compression: int = zipfile.ZIP_STORED) -> bytes:
+        stream = io.BytesIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(stream, "w", compression=compression) as archive:
+                for name, payload in entries:
+                    archive.writestr(name, payload)
+        return stream.getvalue()
+
+    def test_reviewed_envelope_preserves_original_and_checks_standard_projection(self) -> None:
+        historical = self.bootstrap_bundle / "opaque-history"
+        historical.mkdir(mode=0o700)
+        (historical / "record.bin").write_bytes(b"opaque historical bytes, never executed\n")
+        self.reseal_bundle(self.bootstrap_bundle)
+        self.pin_bootstrap_archive()
+        before = {p.relative_to(self.bootstrap_bundle): p.read_bytes()
+                  for p in self.bootstrap_bundle.rglob("*") if p.is_file()}
+        archive_before = self.bootstrap_archive.read_bytes()
+        provenance = bundle.verify_reviewed_bootstrap_envelope(self.bootstrap_bundle, self.bootstrap_archive)
+        self.assertEqual(provenance["signing_run"]["id"], bundle.BOOTSTRAP_SIGNING_RUN_ID)
+        self.assertEqual(bundle.main(self.finalize_arguments()), 0)
+        self.assertEqual(archive_before, self.bootstrap_archive.read_bytes())
+        self.assertEqual(before, {p.relative_to(self.bootstrap_bundle): p.read_bytes()
+                                  for p in self.bootstrap_bundle.rglob("*") if p.is_file()})
+        with self.assertRaisesRegex(bundle.SigningBundleError, "top-level inventory"):
+            bundle.verify_bundle(self.bootstrap_bundle, self.release, self.bootstrap_release_sha,
+                                 mode=bundle.BOOTSTRAP_BUNDLE_MODE)
+
+    def test_reviewed_archive_pin_precedes_zip_interpretation(self) -> None:
+        for size, digest in ((self.bootstrap_signed_artifact_size + 1, self.bootstrap_signed_artifact_digest),
+                             (self.bootstrap_signed_artifact_size, "sha256:" + "0" * 64)):
+            with self.subTest(size=size, digest=digest), \
+                    mock.patch.object(bundle, "BOOTSTRAP_SIGNED_ARTIFACT_SIZE", size), \
+                    mock.patch.object(bundle, "BOOTSTRAP_SIGNED_ARTIFACT_DIGEST", digest), \
+                    mock.patch.object(bundle.zipfile, "ZipFile") as reader:
+                with self.assertRaisesRegex(bundle.SigningBundleError, "reviewed size or digest"):
+                    bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+                reader.assert_not_called()
+
+    def test_reviewed_archive_refuses_unsafe_duplicate_and_colliding_names(self) -> None:
+        cases = [([(name, b"x")]) for name in ("../escape", "/absolute", "a/./b", "a//b", "a\\b", ".", "a/../b")]
+        cases.extend(([('same', b'a'), ('same', b'b')], [('same', b'a'), ('same/child', b'b')]))
+        for entries in cases:
+            with self.subTest(entries=entries):
+                self.pin_bootstrap_archive(self.envelope_zip(entries))
+                with self.assertRaises(bundle.SigningBundleError):
+                    bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+
+    def test_reviewed_archive_refuses_nonregular_types_and_unsupported_compression(self) -> None:
+        for kind in (stat.S_IFLNK, stat.S_IFIFO, stat.S_IFCHR, stat.S_IFBLK, stat.S_IFSOCK):
+            entry = zipfile.ZipInfo("unsafe")
+            entry.create_system = 3
+            entry.external_attr = (kind | 0o600) << 16
+            self.pin_bootstrap_archive(self.envelope_zip([(entry, b"target")]))
+            with self.subTest(kind=kind), self.assertRaisesRegex(bundle.SigningBundleError, "member type"):
+                bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+        self.pin_bootstrap_archive(self.envelope_zip([("record", b"value")], zipfile.ZIP_BZIP2))
+        with self.assertRaisesRegex(bundle.SigningBundleError, "compression or encryption"):
+            bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+
+    def test_reviewed_archive_refuses_encryption_crc_damage_and_truncation(self) -> None:
+        valid = self.bootstrap_archive.read_bytes()
+        encrypted = bytearray(valid)
+        for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            start = encrypted.index(signature)
+            encrypted[start + offset] |= 1
+        self.pin_bootstrap_archive(bytes(encrypted))
+        with self.assertRaisesRegex(bundle.SigningBundleError, "compression or encryption"):
+            bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+        with zipfile.ZipFile(io.BytesIO(valid)) as archive:
+            entry = archive.infolist()[0]
+            offset = entry.header_offset + 30 + len(entry.filename.encode()) + len(entry.extra)
+        damaged = bytearray(valid)
+        damaged[offset] ^= 1
+        for wire in (bytes(damaged), valid[:-10]):
+            self.pin_bootstrap_archive(wire)
+            with self.assertRaises(bundle.SigningBundleError):
+                bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+
+    def test_reviewed_archive_has_independent_size_and_member_bounds(self) -> None:
+        for limit in ("MAX_BOOTSTRAP_ARCHIVE_BYTES", "MAX_BOOTSTRAP_MEMBERS", "MAX_PACKAGE_BYTES", "MAX_BOOTSTRAP_EXPANDED_BYTES"):
+            with self.subTest(limit=limit), mock.patch.object(bundle, limit, 1):
+                with self.assertRaises(bundle.SigningBundleError):
+                    bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+        self.pin_bootstrap_archive(self.envelope_zip([]))
+        with self.assertRaisesRegex(bundle.SigningBundleError, "member count"):
+            bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+        self.pin_bootstrap_archive(self.envelope_zip([("empty", b"")]))
+        with self.assertRaisesRegex(bundle.SigningBundleError, "expanded size"):
+            bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+
+    def test_reviewed_tree_refuses_changed_missing_extra_and_unaccounted_directories(self) -> None:
+        for mutation in ("changed", "missing", "extra", "directory"):
+            with self.subTest(mutation=mutation):
+                tree = self.root / ("tree-" + mutation)
+                shutil.copytree(self.bootstrap_bundle, tree)
+                package = tree / "packages" / self.names["rpm"]
+                if mutation == "changed": package.write_bytes(package.read_bytes() + b"changed")
+                elif mutation == "missing": package.unlink()
+                elif mutation == "extra": (tree / "extra").write_bytes(b"unaccounted")
+                else: (tree / "extra-directory").mkdir()
+                with self.assertRaises(bundle.SigningBundleError):
+                    bundle.verify_reviewed_bootstrap_envelope(tree, self.bootstrap_archive)
+
+    def test_reviewed_tree_refuses_symbolic_and_hard_links(self) -> None:
+        for mutation in ("file-symlink", "hard-link", "directory-symlink", "root-symlink"):
+            with self.subTest(mutation=mutation):
+                tree = self.root / ("linked-" + mutation)
+                shutil.copytree(self.bootstrap_bundle, tree)
+                package = tree / "packages" / self.names["rpm"]
+                if mutation in {"file-symlink", "hard-link"}:
+                    package.unlink()
+                    original = self.bootstrap_bundle / "packages" / self.names["rpm"]
+                    if mutation == "file-symlink": package.symlink_to(original)
+                    else: os.link(original, package)
+                elif mutation == "directory-symlink":
+                    shutil.rmtree(tree / "packages")
+                    (tree / "packages").symlink_to(self.bootstrap_bundle / "packages", target_is_directory=True)
+                else:
+                    shutil.rmtree(tree)
+                    tree.symlink_to(self.bootstrap_bundle, target_is_directory=True)
+                try:
+                    with self.assertRaises(bundle.SigningBundleError):
+                        bundle.verify_reviewed_bootstrap_envelope(tree, self.bootstrap_archive)
+                finally:
+                    if mutation == "hard-link": package.unlink()
+
+    def test_reviewed_archive_refuses_resealed_or_unbound_original_inventory(self) -> None:
+        seal = self.bootstrap_bundle / "SIGNED_ARTIFACT_SHA256SUMS.txt"
+        original = seal.read_bytes()
+        for value in (b"0" * 64 + b"  unknown\n", original + original.splitlines(keepends=True)[0], b"not a seal\n"):
+            with self.subTest(value=value):
+                seal.write_bytes(value)
+                self.pin_bootstrap_archive()
+                with self.assertRaisesRegex(bundle.SigningBundleError, "original bootstrap seal"):
+                    bundle.reviewed_bootstrap_archive(self.bootstrap_archive)
+        seal.write_bytes(original)
+
+    def test_reviewed_envelope_rechecks_standard_provenance_independently(self) -> None:
+        path = self.bootstrap_bundle / "evidence/NATIVE_SIGNING_PROVENANCE.json"
+        original = json.loads(path.read_bytes())
+        mutations = ((('repository',), 'other/repository'), (('policy_sha256',), '0' * 64),
+                     (('source', 'release_sha'), '0' * 40), (('source', 'release_tag'), 'v4.10.1'),
+                     (('signing_run', 'id'), 1), (('signing_run', 'attempt'), 2),
+                     (('signing_run', 'workflow_sha'), '0' * 40),
+                     (('signing_run', 'workflow'), '.github/workflows/other.yml'),
+                     (('public_release',), True), (('release_qualified',), True),
+                     (('status',), bundle.QUALIFIED_PROVENANCE_STATUS))
+        for keys, value in mutations:
+            with self.subTest(keys=keys):
+                changed = json.loads(json.dumps(original))
+                target = changed
+                for key in keys[:-1]: target = target[key]
+                target[keys[-1]] = value
+                self.write_json(path, changed)
+                self.reseal_bundle(self.bootstrap_bundle)
+                self.pin_bootstrap_archive()
+                with self.assertRaises(bundle.SigningBundleError):
+                    bundle.verify_reviewed_bootstrap_envelope(self.bootstrap_bundle, self.bootstrap_archive)
+        self.write_json(path, original)
+
+    def test_reviewed_envelope_rechecks_each_standard_native_package_tuple(self) -> None:
+        for family in ("RPM", "DEB", "APK"):
+            with self.subTest(family=family):
+                path = self.bootstrap_bundle / "evidence" / (family + "_NATIVE_VERIFICATION.json")
+                original = path.read_bytes()
+                changed = json.loads(original)
+                changed["package"]["sha256"] = "0" * 64
+                self.write_json(path, changed)
+                self.reseal_bundle(self.bootstrap_bundle)
+                self.pin_bootstrap_archive()
+                with self.assertRaises(bundle.SigningBundleError):
+                    bundle.verify_reviewed_bootstrap_envelope(self.bootstrap_bundle, self.bootstrap_archive)
+                path.write_bytes(original)
+
+    def test_reviewed_envelope_keeps_standard_directories_exact(self) -> None:
+        for directory in ("packages", "evidence"):
+            path = self.bootstrap_bundle / directory / "extra"
+            path.write_bytes(b"unapproved standard member")
+            self.reseal_bundle(self.bootstrap_bundle)
+            self.pin_bootstrap_archive()
+            with self.subTest(directory=directory), self.assertRaisesRegex(bundle.SigningBundleError, "inventory"):
+                bundle.verify_reviewed_bootstrap_envelope(self.bootstrap_bundle, self.bootstrap_archive)
+            path.unlink()
+
+    def test_reviewed_extraction_is_transactional_and_refuses_destination_state(self) -> None:
+        output = self.root / "extracted"
+        archive_before = self.bootstrap_archive.read_bytes()
+        bundle.extract_reviewed_bootstrap_archive(self.bootstrap_archive, output)
+        bundle.verify_reviewed_bootstrap_envelope(output, self.bootstrap_archive)
+        with self.assertRaisesRegex(bundle.SigningBundleError, "must be absent"):
+            bundle.extract_reviewed_bootstrap_archive(self.bootstrap_archive, output)
+        self.assertEqual(archive_before, self.bootstrap_archive.read_bytes())
+        failed = self.root / "failed-extraction"
+        original_write = bundle.write_exclusive
+        def partial_write(path, payload, *args, **kwargs):
+            original_write(path, payload, *args, **kwargs)
+            raise bundle.SigningBundleError("injected write failure")
+        with mock.patch.object(bundle, "write_exclusive", side_effect=partial_write):
+            with self.assertRaisesRegex(bundle.SigningBundleError, "injected write failure"):
+                bundle.extract_reviewed_bootstrap_archive(self.bootstrap_archive, failed)
+        self.assertFalse(failed.exists())
+        self.assertEqual(list(self.root.glob("syswarden-bootstrap-extract-*")), [])
+
+    def test_reviewed_archive_refuses_linked_transport_inputs(self) -> None:
+        for kind in ("symbolic", "hard"):
+            alias = self.root / (kind + ".zip")
+            if kind == "symbolic": alias.symlink_to(self.bootstrap_archive)
+            else: os.link(self.bootstrap_archive, alias)
+            try:
+                with self.subTest(kind=kind), self.assertRaisesRegex(bundle.SigningBundleError, "singly-linked regular file"):
+                    bundle.reviewed_bootstrap_archive(alias)
+            finally:
+                alias.unlink()
+
+    def test_reviewed_extraction_preserves_concurrent_destination_contents(self) -> None:
+        output = self.root / "changing-extraction"
+        canary = output / "administrator-state"
+        original_write = bundle.write_exclusive
+        def destination_changed(path, payload, *args, **kwargs):
+            original_write(path, payload, *args, **kwargs)
+            output.mkdir(mode=0o700, exist_ok=True)
+            canary.write_bytes(b"preserve concurrent destination state")
+        with mock.patch.object(bundle, "write_exclusive", side_effect=destination_changed):
+            with self.assertRaisesRegex(bundle.SigningBundleError, "atomic bootstrap publication refused"):
+                bundle.extract_reviewed_bootstrap_archive(self.bootstrap_archive, output)
+        self.assertEqual(canary.read_bytes(), b"preserve concurrent destination state")
+        self.assertEqual(list(self.root.glob("syswarden-bootstrap-extract-*")), [])
+
+    def test_reviewed_extraction_preserves_empty_replacement_at_publication(self) -> None:
+        output = self.root / "publication-race"
+        archive_before = self.bootstrap_archive.read_bytes()
+        original_publish = bundle.publish_directory_no_replace
+        replacements = []
+        def replace_at_publication(source, destination):
+            destination.mkdir(mode=0o700)
+            replacements.append(destination.stat())
+            original_publish(source, destination)
+        with mock.patch.object(bundle, "publish_directory_no_replace", side_effect=replace_at_publication):
+            with self.assertRaisesRegex(bundle.SigningBundleError, "atomic bootstrap publication refused"):
+                bundle.extract_reviewed_bootstrap_archive(self.bootstrap_archive, output)
+        after = output.stat()
+        self.assertEqual(len(replacements), 1)
+        self.assertEqual((after.st_dev, after.st_ino), (replacements[0].st_dev, replacements[0].st_ino))
+        self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual(archive_before, self.bootstrap_archive.read_bytes())
+        self.assertEqual(list(self.root.glob("syswarden-bootstrap-extract-*")), [])
+
+    def test_reviewed_projection_is_removed_after_standard_validation_failure(self) -> None:
+        projections = []
+        def reject(path, *args, **kwargs):
+            projections.append(path)
+            raise bundle.SigningBundleError("independent standard validation refused")
+        before = self.bootstrap_archive.read_bytes()
+        with mock.patch.object(bundle, "verify_bundle", side_effect=reject):
+            with self.assertRaisesRegex(bundle.SigningBundleError, "independent standard"):
+                bundle.verify_reviewed_bootstrap_envelope(self.bootstrap_bundle, self.bootstrap_archive)
+        self.assertEqual(len(projections), 1)
+        self.assertFalse(projections[0].exists())
+        self.assertEqual(before, self.bootstrap_archive.read_bytes())
+
     def tearDown(self) -> None:
         bundle.FOUNDATION_POLICY_SHA256 = self.original_foundation_policy_sha256
+        bundle.BOOTSTRAP_SIGNED_ARTIFACT_SIZE, bundle.BOOTSTRAP_SIGNED_ARTIFACT_DIGEST = self.original_bootstrap_archive_pin
         self.temporary.cleanup()
 
     @staticmethod
@@ -193,7 +477,7 @@ class NativePackageSigningBundleTests(unittest.TestCase):
             member.size = len(data)
             member.pax_headers = {"atime": "0", "ctime": "0"}
             archive.addfile(member, io.BytesIO(data))
-        return gzip.compress(tar_buffer.getvalue(), mtime=0)
+        return gzip.compress(tar_buffer.getvalue(), compresslevel=9, mtime=0)
 
     @staticmethod
     def tar_gzip_members(
@@ -207,7 +491,7 @@ class NativePackageSigningBundleTests(unittest.TestCase):
                 member.mtime = mtime
                 member.size = len(data)
                 archive.addfile(member, io.BytesIO(data))
-        return gzip.compress(tar_buffer.getvalue(), mtime=0)
+        return gzip.compress(tar_buffer.getvalue(), compresslevel=9, mtime=0)
 
     def replace_signed_apk(self, data: bytes) -> None:
         self.signed_data["apk"] = data
@@ -599,6 +883,8 @@ class NativePackageSigningBundleTests(unittest.TestCase):
                 (
                     "--bootstrap-bundle",
                     str(self.bootstrap_bundle),
+                    "--bootstrap-archive",
+                    str(self.bootstrap_archive),
                     "--bootstrap-release-sha",
                     self.bootstrap_release_sha,
                     "--bootstrap-policy",
@@ -713,26 +999,6 @@ class NativePackageSigningBundleTests(unittest.TestCase):
         self.assertEqual(
             self.original_foundation_policy_sha256,
             "6b98b3b5bca83b9bc611c3b2e384636b5bbcbecc9e818e0f06104255200b011d",
-        )
-
-    def test_reviewed_phase_a_bootstrap_identity_is_immutable(self) -> None:
-        self.assertEqual(bundle.BOOTSTRAP_RELEASE_TAG, "v4.10.0")
-        self.assertEqual(bundle.BOOTSTRAP_REPOSITORY, "duggytuxy/syswarden")
-        self.assertEqual(
-            bundle.BOOTSTRAP_RELEASE_SHA,
-            "c741c775e990ac6c877847b3a99ca3a5c392e35b",
-        )
-        self.assertEqual(bundle.BOOTSTRAP_SIGNING_RUN_ID, 35822833447)
-        self.assertEqual(bundle.BOOTSTRAP_SIGNED_ARTIFACT_ID, 10734465160)
-        self.assertEqual(bundle.BOOTSTRAP_SIGNED_ARTIFACT_SIZE, 64068607)
-        self.assertEqual(
-            bundle.BOOTSTRAP_SIGNED_ARTIFACT_NAME,
-            "syswarden-native-signed-packages-4.10.0-35822833447-1-"
-            "c741c775e990ac6c877847b3a99ca3a5c392e35b",
-        )
-        self.assertEqual(
-            bundle.BOOTSTRAP_SIGNED_ARTIFACT_DIGEST,
-            "sha256:e06ab6cf35c0c71a512588867e13715e7d754dc70e0ce2fb4c8c073b36429d1a",
         )
 
     def use_patch_product(self, release: str) -> None:
@@ -1021,14 +1287,14 @@ class NativePackageSigningBundleTests(unittest.TestCase):
         valid_prefix = self.tar_gzip_single(
             ".SIGN.RSA256.apk-public.rsa.pub", b"s" * 256, 1780000000
         )
-        hidden_stream = gzip.compress(b"secret material", mtime=0)
+        hidden_stream = gzip.compress(b"secret material", compresslevel=9, mtime=0)
         self.replace_signed_apk(
             valid_prefix + hidden_stream + self.unsigned_data["apk"]
         )
         self.assertEqual(bundle.main(self.finalize_arguments()), 1)
 
     def test_apk_signature_decompression_is_bounded(self) -> None:
-        oversized_prefix = gzip.compress(b"0" * (64 * 1024 + 1), mtime=0)
+        oversized_prefix = gzip.compress(b"0" * (64 * 1024 + 1), compresslevel=9, mtime=0)
         with self.assertRaisesRegex(
             bundle.SigningBundleError,
             "decompressed size bound|singular and bounded",
@@ -1150,6 +1416,7 @@ class NativePackageSigningBundleTests(unittest.TestCase):
     def test_qualified_mode_requires_every_exact_bootstrap_binding(self) -> None:
         bootstrap_options = (
             "--bootstrap-bundle",
+            "--bootstrap-archive",
             "--bootstrap-release-sha",
             "--bootstrap-policy",
             "--bootstrap-policy-sha256",
@@ -1485,6 +1752,30 @@ class NativePackageSigningBundleTests(unittest.TestCase):
                     ),
                     1,
                 )
+
+
+class ReviewedBootstrapIdentityTests(unittest.TestCase):
+    """Assert production archive pins outside all synthetic fixture overrides."""
+
+    def test_reviewed_phase_a_bootstrap_identity_is_immutable(self) -> None:
+        self.assertEqual(bundle.BOOTSTRAP_RELEASE_TAG, "v4.10.0")
+        self.assertEqual(bundle.BOOTSTRAP_REPOSITORY, "duggytuxy/syswarden")
+        self.assertEqual(
+            bundle.BOOTSTRAP_RELEASE_SHA,
+            "c741c775e990ac6c877847b3a99ca3a5c392e35b",
+        )
+        self.assertEqual(bundle.BOOTSTRAP_SIGNING_RUN_ID, 35822833447)
+        self.assertEqual(bundle.BOOTSTRAP_SIGNED_ARTIFACT_ID, 10734465160)
+        self.assertEqual(bundle.BOOTSTRAP_SIGNED_ARTIFACT_SIZE, 64068607)
+        self.assertEqual(
+            bundle.BOOTSTRAP_SIGNED_ARTIFACT_NAME,
+            "syswarden-native-signed-packages-4.10.0-35822833447-1-"
+            "c741c775e990ac6c877847b3a99ca3a5c392e35b",
+        )
+        self.assertEqual(
+            bundle.BOOTSTRAP_SIGNED_ARTIFACT_DIGEST,
+            "sha256:e06ab6cf35c0c71a512588867e13715e7d754dc70e0ce2fb4c8c073b36429d1a",
+        )
 
 
 if __name__ == "__main__":

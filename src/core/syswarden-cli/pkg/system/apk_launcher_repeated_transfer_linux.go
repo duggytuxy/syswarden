@@ -115,7 +115,9 @@ func captureAPKLauncherPreviousExecution(h *apkLauncherLifecycleRemoval, native 
 	if err != nil {
 		return nil, err
 	}
-	if err := attestAPKLauncherPreviousNative(raw, native); err != nil {
+	if err := attestAPKLauncherPreviousNative(raw, native, func() ([]byte, error) {
+		return readAPKTransitionBytes(h.transferExecutionDirectory, "original-runtime.json", 1<<20)
+	}); err != nil {
 		return nil, err
 	}
 	return p, h.revalidate()
@@ -188,7 +190,7 @@ func verifyAPKLauncherPreviousExecution(s *apkLauncherLifecycleStore, proposal *
 	if err := reader.loadTargetRecordsForRemoval(); err != nil {
 		return err
 	}
-	if err := attestAPKLauncherPreviousNative(raw, proposal.Native); err != nil {
+	if err := attestAPKLauncherPreviousNative(raw, proposal.Native, func() ([]byte, error) { return readAPKTransitionBytes(directory, "original-runtime.json", 1<<20) }); err != nil {
 		return err
 	}
 	publicationPath := filepath.Join(strings.TrimPrefix(apkLauncherLifecycleRoot, "/"), "fresh-"+ref.PlanSHA256)
@@ -228,10 +230,13 @@ func verifyAPKLauncherPreviousExecution(s *apkLauncherLifecycleStore, proposal *
 	if _, _, err := readAPKLauncherPreviousRecords(publication, apkLauncherPreviousPublicationNames, previous.Publication); err != nil {
 		return err
 	}
+	if err := guard.attestExecutionFinalizationForSuccessor(successor); err != nil {
+		return err
+	}
 	return s.check()
 }
 
-func attestAPKLauncherPreviousNative(raw map[string][]byte, native apkLauncherNativeRecord) error {
+func attestAPKLauncherPreviousNative(raw map[string][]byte, native apkLauncherNativeRecord, original func() ([]byte, error)) error {
 	var plan apkExecutionPlan
 	var observation apkExecutionObservation
 	var completed, closed apkExecutionEvent
@@ -252,6 +257,13 @@ func attestAPKLauncherPreviousNative(raw map[string][]byte, native apkLauncherNa
 	var nativeResult apkNativeResultRecord
 	if decodeAPKTransitionJSON(raw["native-child.json"], &child) != nil || child.PID <= 1 || decodeAPKTransitionJSON(raw["native-result.json"], &nativeResult) != nil || nativeResult.Schema != apkExecutionSchema || nativeResult.PlanSHA256 != completed.PlanSHA256 || nativeResult.ApprovalSHA256 != completed.ApprovalSHA256 || nativeResult.HandoffSHA256 != completed.NativeHandoffSHA256 || !nativeResult.NativeExited {
 		return errors.New("APK predecessor native completion changed")
+	}
+	var handoff apkNativeHandoffRecord
+	if decodeAPKTransitionJSON(raw["native-handoff.json"], &handoff) != nil || handoff.PlanSHA256 != completed.PlanSHA256 || handoff.ApprovalSHA256 != completed.ApprovalSHA256 {
+		return errors.New("APK predecessor recovery handoff changed")
+	}
+	if err := verifyAPKRecoveryPreCommitObservation(plan, handoff, nativeResult.RecoveryPreCommit, child, completed.NativeHandoffSHA256, original); err != nil {
+		return err
 	}
 	for index, phase := range []string{"pre-commit", "pre-upgrade", "post-upgrade", "post-commit"} {
 		var ack apkNativeHookAcknowledgment

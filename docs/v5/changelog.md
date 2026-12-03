@@ -1,0 +1,271 @@
+# v5.00.0 development, not published
+
+This is an unreleased major-version work record. Implementation, native
+validation and final IVV acceptance remain in progress. It does not change
+the published stable version or grant migration or merge approval.
+
+- Resume an interrupted V3 SSH restoration across a controlled reboot when
+  the administrator recorded a witness while the original SSH service was
+  still running. After reboot, review and approve the new service before
+  restoring the original configuration. Independent SSH access and the
+  accepted archive were verified on Debian AMD64 with ext4. An interruption
+  that loses the original service before a witness was saved still requires
+  separate recovery. See [SSH operator recovery](SSH_OPERATOR_RECOVERY.md). Refs #422.
+- During nftables rollback, keep the previous persistent policy and check the
+  identity of the staged file before committing the replacement. If the
+  administrator changes a file during recovery, preserve the changed file
+  and the transaction journal for review. Refs #422.
+
+- Historical Alpine recovery can archive the three original empty directories
+  from a 4.10.4 installation after a separate operator approval. It requires two
+  verified backups and an independent signed record of who created each directory.
+  Recovery resumes after power loss and preserves the operator modules and their
+  parent directories. Backups without creation evidence leave the directories
+  in place. See [verified product removal](../technical/VERIFIED_PRODUCT_REMOVAL.md). Refs #422.
+
+- Add an explicitly approved local QEMU rescue upgrade for the cooperative
+  inactive `syswarden-base` RPM on AlmaLinux AMD64. The stopped operation
+  binds the installed and candidate packages, DNF and RPM actions and four
+  package scripts. After a cold boot, verify the upgraded package and
+  independent protection, then record the original cold receipt. Refs #422.
+- Recover a historical Debian 4.10.4 configuration using verified backups
+  from the same installation. After explicit review, archive the four files
+  whose creation is proved and preserve the operator's two modules and
+  original flat backup. Resume the approved archival after interruption
+  before running APT remove or direct dpkg purge. Refs #422.
+- For the validated Debian installation profiles, standalone `syswarden uninstall`,
+  APT remove and `dpkg --purge` retire product files and rules while preserving
+  administrator Bash completions,
+  SSH access and unrelated firewall protection across service reloads and reboots.
+  Standalone uninstall can resume after the operator approves the exact TOML files
+  to keep.
+- Record the new installed file generations during an exact reinstall of a
+  three-script Debian package. On Debian AMD64 the postinstall receipt, the
+  original dpkg result and a cold readback agreed across all 43 installed
+  objects after an upgrade from v4.10.4. Earlier repair records remain
+  readable. Refs #422.
+- If activation stops while retiring a legacy Bash completion, `dpkg --purge`
+  refuses to change the package. Use the original `config activate` plan digest
+  to finish that retirement, then retry the same purge. Refs #422.
+- Adopt the SYSwarden display name across the CLI, dashboard, documentation and
+  visual assets. Keep package names, commands, configuration keys, protocol
+  identifiers and historical ownership evidence compatible. This presentation
+  change does not establish v5 acceptance.
+- Adopt IVV (Integration, Verification and Validation) for every release type,
+  including v5.00.0, by owner decision on November 4, 2026. Financial constraints
+  replace the separate full IVVQ campaign with documented, impact-based validation.
+  Preserve required security/regression checks, signed artifacts, reviewed
+  evidence continuity and explicit exclusions. This policy change grants no
+  acceptance result and does not rewrite historical evidence. Refs #221, #222, #236.
+- Stage new native installations without a list, activated host policy or
+  refresh schedule. Use explicit TOML configuration and reviewed activation.
+- Bind a controlled first Debian installation to the signed archive held by a
+  separately trusted bootstrap. On Debian 13 AMD64, the base package recovered
+  on the interrupted disk after dpkg had exited successfully. A power cut
+  during unpack left dpkg half-installed. A new installation succeeded on a
+  restored copy of the verified pre-install checkpoint.
+  [Debian recovery guide](MINIMAL_NATIVE_INSTALL.md#verify-a-debian-archive-before-first-installation).
+- Verify Debian removal through three separate entry points. On signed local
+  source `74657159`, both standalone variants completed CLI uninstall. APT
+  and dpkg each passed native remove and direct purge for both enrolled
+  identities. Administrator SSH access and unrelated filtering were checked
+  after reload and cold boot. The first standard standalone trial stopped
+  during the SSH prerequisite. Its independent retry completed.
+  [Debian entry-point results](https://github.com/duggytuxy/syswarden/pull/452#issuecomment-7082651047).
+- Keep each Alpine recovery hook with its signed package and track the shared
+  hook directory separately. Native removal on Alpine 3.24 restored an
+  originally absent directory when it was still empty. On Alpine 3.22, purge
+  resumed after interruption during hook withdrawal and the administrator's
+  hook still ran after reboot.
+  [Native lifecycle results for issue #422](https://github.com/duggytuxy/syswarden/pull/452#issuecomment-7082651047).
+- Reject native RPM validation when a package script reports failure despite a
+  successful manager exit. A historical reinstall in an AlmaLinux 10.2
+  maintenance boot exposed this outcome when the post-install script required
+  an active cron provider.
+  [RPM maintenance record](NATIVE_PAYLOAD_UPDATE.md#historical-4104-reinstall-during-maintenance).
+- Preserve shared directories when Debian upgrades from an older package that
+  listed their headers to a package that owns only the files beneath them.
+- Document per-package recovery of an interrupted first configuration of
+  `syswarden-base` on Debian AMD64. The development package returned to
+  installed status with a clean dpkg audit. The test also verified unrelated
+  package registrations, APT marks and effective administrator filtering.
+  Coordinated native repair interrupted after its first pre-remove callback
+  remains a separate open recovery case for issue #422.
+- Bind systemd dependency membership when preparing an update from the
+  published v4.10.4 DEB. Keep command order and historical approval digests
+  intact when checking the loaded configuration. A new exact reinstall can
+  use the same comparison after verifying the closed historical update.
+- Recheck approved file contents and directory entries during native removal
+  and recovery. During an APK launcher transaction, keep each present launcher
+  open while checking that its name still identifies the approved object.
+  Require a new review for historical APK launcher replacement
+  proposals that lack filesystem object identities. On Btrfs, verify the
+  configuration directory lock against the original descriptor's mount.
+- Keep the new profile's feed refresh inactive until a remote source is
+  selected. Retire only its exact owned feed entry when all sources are disabled,
+  preserving HA, administrator jobs and historical scheduling choices.
+- Require a completed activation before a scheduled feed refresh can consume
+  policy. On standalone installations, review publication of a missing private
+  cron writer before creating it or its parent. The subsequent activation
+  still requires its own approval.
+- Separate explicit flat-file settings from generated migration defaults for
+  removal. Preserve administrator choices equal to defaults, existing user
+  modules and the original file layout of an interrupted older migration.
+- Separate the minimal `syswarden-base` package from the compatibility package,
+  preserving existing administrator choices and mandatory platform prerequisites.
+- Keep both explicit configuration-migration commands limited to file
+  conversion. Refuse pending native, module-edit and firewall state without
+  running firewall recovery or creating its runtime lock. Preserve the
+  original source in its documented migration backup.
+- Require the selected native installer image before recording process
+  readiness or authorizing native hooks. Retain its exact file custody,
+  reject process and path changes, and refuse readiness after its deadline.
+- Bind activation approval to exact configuration, observed host effects and
+  core executable bytes. Require the running core's loaded-policy receipt
+  before recording a completed activation.
+- Add independently reviewed SSH activation, dedicated-file migration and
+  authenticated restoration for the qualified Debian 13 OpenSSH deployment.
+  Keep an unchanged, unexpired access exchange on its original deadline.
+  Require separate approval and fresh authentication for up to four recovery
+  generations when an earlier exchange is expired or occupied. Preserve all
+  earlier access evidence and administrator configuration. Separately approved
+  completion of interrupted private archival establishes custody only, never
+  current access or permission to repeat a reload.
+- Complete the managed SSH lifecycle on that qualified deployment, including
+  accepted-policy updates for both package identities, separate native remove
+  and direct or later purge, and standalone uninstall followed by reboot.
+  Preserve administrator configuration, unrelated protection and authenticated
+  access. Standalone removal retains private scheduling-writer custody through
+  retirement and refuses substituted parents or late scheduling changes.
+- Develop separately reviewed native payload updates that preserve original
+  protection and keep candidate runtime activation pending. Online RPM execution
+  remains blocked. The separate [AlmaLinux rescue procedure](NATIVE_PAYLOAD_UPDATE.md#read-only-preparation-for-a-stopped-target-rpm-upgrade)
+  covers the cooperative, inactive base package on a stopped local QEMU target.
+- Add a separately reviewed exact DEB reinstall and no-replay recovery controller
+  for an intact installation with positively closed signed update provenance.
+  Keep preparation, execution and recovery approvals distinct, preserve existing
+  activation authority and administrator protection, and retain uncertain native
+  outcomes as blocking debt. Fresh-install provenance, changed payload and partly
+  configured packages remain unsupported. Component coverage does not establish
+  signed native repair or reboot acceptance.
+- Keep CLI and core startup consistent when reading typed native migration
+  completion evidence, including the original source execution fence and APK
+  gate retirement. Pending fresh-launcher publication, missing witnesses and
+  changed evidence remain a refusal. Separately approved source restoration can close
+  only an operation that has not attempted native execution; it does not grant
+  candidate activation authority.
+- Recover interrupted APK gate publication only through a separate review of
+  the exact retained original custody and proof that native execution never
+  started. Keep CLI and core activation blocked until recovery has a positive
+  terminal result. Preserve uncertain outcomes and never replay a native
+  transaction as part of that recovery.
+- Authenticate the source recovery hook's read-only pre-commit observation
+  during coordinated APK updates. Bind its original CLI and direct native
+  parent to the handoff and retained runtime receipt without bypassing debt
+  checks or granting recovery authority. Derive the observation requirement
+  from the authenticated source hook while retaining all four native phases.
+- Carry authenticated historical APK admission through final update completion.
+  Preserve the original inert state directories without treating their verified
+  presence as a new configuration or runtime activation.
+- Reuse the exact held private cron writer during active APK preservation
+  observations, retained activation revalidation and recovery. Avoid
+  self-contention without releasing serialization or accepting a foreign,
+  replaced or closed writer lease. Preserve candidate verification and the
+  original-to-candidate writer handoff ordering.
+- Preserve the authenticated scheduling-writer asset in prepared standalone
+  removal fixtures. Bind every selected-payload absence check to its original
+  trusted inventory and require complete removal through reload and reboot.
+  Attest the standalone fixture's exact current telemetry-only log bridge and
+  inactive feed policy without changing shared native lifecycle expectations.
+- Keep OpenRC process observations stable when Linux changes the description
+  of a live kernel workqueue task. Retain exact process, command-line and
+  directory checks, including workqueue classification, and continue refusing
+  ambiguous userspace or process-replacement observations.
+- Preserve exact permissions on newly created APK launcher directories and
+  private removal recovery copies under restrictive caller umasks. Keep inherited
+  administrator directory modes unchanged and refuse altered recovery evidence
+  or substituted directories before publishing ownership.
+- Reject historical APK permission values that cannot fit the native mode
+  field and out-of-range RPM query descriptors before kernel operations.
+  Preserve cleanup errors alongside the original custody failure.
+- Load complete Go package graphs, including internal and external tests,
+  before applying the pinned security rules. Refuse incomplete analysis and
+  verify the exact checked-file inventory. Keep existing finding baselines
+  unchanged and require a zero-finding self-scan of the scanner adapter.
+- Separate APK activation integrity checks from launcher removal authority.
+  Revalidate current launcher targets and closed lifecycle evidence without
+  granting deletion or replacement authority over administrator launchers.
+- Fix fresh APK configuration being blocked by its own launcher intent.
+  Stage inactive configuration under that intent and require its bound success
+  receipt before post-commit launcher completion. Failed configuration keeps
+  recovery debt visible to later lifecycle operations.
+- Retain original vendor drop-in inodes during coordinated DEB updates. Admit
+  only the authenticated identical replacement and its exact native temporary
+  backup in the expected acknowledged phase; preserve unrelated configuration.
+- Recognize the historical APK installer's protected empty directory layout
+  only when bound to its authenticated original source contract. Preserve and
+  refuse additional data or ambiguous ownership.
+- Add separately reviewed inactive OpenRC and systemd migration for an exact owned WireGuard
+  v1 policy. Retain original credentials and files, fence native service starts,
+  retire only verified old runtime rules and require a fresh recovery approval
+  after interruption. File completion keeps VPN activation and traffic
+  validation separate.
+- Add separately approved archival of completed WireGuard ownership history
+  after verified runtime and artifact retirement. Preserve exact original files
+  and predecessor relationships across interruption and reboot. A fresh inactive
+  ownership generation can follow without deleting retained recovery evidence.
+- Require explicit original log producer authority before detection input can
+  affect correlation, firewall state or external reports. Keep independent
+  application integration and unrelated administrator logging intact.
+- Check feed selection before an active upgrade from the Debian 4.10.4
+  package and before dpkg starts. An older approval cannot carry a retired
+  Critical selection into the new installation. The installed reader and
+  the candidate must agree on Standard, Custom or No lists.
+- Offer Standard Data-Shield, pinned Custom feeds and No lists. Fresh
+  installations select No lists. Retire the paid Critical list and require
+  an explicit replacement for its historical selection before refresh.
+- Build and validate the local candidate with Go 1.26.11 and the dependencies
+  merged in [#476](https://github.com/duggytuxy/syswarden/pull/476). The
+  file-origin tests from [#477](https://github.com/duggytuxy/syswarden/pull/477)
+  cover refusal of unsafe snapshot directories.
+- Check an interrupted removal marker against its expected content before
+  repairing restrictive file permissions. Preserve changed files for review.
+- Keep original CIS policy files and SSH vendor aliases open during review.
+  If an administrator replaces an entry with identical bytes, the replacement
+  retains its own identity and must be reviewed again.
+- Detect changes to the fleet registry and to a private endpoint directory
+  during approval, including changes that share a filesystem timestamp.
+  Recheck the journal's acknowledged bytes before extending the segment and
+  verify the stored result before returning a receipt.
+- Clean up the original SELinux build workspace after installation or rollback.
+  Preserve historical directories whose origin cannot be verified.
+- Verify inherited administrator launchers during removal after an Alpine
+  upgrade. The post-removal script checks the closed transaction and retained
+  launchers even after APK has removed the CLI binary.
+
+The complete tracked issue scope is documented in
+[the v5 issue index](ISSUE_TRACEABILITY.md). The following references are
+traceability, not a claim that these still-open issues are delivered:
+
+- [#220](https://github.com/duggytuxy/syswarden/issues/220), [#221](https://github.com/duggytuxy/syswarden/issues/221), [#222](https://github.com/duggytuxy/syswarden/issues/222), [#223](https://github.com/duggytuxy/syswarden/issues/223).
+- [#224](https://github.com/duggytuxy/syswarden/issues/224), [#225](https://github.com/duggytuxy/syswarden/issues/225), [#226](https://github.com/duggytuxy/syswarden/issues/226), [#227](https://github.com/duggytuxy/syswarden/issues/227).
+- [#228](https://github.com/duggytuxy/syswarden/issues/228), [#229](https://github.com/duggytuxy/syswarden/issues/229), [#230](https://github.com/duggytuxy/syswarden/issues/230), [#231](https://github.com/duggytuxy/syswarden/issues/231).
+- [#232](https://github.com/duggytuxy/syswarden/issues/232), [#233](https://github.com/duggytuxy/syswarden/issues/233), [#234](https://github.com/duggytuxy/syswarden/issues/234), [#235](https://github.com/duggytuxy/syswarden/issues/235).
+- [#236](https://github.com/duggytuxy/syswarden/issues/236), [#237](https://github.com/duggytuxy/syswarden/issues/237), [#242](https://github.com/duggytuxy/syswarden/issues/242), [#252](https://github.com/duggytuxy/syswarden/issues/252).
+- [#255](https://github.com/duggytuxy/syswarden/issues/255), [#264](https://github.com/duggytuxy/syswarden/issues/264), [#265](https://github.com/duggytuxy/syswarden/issues/265), [#266](https://github.com/duggytuxy/syswarden/issues/266).
+- [#267](https://github.com/duggytuxy/syswarden/issues/267), [#315](https://github.com/duggytuxy/syswarden/issues/315), [#337](https://github.com/duggytuxy/syswarden/issues/337), [#376](https://github.com/duggytuxy/syswarden/issues/376).
+- [#384](https://github.com/duggytuxy/syswarden/issues/384), [#390](https://github.com/duggytuxy/syswarden/issues/390), [#391](https://github.com/duggytuxy/syswarden/issues/391), [#422](https://github.com/duggytuxy/syswarden/issues/422).
+- [#451](https://github.com/duggytuxy/syswarden/issues/451), [#453](https://github.com/duggytuxy/syswarden/issues/453), [#454](https://github.com/duggytuxy/syswarden/issues/454), [#455](https://github.com/duggytuxy/syswarden/issues/455).
+
+Earlier merged SSH contributions are recorded separately from the milestone
+issues: [PR#410](https://github.com/duggytuxy/syswarden/pull/410), [PR#411](https://github.com/duggytuxy/syswarden/pull/411), [PR#412](https://github.com/duggytuxy/syswarden/pull/412), [PR#413](https://github.com/duggytuxy/syswarden/pull/413), [PR#414](https://github.com/duggytuxy/syswarden/pull/414), [PR#415](https://github.com/duggytuxy/syswarden/pull/415), [PR#416](https://github.com/duggytuxy/syswarden/pull/416), [PR#417](https://github.com/duggytuxy/syswarden/pull/417), [PR#418](https://github.com/duggytuxy/syswarden/pull/418), [PR#419](https://github.com/duggytuxy/syswarden/pull/419), [PR#420](https://github.com/duggytuxy/syswarden/pull/420), [PR#421](https://github.com/duggytuxy/syswarden/pull/421).
+These changes remain subject to the integrated #422 and major-release checks.
+
+Subsequent SSH changes through PR #450 connected explicit TOML selection to
+owned publication, interruption recovery, service and endpoint observation,
+and fresh authenticated access. The [SSH contribution table](ISSUE_TRACEABILITY.md#contributing-ssh-pull-requests)
+lists the individual PRs. Issue #422 owns integrated installation, activation
+and removal. Issues #220 and #237 track feed verification and composition,
+#235 covers migration and operator guidance, #337 covers local tamper
+resistance, and #376 covers unrelated firewall and container protection.
+Release acceptance remains in #236.

@@ -15,7 +15,15 @@ func TestNativeActivationDescriptorDoesNotUpgradeLegacyCapabilities(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range [][]byte{legacy, current} {
+	publicationV2, err := canonicalNativeActivationDescriptor(nativeActivationPublicationV2DescriptorFor(cli, core))
+	if err != nil {
+		t.Fatal(err)
+	}
+	executableV3, err := canonicalNativeActivationDescriptor(nativeActivationExecutableV3DescriptorFor(cli, core))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range [][]byte{legacy, publicationV2, executableV3, current} {
 		captured, err := parseNativeActivationDescriptor(raw)
 		if err != nil {
 			t.Fatal(err)
@@ -24,8 +32,11 @@ func TestNativeActivationDescriptorDoesNotUpgradeLegacyCapabilities(t *testing.T
 		if err != nil || !bytes.Equal(roundTrip, raw) {
 			t.Fatal("historical contract bytes were rewritten")
 		}
-		if captured.publicationExclusion() != bytes.Equal(raw, current) {
+		if captured.publicationExclusion() == bytes.Equal(raw, legacy) {
 			t.Fatal("publication exclusion capability was confused")
+		}
+		if (captured.Review().NativePayloadProtocol != "") != bytes.Equal(raw, current) {
+			t.Fatal("historical descriptor acquired native payload protocol")
 		}
 		if captured.SHA256() != apkTransitionDigest(raw) {
 			t.Fatal("descriptor digest changed")
@@ -40,7 +51,7 @@ func TestNativeActivationDescriptorDoesNotUpgradeLegacyCapabilities(t *testing.T
 		t.Fatal("unbound descriptor granted exclusion")
 	}
 	for _, raw := range [][]byte{
-		bytes.Replace(current, []byte("syswarden-native-activation-v2"), []byte("syswarden-native-activation-v1"), 1),
+		bytes.Replace(current, []byte("syswarden-native-activation-v4"), []byte("syswarden-native-activation-v1"), 1),
 		bytes.Replace(legacy, []byte("syswarden-native-activation-v1"), []byte("syswarden-native-activation-v2"), 1),
 		bytes.Replace(current, []byte(nativePublicationExclusion), []byte("config-directory-flock-and-native-debt-v9"), 1),
 		bytes.Replace(current, []byte(nativePublicationExclusion), nil, 1),

@@ -67,6 +67,10 @@ func captureNativeInactivePolicyWith(ctx context.Context, policy func(context.Co
 		if err := check.Err(); err != nil {
 			return err
 		}
+		check, err := inheritNativeInactiveHistorical(check, ctx)
+		if err != nil {
+			return err
+		}
 		before, err := policy(check)
 		if err != nil {
 			return err

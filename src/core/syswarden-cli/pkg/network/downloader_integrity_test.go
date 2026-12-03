@@ -321,6 +321,22 @@ func TestDataShieldLifecyclePreservesValidatedLastKnownGoodOnQuorumDisagreement(
 		"https://mirror-two.example/feed",
 		"https://mirror-three.example/feed",
 	}
+	if _, err := attestDataShieldLastKnownGood(target, ".ipv4", testIPv4FeedPolicy(2), urls); err == nil {
+		t.Fatal("legacy local bytes were assigned to a new mirror quorum")
+	}
+	if _, err := os.Stat(filepath.Join(directory, provenanceTarget(target).name)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("provenance changed on refusal: %v", err)
+	}
+	prior, err := canonicalizeCIDRFeed(old, testIPv4FeedPolicy(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishCanonicalFeedWithProvenanceAt(target, ".ipv4", prior, testIPv4FeedPolicy(1), feedPublicationPolicy{verified: true}, urls[:2], ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attestDataShieldLastKnownGood(target, ".ipv4", testIPv4FeedPolicy(2), []string{"https://other.example/feed", urls[2]}); err == nil {
+		t.Fatal("unrelated quorum accepted as a fallback")
+	}
 	outcome, err := downloadDataShieldForLifecycleWithClient(
 		t.Context(), client, urls, target, ".ipv4", 2,
 		testIPv4FeedPolicy(2), feedPublicationPolicy{}, true,
@@ -342,7 +358,7 @@ func TestDataShieldLifecyclePreservesValidatedLastKnownGoodOnQuorumDisagreement(
 	if provenanceErr != nil {
 		t.Fatalf("legacy last-known-good provenance: %v", provenanceErr)
 	}
-	if metadata.State != feedStateStale || metadata.EvidenceQuality != feedEvidenceLegacyLocal || metadata.RetrievedAt != "" {
+	if metadata.State != feedStateStale || metadata.EvidenceQuality != feedEvidenceOriginQuorum || metadata.RetrievedAt == "" {
 		t.Fatalf("legacy last-known-good provenance = %#v", metadata)
 	}
 

@@ -83,6 +83,22 @@ func observeSSHRecordMembership(journal *sshJournal, activation, evidence bool) 
 }
 
 func observeSSHIssuedRecordMembership(journal *sshJournal, activation, evidence, issuance bool) (map[string]string, error) {
+	return observeSSHActivationRecordMembership(journal, activation, evidence, issuance, false)
+}
+
+// Observation custody is explicit. Existing publication-only callers retain
+// their exact closed sets and cannot silently adopt a runtime record.
+func observeSSHActivationRecordMembership(journal *sshJournal, activation, evidence, issuance, observation bool) (map[string]string, error) {
+	return observeSSHAcceptedRecordMembership(journal, activation, evidence, issuance, observation, false)
+}
+
+func observeSSHAcceptedRecordMembership(journal *sshJournal, activation, evidence, issuance, observation, accepted bool) (map[string]string, error) {
+	if accepted && (!activation || !evidence || !issuance || !observation) {
+		return nil, ErrInventoryUnsafe
+	}
+	if observation && !activation {
+		return nil, ErrInventoryUnsafe
+	}
 	if (evidence || issuance) && !activation {
 		return nil, ErrInventoryUnsafe
 	}
@@ -90,10 +106,16 @@ func observeSSHIssuedRecordMembership(journal *sshJournal, activation, evidence,
 		return nil, err
 	}
 	count := 8
+	if accepted {
+		count++
+	}
 	if activation {
 		count++
 	}
 	if evidence {
+		count++
+	}
+	if observation {
 		count++
 	}
 	if issuance {
@@ -104,6 +126,9 @@ func observeSSHIssuedRecordMembership(journal *sshJournal, activation, evidence,
 		return nil, errors.Join(ErrInventoryUnsafe, err)
 	}
 	expected := map[string]bool{sshMarkerName: true, sshPreparedRecord: true}
+	if accepted {
+		expected[sshActivationAcceptedName] = true
+	}
 	for step := 1; step <= 3; step++ {
 		expected[sshPublicationName(step, false)] = true
 		expected[sshPublicationName(step, true)] = true
@@ -116,6 +141,9 @@ func observeSSHIssuedRecordMembership(journal *sshJournal, activation, evidence,
 	}
 	if issuance {
 		expected[sshAccessIssuanceName] = true
+	}
+	if observation {
+		expected[sshActivationObservationName] = true
 	}
 	records := make(map[string]string, count)
 	for _, name := range names {
@@ -131,7 +159,7 @@ func observeSSHIssuedRecordMembership(journal *sshJournal, activation, evidence,
 	return records, journal.recheck()
 }
 
-func inspectSSHOwnedPublication(journal *sshJournal, approved, parser string) (*sshOwnedPublication, error) {
+func inspectSSHOwnedPublication(journal *sshJournal, approved, parser string, historical bool) (*sshOwnedPublication, error) {
 	if journal == nil || journal.retained != nil || !lowerDigest.MatchString(approved) || !lowerDigest.MatchString(parser) {
 		return nil, ErrInventoryUnsafe
 	}
@@ -167,7 +195,7 @@ func inspectSSHOwnedPublication(journal *sshJournal, approved, parser string) (*
 	if err != nil {
 		return nil, err
 	}
-	position, err := matchSSHPublication(journal, prepared, current)
+	position, err := matchSSHPublication(journal, prepared, current.forHistoricalRead(prepared, historical))
 	if err != nil || position != (sshPublicationPosition{3, "complete"}) {
 		return nil, errors.Join(ErrInventoryChanged, err)
 	}
@@ -195,13 +223,13 @@ func (owned *sshOwnedPublication) recheck() error {
 // activation or a retained recovery image into an accepted runtime policy.
 func verifySSHOwnedPublication(ctx context.Context, journal *sshJournal, approved, parser string,
 	run sshParserRun, parserCheck func() error) (OwnedSummary, error) {
-	return withSSHOwnedObservation(ctx, journal, approved, parser, run, parserCheck, nil)
+	return withSSHOwnedObservation(ctx, journal, approved, parser, run, parserCheck, true, nil)
 }
 
 // Keep dependent observations inside the same verified ownership lifetime.
 // The private callback receives a fresh guard, never a serialized authority.
 func withSSHOwnedObservation(ctx context.Context, journal *sshJournal, approved, parser string,
-	run sshParserRun, parserCheck func() error,
+	run sshParserRun, parserCheck func() error, historical bool,
 	observe func(context.Context, *sshOwnedPublication, func() error) error) (OwnedSummary, error) {
 	if ctx == nil || run == nil || parserCheck == nil {
 		return OwnedSummary{}, ErrInventoryUnsafe
@@ -211,7 +239,7 @@ func withSSHOwnedObservation(ctx context.Context, journal *sshJournal, approved,
 	if err := errors.Join(ctx.Err(), parserCheck()); err != nil {
 		return OwnedSummary{}, err
 	}
-	owned, err := inspectSSHOwnedPublication(journal, approved, parser)
+	owned, err := inspectSSHOwnedPublication(journal, approved, parser, historical)
 	if err != nil {
 		return OwnedSummary{}, err
 	}

@@ -81,7 +81,13 @@ func runtimeWitness(snapshot firewall.NativeRuntimeEntrySnapshot) runtimeLifecyc
 	return runtimeLifecycleWitness{Complete: true, Present: snapshot.Present, Permanent: snapshot.Permanent, ExpiresAt: snapshot.ExpiresAt}
 }
 
-func (manager *runtimeLifecycleManager) mutate(mutation firewall.RecoverableMutation) (resultErr error) {
+func (manager *runtimeLifecycleManager) mutate(mutation firewall.RecoverableMutation) error {
+	return manager.mutateRetainedClaim(mutation, nil)
+}
+
+// A retained claim is startup authority for exactly that durable record, never
+// permission to adopt unrelated native state or move its original expiration.
+func (manager *runtimeLifecycleManager) mutateRetainedClaim(mutation firewall.RecoverableMutation, retained *runtimeLifecycleRecord) (resultErr error) {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	defer func() { manager.lastErr = resultErr }()
@@ -98,6 +104,12 @@ func (manager *runtimeLifecycleManager) mutate(mutation firewall.RecoverableMuta
 	if err := validateRuntimeLifecycleOverlap(model, mutation.Entry); err != nil {
 		return err
 	}
+	if retained != nil {
+		current, exists := model.lookup(mutation.Entry)
+		if !exists || current != *retained || current.State != "active" || !mutation.Present || mutation.Permanent != (current.ExpiresAt == "") {
+			return fmt.Errorf("startup runtime claim differs from retained history")
+		}
+	}
 	var before firewall.NativeRuntimeEntrySnapshot
 	var candidate runtimeLifecycleModel
 	return manager.mutator.RunRecoverableMutation(manager.ctx, mutation, firewall.RecoverableMutationHooks{
@@ -105,6 +117,15 @@ func (manager *runtimeLifecycleManager) mutate(mutation firewall.RecoverableMuta
 			before = snapshot
 			if snapshot.Entry != mutation.Entry {
 				return fmt.Errorf("native pre-mutation witness belongs to another entry")
+			}
+			if retained != nil {
+				if snapshot.Present {
+					if err := verifyRetainedRuntimeWitness(*retained, snapshot); err != nil {
+						return err
+					}
+				} else if snapshot.Permanent || !snapshot.ExpiresAt.IsZero() {
+					return fmt.Errorf("startup native absence witness is contradictory")
+				}
 			}
 			if !mutation.Present {
 				if record, exists := model.lookup(mutation.Entry); exists {
@@ -126,6 +147,9 @@ func (manager *runtimeLifecycleManager) mutate(mutation firewall.RecoverableMuta
 				PreserveStronger: mutation.PreserveStronger, PreparedAt: now.Format(time.RFC3339Nano)}
 			if mutation.Present && !mutation.Permanent {
 				intent.ExpiresAt = now.Add(mutation.TTL).Format(time.RFC3339Nano)
+				if retained != nil {
+					intent.ExpiresAt = retained.ExpiresAt
+				}
 			}
 			return manager.store.prepare(intent)
 		},
@@ -134,7 +158,15 @@ func (manager *runtimeLifecycleManager) mutate(mutation firewall.RecoverableMuta
 				return fmt.Errorf("native post-mutation witness has the wrong identity or chronology")
 			}
 			var err error
-			if mutation.Present {
+			if retained != nil {
+				if err := verifyRetainedRuntimeWitness(*retained, after); err != nil {
+					return err
+				}
+				// The native backend rounds remaining TTL to seconds. Keep the original
+				// claim, including its absolute expiration, across every replay. Recording
+				// the rounded witness as a new ban would extend it again on each restart.
+				candidate, err = model.withRecord(*retained, after.CapturedAt)
+			} else if mutation.Present {
 				candidate, err = model.verifiedBan(mutation.Entry, after.CapturedAt, runtimeWitness(after))
 			} else {
 				candidate, err = model.verifiedDeletion(mutation.Entry, after.CapturedAt, runtimeWitness(before), runtimeWitness(after))

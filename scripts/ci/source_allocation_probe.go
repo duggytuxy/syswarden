@@ -1,6 +1,6 @@
 //go:build linux
 
-// Command source_allocation_probe measures one bounded SysWarden Engine.Scan
+// Command source_allocation_probe measures one bounded SYSwarden Engine.Scan
 // allocation sample. It deliberately performs no native package, service,
 // firewall, logging, webhook, feed, SSH, or network operation.
 package main

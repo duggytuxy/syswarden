@@ -52,5 +52,5 @@ func inspectLegacyWireGuardConflict(root string, uid, gid uint32) error {
 	if !bytes.Contains(configuration.content, []byte("syswarden_wg")) {
 		return nil
 	}
-	return fmt.Errorf("historical wg0 configuration still claims the reserved SysWarden nftables namespace and can recreate it at boot; %s", legacyWireGuardRetirementHint)
+	return fmt.Errorf("historical wg0 configuration still claims the reserved SYSwarden nftables namespace and can recreate it at boot; %s", legacyWireGuardRetirementHint)
 }

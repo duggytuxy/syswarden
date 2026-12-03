@@ -145,7 +145,7 @@ func generateSelfSignedCertPEM() ([]byte, []byte, error) {
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
-			Organization: []string{"SYSWARDEN HA Cluster"},
+			Organization: []string{"SysWarden HA Cluster"},
 		},
 		DNSNames:              dnsNames,
 		IPAddresses:           ipAddresses,

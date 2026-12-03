@@ -239,8 +239,13 @@ func TestVendorLinkRejectsReplacementBetweenInspectionAndOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer parent.Close()
+	link, err := openVendorEntry(parent, vendorSSHPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
 	var before unix.Stat_t
-	if err := unix.Fstatat(int(parent.Fd()), "opensshserver.config", &before, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	if err := unix.Fstat(int(link.Fd()), &before); err != nil {
 		t.Fatal(err)
 	}
 	// The replacement has identical text but a different observed identity.
@@ -248,7 +253,7 @@ func TestVendorLinkRejectsReplacementBetweenInspectionAndOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := inventoryReader{root: fixture.root, uid: os.Geteuid()}
-	if data, exists, err := reader.readVendorLink(parent, vendorSSHPath, before); !errors.Is(err, ErrInventoryChanged) || exists || data != nil {
+	if data, exists, err := reader.readVendorLink(parent, link, vendorSSHPath, before); !errors.Is(err, ErrInventoryChanged) || exists || data != nil {
 		t.Fatalf("stale link metadata accepted: %v", err)
 	}
 }

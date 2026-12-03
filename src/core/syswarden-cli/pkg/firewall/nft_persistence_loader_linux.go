@@ -183,6 +183,9 @@ func queryNFTPersistenceLoaderProperties(ctx context.Context, host nftPersistenc
 	if properties != nftPersistenceLoaderProperties && properties != nftOperatorBootProperties {
 		return empty, fmt.Errorf("unsupported read-only loader property set")
 	}
+	if err := ctx.Err(); err != nil {
+		return empty, fmt.Errorf("read-only nftables loader query did not start: %w", err)
+	}
 	current, err := host.snapshot("/usr/bin/systemctl")
 	if err != nil || !sameLegacyFail2banSource(expected, current) || current.identity.Mode().Perm()&0111 == 0 {
 		return empty, fmt.Errorf("nftables loader inspection lost the exact service-manager executable")
@@ -218,7 +221,11 @@ func queryNFTPersistenceLoaderProperties(ctx context.Context, host nftPersistenc
 	command.WaitDelay = time.Second
 	stdout, stderr := &boundedNFTCommandOutput{limit: 65536}, &boundedNFTCommandOutput{limit: 4096}
 	command.Stdout, command.Stderr = stdout, stderr
-	if err := command.Run(); err != nil || child.Err() != nil || stdout.exceeded || stderr.exceeded {
+	err = command.Run()
+	if cause := child.Err(); cause != nil {
+		return empty, fmt.Errorf("read-only nftables loader query did not finish: %w", cause)
+	}
+	if err != nil || stdout.exceeded || stderr.exceeded {
 		return empty, fmt.Errorf("read-only nftables loader query failed; service details are withheld")
 	}
 	current, err = host.snapshot("/usr/bin/systemctl")
@@ -305,7 +312,10 @@ func (inspection *nftPersistenceLoaderInspection) verify(ctx context.Context) er
 		return inspection.verifyOpenRC(ctx)
 	}
 	status, err := queryNFTPersistenceLoader(ctx, inspection.host, inspection.manager)
-	if err != nil || !reflect.DeepEqual(status, inspection.status) {
+	if err != nil {
+		return fmt.Errorf("reobserve nftables loader effective properties: %w", err)
+	}
+	if !reflect.DeepEqual(status, inspection.status) {
 		return fmt.Errorf("nftables loader effective properties changed after inspection")
 	}
 	binary, alias, err := resolveNFTPersistenceLoaderBinary(inspection.host, status.binary)

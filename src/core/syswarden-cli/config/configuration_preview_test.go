@@ -44,7 +44,7 @@ func TestConfigurationPreviewPreservesFilesMetadataAndRuntime(t *testing.T) {
 
 func TestConfigurationPreviewUsesMergedOverridesWithoutDisclosingValues(t *testing.T) {
 	root, _ := initializedUserModule(t)
-	raw := []byte("[user]\nprofile_name=\"SECRET-NAME\"\n[network.blocklists]\nlist_choice=\"2\"\n[private_extension]\ncredential=\"SECRET-CREDENTIAL\"\n")
+	raw := []byte("[user]\nprofile_name=\"SECRET-NAME\"\n[network.blocklists]\nselector_version=2\nlist_choice=\"2\"\ncustom_url=\"https://secret-feed.invalid/list\"\ncustom_hash=\"" + strings.Repeat("b", 64) + "\"\n[private_extension]\ncredential=\"SECRET-CREDENTIAL\"\n")
 	if err := writeSecureFileAtomically(filepath.Join(root, "modules"), userModuleName, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -56,19 +56,19 @@ func TestConfigurationPreviewUsesMergedOverridesWithoutDisclosingValues(t *testi
 		t.Fatal(err)
 	}
 	text := effectText(preview.Effects)
-	if !strings.Contains(text, "Critical Data-Shield") || !strings.Contains(text, "forwarding profile is selected") || preview.UnknownKeyCount != 1 || preview.InputCount != 8 {
+	if !strings.Contains(text, "Custom feeds") || !strings.Contains(text, "forwarding profile is selected") || preview.UnknownKeyCount != 1 || preview.InputCount != 8 {
 		t.Fatalf("wrong merged preview: %+v", preview)
 	}
 	wire, err := json.Marshal(preview)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{"SECRET-", "private_extension", root} {
+	for _, private := range []string{"SECRET-", "private_extension", "secret-feed.invalid", strings.Repeat("b", 64), root} {
 		if strings.Contains(string(wire), private) {
 			t.Fatal("preview disclosed private input", private)
 		}
 	}
-	if err := writeSecureFileAtomically(filepath.Join(root, "modules"), "zz-admin.toml", []byte("[network.blocklists]\nlist_choice=\"4\"\n")); err != nil {
+	if err := writeSecureFileAtomically(filepath.Join(root, "modules"), "zz-admin.toml", []byte("[network.blocklists]\nselector_version=2\nlist_choice=\"3\"\n")); err != nil {
 		t.Fatal(err)
 	}
 	later, err := PreviewConfiguration(context.Background(), root)
@@ -168,7 +168,7 @@ func TestConfigurationEffectsDescribeSelectedAndDisabledHostEffects(t *testing.T
 	c := &ModularConfig{}
 	c.Network.PolicyMode = "host"
 	c.Core.FirewallBackend = "nftables"
-	c.Network.Blocklists.ListChoice = "3"
+	c.Network.Blocklists.ListChoice = ThreatListCustom
 	c.Network.Wireguard.Enabled = true
 	c.Network.Geo.Enabled = true
 	c.Network.ASN.Enabled = true
@@ -209,12 +209,12 @@ func TestConfigurationEffectsDescribeSelectedAndDisabledHostEffects(t *testing.T
 
 func TestModuleProposalEffectReviewIsBoundToCandidateAndCopied(t *testing.T) {
 	root, edit, _, _ := proposalFixture(t)
-	p, err := edit.Prepare(context.Background(), []byte("[network.blocklists]\nlist_choice=\"2\"\n"))
+	p, err := edit.Prepare(context.Background(), []byte("[network.blocklists]\nselector_version=2\nlist_choice=\"2\"\ncustom_url_ipv6=\"https://example.invalid/ipv6\"\ncustom_hash_ipv6=\""+strings.Repeat("a", 64)+"\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	review := p.Review()
-	if !strings.Contains(effectText(review.Effects), "Critical Data-Shield") {
+	if !strings.Contains(effectText(review.Effects), "Custom feeds") {
 		t.Fatal("candidate effects missing")
 	}
 	review.Effects[0].Detail = "tampered"

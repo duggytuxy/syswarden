@@ -70,5 +70,6 @@ func sshRestoreOriginalCommand(cmd *cobra.Command) bool {
 // Input isolation is not read-only authority. Application still passes the
 // removal barrier; both modes validate their own exact protected SSH inputs.
 func isolatedSSHPolicyCommand(cmd *cobra.Command) bool {
-	return readOnlySSHPolicyCommand(cmd) || sshRestoreOriginalCommand(cmd) || sshAccessExchangeCommand(cmd)
+	return readOnlySSHPolicyCommand(cmd) || sshRestoreOriginalCommand(cmd) || sshAccessExchangeCommand(cmd) || sshCompletionCommand(cmd) ||
+		(cmd != nil && (cmd.CommandPath() == "syswarden ssh-policy recover-retirement" || cmd.CommandPath() == "syswarden ssh-policy recover-boot-target"))
 }

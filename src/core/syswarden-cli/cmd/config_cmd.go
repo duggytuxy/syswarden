@@ -34,11 +34,12 @@ var configCmd = &cobra.Command{
 		for {
 			_, _ = fmt.Fprint(output, "\033[H\033[2J")
 			_, _ = fmt.Fprintln(output, "\n==========================================")
-			_, _ = fmt.Fprintln(output, "[SysWarden] Modular Configuration Editor")
+			_, _ = fmt.Fprintln(output, "[SYSwarden] Modular Configuration Editor")
 			_, _ = fmt.Fprintln(output, "==========================================")
 			_, _ = fmt.Fprintln(output, "Please select the module you want to edit:")
 			_, _ = fmt.Fprintln(output, "1) Core System & Backend   (00-core.toml)")
 			_, _ = fmt.Fprintln(output, "2) Network & Threat Intel  (10-network.toml)")
+			_, _ = fmt.Fprintln(output, "   "+threatListSelectionHelp)
 			_, _ = fmt.Fprintln(output, "3) Security & Hardening    (20-security.toml)")
 			_, _ = fmt.Fprintln(output, "4) WAAP Engine             (30-waap.toml)")
 			_, _ = fmt.Fprintln(output, "5) Integrations, HA & BunkerWeb (40-integrations.toml)")
@@ -152,6 +153,8 @@ var configValidateCmd = &cobra.Command{
 }
 
 var configEditorRoot = "/etc/syswarden/config"
+
+const threatListSelectionHelp = `In [network.blocklists], set selector_version = 2 and list_choice in the same TOML file: "1" Standard Data-Shield, "2" Custom feeds, "3" No lists.`
 
 var launchConfigEditor = func(editor, targetPath string, stdin io.Reader, stdout, stderr io.Writer) error {
 	execCmd := exec.Command(editor, targetPath) // #nosec G204 -- editor is explicitly selected by the local operator

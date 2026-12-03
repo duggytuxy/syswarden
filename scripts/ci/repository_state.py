@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture and verify the non-ignored SysWarden repository state."""
+"""Capture and verify the non-ignored SYSwarden repository state."""
 
 from __future__ import annotations
 

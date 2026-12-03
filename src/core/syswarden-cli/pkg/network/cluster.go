@@ -49,6 +49,7 @@ func planHAClusterPeers(value string) (haClusterPeerPlan, error) {
 
 func configureHASyncCron(enableOutbound bool) error {
 	options := cronstate.DefaultOptions(system.ReadOnlyRootCrontabEvidence)
+	options.RevalidateLifecycle = system.VerifyCronWriterLifecycle
 	options.AttestCronDProvider = system.AttestRuntimeCronDProvider
 	err := cronstate.ReconcileHA(options, enableOutbound)
 	if err != nil {

@@ -88,7 +88,7 @@ service; environments without a non-root service cgroup are explicitly skipped.
 Actual root SSH transport, namespace variants, configuration consumption,
 activation and direct/ProxyJump/Ansible access remain native qualification work.
 Independent uninstall, package remove and purge remain required. This component
-does not establish a migration-ready package or final v5.00.0 IVVQ acceptance.
+does not establish a migration-ready package or final v5.00.0 IVV acceptance.
 
 ## Primary references
 

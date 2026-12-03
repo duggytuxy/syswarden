@@ -19,16 +19,20 @@ import (
 // plan. The caller must bind policy, local source scope, operation, predecessor
 // approval and live host observations into PlanSHA256 before asking approval.
 type ActivationApprovalRequest struct {
-	PlanSHA256             string
-	ApprovedPlanSHA256     string
-	PreviousApprovalSHA256 string
-	Operation              string
+	CoreExecutableSHA256      string
+	PlanSHA256                string
+	ApprovedPlanSHA256        string
+	PreviousApprovalSHA256    string
+	Operation                 string
+	LegacyCompletionRetention *LegacyCompletionDecision
+	LegacyCompletionPlan      []byte
 }
 
 // ActivationApprovalReview distinguishes explicit authority from successful
 // application. Applied reports only a matching application record, not runtime
 // health, release acceptance or completion of a different operation.
 type ActivationApprovalReview struct {
+	CoreExecutableSHA256   string
 	SHA256                 string
 	PolicySHA256           string
 	HostSHA256             string
@@ -55,12 +59,13 @@ type activationStoredState struct {
 // ActivationApproval is an immutable reference to explicit durable authority.
 // It does not hold a process-spanning lock or imply successful application.
 type ActivationApproval struct {
-	store     activationApprovalStore
-	record    *activationApprovalRecord
-	digest    string
-	directory activationDirectoryIdentity
-	identity  activationFileIdentity
-	applied   bool
+	store           activationApprovalStore
+	record          *activationApprovalRecord
+	digest          string
+	directory       activationDirectoryIdentity
+	identity        activationFileIdentity
+	applied         bool
+	appliedIdentity activationFileIdentity
 }
 
 func productionActivationStore() (activationApprovalStore, error) {
@@ -131,18 +136,30 @@ func (policy *ActivationPolicy) Approve(ctx context.Context, request ActivationA
 	if policy == nil || policy.root != "/etc/syswarden/config" {
 		return nil, errors.New("production activation requires the fixed configuration root")
 	}
-	return policy.approveAt(ctx, store, request, revalidateHost)
+	return policy.approveAt(ctx, store, request, func() error {
+		if err := VerifyNativeUpdateDebt(ctx); err != nil {
+			return err
+		}
+		if revalidateHost == nil {
+			return errors.New("activation requires host revalidation")
+		}
+		if err := revalidateHost(); err != nil {
+			return err
+		}
+		return VerifyNativeUpdateDebt(ctx)
+	})
 }
 
 func (policy *ActivationPolicy) approveAt(ctx context.Context, store activationApprovalStore, request ActivationApprovalRequest, revalidateHost func() error) (_ *ActivationApproval, result error) {
 	if !activationHex(request.PlanSHA256) || request.ApprovedPlanSHA256 != request.PlanSHA256 ||
 		(request.PreviousApprovalSHA256 != "" && !activationHex(request.PreviousApprovalSHA256)) ||
+		(request.CoreExecutableSHA256 != "" && !activationHex(request.CoreExecutableSHA256)) ||
 		(request.Operation != "install" && request.Operation != "reload") || revalidateHost == nil {
 		return nil, errors.New("activation requires exact reviewed plan approval and live host revalidation")
 	}
-	// Inactive package preservation holds exclusive custody of this existing
-	// directory. Publication takes shared custody before creating any state.
-	lease, err := policy.lockActivationPolicy(ctx, store.uid, unix.LOCK_SH)
+	// Publication excludes cooperating configuration writers, active consumers
+	// and native preservation before creating or replacing any approval state.
+	lease, err := policy.lockActivationPolicy(ctx, store.uid, unix.LOCK_EX)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +204,12 @@ func (policy *ActivationPolicy) approveAt(ctx context.Context, store activationA
 	record, err := policy.approvalRecord(request, store.uid)
 	if err != nil {
 		return nil, err
+	}
+	// The predecessor digest is already checked under publication custody. An
+	// interrupted approval still carries the commitment: a later plan must
+	// explicitly review retention before it can replace that predecessor.
+	if current.record != nil && len(current.record.LegacyCompletionPlan) != 0 && len(record.LegacyCompletionPlan) == 0 {
+		return nil, errors.New("this approval would discard the reviewed completion retention; review the file and its ownership with syswarden config activate")
 	}
 	if current != nil && len(current.appliedRaw) != 0 {
 		record.RetainedAppliedSHA256 = activationDigest(current.appliedRaw)
@@ -262,6 +285,23 @@ func (policy *ActivationPolicy) approvalRecord(request ActivationApprovalRequest
 		Schema: activationApprovalSchema, SourceContract: activationSourceContract, Environment: activationEnvironmentContract,
 		Root: policy.root, RootIdentity: root, ModulesIdentity: modules, PolicySHA256: policy.review.Digest, HostSHA256: host,
 		PlanSHA256: request.PlanSHA256, PreviousApprovalSHA256: request.PreviousApprovalSHA256, Operation: request.Operation,
+	}
+	if request.CoreExecutableSHA256 != "" {
+		record.Schema = activationExecutableApprovalSchema
+		record.CoreExecutableSHA256 = request.CoreExecutableSHA256
+	}
+	if request.LegacyCompletionRetention != nil || request.LegacyCompletionPlan != nil {
+		if request.LegacyCompletionRetention == nil || len(request.LegacyCompletionPlan) > maximumActivationRecordBytes {
+			return nil, errors.New("completion retention requires a bounded plan and its observed decision")
+		}
+		record.LegacyCompletionPlan = bytes.Clone(request.LegacyCompletionPlan)
+		decision, err := retainedCompletionDecision(record)
+		if err != nil {
+			return nil, err
+		}
+		if decision != *request.LegacyCompletionRetention {
+			return nil, errors.New("completion retention observation differs from the reviewed plan")
+		}
 	}
 	appendInput := func(path string, identity *secureFileIdentity) error {
 		if identity == nil {
@@ -354,7 +394,8 @@ func (approval *ActivationApproval) Review() ActivationApprovalReview {
 	}
 	record := approval.record
 	return ActivationApprovalReview{
-		SHA256: approval.digest, PolicySHA256: record.PolicySHA256, HostSHA256: record.HostSHA256, PlanSHA256: record.PlanSHA256,
+		CoreExecutableSHA256: record.CoreExecutableSHA256,
+		SHA256:               approval.digest, PolicySHA256: record.PolicySHA256, HostSHA256: record.HostSHA256, PlanSHA256: record.PlanSHA256,
 		PreviousApprovalSHA256: record.PreviousApprovalSHA256, Operation: record.Operation, Applied: approval.applied,
 	}
 }
@@ -375,6 +416,12 @@ func (approval *ActivationApproval) Revalidate(ctx context.Context) error {
 	if state == nil || state.record == nil || state.directory != approval.directory || state.identity != approval.identity || activationDigest(state.raw) != approval.digest {
 		return errors.New("activation approval changed after verification")
 	}
+	// An observer captured after application must keep the exact original
+	// completion record. A missing or byte-identical replacement must not be
+	// repaired or accepted using stale successful-application authority.
+	if approval.applied && state.appliedIdentity != approval.appliedIdentity {
+		return errors.New("activation application evidence changed after verification")
+	}
 	if _, err := readActivationInputs(approval.record, approval.store.uid); err != nil {
 		return err
 	}
@@ -392,11 +439,22 @@ func (approval *ActivationApproval) markAppliedUsing(ctx context.Context, ops co
 	if err := approval.Revalidate(ctx); err != nil {
 		return err
 	}
+	// Exact completed evidence needs no publication lock or rewrite. A native
+	// preservation owner may hold exclusion while independent readers consume
+	// this same already-applied authority; Revalidate binds its original inode.
+	if approval.applied {
+		return approval.Revalidate(ctx)
+	}
 	unlock, err := lockActivationStore(approval.store)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	return approval.markAppliedLocked(ctx, ops)
+}
+
+// The caller owns exclusive custody of the original approval-store lock.
+func (approval *ActivationApproval) markAppliedLocked(ctx context.Context, ops configReplacementOps) error {
 	if err := approval.Revalidate(ctx); err != nil {
 		return err
 	}
@@ -448,7 +506,7 @@ func approvalFromState(store activationApprovalStore, state *activationStoredSta
 		record, err := decodeActivationApplied(state.appliedRaw)
 		applied = err == nil && record.ApprovalSHA256 == digest
 	}
-	return &ActivationApproval{store: store, record: state.record, digest: digest, directory: state.directory, identity: state.identity, applied: applied}
+	return &ActivationApproval{store: store, record: state.record, digest: digest, directory: state.directory, identity: state.identity, applied: applied, appliedIdentity: state.appliedIdentity}
 }
 
 func approvalStateDigest(state *activationStoredState) string {

@@ -40,6 +40,21 @@ var policyTransitionPendingPaths = [...]string{
 // removed. Completed lineage is verified independently of current live files,
 // allowing exact ordinary forwarding and removal transactions to recover.
 func RefusePendingPolicyTransition(root string) error {
+	if err := RefusePendingLineageRetirement(root); err != nil {
+		return err
+	}
+	if err := refusePendingPolicyFiles(root); err != nil {
+		return err
+	}
+	if err := refusePendingOpenRCPolicyFence(root); err != nil {
+		return err
+	}
+	return refusePendingSystemdPolicyFence(root)
+}
+
+// The file-transition engine has its own explicit caller-owned service fence.
+// Ordinary lifecycle operations must use the complete public guard above.
+func refusePendingPolicyFiles(root string) error {
 	for _, path := range policyTransitionPendingPaths {
 		present, err := inventoryLogicalExists(root, path)
 		if err != nil || present {
@@ -109,9 +124,9 @@ type policyTransitionRecord struct {
 }
 
 // PolicyTransitionSnapshot contains no server/client configuration bytes.
-// FilesCommitted means that the target pair and private original archives are
-// durable. Complete means explicit Finalize removed the pending file debt; it
-// does not establish runtime health or qualify the missing host-start fence.
+// FilesCommitted identifies the exact visible target pair and retained originals.
+// Recovery must reconfirm their durability before further host effects. Complete
+// identifies visible finalization, not runtime health or a host-start exclusion.
 type PolicyTransitionSnapshot struct {
 	State           string                      `json:"state"`
 	FilesCommitted  bool                        `json:"files_committed"`
@@ -595,7 +610,24 @@ func policySameLink(actual, expected *SymlinkArtifact) bool {
 // The caller must separately hold the activation guard and a qualified durable
 // service-start fence. There is intentionally no production caller yet.
 func BeginPolicyTransition(root string, expected OwnedPolicySnapshot, uid, gid uint32) error {
-	if err := RefusePendingPolicyTransition(root); err != nil {
+	return beginPolicyTransition(root, expected, uid, gid, func() error { return nil })
+}
+
+// BeginPolicyTransitionGuarded revalidates the caller's retained lifecycle and service
+// exclusion before and after each durable publication step. A missing guard
+// never grants authority. The unguarded entry point remains a file-only engine.
+func BeginPolicyTransitionGuarded(root string, expected OwnedPolicySnapshot, uid, gid uint32, guard func() error) error {
+	if guard == nil {
+		return errors.New("WireGuard publication requires a live host exclusion guard")
+	}
+	return beginPolicyTransition(root, expected, uid, gid, guard)
+}
+
+func beginPolicyTransition(root string, expected OwnedPolicySnapshot, uid, gid uint32, guard func() error) error {
+	if err := guard(); err != nil {
+		return err
+	}
+	if err := refusePendingPolicyFiles(root); err != nil {
 		return err
 	}
 	if err := policyOtherTransactionsAbsent(root); err != nil {
@@ -632,7 +664,7 @@ func BeginPolicyTransition(root string, expected OwnedPolicySnapshot, uid, gid u
 		intent.OriginalServiceLink = &actual
 	}
 	if current.PredecessorReceipt != nil {
-		previous, err := InspectLegacyMigration(root, uid, gid)
+		previous, err := inspectLegacyMigrationFiles(root, uid, gid)
 		if err != nil || !previous.Completed() || previous.OriginalArchive == nil || len(previous.Backups) != 3 {
 			return errors.Join(fmt.Errorf("policy predecessor cannot be preserved exactly"), err)
 		}
@@ -654,7 +686,13 @@ func BeginPolicyTransition(root string, expected OwnedPolicySnapshot, uid, gid u
 	if err != nil {
 		return err
 	}
+	if err := guard(); err != nil {
+		return err
+	}
 	if err := writeLegacyMigrationFile(root, PolicyTransitionPath, wire, uid, gid); err != nil {
+		return err
+	}
+	if err := guard(); err != nil {
 		return err
 	}
 	return policyTransitionFault("intent")
@@ -664,6 +702,23 @@ func BeginPolicyTransition(root string, expected OwnedPolicySnapshot, uid, gid u
 // It never changes services, runtime, companions or original evidence. Even a
 // successful call retains pending intent until explicit host confirmation.
 func ContinuePolicyTransition(root string, expected PolicyTransitionSnapshot, uid, gid uint32) error {
+	return continuePolicyTransition(root, expected, uid, gid, func() error { return nil })
+}
+
+// ContinuePolicyTransitionGuarded revalidates the caller's retained lifecycle and service
+// exclusion before and after each durable publication step. A missing guard
+// never grants authority. The unguarded entry point remains a file-only engine.
+func ContinuePolicyTransitionGuarded(root string, expected PolicyTransitionSnapshot, uid, gid uint32, guard func() error) error {
+	if guard == nil {
+		return errors.New("WireGuard publication requires a live host exclusion guard")
+	}
+	return continuePolicyTransition(root, expected, uid, gid, guard)
+}
+
+func continuePolicyTransition(root string, expected PolicyTransitionSnapshot, uid, gid uint32, guard func() error) error {
+	if err := guard(); err != nil {
+		return err
+	}
 	current, err := InspectPolicyTransition(root, uid, gid)
 	if err != nil || !reflect.DeepEqual(current, expected) {
 		return errors.Join(fmt.Errorf("owned policy transition changed before continuation"), err)
@@ -677,6 +732,9 @@ func ContinuePolicyTransition(root string, expected PolicyTransitionSnapshot, ui
 	for steps := 0; steps < 8; steps++ {
 		current, err = InspectPolicyTransition(root, uid, gid)
 		if err != nil {
+			return err
+		}
+		if err := guard(); err != nil {
 			return err
 		}
 		var point string
@@ -730,6 +788,9 @@ func ContinuePolicyTransition(root string, expected PolicyTransitionSnapshot, ui
 		if err != nil {
 			return err
 		}
+		if err := guard(); err != nil {
+			return err
+		}
 		if err := policyTransitionFault(point); err != nil {
 			return err
 		}
@@ -738,7 +799,7 @@ func ContinuePolicyTransition(root string, expected PolicyTransitionSnapshot, ui
 	if err != nil || !final.FilesCommitted {
 		return errors.Join(fmt.Errorf("owned policy file commitment did not converge"), err)
 	}
-	return nil
+	return guard()
 }
 
 // FinalizePolicyTransition acknowledges file debt only after the caller has
@@ -746,6 +807,23 @@ func ContinuePolicyTransition(root string, expected PolicyTransitionSnapshot, ui
 // establishes neither condition itself and has no production caller. A receipt
 // or hash is never host authorization. Interrupted finalization remains blocked.
 func FinalizePolicyTransition(root string, expected PolicyTransitionSnapshot, uid, gid uint32) error {
+	return finalizePolicyTransition(root, expected, uid, gid, func() error { return nil })
+}
+
+// FinalizePolicyTransitionGuarded revalidates the caller's retained lifecycle and service
+// exclusion before and after each durable publication step. A missing guard
+// never grants authority. The unguarded entry point remains a file-only engine.
+func FinalizePolicyTransitionGuarded(root string, expected PolicyTransitionSnapshot, uid, gid uint32, guard func() error) error {
+	if guard == nil {
+		return errors.New("WireGuard publication requires a live host exclusion guard")
+	}
+	return finalizePolicyTransition(root, expected, uid, gid, guard)
+}
+
+func finalizePolicyTransition(root string, expected PolicyTransitionSnapshot, uid, gid uint32, guard func() error) error {
+	if err := guard(); err != nil {
+		return err
+	}
 	current, err := InspectPolicyTransition(root, uid, gid)
 	if err != nil || !reflect.DeepEqual(current, expected) {
 		return errors.Join(fmt.Errorf("owned policy transition changed before explicit finalization"), err)
@@ -757,7 +835,13 @@ func FinalizePolicyTransition(root string, expected PolicyTransitionSnapshot, ui
 		return fmt.Errorf("owned policy files are not committed")
 	}
 	record := policyArtifactAt(*current.Journal, PolicyTransitionPath)
+	if err := guard(); err != nil {
+		return err
+	}
 	if err := removeExactLogical(root, record, filepath.Base(policyTransitionFinalizingPath), uid, gid); err != nil {
+		return err
+	}
+	if err := guard(); err != nil {
 		return err
 	}
 	if err := policyTransitionFault("finalized"); err != nil {
@@ -768,4 +852,19 @@ func FinalizePolicyTransition(root string, expected PolicyTransitionSnapshot, ui
 		return errors.Join(fmt.Errorf("owned policy finalization did not converge"), err)
 	}
 	return nil
+}
+
+// OriginalPolicy returns only the already validated, immutable source identity
+// retained by this transaction. It contains no configuration or key bytes.
+func (snapshot PolicyTransitionSnapshot) OriginalPolicy() (OwnedPolicySnapshot, error) {
+	if snapshot.State == "" || snapshot.intent.Schema != policyTransitionIntentSchema || snapshot.Source.PolicyVersion != 0 {
+		return OwnedPolicySnapshot{}, errors.New("policy transition has no validated original identity")
+	}
+	result := OwnedPolicySnapshot{Manifest: snapshot.intent.Manifest, ManifestArtifact: snapshot.intent.ManifestArtifact,
+		Source: snapshot.intent.Source, Target: snapshot.intent.Target, TargetServerSHA256: snapshot.intent.TargetSHA256}
+	if len(snapshot.intent.Predecessor) == 5 {
+		receipt := snapshot.intent.Predecessor[0]
+		result.PredecessorReceipt = &receipt
+	}
+	return result, nil
 }

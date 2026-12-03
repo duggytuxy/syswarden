@@ -223,17 +223,17 @@ func (u *updater) attestQualificationInstallation(
 	attestationCtx, cancelAttestation := context.WithTimeout(ctx, u.attestTimeout)
 	defer cancelAttestation()
 	if err := attestationCtx.Err(); err != nil {
-		return installedQualificationEvidence{}, fmt.Errorf("attest %s SysWarden version: %w", label, err)
+		return installedQualificationEvidence{}, fmt.Errorf("attest %s SYSwarden version: %w", label, err)
 	}
 	evidence, err := u.attestInstalled(attestationCtx, target, u.effectiveUID)
 	if ctxErr := attestationCtx.Err(); ctxErr != nil {
-		return installedQualificationEvidence{}, fmt.Errorf("attest %s SysWarden version: %w", label, ctxErr)
+		return installedQualificationEvidence{}, fmt.Errorf("attest %s SYSwarden version: %w", label, ctxErr)
 	}
 	if err != nil {
-		return installedQualificationEvidence{}, fmt.Errorf("attest %s SysWarden version: %w", label, err)
+		return installedQualificationEvidence{}, fmt.Errorf("attest %s SYSwarden version: %w", label, err)
 	}
 	if !validSHA256(evidence.cliSHA256) {
-		return installedQualificationEvidence{}, fmt.Errorf("%s SysWarden CLI attestation lacks a valid SHA-256 digest", label)
+		return installedQualificationEvidence{}, fmt.Errorf("%s SYSwarden CLI attestation lacks a valid SHA-256 digest", label)
 	}
 	return evidence, nil
 }
@@ -275,7 +275,7 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	if err != nil {
 		return fmt.Errorf("verify qualification update manifest: %w", err)
 	}
-	target, err := detectPackageTarget(u.goos, u.goarch, candidateVersion, identity, u.lookPath)
+	target, err := detectPackageTargetForMode(u.goos, u.goarch, candidateVersion, identity, u.lookPath, u.nativeMode)
 	if err != nil {
 		return err
 	}
@@ -390,6 +390,12 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	}
 	if err := u.preflightAPKTransition(ctx, target, candidateVersion, artifact, packageFile, packagePath, manifestBytes, signatureBytes, expectedCandidateCLISHA256, true); err != nil {
 		return err
+	}
+
+	// Preparation mode never gains native execution authority, including if a
+	// future preparer unexpectedly returns nil instead of a retained review.
+	if u.nativeMode != nativeUpdateStandard {
+		return errors.New("preparation-only updater cannot execute a native package")
 	}
 
 	fmt.Fprintf(u.stdout, "[INFO] Installing authenticated %s qualification package without repository access...\n", target.format)
@@ -666,16 +672,16 @@ func attestInstalledQualificationVersionWith(
 	if err := ctx.Err(); err != nil {
 		return installedQualificationEvidence{}, err
 	}
-	binaryRoot, binary, identity, err := openInstalledQualificationBinary(binaryPath, expectedUID)
+	binaryRoot, binary, identity, err := openInstalledQualificationBinaryWithHistorical(ctx, binaryPath, expectedUID)
 	if err != nil {
 		return installedQualificationEvidence{}, err
 	}
 	defer func() {
 		if closeErr := binary.Close(); closeErr != nil {
-			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SysWarden CLI: %w", closeErr))
+			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SYSwarden CLI: %w", closeErr))
 		}
 		if closeErr := binaryRoot.Close(); closeErr != nil {
-			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SysWarden CLI directory: %w", closeErr))
+			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SYSwarden CLI directory: %w", closeErr))
 		}
 	}()
 
@@ -705,10 +711,14 @@ func attestInstalledQualificationVersionWith(
 }
 
 func openInstalledQualificationBinary(path string, expectedUID int) (*os.Root, *os.File, qualificationFileIdentity, error) {
+	return openInstalledQualificationBinaryWithHistorical(context.Background(), path, expectedUID)
+}
+
+func openInstalledQualificationBinaryWithHistorical(ctx context.Context, path string, expectedUID int) (*os.Root, *os.File, qualificationFileIdentity, error) {
 	directory := filepath.Dir(path)
 	name := filepath.Base(path)
 	if !safeAssetName(name) {
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI name is unsafe")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI name is unsafe")
 	}
 	root, err := openOwnedInstalledQualificationDirectory(directory, expectedUID)
 	if err != nil {
@@ -717,40 +727,53 @@ func openInstalledQualificationBinary(path string, expectedUID int) (*os.Root, *
 	pathInfo, err := root.Lstat(name)
 	if err != nil {
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SysWarden CLI: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SYSwarden CLI: %w", err)
 	}
 	if !pathInfo.Mode().IsRegular() || pathInfo.Mode()&os.ModeSymlink != 0 {
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI is not a regular non-symlink file")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI is not a regular non-symlink file")
 	}
 	binary, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("open installed SysWarden CLI: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("open installed SYSwarden CLI: %w", err)
 	}
 	openedInfo, err := binary.Stat()
 	if err != nil || !os.SameFile(pathInfo, openedInfo) {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI changed while opening")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI changed while opening")
 	}
 	var status unix.Stat_t
 	if err := unix.Fstat(int(binary.Fd()), &status); err != nil {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SysWarden CLI descriptor: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SYSwarden CLI descriptor: %w", err)
 	}
 	if status.Mode&unix.S_IFMT != unix.S_IFREG || status.Nlink != 1 || status.Size <= 0 {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI must be a nonempty regular file with link count 1")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI must be a nonempty regular file with link count 1")
 	}
 	if int(status.Uid) != expectedUID {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("installed SysWarden CLI owner is UID %d, want %d", status.Uid, expectedUID)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("installed SYSwarden CLI owner is UID %d, want %d", status.Uid, expectedUID)
 	}
-	if status.Mode&07777 != 0750 {
+	wantMode := uint32(0750)
+	var historical *nativeHistoricalExecutable
+	if ctx != nil {
+		historical, err = historicalNativeObservationOwner(ctx, path, apkTransitionStat(openedInfo.Sys().(*syscall.Stat_t)))
+		if err != nil {
+			_ = binary.Close()
+			_ = root.Close()
+			return nil, nil, qualificationFileIdentity{}, err
+		}
+		if historical != nil && historical.original.Identity.Mode == syscall.S_IFREG|0750 {
+			wantMode = historical.fenced.Identity.Mode & 07777
+		}
+	}
+	if status.Mode&07777 != wantMode {
 		_ = binary.Close()
 		_ = root.Close()
 		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("installed SysWarden CLI mode is %#o, want 0750", status.Mode&07777)
@@ -760,9 +783,21 @@ func openInstalledQualificationBinary(path string, expectedUID int) (*os.Root, *
 	if err != nil {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("hash installed SysWarden CLI: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("hash installed SYSwarden CLI: %w", err)
 	}
 	identity.digest = digest
+	if historical != nil {
+		if hex.EncodeToString(digest[:]) != historical.original.SHA256 {
+			err = errors.New("historical installed CLI bytes changed")
+		} else {
+			err = historical.Validate(false)
+		}
+		if err != nil {
+			_ = binary.Close()
+			_ = root.Close()
+			return nil, nil, qualificationFileIdentity{}, err
+		}
+	}
 	return root, binary, identity, nil
 }
 
@@ -770,7 +805,7 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 	const installedSuffix = "/opt/syswarden/bin"
 	if directory == "" || !filepath.IsAbs(directory) || filepath.Clean(directory) != directory ||
 		!strings.HasSuffix(directory, installedSuffix) {
-		return nil, fmt.Errorf("installed SysWarden CLI directory is outside the fixed package path")
+		return nil, fmt.Errorf("installed SYSwarden CLI directory is outside the fixed package path")
 	}
 	anchor := strings.TrimSuffix(directory, installedSuffix)
 	if anchor == "" {
@@ -778,13 +813,13 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 	}
 	current, err := os.OpenRoot(anchor)
 	if err != nil {
-		return nil, fmt.Errorf("open installed SysWarden CLI path anchor: %w", err)
+		return nil, fmt.Errorf("open installed SYSwarden CLI path anchor: %w", err)
 	}
 	validate := func(info os.FileInfo, label string) error {
 		status, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(status.Uid) != expectedUID ||
 			info.Mode().Perm()&0022 != 0 {
-			return fmt.Errorf("installed SysWarden CLI directory component %s has unsafe ownership or mode", label)
+			return fmt.Errorf("installed SYSwarden CLI directory component %s has unsafe ownership or mode", label)
 		}
 		return nil
 	}
@@ -792,7 +827,7 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 	if err != nil || validate(anchorInfo, anchor) != nil {
 		_ = current.Close()
 		if err != nil {
-			return nil, fmt.Errorf("inspect installed SysWarden CLI path anchor: %w", err)
+			return nil, fmt.Errorf("inspect installed SYSwarden CLI path anchor: %w", err)
 		}
 		return nil, validate(anchorInfo, anchor)
 	}
@@ -800,7 +835,7 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 		before, err := current.Lstat(component)
 		if err != nil {
 			_ = current.Close()
-			return nil, fmt.Errorf("inspect installed SysWarden CLI directory component %s: %w", component, err)
+			return nil, fmt.Errorf("inspect installed SYSwarden CLI directory component %s: %w", component, err)
 		}
 		if err := validate(before, component); err != nil {
 			_ = current.Close()
@@ -809,13 +844,13 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 		next, err := current.OpenRoot(component)
 		if err != nil {
 			_ = current.Close()
-			return nil, fmt.Errorf("open installed SysWarden CLI directory component %s: %w", component, err)
+			return nil, fmt.Errorf("open installed SYSwarden CLI directory component %s: %w", component, err)
 		}
 		after, err := next.Stat(".")
 		if err != nil || !os.SameFile(before, after) || validate(after, component) != nil {
 			_ = next.Close()
 			_ = current.Close()
-			return nil, fmt.Errorf("installed SysWarden CLI directory component %s changed while opening", component)
+			return nil, fmt.Errorf("installed SYSwarden CLI directory component %s changed while opening", component)
 		}
 		_ = current.Close()
 		current = next
@@ -832,24 +867,24 @@ func revalidateInstalledQualificationBinary(
 ) error {
 	var status unix.Stat_t
 	if err := unix.Fstat(int(binary.Fd()), &status); err != nil {
-		return fmt.Errorf("reinspect installed SysWarden CLI descriptor: %w", err)
+		return fmt.Errorf("reinspect installed SYSwarden CLI descriptor: %w", err)
 	}
 	actual := identityFromQualificationStat(status)
 	digest, err := qualificationFileSHA256(binary, status.Size)
 	if err != nil {
-		return fmt.Errorf("rehash installed SysWarden CLI: %w", err)
+		return fmt.Errorf("rehash installed SYSwarden CLI: %w", err)
 	}
 	actual.digest = digest
 	if actual != expected || int(status.Uid) != expectedUID {
-		return errors.New("installed SysWarden CLI changed during package attestation")
+		return errors.New("installed SYSwarden CLI changed during package attestation")
 	}
 	pathInfo, err := root.Lstat(name)
 	if err != nil {
-		return fmt.Errorf("reinspect installed SysWarden CLI path: %w", err)
+		return fmt.Errorf("reinspect installed SYSwarden CLI path: %w", err)
 	}
 	openedInfo, err := binary.Stat()
 	if err != nil || !os.SameFile(pathInfo, openedInfo) {
-		return errors.New("installed SysWarden CLI path no longer names the attested descriptor")
+		return errors.New("installed SYSwarden CLI path no longer names the attested descriptor")
 	}
 	return nil
 }
@@ -968,27 +1003,27 @@ func qualificationTarPayloadCLISHA256(ctx context.Context, reader io.Reader, for
 			continue
 		}
 		if cliDigest != "" {
-			return "", fmt.Errorf("authenticated %s contains duplicate SysWarden CLI payloads", format)
+			return "", fmt.Errorf("authenticated %s contains duplicate SYSwarden CLI payloads", format)
 		}
 		if !qualificationTarHeaderIsRegular(header.Typeflag) {
-			return "", fmt.Errorf("authenticated %s SysWarden CLI payload is not a regular file", format)
+			return "", fmt.Errorf("authenticated %s SYSwarden CLI payload is not a regular file", format)
 		}
 		if header.Linkname != "" || header.Mode&07777 != 0750 || header.Uid != 0 || header.Gid != 0 ||
 			header.Size <= 0 || header.Size > maxPackageBytes {
-			return "", fmt.Errorf("authenticated %s SysWarden CLI payload metadata is invalid", format)
+			return "", fmt.Errorf("authenticated %s SYSwarden CLI payload metadata is invalid", format)
 		}
 		hash := sha256.New()
 		read, err := io.Copy(hash, io.LimitReader(typedReader, header.Size+1))
 		if err != nil {
-			return "", fmt.Errorf("hash authenticated %s SysWarden CLI payload: %w", format, err)
+			return "", fmt.Errorf("hash authenticated %s SYSwarden CLI payload: %w", format, err)
 		}
 		if read != header.Size {
-			return "", fmt.Errorf("hash authenticated %s SysWarden CLI payload: read %d bytes, want %d", format, read, header.Size)
+			return "", fmt.Errorf("hash authenticated %s SYSwarden CLI payload: read %d bytes, want %d", format, read, header.Size)
 		}
 		cliDigest = hex.EncodeToString(hash.Sum(nil))
 	}
 	if cliDigest == "" {
-		return "", fmt.Errorf("authenticated %s lacks one exact SysWarden CLI payload", format)
+		return "", fmt.Errorf("authenticated %s lacks one exact SYSwarden CLI payload", format)
 	}
 	return cliDigest, nil
 }
@@ -1237,7 +1272,7 @@ func qualificationCPIOPayloadCLISHA256(ctx context.Context, reader io.Reader) (s
 				}
 			}
 			if cliDigest == "" {
-				return "", errors.New("authenticated RPM lacks one exact SysWarden CLI payload")
+				return "", errors.New("authenticated RPM lacks one exact SYSwarden CLI payload")
 			}
 			return cliDigest, nil
 		}
@@ -1245,16 +1280,16 @@ func qualificationCPIOPayloadCLISHA256(ctx context.Context, reader io.Reader) (s
 		isCLI := normalizedName == qualificationPackageCLIPath
 		if isCLI {
 			if cliDigest != "" {
-				return "", errors.New("authenticated RPM contains duplicate SysWarden CLI payloads")
+				return "", errors.New("authenticated RPM contains duplicate SYSwarden CLI payloads")
 			}
 			if mode&0170000 != 0100000 || mode&07777 != 0750 || uid != 0 || gid != 0 || links != 1 ||
 				fileSize == 0 || fileSize > uint64(maxPackageBytes) {
-				return "", errors.New("authenticated RPM SysWarden CLI payload metadata is invalid")
+				return "", errors.New("authenticated RPM SYSwarden CLI payload metadata is invalid")
 			}
 			hash := sha256.New()
 			read, err := io.CopyN(hash, bounded, int64(fileSize))
 			if err != nil || read != int64(fileSize) {
-				return "", fmt.Errorf("hash authenticated RPM SysWarden CLI payload: read %d bytes, want %d: %w", read, fileSize, err)
+				return "", fmt.Errorf("hash authenticated RPM SYSwarden CLI payload: read %d bytes, want %d: %w", read, fileSize, err)
 			}
 			cliDigest = hex.EncodeToString(hash.Sum(nil))
 		} else if _, err := io.CopyN(io.Discard, bounded, int64(fileSize)); err != nil {
@@ -1356,26 +1391,26 @@ func qualificationAPKPayloadCLISHA256WithContext(ctx context.Context, packageFil
 			}
 			if cliDigest != "" {
 				_ = gzipReader.Close()
-				return "", errors.New("authenticated APK contains duplicate SysWarden CLI payloads")
+				return "", errors.New("authenticated APK contains duplicate SYSwarden CLI payloads")
 			}
 			if !qualificationTarHeaderIsRegular(header.Typeflag) {
 				_ = gzipReader.Close()
-				return "", errors.New("authenticated APK SysWarden CLI payload is not a regular file")
+				return "", errors.New("authenticated APK SYSwarden CLI payload is not a regular file")
 			}
 			if header.Linkname != "" || header.Mode&07777 != 0750 || header.Uid != 0 || header.Gid != 0 ||
 				header.Size <= 0 || header.Size > maxPackageBytes {
 				_ = gzipReader.Close()
-				return "", errors.New("authenticated APK SysWarden CLI payload metadata is invalid")
+				return "", errors.New("authenticated APK SYSwarden CLI payload metadata is invalid")
 			}
 			hash := sha256.New()
 			read, err := io.Copy(hash, io.LimitReader(tarReader, header.Size+1))
 			if err != nil {
 				_ = gzipReader.Close()
-				return "", fmt.Errorf("hash authenticated APK SysWarden CLI payload: %w", err)
+				return "", fmt.Errorf("hash authenticated APK SYSwarden CLI payload: %w", err)
 			}
 			if read != header.Size {
 				_ = gzipReader.Close()
-				return "", fmt.Errorf("hash authenticated APK SysWarden CLI payload: read %d bytes, want %d", read, header.Size)
+				return "", fmt.Errorf("hash authenticated APK SYSwarden CLI payload: read %d bytes, want %d", read, header.Size)
 			}
 			cliDigest = hex.EncodeToString(hash.Sum(nil))
 		}
@@ -1388,7 +1423,7 @@ func qualificationAPKPayloadCLISHA256WithContext(ctx context.Context, packageFil
 		}
 	}
 	if members == 0 || cliDigest == "" {
-		return "", errors.New("authenticated APK lacks one exact SysWarden CLI payload")
+		return "", errors.New("authenticated APK lacks one exact SYSwarden CLI payload")
 	}
 	return cliDigest, nil
 }
@@ -1949,78 +1984,16 @@ func runQualificationActivationCommandAt(
 }
 
 func runQualificationProcessGroup(ctx context.Context, command *exec.Cmd) error {
-	if command == nil {
-		return errors.New("qualification command is unavailable")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := command.Start(); err != nil {
-		return err
-	}
-	processGroupID := command.Process.Pid
-	waited := make(chan error, 1)
-	go func() {
-		waited <- command.Wait()
-	}()
-
-	select {
-	case err := <-waited:
-		if qualificationProcessGroupAlive(processGroupID) {
-			terminationErr := terminateQualificationProcessGroup(processGroupID)
-			return errors.Join(err, errors.New("qualification command left a live descendant process"), terminationErr)
-		}
-		return err
-	case <-ctx.Done():
-	}
-
-	terminationErr := signalQualificationProcessGroup(processGroupID, syscall.SIGTERM)
-	timer := time.NewTimer(qualificationCommandTerminationGrace)
-	defer timer.Stop()
-	select {
-	case <-waited:
-	case <-timer.C:
-		terminationErr = errors.Join(terminationErr, signalQualificationProcessGroup(processGroupID, syscall.SIGKILL))
-		<-waited
-	}
-	if qualificationProcessGroupAlive(processGroupID) {
-		terminationErr = errors.Join(terminationErr, terminateQualificationProcessGroup(processGroupID))
-	}
-	return errors.Join(ctx.Err(), terminationErr)
+	return runQualificationProcessGroupWith(ctx, command, signalQualificationProcessGroup)
 }
 
-func qualificationProcessGroupAlive(processGroupID int) bool {
-	if processGroupID <= 0 {
-		return false
-	}
-	err := syscall.Kill(-processGroupID, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
+// The caller must retain the original child until all group signals finish.
 func signalQualificationProcessGroup(processGroupID int, signal syscall.Signal) error {
 	if processGroupID <= 0 {
 		return errors.New("qualification process group identity is invalid")
 	}
 	if err := syscall.Kill(-processGroupID, signal); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("signal qualification process group %d: %w", processGroupID, err)
-	}
-	return nil
-}
-
-func terminateQualificationProcessGroup(processGroupID int) error {
-	if !qualificationProcessGroupAlive(processGroupID) {
-		return nil
-	}
-	if err := signalQualificationProcessGroup(processGroupID, syscall.SIGTERM); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(qualificationCommandTerminationGrace)
-	for qualificationProcessGroupAlive(processGroupID) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if qualificationProcessGroupAlive(processGroupID) {
-		return signalQualificationProcessGroup(processGroupID, syscall.SIGKILL)
 	}
 	return nil
 }
@@ -2036,6 +2009,25 @@ func runQualificationCommandOutput(ctx context.Context, name string, args ...str
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	err := runQualificationProcessGroup(ctx, command)
+	return qualificationCommandOutputResult(ctx, &stdout, &stderr, err)
+}
+
+// Preserve diagnostic identity through errors.Is, but deliberately do not expose
+// nested exit codes through Unwrap. Failed supervision cannot authorize package
+// absence or the exception for ordinary conffile-only verification exit one.
+type qualificationCommandSupervisionError struct {
+	cause error
+}
+
+func (failure *qualificationCommandSupervisionError) Error() string {
+	return "installed-version query lacks a reliable exit status: " + failure.cause.Error()
+}
+
+func (failure *qualificationCommandSupervisionError) Is(target error) bool {
+	return errors.Is(failure.cause, target)
+}
+
+func qualificationCommandOutputResult(ctx context.Context, stdout, stderr *qualificationBoundedBuffer, err error) ([]byte, error) {
 	output := stdout.Bytes()
 	if stdout.overflow {
 		return nil, errors.New("installed-version query output exceeds 65536 bytes")
@@ -2047,9 +2039,9 @@ func runQualificationCommandOutput(ctx context.Context, name string, args ...str
 		return output, ctx.Err()
 	}
 	if err != nil {
-		var exitFailure *exec.ExitError
-		if !errors.As(err, &exitFailure) {
-			return output, err
+		exitFailure, pureExit := err.(*exec.ExitError)
+		if !pureExit {
+			return output, &qualificationCommandSupervisionError{cause: err}
 		}
 		return output, &qualificationCommandExitError{code: exitFailure.ExitCode(), stderr: stderr.Bytes()}
 	}

@@ -2,12 +2,13 @@
 
 Status: development correction for [issue #390](https://github.com/duggytuxy/syswarden/issues/390).
 The stable release remains v4.10.4. Component checks do not establish native
-container compatibility or final v5.00.0 IVVQ acceptance.
+container compatibility or final v5.00.0 IVV acceptance.
 
 ## Authorization boundary
 
 A legitimate WAF or web service can write its logs as a dedicated non-root UID.
-The default collector policy still rejects an unexpected owner. Do not make a
+File readability and original-producer authority are separate.
+The collector policy rejects an unexpected owner. Do not make a
 service root, change its log ownership to root, or grant trust to every account
 to bypass that refusal.
 
@@ -35,9 +36,10 @@ The legacy equivalent is `SYSWARDEN_TRUSTED_LOG_PRODUCERS`. Migration preserves
 its explicit value and creates no grants by default. Both CLI and core reject
 malformed policies. At most 32 exact paths and 16 KiB of policy text are allowed.
 Globs, duplicate paths, noncanonical spacing, relative paths, UID zero, the
-unmapped UID 65534, and the invalid UID sentinel are rejected. Root-owned files
-continue through the existing service authority without a separate root grant.
-The runtime never infers a new grant from current file ownership.
+unmapped UID 65534, and the invalid UID sentinel are rejected. Root-owned aggregate files may pass a file-readability check, but they do not
+authorize detection effects. The runtime never infers a producer grant from
+current file ownership. Unattributed input is rejected before threshold and
+deduplication state, firewall mutation, webhooks or external abuse reports.
 
 ## Collection and rotation
 
@@ -47,8 +49,9 @@ system/authentication defaults. The configured ModSecurity and brute-force
 sources remain part of collection, and each exact granted path is enrolled too.
 The generated bridge has no generic imfile detection inputs in this mode, so an
 old wildcard cannot bypass ownership checks after rotation. Optional SIEM export
-of SysWarden's native telemetry remains separate. With no grants configured, the
-historical bridge rendering remains unchanged.
+of SYSwarden's native telemetry remains separate. The generated bridge never promotes raw aggregate file messages into original
+producer authority. Historical rendering remains byte-exact only for ownership
+recovery and retirement.
 
 The CLI verifies existing sources before reconciling the bridge. Every directory
 is opened without following symlinks; its owner must be root, the collector or the
@@ -61,8 +64,10 @@ The core repeats validation when opening a file and after rotation. It monitors
 the held inode for ownership and permission changes, permits draining a verified
 unlinked rotation inode, and checks that the configured parent still names the
 pinned directory before adopting a replacement. Unsafe replacements stop that
-follower with an explicit diagnostic. Nothing is silently adopted, chmodded or
-chowned. Discovery occurs at startup; a missing or refused input requires
+follower with an explicit diagnostic. Authority belongs to the inode that supplied each complete record, including
+a partial final record drained from a rotated file. A root-owned replacement
+cannot inherit the old non-root producer grant. Nothing is silently adopted,
+chmodded or chowned. Discovery occurs at startup; a missing or refused input requires
 operator correction and a verified restart/reload, not a claim of full coverage.
 
 Apply the policy with the normal verified `syswarden reload` sequence. A bridge
@@ -72,9 +77,81 @@ manually is not a substitute for the bridge transition. Administrator-created
 rsyslog inputs are neither modified nor claimed by this policy; review any
 independent duplicate ingestion paths separately.
 
+## Original syslog producers
+
+A relay's Unix account identifies the relay, not the original application.
+On systemd, explicitly selected original sources use the local native journal.
+The core starts a fixed root-owned `journalctl` executable under its existing
+service restrictions and retains the reader's process and executable identity.
+It verifies the protected local journal roots and current machine and boot
+identities. Only trusted original executable, UID, PID and transport fields can
+authorize a selected event. Only native journal or local syslog datagrams are
+accepted. Service stdout/stderr streams are refused because an unselected
+descendant can inherit a stream attributed to its selected parent. Socket datagrams cannot substitute for this native
+reader or become a fallback if the reader is unavailable.
+
+On OpenRC, original syslog input still requires the managed rsyslog process,
+its protected installed executable, retained process identity and kernel-origin
+metadata from an existing annotated `imuxsock` input. Raw messages, tags,
+program names, network syslog inputs and JSON embedded in a message cannot
+supply either platform's original-producer authority.
+
+Select exact executable and UID pairs separately from file grants:
+
+```toml
+[waap]
+trusted_syslog_producers = "/usr/sbin/sshd=0 /usr/lib/openssh/sshd-session=0"
+```
+
+These paths are examples. Verify the actual executable paths and identities on
+the target distribution, including split OpenSSH helpers. UID zero is allowed
+only with an explicitly selected executable. No executable is enrolled during
+fresh installation or migration. The same canonical-path, duplicate and size
+limits apply as for file grants; the unmapped and invalid UIDs remain refused.
+
+On systemd, the native reader selects the current local machine and boot and
+only the explicitly granted executable paths. Its protected local inputs include
+root-owned user journals because the native logger can store a selected non-root
+service there. This does not grant trust to other accounts or remote journals.
+It does not read entries preceding the current reader session. After a reader
+interruption, it replays only this session's still-fresh interval so messages
+written during recreation are not silently lost. Original journal realtime and
+monotonic timestamps must both be no older than 30 seconds and no more than
+two seconds in the future. A bounded
+cursor window prevents duplicate effects across rotation and reader recreation;
+full cursor capacity refuses new records instead of dropping live identities.
+Malformed, duplicate, unknown, oversized or truncated fields are refused. The
+reader's custody and event freshness are rechecked before detection. These
+checks use the unchanged core capability set, without process-inspection
+capabilities or changes to another application's service.
+
+On OpenRC, the generated fragment consumes parsed kernel socket annotations.
+It does not replace an administrator's input modules or logging configuration.
+Configure `Annotate` and `ParseTrusted` on the existing selected `imuxsock`
+input before activating this policy; do not load a duplicate system socket.
+The protected root-owned `/run/rsyslogd.pid` must bind the live relay. The process
+and executable remain pinned until exit; a different process sharing its UID
+cannot replace them. Missing or denied process inspection refuses attribution.
+Even a root-owned relay can be uninspectable if its capabilities exceed the
+core's restrictions. Native qualification must use those actual restrictions.
+
+The OpenRC bridge uses JSONF escaping and a receiver-generated timestamp. Its
+records have the same 30-second age and two-second future limits, with duplicate
+or unknown keys, malformed identities and unselected sources refused. That
+receiver timestamp alone does not establish how long an original event was
+queued before relay receipt. Delayed source delivery requires separate native
+qualification and must not be described as original-event freshness evidence.
+
+Both paths emit bounded local diagnostics when attribution is unavailable,
+without recording source messages. They do not fall back to account-only trust.
+A valid source identity still does not make client-controlled log content true.
+See the upstream [imuxsock documentation](https://docs.rsyslog.com/doc/configuration/modules/imuxsock.html),
+[trusted journal fields](https://www.freedesktop.org/software/systemd/man/257/systemd.journal-fields.html)
+and [native journal selection](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html).
+
 ## Integration and lifecycle scope
 
-This concerns local file ingestion. It does not change BunkerWeb's independent
+This concerns local ingestion provenance. It does not change BunkerWeb's independent
 synchronization API, temporary ban durations, source ownership, HA behavior,
 firewall rules or the dashboard contract. Existing parser and detection controls
 still apply to every accepted line.

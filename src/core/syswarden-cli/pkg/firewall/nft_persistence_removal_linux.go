@@ -32,8 +32,12 @@ func PreflightKnownNFTPersistenceRemoval() error {
 }
 
 func preflightKnownNFTPersistenceRemoval(host nftPersistenceFilesystem) error {
+	return preflightNFTPersistenceEntryPoints(host, knownNFTPersistenceEntryPoints)
+}
+
+func preflightNFTPersistenceEntryPoints(host nftPersistenceFilesystem, paths []string) error {
 	var present, absent []string
-	for _, path := range knownNFTPersistenceEntryPoints {
+	for _, path := range paths {
 		_, err := host.snapshot(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):

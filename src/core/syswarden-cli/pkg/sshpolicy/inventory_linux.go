@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"syswarden-cli/pkg/sshselection"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -33,11 +35,12 @@ var (
 // not root, the kernel, or a cooperating external writer. It is not a lock,
 // role declaration, migration approval or publication transaction.
 type Inventory struct {
-	mu       sync.Mutex
-	root     *os.File
-	uid      int
-	snapshot inventorySnapshot
-	poisoned bool
+	mu         sync.Mutex
+	root       *os.File
+	vendorLink *os.File
+	uid        int
+	snapshot   inventorySnapshot
+	poisoned   bool
 }
 
 type inventoryStamp struct {
@@ -53,11 +56,12 @@ func stamp(st unix.Stat_t) inventoryStamp {
 }
 
 type inventorySnapshot struct {
-	files      map[string][]byte
-	nodes      map[string]inventoryStamp
-	entries    map[string][]string
-	links      map[string]string
-	attributes map[string]map[string][]byte
+	selectionGeneration string
+	files               map[string][]byte
+	nodes               map[string]inventoryStamp
+	entries             map[string][]string
+	links               map[string]string
+	attributes          map[string]map[string][]byte
 }
 
 // OpenInventory reads the fixed production SSH configuration graph beneath /.
@@ -91,7 +95,7 @@ func openInventory(root *os.File, uid int) (*Inventory, error) {
 		return nil, errors.Join(ErrInventoryUnsafe, err, openErr)
 	}
 	inventory := &Inventory{root: os.NewFile(uintptr(fd), "ssh-inventory-root"), uid: uid}
-	inventory.snapshot, err = collectInventory(inventory.root, uid)
+	inventory.snapshot, err = collectInventoryWithVendorLink(inventory.root, uid, &inventory.vendorLink)
 	if err == nil {
 		err = inventory.recheck()
 	}
@@ -154,6 +158,10 @@ func (inventory *Inventory) Close() error {
 		return nil
 	}
 	err := inventory.root.Close()
+	if inventory.vendorLink != nil {
+		err = errors.Join(err, inventory.vendorLink.Close())
+		inventory.vendorLink = nil
+	}
 	inventory.root = nil
 	inventory.snapshot = inventorySnapshot{}
 	return err
@@ -161,6 +169,7 @@ func (inventory *Inventory) Close() error {
 
 type inventoryReader struct {
 	root                            *os.File
+	keepVendorLink                  **os.File
 	uid                             int
 	state                           inventorySnapshot
 	active, walked                  map[string]bool
@@ -168,7 +177,17 @@ type inventoryReader struct {
 }
 
 func collectInventory(root *os.File, uid int) (inventorySnapshot, error) {
-	reader := inventoryReader{root: root, uid: uid,
+	var link *os.File
+	defer func() {
+		if link != nil {
+			_ = link.Close()
+		}
+	}()
+	return collectInventoryWithVendorLink(root, uid, &link)
+}
+
+func collectInventoryWithVendorLink(root *os.File, uid int, keep **os.File) (inventorySnapshot, error) {
+	reader := inventoryReader{root: root, uid: uid, keepVendorLink: keep,
 		state: inventorySnapshot{files: make(map[string][]byte), nodes: make(map[string]inventoryStamp),
 			entries: make(map[string][]string), links: make(map[string]string)},
 		active: make(map[string]bool), walked: make(map[string]bool)}
@@ -285,6 +304,34 @@ func (reader *inventoryReader) openDirectory(name string) (*os.File, error) {
 	return result, nil
 }
 
+// A recycled inode can have the same stat timestamps as its predecessor.
+func sshSelectionFileGeneration(fd int) (string, error) {
+	handle, _, err := unix.NameToHandleAt(fd, "", unix.AT_EMPTY_PATH)
+	if err != nil || handle.Size() == 0 || handle.Size() > 128 {
+		return "", errors.Join(ErrInventoryUnsafe, errors.New("SSH selection filesystem generation is unavailable"), err)
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &fs); err != nil {
+		return "", errors.Join(ErrInventoryUnsafe, err)
+	}
+	// These exportfs profiles include the inode generation. Filesystems
+	// with opaque or path-only handles cannot supply this approval.
+	const ino32Generation, btrfsWithoutParent = 1, 0x4d
+	var supported bool
+	switch fs.Type {
+	case unix.EXT4_SUPER_MAGIC:
+		supported = handle.Type() == ino32Generation && handle.Size() == 8
+	case unix.BTRFS_SUPER_MAGIC:
+		supported = handle.Type() == btrfsWithoutParent && handle.Size() == 20
+	case unix.TMPFS_MAGIC:
+		supported = handle.Type() == ino32Generation && handle.Size() == 12
+	}
+	if !supported {
+		return "", errors.Join(ErrInventoryUnsafe, errors.New("SSH selection filesystem handle profile is unsupported"))
+	}
+	return sshActivationDigest([]any{"ssh-selection-file-generation-v1", fs.Type, fs.Fsid.Val, handle.Type(), handle.Bytes()})
+}
+
 func (reader *inventoryReader) readFile(name string) ([]byte, bool, error) {
 	if !safePath(name) {
 		return nil, false, ErrInventoryUnsafe
@@ -298,7 +345,29 @@ func (reader *inventoryReader) readFile(name string) ([]byte, bool, error) {
 	}
 	defer parent.Close()
 	var before, opened, after unix.Stat_t
-	err = unix.Fstatat(int(parent.Fd()), path.Base(name), &before, unix.AT_SYMLINK_NOFOLLOW)
+	// Pin the only supported alias before observing its identity. An unlinked
+	// inode number may otherwise be recycled before the following open.
+	if name == vendorSSHPath {
+		link, openErr := openVendorEntry(parent, name)
+		if errors.Is(openErr, unix.ENOENT) {
+			return nil, false, reader.observe(name, inventoryStamp{})
+		}
+		if openErr != nil {
+			return nil, false, errors.Join(ErrInventoryUnsafe, openErr)
+		}
+		defer func() { _ = link.Close() }()
+		if err := unix.Fstat(int(link.Fd()), &before); err != nil {
+			return nil, false, errors.Join(ErrInventoryUnsafe, err)
+		}
+		if before.Mode&unix.S_IFMT == unix.S_IFLNK {
+			return reader.readVendorLink(parent, link, name, before)
+		}
+		if err := unix.Fstatat(int(parent.Fd()), path.Base(name), &after, unix.AT_SYMLINK_NOFOLLOW); err != nil || stamp(before) != stamp(after) {
+			return nil, false, errors.Join(ErrInventoryChanged, err)
+		}
+	} else {
+		err = unix.Fstatat(int(parent.Fd()), path.Base(name), &before, unix.AT_SYMLINK_NOFOLLOW)
+	}
 	if errors.Is(err, unix.ENOENT) {
 		return nil, false, reader.observe(name, inventoryStamp{})
 	}
@@ -306,7 +375,7 @@ func (reader *inventoryReader) readFile(name string) ([]byte, bool, error) {
 		return nil, false, errors.Join(ErrInventoryUnsafe, err)
 	}
 	if before.Mode&unix.S_IFMT == unix.S_IFLNK {
-		return reader.readVendorLink(parent, name, before)
+		return nil, false, ErrInventoryUnsafe
 	}
 	if !reader.trusted(before, false) {
 		return nil, false, ErrInventoryUnsafe
@@ -339,6 +408,13 @@ func (reader *inventoryReader) readFile(name string) ([]byte, bool, error) {
 	}
 	if err := reader.observe(name, stamp(after)); err != nil {
 		return nil, false, err
+	}
+	if name == sshselection.Path {
+		generation, err := sshSelectionFileGeneration(fd)
+		if err != nil {
+			return nil, false, err
+		}
+		reader.state.selectionGeneration = generation
 	}
 	reader.bytes += len(content)
 	reader.state.files[name] = content

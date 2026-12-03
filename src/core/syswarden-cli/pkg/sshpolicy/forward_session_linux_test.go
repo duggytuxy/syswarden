@@ -37,7 +37,7 @@ func forwardSessionFixture(t *testing.T) *sshForwardFixture {
 	key := sshProbeSigner(t).PublicKey().Marshal()
 	pin := sshAccessPin{net.JoinHostPort(access.LocalAddress, strconv.Itoa(int(access.LocalPort))), access.User, key, key}
 	x := &sshForwardFixture{plan: strings.Repeat("a", 64), enrollment: strings.Repeat("b", 64)}
-	x.migration = sshMigrationResult{strings.Repeat("c", 64), true, true, true, true}
+	x.migration = sshMigrationResult{Transaction: strings.Repeat("c", 64), Published: true, IntentDurable: true, RequestReturned: true, RecoveryRequired: true}
 	x.request, err = json.Marshal(sshAccessRequest{1, sshAccessRequestDomain, x.migration.Transaction, x.plan,
 		strings.Repeat("d", 64), strings.Repeat("e", 64), strings.Repeat("f", 64), []sshAccessRequestRoute{{access, pin, nil}}})
 	if err != nil {
@@ -288,7 +288,7 @@ func TestSSHForwardSignedFreshAccessNeverAcceptsConsumedPolicy(t *testing.T) {
 				migrate: func(context.Context, string, string) (sshMigrationResult, error) {
 					// Publication/reload is supplied by this protected fixture;
 					// the separate native scenario runs the real migration opener.
-					return sshMigrationResult{prepared.Transaction, true, true, true, true}, nil
+					return sshMigrationResult{Transaction: prepared.Transaction, Published: true, IntentDurable: true, RequestReturned: true, RecoveryRequired: true}, nil
 				},
 				request: func(ctx context.Context, plan, enrollment string) (AccessRequestPreview, error) {
 					return prepareSystemdAccessRequest(ctx, plan, enrollment, open)

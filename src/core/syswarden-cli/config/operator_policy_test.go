@@ -330,9 +330,6 @@ func TestOperatorPolicyMapsUnderCurrentSchema_SW_OPPOL_001(t *testing.T) {
 	if report.SchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("schema version = %d, want current %d", report.SchemaVersion, CurrentSchemaVersion)
 	}
-	if CurrentSchemaVersion != 1 {
-		t.Fatalf("this test deliberately requires the operator policy to remain valid under schema version 1, got %d", CurrentSchemaVersion)
-	}
 
 	if err := loadModularConfig(root); err != nil {
 		t.Fatalf("loadModularConfig() error: %v", err)

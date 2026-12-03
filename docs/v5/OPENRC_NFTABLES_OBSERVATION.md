@@ -1,7 +1,7 @@
 # Alpine nftables loader observation
 
 Status: candidate implementation for issue #422 in PR #452. Native lifecycle
-qualification and final v5.00.0 IVVQ acceptance remain required.
+qualification and final v5.00.0 IVV acceptance remain required.
 
 Alpine uses OpenRC service definitions. The nftables persistence observer selects
 the Alpine adapter when `/etc/alpine-release` exists; it does not attempt a

@@ -5,6 +5,7 @@ package system
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -150,6 +151,98 @@ func TestUISnapshotRetirementRefusesUnprovenSharedOrChangedFiles(t *testing.T) {
 			got, err := root.ReadFile(name)
 			if err != nil || !bytes.Equal(got, content["data.json"]) {
 				t.Fatal("snapshot data changed on refusal", err)
+			}
+		})
+	}
+}
+
+func TestEmptyUISnapshotDirectoryRetirementIsBoundedAndRetryable(t *testing.T) {
+	for _, kind := range []string{"empty", "absent", "file", "nested", "symlink", "unsafe-mode", "initial-guard", "final-guard", "late-file", "substitution"} {
+		t.Run(kind, func(t *testing.T) {
+			base := t.TempDir()
+			root := feedOriginTestRoot(t, base)
+			if kind != "absent" {
+				if err := root.Mkdir("ui", 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := root.Mkdir("administrator", 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := root.WriteFile("administrator/keep", []byte("preserve\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch kind {
+			case "file":
+				err = root.WriteFile("ui/keep", []byte("preserve\n"), 0600)
+			case "nested":
+				err = root.Mkdir("ui/custom", 0700)
+			case "symlink":
+				err = root.Remove("ui")
+				if err == nil {
+					err = root.Symlink("administrator", "ui")
+				}
+			case "unsafe-mode":
+				err = root.Chmod("ui", 0770)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			denied := errors.New("removal guard refused")
+			guard := func() error {
+				calls++
+				if kind == "initial-guard" || kind == "final-guard" && calls == 2 {
+					return denied
+				}
+				if calls == 2 {
+					if kind == "late-file" {
+						return root.WriteFile("ui/keep", []byte("preserve\n"), 0600)
+					}
+					if kind == "substitution" {
+						if err := root.Rename("ui", "original-ui"); err != nil {
+							return err
+						}
+						return root.Mkdir("ui", 0700)
+					}
+				}
+				return nil
+			}
+			err = retireEmptyProductSnapshotDirectory(filepath.Join(base, "ui"), systemTestUID(t), systemTestGID(t), guard)
+			if kind == "empty" || kind == "absent" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := root.Lstat("ui"); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("empty active snapshot root remains", err)
+				}
+				if err := retireEmptyProductSnapshotDirectory(filepath.Join(base, "ui"), systemTestUID(t), systemTestGID(t), func() error { return nil }); err != nil {
+					t.Fatal("retry failed", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatal("unsafe snapshot retirement succeeded")
+				}
+				if _, err := root.Lstat("ui"); err != nil {
+					t.Fatal("refusal lost original or substituted state", err)
+				}
+				if kind == "file" || kind == "late-file" {
+					if wire, err := root.ReadFile("ui/keep"); err != nil || string(wire) != "preserve\n" {
+						t.Fatal("unrelated snapshot content changed", err)
+					}
+				}
+				if kind == "substitution" {
+					if _, err := root.Lstat("original-ui"); err != nil {
+						t.Fatal("original directory lost", err)
+					}
+				}
+				if (kind == "initial-guard" || kind == "final-guard") && !errors.Is(err, denied) {
+					t.Fatal("guard failure lost", err)
+				}
+			}
+			if wire, err := root.ReadFile("administrator/keep"); err != nil || string(wire) != "preserve\n" {
+				t.Fatal("unrelated administrator state changed", err)
 			}
 		})
 	}

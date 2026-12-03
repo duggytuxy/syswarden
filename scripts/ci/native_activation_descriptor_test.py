@@ -29,7 +29,7 @@ class NativeActivationDescriptorTests(unittest.TestCase):
         descriptor.validate(self.root)
         raw = (self.root / descriptor.DESCRIPTOR_PATH).read_bytes()
         record = json.loads(raw)
-        self.assertEqual(record["schema"], "syswarden-native-activation-v2")
+        self.assertEqual(record["schema"], "syswarden-native-activation-v4")
         self.assertEqual(record["publication_exclusion"], "config-directory-flock-and-native-debt-v1")
         for component in ("cli", "core"):
             self.assertEqual(record[component + "_sha256"], hashlib.sha256(
@@ -42,7 +42,7 @@ class NativeActivationDescriptorTests(unittest.TestCase):
         descriptor.generate(self.root)
         output = self.root / descriptor.DESCRIPTOR_PATH
         original = output.read_bytes()
-        for content in (b" " + original, original.replace(b"approval-v1", b"approval-v9"), b"x" * 4097):
+        for content in (b" " + original, original.replace(b"approval-v2", b"approval-v9"), b"x" * 4097):
             output.write_bytes(content)
             with self.assertRaises(ValueError):
                 descriptor.validate(self.root)
@@ -64,6 +64,25 @@ class NativeActivationDescriptorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             descriptor.validate(self.root)
         self.assertEqual(output.read_bytes(), legacy)
+
+    def test_publication_v2_bytes_preserve_old_capability_without_new_launch_rights(self):
+        cli, core = "a" * 64, "b" * 64
+        old = descriptor.descriptor_for_digests(cli, core, publication_v2=True)
+        document = json.loads(old)
+        self.assertEqual(document["schema"], "syswarden-native-activation-v2")
+        self.assertEqual(document["approval_schema"], "syswarden-activation-approval-v1")
+        self.assertEqual(document["publication_exclusion"], "config-directory-flock-and-native-debt-v1")
+        self.assertNotEqual(old, descriptor.descriptor_for_digests(cli, core))
+        with self.assertRaises(ValueError):
+            descriptor.descriptor_for_digests(cli, core, legacy=True, publication_v2=True)
+
+    def test_v3_cannot_acquire_native_payload_hook_capability(self):
+        old = json.loads(descriptor.descriptor_for_digests("a" * 64, "b" * 64, executable_v3=True))
+        self.assertEqual(old["schema"], "syswarden-native-activation-v3")
+        self.assertEqual(old["approval_schema"], "syswarden-activation-approval-v2")
+        self.assertNotIn("native_payload_protocol", old)
+        current = json.loads(descriptor.descriptor_for_digests("a" * 64, "b" * 64))
+        self.assertEqual(current["native_payload_protocol"], "source-and-candidate-bound-native-preservation-v1")
 
     def test_refuses_symlink_fifo_hardlink_and_writable_payload(self):
         core = self.binary / "syswarden-core"

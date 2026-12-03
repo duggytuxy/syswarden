@@ -371,6 +371,9 @@ func TestSelectedNativeAttestationTopLevelBindsProtectedCLI(t *testing.T) {
 				if err := os.WriteFile(binary, payload, 0750); err != nil { // #nosec G306 -- isolated fixture must be owner-executable for attestation
 					t.Fatal(err)
 				}
+				if err := os.Chmod(binary, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+					t.Fatal(err)
+				}
 				steps := selectedNativeAttestationSteps(format, name, binary)
 				calls := 0
 				evidence, err := attestInstalledQualificationVersionWith(t.Context(),
@@ -448,7 +451,7 @@ func TestSelectedNativeAttestationWrapperCancellationCannotBecomeEvidence(t *tes
 					if !errors.Is(err, wantErr) || evidence != (installedQualificationEvidence{}) || calls != wantCalls {
 						t.Fatalf("canceled wrapper accepted evidence: %#v calls=%d want=%d error=%v", evidence, calls, wantCalls, err)
 					}
-					if !strings.Contains(err.Error(), "attest "+label+" SysWarden version:") {
+					if !strings.Contains(err.Error(), "attest "+label+" SYSwarden version:") {
 						t.Fatalf("cancellation lost its attestation stage: %v", err)
 					}
 					if boundary == "child-deadline" && parent.Err() != nil {

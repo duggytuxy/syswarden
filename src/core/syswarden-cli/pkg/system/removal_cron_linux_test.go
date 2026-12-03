@@ -117,6 +117,14 @@ func testRemovalCronOptions(t *testing.T, reader cronstate.RootCrontabReader) (c
 	}
 	options := cronstate.DefaultOptions(reader)
 	options.RootPath = rootPath
+	options.RevalidateLifecycle = func() error { return nil }
+	lockPath := filepath.Join(rootPath, cronstate.WriterLockRelativePath)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, []byte(cronstate.WriterLockContent), 0600); err != nil {
+		t.Fatal(err)
+	}
 	options.DirectoryOwnerUID = int(identity.Uid)
 	options.DirectoryOwnerGID = int(identity.Gid)
 	options.FileOwnerUID = int(identity.Uid)
@@ -177,5 +185,43 @@ func TestRemovalCronProductionPathContainsNoRootWriter_SW2_FWBACKEND_001(t *test
 		if strings.Contains(content, forbidden) {
 			t.Fatalf("removal cron path contains writer or ambient command %q", forbidden)
 		}
+	}
+}
+
+func TestInstalledAPKEmptyCronRetainsIndependentCustody(t *testing.T) {
+	const operator = "19 4 * * * /usr/local/bin/operator --exact  value\n"
+	options, directory := testRemovalCronOptions(t, func() (string, bool, error) { return operator, true, nil })
+	guardCalls := 0
+	guard := func() error {
+		guardCalls++
+		return nil
+	}
+	if err := verifyInstalledAPKEmptyCron(options, guard); err != nil || guardCalls < 2 {
+		t.Fatalf("read-only empty witness: calls=%d, error=%v", guardCalls, err)
+	}
+	refusal := errors.New("retirement generation changed")
+	if err := verifyInstalledAPKEmptyCron(options, func() error { return refusal }); !errors.Is(err, refusal) {
+		t.Fatalf("unproven APK custody was accepted: %v", err)
+	}
+	schedules, err := os.OpenRoot(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer schedules.Close()
+	body := []byte("# administrator schedule\n")
+	if err := schedules.WriteFile(cronstate.DefaultFileName, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyInstalledAPKEmptyCron(options, guard); err == nil {
+		t.Fatal("late schedule counted as empty")
+	}
+	if retained, err := schedules.ReadFile(cronstate.DefaultFileName); err != nil || string(retained) != string(body) {
+		t.Fatalf("retained administrative schedule: %q, %v", retained, err)
+	}
+	if err := os.Remove(filepath.Join(options.RootPath, cronstate.WriterLockRelativePath)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyInstalledAPKEmptyCron(options, guard); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("accepted a missing private scheduling lock: %v", err)
 	}
 }

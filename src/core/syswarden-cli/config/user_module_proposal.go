@@ -194,7 +194,7 @@ func (proposal *ModuleProposal) Review() ModuleReview {
 // Publish requires exact approval and a caller-supplied read-only lifecycle
 // barrier. It rechecks that barrier and the original snapshot around publication.
 // Every attempt is single-use, including refused, interrupted or ambiguous ones.
-func (proposal *ModuleProposal) Publish(ctx context.Context, approvalID string, preflight func() error) error {
+func (proposal *ModuleProposal) Publish(ctx context.Context, approvalID string, preflight func() error) (result error) {
 	if proposal == nil || proposal.state == nil {
 		return errors.New("configuration publication requires a proposal, context and lifecycle preflight")
 	}
@@ -212,6 +212,9 @@ func (proposal *ModuleProposal) Publish(ctx context.Context, approvalID string, 
 		return errors.New("configuration approval does not match the reviewed proposal")
 	}
 	check := func() error {
+		if err := VerifyNativeUpdateDebt(ctx); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -234,6 +237,11 @@ func (proposal *ModuleProposal) Publish(ctx context.Context, approvalID string, 
 	}
 	userModuleWriteMu.Lock()
 	defer userModuleWriteMu.Unlock()
+	lease, err := holdConfigurationPublication(state.root, state.snapshot.configRootInfo)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, lease.Close()) }()
 	preCommit := func() error {
 		if err := guard(); err != nil {
 			return err

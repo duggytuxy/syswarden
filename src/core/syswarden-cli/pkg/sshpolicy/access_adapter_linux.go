@@ -76,8 +76,9 @@ func openSSHAccessSessionForPurpose(ctx context.Context, plan, recovery, enrollm
 	var authority *sshAccessAuthority
 	var daemon *pinnedSSHD
 	var journal *sshJournal
+	var parserCustody *sshConfigurationCustody
 	closeAll := func() error {
-		var errs []error
+		errs := []error{parserCustody.Close()}
 		if journal != nil {
 			errs = append(errs, journal.Close())
 		}
@@ -107,11 +108,17 @@ func openSSHAccessSessionForPurpose(ctx context.Context, plan, recovery, enrollm
 	if err != nil {
 		return nil, err
 	}
+	parserCustody, err = pinSSHHelperCustody(ctx, root, 0, map[string]sshHeldHelper{daemon.parent + "/sshd": {daemon.state, daemon.digest}})
+	if err != nil {
+		return nil, err
+	}
 	journal, err = openSSHJournal(root, 0)
 	if err != nil {
 		return nil, err
 	}
-	check := func() error { return errors.Join(ctx.Err(), authority.recheck(), daemon.recheck(root, 0)) }
+	check := func() error {
+		return errors.Join(ctx.Err(), authority.recheck(), recheckSSHPinnedHelper(root, 0, daemon.parent+"/sshd", daemon.file, daemon.state, parserCustody))
+	}
 	if err := check(); err != nil {
 		return nil, err
 	}
@@ -184,7 +191,7 @@ func IssueSystemdAccessChallenge(ctx context.Context, plan, enrollment, request 
 	if err := validateSSHAccessAdapter(ctx, plan, enrollment, true); err != nil {
 		return AccessChallengePublication{}, err
 	}
-	return issueSystemdAccessChallenge(ctx, plan, enrollment, request, lifetime, openSSHAccessSession)
+	return issueSystemdAccessChallenge(ctx, plan, enrollment, request, lifetime, openSSHMutatingAccessSession)
 }
 
 func issueSystemdAccessChallenge(ctx context.Context, plan, enrollment, request string, lifetime time.Duration, open sshAccessSessionOpen) (result AccessChallengePublication, err error) {
@@ -209,7 +216,7 @@ func RecordSystemdAccessReceipt(ctx context.Context, plan, enrollment, issuance,
 	if err := validateSSHAccessAdapter(ctx, plan, enrollment, true); err != nil {
 		return AccessReceiptPublication{}, err
 	}
-	return recordSystemdAccessReceipt(ctx, plan, enrollment, issuance, image, receipt, openSSHAccessSession)
+	return recordSystemdAccessReceipt(ctx, plan, enrollment, issuance, image, receipt, openSSHMutatingAccessSession)
 }
 
 func recordSystemdAccessReceipt(ctx context.Context, plan, enrollment, issuance, image string, receipt []byte, open sshAccessSessionOpen) (result AccessReceiptPublication, err error) {

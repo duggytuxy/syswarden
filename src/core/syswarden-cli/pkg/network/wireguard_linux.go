@@ -818,24 +818,59 @@ func inspectConfiguredWireGuardServiceState() (wireGuardServiceState, error) {
 }
 
 func inspectAbsentOpenRCWireGuardServiceState() (wireGuardServiceState, error) {
-	runlevels, err := runWireGuardServiceOutput("rc-update", "show")
-	if err != nil {
-		return wireGuardServiceState{}, fmt.Errorf("inspect absent OpenRC WireGuard enablement: %w", err)
+	return inspectAbsentOpenRCWireGuardServiceStateUsing(runWireGuardServiceOutput, net.Interfaces, func() error {
+		_, present, err := wireguardstate.InspectOpenRCServiceLink(wireGuardFilesystemRoot, wireGuardExpectedOwnerUID, wireGuardExpectedOwnerGID)
+		if err != nil {
+			return err
+		}
+		if present {
+			return fmt.Errorf("OpenRC WireGuard service link appeared during absence inspection")
+		}
+		return nil
+	})
+}
+
+// Missing optional tools cannot attest runtime absence. Once the exact service
+// link is independently absent, inspect the kernel directly and recheck both
+// observations. An existing interface of any type with our reserved name refuses
+// cleanup; unrelated administrator interfaces remain untouched.
+func inspectAbsentOpenRCWireGuardServiceStateUsing(
+	output wireGuardServiceOutputRunner,
+	interfaces func() ([]net.Interface, error),
+	attestLinkAbsent func() error,
+) (wireGuardServiceState, error) {
+	if output == nil || interfaces == nil || attestLinkAbsent == nil {
+		return wireGuardServiceState{}, fmt.Errorf("absent OpenRC WireGuard inspection requires independent service and kernel observers")
 	}
-	for _, line := range strings.Split(string(runlevels), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 0 && fields[0] == "wg-quick.wg-syswarden" {
-			return wireGuardServiceState{}, fmt.Errorf("OpenRC WireGuard instance is enabled while its exact service link is absent")
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := attestLinkAbsent(); err != nil {
+			return wireGuardServiceState{}, err
+		}
+		runlevels, err := output("rc-update", "show")
+		if err != nil {
+			return wireGuardServiceState{}, fmt.Errorf("inspect absent OpenRC WireGuard enablement: %w", err)
+		}
+		for _, line := range strings.Split(string(runlevels), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 0 && fields[0] == "wg-quick.wg-syswarden" {
+				return wireGuardServiceState{}, fmt.Errorf("OpenRC WireGuard instance is enabled while its exact service link is absent")
+			}
+		}
+		current, err := interfaces()
+		if err != nil {
+			return wireGuardServiceState{}, fmt.Errorf("inspect absent OpenRC WireGuard kernel interface: %w", err)
+		}
+		if len(current) == 0 {
+			return wireGuardServiceState{}, fmt.Errorf("OpenRC WireGuard kernel interface inventory is empty")
+		}
+		for _, device := range current {
+			if device.Name == "wg-syswarden" {
+				return wireGuardServiceState{}, fmt.Errorf("WireGuard interface exists while its exact OpenRC service link is absent")
+			}
 		}
 	}
-	interfaces, err := runWireGuardServiceOutput("wg", "show", "interfaces")
-	if err != nil {
-		return wireGuardServiceState{}, fmt.Errorf("inspect absent OpenRC WireGuard runtime interface: %w", err)
-	}
-	for _, name := range strings.Fields(string(interfaces)) {
-		if name == "wg-syswarden" {
-			return wireGuardServiceState{}, fmt.Errorf("WireGuard interface exists while its exact OpenRC service link is absent")
-		}
+	if err := attestLinkAbsent(); err != nil {
+		return wireGuardServiceState{}, err
 	}
 	return wireGuardServiceState{Alpine: true}, nil
 }
@@ -1156,7 +1191,7 @@ func validateExistingWireGuardNFTTable(wire []byte, identity wireguardstate.Serv
 const wireGuardNFTTableOwnershipCommentPrefix = "syswarden-wg-v1:"
 
 // identifyAttestedOrphanedWireGuardNFTTable accepts only the exact tokenized
-// table shape emitted by SysWarden v4.03.2 and later. The random ownership
+// table shape emitted by SYSwarden v4.03.2 and later. The random ownership
 // marker is recovered from the table itself only after the complete table has
 // been proven to contain no additional chains, rules, or objects. Historical
 // unmarked tables remain deliberately ineligible for automatic removal.
@@ -1522,7 +1557,7 @@ func attestInactiveWireGuardRuntimeForOrphanRemoval() error {
 	return attestInactiveWireGuardOrphanRuntime(alpine, func() (wireGuardServiceState, error) {
 		return inspectDisabledWireGuardServiceState(wireguardstate.Manifest{}, alpine)
 	}, func() error {
-		return attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(runWireGuardServiceOutput, net.Interfaces)
+		return attestAbsentSystemdWireGuardRuntime(runWireGuardServiceOutput, net.Interfaces)
 	})
 }
 

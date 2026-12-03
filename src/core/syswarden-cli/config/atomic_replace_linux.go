@@ -24,10 +24,11 @@ type configReplacementHooks struct {
 }
 
 type configReplacementOps struct {
-	hooks  *configReplacementHooks
-	rename func(*os.Root, string, string, bool) error
-	sync   func(*os.Root) error
-	remove func(*os.Root, string) error
+	hooks       *configReplacementHooks
+	markCreated func(*os.Root, *os.File) error
+	rename      func(*os.Root, string, string, bool) error
+	sync        func(*os.Root) error
+	remove      func(*os.Root, string) error
 }
 
 func defaultConfigReplacementOps() configReplacementOps {
@@ -122,6 +123,11 @@ func replaceSecureConfigFileUsing(directory, name string, content []byte, expect
 		return err
 	}
 	candidate = newSecureFileIdentity(content, stagedInfo)
+	if ops.markCreated != nil {
+		if err := ops.markCreated(root, file); err != nil {
+			return fmt.Errorf("record configuration creation before publication: %w", err)
+		}
+	}
 	if err := file.Sync(); err != nil {
 		return err
 	}

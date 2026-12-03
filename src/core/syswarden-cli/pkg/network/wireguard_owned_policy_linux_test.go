@@ -231,3 +231,36 @@ func TestOwnedWireGuardPolicyOpenRCNeverExecutesStatusScripts(t *testing.T) {
 		t.Fatal("assessment inferred unobserved OpenRC state")
 	}
 }
+
+func TestOwnedWireGuardPolicyOpenRCBoundedObservationIsNotAStartFence(t *testing.T) {
+	host, _ := ownedPolicyTestHost(t)
+	host.isAlpine = func() bool { return true }
+	calls := 0
+	host.inspectOwnedOpenRC = func() error { calls++; return nil }
+	host.commandOutput = func(name string, args ...string) ([]byte, error) {
+		if name != "wg" || strings.Join(args, " ") != "show interfaces" {
+			t.Fatal("executed service command", name, args)
+		}
+		return []byte("\n"), nil
+	}
+	assessment, err := host.inspectOwnedPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || assessment.Service.ActiveState != "inactive" || assessment.Service.EnabledState != "disabled" {
+		t.Fatal("missing bounded service observations", assessment)
+	}
+	blockers := strings.Join(assessment.Blockers, "\n")
+	if !assessment.ReadOnly || assessment.State != "v1-transition-required" ||
+		!strings.Contains(blockers, "separately reviewed inactive migration") || !strings.Contains(blockers, "native service-start exclusion") {
+		t.Fatal("inactive observation authorized migration without a fence")
+	}
+	host.inspectOwnedOpenRC = func() error { return errors.New("ambiguous fixture state") }
+	assessment, err = host.inspectOwnedPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assessment.Service.ActiveState != "unobserved" || !strings.Contains(strings.Join(assessment.Blockers, "\n"), "observation refused") {
+		t.Fatal("uncertain observation retained authority")
+	}
+}

@@ -4,7 +4,7 @@ Status: inactive FA-02 prerequisite, following the
 [bounded registry snapshot](NODE_ADMISSION_REGISTRY.md). Refs #224, #233 and #315.
 This component defines exact approval inputs and ordinary transition rules. It
 does not implement protected storage, an approver, durable revocation, enrollment
-or a network service. Stable remains v4.10.4; final v5.00.0 IVVQ remains open.
+or a network service. Stable remains v4.10.4; final v5.00.0 IVV remains open.
 
 ## Independent generation and checkpoint
 

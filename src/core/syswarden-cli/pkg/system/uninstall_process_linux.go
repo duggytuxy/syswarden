@@ -4,6 +4,7 @@ package system
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -45,20 +46,22 @@ var firewallMutatingCLISubcommands = map[string]struct{}{
 }
 
 type firewallRemovalProcessScanner struct {
-	procRoot        string
-	cliPath         string
-	tuiPath         string
-	corePath        string
-	rejectCore      bool
-	inspectAllUsers bool
-	selfPID         int
-	readDir         func(string) ([]os.DirEntry, error)
-	openRoot        func(string) (*os.Root, error)
-	lstat           func(string) (os.FileInfo, error)
-	stat            func(string) (os.FileInfo, error)
-	readlink        func(string) (string, error)
-	validateCLI     func(string) error
-	ownerUID        func(os.FileInfo) (uint32, bool)
+	readOnlyAPKRecovery *apkRecoveryReadOnlyObserver
+	recoveryContext     context.Context
+	procRoot            string
+	cliPath             string
+	tuiPath             string
+	corePath            string
+	rejectCore          bool
+	inspectAllUsers     bool
+	selfPID             int
+	readDir             func(string) ([]os.DirEntry, error)
+	openRoot            func(string) (*os.Root, error)
+	lstat               func(string) (os.FileInfo, error)
+	stat                func(string) (os.FileInfo, error)
+	readlink            func(string) (string, error)
+	validateCLI         func(string) error
+	ownerUID            func(os.FileInfo) (uint32, bool)
 }
 
 func productionFirewallRemovalProcessScanner() firewallRemovalProcessScanner {
@@ -188,26 +191,33 @@ func exactFirewallMutatingCLISubcommand(arguments []string) (string, bool) {
 }
 
 func (scanner firewallRemovalProcessScanner) validate() error {
+	if err := scanner.validateDependencies(); err != nil {
+		return err
+	}
+	return scanner.validateCLI(scanner.cliPath)
+}
+
+func (scanner firewallRemovalProcessScanner) validateDependencies() error {
 	if scanner.procRoot == "" || !filepath.IsAbs(scanner.procRoot) || filepath.Clean(scanner.procRoot) != scanner.procRoot {
 		return fmt.Errorf("process inventory root is not clean and absolute")
 	}
 	if scanner.cliPath == "" || !filepath.IsAbs(scanner.cliPath) || filepath.Clean(scanner.cliPath) != scanner.cliPath {
-		return fmt.Errorf("SysWarden CLI path is not clean and absolute")
+		return fmt.Errorf("SYSwarden CLI path is not clean and absolute")
 	}
 	if scanner.tuiPath == "" || !filepath.IsAbs(scanner.tuiPath) || filepath.Clean(scanner.tuiPath) != scanner.tuiPath ||
 		scanner.tuiPath == scanner.cliPath {
-		return fmt.Errorf("SysWarden TUI path is not distinct, clean, and absolute")
+		return fmt.Errorf("SYSwarden TUI path is not distinct, clean, and absolute")
 	}
 	if scanner.corePath == "" || !filepath.IsAbs(scanner.corePath) ||
 		filepath.Clean(scanner.corePath) != scanner.corePath || scanner.corePath == scanner.cliPath ||
 		scanner.corePath == scanner.tuiPath {
-		return fmt.Errorf("SysWarden core path is not distinct, clean, and absolute")
+		return fmt.Errorf("SYSwarden core path is not distinct, clean, and absolute")
 	}
 	if scanner.selfPID <= 0 || scanner.readDir == nil || scanner.openRoot == nil || scanner.lstat == nil ||
 		scanner.stat == nil || scanner.readlink == nil || scanner.validateCLI == nil || scanner.ownerUID == nil {
 		return fmt.Errorf("process inventory dependencies are incomplete")
 	}
-	return scanner.validateCLI(scanner.cliPath)
+	return nil
 }
 
 func (scanner firewallRemovalProcessScanner) attestOptionalInstalledExecutable(path string) (os.FileInfo, error) {
@@ -245,20 +255,20 @@ func (scanner firewallRemovalProcessScanner) scan() error {
 	}
 	cliInfo, err := scanner.attestOptionalInstalledExecutable(scanner.cliPath)
 	if err != nil {
-		return fmt.Errorf("attest installed SysWarden CLI executable: %w", err)
+		return fmt.Errorf("attest installed SYSwarden CLI executable: %w", err)
 	}
 	if cliInfo == nil {
-		return fmt.Errorf("installed SysWarden CLI executable is absent")
+		return fmt.Errorf("installed SYSwarden CLI executable is absent")
 	}
 	tuiInfo, err := scanner.attestOptionalInstalledExecutable(scanner.tuiPath)
 	if err != nil {
-		return fmt.Errorf("attest installed SysWarden TUI executable: %w", err)
+		return fmt.Errorf("attest installed SYSwarden TUI executable: %w", err)
 	}
 	var coreInfo os.FileInfo
 	if scanner.rejectCore {
 		coreInfo, err = scanner.attestOptionalInstalledExecutable(scanner.corePath)
 		if err != nil {
-			return fmt.Errorf("attest installed SysWarden core executable: %w", err)
+			return fmt.Errorf("attest installed SYSwarden core executable: %w", err)
 		}
 	}
 	entries, err := scanner.readDir(scanner.procRoot)
@@ -344,7 +354,7 @@ func (scanner firewallRemovalProcessScanner) scan() error {
 				continue
 			}
 			if err != nil {
-				return fmt.Errorf("reattest exact SysWarden %s process %d: %w", processName, pid, err)
+				return fmt.Errorf("reattest exact SYSwarden %s process %d: %w", processName, pid, err)
 			}
 			if !os.SameFile(before, after) {
 				continue
@@ -355,12 +365,12 @@ func (scanner firewallRemovalProcessScanner) scan() error {
 				!exactRemovalProcessExecutable(confirmedExecutable, installedInfo, confirmedTarget, targetPath) ||
 				executableTarget != confirmedTarget {
 				return errors.Join(
-					fmt.Errorf("exact SysWarden %s process %d changed during attestation", processName, pid),
+					fmt.Errorf("exact SYSwarden %s process %d changed during attestation", processName, pid),
 					statErr,
 					readlinkErr,
 				)
 			}
-			return fmt.Errorf("%s SysWarden %s is active as process %d", ownerClass, processName, pid)
+			return fmt.Errorf("%s SYSwarden %s is active as process %d", ownerClass, processName, pid)
 		}
 		relativeCmdline := filepath.Join(entry.Name(), "cmdline")
 		firstCmdline, err := readBoundedFirewallRemovalProcFile(
@@ -370,11 +380,11 @@ func (scanner firewallRemovalProcessScanner) scan() error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("read exact SysWarden CLI process %d command line: %w", pid, err)
+			return fmt.Errorf("read exact SYSwarden CLI process %d command line: %w", pid, err)
 		}
 		arguments, err := parseFirewallRemovalProcessArguments(firstCmdline)
 		if err != nil {
-			return fmt.Errorf("parse exact SysWarden CLI process %d command line: %w", pid, err)
+			return fmt.Errorf("parse exact SYSwarden CLI process %d command line: %w", pid, err)
 		}
 		subcommand, mutating := exactFirewallMutatingCLISubcommand(arguments)
 		if !mutating {
@@ -388,14 +398,14 @@ func (scanner firewallRemovalProcessScanner) scan() error {
 			continue
 		}
 		if err != nil || !bytes.Equal(firstCmdline, secondCmdline) {
-			return fmt.Errorf("exact SysWarden CLI process %d changed during command-line attestation", pid)
+			return fmt.Errorf("exact SYSwarden CLI process %d changed during command-line attestation", pid)
 		}
 		after, err := scanner.lstat(processPath)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("reattest exact SysWarden CLI process %d: %w", pid, err)
+			return fmt.Errorf("reattest exact SYSwarden CLI process %d: %w", pid, err)
 		}
 		if !os.SameFile(before, after) {
 			continue
@@ -408,9 +418,18 @@ func (scanner firewallRemovalProcessScanner) scan() error {
 		if err != nil || readlinkErr != nil ||
 			!exactRemovalProcessExecutable(confirmedExecutable, cliInfo, confirmedTarget, scanner.cliPath) ||
 			executableTarget != confirmedTarget {
-			return fmt.Errorf("exact SysWarden CLI process %d executable changed during attestation", pid)
+			return fmt.Errorf("exact SYSwarden CLI process %d executable changed during attestation", pid)
 		}
-		return fmt.Errorf("%s SysWarden CLI firewall mutator %s is active as process %d", ownerClass, subcommand, pid)
+		if scanner.readOnlyAPKRecovery != nil {
+			admitted, err := scanner.readOnlyAPKRecovery.admit(scanner.recoveryContext, pid, arguments)
+			if err != nil {
+				return err
+			}
+			if admitted {
+				continue
+			}
+		}
+		return fmt.Errorf("%s SYSwarden CLI firewall mutator %s is active as process %d", ownerClass, subcommand, pid)
 	}
 	return nil
 }

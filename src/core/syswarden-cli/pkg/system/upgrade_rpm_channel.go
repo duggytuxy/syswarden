@@ -146,7 +146,7 @@ func validateInstalledStandardRPMReleaseForName(output []byte, currentVersion, p
 		return errors.New("installed RPM validation requires an exact native identity")
 	}
 	if _, err := parseReleaseVersion(currentVersion); err != nil {
-		return fmt.Errorf("validate running SysWarden version: %w", err)
+		return fmt.Errorf("validate running SYSwarden version: %w", err)
 	}
 	identity, err := parseInstalledRPMIdentity(output)
 	if err != nil {
@@ -161,7 +161,7 @@ func validateInstalledStandardRPMReleaseForName(output []byte, currentVersion, p
 	if identity.architecture != installedRPMArchitecture {
 		return fmt.Errorf("installed RPM architecture %q does not match %q", identity.architecture, installedRPMArchitecture)
 	}
-	if identity.release == rhelPackageOwnedRPMRelease {
+	if identity.name == compatibilityNativePackageName && identity.release == rhelPackageOwnedRPMRelease {
 		if identity.version == rhelPackageOwnedRPMVersion {
 			return fmt.Errorf(
 				"refusing the standard signed updater on RHEL package-owned RPM %s",
@@ -172,7 +172,7 @@ func validateInstalledStandardRPMReleaseForName(output []byte, currentVersion, p
 	}
 	if identity.version != strings.TrimPrefix(currentVersion, "v") {
 		return fmt.Errorf(
-			"installed RPM version %q does not match running SysWarden version %q",
+			"installed RPM version %q does not match running SYSwarden version %q",
 			identity.version,
 			strings.TrimPrefix(currentVersion, "v"),
 		)

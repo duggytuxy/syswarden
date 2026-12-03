@@ -3,6 +3,18 @@
   "stable_public_version": "v4.10.4",
   "public_report_version": "v4.03.3",
   "operational_wiki_baseline_version": "v4.04.3",
+  "deployment_tutorial_cli_sources": {
+    "baseline": {
+      "version": "v4.04.3",
+      "commit": "381c1f8d91459a9b20605629c725900abd81dee8",
+      "sha256": "a7870cd76bfa258f42c65d5f92ebd3d0a99aec6e388c30a625768d959dd9cc35"
+    },
+    "candidate": {
+      "version": "v4.10.0",
+      "commit": "8fc22a6bae4adfcf62d80e90da6387f2aa6db1c7",
+      "sha256": "a2d5af152ab691b4ca2b529836d2b89ad0370f34af1af8454cfb77178f3dd5c7"
+    }
+  },
   "current_operational_wiki_pages": [
     "Deployment-Tutorial.md",
     "RHEL-9-Image-Extensions.md",
@@ -14,7 +26,7 @@
     "sha256": "5ab5392b3ed705bac98ad92dabb1018cb6451e265bc4fd92f86f774e1ee14ee3",
     "source_archive_sha256": "298c1a093c2924909bcc0d5c792c594e2b732c6c65c5bdb1817c5f6757caedb9"
   },
-  "product_command_count": 27,
+  "product_command_count": 30,
   "forbidden_phrases": [
     "Production Ready",
     "Enterprise Ready",
@@ -39,7 +51,7 @@
   ],
   "forbidden_cobra_phrases": [
     "Next-Gen",
-    "full Enterprise SYSWARDEN Audit",
+    "full Enterprise SYSwarden Audit",
     "Hot-add",
     "global diagnostic",
     "global VIP access",
@@ -52,22 +64,21 @@
     "Synchronizes the firewall blocklist with the configured HA peer",
     "immediate synchronization of the local blocklist",
     "Silently update",
-    "Completely remove SYSWARDEN"
+    "Completely remove SYSwarden"
   ],
   "required_readme_phrases": [
     "Current source version: **{version}**.",
     "The latest stable release is [{stable_public_version}](https://github.com/duggytuxy/syswarden/releases/tag/{stable_public_version}), validated under IVV (Integration, Verification and Validation).",
     "Later source builds do not inherit a published release verdict.",
-    "SysWarden is an open-source Linux security orchestrator",
-    "SysWarden is not an inline HTTP proxy, a traffic sanitizer or a regulatory certification product.",
+    "SYSwarden is an open-source Linux security orchestrator",
+    "SYSwarden is not an inline HTTP proxy, a traffic sanitizer or a regulatory certification product.",
     "Authoritative nftables enforcement with bounded firewalld and UFW compatibility",
     "Native local terminal dashboard with no browser service or listening port.",
     "Authenticated HA synchronization over TLS 1.3",
     "Native DEB, RPM and APK packaging for supported amd64 Linux hosts.",
     "Checksummed Linux packages, signed update metadata and release evidence",
-    "Operational procedures are centralized in the [SysWarden documentation](https://syswarden.io/docs/).",
+    "Operational procedures are centralized in the [SYSwarden documentation](https://syswarden.io/docs/).",
     "[Migration procedure](https://syswarden.io/docs/migration-v4-02-8-to-v4-03-2/)",
-    "[RHEL 9+ image integration](https://syswarden.io/docs/rhel-image-extensions/)",
     "[![Support on Ko-Fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/laurentmduggytuxy)"
   ],
   "required_manual_phrases": [
@@ -78,7 +89,7 @@
     "nftables requires an active and enabled nftables service and refuses active or enabled firewalld, UFW, iptables-services or netfilter-persistent frontends.",
     "iptables is parseable but refused by operational policy mutation paths.",
     "The current source targets the Linux DEB, RPM and APK AMD64 package matrix only.",
-    "SysWarden commits authoritative nftables policy and may reconcile one already active firewalld or UFW compatibility frontend.",
+    "SYSwarden commits authoritative nftables policy and may reconcile one already active firewalld or UFW compatibility frontend.",
     "WireGuard requires the explicit nftables backend and is not opened through the firewalld or UFW compatibility path.",
     "Native TUI: no listening port.",
     "HA API: configurable TCP port, default 62026",
@@ -89,7 +100,7 @@
     "standalone removal deletes owned configuration, data, logs, services and firewall state",
     "X-SysWarden-HA-Fence-Condition",
     "opaque, case-sensitive strings",
-    "schema_version = 1 is current; an absent schema_version denotes historical input.",
+    "New modular configurations use schema_version = 2. Schema 1 and an absent schema_version identify historical input.",
     "config validate --path /etc/syswarden/config is read-only and reports unknown and deprecated keys.",
     "config migrate --dry-run performs zero source or destination writes.",
     "network.saas.allow_monitors, then deprecated integrations.saas.enabled, then false.",
@@ -104,7 +115,9 @@
     "Native installations require apt-get remove/purge, dnf remove or apk del for syswarden.",
     "recover-wireguard --retire-legacy-wg0 inspects exact historical wg0 retirement",
     "recover-removal inspects one selected historical inventory before a separate --apply --plan-sha256 operation.",
-    "Fail2ban recovery also requires its exact --file-plan-sha256."
+    "Fail2ban recovery also requires its exact --file-plan-sha256.",
+    "approved apply fences images, holds the first native hook, restores modes and aborts without package erasure.",
+    "Verifies a sealed Debian archive descriptor against its signed release bundle and prints its identity as JSON. Installation requires separate package-manager authorization."
   ],
   "required_wiki_phrases": {
     "Home.md": [
@@ -119,9 +132,6 @@
     ],
     "Deployment-Tutorial.md": [
       "The package workflow is configured to generate one DEB, one RPM and one APK package plus `SHA256SUMS.txt`.",
-      "## 5. Optional RHEL-compatible image staging",
-      "The extension installs that RPM with plugins, package scripts and triggers disabled.",
-      "Offline staging is not runtime-readiness evidence.",
       "`schema_version = 1` is the current modular schema.",
       "When `schema_version` is absent, the configuration is treated as historical input.",
       "`syswarden config validate` is read-only.",
@@ -138,13 +148,10 @@
       "Rsyslog strings and WireGuard values are validated and encoded for their destination grammars",
       "SSH/HA port separation while WireGuard is enabled.",
       "A fresh APK transaction without prepared Cronie remains payload-only and inactive",
-      "`qrencode` is optional on RHEL-family images.",
       "[version-specific v4.03.2 to v4.03.3 migration runbook](Migration-v4.03.2-to-v4.03.3)"
     ],
     "Use-cases.md": [
       "Use Linux hosts matching one of the three candidate packages and retain verified console access.",
-      "## 9. Stage a fresh RHEL-compatible image root",
-      "No product binary, service manager, firewall tool, kernel-policy tool, cron command, network endpoint or process signal runs during offline staging.",
       "## 10. Qualify real WAAP and HA ban propagation",
       "Do not append a synthetic line directly to the log.",
       "the native command synchronizes only durable entries from the persistent blocklists",
@@ -156,6 +163,8 @@
       "`DELETE {{\"ips\": [...]}}` explicitly removes historical static entries",
       "The capability `native_sync_fence_v1` announces schema support only.",
       "`native_sync_fence.state` is `active_drained`",
+      "membership_sha256",
+      "legacy_writer_inventory_sha256",
       "`X-SysWarden-HA-Fence-Condition` response header equals the JSON `condition` value",
       "The integrator treats the epoch and both digest values as opaque, case-sensitive strings.",
       "does not recalculate either digest or reimplement SysWarden canonicalization",
@@ -185,7 +194,7 @@
     ],
     "RHEL-9-Image-Extensions.md": [
       "The offline RPM staging extension is the only currently available RHEL 9+ image extension.",
-      "The runtime-only, package-owned system-integration extension is not available in {stable_public_version}.",
+      "The runtime-only, package-owned system-integration extension is not available in {version}.",
       "The future extension must keep the Go binaries runtime-only while the RPM owns firewall and systemd configuration.",
       "Offline staging does not establish runtime readiness or widen the qualified package matrix."
     ]
@@ -196,56 +205,343 @@
       "stream": "stdout",
       "reason": "Advance the Patch version to v4.10.4 while preserving the bounded built-in operator reference.",
       "before": "SYSWARDEN v4.02.8 CLI\nUse 'syswarden manual' for the comprehensive SysAdmin documentation, or 'syswarden --help' for standard commands.\n",
-      "after": "SYSWARDEN v4.10.4 CLI\nUse 'syswarden manual' for the built-in operator reference, or 'syswarden --help' for command help.\n"
+      "after": "SYSwarden v4.10.4 CLI\nUse 'syswarden manual' for the built-in operator reference, or 'syswarden --help' for command help.\n"
     },
     {
       "case": "help:syswarden update",
       "stream": "stdout",
-      "reason": "Approve the explicit preparation-only APK review selector, with no download or package execution authority, alongside the inseparable offline qualification selectors.",
+      "reason": "Add the exact inactive and active Alpine and source-bound DEB command groups, with separate preparation, execution and recovery review. Ordinary update selectors remain unchanged. Native payload completion does not authorize candidate runtime activation or establish final platform acceptance. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved.",
       "before": "Check and install SYSWARDEN updates\n\nUsage:\n  syswarden update [flags]\n\nFlags:\n  -h, --help   help for update\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "after": "Downloads and installs a release package only after verifying its canonical manifest, Ed25519 signature, platform metadata, size, and SHA-256 digest. An explicitly selected offline qualification bundle is never discovered on the network and has no network fallback. --review-apk-plan records only review of an existing protected APK preparation, without network discovery or package execution; it does not authorize package effects. The v4.02.8 first upgrade must use a separately verified manual package procedure.\n\nUsage:\n  syswarden update [flags]\n\nFlags:\n      --candidate-version string      exact candidate version required from the offline qualification bundle\n  -h, --help                          help for update\n      --qualification-bundle string   absolute path to a protected local signed-candidate bundle; disables all network discovery\n      --review-apk-plan string        record review of an existing protected APK preparation by exact SHA-256; no download or package execution\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n"
+      "after": "Downloads and installs a release package only after verifying its canonical manifest, Ed25519 signature, platform metadata, size, and SHA-256 digest. An explicitly selected offline qualification bundle is never discovered on the network and has no network fallback. --review-apk-plan records only review of an existing protected APK preparation, without network discovery or package execution; it does not authorize package effects. The v4.02.8 first upgrade must use a separately verified manual package procedure.\n\nUsage:\n  syswarden update [flags]\n  syswarden update [command]\n\nAvailable Commands:\n  active      Review an Alpine payload update while preserving the running protection\n  inactive    Review and update an inactive Alpine installation\n  native      Review a source-bound native payload update\n\nFlags:\n      --candidate-version string      exact candidate version required from the offline qualification bundle\n  -h, --help[=true|false]             help for update\n      --qualification-bundle string   absolute path to a protected local signed-candidate bundle; disables all network discovery\n      --review-apk-plan string        record review of an existing protected APK preparation by exact SHA-256; no download or package execution\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden update [command] --help\" for more information about a command.\n"
     },
     {
       "case": "help:syswarden",
       "stream": "stdout",
-      "reason": "Approve the exact Linux-only root help transition, including the explicit digest-authorized historical WireGuard recovery command and wider command-column padding; the internal package-removal command remains absent from the rendered help. Include the authenticated runtime-unblock command without changing the existing command descriptions. Include the explicit bounded recover-removal command with its exact public description. The recovery description covers complete removal, including independently preserved administrator policy. Include the read-only ssh-policy planning entry point with its exact public description; no migration application is exposed. Preserve the same visible commands and descriptions with Cobra padding widened by the hidden authenticated APK transaction helper.",
+      "reason": "Approve the exact Linux-only root help transition, including the explicit digest-authorized historical WireGuard recovery command and wider command-column padding; the internal package-removal command remains absent from the rendered help. Include the authenticated runtime-unblock command without changing the existing command descriptions. Include the explicit bounded recover-removal command with its exact public description. The recovery description covers complete removal, including independently preserved administrator policy. Include the read-only ssh-policy planning entry point with its exact public description; no migration application is exposed. Preserve the same visible commands and descriptions with Cobra padding widened by the hidden authenticated APK transaction helper. Include the bounded native repair group with separate preparation, execution review and no-replay recovery; retain original runtime and activation authority. Clarify the WireGuard description to cover separately reviewed runtime and ownership recovery modes. The existing internal native removal admission command widens the Cobra command column by five spaces; visible commands and descriptions are otherwise unchanged. Display the owner-approved SYSwarden brand without changing command names. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved. Add the dedicated assess-only APK preparation group with an explicit early apply refusal; preserve all existing descriptions and baseline bytes. Display the public signed Debian archive verification command.",
       "before": "SYSWARDEN v4.02.8 is a Next-Gen Host-based WAF and Security Orchestrator.\n\nUsage:\n  syswarden [flags]\n  syswarden [command]\n\nAvailable Commands:\n  alerts          Launch the real-time TUI dashboard for alerts\n  allow-ssh       Allows direct SSH bypass for this IP\n  audit           Performs a full Enterprise SYSWARDEN Audit\n  block           Hot-adds an IP to the kernel drop set\n  check           Perform a global diagnostic on an IP\n  completion      Generate the autocompletion script for the specified shell\n  config          Open the interactive configuration editor\n  config-get      Get a configuration value by key\n  ha-sync         Synchronizes the firewall blocklist with the configured HA peer\n  help            Help about any command\n  install         Install SYSWARDEN and configure security modules\n  list            Displays all custom IP registries\n  manual          Comprehensive SysAdmin Manual and Documentation\n  migrate-config  Migrate from old config format to modular TOML format\n  reload          Reload configuration and restart security engines\n  revoke-ssh      Revokes direct SSH bypass\n  tui             Launch the SYSWARDEN Enterprise Dashboard (TUI)\n  unblock         Purges an IP from the blocklist\n  uninstall       Completely remove SYSWARDEN from the system\n  unwhitelist     Revokes global VIP access\n  update          Check and install SYSWARDEN updates\n  update-feeds    Silently update Threat Intelligence feeds and reload firewall\n  web-token       Manage the Web-TUI secure access token\n  web-tui         Start the Web-TUI server (WebTTY)\n  whitelist       Grants global VIP access and bypasses the firewall\n  whitelist-infra Auto-detects and whitelists infrastructure IPs\n\nFlags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n  -h, --help            help for syswarden\n\nUse \"syswarden [command] --help\" for more information about a command.\n",
-      "after": "SYSWARDEN is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF.\n\nUsage:\n  syswarden [flags]\n  syswarden [command]\n\nAvailable Commands:\n  alerts                       Stream kernel and WAAP alert events\n  allow-ssh                    Add an address to the SSH exception registry\n  audit                        Run a local SYSWARDEN operational diagnostic\n  block                        Add addresses or CIDRs to the persistent blocklist\n  check                        Inspect recorded firewall state for an address or CIDR\n  completion                   Generate the autocompletion script for the specified shell\n  config                       Open the interactive configuration editor\n  config-get                   Get a configuration value by key\n  ha-fence                     Administer the native-sync migration fence\n  ha-sync                      Push missing local blocklist entries to configured HA peers\n  help                         Help about any command\n  install                      Install SYSWARDEN and configure security modules\n  list                         Displays all custom IP registries\n  manual                       Display the built-in operator reference\n  migrate-config               Migrate from old config format to modular TOML format\n  recover-removal              Inspect bounded recovery for complete product removal\n  recover-wireguard            Inspect and explicitly recover exact historical WireGuard nftables state\n  reload                       Reapply policy and normally restart syswarden-core\n  revoke-ssh                   Remove an address from the SSH exception registry\n  runtime-unblock              Remove local runtime claims through the authenticated core\n  ssh-policy                   Inspect the dedicated SSH policy migration\n  tui                          Launch the local SYSWARDEN terminal dashboard\n  unblock                      Remove addresses or CIDRs from the persistent blocklist\n  uninstall                    Delete SysWarden services, rules, configuration, data, and logs\n  unwhitelist                  Remove addresses or CIDRs from the persistent whitelist\n  update                       Install a release verified by a signed manifest\n  update-feeds                 Refresh remote intelligence, validate embedded GeoIP data, and reapply firewall policy\n  whitelist                    Add addresses or CIDRs to the persistent whitelist\n  whitelist-infra              Auto-detects and whitelists infrastructure IPs\n\nFlags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n  -h, --help            help for syswarden\n\nUse \"syswarden [command] --help\" for more information about a command.\n"
+      "after": "SYSwarden is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF.\n\nUsage:\n  syswarden [flags]\n  syswarden [command]\n\nAvailable Commands:\n  alerts                            Stream kernel and WAAP alert events\n  allow-ssh                         Add an address to the SSH exception registry\n  audit                             Run a local SYSwarden operational diagnostic\n  block                             Add addresses or CIDRs to the persistent blocklist\n  check                             Inspect recorded firewall state for an address or CIDR\n  completion                        Generate the autocompletion script for the specified shell\n  config                            Open the interactive configuration editor\n  config-get                        Get a configuration value by key\n  ha-fence                          Administer the native-sync migration fence\n  ha-sync                           Push missing local blocklist entries to configured HA peers\n  help                              Help about any command\n  install                           Install SYSwarden and configure security modules\n  list                              Displays all custom IP registries\n  manual                            Display the built-in operator reference\n  migrate-config                    Migrate from old config format to modular TOML format\n  prepare-apk-removal               Assess signed APK removal preparation without package erasure\n  recover-removal                   Inspect bounded recovery for complete product removal\n  recover-wireguard                 Inspect and explicitly recover WireGuard runtime and ownership state\n  reload                            Reapply policy and normally restart syswarden-core\n  repair                            Review bounded native package repair\n  revoke-ssh                        Remove an address from the SSH exception registry\n  runtime-unblock                   Remove local runtime claims through the authenticated core\n  ssh-policy                        Inspect the dedicated SSH policy migration\n  tui                               Launch the local SYSwarden terminal dashboard\n  unblock                           Remove addresses or CIDRs from the persistent blocklist\n  uninstall                         Delete SYSwarden services, rules, configuration, data, and logs\n  unwhitelist                       Remove addresses or CIDRs from the persistent whitelist\n  update                            Install a release verified by a signed manifest\n  update-feeds                      Refresh remote intelligence, validate embedded GeoIP data, and reapply firewall policy\n  verify-deb                        Verify a sealed Debian archive against its signed release bundle\n  whitelist                         Add addresses or CIDRs to the persistent whitelist\n  whitelist-infra                   Auto-detects and whitelists infrastructure IPs\n\nFlags:\n      --config string       config file (default \"/opt/syswarden/syswarden-auto.conf\")\n  -h, --help[=true|false]   help for syswarden\n\nUse \"syswarden [command] --help\" for more information about a command.\n"
     },
     {
       "case": "help:syswarden config",
       "stream": "stdout",
-      "reason": "Approve the exact configuration subcommand help including explicit activation review. Editing and preview remain separate from activation.",
+      "reason": "Approve the exact configuration subcommand help including explicit activation review. Editing and preview remain separate from activation. Include the already implemented recover-cron entry point with its exact independently reviewed public description. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved.",
       "before": "Open the interactive configuration editor\n\nUsage:\n  syswarden config [flags]\n\nFlags:\n  -h, --help   help for config\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "after": "Open the interactive configuration editor\n\nUsage:\n  syswarden config [flags]\n  syswarden config [command]\n\nAvailable Commands:\n  activate     Review and explicitly approve activation of the complete TOML configuration\n  migrate      Migrate the historical configuration to modular TOML\n  preview      Review configured host effects without activating them\n  recover-edit Review and recover an interrupted TOML file publication\n  validate     Validate modular configuration without modifying it\n\nFlags:\n  -h, --help   help for config\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden config [command] --help\" for more information about a command.\n"
+      "after": "Open the interactive configuration editor\n\nUsage:\n  syswarden config [flags]\n  syswarden config [command]\n\nAvailable Commands:\n  activate     Review and explicitly approve activation of the complete TOML configuration\n  migrate      Migrate the historical configuration to modular TOML\n  preview      Review configured host effects without activating them\n  recover-cron Review and recover an interrupted owned scheduling transaction\n  recover-edit Review and recover an interrupted TOML file publication\n  validate     Validate modular configuration without modifying it\n\nFlags:\n  -h, --help[=true|false]   help for config\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden config [command] --help\" for more information about a command.\n"
     },
     {
       "case": "help:syswarden whitelist",
       "stream": "stdout",
-      "reason": "Approve the exact service-scoped whitelist flag and its bounded positional compatibility help.",
+      "reason": "Approve the exact service-scoped whitelist flag and its bounded positional compatibility help. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved.",
       "before": "Grants global VIP access and bypasses the firewall\n\nUsage:\n  syswarden whitelist <IP>... [PORT] [flags]\n\nFlags:\n  -h, --help   help for whitelist\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "after": "Records each entry in the persistent whitelist and reapplies firewall policy. Use --port for a TCP service-scoped entry. A single final positional [PORT] remains temporarily accepted for compatibility. Verify the resulting kernel rule before relying on the entry.\n\nUsage:\n  syswarden whitelist <IP|CIDR>... [PORT] [flags]\n\nFlags:\n  -h, --help          help for whitelist\n      --port string   Scope every whitelist entry to this TCP destination port\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n"
+      "after": "Records each entry in the persistent whitelist and reapplies firewall policy. Use --port for a TCP service-scoped entry. A single final positional [PORT] remains temporarily accepted for compatibility. Verify the resulting kernel rule before relying on the entry.\n\nUsage:\n  syswarden whitelist <IP|CIDR>... [PORT] [flags]\n\nFlags:\n  -h, --help[=true|false]   help for whitelist\n      --port string         Scope every whitelist entry to this TCP destination port\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n"
     },
     {
       "case": "arity:syswarden whitelist:0",
       "stream": "stderr",
-      "reason": "Approve the exact zero-argument usage transition induced by the service-scoped whitelist flag.",
+      "reason": "Approve the exact zero-argument usage transition induced by the service-scoped whitelist flag. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved.",
       "before": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden whitelist <IP>... [PORT] [flags]\n\nFlags:\n  -h, --help   help for whitelist\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n",
-      "after": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden whitelist <IP|CIDR>... [PORT] [flags]\n\nFlags:\n  -h, --help          help for whitelist\n      --port string   Scope every whitelist entry to this TCP destination port\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n"
+      "after": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden whitelist <IP|CIDR>... [PORT] [flags]\n\nFlags:\n  -h, --help[=true|false]   help for whitelist\n      --port string         Scope every whitelist entry to this TCP destination port\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n"
     },
     {
       "case": "help:syswarden install",
       "stream": "stdout",
       "before": "Executes the fully automated SYSWARDEN installation pipeline.\n\nUsage:\n  syswarden install [flags]\n\nFlags:\n  -h, --help   help for install\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "after": "Installs the selected firewall services and feed scheduler. Fresh packages stage an unconfigured profile without activating lists or services. SSH, CIS and OS hardening require a separate explicit configuration operation.\n\nUsage:\n  syswarden install [flags]\n\nFlags:\n      --approve-plan string   exact SHA256 of the reviewed current activation plan; never implied by package installation\n  -h, --help                  help for install\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "reason": "Approve the exact explicit activation plan flag; fresh native package installation remains inactive."
+      "after": "Installs the selected firewall services and feed scheduler. Fresh packages stage an inactive profile. If the standalone scheduling file is missing, review and approve its creation first, then run install again to review runtime activation. SSH, CIS and OS hardening require a separate configuration operation.\n\nUsage:\n  syswarden install [flags]\n  syswarden install [command]\n\nAvailable Commands:\n  native-apk  Install a signed first APK and complete its managed recovery hook\n  native-deb  Install a fresh Debian package from its signed bundle and retain its installation origin\n\nFlags:\n      --approve-plan string   exact SHA-256 from the current standalone scheduling-file review or runtime activation review\n  -h, --help[=true|false]     help for install\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden install [command] --help\" for more information about a command.\n",
+      "reason": "Approve the exact explicit activation plan flag; fresh native package installation remains inactive. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved. List the signed first-installation entry points for Debian and Alpine."
     },
     {
       "case": "help:syswarden reload",
       "stream": "stdout",
       "before": "Reload configuration and restart security engines\n\nUsage:\n  syswarden reload [flags]\n\nFlags:\n  -h, --help         help for reload\n      --no-restart   Do not restart syswarden-core.service (used by systemd)\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "after": "Reapply policy and normally restart syswarden-core\n\nUsage:\n  syswarden reload [flags]\n\nFlags:\n      --approve-plan string   exact SHA256 of the reviewed current activation plan; never implied by package installation\n  -h, --help                  help for reload\n      --no-restart            Do not restart syswarden-core.service (used by systemd)\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "reason": "Approve the exact explicit activation plan flag while retaining the existing no-restart option, which does not create approval."
+      "after": "Reapply policy and normally restart syswarden-core\n\nUsage:\n  syswarden reload [flags]\n\nFlags:\n      --approve-plan string       exact SHA256 of the reviewed current activation plan; never implied by package installation\n  -h, --help[=true|false]         help for reload\n      --no-restart[=true|false]   Do not restart syswarden-core.service (used by systemd)\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "Approve the exact explicit activation plan flag while retaining the existing no-restart option, which does not create approval. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden alerts",
+      "stream": "stdout",
+      "before": "Launch the real-time TUI dashboard for alerts\n\nUsage:\n  syswarden alerts [flags]\n\nFlags:\n  -h, --help   help for alerts\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Stream kernel and WAAP alert events\n\nUsage:\n  syswarden alerts [flags]\n\nFlags:\n  -h, --help[=true|false]   help for alerts\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden allow-ssh",
+      "stream": "stdout",
+      "before": "Allows direct SSH bypass for this IP\n\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Records one address or CIDR in the SSH exception registry and reapplies firewall policy. Verify the resulting kernel rule before relying on it for access.\n\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help[=true|false]   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden allow-ssh:0",
+      "stream": "stderr",
+      "before": "Error: accepts between 1 and 2 arg(s), received 0\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts between 1 and 2 arg(s), received 0\n",
+      "after": "Error: accepts between 1 and 2 arg(s), received 0\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help[=true|false]   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts between 1 and 2 arg(s), received 0\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden allow-ssh:3",
+      "stream": "stderr",
+      "before": "Error: accepts between 1 and 2 arg(s), received 3\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts between 1 and 2 arg(s), received 3\n",
+      "after": "Error: accepts between 1 and 2 arg(s), received 3\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help[=true|false]   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts between 1 and 2 arg(s), received 3\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden allow-ssh:4",
+      "stream": "stderr",
+      "before": "Error: accepts between 1 and 2 arg(s), received 4\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts between 1 and 2 arg(s), received 4\n",
+      "after": "Error: accepts between 1 and 2 arg(s), received 4\nUsage:\n  syswarden allow-ssh <IP> [PORT] [flags]\n\nFlags:\n  -h, --help[=true|false]   help for allow-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts between 1 and 2 arg(s), received 4\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden audit",
+      "stream": "stdout",
+      "before": "Performs a full Enterprise SYSWARDEN Audit\n\nUsage:\n  syswarden audit [flags]\n\nFlags:\n  -h, --help   help for audit\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Checks selected local services, files, firewall state, and configuration. Its output is not a compliance certification.\n\nUsage:\n  syswarden audit [flags]\n\nFlags:\n  -h, --help[=true|false]   help for audit\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden block",
+      "stream": "stdout",
+      "before": "Hot-adds an IP to the kernel drop set\n\nUsage:\n  syswarden block <IP>... [flags]\n\nFlags:\n  -h, --help   help for block\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Records each entry in the persistent blocklist and reapplies firewall policy; success does not independently prove final kernel state.\n\nUsage:\n  syswarden block <IP>... [flags]\n\nFlags:\n  -h, --help[=true|false]   help for block\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden block:0",
+      "stream": "stderr",
+      "before": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden block <IP>... [flags]\n\nFlags:\n  -h, --help   help for block\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n",
+      "after": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden block <IP>... [flags]\n\nFlags:\n  -h, --help[=true|false]   help for block\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden check",
+      "stream": "stdout",
+      "before": "Perform a global diagnostic on an IP\n\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Inspect recorded firewall state for an address or CIDR\n\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden check:0",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 0\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 0\n",
+      "after": "Error: accepts 1 arg(s), received 0\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 0\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden check:2",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 2\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 2\n",
+      "after": "Error: accepts 1 arg(s), received 2\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 2\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden check:3",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 3\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 3\n",
+      "after": "Error: accepts 1 arg(s), received 3\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 3\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden check:4",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 4\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 4\n",
+      "after": "Error: accepts 1 arg(s), received 4\nUsage:\n  syswarden check <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for check\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 4\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden completion",
+      "stream": "stdout",
+      "before": "Generate the autocompletion script for syswarden for the specified shell.\nSee each sub-command's help for details on how to use the generated script.\n\nUsage:\n  syswarden completion [command]\n\nAvailable Commands:\n  bash        Generate the autocompletion script for bash\n  fish        Generate the autocompletion script for fish\n  powershell  Generate the autocompletion script for powershell\n  zsh         Generate the autocompletion script for zsh\n\nFlags:\n  -h, --help   help for completion\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden completion [command] --help\" for more information about a command.\n",
+      "after": "Generate the autocompletion script for syswarden for the specified shell.\nSee each sub-command's help for details on how to use the generated script.\n\nUsage:\n  syswarden completion [command]\n\nAvailable Commands:\n  bash        Generate the autocompletion script for bash\n  fish        Generate the autocompletion script for fish\n  powershell  Generate the autocompletion script for powershell\n  zsh         Generate the autocompletion script for zsh\n\nFlags:\n  -h, --help[=true|false]   help for completion\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden completion [command] --help\" for more information about a command.\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden completion bash",
+      "stream": "stdout",
+      "before": "Generate the autocompletion script for the bash shell.\n\nThis script depends on the 'bash-completion' package.\nIf it is not installed already, you can install it via your OS's package manager.\n\nTo load completions in your current shell session:\n\n\tsource <(syswarden completion bash)\n\nTo load completions for every new session, execute once:\n\n#### Linux:\n\n\tsyswarden completion bash > /etc/bash_completion.d/syswarden\n\n#### macOS:\n\n\tsyswarden completion bash > $(brew --prefix)/etc/bash_completion.d/syswarden\n\nYou will need to start a new shell for this setup to take effect.\n\nUsage:\n  syswarden completion bash\n\nFlags:\n  -h, --help   help for bash\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Generate the autocompletion script for the bash shell.\n\nThis script depends on the 'bash-completion' package.\nIf it is not installed already, you can install it via your OS's package manager.\n\nTo load completions in your current shell session:\n\n\tsource <(syswarden completion bash)\n\nTo load completions for every new session, execute once:\n\n#### Linux:\n\n\tsyswarden completion bash > /etc/bash_completion.d/syswarden\n\n#### macOS:\n\n\tsyswarden completion bash > $(brew --prefix)/etc/bash_completion.d/syswarden\n\nYou will need to start a new shell for this setup to take effect.\n\nUsage:\n  syswarden completion bash\n\nFlags:\n  -h, --help[=true|false]   help for bash\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden completion fish",
+      "stream": "stdout",
+      "before": "Generate the autocompletion script for the fish shell.\n\nTo load completions in your current shell session:\n\n\tsyswarden completion fish | source\n\nTo load completions for every new session, execute once:\n\n\tsyswarden completion fish > ~/.config/fish/completions/syswarden.fish\n\nYou will need to start a new shell for this setup to take effect.\n\nUsage:\n  syswarden completion fish [flags]\n\nFlags:\n  -h, --help   help for fish\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Generate the autocompletion script for the fish shell.\n\nTo load completions in your current shell session:\n\n\tsyswarden completion fish | source\n\nTo load completions for every new session, execute once:\n\n\tsyswarden completion fish > ~/.config/fish/completions/syswarden.fish\n\nYou will need to start a new shell for this setup to take effect.\n\nUsage:\n  syswarden completion fish [flags]\n\nFlags:\n  -h, --help[=true|false]   help for fish\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden completion powershell",
+      "stream": "stdout",
+      "before": "Generate the autocompletion script for powershell.\n\nTo load completions in your current shell session:\n\n\tsyswarden completion powershell | Out-String | Invoke-Expression\n\nTo load completions for every new session, add the output of the above command\nto your powershell profile.\n\nUsage:\n  syswarden completion powershell [flags]\n\nFlags:\n  -h, --help   help for powershell\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Generate the autocompletion script for powershell.\n\nTo load completions in your current shell session:\n\n\tsyswarden completion powershell | Out-String | Invoke-Expression\n\nTo load completions for every new session, add the output of the above command\nto your powershell profile.\n\nUsage:\n  syswarden completion powershell [flags]\n\nFlags:\n  -h, --help[=true|false]   help for powershell\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden completion zsh",
+      "stream": "stdout",
+      "before": "Generate the autocompletion script for the zsh shell.\n\nIf shell completion is not already enabled in your environment you will need\nto enable it.  You can execute the following once:\n\n\techo \"autoload -U compinit; compinit\" >> ~/.zshrc\n\nTo load completions in your current shell session:\n\n\tsource <(syswarden completion zsh)\n\nTo load completions for every new session, execute once:\n\n#### Linux:\n\n\tsyswarden completion zsh > \"${fpath[1]}/_syswarden\"\n\n#### macOS:\n\n\tsyswarden completion zsh > $(brew --prefix)/share/zsh/site-functions/_syswarden\n\nYou will need to start a new shell for this setup to take effect.\n\nUsage:\n  syswarden completion zsh [flags]\n\nFlags:\n  -h, --help   help for zsh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Generate the autocompletion script for the zsh shell.\n\nIf shell completion is not already enabled in your environment you will need\nto enable it.  You can execute the following once:\n\n\techo \"autoload -U compinit; compinit\" >> ~/.zshrc\n\nTo load completions in your current shell session:\n\n\tsource <(syswarden completion zsh)\n\nTo load completions for every new session, execute once:\n\n#### Linux:\n\n\tsyswarden completion zsh > \"${fpath[1]}/_syswarden\"\n\n#### macOS:\n\n\tsyswarden completion zsh > $(brew --prefix)/share/zsh/site-functions/_syswarden\n\nYou will need to start a new shell for this setup to take effect.\n\nUsage:\n  syswarden completion zsh [flags]\n\nFlags:\n  -h, --help[=true|false]   help for zsh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden config-get",
+      "stream": "stdout",
+      "before": "Get a configuration value by key (e.g., core.firewall_backend).\nUseful for shell scripts that need to read the modular configuration.\n\nUsage:\n  syswarden config-get [key] [flags]\n\nFlags:\n  -h, --help   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Get a configuration value by key (e.g., core.firewall_backend).\nUseful for shell scripts that need to read the modular configuration.\n\nUsage:\n  syswarden config-get <key> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden config-get:0",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 0\nUsage:\n  syswarden config-get [key] [flags]\n\nFlags:\n  -h, --help   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 0\n",
+      "after": "Error: accepts 1 arg(s), received 0\nUsage:\n  syswarden config-get <key> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 0\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden config-get:2",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 2\nUsage:\n  syswarden config-get [key] [flags]\n\nFlags:\n  -h, --help   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 2\n",
+      "after": "Error: accepts 1 arg(s), received 2\nUsage:\n  syswarden config-get <key> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 2\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden config-get:3",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 3\nUsage:\n  syswarden config-get [key] [flags]\n\nFlags:\n  -h, --help   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 3\n",
+      "after": "Error: accepts 1 arg(s), received 3\nUsage:\n  syswarden config-get <key> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 3\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden config-get:4",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 4\nUsage:\n  syswarden config-get [key] [flags]\n\nFlags:\n  -h, --help   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 4\n",
+      "after": "Error: accepts 1 arg(s), received 4\nUsage:\n  syswarden config-get <key> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for config-get\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 4\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden ha-sync",
+      "stream": "stdout",
+      "before": "Forces an immediate synchronization of the local blocklist to the High Availability standby node over encrypted channels.\n\nUsage:\n  syswarden ha-sync [flags]\n\nFlags:\n  -h, --help   help for ha-sync\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Compares the local blocklist with each exact configured peer and pushes entries that the peer does not report. TLS 1.3 peer verification uses /etc/syswarden/ha-ca.pem when present and otherwise the system trust roots. CIDR peer entries authorize inbound clients only and are never dialed.\n\nUsage:\n  syswarden ha-sync [flags]\n\nFlags:\n  -h, --help[=true|false]   help for ha-sync\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden help",
+      "stream": "stdout",
+      "before": "Help provides help for any command in the application.\nSimply type syswarden help [path to command] for full details.\n\nUsage:\n  syswarden help [command] [flags]\n\nFlags:\n  -h, --help   help for help\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Help provides help for any command in the application.\nSimply type syswarden help [path to command] for full details.\n\nUsage:\n  syswarden help [command] [flags]\n\nFlags:\n  -h, --help[=true|false]   help for help\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden list",
+      "stream": "stdout",
+      "before": "Displays all custom IP registries\n\nUsage:\n  syswarden list [flags]\n\nFlags:\n  -h, --help   help for list\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Displays all custom IP registries\n\nUsage:\n  syswarden list [flags]\n\nFlags:\n  -h, --help[=true|false]   help for list\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden manual",
+      "stream": "stdout",
+      "before": "Displays the exhaustive SYSWARDEN administration manual, including CLI commands, configuration parameters, and threat intelligence options.\n\nUsage:\n  syswarden manual [flags]\n\nFlags:\n  -h, --help   help for manual\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Displays the current product-command inventory, configuration layout, exposed ports, and lifecycle warnings. Cobra help and completion utilities remain available through --help.\n\nUsage:\n  syswarden manual [flags]\n\nFlags:\n  -h, --help[=true|false]   help for manual\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden migrate-config",
+      "stream": "stdout",
+      "before": "Migrate your existing syswarden-auto.conf configuration file\nto the new modular TOML format. This creates a new directory structure\nwith separated configuration files for each domain.\n\nUsage:\n  syswarden migrate-config [flags]\n\nFlags:\n      --dry-run         Show what would be done\n  -h, --help            help for migrate-config\n  -o, --output string   Output directory\n  -s, --source string   Source config file path\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Migrate your existing syswarden-auto.conf configuration file\nto the new modular TOML format. This creates a new directory structure\nwith separated configuration files for each domain.\n\nWith --dry-run, migrated file contents are not written and the source and\ndestination filesystem are not modified.\n\nUsage:\n  syswarden migrate-config [flags]\n\nFlags:\n      --dry-run[=true|false]   Validate migration without modifying source or destination files\n  -h, --help[=true|false]      help for migrate-config\n  -o, --output string          Output directory\n  -s, --source string          Source config file path\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden revoke-ssh",
+      "stream": "stdout",
+      "before": "Revokes direct SSH bypass\n\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Remove an address from the SSH exception registry\n\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden revoke-ssh:0",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 0\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 0\n",
+      "after": "Error: accepts 1 arg(s), received 0\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 0\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden revoke-ssh:2",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 2\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 2\n",
+      "after": "Error: accepts 1 arg(s), received 2\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 2\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden revoke-ssh:3",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 3\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 3\n",
+      "after": "Error: accepts 1 arg(s), received 3\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 3\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden revoke-ssh:4",
+      "stream": "stderr",
+      "before": "Error: accepts 1 arg(s), received 4\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 4\n",
+      "after": "Error: accepts 1 arg(s), received 4\nUsage:\n  syswarden revoke-ssh <IP> [flags]\n\nFlags:\n  -h, --help[=true|false]   help for revoke-ssh\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\naccepts 1 arg(s), received 4\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden tui",
+      "stream": "stdout",
+      "before": "Launch the SYSWARDEN Enterprise Dashboard (TUI)\n\nUsage:\n  syswarden tui [flags]\n\nFlags:\n  -h, --help   help for tui\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Launch the local SYSwarden terminal dashboard\n\nUsage:\n  syswarden tui [flags]\n\nFlags:\n  -h, --help[=true|false]   help for tui\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden unblock",
+      "stream": "stdout",
+      "before": "Purges an IP from the blocklist\n\nUsage:\n  syswarden unblock <IP>... [flags]\n\nFlags:\n  -h, --help   help for unblock\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Remove addresses or CIDRs from the persistent blocklist\n\nUsage:\n  syswarden unblock <IP>... [flags]\n\nFlags:\n  -h, --help[=true|false]   help for unblock\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden unblock:0",
+      "stream": "stderr",
+      "before": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden unblock <IP>... [flags]\n\nFlags:\n  -h, --help   help for unblock\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n",
+      "after": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden unblock <IP>... [flags]\n\nFlags:\n  -h, --help[=true|false]   help for unblock\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden uninstall",
+      "stream": "stdout",
+      "before": "Completely remove SYSWARDEN from the system\n\nUsage:\n  syswarden uninstall [flags]\n\nFlags:\n  -h, --help   help for uninstall\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Removes a standalone installation after verified cleanup. Standard native packages require their package manager. An exactly attested optional RHEL package-owned profile permits runtime preparation only. RPM then removes its preserved payload. This operation does not restore every prior host setting.\n\nUsage:\n  syswarden uninstall [flags]\n\nFlags:\n  -h, --help[=true|false]   help for uninstall\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "Document the verified standalone path, standard native package authority and the narrowly attested historical RHEL runtime preparation phase."
+    },
+    {
+      "case": "help:syswarden unwhitelist",
+      "stream": "stdout",
+      "before": "Revokes global VIP access\n\nUsage:\n  syswarden unwhitelist <IP>... [flags]\n\nFlags:\n  -h, --help   help for unwhitelist\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Remove addresses or CIDRs from the persistent whitelist\n\nUsage:\n  syswarden unwhitelist <IP>... [flags]\n\nFlags:\n  -h, --help[=true|false]   help for unwhitelist\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "arity:syswarden unwhitelist:0",
+      "stream": "stderr",
+      "before": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden unwhitelist <IP>... [flags]\n\nFlags:\n  -h, --help   help for unwhitelist\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n",
+      "after": "Error: requires at least 1 arg(s), only received 0\nUsage:\n  syswarden unwhitelist <IP>... [flags]\n\nFlags:\n  -h, --help[=true|false]   help for unwhitelist\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nrequires at least 1 arg(s), only received 0\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden update-feeds",
+      "stream": "stdout",
+      "before": "Silently update Threat Intelligence feeds and reload firewall\n\nUsage:\n  syswarden update-feeds [flags]\n\nFlags:\n  -h, --help   help for update-feeds\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Refresh remote intelligence, validate embedded GeoIP data, and reapply firewall policy\n\nUsage:\n  syswarden update-feeds [flags]\n\nFlags:\n  -h, --help[=true|false]   help for update-feeds\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
+    },
+    {
+      "case": "help:syswarden whitelist-infra",
+      "stream": "stdout",
+      "before": "Auto-detects and whitelists infrastructure IPs\n\nUsage:\n  syswarden whitelist-infra [flags]\n\nFlags:\n  -h, --help   help for whitelist-infra\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "after": "Auto-detects and whitelists infrastructure IPs\n\nUsage:\n  syswarden whitelist-infra [flags]\n\nFlags:\n  -h, --help[=true|false]   help for whitelist-infra\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
+      "reason": "pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved."
     }
   ],
   "approved_cli_public_differences": [
@@ -254,7 +550,7 @@
       "field": "long",
       "reason": "Replace the inline-WAF claim with the verified product boundary.",
       "before": "SYSWARDEN v4.02.8 is a Next-Gen Host-based WAF and Security Orchestrator.",
-      "after": "SYSWARDEN is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF."
+      "after": "SYSwarden is a host firewall orchestrator and out-of-band security-log analysis toolkit; it is not an inline WAF."
     },
     {
       "path": "syswarden alerts",
@@ -289,7 +585,7 @@
       "field": "short",
       "reason": "Remove the unsupported enterprise audit claim.",
       "before": "Performs a full Enterprise SYSWARDEN Audit",
-      "after": "Run a local SYSWARDEN operational diagnostic"
+      "after": "Run a local SYSwarden operational diagnostic"
     },
     {
       "path": "syswarden block",
@@ -406,9 +702,9 @@
     {
       "path": "syswarden install",
       "field": "long",
-      "reason": "Describe inactive fresh native staging and separate explicit administrator activation without changing historical upgrade selections.",
+      "reason": "Explain the separate file and runtime reviews that standalone installation can require.",
       "before": "Executes the fully automated SYSWARDEN installation pipeline.",
-      "after": "Installs the selected firewall services and feed scheduler. Fresh packages stage an unconfigured profile without activating lists or services. SSH, CIS and OS hardening require a separate explicit configuration operation."
+      "after": "Installs the selected firewall services and feed scheduler. Fresh packages stage an inactive profile. If the standalone scheduling file is missing, review and approve its creation first, then run install again to review runtime activation. SSH, CIS and OS hardening require a separate configuration operation."
     },
     {
       "path": "syswarden manual",
@@ -557,7 +853,7 @@
       "field": "short",
       "reason": "Remove the unsupported enterprise label and state local TUI scope.",
       "before": "Launch the SYSWARDEN Enterprise Dashboard (TUI)",
-      "after": "Launch the local SYSWARDEN terminal dashboard"
+      "after": "Launch the local SYSwarden terminal dashboard"
     },
     {
       "path": "syswarden unblock",
@@ -569,16 +865,16 @@
     {
       "path": "syswarden uninstall",
       "field": "long",
-      "reason": "Explain verified standalone removal, standard native package authority and the separately attested optional RPM runtime-only first phase.",
+      "reason": "Document the verified standalone path, standard native package authority and the narrowly attested historical RHEL runtime preparation phase.",
       "before": "",
-      "after": "Removes a standalone installation after verified cleanup. Standard native packages require their package manager. An exactly attested optional RHEL package-owned profile permits runtime preparation only; RPM then removes its preserved payload. This operation does not restore every prior host setting."
+      "after": "Removes a standalone installation after verified cleanup. Standard native packages require their package manager. An exactly attested optional RHEL package-owned profile permits runtime preparation only. RPM then removes its preserved payload. This operation does not restore every prior host setting."
     },
     {
       "path": "syswarden uninstall",
       "field": "short",
       "reason": "State the destructive data and configuration scope.",
       "before": "Completely remove SYSWARDEN from the system",
-      "after": "Delete SysWarden services, rules, configuration, data, and logs"
+      "after": "Delete SYSwarden services, rules, configuration, data, and logs"
     },
     {
       "path": "syswarden unwhitelist",
@@ -783,7 +1079,7 @@
       "field": "command",
       "before": null,
       "after": "added",
-      "reason": "Add a protected SSH development command group for read-only planning and observation, plus separately approved original-configuration restoration. Forward migration and completed recovery remain unavailable."
+      "reason": "Add the protected SSH development command group for planning, observation, separately approved publication and restoration. Runtime completion requires the qualified build, independent controller exchange and exact durable evidence; platform qualification remains separate."
     },
     {
       "path": "syswarden ssh-policy plan",
@@ -914,7 +1210,7 @@
     {
       "path": "syswarden install",
       "field": "flags",
-      "reason": "Require exact explicit activation plan approval for new TOML; package hooks and no-restart cannot grant approval.",
+      "reason": "Require the digest for the operation currently being reviewed during standalone installation or runtime activation.",
       "before": [
         {
           "name": "config",
@@ -937,7 +1233,7 @@
           "name": "approve-plan",
           "type": "string",
           "default": "",
-          "usage": "exact SHA256 of the reviewed current activation plan; never implied by package installation"
+          "usage": "exact SHA-256 from the current standalone scheduling-file review or runtime activation review"
         },
         {
           "name": "config",
@@ -1021,6 +1317,349 @@
       "reason": "Add the consumed explicit TOML activation boundary before recovery or normalization, with separate approved and applied state.",
       "before": null,
       "after": "added"
+    },
+    {
+      "path": "syswarden update inactive",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose the explicit inactive Alpine preparation, separate execution review/approval and independently witnessed recovery path. These steps do not authorize protection activation."
+    },
+    {
+      "path": "syswarden update inactive apply",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose the explicit inactive Alpine preparation, separate execution review/approval and independently witnessed recovery path. These steps do not authorize protection activation."
+    },
+    {
+      "path": "syswarden update inactive prepare",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose the explicit inactive Alpine preparation, separate execution review/approval and independently witnessed recovery path. These steps do not authorize protection activation."
+    },
+    {
+      "path": "syswarden update inactive recover",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose the explicit inactive Alpine preparation, separate execution review/approval and independently witnessed recovery path. These steps do not authorize protection activation."
+    },
+    {
+      "path": "syswarden update inactive review",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose the explicit inactive Alpine preparation, separate execution review/approval and independently witnessed recovery path. These steps do not authorize protection activation."
+    },
+    {
+      "path": "syswarden ssh-policy activate",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose separately approved SSH publication with the exact qualified build, original plan, private independent controller exchange and causal consumption checks. Missing or interrupted evidence preserves recovery requirements; this does not qualify all native platforms."
+    },
+    {
+      "path": "syswarden ssh-policy restore-accepted",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose separately approved original SSH restoration with independent fresh access, consumed-policy verification and exact durable terminal acceptance. Uncertain or interrupted state remains recovery-required; no file-only or reload-only success is accepted."
+    },
+    {
+      "path": "syswarden update active",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose separately reviewed active Alpine payload replacement while retaining the original running protection. Candidate runtime activation remains pending; no service restart is authorized."
+    },
+    {
+      "path": "syswarden update active apply",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Execute only the exact reviewed active Alpine native payload transaction under retained custody and independent closure; candidate runtime activation remains pending."
+    },
+    {
+      "path": "syswarden update active prepare",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Authenticate and retain an active Alpine candidate proposal without executing the package manager. Exact local bundles have no network fallback."
+    },
+    {
+      "path": "syswarden update active recover",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Review and optionally close only an independently witnessed successful active Alpine native result using a separate recovery digest, without replaying APK or activating the candidate."
+    },
+    {
+      "path": "syswarden update active review",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Bind retained Alpine preparation to a separate execution digest and original runtime-preservation observation without executing the package manager."
+    },
+    {
+      "path": "syswarden update native",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Expose separately reviewed same-identity DEB payload coordination with explicit active or inactive mode, exact authenticated source and candidate archives, and preserved administrator protection. Online RPM execution is blocked. The rpm-rescue subcommand has separate stopped-target and cold-return approvals. Native admission and platform qualification remain distinct."
+    },
+    {
+      "path": "syswarden update native apply",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Execute only the exact reviewed same-identity native payload transaction with authenticated hooks and independent closure; do not authorize candidate runtime activation."
+    },
+    {
+      "path": "syswarden update native prepare",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Retain the authenticated source and candidate proposal for an explicit runtime mode without native package dispatch, dependency resolution or network fallback."
+    },
+    {
+      "path": "syswarden update native recover",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Require a separate exact recovery review to close an independently witnessed successful native result. Never replay the package manager or treat interrupted unknown execution as success."
+    },
+    {
+      "path": "syswarden update native review",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Bind exact retained source preparation and current preservation evidence to a separate native execution proposal without executing a package transaction."
+    },
+    {
+      "path": "syswarden update native rpm-rescue",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Group the stopped-target RPM rescue commands and their separate approval stages."
+    },
+    {
+      "path": "syswarden update native rpm-rescue prepare",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Record a read-only review of the running machine, the installed base RPM, the signed candidate and the two planned reboots."
+    },
+    {
+      "path": "syswarden update native rpm-rescue verify-scope",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Verify the independently approved review on the stopped target during the rescue boot. This command grants no DNF execution authority."
+    },
+    {
+      "path": "syswarden config recover-cron",
+      "field": "command",
+      "reason": "Expose exact-plan recovery of an interrupted owned scheduling transaction, preserving unrelated schedules and granting no policy activation or service restart authority.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden ssh-policy inspect-restoration-exchange",
+      "field": "command",
+      "reason": "Expose read-only inspection of an append-only restoration exchange recovery generation for separate approval, preserving earlier records and requiring fresh authenticated access for acceptance.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden ssh-policy recover-boot-target",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Witness an interrupted V3 restoration while its original runtime is live and independently approve its target following a distinct boot."
+    },
+    {
+      "path": "syswarden ssh-policy recover-retirement",
+      "field": "command",
+      "reason": "Expose exact-plan recovery of an existing interrupted private SSH archive relocation without reload, authentication or current access acceptance.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden repair",
+      "field": "command",
+      "reason": "Expose bounded native package repair as a separate command group; it does not reset lifecycle state or authorize activation.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden repair native",
+      "field": "command",
+      "reason": "Restrict DEB reinstall to the authenticated original archive of one completed signed update. Preserve original runtime, administrator policy and existing activation authority; refuse fresh origins, changed payload and partly configured packages.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden repair native prepare",
+      "field": "command",
+      "reason": "Require an explicit active or inactive original-runtime policy and exact completed update digest. Retain a preparation without executing a package transaction or accepting replacement inputs.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden repair native review",
+      "field": "command",
+      "reason": "Reobserve the retained preparation and original protected state, then issue a distinct execution proposal digest without performing a package transaction.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden repair native apply",
+      "field": "command",
+      "reason": "Require the exact independently reviewed execution digest for the original-archive reinstall. Preserve original runtime and protection with four authenticated native callbacks and terminal closure.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden repair native recover",
+      "field": "command",
+      "reason": "Inspect interrupted repair closure without replaying the package manager. Mutation requires a separate exact recovery review approval and refuses uncertain native effects.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden",
+      "field": "short",
+      "before": "SYSWARDEN Security Orchestrator",
+      "after": "SYSwarden Security Orchestrator",
+      "reason": "Adopt the SYSwarden display name without changing command behavior."
+    },
+    {
+      "path": "syswarden install",
+      "field": "short",
+      "before": "Install SYSWARDEN and configure security modules",
+      "after": "Install SYSwarden and configure security modules",
+      "reason": "Adopt the SYSwarden display name without changing command behavior."
+    },
+    {
+      "path": "syswarden recover-removal apk",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Inspect the retained package removal records. The two preparation subcommands review and finish a bounded interrupted preparation after reboot."
+    },
+    {
+      "path": "syswarden recover-removal apk inspect-preparation",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Review the original intent or terminal commit by digest on this boot. Only a recoverable terminal commit yields an approval for completion."
+    },
+    {
+      "path": "syswarden recover-removal apk finish-preparation",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Finish a terminal preparation with the retained commit digest and the separate approval from this boot. The package and private archive stay in place."
+    },
+    {
+      "path": "syswarden prepare-apk-removal",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Review and separately approve preparation of a signed inactive APK on the supported deployment. The package stays installed."
+    },
+    {
+      "path": "syswarden prepare-apk-removal apply",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Approve the exact plan to fence the product images, observe the original native hook, restore executable modes and stop before erasing the package."
+    },
+    {
+      "path": "syswarden prepare-apk-removal assess",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Inspect the signed inputs and stopped processes and retain the private source backup for a separate preparation plan."
+    },
+    {
+      "path": "syswarden recover-removal apk finish-hook-directory",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Review the original enrolled hook directory after native deregistration and approve release of its inert marker using the retained CLI."
+    },
+    {
+      "path": "syswarden recover-removal archive-apk-removal-barrier",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Allow the original retained CLI to archive one authenticated removal barrier after APK deregistration, preserving reviewed directories and requiring a separately approved plan."
+    },
+    {
+      "path": "syswarden install native-apk",
+      "field": "command",
+      "reason": "Install the exact signed first APK and complete its managed recovery hook. Resume requires a recorded successful native transaction.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden install native-deb",
+      "field": "command",
+      "reason": "Run a fresh dpkg installation from the signed bundle and retain its origin. After reboot, review and approve completion of a witnessed successful transaction.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden recover-removal deb",
+      "field": "command",
+      "reason": "Group recovery operations for an interrupted Debian removal with retained original evidence.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden recover-removal deb finish",
+      "field": "command",
+      "reason": "Review the retained Debian removal evidence with an independently trusted original CLI and apply the current review with its exact approval digest.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden recover-removal deb historical-config",
+      "field": "command",
+      "reason": "Review four generated v4.10.4 modules against two verified backups, then preserve the original operator files while archiving only the approved module generations.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden verify-deb",
+      "field": "command",
+      "reason": "Allow an independently trusted CLI to identify the exact sealed Debian archive before a separate package-manager invocation.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden update native rpm-rescue apply",
+      "field": "command",
+      "reason": "Require both approvals for the stopped DNF transaction.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden update native rpm-rescue verify-return",
+      "field": "command",
+      "reason": "Verify a fresh ordinary boot and explicitly record the exact original stopped receipt when requested.",
+      "before": null,
+      "after": "added"
+    },
+    {
+      "path": "syswarden recover-removal archive-apk-source-directories",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Review and archive the three empty installer-created directories using the original retained CLI, independently authenticated creation evidence, two verified installation backups and a separate operator approval."
     }
   ],
   "package_platform_contract": {
@@ -1085,59 +1724,13 @@
   },
   "public_report_contract": {
     "path": "docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md",
-    "required_phrases": [
-      "## Post-publication record",
-      "| State | Public, stable and qualified |",
-      "| Published | 2026-08-27T08:51:29Z |",
-      "| Qualified commit | `cdd66600a1505bae1f1e754dea096ee71e9cee82` |",
-      "| Tag | Verified SSH-signed annotated `{stable_public_version}` tag |",
-      "| Public asset inventory | 10 exact assets |",
-      "| Protected qualification | Run `33051943140`, success |",
-      "| Tag-scoped package gate | Run `33054742004`, success |",
-      "| Tag-scoped Plumber gate | Run `33054742031`, success |",
-      "| Tag-scoped security gate | Run `33054742070`, success |",
-      "| Protected publisher | Run `33055618733`, success |",
-      "The `NO-GO` decision and candidate wording retained below are the historical pre-publication contract.",
-      "| Candidate | {stable_public_version} |",
-      "| Distribution boundary | Linux packages only |",
-      "| Public package count | 3 |",
-      "| Public release asset count | 10 |",
-      "| Decision | NO-GO until protected qualification passes on the exact merged SHA |",
-      "The epoch and both digests are opaque, case-sensitive strings for the integrator.",
-      "The integrator does not recalculate the digests and does not reimplement SysWarden canonicalization.",
-      "`X-SysWarden-HA-Fence-Condition`",
-      "A one-hour absence window is supporting evidence only.",
-      "The current modular format is `schema_version = 1`.",
-      "When `schema_version` is absent, both loaders treat the configuration as historical input.",
-      "`syswarden config validate --path /etc/syswarden/config` performs descriptor-rooted reads and is non-mutating.",
-      "unknown and deprecated keys are returned as sorted diagnostics",
-      "`syswarden config migrate --dry-run` performs zero source or destination writes",
-      "`syswarden migrate-config` remains a compatibility alias",
-      "`network.saas.allow_monitors`. It takes precedence over the deprecated",
-      "absence of both settings means false.",
-      "published as one lock-coordinated atomic pair with an SHA-256 pair manifest",
-      "`syswarden whitelist <IP-or-CIDR> --port <PORT>` limits an entry to that TCP service",
-      "Every SSH exception is rendered only for the effective SSH port.",
-      "candidate nftables application fails closed",
-      "## Firewall backend selection and compatibility",
-      "SysWarden {stable_public_version} uses nftables as its single authoritative Linux policy engine.",
-      "Fresh configurations default to `core.firewall_backend = \"keep\"`",
-      "The `nftables` value is a validation-only assertion.",
-      "The `iptables` value remains parseable for configuration compatibility",
-      "does not qualify active firewalld, active UFW, iptables services or automatic service migration",
-      "## Optional RHEL-compatible image staging extension",
-      "It is not invoked by the normal build, package installation, update or reload workflows.",
-      "This extension stages an image filesystem only. It does not establish runtime readiness",
-      "The core opens them descriptor-relative without following links and revalidates the file identity and type after every rotation",
-      "operators must keep every parent directory protected against untrusted replacement",
-      "Rsyslog strings and WireGuard values are validated and encoded for their destination grammars",
-      "SSH/HA port separation while WireGuard is enabled.",
-      "Written partner freeze confirmation was received on 20 August 2026",
-      "The bounded LOT 2S scope targets closure of H1 through H5",
-      "The self-hosted native qualification job has no release-signing environment",
-      "The remote qualification environment must require exactly one owner review",
-      "The {stable_public_version} candidate remains NO-GO"
-    ],
+    "historical_reference": {
+      "mode": "historical-original-source",
+      "source_commit": "1ac30f02b8ace476488cf122bd3010d370ea7106",
+      "path": "docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md",
+      "sha256": "812e0e82ea328bc416fdf9659cfd98c453ed01bdf6d5f11c07471d16c10a2c13",
+      "url": "https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md"
+    },
     "expected_assets": [
       "syswarden_4.03.3_amd64.deb",
       "syswarden-4.03.3-1.x86_64.rpm",
@@ -1149,11 +1742,6 @@
       "plumber-report.zip",
       "syswarden-update-manifest-v1.json",
       "syswarden-update-manifest-v1.json.sig"
-    ],
-    "forbidden_phrases": [
-      "/home/",
-      "@gmail.",
-      "@proton."
     ]
   },
   "active_surface_contract": {
@@ -1161,12 +1749,11 @@
       "README.md",
       "changelog.md",
       "docs/maintainers/LOCAL_RELEASE_PREFLIGHT.md",
-      "docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md",
       "assets/syswarden_hero.svg",
       "assets/syswarden_architecture.svg",
+      "docs/maintainers/HISTORICAL_RELEASE_VERIFICATION.md",
       "extensions/rhel-image/README.md"
     ],
-    "report_directory": "docs/reports",
     "archive_pointer": "Archived pre-v4.03.0 changelog SHA-256: a6ebcab7a81769c52147be710622995779cedf9523270cf08cf03e275501cde5",
     "public_asset_count": 10,
     "package_count": 3
@@ -1228,14 +1815,14 @@
       "literal": "Short: \"Create a verified canonical HA fence manifest\""
     },
     {
-      "id": "cli-config-schema-v1",
+      "id": "cli-config-schema-v2",
       "path": "src/core/syswarden-cli/config/modular.go",
-      "literal": "const CurrentSchemaVersion = 1"
+      "literal": "const CurrentSchemaVersion = 2"
     },
     {
-      "id": "core-config-schema-v1",
+      "id": "core-config-schema-v2",
       "path": "src/core/syswarden-core/config/config.go",
-      "literal": "const CurrentSchemaVersion = 1"
+      "literal": "const CurrentSchemaVersion = 2"
     },
     {
       "id": "config-validate-read-only",
@@ -1323,9 +1910,24 @@
       "literal": "integrations.ha.peer_port must not equal core.ssh_port while WireGuard is enabled"
     },
     {
+      "id": "updater-embedded-release-keys",
+      "path": "src/core/syswarden-cli/pkg/system/upgrade_manifest.go",
+      "literal": "return config.DecodeReleaseTrustRoots(embeddedReleaseTrustRoots)"
+    },
+    {
+      "id": "updater-manifest-key-selection",
+      "path": "src/core/syswarden-cli/pkg/system/upgrade_manifest.go",
+      "literal": "publicKey, ok := trustedKeys[manifest.KeyID]\n\tif !ok {\n\t\treturn nil, fmt.Errorf(\"manifest key ID %q is not trusted\", manifest.KeyID)\n\t}"
+    },
+    {
       "id": "updater-signature",
       "path": "src/core/syswarden-cli/pkg/system/upgrade_manifest.go",
-      "literal": "ed25519.Verify(publicKey, manifestBytes, signature)"
+      "literal": "if err := config.VerifyNativeReleaseSignature(manifestBytes, signatureBytes, publicKey); err != nil {\n\t\treturn nil, err\n\t}"
+    },
+    {
+      "id": "updater-ed25519-verification",
+      "path": "src/core/syswarden-cli/config/native_release_signature.go",
+      "literal": "sig, err := parseCanonicalSignature(detached)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif !ed25519.Verify(key, manifest, sig) {\n\t\treturn errors.New(\"Ed25519 manifest signature is invalid\")\n\t}"
     },
     {
       "id": "release-versioned-unsigned-package-inventory",

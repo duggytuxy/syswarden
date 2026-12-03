@@ -38,21 +38,24 @@ func (binding *nativeActivationBinding) OriginalRuntime() nativeActivationRuntim
 }
 
 type nativeActivationBindingPlan struct {
-	Schema                  string                          `json:"schema"`
-	PackageName             string                          `json:"package_name"`
-	Format                  string                          `json:"format"`
-	Installer               string                          `json:"installer"`
-	CandidateVersion        string                          `json:"candidate_version"`
-	Artifact                updateArtifact                  `json:"artifact"`
-	ManifestSHA256          string                          `json:"manifest_sha256"`
-	SignatureSHA256         string                          `json:"signature_sha256"`
-	Capability              NativeActivationCandidateReview `json:"capability"`
-	InstalledVersion        string                          `json:"installed_version"`
-	Installed               nativeActivationRuntimeSnapshot `json:"installed_runtime"`
-	RuntimePolicy           apkTransitionPolicyBinding      `json:"runtime_policy"`
-	HostObservationSHA256   string                          `json:"host_observation_sha256"`
-	SourcePublicationSHA256 string                          `json:"source_publication_sha256,omitempty"`
-	Offline                 bool                            `json:"offline"`
+	HistoricalSource         *apkHistoricalSourceRecord      `json:"historical_source,omitempty"`
+	Schema                   string                          `json:"schema"`
+	PackageName              string                          `json:"package_name"`
+	Format                   string                          `json:"format"`
+	Installer                string                          `json:"installer"`
+	CandidateVersion         string                          `json:"candidate_version"`
+	Artifact                 updateArtifact                  `json:"artifact"`
+	ManifestSHA256           string                          `json:"manifest_sha256"`
+	SignatureSHA256          string                          `json:"signature_sha256"`
+	Capability               NativeActivationCandidateReview `json:"capability"`
+	InstalledVersion         string                          `json:"installed_version"`
+	Installed                nativeActivationRuntimeSnapshot `json:"installed_runtime"`
+	RuntimePolicy            apkTransitionPolicyBinding      `json:"runtime_policy"`
+	HostObservationSHA256    string                          `json:"host_observation_sha256"`
+	ActiveProtection         *nativeActiveProtection         `json:"active_protection,omitempty"`
+	RuntimeActivationPending bool                            `json:"runtime_activation_pending,omitempty"`
+	SourcePublicationSHA256  string                          `json:"source_publication_sha256,omitempty"`
+	Offline                  bool                            `json:"offline"`
 }
 
 type nativeActivationRuntimeFile struct {
@@ -67,10 +70,11 @@ type nativeActivationRuntimeSnapshot struct {
 }
 
 type nativeActivationPolicyObservation struct {
-	binding      apkTransitionPolicyBinding
-	hostSHA256   string
-	revalidate   func(context.Context) error
-	verifyPolicy func(context.Context) error
+	activeProtection *nativeActiveProtection
+	binding          apkTransitionPolicyBinding
+	hostSHA256       string
+	revalidate       func(context.Context) error
+	verifyPolicy     func(context.Context) error
 }
 
 type nativeActivationBindingServices struct {
@@ -177,7 +181,7 @@ func captureNativeActivationRuntimeWith(ctx context.Context, directory string, u
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		root, file, identity, err := openInstalledQualificationBinary(filepath.Join(directory, name), uid)
+		root, file, identity, err := openInstalledQualificationBinaryWithHistorical(ctx, filepath.Join(directory, name), uid)
 		if err != nil {
 			return result, err
 		}
@@ -204,7 +208,10 @@ func captureNativeActivationRuntimeWith(ctx context.Context, directory string, u
 		if !ok {
 			return result, errors.New("native runtime executable identity is unavailable")
 		}
-		captured := nativeActivationRuntimeFile{apkTransitionStat(status), hex.EncodeToString(identity.digest[:])}
+		captured, err := normalizeHistoricalNativeObservation(ctx, filepath.Join(directory, name), nativeActivationRuntimeFile{apkTransitionStat(status), hex.EncodeToString(identity.digest[:])})
+		if err != nil {
+			return result, err
+		}
 		if index == 0 {
 			result.CLI = captured
 		} else {
@@ -321,6 +328,16 @@ func captureNativeActivationBindingWith(ctx context.Context, candidate authentic
 	if !validSHA256(runtime.Core.SHA256) || runtime.CLI.SHA256 != installed.cliSHA256 || !validSHA256(installed.cliSHA256) {
 		return nil, errors.New("native installed CLI and core identity is incomplete or inconsistent")
 	}
+	if candidate.historicalSource != nil {
+		if err := candidate.historicalSource.Revalidate(ctx, true); err != nil {
+			return nil, err
+		}
+		original := nativeActivationBindingPlan{PackageName: candidate.target.packageName, InstalledVersion: installed.version, Installed: runtime, HistoricalSource: &candidate.historicalSource.record}
+		ctx, err = withNativeInactiveHistorical(ctx, "/", original)
+		if err != nil {
+			return nil, err
+		}
+	}
 	policy, err := services.policy(ctx)
 	if err != nil {
 		return nil, err
@@ -329,18 +346,42 @@ func captureNativeActivationBindingWith(ctx context.Context, candidate authentic
 		return nil, errors.New("native activation policy and host binding is incomplete")
 	}
 	var sourcePublication NativeActivationCandidate
-	if policy.binding.inactive() {
-		if candidate.target.format != packageFormatAPK || !capability.publicationExclusion() || services.publication == nil {
+	var historical *apkHistoricalSourceRecord
+	if policy.binding.preservation() {
+		if candidate.target.format != packageFormatAPK || !capability.publicationExclusion() || services.publication == nil && candidate.historicalSource == nil {
 			return nil, errors.New("inactive native preservation requires both publication capabilities and the APK coordinator")
 		}
-		sourcePublication, err = services.publication(ctx)
-		if err != nil || !sourcePublication.publicationExclusion() || sourcePublication.Review().CLISHA256 != runtime.CLI.SHA256 || sourcePublication.Review().CoreSHA256 != runtime.Core.SHA256 {
-			return nil, errors.Join(errors.New("inactive source publication capability differs from original runtime"), err)
+		if candidate.historicalSource != nil {
+			if err := candidate.historicalSource.Revalidate(ctx, true); err != nil {
+				return nil, err
+			}
+			copied := candidate.historicalSource.record
+			historical = &copied
+		} else {
+			sourcePublication, err = services.publication(ctx)
+			if err != nil || !sourcePublication.publicationExclusion() || sourcePublication.Review().CLISHA256 != runtime.CLI.SHA256 || sourcePublication.Review().CoreSHA256 != runtime.Core.SHA256 {
+				return nil, errors.Join(errors.New("inactive source publication capability differs from original runtime"), err)
+			}
 		}
 	}
 	plan := nativeActivationBindingPlan{Schema: policy.binding.effectSchema(), PackageName: candidate.target.packageName, Format: candidate.target.format, Installer: candidate.target.installer, CandidateVersion: candidate.version, Artifact: artifact, ManifestSHA256: apkTransitionDigest(candidate.manifest), SignatureSHA256: apkTransitionDigest(candidate.signature), Capability: review, InstalledVersion: installed.version, Installed: runtime, RuntimePolicy: policy.binding, HostObservationSHA256: policy.hostSHA256, Offline: candidate.offline}
-	if policy.binding.inactive() {
-		plan.SourcePublicationSHA256 = sourcePublication.SHA256()
+	if policy.binding.preservation() {
+		if historical != nil {
+			plan.HistoricalSource = historical
+			if !historical.valid(plan) {
+				return nil, errors.New("historical APK source proof differs from original runtime")
+			}
+		} else {
+			plan.SourcePublicationSHA256 = sourcePublication.SHA256()
+		}
+	}
+	if policy.binding.activePreservation() {
+		if !policy.activeProtection.valid() || policy.activeProtection.Core.Executable != runtime.Core {
+			return nil, errors.New("active preservation source daemon differs from the original installed core")
+		}
+		copy := *policy.activeProtection
+		plan.ActiveProtection = &copy
+		plan.RuntimeActivationPending = true
 	}
 	raw, err := json.Marshal(plan)
 	if err != nil {
@@ -373,7 +414,11 @@ func captureNativeActivationBindingWith(ctx context.Context, candidate authentic
 		if currentRuntime != runtime {
 			return errors.New("native installed executable bytes or identity changed after review")
 		}
-		if policy.binding.inactive() {
+		if historical != nil {
+			if err := candidate.historicalSource.Revalidate(check, true); err != nil {
+				return err
+			}
+		} else if policy.binding.preservation() {
 			currentPublication, err := services.publication(check)
 			if err != nil || currentPublication != sourcePublication {
 				return errors.Join(errors.New("inactive source publication capability changed after review"), err)

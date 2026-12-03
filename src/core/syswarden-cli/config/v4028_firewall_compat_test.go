@@ -72,6 +72,9 @@ profile_name = "compatibility-test"
 		if err := os.WriteFile(path, []byte(content), 0640); err != nil { // #nosec G306 -- private fixture must reproduce the deployed root-group-readable 0640 contract
 			t.Fatal(err)
 		}
+		if err := os.Chmod(path, 0640); err != nil { // #nosec G302 -- set the exact private fixture mode independently of the caller umask
+			t.Fatal(err)
+		}
 	}
 	return configDir
 }

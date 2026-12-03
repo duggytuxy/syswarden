@@ -53,7 +53,7 @@ func TestWireGuardPolicyTransitionStopsDirectLifecycleBeforeMutation(t *testing.
 	for name, run := range map[string]func() error{
 		"install":        func() error { return installCmd.RunE(installCmd, nil) },
 		"reload":         func() error { return reloadCmd.RunE(reloadCmd, nil) },
-		"shared-removal": prepareVerifiedFirewallRemoval,
+		"shared-removal": func() error { return prepareVerifiedFirewallRemoval(t.Context(), false) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := run(); !errors.Is(err, failure) {
@@ -64,6 +64,7 @@ func TestWireGuardPolicyTransitionStopsDirectLifecycleBeforeMutation(t *testing.
 }
 
 func TestWireGuardPolicyTransitionStopsRemovalRecoveryApplyOnly(t *testing.T) {
+	withoutCompetingNativeRemovalDebt(t)
 	old := preflightWireGuardPolicyTransition
 	t.Cleanup(func() { preflightWireGuardPolicyTransition = old })
 	failure := errors.New("pending policy debt")

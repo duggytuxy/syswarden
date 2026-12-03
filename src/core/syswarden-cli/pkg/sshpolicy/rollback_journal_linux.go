@@ -132,8 +132,8 @@ func matchSSHRecordedRollback(journal *sshJournal, prepared sshPreparation, star
 	gap := false
 	var pending *sshPublicationRecord
 	for step := 1; step <= 2; step++ {
-		intent, intentErr := journal.readSSHPhase(phaseName(step, false), step, false, prepared, start.Prepared)
-		complete, completeErr := journal.readSSHPhase(phaseName(step, true), step, true, prepared, start.Prepared)
+		intent, intentErr := journal.readSSHPhaseWithSelection(phaseName(step, false), step, false, prepared, start.Prepared, start.Before.SelectionGeneration)
+		complete, completeErr := journal.readSSHPhaseWithSelection(phaseName(step, true), step, true, prepared, start.Prepared, start.Before.SelectionGeneration)
 		if errors.Is(intentErr, unix.ENOENT) {
 			if !errors.Is(completeErr, unix.ENOENT) {
 				return position, previous, ErrInventoryChanged

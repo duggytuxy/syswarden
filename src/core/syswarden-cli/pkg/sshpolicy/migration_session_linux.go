@@ -11,14 +11,16 @@ import (
 )
 
 // This internal coordinator retains the original live process across publication
-// and one reload attempt. No CLI or installer activates it until access, recovery
-// completion and native lifecycle qualification are integrated.
+// and one reload attempt. The explicit qualified CLI coordinator adds access
+// and terminal recovery acceptance. No installer invokes this session.
 type sshMigrationResult struct {
-	Transaction      string
-	Published        bool
-	IntentDurable    bool
-	RequestReturned  bool
-	RecoveryRequired bool
+	Transaction        string
+	Published          bool
+	IntentDurable      bool
+	RequestReturned    bool
+	RecoveryRequired   bool
+	ObservationSHA256  string
+	ObservationDurable bool
 }
 
 type sshMigrationSession struct {
@@ -47,12 +49,13 @@ func openSSHMigrationSession(ctx context.Context, plan, enrollment string) (_ *s
 	}
 	var daemon *pinnedSSHD
 	var authority *sshAccessAuthority
+	var parserCustody *sshConfigurationCustody
 	closeAll := func() error {
 		var daemonErr error
 		if daemon != nil {
 			daemonErr = daemon.file.Close()
 		}
-		return errors.Join(authority.Close(), daemonErr, root.Close())
+		return errors.Join(parserCustody.Close(), authority.Close(), daemonErr, root.Close())
 	}
 	defer func() {
 		if err != nil {
@@ -67,9 +70,15 @@ func openSSHMigrationSession(ctx context.Context, plan, enrollment string) (_ *s
 	if err != nil {
 		return nil, err
 	}
+	parserCustody, err = pinSSHHelperCustody(ctx, root, 0, map[string]sshHeldHelper{daemon.parent + "/sshd": {daemon.state, daemon.digest}})
+	if err != nil {
+		return nil, err
+	}
 	deps := sshTransactionDependencies{
 		parserDigest: daemon.digest, run: daemon.run,
-		checkParser: func() error { return daemon.recheck(root, 0) },
+		checkParser: func() error {
+			return recheckSSHPinnedHelper(root, 0, daemon.parent+"/sshd", daemon.file, daemon.state, parserCustody)
+		},
 		resolveLabel: func(ctx context.Context, inventory inventorySnapshot) (*sshTargetLabel, error) {
 			return resolveSSHTargetLabel(ctx, root, 0, inventory)
 		},
@@ -170,5 +179,6 @@ func runSSHMigrationSession(ctx context.Context, approved, enrollment string,
 			return lease, nil
 		})
 	result.IntentDurable, result.RequestReturned = activation.IntentDurable, activation.RequestReturned
+	result.ObservationSHA256, result.ObservationDurable = activation.ObservationSHA256, activation.ObservationDurable
 	return result, err
 }

@@ -57,7 +57,18 @@ func TestRecoverRemovalRequiresExplicitSelectionAndReviewedDigest(t *testing.T) 
 	}
 }
 
+// Select the clean native baseline for tests of subsequent historical removal
+// gates. Separate tests inject real refusal outcomes for both native debt readers.
+func withoutCompetingNativeRemovalDebt(t *testing.T) {
+	t.Helper()
+	apk, native := verifyAPKRemovalDebtHook, verifyNativeUpdateDebtHook
+	t.Cleanup(func() { verifyAPKRemovalDebtHook, verifyNativeUpdateDebtHook = apk, native })
+	verifyAPKRemovalDebtHook = func(context.Context) error { return nil }
+	verifyNativeUpdateDebtHook = func(context.Context) error { return nil }
+}
+
 func TestRecoverRemovalSkipsConfigurationAndFirewallMutationDuringPreparation(t *testing.T) {
+	withoutCompetingNativeRemovalDebt(t)
 	oldInit, oldRecovery := initConfigHook, recoverPendingFirewallTransactionHook
 	t.Cleanup(func() { initConfigHook, recoverPendingFirewallTransactionHook = oldInit, oldRecovery })
 	initConfigHook = func() { t.Fatal("recovery normalized configuration before inspection") }

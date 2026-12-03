@@ -128,7 +128,7 @@ func TestNativeActivationCandidateRejectsUnsafeOrUnboundPayload(t *testing.T) {
 				case "aliased-core":
 					entries[1].name = "opt/syswarden/bin/../bin/syswarden-core"
 				case "unknown-contract":
-					entries[2].payload = bytes.ReplaceAll(entries[2].payload, []byte("approval-v1"), []byte("approval-v9"))
+					entries[2].payload = bytes.ReplaceAll(entries[2].payload, []byte("approval-v2"), []byte("approval-v9"))
 				case "noncanonical":
 					entries[2].payload = append([]byte(" "), entries[2].payload...)
 				case "extra-field":

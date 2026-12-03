@@ -3,7 +3,7 @@
 Status: inactive v5 read-model integration for #224, #233 and #315. Stable
 remains v4.10.4. This component connects [selected fleet state](FLEET_STATE.md)
 to the existing [node percentage population](NODE_RATE_POPULATION.md). It does
-not authenticate enrollment, render a dashboard or establish final v5.00.0 IVVQ.
+not authenticate enrollment, render a dashboard or establish final v5.00.0 IVV.
 
 ## Bind the selection before calculating
 
@@ -88,7 +88,7 @@ foreign members, invalid exclusions, conflicts, replay after source changes,
 empty selections and unchanged percentage arithmetic. Local 500-node scenarios
 retain missing members, deduplicate decisions, verify independent group rates
 and preserve unknown states during a complete assessment outage. They use
-existing resources and establish neither deployed capacity nor native IVVQ.
+existing resources and establish neither deployed capacity nor native IVV.
 
 Existing catalog definitions, population schema, rate codec and source golden
 bytes remain unchanged. Producer attestation, field RBAC, UI and exports,

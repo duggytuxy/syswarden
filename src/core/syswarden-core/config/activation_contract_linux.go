@@ -23,6 +23,7 @@ import (
 )
 
 const activationApprovalSchema = "syswarden-activation-approval-v1"
+const activationExecutableApprovalSchema = "syswarden-activation-approval-v2"
 const activationAppliedSchema = "syswarden-activation-applied-v1"
 const activationSourceContract = "syswarden-toml-source-v1"
 const activationEnvironmentContract = "toml-only-reject-modular-environment-v1"
@@ -66,7 +67,17 @@ type activationInput struct {
 	File activationFileIdentity `json:"file"`
 }
 
+type LegacyCompletionDecision struct {
+	Disposition      string
+	GenerationSHA256 string `json:",omitempty"`
+	StateSHA256      string `json:",omitempty"`
+	DirectorySHA256  string `json:",omitempty"`
+	MovedSHA256      string `json:",omitempty"`
+	OwnershipSHA256  string `json:",omitempty"`
+}
+
 type activationApprovalRecord struct {
+	CoreExecutableSHA256   string                      `json:"core_executable_sha256,omitempty"`
 	Schema                 string                      `json:"schema"`
 	SourceContract         string                      `json:"source_contract"`
 	Environment            string                      `json:"environment"`
@@ -80,6 +91,52 @@ type activationApprovalRecord struct {
 	PreviousApprovalSHA256 string                      `json:"previous_approval_sha256"`
 	RetainedAppliedSHA256  string                      `json:"retained_applied_sha256"`
 	Operation              string                      `json:"operation"`
+	LegacyCompletionPlan   json.RawMessage             `json:"legacy_completion_plan,omitempty"`
+}
+
+// The retention grant is a projection of the exact command plan. Decode its
+// entire wire shape so duplicate or unknown fields cannot produce a second
+// interpretation of the operator-approved digest.
+type activationRetentionPlan struct {
+	CoreExecutableSHA256   string
+	Schema                 string
+	Operation              string
+	NoRestart              bool
+	PolicySHA256           string
+	PreviousApprovalSHA256 string
+	HostSHA256             string
+	ObservationSHA256      string
+	SSHConnectionSHA256    string
+	SSHClientSHA256        string
+	ModulePlan             []string
+	Effects                []struct{ Area, Detail string }
+	HostSummary            []string
+	LegacyCompletion       *LegacyCompletionDecision `json:",omitempty"`
+}
+
+func retainedCompletionDecision(record *activationApprovalRecord) (LegacyCompletionDecision, error) {
+	var plan activationRetentionPlan
+	raw := record.LegacyCompletionPlan
+	if len(raw) == 0 || len(raw) > maximumActivationRecordBytes || record.Schema != activationExecutableApprovalSchema ||
+		record.Operation != "install" || activationDigest(raw) != record.PlanSHA256 || json.Unmarshal(raw, &plan) != nil ||
+		plan.Schema != "syswarden-command-activation-plan-v2" || plan.Operation != record.Operation ||
+		plan.CoreExecutableSHA256 != record.CoreExecutableSHA256 || plan.PolicySHA256 != record.PolicySHA256 ||
+		plan.HostSHA256 != record.HostSHA256 || plan.PreviousApprovalSHA256 != record.PreviousApprovalSHA256 ||
+		!activationHex(plan.ObservationSHA256) || !activationHex(plan.SSHConnectionSHA256) || !activationHex(plan.SSHClientSHA256) ||
+		plan.LegacyCompletion == nil {
+		return LegacyCompletionDecision{}, errors.New("completion retention is missing its exact reviewed install plan")
+	}
+	canonical, err := json.Marshal(plan)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		return LegacyCompletionDecision{}, errors.New("completion retention plan has an unsupported wire representation")
+	}
+	decision := *plan.LegacyCompletion
+	if decision.Disposition != "retain-operator" || !activationHex(decision.GenerationSHA256) ||
+		!activationHex(decision.DirectorySHA256) || !activationHex(decision.OwnershipSHA256) ||
+		decision.MovedSHA256 != "" || decision.StateSHA256 != "" {
+		return LegacyCompletionDecision{}, errors.New("completion retention lacks the reviewed file, directory or independent ownership")
+	}
+	return decision, nil
 }
 
 type activationAppliedRecord struct {
@@ -189,13 +246,21 @@ func activationHostDigest(root string, configRoot, modules activationDirectoryId
 }
 
 func validateActivationRecord(record *activationApprovalRecord, uid uint32) error {
-	if record == nil || record.Schema != activationApprovalSchema || record.SourceContract != activationSourceContract ||
+	if record == nil || (record.Schema != activationApprovalSchema && record.Schema != activationExecutableApprovalSchema) || record.SourceContract != activationSourceContract ||
 		record.Environment != activationEnvironmentContract || !filepath.IsAbs(record.Root) || filepath.Clean(record.Root) != record.Root ||
 		!activationHex(record.PolicySHA256) || !activationHex(record.HostSHA256) || !activationHex(record.PlanSHA256) ||
 		(record.PreviousApprovalSHA256 != "" && !activationHex(record.PreviousApprovalSHA256)) ||
 		(record.RetainedAppliedSHA256 != "" && !activationHex(record.RetainedAppliedSHA256)) ||
 		(record.Operation != "install" && record.Operation != "reload") {
 		return errors.New("activation approval contract is invalid or unsupported")
+	}
+	if record.Schema == activationApprovalSchema && record.CoreExecutableSHA256 != "" || record.Schema == activationExecutableApprovalSchema && !activationHex(record.CoreExecutableSHA256) {
+		return errors.New("activation executable identity does not match its schema")
+	}
+	if len(record.LegacyCompletionPlan) != 0 {
+		if _, err := retainedCompletionDecision(record); err != nil {
+			return err
+		}
 	}
 	if err := validateActivationDirectory(record.RootIdentity, uid); err != nil {
 		return err

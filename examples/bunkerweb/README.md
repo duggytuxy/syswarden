@@ -1,12 +1,12 @@
 # BunkerWeb log configuration
 
-SysWarden reads existing security logs out of band. This optional configuration
+SYSwarden reads existing security logs out of band. This optional configuration
 selects BunkerWeb log files on a Debian host with rsyslog. It changes only the
 WAAP log paths, leaving the enforcement mode, thresholds and time window intact.
 
 ## Automatic discovery
 
-With `waap.bruteforce_logs = "auto"`, SysWarden discovers existing BunkerWeb
+With `waap.bruteforce_logs = "auto"`, SYSwarden discovers existing BunkerWeb
 access, error and ModSecurity audit logs under `/var/log/bunkerweb`, as well as
 existing system and supported web server logs. On Debian with rsyslog this
 includes `/var/log/auth.log` and `/var/log/syslog`; on Red Hat systems it includes
@@ -19,7 +19,7 @@ v4.04.3. The explicit override below can also be used with v4.04.3.
 ## Explicit BunkerWeb override
 
 1. Review [90-waap-logs-debian.toml](90-waap-logs-debian.toml). Verify each path
-   exists on the host running SysWarden and contains the intended logs. For
+   exists on the host running SYSwarden and contains the intended logs. For
    containers, use the actual host-mounted paths. Remove unavailable inputs;
    do not create empty files to hide missing logs. A journald-only host does not
    acquire rsyslog files simply by installing this example.

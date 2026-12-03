@@ -220,8 +220,13 @@ func requireSSHIsolatedSystemdFixture(t *testing.T) {
 		t.Fatal("missing rootless user namespace")
 	}
 	outside, err := strconv.ParseUint(fields[1], 10, 32)
-	if err != nil || outside == 0 {
-		t.Fatal("initial user namespace is prohibited")
+	if err != nil {
+		t.Fatal("invalid fixture user namespace")
+	}
+	if outside == 0 {
+		requireSSHIsolatedVMFixture(t)
+	} else if os.Getenv("SYSWARDEN_SSH_ISOLATED_VM_ORACLE_TEST") != "" {
+		t.Fatal("VM oracle must run inside its actual guest kernel")
 	}
 	init, err := os.ReadFile("/proc/1/comm")
 	if err != nil || string(init) != "systemd\n" {
@@ -239,7 +244,7 @@ func requireSSHIsolatedSystemdFixture(t *testing.T) {
 
 func isolatedSSHForwardProbe(t *testing.T, backend string, allowed bool) {
 	t.Helper()
-	key, err := os.ReadFile("/run/syswarden-ssh-native-oracle/client")
+	key, err := isolatedSSHFixtureClientKey(t)
 	if err != nil {
 		t.Fatal(err)
 	}

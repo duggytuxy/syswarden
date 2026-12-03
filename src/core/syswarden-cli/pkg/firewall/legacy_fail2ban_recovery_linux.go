@@ -282,7 +282,7 @@ func inspectLegacyFail2banRecoverySession(ctx context.Context, fileDigest, kerne
 			}
 		}
 		if len(paths) == 0 {
-			return nil, fmt.Errorf("no complete historical SysWarden Fail2ban templates were found; preserve custom or ambiguous files")
+			return nil, fmt.Errorf("no complete historical SYSwarden Fail2ban templates were found; preserve custom or ambiguous files")
 		}
 		session.plan, err = prepareLegacyFail2banRetirement(session.host, paths, probe)
 		if err != nil {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Characterize APK dependency transitions in disposable rootless containers.
 
-This synthetic oracle does not install SysWarden or establish native acceptance.
+This synthetic oracle does not install SYSwarden or establish native acceptance.
 In particular, a failed package script is not a transaction rollback. Only this
 isolated fixture laboratory permits unsigned packages. Product updaters must
 continue to require native signatures and reject script/commit-hook bypasses.
@@ -163,7 +163,7 @@ case "$1" in
         esac
         assert_retained
         # This characterizes native removal of the synthetic model, not the
-        # independent complete SysWarden uninstall/remove/purge contracts.
+        # independent complete SYSwarden uninstall/remove/purge contracts.
         if [ "$1" = single-transaction-tagged ]; then
             apk --no-network --repositories-file /tmp/local-repositories --allow-untrusted del --purge sw-lab-model
         else

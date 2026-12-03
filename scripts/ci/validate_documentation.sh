@@ -11,7 +11,7 @@ usage() {
 Usage: validate_documentation.sh --wiki-root PATH [--artifacts-dir PATH] [--timeout-seconds SECONDS]
 
 Run the maintainer-controlled documentation gate against an explicit local
-SysWarden wiki checkout. The GitHub workflow deliberately does not assume that
+SYSwarden wiki checkout. The GitHub workflow deliberately does not assume that
 the separate wiki repository is available beside the source checkout.
 EOF
 }
@@ -89,9 +89,11 @@ for reserved_name in \
     exit 2
   fi
 done
-install -d -m 0700 \
-  "${artifacts_dir}/go-build-cache" \
-  "${artifacts_dir}/go-tmp"
+install -d -m 0700 "${artifacts_dir}/go-tmp"
+go_cache="${GOCACHE:-${artifacts_dir}/go-build-cache}"
+if [[ -z "${GOCACHE:-}" ]]; then
+  install -d -m 0700 "${go_cache}"
+fi
 
 PYTHONDONTWRITEBYTECODE=1 python3 "${SCRIPT_DIR}/documentation_gate.py" check \
   --repo-root "${REPO_ROOT}" \
@@ -101,7 +103,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${SCRIPT_DIR}/documentation_gate.py" check \
 (
   cd -- "${REPO_ROOT}/src/core/syswarden-cli"
   SYSWARDEN_WIKI_ROOT="${wiki_root}" \
-    GOCACHE="${artifacts_dir}/go-build-cache" \
+    GOCACHE="${go_cache}" \
     GOTMPDIR="${artifacts_dir}/go-tmp" \
     go test ./config \
       -run '^TestPublicTOMLSnippetsLoadWithApplicationParser_SW_DOC_001$' \

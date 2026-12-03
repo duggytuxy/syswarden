@@ -90,12 +90,12 @@ class ReleaseGateInventoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
                     release_gate.validate_packages(directory, version)
 
-    def test_unsigned_inventory_rejects_foreign_extra_and_separate_rhel_lane(self) -> None:
+    def test_unsigned_inventory_rejects_foreign_and_extra_packages(self) -> None:
         for version, include_base, unexpected in (
             ("4.10.4", False, "syswarden-base_4.10.4_amd64.deb"),
             ("5.00.0", True, "syswarden-custom_5.00.0_amd64.deb"),
             ("5.00.0", True, "syswarden-base_5.00.1_amd64.deb"),
-            ("5.00.0", True, "syswarden-5.00.0-1.rhelpo.x86_64.rpm"),
+            ("5.00.0", True, "syswarden-5.00.0-1.custom.x86_64.rpm"),
             ("5.00.0", True, "unexpected.txt"),
         ):
             with self.subTest(version=version, unexpected=unexpected):
@@ -192,7 +192,7 @@ class ReleaseGateInventoryTests(unittest.TestCase):
                     )
                     self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_v4_publication_inventory_and_rhel_lane_remain_exact(self) -> None:
+    def test_v4_publication_inventory_remains_exact(self) -> None:
         version = "4.10.4"
         expected = set(self.expected_names(version, include_base=False)) | {
             "SHA256SUMS.txt", "RELEASE_SHA256SUMS.txt", "syswarden-release.tar.gz",
@@ -201,9 +201,6 @@ class ReleaseGateInventoryTests(unittest.TestCase):
             "syswarden_4.10.4_amd64.deb.asc", "syswarden-4.10.4-1.rhelpo.x86_64.rpm",
         }
         self.assertEqual(release_gate.expected_release_assets(f"v{version}"), expected)
-        self.assertNotIn(
-            "syswarden-4.10.4-1.rhelpo.x86_64.rpm", release_gate.package_names(version)
-        )
 
     def test_v5_and_later_publication_refuses_before_staging_or_verification(self) -> None:
         for version in ("5.00.0", "5.01.0", "6.00.0"):
@@ -225,7 +222,6 @@ class ReleaseGateInventoryTests(unittest.TestCase):
                         compliance=self.root / "unused-compliance", output=output,
                         notes_output=notes, update_manifest_dir=self.root / "unused-manifest",
                         deb_signature=self.root / "unused-signature",
-                        rhel_package_owned_rpm=self.root / "unused-rhel-rpm",
                     )
                     before = self.snapshot()
                     with mock.patch("release_gate.validate_packages") as packages, \

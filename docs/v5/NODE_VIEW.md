@@ -2,7 +2,7 @@
 
 Status: inactive shared read model for #224, #233 and #315. The stable release
 remains v4.10.4. This component prepares consistent node rows without enabling
-enrollment, transport, a dashboard or final v5.00.0 IVVQ acceptance.
+enrollment, transport, a dashboard or final v5.00.0 IVV acceptance.
 
 ## Select the report independently
 
@@ -107,10 +107,10 @@ Authenticated ingestion, membership lifecycle, inventory integration, field
 RBAC, visual rendering, exports, fleet simulation and native acceptance remain
 separate work. The independent BunkerWeb API, temporary-ban source ownership,
 TTL, retry and HA contracts are unchanged. Component validation is intermediate
-evidence under the major v5.00.0 IVVQ contract, not final acceptance.
+evidence under the major v5.00.0 IVV contract, not final acceptance.
 
 The [complete authorized node-state inventory](NODE_STATE_INVENTORY.md) now
 retains missing and stale members without inventing current reachability or
 protection. Its bound manifest, source quality, resource limits and synthetic
 500-node outage cases are component evidence; consumer integration, enrollment
-and native v5.00.0 IVVQ acceptance remain open.
+and native v5.00.0 IVV acceptance remain open.

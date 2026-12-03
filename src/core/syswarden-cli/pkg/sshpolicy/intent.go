@@ -139,7 +139,7 @@ func (value intent) validate() error {
 	switch value.Owner {
 	case "syswarden":
 		if value.Role != "target" || (value.Profile != "forwarding" && value.Profile != "cis") {
-			return fmt.Errorf("fixed SysWarden SSH profiles require a target role; bastion publication is not supported")
+			return fmt.Errorf("fixed SYSwarden SSH profiles require a target role; bastion publication is not supported")
 		}
 	case "external":
 		if value.Profile != "observe" || value.Legacy != nil {

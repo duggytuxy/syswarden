@@ -99,7 +99,7 @@ func TestCLIWebhookPayloadCompatibilityAndStableSecretIndependentKey(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(wirePayload, []byte(`"title":"🚨 SYSWARDEN Manual Block"`)) ||
+	if !bytes.Contains(wirePayload, []byte(`"title":"🚨 SYSwarden Manual Block"`)) ||
 		!bytes.Contains(wirePayload, []byte(`"name":"Target IP","value":"8.8.8.8"`)) ||
 		!bytes.Contains(wirePayload, []byte(`"name":"Action","value":"Manual Kernel Drop"`)) {
 		t.Fatalf("Discord wire compatibility changed: %s", wirePayload)

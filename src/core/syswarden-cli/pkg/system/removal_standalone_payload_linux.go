@@ -3,6 +3,7 @@
 package system
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -79,10 +80,26 @@ func inspectStandalonePayload(directory *pinnedServiceDirectory, expected map[st
 // Source-only copies may coexist with administrator files. They never copy or
 // grant retirement authority to anything outside the four compiled bindings.
 func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]string, additionalSourceEntries bool) (retainedDirectorySnapshot, error) {
-	result := retainedDirectorySnapshot{files: map[string]removalArtifactIdentity{}, content: map[string][]byte{}}
+	return inspectBoundPayloadWithHistorical(context.Background(), directory, expected, additionalSourceEntries, nil)
+}
+
+func inspectBoundPayloadWithHistorical(ctx context.Context, directory *pinnedServiceDirectory, expected map[string]string, additionalSourceEntries bool, historicalFlat *debHistoryOriginal) (retainedDirectorySnapshot, error) {
 	if len(expected) != 4 {
-		return result, fmt.Errorf("standalone payload bindings are incomplete")
+		return retainedDirectorySnapshot{}, fmt.Errorf("standalone payload bindings are incomplete")
 	}
+	return capturePayloadSnapshot(ctx, directory, expected, additionalSourceEntries, historicalFlat)
+}
+
+// Only the original APK review captures its own initial digests. All removal
+// and retained-payload callers supply the four separately approved bindings.
+func capturePayloadSnapshot(ctx context.Context, directory *pinnedServiceDirectory, expected map[string]string, additionalSourceEntries bool, historicalFlat *debHistoryOriginal) (_ retainedDirectorySnapshot, failure error) {
+	result := retainedDirectorySnapshot{files: map[string]removalArtifactIdentity{}, content: map[string][]byte{}}
+	held := make(map[string]*os.File, 5)
+	defer func() {
+		for _, file := range held {
+			failure = errors.Join(failure, file.Close())
+		}
+	}()
 	info, err := directory.root.Stat(".")
 	if err != nil {
 		return result, err
@@ -125,6 +142,17 @@ func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
+	// A historical Debian repair may retain the original operator input next
+	// to the package payload. Keep it pinned and outside the payload snapshot.
+	if historicalFlat != nil {
+		name := filepath.Base(debHistoricalBackup)
+		original, err := debHistoryFileAt(directory, name, *historicalFlat)
+		if err != nil {
+			return result, err
+		}
+		held[name] = original
+		rootNames = append(rootNames, name)
+	}
 	if err := checkNames(directory.root, rootNames); err != nil {
 		return result, err
 	}
@@ -149,6 +177,9 @@ func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]
 	result.files["bin"] = binIdentity
 	digest := sha256.New()
 	for _, name := range []string{"bin/syswarden-cli", "bin/syswarden-core", "bin/syswarden-tui", "signatures.json"} {
+		if ctx != nil && ctx.Err() != nil {
+			return result, ctx.Err()
+		}
 		root, relative, mode := directory.root, name, os.FileMode(0640)
 		if name != "signatures.json" {
 			root, relative, mode = bin, name[len("bin/"):], 0750
@@ -165,9 +196,9 @@ func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]
 		if err != nil {
 			return result, err
 		}
-		identity, actual, readErr := hashStandalonePayload(file, mode)
-		closeErr := file.Close()
-		if readErr != nil || closeErr != nil || identity != beforeIdentity || actual != expected[name] {
+		held[name] = file
+		identity, actual, readErr := hashStandalonePayloadWithHistorical(ctx, filepath.Join(directory.root.Name(), name), file, mode)
+		if readErr != nil || identity != beforeIdentity || expected != nil && actual != expected[name] {
 			return result, fmt.Errorf("standalone payload does not match its compiled exact binding: %s", name)
 		}
 		after, err := root.Lstat(relative)
@@ -180,9 +211,12 @@ func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]
 	}
 	if descriptorPresent {
 		expectedDescriptors := make(map[string]int64)
+		cli, core := string(result.content["bin/syswarden-cli"]), string(result.content["bin/syswarden-core"])
 		for _, descriptor := range []nativeActivationDescriptor{
-			nativeActivationLegacyDescriptorFor(expected["bin/syswarden-cli"], expected["bin/syswarden-core"]),
-			nativeActivationDescriptorFor(expected["bin/syswarden-cli"], expected["bin/syswarden-core"]),
+			nativeActivationLegacyDescriptorFor(cli, core),
+			nativeActivationPublicationV2DescriptorFor(cli, core),
+			nativeActivationExecutableV3DescriptorFor(cli, core),
+			nativeActivationDescriptorFor(cli, core),
 		} {
 			raw, err := canonicalNativeActivationDescriptor(descriptor)
 			if err != nil {
@@ -202,10 +236,10 @@ func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]
 		if err != nil {
 			return result, err
 		}
+		held[descriptorName] = file
 		identity, actual, readErr := hashStandalonePayload(file, 0644)
-		closeErr := file.Close()
 		size, known := expectedDescriptors[actual]
-		if readErr != nil || closeErr != nil || identity != beforeIdentity || !known || before.Size() != size {
+		if readErr != nil || identity != beforeIdentity || !known || before.Size() != size {
 			return result, errors.New("native activation removal descriptor does not match bound runtimes")
 		}
 		after, err := directory.root.Lstat(descriptorName)
@@ -232,8 +266,17 @@ func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]
 			return result, fmt.Errorf("standalone payload directory changed during inspection")
 		}
 	}
-	if err := attestBoundPayloadLeaves(directory.root, result); err != nil {
+	if err := attestBoundPayloadFiles(ctx, directory.root, result, held); err != nil {
 		return result, err
+	}
+	if ctx != nil {
+		const name = "bin/syswarden-cli"
+		actual := nativeActivationRuntimeFile{apkOriginalIdentity(result.files[name]), string(result.content[name])}
+		normalized, err := normalizeHistoricalNativeObservation(ctx, filepath.Join(directory.root.Name(), name), actual)
+		if err != nil {
+			return result, err
+		}
+		result.files[name] = historicalRemovalIdentity(normalized.Identity)
 	}
 	result.digest = fmt.Sprintf("%x", digest.Sum(nil))
 	return result, nil
@@ -242,6 +285,39 @@ func inspectBoundPayload(directory *pinnedServiceDirectory, expected map[string]
 // Recheck the complete captured set after the final read. A directory identity
 // alone cannot witness an in-place change to an earlier file during hashing.
 func attestBoundPayloadLeaves(root *os.Root, snapshot retainedDirectorySnapshot) error {
+	return attestBoundPayloadFiles(context.Background(), root, snapshot, nil)
+}
+
+func attestBoundPayloadFiles(ctx context.Context, root *os.Root, snapshot retainedDirectorySnapshot, held map[string]*os.File) (result error) {
+	for name, expectedDigest := range snapshot.content {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		file := held[name]
+		if file == nil {
+			var err error
+			file, err = root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				return err
+			}
+			defer func() { result = errors.Join(result, file.Close()) }()
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		expected := snapshot.files[name]
+		mode := os.FileMode(0750)
+		switch name {
+		case "signatures.json":
+			mode = 0640
+		case filepath.Base(nativeActivationDescriptorPath):
+			mode = 0644
+		}
+		identity, digest, err := hashStandalonePayloadWithHistorical(ctx, filepath.Join(root.Name(), name), file, mode)
+		if err != nil || identity != expected || digest != string(expectedDigest) {
+			return fmt.Errorf("standalone payload bytes or identity changed before completion: %s", name)
+		}
+	}
 	for name, expected := range snapshot.files {
 		info, err := root.Lstat(name)
 		actual, identityErr := exactRemovalArtifactIdentity(info)
@@ -301,11 +377,17 @@ func retireStandalonePayloadForRemoval() error {
 // retained tree. Verify that complete tree before using its inodes to inspect
 // processes. Original installed paths remain aliases for deleted processes.
 func retainedStandaloneProcessScanner() (firewallRemovalProcessScanner, error) {
+	return retainedProcessScannerWithBarrier(RequireRemovalTombstone)
+}
+
+// The caller supplies the lifecycle proof. For an absent installed CLI this
+// never replaces verification of the executing retained payload and its inodes.
+func retainedProcessScannerWithBarrier(verifyBarrier func() error) (firewallRemovalProcessScanner, error) {
 	scanner := productionFirewallRemovalProcessScanner()
 	if _, err := os.Lstat(scanner.cliPath); !errors.Is(err, os.ErrNotExist) {
 		return scanner, err
 	}
-	if err := RequireRemovalTombstone(); err != nil {
+	if err := verifyBarrier(); err != nil {
 		return scanner, err
 	}
 	executing, err := os.Readlink("/proc/self/exe")

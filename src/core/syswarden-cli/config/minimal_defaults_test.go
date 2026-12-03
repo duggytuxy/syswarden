@@ -20,7 +20,7 @@ func TestFreshNativeProfileIsUnconfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := GlobalConfig
-	if c.InstallProfile != UnconfiguredInstallProfile || c.ListChoice != "4" || c.FirewallBackend != "keep" {
+	if c.InstallProfile != UnconfiguredInstallProfile || c.ListChoice != ThreatListNone || c.FirewallBackend != "keep" {
 		t.Fatalf("wrong unconfigured profile: %s/%s/%s", c.InstallProfile, c.ListChoice, c.FirewallBackend)
 	}
 	for name, enabled := range map[string]bool{"OS": c.Hardening, "CIS": c.CISL2Hardening, "OSINT": c.OSINTEnabled, "WAAP": c.WAAPEnabled, "bridge": c.LogBridgeEnabled, "detection": c.DetectionEnabled, "Geo": c.EnableGeo, "ASN": c.EnableASN, "L2": c.EnableL2, "ARP": c.ArpProtect, "WG": c.EnableWG, "HA": c.HAEnabled, "BunkerWeb": c.BunkerWebEnabled, "SaaS": c.AllowSaaSMonitors, "SIEM": c.SiemEnabled, "Wazuh": c.EnableWazuh, "Abuse": c.EnableAbuse, "webhook": c.EnableWebhook} {
@@ -196,7 +196,7 @@ func TestExistingStandardProfileAndExplicitChoicesSurviveFreshDefaultChange(t *t
 			t.Fatal("lost prior standard template ownership", name)
 		}
 	}
-	override := []byte("[network.blocklists]\nlist_choice='2'\n[waap]\nenabled=true\n")
+	override := []byte("[network.blocklists]\nselector_version=2\nlist_choice='2'\ncustom_url='https://fixture.invalid/list'\ncustom_hash='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n[waap]\nenabled=true\n")
 	if err := os.WriteFile(filepath.Join(root, "modules/99-user.toml"), override, 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,8 @@ selected keys through its protected workflow. A digest read from the same bundle
 is not a trust anchor. The seal binds the builder's package-identity assertions
 and RPM preservation proofs. This module independently compares the lead, main
 header and compressed RPM payload bytes and rechecks native signatures. It does
-not extract native metadata or recompute the proof's uncompressed CPIO digest.
+not recompute the proof's uncompressed CPIO digest. The optional combined
+writer runs the release-source updater header reader on all six signed files.
 
 There is intentionally no CLI, publishing mode, default verifier, or v4 writer.
 Injected verifiers are a trusted-code boundary, never a JSON-selected plugin.
@@ -18,6 +19,7 @@ import datetime as dt
 import hashlib
 import os
 import re
+import shutil
 import stat
 import tempfile
 import zlib
@@ -26,10 +28,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 try:
+    from scripts.ci import native_verifier_process
     from scripts.ci import native_rpm_preservation as rpm_preservation
     from scripts.ci import native_package_signature_gate as signatures
     from scripts.ci import native_package_signing_bundle as legacy
 except ModuleNotFoundError:
+    import native_verifier_process
     import native_rpm_preservation as rpm_preservation
     import native_package_signature_gate as signatures
     import native_package_signing_bundle as legacy
@@ -496,6 +500,21 @@ def verify_qualification_bundle(
     compared in addition to externally authenticated proofs. This is not native
     metadata, retention, lifecycle, RHEL, updater, or public-release qualification.
     """
+    result, _ = _verified_qualification_inputs(
+        root, unsigned_root, release=release, release_sha=release_sha,
+        expected_seal_sha256=expected_seal_sha256, policy_path=policy_path,
+        expected_policy_sha256=expected_policy_sha256, as_of=as_of, source_date_epoch=source_date_epoch,
+        key_ids=key_ids, native_verifier=native_verifier, purpose=purpose,
+    )
+    return result
+
+
+def _verified_qualification_inputs(
+    root: Path, unsigned_root: Path, *, release: str, release_sha: str,
+    expected_seal_sha256: str, policy_path: Path, expected_policy_sha256: str,
+    as_of: str, source_date_epoch: int, key_ids: dict[str, str], native_verifier: NativeVerifier,
+    purpose: str = "qualification",
+) -> tuple[dict[str, Any], _ObservedFiles]:
     coordinates = identity_coordinates(release)
     if purpose != "qualification":
         fail("v5 publishing remains closed")
@@ -627,7 +646,7 @@ def verify_qualification_bundle(
         "rpm_transformations": rpm_transformations,
         "native_metadata": "caller-authenticated-build-inventory",
         "publishing": False,
-    }
+    }, files
 
 
 def write_qualification_summary(
@@ -640,3 +659,117 @@ def write_qualification_summary(
     result = verify_qualification_bundle(root, unsigned_root, **arguments)
     signatures.write_json_exclusive(output, result)
     return result
+
+
+def _signed_header_report(work: Path, repository: Path, release_sha: str, release: str, packages: Path) -> tuple[bytes, str]:
+    """Run the package workflow's fixed Go test from the exact candidate blob tree."""
+    if __package__:
+        from .cli_process_compatibility import safe_extract_tar
+    else:
+        from cli_process_compatibility import safe_extract_tar
+    git = ["/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", str(repository)]
+    git_env = {"PATH": os.defpath, "HOME": str(work), "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
+    commit = native_verifier_process.capture(git + ["rev-parse", "--verify", release_sha + "^{commit}"], git_env)
+    if commit.returncode != 0 or commit.stdout != (release_sha + "\n").encode("ascii"):
+        fail("signed header reader source differs from the authenticated release commit")
+    archive = work / "module.tar"
+    subject = "src/core/syswarden-cli"
+    exported = native_verifier_process.capture(
+        git + ["archive", "--format=tar", f"--output={archive}", release_sha, "--", subject], git_env,
+    )
+    if exported.returncode != 0:
+        fail("cannot export the signed header reader from the release commit")
+    snapshot = work / "source"
+    safe_extract_tar(signatures.regular_bytes(archive, 128 << 20, "CLI source archive"), snapshot)
+    # Local Git attributes can filter or substitute archive contents. Compare
+    # every extracted blob with the commit tree before executing any Go code.
+    tree = native_verifier_process.capture(git + ["ls-tree", "-r", "-z", release_sha, "--", subject], git_env)
+    if tree.returncode != 0 or not tree.stdout.endswith(b"\0"):
+        fail("cannot read the committed header reader source inventory")
+    expected = {}
+    for entry in tree.stdout[:-1].split(b"\0"):
+        description, filename = entry.split(b"\t", 1)
+        mode, kind, blob = description.split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            fail("unsupported entry in the header reader source")
+        expected[os.fsdecode(filename)] = (mode == b"100755", blob.decode("ascii"))
+    actual = {}
+    for path in snapshot.rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            header = b"blob " + str(len(data)).encode("ascii") + b"\0"
+            actual[path.relative_to(snapshot).as_posix()] = (
+                bool(path.stat().st_mode & stat.S_IXUSR), hashlib.sha1(header + data).hexdigest(),
+            )
+    _equal(actual, expected, "header reader source and authenticated commit tree")
+    module = snapshot / subject
+    versions = re.findall(r"^go ([0-9]+\.[0-9]+\.[0-9]+)$", (module / "go.mod").read_text("ascii"), re.MULTILINE)
+    if len(versions) != 1:
+        fail("signed header reader source has no exact Go toolchain version")
+    go = shutil.which("go")
+    if not go or not Path(go).is_absolute():
+        fail("the runner's pinned Go toolchain is unavailable")
+    environment = {key: os.environ[key] for key in ("HOME", "GOCACHE", "GOMODCACHE", "GOPATH") if key in os.environ}
+    environment.update({
+        "PATH": os.defpath, "GOTOOLCHAIN": "local", "GOTELEMETRY": "off", "GOENV": "off", "GOWORK": "off", "GOPROXY": "off",
+        "GOFLAGS": "-mod=readonly", "GOSUMDB": "off", "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64",
+        "GOAMD64": "v1", "GOMAXPROCS": "2", "SYSWARDEN_GENERATED_PACKAGE_VERSION": release,
+        "SYSWARDEN_GENERATED_PACKAGE_DIRECTORY": str(packages),
+    })
+    pinned = native_verifier_process.capture([go, "version"], environment)
+    if pinned.returncode != 0 or pinned.stdout != f"go version go{versions[0]} linux/amd64\n".encode("ascii"):
+        fail("signed header reader requires the release-pinned Linux AMD64 Go toolchain")
+    result = native_verifier_process.capture_go_header_tests([
+        go, "-C", str(module), "test", "-buildvcs=false", "-p=2", "-count=1", "-timeout=3m",
+        "-json", "./pkg/system", "-run", "^TestGeneratedNativePackageIdentity$",
+    ], environment)
+    if result.returncode != 0:
+        fail("release-source native header tests failed on final signed packages")
+    return result.stdout, versions[0]
+
+
+def write_signed_header_qualification_summary(
+    output: Path, root: Path, unsigned_root: Path, *, repository: Path,
+    release: str, release_sha: str, native_tools: NativeTools, expected_seal_sha256: str,
+    policy_path: Path, expected_policy_sha256: str, as_of: str, source_date_epoch: int,
+    key_ids: dict[str, str],
+) -> dict[str, Any]:
+    """Record all six signatures and final native headers in one local result."""
+    if __package__:
+        from . import generated_package_header_gate
+    else:
+        import generated_package_header_gate
+    legacy.ensure_protected_directory(output.parent, "signed header summary parent")
+    for input_root in (root, unsigned_root):
+        if output.absolute().is_relative_to(input_root.resolve(strict=True)):
+            fail("signed header qualification output must be outside its input trees")
+    verified, observed = _verified_qualification_inputs(
+        root, unsigned_root, release=release, release_sha=release_sha,
+        expected_seal_sha256=expected_seal_sha256, policy_path=policy_path,
+        expected_policy_sha256=expected_policy_sha256, as_of=as_of, source_date_epoch=source_date_epoch,
+        key_ids=key_ids, native_verifier=native_verifier(native_tools),
+    )
+    packages = (root / "packages").resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix=".syswarden-headers-", dir=output.parent) as temporary:
+        work = Path(temporary).resolve()
+        raw, go_version = _signed_header_report(work, repository.resolve(strict=True), release_sha, release, packages)
+        report = work / "header-tests.jsonl"
+        report.write_bytes(raw)
+        headers = generated_package_header_gate.verify(report, packages, release)
+        wanted = [{"filename": row["file"]["name"], "sha256": row["file"]["sha256"], "size": row["file"]["size"]}
+                  for row in verified["artifacts"]]
+        _equal(headers["artifacts"], wanted, "signed native header and signature inventories")
+        combined = {
+            "schema_version": 1, "profile": "syswarden-signed-native-header-qualification/v5",
+            "release": release, "release_sha": release_sha, "native_signatures": verified,
+            "native_headers": headers, "go_version": go_version, "header_report_sha256": _hash(raw),
+            "publishing": False, "release_acceptance": False,
+        }
+        ready = work / "summary.json"
+        signatures.write_json_exclusive(ready, combined)
+        observed.recheck()
+        try:
+            os.link(ready, output, follow_symlinks=False)
+        except FileExistsError as exc:
+            raise IdentityEvidenceError("signed header qualification output already exists") from exc
+        return combined

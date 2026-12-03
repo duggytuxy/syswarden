@@ -945,7 +945,7 @@ func TestPackageRemovalRsyslogCleanupRefusesRemainingSocketProducer_SW2_PKG_001(
 					return nil
 				},
 			)
-			if err == nil || !strings.Contains(err.Error(), "potential SysWarden rsyslog socket producer") {
+			if err == nil || !strings.Contains(err.Error(), "potential SYSwarden rsyslog socket producer") {
 				t.Fatalf("remaining producer refusal = %v", err)
 			}
 			if restartCalls != 0 {

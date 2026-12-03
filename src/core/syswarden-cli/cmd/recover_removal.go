@@ -32,6 +32,7 @@ var applyHAStateRetention = firewall.ApplyHAStateRetention
 
 func newRecoverRemovalCommand() *cobra.Command {
 	var retainHAState, confirmExclusiveHAState bool
+	var retireUnregisteredLaunchers, confirmExclusiveLaunchers bool
 	var retainLegacyConfig, retainLegacyLogs, retainLegacyLists, retainLegacyUI, retireLegacyCron, retireLegacyFail2ban, retireFail2banPersistence, resumeUnusedFail2ban, retainOperatorConfig, retireHistoricalFirewall, confirmHistoricalInputs, preserveOperatorPolicy, exportOperatorPolicy, apply bool
 	var digest, fileDigest, historicalInputs string
 	var retireLegacyIPTables, preserveOperatorIPTables, confirmOperatorIPTables bool
@@ -50,7 +51,7 @@ func newRecoverRemovalCommand() *cobra.Command {
 			for _, candidate := range []struct {
 				selected bool
 				kind     string
-			}{{retainHAState, "ha-state"}, {retainLegacyConfig, "config"}, {retainLegacyLogs, "logs"}, {retainLegacyLists, "lists"}, {retainLegacyUI, "ui"}, {retireLegacyCron, "cron"}, {retireLegacyFail2ban, "fail2ban"}, {retireFail2banPersistence, "fail2ban-persistence"}, {resumeUnusedFail2ban, "unused-fail2ban-resume"}, {retainOperatorConfig, "operator-config"}, {retireHistoricalFirewall, "historical-firewall-persistence"}, {retireLegacyIPTables, "historical-iptables"}, {preserveOperatorIPTables, "operator-iptables"}, {preserveOperatorPolicy, "operator-policy"}, {exportOperatorPolicy, "operator-policy-export"}} {
+			}{{retireUnregisteredLaunchers, "unregistered-launchers"}, {retainHAState, "ha-state"}, {retainLegacyConfig, "config"}, {retainLegacyLogs, "logs"}, {retainLegacyLists, "lists"}, {retainLegacyUI, "ui"}, {retireLegacyCron, "cron"}, {retireLegacyFail2ban, "fail2ban"}, {retireFail2banPersistence, "fail2ban-persistence"}, {resumeUnusedFail2ban, "unused-fail2ban-resume"}, {retainOperatorConfig, "operator-config"}, {retireHistoricalFirewall, "historical-firewall-persistence"}, {retireLegacyIPTables, "historical-iptables"}, {preserveOperatorIPTables, "operator-iptables"}, {preserveOperatorPolicy, "operator-policy"}, {exportOperatorPolicy, "operator-policy-export"}} {
 				if candidate.selected {
 					if selection != "" {
 						return fmt.Errorf("select exactly one legacy retention inventory")
@@ -66,6 +67,15 @@ func newRecoverRemovalCommand() *cobra.Command {
 			}
 			if apply && digest == "" {
 				return fmt.Errorf("--apply requires --plan-sha256 from a reviewed dry run")
+			}
+			if confirmExclusiveLaunchers && (selection != "unregistered-launchers" || !apply) {
+				return fmt.Errorf("--confirm-exclusive-launchers applies only to unregistered launcher retention with --apply")
+			}
+			if selection == "unregistered-launchers" {
+				if apply != confirmExclusiveLaunchers || historicalInputs != "" || fileDigest != "" || confirmHistoricalInputs || confirmOperatorIPTables || confirmExclusiveHAState {
+					return fmt.Errorf("unregistered launcher retention requires --confirm-exclusive-launchers when applying and accepts no unrelated recovery inputs")
+				}
+				return runUnregisteredLauncherRetirement(cmd, apply, digest)
 			}
 			if confirmExclusiveHAState && (selection != "ha-state" || !apply) {
 				return fmt.Errorf("--confirm-exclusive-ha-state applies only to HA state retention with --apply")
@@ -172,10 +182,12 @@ func newRecoverRemovalCommand() *cobra.Command {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dry run only. Confirm that the listed file is an inactive legacy configuration backup with no other consumer or producer. Applying moves this one original inode into a private archive without deleting its bytes. Active configuration remains untouched. Review other backups separately if reported by a later removal attempt. Apply with: sudo syswarden recover-removal --retain-legacy-config --apply --plan-sha256 %s\n", actual)
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dry run only. Confirm that every listed file is legacy SysWarden data with no other producer. All original bytes will be retained privately. After reviewing this exact inventory, apply with: sudo syswarden recover-removal --retain-legacy-%s --apply --plan-sha256 %s\n", selection, actual)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dry run only. Confirm that every listed file is legacy SYSwarden data with no other producer. All original bytes will be retained privately. After reviewing this exact inventory, apply with: sudo syswarden recover-removal --retain-legacy-%s --apply --plan-sha256 %s\n", selection, actual)
 			return err
 		},
 	}
+	command.Flags().BoolVar(&retireUnregisteredLaunchers, "retire-unregistered-launchers", false, "Review private retention of two exact standalone Alpine aliases without native creation history")
+	command.Flags().BoolVar(&confirmExclusiveLaunchers, "confirm-exclusive-launchers", false, "Confirm the reviewed aliases have no other consumer and may leave their active paths")
 	command.Flags().BoolVar(&retainHAState, "retain-ha-state", false, "Inspect exact private archival of stopped exclusively used HA state and TLS identity")
 	command.Flags().BoolVar(&confirmExclusiveHAState, "confirm-exclusive-ha-state", false, "Confirm the reviewed HA files have no other consumer or producer and may leave their active paths")
 	command.Flags().BoolVar(&preserveOperatorIPTables, "preserve-operator-iptables", false, "Review preservation of independently confirmed administrator IPv4 nf_tables compatibility rules")
@@ -230,7 +242,7 @@ func runHAStateRetention(cmd *cobra.Command, apply bool, digest string) error {
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "HA state retained privately: %s\nResume the original removal command. The backup must never be restored automatically by a later installation.\n", backup)
 		return err
 	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dry run only. Confirm that every listed file is exclusively used by this retired SysWarden instance, with no other consumer or producer. Applying moves the complete reviewed inode tree into a private backup, including TLS keys and HA recovery evidence. It does not infer ownership or delete original bytes. Custom paths and unrelated files are excluded. Apply with: sudo syswarden recover-removal --retain-ha-state --confirm-exclusive-ha-state --apply --plan-sha256 %s\n", actual)
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dry run only. Confirm that every listed file is exclusively used by this retired SYSwarden instance, with no other consumer or producer. Applying moves the complete reviewed inode tree into a private backup, including TLS keys and HA recovery evidence. It does not infer ownership or delete original bytes. Custom paths and unrelated files are excluded. Apply with: sudo syswarden recover-removal --retain-ha-state --confirm-exclusive-ha-state --apply --plan-sha256 %s\n", actual)
 	return err
 }
 

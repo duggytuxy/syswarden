@@ -315,7 +315,7 @@ func checkSSHUnclaimedState(parent *os.File) error {
 
 func writeSSHPrivateChild(parent *os.File, name string, data []byte, uid int, syncDirectory func(*os.File) error) (sshFileImage, error) {
 	if uid < 0 || uid > math.MaxUint32 || parent == nil || syncDirectory == nil ||
-		(name != sshOwnerName && name != sshMarkerName && !validSSHRetirementReceiptName(name) &&
+		(name != sshRemovalIntentName && name != sshRemovalCompleteName && name != sshOwnerName && name != sshMarkerName && !validSSHRetirementReceiptName(name) &&
 			!validSSHAbortedReceiptName(name) && !validSSHRestoredReceiptName(name)) {
 		return sshFileImage{}, ErrInventoryUnsafe
 	}

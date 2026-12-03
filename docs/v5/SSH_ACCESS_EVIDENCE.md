@@ -1,7 +1,8 @@
 # Durable one-time SSH access observations
 
 Status: private v5.00.0 component. Refs #235, #337 and #422.
-No production command, installer or activation-completion path is enabled.
+The explicit [qualified completion coordinator](SSH_QUALIFIED_ACTIVATION.md)
+uses this component; no installer invokes it.
 
 ## Protected recording boundary
 
@@ -76,7 +77,7 @@ honors synchronization.
 Protected controller-side enrollment/delivery, causal policy consumption,
 complete runtime recovery acceptance, owned updates, separate native
 uninstall/remove/purge and complete migration qualification remain open.
-There is no migration-ready package or final v5.00.0 IVVQ acceptance.
+There is no migration-ready package or final v5.00.0 IVV acceptance.
 Issue #422 requires fresh native installation to select no list and defer
 activation until explicit configuration through `syswarden config`, with
 independent TOML choices for SSH, CIS, OS hardening and optional modules.

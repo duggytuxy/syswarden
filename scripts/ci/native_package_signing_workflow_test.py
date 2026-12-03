@@ -292,7 +292,6 @@ print(json.dumps(document, separators=(",", ":")))
                 "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
                 "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
                 "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
-                "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
                 "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
             ],
         )
@@ -367,7 +366,7 @@ print(json.dumps(document, separators=(",", ":")))
             self.assertIn(required, self.workflow)
         self.assertEqual(
             self.workflow.count("actions/download-artifact@"),
-            3,
+            2,
         )
         self.assertEqual(
             self.workflow.count('run-id: ${{ inputs.unsigned_package_run_id }}'),
@@ -602,6 +601,8 @@ print(json.dumps(document, separators=(",", ":")))
             '"${artifact_size}" != "${APPROVED_BOOTSTRAP_ARTIFACT_SIZE}"',
             '"${artifact_digest}" != "${APPROVED_BOOTSTRAP_ARTIFACT_DIGEST}"',
             "--bootstrap-bundle",
+            "--bootstrap-archive",
+            'extract-reviewed-bootstrap --archive "${BOOTSTRAP_ARCHIVE}"',
             "--bootstrap-policy-sha256",
             "--bootstrap-signed-artifact-size",
             "validate_bootstrap_binding",

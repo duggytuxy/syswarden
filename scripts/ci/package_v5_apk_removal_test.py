@@ -89,7 +89,7 @@ assert_apk_recovery_payload
                         self.assertNotEqual(probe().returncode, 0)
                         path.unlink()
 
-    def test_recovery_checks_are_required_only_for_v5_apk_removal(self):
+    def test_recovery_checks_are_version_and_scenario_bound(self):
         for scenario in ("remove", "purge"):
             current = lab.expected_event_checks("apk", scenario, candidate_version="5.00.0")
             old = lab.expected_event_checks("apk", scenario, candidate_version="4.10.4")
@@ -100,7 +100,7 @@ assert_apk_recovery_payload
             self.assertNotIn(f"{scenario}.{scenario}.generated.completion_residual", current)
             self.assertIn(f"{scenario}.{scenario}.generated.root_crontab_legacy_retired", current)
             self.assertIn(f"{scenario}.{scenario}.state.operator_config_retained", current)
-            for family, operation in (("deb", scenario), ("rpm", "remove"), ("apk", "upgrade-rollback")):
+            for family, operation in (("deb", "upgrade-rollback"), ("rpm", "remove"), ("apk", "upgrade-rollback")):
                 checks = lab.expected_event_checks(family, operation, candidate_version="5.00.0")
                 self.assertFalse(any("reviewed-cron-recovery" in x for x in checks))
 

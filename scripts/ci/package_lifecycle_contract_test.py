@@ -103,14 +103,14 @@ def generated_workflow_packages(version: str) -> list[dict]:
     records: list[dict] = []
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        environment = variant_contracts.workflow_fixture(root, version)
+        environment = variant_contracts.workflow_fixture(root, version, prepare_deb=True)
         shell = variant_contracts.fixture_shell(environment)
         for family, step in (
             ("deb", "Build Debian Package (.deb)"),
             ("rpm", "Build RHEL Family Package (.rpm)"),
         ):
             result = variant_contracts.bash(
-                shell + "fpm() { printf '%s\\0' \"$@\"; printf '\\0'; }\n"
+                shell + variant_contracts.DEB_ARCHIVE_PROCESSOR_STUB + "fpm() { printf '%s\\0' \"$@\"; printf '\\0'; }\n"
                 + variant_contracts.workflow_step(step)
             )
             if result.returncode:
@@ -134,7 +134,7 @@ def generated_workflow_packages(version: str) -> list[dict]:
         nfpm.chmod(0o755)
         result = variant_contracts.bash(
             shell
-            + 'go() { [[ "$*" == "install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0" ]]; }\n'
+            + variant_contracts.apk_argument_recorders(version)
             + variant_contracts.workflow_step("Build Alpine Package (.apk)")
         )
         if result.returncode:
@@ -221,8 +221,36 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 prefix += INSTALL_PHASE_HELPER.read_text(encoding="utf-8")
             if name == "postrm.sh":
                 prefix += REMOVAL_STATE_HELPER.read_text(encoding="utf-8")
+            prefix += (REPOSITORY / "scripts/ci/package_native_update_hook.sh").read_text(encoding="utf-8")
+            if name in {"preinst.sh", "prerm.sh"}:
+                prefix += (REPOSITORY / "scripts/ci/package_native_removal_admission.sh").read_text(encoding="utf-8")
             body = prefix + body
         return body
+
+    def test_legacy_rhel_profile_is_separate_from_unsigned_v5_variants(self) -> None:
+        profile = REPOSITORY / "scripts/ci/package_rhel_image_rpm.sh"
+        local = LOCAL_BUILD_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("1:--rhel-package-owned-profile)", local)
+        self.assertIn('bash "${SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh"', local)
+        build = workflow_step_script(self.workflow, "Build and verify the optional v4.10.4 RHEL image RPM")
+        self.assertIn('bash "${EXACT_SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh"', build)
+        for name in (
+            "Build and verify the optional v4.10.4 RHEL image RPM",
+            "Upload Opt-in RHEL Package-owned Artifact",
+            "Upload Opt-in RHEL Package-owned Artifact with Act-compatible protocol",
+        ):
+            with self.subTest(step=name):
+                declaration = self.workflow.split(f"      - name: {name}\n", 1)[1].splitlines()[0]
+                self.assertIn("env.VERSION == '4.10.4'", declaration)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = subprocess.run(
+                ["bash", str(profile), str(root), str(root / "work"), str(root / "build.rpm"), "5.00.1"],
+                env={**os.environ, "SOURCE_DATE_EPOCH": "1"},
+                check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(list(root.iterdir()), [])
 
     def test_package_service_cleanup_hashes_match_runtime_service_sources(self) -> None:
         source = SERVICE_SOURCE.read_text(encoding="utf-8")
@@ -351,6 +379,9 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 prefix += INSTALL_PHASE_HELPER.read_text(encoding="utf-8")
             if name == "postrm.sh":
                 prefix += REMOVAL_STATE_HELPER.read_text(encoding="utf-8")
+            prefix += (REPOSITORY / "scripts/ci/package_native_update_hook.sh").read_text(encoding="utf-8")
+            if name in {"preinst.sh", "prerm.sh"}:
+                prefix += (REPOSITORY / "scripts/ci/package_native_removal_admission.sh").read_text(encoding="utf-8")
             body = prefix + body
         return body
 
@@ -381,7 +412,6 @@ class PackageLifecycleContractTests(unittest.TestCase):
         required_assets = {
             '${PACKAGE_NAME}_${VERSION}_amd64.deb',
             "${PACKAGE_NAME}-${VERSION}-1.x86_64.rpm",
-            "syswarden-${VERSION}-1.rhelpo.x86_64.rpm",
             '${PACKAGE_NAME}_${VERSION}_x86_64.apk',
         }
         for asset in required_assets:
@@ -411,10 +441,6 @@ class PackageLifecycleContractTests(unittest.TestCase):
             ("STAGING_AMD64", "staging-amd64"),
             ("STAGING_APK_AMD64", "staging-apk-amd64"),
             ("PACKAGE_ASSETS", "assets"),
-            ("RHEL_PROFILE_STAGING", "staging-rhel-package-owned"),
-            ("RHEL_PROFILE_SOURCE", "rhel-package-owned-source"),
-            ("RHEL_PROFILE_ASSETS", "assets-rhel-package-owned"),
-            ("RHEL_PROFILE_RPM_SCRIPTS", "rhel-package-owned-rpm-scripts"),
             ("PACKAGE_SCRIPTS", "scripts"),
             ("PACKAGE_RPM_SCRIPTS", "rpm-scripts"),
             ("PACKAGE_CONFIGS", "configs"),
@@ -474,13 +500,13 @@ class PackageLifecycleContractTests(unittest.TestCase):
         self.assertLess(provenance, source_state)
         self.assertLess(source_state, upload)
         self.assertEqual(stage.count("package_binary_provenance_gate.py"), 2)
-        self.assertEqual(packaged.count("package_binary_provenance_gate.py"), 4)
+        self.assertEqual(packaged.count("package_binary_provenance_gate.py"), 3)
         self.assertEqual(stage.count("--print-digest-contract"), 2)
         self.assertIn("amd64_digest_contract", stage)
         self.assertIn("apk_amd64_digest_contract", stage)
-        self.assertEqual(packaged.count("--expected-digest-contract"), 4)
+        self.assertEqual(packaged.count("--expected-digest-contract"), 3)
         self.assertEqual(
-            packaged.count('"${VALIDATED_AMD64_DIGEST_CONTRACT}"'), 4
+            packaged.count('"${VALIDATED_AMD64_DIGEST_CONTRACT}"'), 3
         )
         self.assertEqual(
             packaged.count('"${VALIDATED_APK_AMD64_DIGEST_CONTRACT}"'), 2
@@ -492,47 +518,22 @@ class PackageLifecycleContractTests(unittest.TestCase):
             '"${PACKAGE_ASSETS}/${PACKAGE_NAME}-${VERSION}-1.x86_64.rpm" "${relative}"',
             packaged,
         )
-        self.assertIn(
-            '"${RHEL_PROFILE_ASSETS}/syswarden-${VERSION}-1.rhelpo.x86_64.rpm" "${relative}"',
-            packaged,
-        )
         self.assertIn('cpio --extract --to-stdout --quiet', packaged)
         self.assertNotIn('cpio --extract --make-directories', packaged)
         self.assertNotIn('dpkg-deb --extract', packaged)
         self.assertIn('tar --extract --to-stdout', packaged)
         self.assertIn('${PACKAGE_NAME}_${VERSION}_x86_64.apk', packaged)
         self.assertEqual(packaged.count('--reference-root "${STAGING_AMD64}"'), 2)
-        self.assertEqual(
-            packaged.count('--reference-root "${RHEL_PROFILE_STAGING}"'), 1
-        )
         self.assertEqual(packaged.count('--reference-root "${STAGING_APK_AMD64}"'), 1)
         self.assertIn("sha256sum --check --strict SHA256SUMS.txt", packaged)
         self.assertIn('-exec chmod 0444 -- {} +', packaged)
 
-    def test_rhel_package_owned_scriptlets_are_escaped_before_fpm(self) -> None:
-        staging = workflow_step_script(
-            self.workflow, "Stage Opt-in RHEL Package-owned RPM Payload"
-        )
-        build = workflow_step_script(
-            self.workflow, "Build Opt-in RHEL Package-owned Variant (.rpm)"
-        )
-        self.assertIn("LC_ALL=C sed 's/%/%%/g'", staging)
-        self.assertIn("LC_ALL=C sed 's/%%/%/g'", staging)
-        for name in (
-            "pre-install.sh",
-            "post-install.sh",
-            "pre-uninstall.sh",
-            "post-uninstall.sh",
-        ):
-            self.assertIn(f'"${{RHEL_PROFILE_RPM_SCRIPTS}}/{name}"', staging)
-            self.assertIn(f'"${{RHEL_PROFILE_RPM_SCRIPTS}}/{name}"', build)
-        self.assertNotIn('"${RHEL_PROFILE_SOURCE}/rpm-scriptlets/', build)
 
     def test_local_builder_is_pinned_readonly_and_source_immutable(self) -> None:
         source = LOCAL_BUILD_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("set -euo pipefail", source)
-        self.assertIn("GOTOOLCHAIN=go1.26.10 GOPROXY=off go env GOROOT", source)
-        self.assertIn("go version go1.26.10 linux/amd64", source)
+        self.assertIn("GOTOOLCHAIN=go1.26.11 GOPROXY=off go env GOROOT", source)
+        self.assertIn("go version go1.26.11 linux/amd64", source)
         self.assertIn(
             'SOURCE_TAG="$(PATH="${GO_TOOLCHAIN_ROOT}/bin:${PATH}" \\\n'
             '    GIT_COMMON_DIR="${SOURCE_GIT_COMMON_DIR}" \\\n'
@@ -915,7 +916,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
         revision = "a" * 40
         commit_time = "2026-09-04T20:03:22Z"
         valid = [
-            "/tmp/artifact: go1.26.10",
+            "/tmp/artifact: go1.26.11",
             "\tbuild\tvcs=git",
             f"\tbuild\tvcs.revision={revision}",
             f"\tbuild\tvcs.time={commit_time}",
@@ -1226,7 +1227,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
         for changelog in (workflow_changelog, local_changelog):
             self.assertIn('date --utc --date="@${SOURCE_DATE_EPOCH}"', changelog)
             self.assertIn('date --utc --date="${changelog_day} 12:00:00"', changelog)
-            self.assertIn("SysWarden Engineering - %s-%s", changelog)
+            self.assertIn("SYSwarden Engineering - %s-%s", changelog)
             self.assertIn('chmod 0600 "${destination}"', changelog)
         self.assertIn('local package_release="$2"', workflow_changelog)
         self.assertIn('"${package_release}"', workflow_changelog)
@@ -1262,12 +1263,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
         ):
             self.assertEqual(normalization_step.count(f'"${{{target}}}"'), 1, target)
         self.assertIn('  "${RPM_CHANGELOG}"\n', normalization_step)
-        self.assertIn(
-            'prepare_rpm_changelog "${RHEL_PROFILE_RPM_CHANGELOG}" 1.rhelpo',
-            normalization_step,
-        )
         self.assertIn('  "${RPM_CHANGELOG}"\n', normalization_step)
-        self.assertIn('  "${RHEL_PROFILE_RPM_CHANGELOG}"\n', normalization_step)
         self.assertIn('  "${RPM_CHANGELOG}"\n', normalization_step)
         self.assertIn(
             'echo "RPM_CHANGELOG_EPOCH=${RPM_CHANGELOG_EPOCH}"',
@@ -1397,9 +1393,10 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 self.assertNotIn(
                     f'"${{SELECTED_PACKAGE_RPM_SCRIPTS}}/{script_name}"', workflow_apk
                 )
-                self.assertIn(
-                    f'"${{SELECTED_PACKAGE_SCRIPTS}}/{script_name}"', workflow_deb
-                )
+                if script_name == "postrm.sh":
+                    self.assertIn('"${DEB_POST_REMOVE_OPTIONS[@]}"', workflow_deb)
+                else:
+                    self.assertIn(f'"${{DEB_SCRIPTS}}/{script_name}"', workflow_deb)
                 self.assertIn(
                     f'"${{SELECTED_PACKAGE_SCRIPTS}}/{script_name}"', workflow_apk
                 )
@@ -1426,9 +1423,14 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 script_root = environment["PACKAGE_RPM_SCRIPTS" if rpm else "PACKAGE_SCRIPTS"]
                 if version.startswith("5."):
                     script_root += "/" + record["name"]
+                if not rpm:
+                    script_root = str(Path(environment["PACKAGE_WORKSPACE"]) / ("deb-scripts-" + record["name"]))
                 for flag, hook in (("--before-install", "preinst"), ("--after-install", "postinst"), ("--before-remove", "prerm"), ("--after-remove", "postrm")):
-                    self.assertEqual(arguments.count(flag), 1)
-                    self.assertEqual(arguments[arguments.index(flag) + 1], f"{script_root}/{hook}.sh")
+                    if not rpm and version.startswith("5.") and hook == "postrm":
+                        self.assertNotIn(flag, arguments)
+                    else:
+                        self.assertEqual(arguments.count(flag), 1)
+                        self.assertEqual(arguments[arguments.index(flag) + 1], f"{script_root}/{hook}.sh")
                 if rpm:
                     definitions = [arguments[i + 1] for i, flag in enumerate(arguments) if flag == "--rpm-rpmbuild-define"]
                     self.assertCountEqual(definitions, rpm_defines)
@@ -1478,7 +1480,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 changelog_epochs.append(int(generated.stdout))
                 self.assertEqual(
                     destination.read_text(encoding="utf-8"),
-                    f"* {expected_date} SysWarden Engineering - 4.03.2-1\n"
+                    f"* {expected_date} SYSwarden Engineering - 4.03.2-1\n"
                     "- Package created with FPM\n",
                 )
                 self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
@@ -1617,7 +1619,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 self.assertIn(f"inherited {variable}", rejected.stderr)
 
         for check in (
-            '[[ "$(go env GOVERSION)" == "go1.26.10" ]]',
+            '[[ "$(go env GOVERSION)" == "go1.26.11" ]]',
             '[[ "${GOWORK}" == "off" ]]',
             '[[ "${GOENV}" == "off" ]]',
             '[[ "${GOAMD64}" == "v1" ]]',
@@ -1726,24 +1728,12 @@ class PackageLifecycleContractTests(unittest.TestCase):
         self.assertEqual(
             source.count('--rpm-rpmbuild-define "_build_id_links none"'), 1
         )
-        self.assertIn('RPM_BUILD_ID_DEFINE_OPTIONS=()', source)
-        self.assertIn(
-            'RPM_BUILD_ID_DEFINE_OPTIONS=(--rpm-rpmbuild-define "_build_id_links none")',
-            source,
-        )
-        self.assertIn('"${RPM_BUILD_ID_DEFINE_OPTIONS[@]}"', rpm_block)
-        self.assertIn(
-            'if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 0 ]; then\n'
-            '    prepare_rpm_build_id_links',
-            source,
-        )
         self.assertEqual(rpm_block.count("umask 022"), 1)
         self.assertIn("\n    fpm -f -s dir -t rpm", rpm_block)
         self.assertTrue(rpm_block.rstrip().endswith(")"))
         self.assertIn(
             "RPM_BUILD_ID_FPM_OPTIONS=(--directories /usr/lib/.build-id)", source
         )
-        self.assertIn("RPM_BUILD_ID_FPM_OPTIONS=()", source)
         self.assertIn('"${RPM_BUILD_ID_FPM_OPTIONS[@]}"', rpm_block)
         self.assertIn("--directories /usr/share/doc/syswarden", rpm_block)
         self.assertIn("-C staging-rpm .", rpm_block)
@@ -1924,14 +1914,6 @@ class PackageLifecycleContractTests(unittest.TestCase):
         )
         self.assertIn(
             "path: ${{ steps.package_workspace.outputs.assets }}",
-            self.workflow,
-        )
-        self.assertIn(
-            "name: syswarden-rhel-package-owned-${{ env.VERSION }}",
-            self.workflow,
-        )
-        self.assertIn(
-            "path: ${{ steps.package_workspace.outputs.rhel_profile_assets }}",
             self.workflow,
         )
 
@@ -2487,7 +2469,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertNotEqual(rejected.returncode, 0, rejected)
-                self.assertIn("Refusing unsafe SysWarden directory", rejected.stderr)
+                self.assertIn("Refusing unsafe SYSwarden directory", rejected.stderr)
                 self.assertEqual(target.stat().st_mode & 0o777, 0o700)
 
     def test_install_barrier_preflight_precedes_mutation_and_is_read_only(self) -> None:
@@ -2506,12 +2488,13 @@ class PackageLifecycleContractTests(unittest.TestCase):
             scripts["preinst"].index(invocation),
             scripts["preinst"].index("secure_private_directory() {"),
         )
-        self.assertLess(
-            scripts["postinst"].index(invocation),
-            scripts["postinst"].index(
-                "\n    /opt/syswarden/bin/syswarden-cli install\n"
-            ),
-        )
+        install_calls = list(re.finditer(
+            r"(?m)^[ \t]+/opt/syswarden/bin/syswarden-cli install$",
+            scripts["postinst"],
+        ))
+        self.assertEqual(len(install_calls), 2)
+        for call in install_calls:
+            self.assertLess(scripts["postinst"].index(invocation), call.start())
 
         with tempfile.TemporaryDirectory(prefix="sw-install-barrier-", dir="/tmp") as temporary:
             root = Path(temporary)
@@ -2533,6 +2516,9 @@ class PackageLifecycleContractTests(unittest.TestCase):
             operator.chmod(0o600)
 
             def prepare(script: str) -> str:
+                # Admission has its own protected-path tests. This fixture
+                # isolates the removal-barrier ordering and preservation.
+                script = script.replace("syswarden_preflight_native_removal_admission before", ":")
                 script = script.replace("/etc/alpine-release", str(root / "alpine-release"))
                 script = script.replace("syswarden_preflight_launchers / ", f'syswarden_preflight_launchers "{root}" ')
                 script = script.replace("!= 0:0", f"!= {owner}")
@@ -2834,6 +2820,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
             shutil.rmtree(root / "run/systemd")
             openrc = root / "run/openrc"
             openrc.mkdir()
+            openrc.chmod(0o755)
             self.assertEqual(classify("1"), "AMBIGUOUS")
 
             (openrc / "softlevel").write_text("default\n", encoding="ascii")
@@ -2879,6 +2866,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
         def seed_runtime(root: Path, content: bytes) -> tuple[Path, Path, str]:
             runtime = root / "run/openrc"
             runtime.mkdir(parents=True)
+            runtime.chmod(0o755)
             softlevel = runtime / "softlevel"
             softlevel.write_bytes(content)
             comm = root / "proc/1/comm"
@@ -3113,6 +3101,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
             pid = root / "run/syswarden-webtui.pid"
             for directory in (unit.parent, enablement.parent, runtime, pid.parent):
                 directory.mkdir(parents=True, exist_ok=True)
+            runtime.chmod(0o755)
             (runtime / "softlevel").write_text("default\n", encoding="ascii")
             comm = root / "proc/1/comm"
             comm.parent.mkdir(parents=True)
@@ -4178,7 +4167,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(result.returncode, 0, result)
-            self.assertIn("symlinked SysWarden CLI", result.stderr)
+            self.assertIn("symlinked SYSwarden CLI", result.stderr)
 
     def test_active_openrc_root_is_canonical_for_preinstall_retirement(self) -> None:
         for name, preinstall in (
@@ -4267,7 +4256,7 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(complete.returncode, 0, complete)
-            self.assertIn("Native SysWarden TUI payload is missing", complete.stderr)
+            self.assertIn("Native SYSwarden TUI payload is missing", complete.stderr)
 
             tui = root / "opt/syswarden/bin/syswarden-tui"
             launcher = root / "usr/local/bin/syswarden-tui"
@@ -4809,11 +4798,11 @@ class PackageLifecycleContractTests(unittest.TestCase):
             ("rpm-missing-count", "", None, None, 1, ""),
             ("deb-remove", "remove", None, None, 0, "barrier\nretired\n"),
             ("deb-purge", "purge", None, None, 0, "barrier\nretired\n"),
-            ("deb-upgrade", "upgrade", None, None, 0, ""),
-            ("deb-downgrade", "downgrade", None, None, 0, ""),
-            ("deb-failed-upgrade", "failed-upgrade", None, None, 0, ""),
-            ("deb-reinstall", "reinstall", None, None, 0, ""),
-            ("deb-deconfigure", "deconfigure", None, None, 0, ""),
+            ("deb-upgrade", "upgrade", None, None, 1, ""),
+            ("deb-downgrade", "downgrade", None, None, 1, ""),
+            ("deb-failed-upgrade", "failed-upgrade", None, None, 1, ""),
+            ("deb-reinstall", "reinstall", None, None, 1, ""),
+            ("deb-deconfigure", "deconfigure", None, None, 1, ""),
             ("deb-ambiguous", "ambiguous", None, None, 1, ""),
             ("ambiguous-canonical-version", "4.3.0", None, None, 1, ""),
             (
@@ -4840,6 +4829,16 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 0,
                 "barrier\nretired\n",
             ),
+            ("apk-v5-canonical", "5.00.3-r0", "syswarden", "pre-deinstall", 0, "barrier\nretired\n"),
+            ("apk-v5-canonical-unversioned-release", "5.01.9", "syswarden", "pre-deinstall", 0, "barrier\nretired\n"),
+            ("apk-legacy-v5-release", "5.00.3-r0", None, None, 0, "barrier\nretired\n"),
+            ("apk-legacy-native-release", "4.3.0-r0", None, None, 0, "barrier\nretired\n"),
+            ("ambiguous-v5-release", "5.00.3-r0", None, None, 1, ""),
+            ("apk-invalid-release", "5.00.3-r00", "syswarden", "pre-deinstall", 1, ""),
+            ("apk-unsupported-release", "5.00.3-r1", "syswarden", "pre-deinstall", 1, ""),
+            ("apk-extra-minor-padding", "5.000.3-r0", "syswarden", "pre-deinstall", 1, ""),
+            ("apk-extra-patch-padding", "5.00.03-r0", "syswarden", "pre-deinstall", 1, ""),
+            ("apk-release-injection", "5.00.3-r0;false", "syswarden", "pre-deinstall", 1, ""),
             ("apk-missing-version", "", "syswarden", "pre-deinstall", 1, ""),
             (
                 "apk-leading-zero-version",
@@ -4854,8 +4853,8 @@ class PackageLifecycleContractTests(unittest.TestCase):
                 "4.3.0-r0",
                 "syswarden",
                 "pre-deinstall",
-                1,
-                "",
+                0,
+                "barrier\nretired\n",
             ),
             (
                 "apk-multiline-version",
@@ -5170,43 +5169,56 @@ class PackageLifecycleContractTests(unittest.TestCase):
                     tail = tail.replace("'0:0:600:1'", f"'{owner}:600:1'")
                     tail = tail.replace("'0:0:1'", f"'{owner}:1'")
 
-                    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                    try:
-                        listener.bind(str(runtime_socket))
-                        environment = {**os.environ}
-                        environment.pop("APK_PACKAGE", None)
-                        environment.pop("APK_SCRIPT", None)
-                        environment.pop("SYSWARDEN_TEST_ALPINE", None)
-                        if alpine:
-                            environment.update(
-                                {
-                                    "APK_PACKAGE": "syswarden",
-                                    "APK_SCRIPT": "post-deinstall",
-                                    "SYSWARDEN_TEST_ALPINE": "1",
-                                }
-                            )
-                        result = subprocess.run(
-                            [
-                                "/bin/sh",
-                                "-c",
-                                "syswarden_verify_legacy_webtui_runtime_absent() { "
-                                "printf 'verified:%s\\n' \"$1\"; }\n"
-                                + tail,
-                                "postremove-payload-absent",
-                                argument,
-                            ],
-                            check=False,
-                            capture_output=True,
-                            text=True,
-                            env=environment,
+                    environment = {**os.environ}
+                    for key in ("APK_PACKAGE", "APK_SCRIPT", "SYSWARDEN_TEST_ALPINE"):
+                        environment.pop(key, None)
+                    if alpine:
+                        environment.update(
+                            APK_PACKAGE="syswarden",
+                            APK_SCRIPT="post-deinstall",
+                            SYSWARDEN_TEST_ALPINE="1",
                         )
-                    except PermissionError as exc:
-                        self.skipTest(
-                            f"UNIX socket binding is unavailable in this sandbox: {exc}"
-                        )
-                    finally:
-                        listener.close()
 
+                    def run_hook() -> subprocess.CompletedProcess[str]:
+                        return subprocess.run(
+                            ["/bin/sh", "-c", "syswarden_verify_legacy_webtui_runtime_absent() { "
+                             "printf 'verified:%s\\n' \"$1\"; }\n" + tail,
+                             "postremove-payload-absent", argument],
+                            check=False, capture_output=True, text=True,
+                            timeout=10, env=environment,
+                        )
+
+                    for alias, target in (("syswarden", "syswarden-cli"), ("syswarden-tui", "syswarden-tui")):
+                        path = local_bin / alias
+                        path.symlink_to(opt_root / "bin" / target)
+                        original = path.lstat()
+                        refused = run_hook()
+                        self.assertNotEqual(refused.returncode, 0, refused)
+                        self.assertEqual(path.lstat().st_ino, original.st_ino)
+                        self.assertEqual(os.readlink(path), str(opt_root / "bin" / target))
+                        self.assertTrue(tombstone.exists())
+                        path.unlink()  # Independent fixture owner relinquishes the name.
+
+                    paths = (runtime_socket, runtime_socket.with_name("syswarden-control.sock"))
+                    for path in paths:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                            try:
+                                listener.bind(str(path))
+                            except PermissionError as exc:
+                                self.skipTest(f"UNIX socket binding is unavailable: {exc}")
+                            listener.listen(1)
+                            original = path.lstat()
+                            refused = run_hook()
+                            self.assertNotEqual(refused.returncode, 0, refused)
+                            self.assertEqual(path.lstat().st_ino, original.st_ino)
+                            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                                client.settimeout(1)
+                                client.connect(str(path))
+                                accepted, _ = listener.accept()
+                                accepted.close()
+                            self.assertTrue(tombstone.exists())
+                        path.unlink()
+                    result = run_hook()
                     self.assertEqual(result.returncode, 0, result)
                     self.assertEqual(result.stdout, "verified:/\n", result)
                     self.assertIn("Preserving root crontab", result.stderr)
@@ -5246,10 +5258,9 @@ class PackageLifecycleContractTests(unittest.TestCase):
         postremove = self.script("postrm.sh")
         self.assertIn("syswarden_remove_dedicated_root /opt/syswarden", postremove)
         self.assertIn("syswarden_finalize_retained_operator_configuration", postremove)
-        self.assertIn("syswarden_remove_exact_product_link", postremove)
-        self.assertIn("syswarden_remove_exact_runtime_socket", postremove)
-        self.assertIn("syswarden_remove_exact_runtime_socket /run/syswarden.sock", postremove)
-        self.assertIn("syswarden_remove_exact_runtime_socket /run/syswarden-control.sock", postremove)
+        self.assertIn("syswarden_assert_retired_runtime_paths || exit 1", postremove)
+        self.assertNotIn("syswarden_remove_exact_product_link", postremove)
+        self.assertNotIn("syswarden_remove_exact_runtime_socket", postremove)
         self.assertIn("/var/lib/syswarden/removal-in-progress-v1", postremove)
         self.assertIn("/var/lib/syswarden/removed-awaiting-purge-v1", postremove)
         self.assertIn("SYSWARDEN_REMOVAL_V1\\nstate=in-progress\\n", postremove)
@@ -6395,7 +6406,7 @@ systemctl() {
                         [
                             "/bin/sh",
                             "-c",
-                            "syswarden_retire_legacy_webtui() { :; }\n" + tail,
+                            (REPOSITORY / "scripts/ci/package_native_update_hook.sh").read_text() + "\nsyswarden_retire_legacy_webtui() { :; }\nsyswarden_preflight_native_removal_admission() { :; }\n" + tail,
                             "package-removal-cron-preservation",
                             "remove",
                         ],
@@ -6544,10 +6555,10 @@ systemctl() {
         opener = "RunE: func(cmd *cobra.Command, args []string) (result error) {"
         self.assertEqual(source.count(opener), 1)
         pipeline = source.split(opener, 1)[1].split("\n\t},\n}", 1)[0]
-        self.assertIn("defer func() { recordConfigurationActivationFailure(cmd, result) }()", pipeline)
+        self.assertIn("defer func() { result = closeConfigurationActivation(cmd, result) }()", pipeline)
         self.assertEqual(pipeline.count("beginConfigurationActivationApplication(cmd)"), 1)
         stages = (
-            "installDependenciesForInstall()",
+            "prepareDependenciesForInstall(cmd)",
             "recoverPendingWireGuardForInstall()",
             "preflightWireGuardForInstall()",
             "preflightModuleDependencies()",
@@ -6586,8 +6597,10 @@ systemctl() {
         marker = "CONTRACT_REORDER_PLACEHOLDER"
         self.assertNotIn(marker, source)
         mutations = {
-            "missing-failure-boundary": source.replace("defer func() { recordConfigurationActivationFailure(cmd, result) }()", "", 1),
+            "missing-failure-boundary": source.replace("defer func() { result = closeConfigurationActivation(cmd, result) }()", "", 1),
             "missing-application-boundary": source.replace("beginConfigurationActivationApplication(cmd)", "removedApplicationBoundary(cmd)", 1),
+            "missing-dependency-dispatch": source.replace("prepareDependenciesForInstall(cmd)", "removedDependencyDispatch(cmd)", 1),
+            "dependencies-before-approval": source.replace("beginConfigurationActivationApplication(cmd)", marker, 1).replace("prepareDependenciesForInstall(cmd)", "beginConfigurationActivationApplication(cmd)", 1).replace(marker, "prepareDependenciesForInstall(cmd)", 1),
             "missing-call-with-helper-retained": source.replace(recovery, "removedRecoveryCall()", 1),
             "feeds-before-recovery": source.replace(recovery, marker, 1).replace(feeds, recovery, 1).replace(marker, feeds, 1),
             "unconditional-helper": source.replace(recovery, "preparePackagedLegacyDynamicBanUpgrade()", 1),
@@ -6642,9 +6655,6 @@ systemctl() {
             for record in records:
                 expected = local_sets if record["name"] == "syswarden" else variant_contracts.BASE_DEPENDENCIES
                 self.assertCountEqual(record["dependencies"], expected[record["family"]])
-        rhel = workflow_step_script(self.workflow, "Build Opt-in RHEL Package-owned Variant (.rpm)")
-        # The opt-in package-owned profile additionally requires systemd.
-        self.assertCountEqual(re.findall(r'-d "([A-Za-z0-9+_.-]+)"', rhel), local_sets["rpm"] | {"systemd"})
 
     def test_apk_upgrade_hook_keeps_pre_contract_and_distinct_post_phase(self) -> None:
         workflow_preinstall = 'preinstall: "${SELECTED_PACKAGE_SCRIPTS}/preinst.sh"'
@@ -7118,7 +7128,7 @@ systemctl() {
         self.assertEqual(
             self.workflow.count("package_project_license_contract.json"), 2
         )
-        self.assertEqual(self.workflow.count('--license "GPL-3.0-or-later"'), 3)
+        self.assertEqual(self.workflow.count('--license "GPL-3.0-or-later"'), 2)
         self.assertEqual(self.workflow.count('license: "GPL-3.0-or-later"'), 1)
         validation_step = workflow_step_script(
             self.workflow, "Validate Package Metadata"
@@ -7157,8 +7167,7 @@ systemctl() {
         )
         harness = (
             "cleanup_generated_runtime_artifacts() { printf 'cleanup\\n'; }\n"
-            "syswarden_remove_exact_product_link() { printf 'link:%s\\n' \"$1\"; }\n"
-            "syswarden_remove_exact_runtime_socket() { printf 'socket:%s\\n' \"$1\"; }\n"
+            "syswarden_assert_retired_runtime_paths() { printf 'paths-absent\\n'; }\n"
             "syswarden_attest_dedicated_root() { :; }\n"
             "syswarden_refuse_mounted_path_tree() { :; }\n"
             "syswarden_select_removal_barrier() { "

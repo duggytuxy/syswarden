@@ -4,6 +4,8 @@ package system
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +22,32 @@ type apkNativeProcess struct {
 	ParentPID  int                         `json:"parent_pid"`
 	Start      uint64                      `json:"start"`
 	Executable nativeActivationRuntimeFile `json:"executable"`
+}
+
+// Follow only the kernel links needed for package verification, relative to
+// the same process directory used for its bounded stat or cmdline reads.
+func openAPKProcessEvidence(process *os.Root, name string) (*os.File, error) {
+	if name != "exe" && name != "fd/3" {
+		return nil, errors.New("unexpected APK process evidence")
+	}
+	parent, err := process.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(parent.Fd()), &fs); err != nil || fs.Type != unix.PROC_SUPER_MAGIC {
+		return nil, errors.Join(errors.New("APK process evidence requires procfs"), err, parent.Close())
+	}
+	fd, openErr := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	closeErr := parent.Close()
+	if openErr != nil {
+		return nil, errors.Join(openErr, closeErr)
+	}
+	file := os.NewFile(uintptr(fd), name)
+	if closeErr != nil {
+		return nil, errors.Join(closeErr, file.Close())
+	}
+	return file, nil
 }
 
 func parseAPKNativeProcessStat(raw []byte, pid int) (int, uint64, error) {
@@ -73,11 +101,11 @@ func observeAPKNativeProcess(ctx context.Context, pid int) (_ apkNativeProcess, 
 	if err != nil {
 		return empty, err
 	}
-	file, err := os.Open(fmt.Sprintf("/proc/%d/exe", pid))
+	file, err := openAPKProcessEvidence(process, "exe")
 	if err != nil {
 		return empty, err
 	}
-	defer func() { result = errors.Join(result, file.Close()) }() // #nosec G304 -- positive kernel PID, executable inode and bytes are independently checked
+	defer func() { result = errors.Join(result, file.Close()) }()
 	info, err := file.Stat()
 	if err != nil {
 		return empty, err
@@ -86,9 +114,9 @@ func observeAPKNativeProcess(ctx context.Context, pid int) (_ apkNativeProcess, 
 	if !ok || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() <= 0 || info.Size() > maximumAPKExecutionHelperBytes || int64(st.Uid) != int64(os.Geteuid()) || int64(st.Gid) != int64(os.Getegid()) {
 		return empty, errors.New("APK process executable is not protected")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maximumAPKExecutionHelperBytes+1))
-	if err != nil || int64(len(data)) != info.Size() {
-		return empty, errors.New("APK process executable read was incomplete")
+	digest, err := hashAPKProcessExecutable(ctx, file, info.Size())
+	if err != nil {
+		return empty, err
 	}
 	final, err := file.Stat()
 	if err != nil || apkTransitionStat(final.Sys().(*syscall.Stat_t)) != apkTransitionStat(st) {
@@ -102,7 +130,57 @@ func observeAPKNativeProcess(ctx context.Context, pid int) (_ apkNativeProcess, 
 	if err != nil || parent != afterParent || start != afterStart {
 		return empty, errors.New("APK process identity changed during observation")
 	}
-	return apkNativeProcess{pid, parent, start, nativeActivationRuntimeFile{apkTransitionStat(st), apkTransitionDigest(data)}}, ctx.Err()
+	return apkNativeProcess{pid, parent, start, nativeActivationRuntimeFile{apkTransitionStat(st), digest}}, ctx.Err()
+}
+
+// Hash the complete executable with bounded working memory. Process observation
+// is repeated along a traced family; retaining a whole executable per read adds
+// avoidable allocation pressure to both observer and helper. Length, digest and
+// caller-side before/after inode checks remain mandatory. No partial digest is
+// returned after cancellation, an I/O failure or a size change.
+func hashAPKProcessExecutable(ctx context.Context, reader io.Reader, size int64) (string, error) {
+	if ctx == nil || reader == nil || size <= 0 || size > maximumAPKExecutionHelperBytes {
+		return "", errors.New("APK executable hashing requires a bounded original image")
+	}
+	hash := sha256.New()
+	buffer := make([]byte, 32*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		remaining := size - total + 1
+		chunk := buffer
+		if remaining < int64(len(chunk)) {
+			chunk = chunk[:remaining]
+		}
+		n, err := reader.Read(chunk)
+		if n < 0 || n > len(chunk) {
+			return "", errors.New("APK executable reader returned an invalid length")
+		}
+		total += int64(n)
+		if total > size {
+			return "", errors.New("APK process executable length changed")
+		}
+		if n > 0 {
+			_, _ = hash.Write(chunk[:n])
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return "", errors.Join(errors.New("APK process executable read was incomplete"), err)
+			}
+			if total != size {
+				return "", errors.New("APK process executable read was incomplete")
+			}
+			if err = ctx.Err(); err != nil {
+				return "", err
+			}
+			return hex.EncodeToString(hash.Sum(nil)), nil
+		}
+		if n == 0 {
+			return "", io.ErrNoProgress
+		}
+	}
 }
 
 // APK can unlink the original installed coordinator executable during payload

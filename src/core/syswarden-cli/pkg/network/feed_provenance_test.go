@@ -56,7 +56,7 @@ func TestFeedProvenanceRoundTripBindsLastKnownGood_SW_FEED_001(t *testing.T) {
 	if got.SHA256 != hex.EncodeToString(digest[:]) || got.LastKnownGoodSHA256 != got.SHA256 {
 		t.Fatalf("last-known-good binding is invalid: %#v", got)
 	}
-	if err := markFeedProvenanceState(target, ".ipv4", feedStateStale, 3); err != nil {
+	if err := markFeedProvenanceState(target, ".ipv4", feedStateStale, 3, nil); err != nil {
 		t.Fatal(err)
 	}
 	stale, err := readFeedProvenance(target, ".ipv4")

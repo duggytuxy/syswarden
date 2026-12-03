@@ -214,25 +214,25 @@ func TestOrdinaryModuleCandidateKeepsLexicalOverridesAndHistoricalMissingFileRul
 	if err := os.Remove(userPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeSecureFileAtomically(filepath.Dir(userPath), "zz-admin.toml", []byte("[network.blocklists]\nlist_choice='2'\n")); err != nil {
+	if err := writeSecureFileAtomically(filepath.Dir(userPath), "zz-admin.toml", []byte("[network.blocklists]\nselector_version=2\nlist_choice='3'\n")); err != nil {
 		t.Fatal(err)
 	}
 	edit, err := BeginUserModuleEdit(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := edit.Prepare(context.Background(), []byte("[network.blocklists]\nlist_choice='1'\n"))
+	p, err := edit.Prepare(context.Background(), []byte("[network.blocklists]\nselector_version=2\nlist_choice='1'\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(p.Review().ModulePlan, "\n"), "Threat list choice: 2") {
+	if !strings.Contains(strings.Join(p.Review().ModulePlan, "\n"), "Threat list choice: 3 (No lists)") {
 		t.Fatal("preview merged a new user module after a later administrator override")
 	}
 	if err := p.Publish(context.Background(), p.Review().ApprovalID, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	value, found, err := GetValidatedModularValue(root, "network.blocklists.list_choice")
-	if err != nil || !found || value != "2" {
+	if err != nil || !found || value != ThreatListNone {
 		t.Fatalf("effective choice=%q found=%v err=%v", value, found, err)
 	}
 }

@@ -252,7 +252,7 @@ func TestNFTNetdevTemplateLiveFixture(t *testing.T) {
 	for _, fixture := range fixtures {
 		source := []byte(fixture.Source)
 		nft(append(bytes.Clone(source), '\n'), "-f", "-")
-		if _, err := inspectNFTNetdevTemplateTopology(source, nft(nil, "-t", "-j", "list", "table", "netdev", "syswarden_hw_drop")); err != nil {
+		if _, err := inspectNFTNetdevTemplateTopology(source, fixtureNFTTableObservation(t, nft, "netdev", "syswarden_hw_drop", true)); err != nil {
 			t.Fatal(fixture.Profile, err)
 		}
 		nft(nil, "delete", "table", "netdev", "syswarden_hw_drop")
@@ -266,7 +266,7 @@ func TestNFTNetdevTemplateLiveFixture(t *testing.T) {
 	if _, err := inspectNFTNetdevTemplateTopology(source, full); err == nil {
 		t.Fatal("populated observation was incorrectly treated as complete ownership evidence")
 	}
-	if _, err := inspectNFTNetdevTemplateTopology(source, nft(nil, "-t", "-j", "list", "table", "netdev", "syswarden_hw_drop")); err != nil {
+	if _, err := inspectNFTNetdevTemplateTopology(source, fixtureNFTTableObservation(t, nft, "netdev", "syswarden_hw_drop", true)); err != nil {
 		t.Fatal("terse topology recognition failed", err)
 	}
 	if !bytes.Equal(full, nft(nil, "-j", "list", "table", "netdev", "syswarden_hw_drop")) {
@@ -274,7 +274,7 @@ func TestNFTNetdevTemplateLiveFixture(t *testing.T) {
 	}
 	nft(nil, "add", "rule", "netdev", "syswarden_hw_drop", "ingress_frontline", "ip", "saddr", "203.0.113.1", "drop")
 	before := nft(nil, "-j", "list", "ruleset")
-	if _, err := inspectNFTNetdevTemplateTopology(source, nft(nil, "-t", "-j", "list", "table", "netdev", "syswarden_hw_drop")); err == nil {
+	if _, err := inspectNFTNetdevTemplateTopology(source, fixtureNFTTableObservation(t, nft, "netdev", "syswarden_hw_drop", true)); err == nil {
 		t.Fatal("administrator rule was adopted into the official template")
 	}
 	if !bytes.Equal(before, nft(nil, "-j", "list", "ruleset")) {

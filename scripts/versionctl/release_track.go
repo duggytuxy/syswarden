@@ -19,9 +19,7 @@ type releaseTrackDecision struct {
 
 func releaseTrackForBump(bump BumpType) (string, error) {
 	switch bump {
-	case BumpUpgrade:
-		return "full-qualification", nil
-	case BumpPatch, BumpMinor, BumpMajor:
+	case BumpPatch, BumpMinor, BumpMajor, BumpUpgrade:
 		return "intermediate-validation", nil
 	default:
 		return "", fmt.Errorf("no release validation track for prefix %q", bump)

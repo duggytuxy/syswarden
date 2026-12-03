@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const apkOriginalPayloadSchema = "syswarden-apk-original-runtime/v1"
@@ -45,6 +47,7 @@ type apkOriginalPayloadRecord struct {
 type apkOriginalPayloadCustody struct {
 	receipt         []byte
 	receiptIdentity removalArtifactIdentity
+	receiptWatch    *os.File
 	ancestry        []apkOriginalAncestor
 	hostRoot        string
 	executionPath   string
@@ -64,6 +67,74 @@ type apkOriginalAncestor struct {
 	identity removalArtifactIdentity
 }
 
+// Arm the watch on the exact descriptor before taking the initial identity.
+// Coarse filesystem timestamps cannot distinguish a mode change followed by
+// restoration. Leave all notifications queued so a refusal remains permanent
+// for this custody, including queue overflow, ignored watches and unmounts.
+func (custody *apkOriginalPayloadCustody) watchReceipt(file *os.File) error {
+	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		return err
+	}
+	watch := os.NewFile(uintptr(fd), "original APK receipt watch")
+	mask := uint32(unix.IN_ATTRIB | unix.IN_MODIFY | unix.IN_MOVE_SELF | unix.IN_DELETE_SELF)
+	if _, err := unix.InotifyAddWatch(fd, fmt.Sprintf("/proc/self/fd/%d", file.Fd()), mask); err != nil {
+		return errors.Join(err, watch.Close())
+	}
+	info, err := file.Stat()
+	identity, identityErr := exactRemovalArtifactIdentity(info)
+	if err != nil || identityErr != nil {
+		return errors.Join(err, identityErr, watch.Close())
+	}
+	custody.receiptIdentity = identity
+	custody.receiptWatch = watch
+	return nil
+}
+
+func (custody *apkOriginalPayloadCustody) receiptUnchanged() error {
+	if custody.receiptWatch == nil {
+		return errors.New("original APK retention receipt has no event watch")
+	}
+	fd := custody.receiptWatch.Fd()
+	if fd > 1<<31-1 {
+		return errors.New("original APK retention receipt has no live event watch")
+	}
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	ready, err := unix.Poll(poll, 0)
+	if err != nil || ready != 0 || poll[0].Revents != 0 {
+		return errors.Join(errors.New("original APK retention receipt changed or lost its watch"), err)
+	}
+	return nil
+}
+
+func (custody *apkOriginalPayloadCustody) closeReceiptWatch() error {
+	if custody.receiptWatch == nil {
+		return nil
+	}
+	err := custody.receiptWatch.Close()
+	custody.receiptWatch = nil
+	return err
+}
+
+func (custody *apkOriginalPayloadCustody) publishReceipt(raw []byte) (result error) {
+	file, err := custody.execution.root.OpenFile("original-runtime.json", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, file.Close()) }()
+	if _, err := file.Write(raw); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := custody.watchReceipt(file); err != nil {
+		return err
+	}
+	custody.receipt = bytes.Clone(raw)
+	return custody.execution.sync()
+}
+
 func pinAPKOriginalAncestry(path string) (_ []apkOriginalAncestor, result error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errors.New("original APK custody ancestry is not absolute")
@@ -78,24 +149,31 @@ func pinAPKOriginalAncestry(path string) (_ []apkOriginalAncestor, result error)
 			result = errors.Join(result, closeAPKOriginalAncestry(ancestors))
 		}
 	}()
-	current := "/"
-	for index := -1; index < len(parts); index++ {
-		if index >= 0 {
-			if parts[index] == "" {
-				continue
-			}
-			current = filepath.Join(current, parts[index])
+	root, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	identity, identityErr := exactRemovalArtifactIdentity(opened)
+	if err != nil || identityErr != nil {
+		return nil, errors.Join(err, identityErr, root.Close())
+	}
+	ancestors = append(ancestors, apkOriginalAncestor{"/", root, identity})
+	for _, component := range parts {
+		if component == "" {
+			continue
 		}
-		before, err := os.Lstat(current)
+		parent := ancestors[len(ancestors)-1]
+		before, err := parent.root.Lstat(component)
 		identity, identityErr := exactRemovalArtifactIdentity(before)
 		if err != nil || identityErr != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("original APK custody ancestor is not a real directory")
 		}
-		root, err := os.OpenRoot(current)
+		child, err := parent.root.OpenRoot(component)
 		if err != nil {
 			return nil, err
 		}
-		ancestors = append(ancestors, apkOriginalAncestor{current, root, identity})
+		ancestors = append(ancestors, apkOriginalAncestor{filepath.Join(parent.path, component), child, identity})
 	}
 	if err := revalidateAPKOriginalAncestry(ancestors); err != nil {
 		return nil, err
@@ -196,27 +274,7 @@ func captureAPKOriginalPayloadProposalAt(ctx context.Context, hostRoot string) (
 		proposal.Parents = append(proposal.Parents, apkOriginalPayloadEntry{Path: name, Identity: apkTransitionStat(status)})
 	}
 	source := parents[2]
-	expected := map[string]string{}
-	for _, name := range []string{"bin/syswarden-cli", "bin/syswarden-core", "bin/syswarden-tui", "signatures.json"} {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		file, err := source.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			return nil, err
-		}
-		mode := os.FileMode(0750)
-		if name == "signatures.json" {
-			mode = 0640
-		}
-		_, digest, readErr := hashStandalonePayload(file, mode)
-		closeErr := file.Close()
-		if err := errors.Join(readErr, closeErr); err != nil {
-			return nil, err
-		}
-		expected[name] = digest
-	}
-	snapshot, err := inspectBoundPayload(source, expected, true)
+	snapshot, err := capturePayloadSnapshot(ctx, source, nil, true, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +359,11 @@ func retainAPKOriginalPayloadAt(ctx context.Context, hostRoot, executionPath str
 			result = errors.Join(result, saved.file.Close(), saved.root.Close())
 		}
 	}()
+	// Publish exact metadata only through descriptors of this new exclusive
+	// evidence tree. A restrictive caller umask is not a different contract.
+	if err := saved.file.Chmod(0750); err != nil {
+		return nil, err
+	}
 	if err := saved.root.Mkdir("bin", 0750); err != nil {
 		return nil, err
 	}
@@ -322,7 +385,7 @@ func retainAPKOriginalPayloadAt(ctx context.Context, hostRoot, executionPath str
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(bin.sync(), bin.file.Close(), bin.root.Close()); err != nil {
+	if err := errors.Join(bin.file.Chmod(0750), bin.sync(), bin.file.Close(), bin.root.Close()); err != nil {
 		return nil, err
 	}
 	if err := errors.Join(saved.sync(), execution.sync()); err != nil {
@@ -353,16 +416,12 @@ func retainAPKOriginalPayloadAt(ctx context.Context, hostRoot, executionPath str
 	if err != nil {
 		return nil, err
 	}
-	if err := writeAPKTransitionBytes(execution, "original-runtime.json", receipt); err != nil {
-		return nil, err
-	}
-	custody.receipt = bytes.Clone(receipt)
-	receiptInfo, err := execution.root.Lstat("original-runtime.json")
-	if err != nil {
-		return nil, err
-	}
-	custody.receiptIdentity, err = exactRemovalArtifactIdentity(receiptInfo)
-	if err != nil {
+	defer func() {
+		if !success {
+			result = errors.Join(result, custody.closeReceiptWatch())
+		}
+	}()
+	if err := custody.publishReceipt(receipt); err != nil {
 		return nil, err
 	}
 	if err := custody.RevalidateRetained(ctx); err != nil {
@@ -420,6 +479,9 @@ func (custody *apkOriginalPayloadCustody) RevalidateRetained(ctx context.Context
 		return err
 	}
 	if custody.receipt != nil {
+		if err := custody.receiptUnchanged(); err != nil {
+			return err
+		}
 		before, err := custody.execution.root.Lstat("original-runtime.json")
 		identity, identityErr := exactRemovalArtifactIdentity(before)
 		if err != nil || identityErr != nil || identity != custody.receiptIdentity {
@@ -431,19 +493,23 @@ func (custody *apkOriginalPayloadCustody) RevalidateRetained(ctx context.Context
 		if err != nil || afterErr != nil || identityErr != nil || afterIdentity != custody.receiptIdentity || !bytes.Equal(receipt, custody.receipt) {
 			return errors.Join(errors.New("original APK retention receipt changed"), err, afterErr, identityErr)
 		}
+		return errors.Join(ctx.Err(), custody.receiptUnchanged())
 	}
 	return ctx.Err()
 }
 func (custody *apkOriginalPayloadCustody) Close() error {
-	if custody == nil || custody.saved == nil {
+	if custody == nil {
 		return nil
 	}
-	result := errors.Join(custody.saved.file.Close(), custody.saved.root.Close())
+	result := custody.closeReceiptWatch()
+	if custody.saved != nil {
+		result = errors.Join(result, custody.saved.file.Close(), custody.saved.root.Close())
+		custody.saved = nil
+	}
 	if custody.execution != nil {
 		result = errors.Join(result, custody.execution.file.Close(), custody.execution.root.Close())
 		custody.execution = nil
 	}
-	custody.saved = nil
 	result = errors.Join(result, closeAPKOriginalAncestry(custody.ancestry))
 	custody.ancestry = nil
 	return result
@@ -478,10 +544,6 @@ func reopenAPKOriginalPayloadAt(ctx context.Context, hostRoot, executionPath str
 	defer func() {
 		if result != nil {
 			result = errors.Join(result, custody.Close())
-			if custody.execution != nil {
-				result = errors.Join(result, custody.execution.file.Close(), custody.execution.root.Close())
-			}
-			result = errors.Join(result, closeAPKOriginalAncestry(custody.ancestry))
 		}
 	}()
 	var immutable apkOriginalPayloadProposal
@@ -497,12 +559,11 @@ func reopenAPKOriginalPayloadAt(ctx context.Context, hostRoot, executionPath str
 	if err != nil {
 		return nil, err
 	}
-	before, err := custody.execution.root.Lstat("original-runtime.json")
+	file, err := custody.execution.root.OpenFile("original-runtime.json", os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
-	custody.receiptIdentity, err = exactRemovalArtifactIdentity(before)
-	if err != nil {
+	if err := errors.Join(custody.watchReceipt(file), file.Close()); err != nil {
 		return nil, err
 	}
 	custody.receipt, err = readAPKTransitionBytes(custody.execution, "original-runtime.json", 64<<10)

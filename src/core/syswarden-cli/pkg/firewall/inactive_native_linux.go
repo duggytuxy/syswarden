@@ -32,17 +32,28 @@ func ObserveInactiveNativeNFT(ctx context.Context) (string, error) {
 }
 
 func observeInactiveNativeNFTWith(ctx context.Context, runner nftCommandRunner) (string, error) {
+	return observeNFTPreservationWith(ctx, runner, inactiveNFTPreservation)
+}
+
+type nftPreservationMode uint8
+
+const (
+	inactiveNFTPreservation nftPreservationMode = iota + 1
+	activationNFTPreservation
+)
+
+func observeNFTPreservationWith(ctx context.Context, runner nftCommandRunner, mode nftPreservationMode) (string, error) {
 	if ctx == nil || runner == nil {
-		return "", errors.New("inactive nftables observer is unavailable")
+		return "", errors.New("nftables observer is unavailable")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	raw, err := runner.Run(ctx, nil, "-j", "list", "ruleset")
 	if err != nil {
-		return "", errors.New("inactive nftables ruleset could not be read")
+		return "", errors.New("nftables ruleset could not be read")
 	}
-	digest, err := inactiveNativeNFTDigest(raw)
+	digest, err := nftPreservationDigest(raw, mode)
 	if err != nil {
 		return "", err
 	}
@@ -51,35 +62,49 @@ func observeInactiveNativeNFTWith(ctx context.Context, runner nftCommandRunner) 
 	}
 	confirmed, err := runner.Run(ctx, nil, "-j", "list", "ruleset")
 	if err != nil {
-		return "", errors.New("inactive nftables ruleset could not be rechecked")
+		return "", errors.New("nftables ruleset could not be rechecked")
 	}
-	second, err := inactiveNativeNFTDigest(confirmed)
+	second, err := nftPreservationDigest(confirmed, mode)
 	if err != nil || second != digest {
-		return "", errors.Join(errors.New("inactive nftables preservation state changed"), err)
+		return "", errors.Join(errors.New("nftables preservation state changed"), err)
 	}
 	return digest, ctx.Err()
 }
 
 func inactiveNativeNFTDigest(raw []byte) (string, error) {
+	return nftPreservationDigest(raw, inactiveNFTPreservation)
+}
+
+// The inactive schema and conservative product-state refusal remain unchanged.
+// Activation observes all tables without deriving mutation or ownership rights.
+func nftPreservationDigest(raw []byte, mode nftPreservationMode) (string, error) {
+	schema := "syswarden-inactive-nft-preservation-v1"
+	switch mode {
+	case inactiveNFTPreservation:
+	case activationNFTPreservation:
+		schema = "syswarden-activation-nft-observation-v1"
+	default:
+		return "", errors.New("unsupported nftables preservation observation")
+	}
 	document, err := decodeLegacyFail2banNFTJSON(raw)
 	if err != nil {
 		return "", err
 	}
 	entries, ok := document["nftables"].([]any)
 	if !ok || len(document) != 1 || len(entries) > 65536 {
-		return "", errors.New("invalid inactive nftables inventory")
+		return "", errors.New("invalid nftables inventory")
 	}
 	canonical := make([]any, 0, len(entries))
 	tables := map[nftTableTarget]bool{}
 	for _, entry := range entries {
 		wrapper, ok := entry.(map[string]any)
 		if !ok || len(wrapper) != 1 {
-			return "", errors.New("ambiguous inactive nftables object")
+			return "", errors.New("ambiguous nftables object")
 		}
 		for kind, value := range wrapper {
 			object, ok := value.(map[string]any)
 			if !ok {
-				return "", errors.New("malformed inactive nftables object")
+				return "", errors.New("malformed nftables object")
 			}
 			if kind == "metainfo" {
 				continue
@@ -87,7 +112,7 @@ func inactiveNativeNFTDigest(raw []byte) (string, error) {
 			switch kind {
 			case "table", "chain", "rule", "set", "map", "element", "counter", "quota", "limit", "flowtable", "ct helper", "ct timeout", "ct expectation", "secmark", "synproxy":
 			default:
-				return "", errors.New("unsupported inactive nftables object kind")
+				return "", errors.New("unsupported nftables object kind")
 			}
 			family, familyOK := object["family"].(string)
 			name, nameOK := object["table"].(string)
@@ -95,34 +120,34 @@ func inactiveNativeNFTDigest(raw []byte) (string, error) {
 				name, nameOK = object["name"].(string)
 			}
 			if !familyOK || !nameOK || family == "" || name == "" || len(name) > 256 {
-				return "", errors.New("inactive nftables object lacks table identity")
+				return "", errors.New("nftables object lacks table identity")
 			}
 			switch family {
 			case "ip", "ip6", "inet", "arp", "bridge", "netdev":
 			default:
-				return "", errors.New("unsupported inactive nftables family")
+				return "", errors.New("unsupported nftables family")
 			}
 			target := nftTableTarget{family: family, name: name}
 			if kind == "table" {
 				if tables[target] {
-					return "", errors.New("duplicate inactive nftables table")
+					return "", errors.New("duplicate nftables table")
 				}
 				tables[target] = true
 			} else if !tables[target] {
-				return "", errors.New("inactive nftables object precedes its table")
+				return "", errors.New("nftables object precedes its table")
 			}
-			if containsInactiveProductReference(object) {
-				return "", errors.New("nftables contains possible SysWarden state; ownership requires separate review")
+			if mode == inactiveNFTPreservation && containsInactiveProductReference(object) {
+				return "", errors.New("nftables contains possible SYSwarden state; ownership requires separate review")
 			}
 			if kind == "rule" {
 				expressions, ok := object["expr"].([]any)
 				if !ok || len(expressions) == 0 || len(expressions) > 1024 {
-					return "", errors.New("invalid inactive nftables rule")
+					return "", errors.New("invalid nftables rule")
 				}
 				for _, expression := range expressions {
 					expr, ok := expression.(map[string]any)
 					if !ok || len(expr) != 1 {
-						return "", errors.New("ambiguous inactive nftables expression")
+						return "", errors.New("ambiguous nftables expression")
 					}
 					if value, found := expr["counter"]; found {
 						if named, ok := value.(string); ok {
@@ -152,7 +177,7 @@ func inactiveNativeNFTDigest(raw []byte) (string, error) {
 	wire, err := json.Marshal(struct {
 		Schema  string
 		Objects []any
-	}{"syswarden-inactive-nft-preservation-v1", canonical})
+	}{schema, canonical})
 	if err != nil {
 		return "", err
 	}
@@ -164,7 +189,7 @@ func normalizeInactiveCounter(object map[string]any) error {
 	for _, key := range []string{"packets", "bytes"} {
 		value, ok := object[key].(json.Number)
 		if !ok || !nftJSONNonNegativeInteger(value) {
-			return errors.New("invalid inactive nftables counter")
+			return errors.New("invalid nftables counter")
 		}
 		object[key] = json.Number("0")
 	}

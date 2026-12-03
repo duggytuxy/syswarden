@@ -1,52 +1,91 @@
-"""Synthetic provenance boundaries for IVV/IVVQ; no native acceptance fixtures."""
+"""Synthetic IVV provenance boundaries; no current product or acceptance fixtures."""
 from __future__ import annotations
 
 import copy
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_assurance_contract as contract
+from scripts.ci import release_ivv_test_fixtures as fixture
 
 
 class ContractTests(unittest.TestCase):
     def setUp(self):
         self.sha = 'a' * 40
-        plan = contract.ivv.load_plan()
+        plan = fixture.current.load_plan()
+        self.profile = contract.profiles.Profile(fixture.current, fixture.updater, fixture.WORKFLOW, fixture.PRODUCT)
         self.track = dict(schema='syswarden-release-track/v1', candidate_commit=self.sha,
-            release='v4.10.0', previous_version=plan['originating_transition']['previous_version'],
+            release='v7.00.0', previous_version=plan['originating_transition']['previous_version'],
             transition_commit=plan['originating_transition']['commit'], transition_parent='b' * 40,
             prefix=plan['originating_transition']['prefix'], track='intermediate-validation',
             followup_commits=4, qualification_passed=False, publication_authorized=False)
-        self.ivv = contract.from_classification(self.track, 'v4.10.0', self.sha)
+        with patch.object(contract.profiles, 'load', return_value=self.profile):
+            self.ivv = contract.from_classification(self.track, 'v7.00.0', self.sha)
         self.upgrade = dict(self.track, release='v5.00.0', previous_version='v4.10.0',
-            prefix='Upgrade', track='full-qualification')
+            prefix='Upgrade', track='intermediate-validation')
 
     def test_intermediate_keeps_product_and_publication_distinct(self):
         self.assertEqual(self.ivv.assurance, 'IVV')
-        self.assertEqual(self.ivv.product_candidate, contract.PRODUCT_V4100)
+        self.assertEqual(self.ivv.product_candidate, fixture.PRODUCT)
         self.assertEqual(self.ivv.publication_commit, self.sha)
-        self.assertEqual(self.ivv.workflow_path, '.github/workflows/release-ivv.yml')
+        self.assertEqual(self.ivv.workflow_path, fixture.WORKFLOW)
         result = self.ivv.as_dict()
         self.assertIs(result['qualification_passed'], False)
         self.assertIs(result['intermediate_release_validated'], False)
         self.assertIs(result['publication_authorized'], False)
 
-    def test_upgrade_always_keeps_full_qualification(self):
-        value = contract.from_classification(self.upgrade, 'v5.00.0', self.sha)
-        self.assertEqual(value.assurance, 'IVVQ')
-        self.assertEqual(value.product_candidate, self.sha)
-        self.assertEqual(value.workflow_path, '.github/workflows/release-qualification.yml')
-        self.assertEqual(value.artifact_name, 'syswarden-release-qualification')
+    def synthetic_upgrade_profile(self):
+        # Exercise a hypothetical reviewed profile without adding one to the
+        # production registry or creating release acceptance evidence.
+        product = 'e' * 40
+        plan = dict(release='v5.00.0', required_assurance='IVV', product_candidate=product,
+            originating_transition=dict(commit=self.upgrade['transition_commit'],
+                prefix='Upgrade', previous_version='v4.10.0'))
+        return contract.profiles.Profile(SimpleNamespace(load_plan=lambda: copy.deepcopy(plan)),
+            None, '.github/workflows/release-ivv-upgrade-synthetic.yml', product)
 
-    def test_rejects_downgrade_foreign_candidate_and_forged_pass(self):
-        for change in [dict(track='intermediate-validation'), dict(prefix='Major'),
+    def reviewed_upgrade_contract(self):
+        profile = self.synthetic_upgrade_profile()
+        with patch.object(contract.profiles, 'load', return_value=profile) as load:
+            value = contract.from_classification(self.upgrade, 'v5.00.0', self.sha)
+        load.assert_called_once_with('v5.00.0')
+        return value
+
+    def test_upgrade_uses_its_exact_reviewed_ivv_profile_without_acceptance(self):
+        value = self.reviewed_upgrade_contract()
+        self.assertEqual(value.track, 'intermediate-validation')
+        self.assertEqual(value.assurance, 'IVV')
+        self.assertEqual(value.product_candidate, 'e' * 40)
+        self.assertNotEqual(value.product_candidate, self.sha)
+        self.assertEqual(value.workflow_path, '.github/workflows/release-ivv-upgrade-synthetic.yml')
+        self.assertEqual(value.artifact_name, 'syswarden-release-ivv')
+        for field in ('qualification_passed', 'intermediate_release_validated', 'publication_authorized'):
+            self.assertIs(value.as_dict()[field], False)
+
+    def test_unknown_upgrade_has_no_profile_or_implied_product(self):
+        self.assertNotIn('v5.00.0', contract.profiles.REVIEWED)
+        with self.assertRaisesRegex(contract.ivv.PlanError, 'no reviewed IVV product plan'):
+            contract.from_classification(self.upgrade, 'v5.00.0', self.sha)
+        # Even a substituted known profile must fail the exact release binding.
+        for release, profile in [('v7.00.0', self.profile)]:
+            with self.subTest(release=release), patch.object(contract.profiles, 'load', return_value=profile):
+                with self.assertRaises(contract.ivv.PlanError):
+                    contract.from_classification(self.upgrade, 'v5.00.0', self.sha)
+
+    def test_rejects_wrong_track_foreign_candidate_and_forged_pass(self):
+        profile = self.synthetic_upgrade_profile()
+        for change in [dict(track='full-qualification'), dict(prefix='Major'),
                        dict(qualification_passed=True), dict(publication_authorized=True),
                        dict(candidate_commit='c'*40), dict(followup_commits=True),
-                       dict(followup_commits=-1), dict(skip=True), dict(transition_commit='HEAD')]:
-            with self.subTest(change=change), self.assertRaises(contract.ivv.PlanError):
-                contract.from_classification(dict(self.upgrade, **change), 'v5.00.0', self.sha)
+                       dict(followup_commits=-1), dict(skip=True), dict(transition_commit='HEAD'),
+                       dict(transition_commit='c'*40), dict(previous_version='v4.09.0')]:
+            with self.subTest(change=change), patch.object(contract.profiles, 'load', return_value=profile):
+                with self.assertRaises(contract.ivv.PlanError):
+                    contract.from_classification(dict(self.upgrade, **change), 'v5.00.0', self.sha)
 
     def test_future_intermediate_cannot_borrow_frozen_v4100(self):
         with self.assertRaises(contract.ivv.PlanError):
@@ -56,8 +95,8 @@ class ContractTests(unittest.TestCase):
     def test_current_intermediate_requires_reviewed_original_transition(self):
         for change in [dict(prefix='Minor'), dict(transition_commit='c'*40),
                        dict(previous_version='v4.03.0'), dict(track='full-qualification')]:
-            with self.subTest(change=change), self.assertRaises(contract.ivv.PlanError):
-                contract.from_classification(dict(self.track, **change), 'v4.10.0', self.sha)
+            with self.subTest(change=change), patch.object(contract.profiles, 'load', return_value=self.profile), self.assertRaises(contract.ivv.PlanError):
+                contract.from_classification(dict(self.track, **change), 'v7.00.0', self.sha)
 
     def run_record(self, selected=None):
         selected = selected or self.ivv
@@ -127,11 +166,14 @@ class ContractTests(unittest.TestCase):
         row=self.artifact()
         with self.assertRaises(contract.ivv.PlanError): contract.select_artifact([row,row],self.ivv,123)
 
-    def test_upgrade_cannot_consume_intermediate_producer(self):
-        value=contract.from_classification(self.upgrade,'v5.00.0',self.sha)
-        with self.assertRaises(contract.ivv.PlanError):
-            contract.verify_run(self.run_record(),value,123)
-        self.assertEqual(contract.select_unique_run([self.run_record(value)],value)['id'],123)
+    def test_upgrade_cannot_consume_another_release_or_historical_producer(self):
+        value = self.reviewed_upgrade_contract()
+        for workflow in (self.ivv.workflow_path, '.github/workflows/release-qualification.yml'):
+            row = self.run_record(value)
+            row['path'] = workflow
+            with self.subTest(workflow=workflow), self.assertRaises(contract.ivv.PlanError):
+                contract.verify_run(row, value, 123)
+        self.assertEqual(contract.select_unique_run([self.run_record(value)], value)['id'], 123)
 
 
 if __name__ == '__main__':

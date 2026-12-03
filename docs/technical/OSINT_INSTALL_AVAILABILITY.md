@@ -50,7 +50,7 @@ using independent valid HTTPS fixtures with no common addresses. Configuration
 completed while retaining the validated primary snapshot, reporting the omitted
 supplement and preserving unrelated firewall state. Explicit refresh and
 malformed-source refusal were also checked. The
-[publication record](../releases/v4.10.3/README.md) records protected Patch IVV
+[publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.3/README.md) records protected Patch IVV
 acceptance. Fixture results do not establish live upstream availability.
 
 The upstream lists represent distinct observation sources. See the

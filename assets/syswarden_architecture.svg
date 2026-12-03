@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="940" viewBox="0 0 1600 940" role="img" aria-labelledby="title description" data-theme="dark" data-theme-status="legacy">
-  <title id="title">SysWarden v4.10.0 candidate architecture</title>
-  <desc id="description">Protected Linux workloads emit logs and host telemetry to a local SysWarden core. The core commits authoritative nftables policy and may reconcile one already active UFW or firewalld compatibility frontend. It also manages local telemetry and an authenticated peer-scoped HA API. Operators use a privileged CLI and a local terminal dashboard. A challenge-bound HA fence protects partner migration cleanup.</desc>
+  <title id="title">SYSwarden v4.10.0 candidate architecture</title>
+  <desc id="description">Protected Linux workloads emit logs and host telemetry to a local SYSwarden core. The core commits authoritative nftables policy and may reconcile one already active UFW or firewalld compatibility frontend. It also manages local telemetry and an authenticated peer-scoped HA API. Operators use a privileged CLI and a local terminal dashboard. A challenge-bound HA fence protects partner migration cleanup.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#06111f"/>
@@ -30,7 +30,7 @@
     </g>
     <g id="syswardenOfficialLogo" data-brand-source="assets/syswarden_logo.svg">
       <use href="#syswardenOfficialMark" transform="translate(30, 15)"/>
-      <text x="160" y="90" class="official-logo-text">SYSWARDEN</text>
+      <text x="160" y="90" class="official-logo-text">SYSwarden</text>
       <text x="165" y="118" class="official-logo-sub">ACTIVE DEFENSE HIDS/HIPS</text>
     </g>
     <marker id="arrowCyan" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
@@ -83,7 +83,7 @@
   <g transform="translate(500 142)" filter="url(#shadow)">
     <rect width="600" height="322" rx="26" fill="url(#core)" stroke="#2dd4bf" stroke-width="2.5"/>
     <text x="300" y="48" text-anchor="middle" class="small" fill="#5eead4">HOST-LOCAL TRUST BOUNDARY</text>
-    <text x="300" y="88" text-anchor="middle" class="h1">SysWarden Core</text>
+    <text x="300" y="88" text-anchor="middle" class="h1">SYSwarden Core</text>
     <g transform="translate(28 116)">
       <rect width="166" height="82" rx="14" class="inner"/>
       <text x="83" y="31" text-anchor="middle" class="mono">CONFIG</text>

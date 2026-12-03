@@ -28,7 +28,7 @@ type PortSummary struct {
 }
 
 // InspectPorts reads the standard SSH graph independently of migration intent
-// and general SysWarden configuration. It never creates policy, state, locks or
+// and general SYSwarden configuration. It never creates policy, state, locks or
 // directories, changes GlobalConfig, contacts a service manager or opens SSH.
 func InspectPorts() (PortSummary, error) {
 	if os.Geteuid() != 0 {

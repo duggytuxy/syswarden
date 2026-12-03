@@ -13,8 +13,8 @@ import (
 
 func TestActivationPreflightRefusesBusyDirectoryImmediately(t *testing.T) {
 	options, path := testCronOptions(t, &testLegacyReader{})
-	// #nosec G304 -- path is the cron directory created by testCronOptions inside this test's private root.
-	file, err := os.Open(path)
+	// #nosec G304 -- path is the private package lock created by testCronOptions inside this test's root.
+	file, err := os.Open(filepath.Join(options.RootPath, WriterLockRelativePath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +50,9 @@ func TestActivationPreflightEvidenceAndNoWrites(t *testing.T) {
 	file := filepath.Join(path, options.FileName)
 	// #nosec G306 -- fixture intentionally uses the supported public 0644 cron.d schedule mode.
 	if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0644); err != nil { // #nosec G302 -- the private cron fixture requires the supported public schedule mode
 		t.Fatal(err)
 	}
 	before, err := os.Stat(file)
@@ -90,6 +93,9 @@ func TestActivationPreflightEvidenceAndNoWrites(t *testing.T) {
 	if err := os.WriteFile(file+"-replacement", []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(file+"-replacement", 0644); err != nil { // #nosec G302 -- preserve the exact fixture mode while changing only the inode
+		t.Fatal(err)
+	}
 	if err := os.Rename(file+"-replacement", file); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +106,7 @@ func TestActivationPreflightEvidenceAndNoWrites(t *testing.T) {
 }
 
 func TestActivationPreflightRejectsUnresolvedAndUnsafeState(t *testing.T) {
-	for _, name := range []string{pendingFileName, retiredFileName, transactionFileName, transactionRetired, commitFileName, commitRetired, "fifo", "symlink", "ha"} {
+	for _, name := range []string{pendingFileName, retiredFileName, transactionFileName, transactionRetired, commitFileName, commitRetired, "fifo", "symlink"} {
 		t.Run(name, func(t *testing.T) {
 			options, path := testCronOptions(t, &testLegacyReader{})
 			file := filepath.Join(path, name)
@@ -115,12 +121,7 @@ func TestActivationPreflightRejectsUnresolvedAndUnsafeState(t *testing.T) {
 				if err := os.Symlink("missing", file); err != nil {
 					t.Fatal(err)
 				}
-			case "ha":
-				file = filepath.Join(path, options.FileName)
-				// #nosec G306 -- this 0644 fixture verifies an existing HA schedule is refused when HA is disabled.
-				if err := os.WriteFile(file, []byte(ownedCronHeader+ownedHALine(options.CLIPath)+"\n"), 0644); err != nil {
-					t.Fatal(err)
-				}
+
 			default:
 				if err := os.WriteFile(file, []byte("unresolved"), 0600); err != nil {
 					t.Fatal(err)

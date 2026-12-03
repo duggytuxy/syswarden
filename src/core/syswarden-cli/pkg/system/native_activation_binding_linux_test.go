@@ -183,8 +183,14 @@ func TestNativeActivationRuntimeSnapshotObservesBothExecutables(t *testing.T) {
 	if err := os.MkdirAll(directory, 0750); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(directory, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+		t.Fatal(err)
+	}
 	for _, name := range []string{"syswarden-cli", "syswarden-core"} {
 		if err := os.WriteFile(filepath.Join(directory, name), []byte("inert "+name), 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(directory, name), 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 			t.Fatal(err)
 		}
 	} // #nosec G306 -- exact installed executable fixture mode; never executed
@@ -315,8 +321,14 @@ func TestNativeActivationRuntimePairRefusesEarlierBinaryDrift(t *testing.T) {
 			if err := os.MkdirAll(directory, 0750); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(directory, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+				t.Fatal(err)
+			}
 			for _, name := range []string{"syswarden-cli", "syswarden-core"} {
 				if err := os.WriteFile(filepath.Join(directory, name), []byte("original inert binary"), 0750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(filepath.Join(directory, name), 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 					t.Fatal(err)
 				}
 			} // #nosec G306 -- exact installed executable fixture mode; never executed

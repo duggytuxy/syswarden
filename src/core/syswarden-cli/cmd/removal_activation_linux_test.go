@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -17,12 +18,25 @@ func TestRemovalActivationRetirementKeepsRecoveryResources(t *testing.T) {
 	for _, command := range []*cobra.Command{uninstallCmd, preparePackageRemovalCmd} {
 		for _, failAt := range []string{"barrier", "history", "activation", "configuration", ""} {
 			t.Run(command.Name()+"/"+failAt, func(t *testing.T) {
+				previousCleanup, previousContext := cleanupFirewallStateForRemoval, command.Context()
+				t.Cleanup(func() {
+					cleanupFirewallStateForRemoval = previousCleanup
+					command.SetContext(previousContext)
+				})
+				caller := t.Context()
+				command.SetContext(caller)
+				cleanupFirewallStateForRemoval = func(got context.Context) error {
+					if got != caller {
+						return errors.New("removal discarded the command context")
+					}
+					return nil
+				}
 				steps := []*func() error{
 					&preflightWireGuardPolicyTransition, &preflightUninstall,
 					&preflightKnownNFTPersistenceForRemoval, &preflightHistoricalHostForRemoval,
 					&preflightHistoricalFail2banForRemoval, &preflightAdministratorPolicyForRemoval,
 					&beginRemoval, &prepareFirewallStateForRemoval, &removeOwnedCronStateForRemoval,
-					&removeOwnedWireGuardStateForRemoval, &cleanupFirewallStateForRemoval,
+					&removeOwnedWireGuardStateForRemoval,
 					&requireRemovalTombstoneForCISPolicyRemoval, &removeExactCISHardeningPoliciesForRemoval,
 					&removeExactJournaldFragmentForRemoval, &attestHistoricalHostRemovalComplete,
 					&retireGeneratedListsForRemoval, &retireCreatedProductLogsForRemoval,

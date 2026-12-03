@@ -90,9 +90,19 @@ func captureActivationOpenRC(ctx context.Context, backend string, host nativeOpe
 	if err != nil {
 		return state, nil, err
 	}
-	// Compatibility frontends cannot be classified through their executable
-	// status functions. The bounded supported setup requires complete absence.
-	for _, service := range []string{"iptables", "ip6tables", "netfilter-persistent", "firewalld", "ufw", "dcron", "crond"} {
+	// Compatibility status functions can execute administrator scripts. Observe
+	// only the declared stock dormant pair through protected native evidence.
+	compatibility, err := activationOpenRCDormantIPTables(r, backend, levels)
+	if err != nil {
+		return state, nil, err
+	}
+	state.Services = append(state.Services, compatibility...)
+	dormantCron, err := activationOpenRCDormantCron(r, backend, levels)
+	if err != nil {
+		return state, nil, err
+	}
+	state.Services = append(state.Services, dormantCron...)
+	for _, service := range []string{"netfilter-persistent", "firewalld", "ufw", "dcron"} {
 		observed, err := r.service(service, levels)
 		if err != nil {
 			return state, nil, err
@@ -151,6 +161,9 @@ func captureActivationOpenRC(ctx context.Context, backend string, host nativeOpe
 	process, err := cronie(r)
 	if err != nil || process == "" {
 		return state, nil, errors.Join(errors.New("Cronie live process observation failed"), err)
+	}
+	if r.proofs["run/crond.pid"].identity != nil && r.proofs["cronie-daemon-pid-lock"].content == "" {
+		return state, nil, errors.New("Cronie daemon pidfile lacks live descriptor and lock evidence")
 	}
 	r.proofs["cronie-process"] = nativeOpenRCProof{content: process}
 	state.Scheduler = CronDProviderEvidence{Mode: CronDProviderRuntime, Manager: "openrc", Unit: "cronie", Daemon: "/usr/sbin/crond", Fragment: "/etc/init.d/cronie", Packages: []string{"cronie", "cronie-openrc"}, DefaultRunlevel: true}
@@ -271,6 +284,15 @@ func activationCronieBookkeeping(r *nativeOpenRCRead) error {
 // APK's protected installed database is local package provenance. Q1 is checked
 // only for native file consistency; it is not signature or release acceptance.
 func activationOpenRCPackageFiles(r *nativeOpenRCRead, required map[string]string) (map[string]string, error) {
+	return activationOpenRCPackageFilesWithModes(r, required, nil)
+}
+
+func activationOpenRCPackageFilesWithModes(r *nativeOpenRCRead, required map[string]string, modes map[string]fs.FileMode) (map[string]string, error) {
+	for name, mode := range modes {
+		if required[name] == "" || (mode != 0644 && mode != 0755) {
+			return nil, errors.New("unsupported APK provider file mode requirement")
+		}
+	}
 	database, err := r.file("lib/apk/db/installed", 4<<20)
 	if err != nil {
 		return nil, err
@@ -343,8 +365,12 @@ func activationOpenRCPackageFiles(r *nativeOpenRCRead, required map[string]strin
 			if err != nil {
 				return nil, err
 			}
-			if r.proofs[name].identity.Mode().Perm() != 0755 {
-				return nil, errors.New("APK provider executable mode is unsupported")
+			mode := fs.FileMode(0755)
+			if expected, exists := modes[name]; exists {
+				mode = expected
+			}
+			if r.proofs[name].identity.Mode().Perm() != mode {
+				return nil, errors.New("APK provider file mode is unsupported")
 			}
 			sum := sha1.Sum(wire) // #nosec G401 -- checks protected native file metadata only
 			if checksum != "Q1"+base64.StdEncoding.EncodeToString(sum[:]) {
@@ -361,6 +387,10 @@ func activationOpenRCPackageFiles(r *nativeOpenRCRead, required map[string]strin
 }
 
 func activationOpenRCProofDigest(proofs map[string]nativeOpenRCProof) (string, error) {
+	return activationOpenRCProofDigestOnVolume(proofs, 0)
+}
+
+func activationOpenRCProofDigestOnVolume(proofs map[string]nativeOpenRCProof, volume uint64) (string, error) {
 	type witness struct {
 		Path, ContentSHA256                                  string
 		Device, Inode                                        uint64
@@ -377,14 +407,22 @@ func activationOpenRCProofDigest(proofs map[string]nativeOpenRCProof) (string, e
 	rows := make([]witness, 0, len(names))
 	for _, name := range names {
 		proof := proofs[name]
-		sum := sha256.Sum256([]byte(proof.content))
-		row := witness{Path: name, ContentSHA256: hex.EncodeToString(sum[:])}
+		digest := proof.contentSHA256
+		if digest == "" {
+			sum := sha256.Sum256([]byte(proof.content))
+			digest = hex.EncodeToString(sum[:])
+		}
+		row := witness{Path: name, ContentSHA256: digest}
 		if proof.identity != nil {
 			status, ok := proof.identity.Sys().(*syscall.Stat_t)
 			if !ok {
 				return "", errors.New("OpenRC proof metadata unavailable")
 			}
-			row.Device, row.Inode, row.Mode, row.UID, row.GID = status.Dev, status.Ino, status.Mode, status.Uid, status.Gid
+			device, err := rpmRescueObservedDevice(status.Dev, volume)
+			if err != nil {
+				return "", err
+			}
+			row.Device, row.Inode, row.Mode, row.UID, row.GID = device, status.Ino, status.Mode, status.Uid, status.Gid
 			if !proof.identity.IsDir() {
 				row.Links, row.Size, row.ModifiedSec, row.ModifiedNS, row.ChangedSec, row.ChangedNS = status.Nlink, status.Size, status.Mtim.Sec, status.Mtim.Nsec, status.Ctim.Sec, status.Ctim.Nsec
 			}
@@ -428,6 +466,10 @@ func observeActivationCronie(r *nativeOpenRCRead) (string, error) {
 }
 
 func observeActivationCronieAt(r *nativeOpenRCRead, proc *os.Root, expectedPath string) (string, error) {
+	procMount, err := activationCronieRootMount(proc)
+	if err != nil {
+		return "", err
+	}
 	wire, err := r.file("run/cronie.pid", 32)
 	if err != nil {
 		return "", err
@@ -446,6 +488,10 @@ func observeActivationCronieAt(r *nativeOpenRCRead, proc *os.Root, expectedPath 
 		return "", err
 	}
 	defer func() { _ = process.Close() }()
+	processMount, err := activationCronieRootMount(process)
+	if err != nil || processMount != procMount {
+		return "", errors.Join(errors.New("Cronie process directory crosses its original proc mount"), err)
+	}
 	opened, err := process.Stat(".")
 	if err != nil || !os.SameFile(before, opened) {
 		return "", errors.New("Cronie process changed while opening")
@@ -495,10 +541,17 @@ func observeActivationCronieAt(r *nativeOpenRCRead, proc *os.Root, expectedPath 
 	if statErr != nil || closeErr != nil || !ok || executable.Dev != expected.Dev || executable.Ino != expected.Ino || executable.Uid != r.host.uid || executable.Mode != expected.Mode {
 		return "", errors.New("Cronie process does not execute the attested installed inode")
 	}
+	if err := observeActivationCroniePIDFile(r, process, pid); err != nil {
+		return "", err
+	}
 	confirmed, err := nativeOpenRCCoreIdentity(process, pid, expectedPath)
 	after, pathErr := proc.Lstat(pid)
 	if err != nil || pathErr != nil || identity != confirmed || !os.SameFile(before, after) || !r.trusted(after, true, false) {
 		return "", errors.New("Cronie process generation changed")
+	}
+	confirmedMount, err := activationCronieRootMount(process)
+	if err != nil || confirmedMount != procMount {
+		return "", errors.Join(errors.New("Cronie process mount changed during observation"), err)
 	}
 	return identity + ":" + hex.EncodeToString(cmdline), nil
 }

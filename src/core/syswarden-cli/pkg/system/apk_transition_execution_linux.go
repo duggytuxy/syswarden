@@ -20,6 +20,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"syswarden-cli/config"
 )
 
 const apkExecutionSchema = "syswarden-apk-execution/v1"
@@ -27,9 +29,9 @@ const apkExecutionOverlay = "usr/local/bin/syswarden\nusr/local/bin/syswarden-tu
 const apkExecutionHelper = "candidate-helper"
 const maximumAPKExecutionHelperBytes = 64 << 20
 
-// This interface is deliberately not constructed by production callers yet.
-// Runtime TOML approval and preparation review are insufficient to implement it:
-// the implementation must bind actual hook authority and full lifecycle effects.
+// Production inactive updates construct this boundary under retained publication
+// custody. Runtime TOML approval and preparation review alone remain insufficient:
+// every implementation must bind actual hook authority and full lifecycle effects.
 type apkExecutionBoundary interface {
 	EffectPlanSHA256() string
 	Revalidate(context.Context) error
@@ -68,37 +70,46 @@ type apkExecutionLaunchers interface {
 }
 
 type apkExecutionPlan struct {
-	DatabaseLock              *apkDatabaseLockProposal     `json:"database_lock"`
-	LauncherLineage           apkLauncherLineageProposal   `json:"launcher_lineage"`
-	LauncherTransfer          *apkLauncherTransferProposal `json:"launcher_transfer,omitempty"`
-	LauncherTransferSHA256    string                       `json:"launcher_transfer_sha256,omitempty"`
-	NativeHooks               *apkNativeHookProposal       `json:"native_hooks"`
-	NativeHooksSHA256         string                       `json:"native_hooks_sha256"`
-	OriginalPayload           *apkOriginalPayloadProposal  `json:"original_payload"`
-	OriginalPayloadSHA256     string                       `json:"original_payload_sha256"`
-	LauncherTargets           *apkLauncherTargetProposal   `json:"launcher_targets,omitempty"`
-	LauncherTargetsSHA256     string                       `json:"launcher_targets_sha256,omitempty"`
-	Schema                    string                       `json:"schema"`
-	PreparationSHA256         string                       `json:"preparation_sha256"`
-	CandidateAPKChecksum      string                       `json:"candidate_apk_checksum"`
-	CandidateSHA256           string                       `json:"candidate_sha256"`
-	CandidateCLISHA256        string                       `json:"candidate_cli_sha256"`
-	CandidateCapabilitySHA256 string                       `json:"candidate_capability_sha256"`
-	InventorySHA256           string                       `json:"inventory_sha256"`
-	EffectPlanSHA256          string                       `json:"effect_plan_sha256"`
-	OriginalLaunchersSHA256   string                       `json:"original_launchers_sha256"`
-	OverlaySHA256             string                       `json:"overlay_sha256"`
-	Installer                 string                       `json:"installer"`
-	Arguments                 []string                     `json:"arguments"`
-	ProductAccepted           bool                         `json:"product_accepted"`
+	ManagedHookParent         *apkManagedHookParent          `json:"managed_hook_parent,omitempty"`
+	HookDirectoryOrigin       *config.APKHookDirectoryOrigin `json:"hook_directory_origin,omitempty"`
+	RecoveryPreCommitRequired bool                           `json:"recovery_pre_commit_required,omitempty"`
+	SourceExecutableFence     string                         `json:"source_executable_fence,omitempty"`
+	RuntimeActivationPending  bool                           `json:"runtime_activation_pending,omitempty"`
+	DatabaseLock              *apkDatabaseLockProposal       `json:"database_lock"`
+	LauncherLineage           apkLauncherLineageProposal     `json:"launcher_lineage"`
+	LauncherTransfer          *apkLauncherTransferProposal   `json:"launcher_transfer,omitempty"`
+	LauncherTransferSHA256    string                         `json:"launcher_transfer_sha256,omitempty"`
+	NativeHooks               *apkNativeHookProposal         `json:"native_hooks"`
+	NativeHooksSHA256         string                         `json:"native_hooks_sha256"`
+	OriginalPayload           *apkOriginalPayloadProposal    `json:"original_payload"`
+	OriginalPayloadSHA256     string                         `json:"original_payload_sha256"`
+	LauncherTargets           *apkLauncherTargetProposal     `json:"launcher_targets,omitempty"`
+	LauncherTargetsSHA256     string                         `json:"launcher_targets_sha256,omitempty"`
+	Schema                    string                         `json:"schema"`
+	PreparationSHA256         string                         `json:"preparation_sha256"`
+	CandidateAPKChecksum      string                         `json:"candidate_apk_checksum"`
+	CandidateSHA256           string                         `json:"candidate_sha256"`
+	CandidateCLISHA256        string                         `json:"candidate_cli_sha256"`
+	CandidateCapabilitySHA256 string                         `json:"candidate_capability_sha256"`
+	InventorySHA256           string                         `json:"inventory_sha256"`
+	EffectPlanSHA256          string                         `json:"effect_plan_sha256"`
+	OriginalLaunchersSHA256   string                         `json:"original_launchers_sha256"`
+	OverlaySHA256             string                         `json:"overlay_sha256"`
+	Installer                 string                         `json:"installer"`
+	Arguments                 []string                       `json:"arguments"`
+	ProductAccepted           bool                           `json:"product_accepted"`
 }
 
 // Review identifies an immutable execution proposal. It grants no authority and
 // is distinct from both preparation review and a successful native transaction.
 type APKTransitionExecutionReview struct {
-	PlanSHA256        string
-	PreparationSHA256 string
-	Directory         string
+	PublishesManagedHook       bool
+	RetiresHistoricalLaunchers bool
+	PreservesHookDirectory     bool
+	RuntimeActivationPending   bool
+	PlanSHA256                 string
+	PreparationSHA256          string
+	Directory                  string
 }
 
 type apkExecutionApproval struct {
@@ -109,6 +120,7 @@ type apkExecutionApproval struct {
 }
 
 type apkExecutionEvent struct {
+	SourceFenceSHA256     string `json:"source_fence_sha256,omitempty"`
 	NativeHandoffSHA256   string `json:"native_handoff_sha256,omitempty"`
 	Schema                string `json:"schema"`
 	State                 string `json:"state"`
@@ -203,6 +215,9 @@ func buildAPKExecutionPlan(ctx context.Context, prepared *verifiedPreparedAPKTra
 	}
 	targetsDigest := ""
 	if targets != nil {
+		if err := proposeHistoricalLauncherOwnership(ctx, prepared.services.hostRoot, prepared.plan, targets); err != nil {
+			return empty, nil, err
+		}
 		targetBytes, err := apkExecutionJSON(targets)
 		if err != nil {
 			return empty, nil, err
@@ -212,6 +227,11 @@ func buildAPKExecutionPlan(ctx context.Context, prepared *verifiedPreparedAPKTra
 	hooks, err := captureAPKNativeHooks(ctx, prepared.services.hostRoot)
 	if err != nil {
 		return empty, nil, err
+	}
+	for _, entry := range hooks.Entries {
+		if strings.HasPrefix(filepath.Base(entry.Path), config.APKHookDirectoryMarkerPrefix) {
+			return empty, nil, errors.New("the previous APK hook directory marker has no approved ownership transfer to a successor upgrade")
+		}
 	}
 	hookBytes, err := apkExecutionJSON(hooks)
 	if err != nil {
@@ -258,7 +278,29 @@ func buildAPKExecutionPlan(ctx context.Context, prepared *verifiedPreparedAPKTra
 	if !lineage.Absent && !validAPKLauncherTransferProposal(transfer) {
 		return empty, nil, errors.New("APK transition requires complete prior launcher ownership transfer before replacing an existing lineage")
 	}
-	return apkExecutionPlan{DatabaseLock: databaseLock, LauncherLineage: lineage, LauncherTransfer: transfer, LauncherTransferSHA256: transferDigest, NativeHooks: hooks, NativeHooksSHA256: apkTransitionDigest(hookBytes), OriginalPayload: originalPayload, OriginalPayloadSHA256: apkTransitionDigest(payloadBytes), CandidateAPKChecksum: prepared.plan.CandidateAPKChecksum, LauncherTargets: targets, LauncherTargetsSHA256: targetsDigest, Schema: apkExecutionSchema, PreparationSHA256: prepared.digest, CandidateSHA256: prepared.candidate.artifact.SHA256,
+	fence := ""
+	if source, ok := boundary.(interface{ HistoricalSourceContract() string }); ok {
+		fence = source.HistoricalSourceContract()
+		if fence != "" && fence != nativeHistoricalExecutionFence {
+			return empty, nil, errors.New("APK source has an unknown execution exclusion contract")
+		}
+	}
+	recoveryRequired, err := apkRecoveryPreCommitRequired(hooks)
+	if err != nil {
+		return empty, nil, err
+	}
+	var origin *config.APKHookDirectoryOrigin
+	if prepared.plan.ManagedHookParent != nil {
+		if fence != nativeHistoricalExecutionFence || !prepared.plan.Policy.inactive() || !lineage.Absent || transfer != nil || recoveryRequired {
+			return empty, nil, errors.New("APK managed-hook execution requires independent source exclusion and original hook and launcher absence")
+		}
+	} else if fence == nativeHistoricalExecutionFence && !prepared.plan.Policy.activePreservation() && lineage.Absent && !recoveryRequired {
+		origin, err = captureAPKSharedHookDirectoryOrigin(prepared.services.hostRoot, hookBytes)
+		if err != nil {
+			return empty, nil, err
+		}
+	}
+	return apkExecutionPlan{ManagedHookParent: prepared.plan.ManagedHookParent, HookDirectoryOrigin: origin, RecoveryPreCommitRequired: recoveryRequired, SourceExecutableFence: fence, RuntimeActivationPending: prepared.plan.Policy.activePreservation(), DatabaseLock: databaseLock, LauncherLineage: lineage, LauncherTransfer: transfer, LauncherTransferSHA256: transferDigest, NativeHooks: hooks, NativeHooksSHA256: apkTransitionDigest(hookBytes), OriginalPayload: originalPayload, OriginalPayloadSHA256: apkTransitionDigest(payloadBytes), CandidateAPKChecksum: prepared.plan.CandidateAPKChecksum, LauncherTargets: targets, LauncherTargetsSHA256: targetsDigest, Schema: apkExecutionSchema, PreparationSHA256: prepared.digest, CandidateSHA256: prepared.candidate.artifact.SHA256,
 		CandidateCLISHA256: prepared.candidate.cliSHA256, CandidateCapabilitySHA256: capability.SHA256(), InventorySHA256: apkTransitionDigest(inventory), EffectPlanSHA256: prepared.plan.EffectPlanSHA256,
 		OriginalLaunchersSHA256: apkTransitionDigest(original), OverlaySHA256: apkTransitionDigest([]byte(apkExecutionOverlay)), Installer: prepared.candidate.target.installer, Arguments: args}, launchers, ctx.Err()
 }
@@ -435,7 +477,7 @@ func openAPKExecutionDirectory(ctx context.Context, prepared *verifiedPreparedAP
 	}
 	digest := apkTransitionDigest(data)
 	path := filepath.Join(prepared.services.root, "execution-"+digest)
-	review = &APKTransitionExecutionReview{digest, prepared.digest, path}
+	review = &APKTransitionExecutionReview{RetiresHistoricalLaunchers: plan.LauncherTargets != nil && plan.LauncherTargets.HistoricalOwnership != nil, PublishesManagedHook: plan.ManagedHookParent != nil, PreservesHookDirectory: plan.HookDirectoryOrigin != nil, RuntimeActivationPending: plan.RuntimeActivationPending, PlanSHA256: digest, PreparationSHA256: prepared.digest, Directory: path}
 	created := false
 	if err := prepared.parent.root.Mkdir("execution-"+digest, 0700); err != nil {
 		if !errors.Is(err, os.ErrExist) {
@@ -530,6 +572,12 @@ func planAPKTransitionExecution(ctx context.Context, digest string, keys map[str
 		return nil, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, prepared.Close()) }()
+	return planRetainedAPKTransitionExecution(ctx, prepared, factory, nil)
+}
+
+// A review guard supplements the original live-state and capability checks.
+// It is never an execution approval, and apply always reopens its preparation.
+func planRetainedAPKTransitionExecution(ctx context.Context, prepared *verifiedPreparedAPKTransition, factory apkExecutionBoundaryFactory, guard func(context.Context) error) (review *APKTransitionExecutionReview, returnErr error) {
 	boundary, err := factory(ctx, prepared)
 	if apkExecutionValuePresent(boundary) {
 		defer func() { returnErr = errors.Join(returnErr, boundary.Close()) }()
@@ -543,6 +591,11 @@ func planAPKTransitionExecution(ctx context.Context, digest string, keys map[str
 	plan, _, err := buildAPKExecutionPlan(ctx, prepared, boundary)
 	if err != nil {
 		return nil, err
+	}
+	if guard != nil {
+		if err := guard(ctx); err != nil {
+			return nil, err
+		}
 	}
 	directory, review, err := openAPKExecutionDirectory(ctx, prepared, plan)
 	if err != nil {
@@ -680,6 +733,42 @@ func executeAPKTransitionWith(ctx context.Context, digest, approvedExecutionDige
 	if err != nil {
 		return err
 	}
+	sourceFenceSHA := ""
+	var preDispatchRevalidate func(context.Context) error
+	if plan.SourceExecutableFence != "" {
+		if execution.run != nil {
+			return errors.New("historical APK exclusion requires the actual authenticated native handoff")
+		}
+		overlay, err = openAPKExecutionOverlay()
+		if err != nil {
+			return err
+		}
+		helper, err = openAPKExecutionHelper(directory, plan.CandidateCLISHA256)
+		if err != nil {
+			return err
+		}
+		// The durable native gate precedes chmod. Launcher target read handles
+		// are opened only after write-lease exclusion has completed.
+		handoff, err = prepareAPKTransitionHandoff(ctx, prepared, directory, plan, approvalDigest, func(check context.Context) error {
+			if preDispatchRevalidate == nil {
+				return errors.New("historical APK native dispatch is not armed")
+			}
+			return preDispatchRevalidate(check)
+		})
+		if err != nil {
+			return err
+		}
+		source, ok := boundary.(interface {
+			FenceHistoricalSource(context.Context, *pinnedServiceDirectory, apkExecutionPlan, *apkTransitionHandoff) (context.Context, string, error)
+		})
+		if !ok {
+			return errors.New("APK source exclusion cannot be established by this boundary")
+		}
+		ctx, sourceFenceSHA, err = source.FenceHistoricalSource(ctx, directory, plan, handoff)
+		if err != nil {
+			return err
+		}
+	}
 	binding := apkLauncherCustodyBinding{PlanSHA256: approvedExecutionDigest, ApprovalSHA256: approvalDigest, CandidateSHA256: plan.CandidateSHA256, CandidateCLISHA256: plan.CandidateCLISHA256, CandidateCapabilitySHA256: plan.CandidateCapabilitySHA256, InventorySHA256: plan.InventorySHA256, OriginalSnapshotSHA256: plan.OriginalLaunchersSHA256}
 	launchers, err = boundary.PrepareLaunchers(ctx, path, binding, original)
 	if err != nil {
@@ -688,15 +777,19 @@ func executeAPKTransitionWith(ctx context.Context, digest, approvedExecutionDige
 	if !apkExecutionValuePresent(launchers) {
 		return errors.New("APK launcher custody is unavailable")
 	}
-	overlay, err = openAPKExecutionOverlay()
-	if err != nil {
-		return err
+	if overlay == nil {
+		overlay, err = openAPKExecutionOverlay()
+		if err != nil {
+			return err
+		}
 	}
-	helper, err = openAPKExecutionHelper(directory, plan.CandidateCLISHA256)
-	if err != nil {
-		return err
+	if helper == nil {
+		helper, err = openAPKExecutionHelper(directory, plan.CandidateCLISHA256)
+		if err != nil {
+			return err
+		}
 	}
-	revalidate := func() error {
+	revalidate := func(ctx context.Context) error {
 		if err := originalPayload.RevalidateSource(ctx); err != nil {
 			return err
 		}
@@ -724,26 +817,27 @@ func executeAPKTransitionWith(ctx context.Context, digest, approvedExecutionDige
 		}
 		return errors.Join(ctx.Err(), attestRetainedDirectoryParent(path, directory, false))
 	}
-	if execution.run == nil {
+	preDispatchRevalidate = revalidate
+	if execution.run == nil && handoff == nil {
 		handoff, err = prepareAPKTransitionHandoff(ctx, prepared, directory, plan, approvalDigest, revalidate)
 		if err != nil {
 			return err
 		}
 	}
 	event := func(state, receipt, observation string) error {
-		data, err := apkExecutionJSON(apkExecutionEvent{NativeHandoffSHA256: apkHandoffDigest(handoff), Schema: apkExecutionSchema, State: state, PlanSHA256: approvedExecutionDigest, ApprovalSHA256: approvalDigest, LauncherReceiptSHA256: receipt, ObservationSHA256: observation})
+		data, err := apkExecutionJSON(apkExecutionEvent{SourceFenceSHA256: sourceFenceSHA, NativeHandoffSHA256: apkHandoffDigest(handoff), Schema: apkExecutionSchema, State: state, PlanSHA256: approvedExecutionDigest, ApprovalSHA256: approvalDigest, LauncherReceiptSHA256: receipt, ObservationSHA256: observation})
 		if err != nil {
 			return err
 		}
 		return write(directory, state+".json", data)
 	}
-	if err := revalidate(); err != nil {
+	if err := revalidate(ctx); err != nil {
 		return err
 	}
 	if err := event("armed", "", ""); err != nil {
 		return err
 	}
-	if err := revalidate(); err != nil {
+	if err := revalidate(ctx); err != nil {
 		return err
 	}
 	// Set before writing: a failed fsync may still leave a durable start intent.
@@ -752,7 +846,7 @@ func executeAPKTransitionWith(ctx context.Context, digest, approvedExecutionDige
 	if err := event("native-started", "", ""); err != nil {
 		return err
 	}
-	if err := revalidate(); err != nil {
+	if err := revalidate(ctx); err != nil {
 		return err
 	}
 	output := qualificationBoundedBuffer{limit: 1 << 20}
@@ -877,31 +971,6 @@ func attestAPKExecutionResult(ctx context.Context, prepared *verifiedPreparedAPK
 		return empty, err
 	}
 	return apkExecutionObservation{apkExecutionSchema, installed.version, installed.cliSHA256, prepared.capability.SHA256(), apkTransitionDigest(data)}, ctx.Err()
-}
-
-func attestAPKExecutionHost(original, current []apkTransitionHostEntry, plan apkTransitionPlan) error {
-	before, after := map[string]apkTransitionHostEntry{}, map[string]apkTransitionHostEntry{}
-	for _, entry := range original {
-		before[entry.Path] = entry
-	}
-	for _, entry := range current {
-		after[entry.Path] = entry
-	}
-	for path, entry := range before {
-		if path == "." || path == "usr" || strings.HasPrefix(path, "usr/local") || path == "etc/syswarden" || strings.HasPrefix(path, "etc/syswarden/") {
-			if !reflect.DeepEqual(entry, after[path]) {
-				return fmt.Errorf("APK retained original identity or bytes changed: %s", path)
-			}
-		}
-	}
-	for path := range after {
-		if strings.HasPrefix(path, "etc/syswarden/") {
-			if _, exists := before[path]; !exists {
-				return errors.New("APK candidate introduced unapproved configuration")
-			}
-		}
-	}
-	return attestAPKExecutionNativeState(before["etc/apk/world"].Content, before["lib/apk/db/installed"].Content, after["etc/apk/world"].Content, after["lib/apk/db/installed"].Content, plan)
 }
 
 // Direct F/R records establish alias registration. `apk info --who-owns` can

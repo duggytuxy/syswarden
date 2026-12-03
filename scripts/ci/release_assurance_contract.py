@@ -2,7 +2,7 @@
 """Select and bind the required release producer, never grant acceptance.
 
 All publisher boundaries must derive this contract from Git classification.
-A successful metadata check is a provenance prerequisite, not an IVV/IVVQ pass.
+A successful metadata check is a provenance prerequisite, not an IVV pass.
 """
 from __future__ import annotations
 
@@ -14,18 +14,15 @@ import subprocess
 import sys
 
 try:
-    from scripts.ci import release_ivv_plan as ivv
-    from scripts.ci import release_ivv_current as current
+    from scripts.ci import release_ivv_common as ivv
     from scripts.ci import release_ivv_profile as profiles
 except ModuleNotFoundError:
-    import release_ivv_plan as ivv
-    import release_ivv_current as current
+    import release_ivv_common as ivv
     import release_ivv_profile as profiles
 
 REPOSITORY = 'duggytuxy/syswarden'
 REPOSITORY_ID = 1153695079
 OWNER_ID = 61513268
-PRODUCT_V4100 = '8c3405758a9b369924f466d12652e99d3a84dc56'
 VERSION = re.compile(r'v(?:0|[1-9][0-9]*)\.[0-9]{2}\.(?:0|[1-9][0-9]*)')
 TRACK_KEYS = frozenset({'schema', 'candidate_commit', 'release', 'previous_version',
     'transition_commit', 'transition_parent', 'prefix', 'track', 'followup_commits',
@@ -79,14 +76,10 @@ def from_classification(document: dict, release: str, publication: str) -> Assur
             'invalid follow-up count')
     require(document['qualification_passed'] is False and document['publication_authorized'] is False,
             'classification cannot grant acceptance')
-    if document['prefix'] == 'Upgrade':
-        require(document['track'] == 'full-qualification', 'Upgrade cannot select IVV')
-        return AssuranceContract('full-qualification', 'IVVQ', release, publication, publication,
-            '.github/workflows/release-qualification.yml', 'syswarden-release-qualification')
-    require(document['prefix'] in ('Patch', 'Minor', 'Major') and
-            document['track'] == 'intermediate-validation', 'invalid intermediate classification')
-    # A future intermediate release needs its own reviewed product plan.
-    # Do not silently borrow the frozen v4.10.0 product or evidence.
+    require(document['prefix'] in ('Patch', 'Minor', 'Major', 'Upgrade') and
+            document['track'] == 'intermediate-validation', 'invalid IVV classification')
+    # Every release, including a new generation, needs its own reviewed plan.
+    # Do not borrow another product or its evidence.
     profile = profiles.load(release)
     plan = profile.current.load_plan()
     ivv.verify_track(document, publication, plan)

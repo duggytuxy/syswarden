@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Produce source-bound SysWarden allocation samples from exact Git subjects."""
+"""Produce source-bound SYSwarden allocation samples from exact Git subjects."""
 
 from __future__ import annotations
 

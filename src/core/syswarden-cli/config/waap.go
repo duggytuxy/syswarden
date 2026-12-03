@@ -1,6 +1,7 @@
 package config
 
 type WAAPConfig struct {
+	TrustedSyslogProducers  string `mapstructure:"trusted_syslog_producers"`
 	Enabled                 bool   `mapstructure:"enabled"`
 	LogBridgeEnabled        bool   `mapstructure:"log_bridge_enabled"`
 	TrustedLogProducers     string `mapstructure:"trusted_log_producers"`

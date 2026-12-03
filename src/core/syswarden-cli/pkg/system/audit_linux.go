@@ -93,7 +93,7 @@ func inspectAuditFilePermissions(path string, validPerms []string, expectedUID u
 }
 
 func RunAudit() {
-	fmt.Printf("\033[1;36m=== SYSWARDEN %s Local Operational Diagnostic ===\033[0m\n", Version)
+	fmt.Printf("\033[1;36m=== SYSwarden %s Local Operational Diagnostic ===\033[0m\n", Version)
 	info("This diagnostic reports only the checks shown below; it is not a compliance certification or a complete kernel-state assessment.")
 
 	// Phase 1
@@ -116,7 +116,7 @@ func RunAudit() {
 	} else if cronInspection.OwnedFeed {
 		pass("Cron Orchestration VERIFIED: feed updates use /etc/cron.d/syswarden.")
 	} else {
-		warn("Cron Orchestration: No automated SYSWARDEN background jobs found.")
+		warn("Cron Orchestration: No automated SYSwarden background jobs found.")
 	}
 	haScheduled := cronInspection.LegacyHACount == 1 || cronInspection.OwnedHA
 	if cronErr == nil && !config.GlobalConfig.HAEnabled && haScheduled {
@@ -205,9 +205,9 @@ func RunAudit() {
 	}
 
 	// Phase 4
-	logHeader("Phase 4: Layer 7 Active Defense (SYSWARDEN WAF)")
+	logHeader("Phase 4: Layer 7 Active Defense (SYSwarden WAF)")
 	if isServiceActive("syswarden-core") {
-		pass("SYSWARDEN WAF service (syswarden-core) is running.")
+		pass("SYSwarden WAF service (syswarden-core) is running.")
 
 		if config.GlobalConfig.BruteforceLogs != "" {
 			if strings.ToLower(config.GlobalConfig.BruteforceLogs) == "auto" {
@@ -222,9 +222,9 @@ func RunAudit() {
 		}
 
 		if _, err := os.Stat("/var/run/syswarden.sock"); err == nil {
-			pass("SYSWARDEN UDS socket path exists; listener readiness was not exercised.")
+			pass("SYSwarden UDS socket path exists; listener readiness was not exercised.")
 		} else {
-			fail("SYSWARDEN UDS socket (/var/run/syswarden.sock) is MISSING. Vector logs will be dropped!")
+			fail("SYSwarden UDS socket (/var/run/syswarden.sock) is MISSING. Vector logs will be dropped!")
 		}
 		if _, err := os.Stat("/var/log/syswarden/waf.json"); err == nil {
 			pass("WAF JSON telemetry file exists; event flow was not exercised.")
@@ -232,7 +232,7 @@ func RunAudit() {
 			fail("WAF JSON telemetry backend is inactive (No waf.json).")
 		}
 	} else {
-		fail("SYSWARDEN WAF service is completely offline.")
+		fail("SYSwarden WAF service is completely offline.")
 	}
 
 	// Phase 5
@@ -274,5 +274,5 @@ func RunAudit() {
 		}
 	}
 
-	fmt.Printf("\n\033[1;32m[OK] SYSWARDEN local diagnostic completed; review each observation and warning.\033[0m\n")
+	fmt.Printf("\n\033[1;32m[OK] SYSwarden local diagnostic completed; review each observation and warning.\033[0m\n")
 }

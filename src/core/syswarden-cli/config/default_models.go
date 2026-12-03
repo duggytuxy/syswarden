@@ -43,6 +43,9 @@ func defaultModularFileModels(outputDir string, standard bool) (map[string]strin
 	if err != nil {
 		return nil, err
 	}
+	if !standard {
+		markFreshUserTemplate(modules)
+	}
 	master, err := m.masterConfigContent(data)
 	if err != nil {
 		return nil, err
@@ -86,6 +89,16 @@ func DefaultModularFileVariants(outputDir string) (map[string][]string, error) {
 			return nil, fmt.Errorf("previous default template is unavailable")
 		}
 		variants[path] = []string{content, standard[path], old, strings.ReplaceAll(prior, "/etc/syswarden/config", outputDir)}
+	}
+	// These were the only two generated v1 selector/profile combinations.
+	// Retain the exact old network and master bytes for bounded retirement.
+	for _, model := range []map[string]string{current, standard} {
+		master := strings.Replace(model["config.toml"], "schema_version = 2\n", "schema_version = 1\n", 1)
+		variants["config.toml"] = append(variants["config.toml"], master)
+		path := filepath.Join("modules", "10-network.toml")
+		network := strings.Replace(model[path], "selector_version = 2\n", "", 1)
+		network = strings.Replace(network, "list_choice = '3'\n", "list_choice = '4'\n", 1)
+		variants[path] = append(variants[path], network)
 	}
 	path := filepath.Join("modules", historicalDefaultCoreModuleName)
 	if historical[filepath.ToSlash(path)] != historicalDefaultCoreModule {

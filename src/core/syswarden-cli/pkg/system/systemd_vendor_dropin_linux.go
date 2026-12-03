@@ -462,22 +462,22 @@ func attestExactSystemdPackageDropInWithDPKGOwner(
 	parseDPKGOwner func([]byte) (string, error),
 ) (string, error) {
 	if parseDPKGOwner == nil {
-		return "", fmt.Errorf("SysWarden systemd drop-in owner parser is absent")
+		return "", fmt.Errorf("SYSwarden systemd drop-in owner parser is absent")
 	}
 	if path != expectedPath {
-		return "", fmt.Errorf("refusing unexpected SysWarden systemd %s drop-in %s", description, path)
+		return "", fmt.Errorf("refusing unexpected SYSwarden systemd %s drop-in %s", description, path)
 	}
 	if err := attestApprovedSystemdServiceDropInParents(
 		path, trustedRoot, expectedUID, expectedGID,
 	); err != nil {
-		return "", fmt.Errorf("attest SysWarden systemd %s drop-in parents: %w", description, err)
+		return "", fmt.Errorf("attest SYSwarden systemd %s drop-in parents: %w", description, err)
 	}
 	first, err := readFirewallRemovalFileWithOwner(path, 0644, expectedUID, expectedGID)
 	if err != nil {
-		return "", fmt.Errorf("attest SysWarden systemd %s drop-in: %w", description, err)
+		return "", fmt.Errorf("attest SYSwarden systemd %s drop-in: %w", description, err)
 	}
 	if string(first.content) != expectedContent {
-		return "", fmt.Errorf("refusing modified SysWarden systemd %s drop-in %s", description, path)
+		return "", fmt.Errorf("refusing modified SYSwarden systemd %s drop-in %s", description, path)
 	}
 	firstPackageEvidence, err := attestSysWardenSystemdDropInPackageOwnershipWithDPKGOwner(executor, path, parseDPKGOwner)
 	if err != nil {
@@ -486,16 +486,16 @@ func attestExactSystemdPackageDropInWithDPKGOwner(
 	second, err := readFirewallRemovalFileWithOwner(path, 0644, expectedUID, expectedGID)
 	if err != nil || !sameFirewallRemovalFileIdentity(first.identity, second.identity) ||
 		!bytes.Equal(first.content, second.content) {
-		return "", fmt.Errorf("SysWarden systemd %s drop-in changed during attestation", description)
+		return "", fmt.Errorf("SYSwarden systemd %s drop-in changed during attestation", description)
 	}
 	secondPackageEvidence, err := attestSysWardenSystemdDropInPackageOwnershipWithDPKGOwner(executor, path, parseDPKGOwner)
 	if err != nil || secondPackageEvidence != firstPackageEvidence {
-		return "", fmt.Errorf("SysWarden systemd %s drop-in package ownership changed during attestation", description)
+		return "", fmt.Errorf("SYSwarden systemd %s drop-in package ownership changed during attestation", description)
 	}
 	if err := attestApprovedSystemdServiceDropInParents(
 		path, trustedRoot, expectedUID, expectedGID,
 	); err != nil {
-		return "", fmt.Errorf("SysWarden systemd %s drop-in parent chain changed: %w", description, err)
+		return "", fmt.Errorf("SYSwarden systemd %s drop-in parent chain changed: %w", description, err)
 	}
 	digest := sha256.Sum256(first.content)
 	return path + "#" + fmt.Sprintf("%x", digest) + "#" + firstPackageEvidence, nil
@@ -521,7 +521,7 @@ func attestSysWardenSystemdDropInPackageOwnershipWithDPKGOwner(
 			return "", fmt.Errorf("attest systemd drop-in package registration: %w", err)
 		}
 		if len(registered) > 1 {
-			return "", fmt.Errorf("refusing coexisting SysWarden package variants for systemd ownership")
+			return "", fmt.Errorf("refusing coexisting SYSwarden package variants for systemd ownership")
 		}
 		if len(registered) == 0 {
 			continue
@@ -531,14 +531,14 @@ func attestSysWardenSystemdDropInPackageOwnershipWithDPKGOwner(
 		if manager == "dpkg-query" {
 			files, err := executor.output(executable, "--listfiles", packageName)
 			if err != nil {
-				return "", fmt.Errorf("query SysWarden dpkg file inventory: %w", err)
+				return "", fmt.Errorf("query SYSwarden dpkg file inventory: %w", err)
 			}
 			if err := attestSysWardenDPKGDropInFileList(files, path); err != nil {
 				return "", err
 			}
 			version, err := executor.output(executable, "--show", "--showformat="+syswardenDropInDPKGVersionFormat, packageName)
 			if err != nil {
-				return "", fmt.Errorf("query SysWarden dpkg version: %w", err)
+				return "", fmt.Errorf("query SYSwarden dpkg version: %w", err)
 			}
 			if packageName == compatibilityNativePackageName {
 				// Historical recovery exceptions belong only to the historical identity.
@@ -552,7 +552,7 @@ func attestSysWardenSystemdDropInPackageOwnershipWithDPKGOwner(
 		} else {
 			owner, err := executor.output(executable, "--query", "--file", path, "--queryformat", syswardenDropInRPMOwnerFormat)
 			if err != nil {
-				return "", fmt.Errorf("query SysWarden RPM file ownership: %w", err)
+				return "", fmt.Errorf("query SYSwarden RPM file ownership: %w", err)
 			}
 			claim, err = parseSysWardenRPMDropInOwners(owner, transaction)
 			if err != nil {
@@ -560,31 +560,31 @@ func attestSysWardenSystemdDropInPackageOwnershipWithDPKGOwner(
 			}
 		}
 		if !strings.HasPrefix(claim, packageName+"@") {
-			return "", fmt.Errorf("SysWarden file owner differs from the registered package variant")
+			return "", fmt.Errorf("SYSwarden file owner differs from the registered package variant")
 		}
 		claims = append(claims, claim)
 	}
 	if len(claims) != 1 {
-		return "", fmt.Errorf("SysWarden systemd drop-in requires exactly one native package authority")
+		return "", fmt.Errorf("SYSwarden systemd drop-in requires exactly one native package authority")
 	}
 	return claims[0], nil
 }
 
 func attestSysWardenDPKGDropInFileList(output []byte, path string) error {
 	if len(output) == 0 || output[len(output)-1] != '\n' || bytes.ContainsAny(output, "\x00\r") {
-		return fmt.Errorf("SysWarden dpkg file inventory is ambiguous")
+		return fmt.Errorf("SYSwarden dpkg file inventory is ambiguous")
 	}
 	matches := 0
 	for _, item := range strings.Split(strings.TrimSuffix(string(output), "\n"), "\n") {
 		if item == "" || !filepath.IsAbs(item) || (item != "/." && filepath.Clean(item) != item) {
-			return fmt.Errorf("SysWarden dpkg file inventory contains an unsafe path")
+			return fmt.Errorf("SYSwarden dpkg file inventory contains an unsafe path")
 		}
 		if item == path {
 			matches++
 		}
 	}
 	if matches != 1 {
-		return fmt.Errorf("SysWarden dpkg file inventory contains %d exact ordering paths, want 1", matches)
+		return fmt.Errorf("SYSwarden dpkg file inventory contains %d exact ordering paths, want 1", matches)
 	}
 	return nil
 }
@@ -595,22 +595,22 @@ func parseSysWardenDPKGDropInOwner(output []byte) (string, error) {
 
 func parseSysWardenDPKGDropInOwnerForPackage(packageName string, output []byte) (string, error) {
 	if !validNativeProductPackageName(packageName) {
-		return "", fmt.Errorf("unknown SysWarden native package identity")
+		return "", fmt.Errorf("unknown SYSwarden native package identity")
 	}
 	if len(output) == 0 || output[len(output)-1] != '\n' || bytes.ContainsAny(output, "\x00\r") ||
 		bytes.Count(output, []byte{'\n'}) != 1 {
-		return "", fmt.Errorf("SysWarden dpkg owner is ambiguous")
+		return "", fmt.Errorf("SYSwarden dpkg owner is ambiguous")
 	}
 	fields := strings.Split(strings.TrimSuffix(string(output), "\n"), "\t")
 	if len(fields) != 2 || !safePackageVersion(fields[0]) || fields[1] != "amd64" {
-		return "", fmt.Errorf("SysWarden dpkg owner is not exact")
+		return "", fmt.Errorf("SYSwarden dpkg owner is not exact")
 	}
 	current, err := currentSysWardenPackageVersion()
 	if err != nil {
 		return "", err
 	}
 	if fields[0] != current {
-		return "", fmt.Errorf("SysWarden dpkg owner differs from the running release")
+		return "", fmt.Errorf("SYSwarden dpkg owner differs from the running release")
 	}
 	return packageName + "@" + fields[0] + "#amd64#dpkg", nil
 }
@@ -618,7 +618,7 @@ func parseSysWardenDPKGDropInOwnerForPackage(packageName string, output []byte) 
 func currentSysWardenPackageVersion() (string, error) {
 	version := strings.TrimPrefix(Version, "v")
 	if version == Version || !safePackageVersion(version) {
-		return "", fmt.Errorf("compiled SysWarden version is not an exact release version")
+		return "", fmt.Errorf("compiled SYSwarden version is not an exact release version")
 	}
 	return version, nil
 }
@@ -645,11 +645,11 @@ func currentSysWardenRPMEVRs() ([]string, error) {
 
 func parseSysWardenRPMDropInOwners(output []byte, packageTransaction bool) (string, error) {
 	if len(output) == 0 || output[len(output)-1] != '\n' || bytes.ContainsAny(output, "\x00\r") {
-		return "", fmt.Errorf("SysWarden RPM ownership is ambiguous")
+		return "", fmt.Errorf("SYSwarden RPM ownership is ambiguous")
 	}
 	lines := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
 	if len(lines) == 0 || len(lines) > 2 || (!packageTransaction && len(lines) != 1) {
-		return "", fmt.Errorf("SysWarden RPM ownership count is not exact")
+		return "", fmt.Errorf("SYSwarden RPM ownership count is not exact")
 	}
 	currentEVRs, err := currentSysWardenRPMEVRs()
 	if err != nil {
@@ -662,7 +662,7 @@ func parseSysWardenRPMDropInOwners(output []byte, packageTransaction bool) (stri
 		fields := strings.Split(line, "\t")
 		if len(fields) != 4 || !validNativeProductPackageName(fields[0]) || !safePackageVersion(fields[1]) ||
 			fields[2] != "x86_64" || fields[3] != "8" {
-			return "", fmt.Errorf("SysWarden RPM owner is not exact")
+			return "", fmt.Errorf("SYSwarden RPM owner is not exact")
 		}
 		if packageName != "" && fields[0] != packageName {
 			return "", fmt.Errorf("refusing cross-variant RPM payload ownership")
@@ -680,7 +680,7 @@ func parseSysWardenRPMDropInOwners(output []byte, packageTransaction bool) (stri
 		claims = append(claims, packageName+"@"+fields[1]+"#x86_64#sha256#rpm")
 	}
 	if !currentPresent {
-		return "", fmt.Errorf("SysWarden RPM ownership does not include the running release")
+		return "", fmt.Errorf("SYSwarden RPM ownership does not include the running release")
 	}
 	sort.Strings(claims)
 	return strings.Join(claims, ","), nil
@@ -696,23 +696,23 @@ func parseInstalledSysWardenDPKG(output []byte) (string, error) {
 
 func parseInstalledSysWardenDPKGForPackage(packageName string, output []byte) (string, error) {
 	if !validNativeProductPackageName(packageName) {
-		return "", fmt.Errorf("unknown SysWarden native package identity")
+		return "", fmt.Errorf("unknown SYSwarden native package identity")
 	}
 	if len(output) == 0 || output[len(output)-1] != '\n' || bytes.ContainsAny(output, "\x00\r") ||
 		bytes.Count(output, []byte{'\n'}) != 1 {
-		return "", fmt.Errorf("installed SysWarden dpkg state is ambiguous")
+		return "", fmt.Errorf("installed SYSwarden dpkg state is ambiguous")
 	}
 	fields := strings.Split(strings.TrimSuffix(string(output), "\n"), "\t")
 	if len(fields) != 3 || fields[0] != "install ok installed" || fields[1] != "amd64" ||
 		!safePackageVersion(fields[2]) {
-		return "", fmt.Errorf("installed SysWarden dpkg state is not exact")
+		return "", fmt.Errorf("installed SYSwarden dpkg state is not exact")
 	}
 	current, err := currentSysWardenPackageVersion()
 	if err != nil {
 		return "", err
 	}
 	if fields[2] != current {
-		return "", fmt.Errorf("installed SysWarden dpkg release differs from the running release")
+		return "", fmt.Errorf("installed SYSwarden dpkg release differs from the running release")
 	}
 	return packageName + "@" + fields[2] + "#amd64#dpkg", nil
 }
@@ -746,13 +746,13 @@ func detectInstalledSysWardenPackageAuthority(executor firewallManagerExecutor) 
 				}
 			}
 			if err != nil || !strings.HasPrefix(claim, registration.name+"@") {
-				return "", errors.Join(fmt.Errorf("cannot attest the exact installed SysWarden package variant"), err)
+				return "", errors.Join(fmt.Errorf("cannot attest the exact installed SYSwarden package variant"), err)
 			}
 			claims = append(claims, claim)
 		}
 	}
 	if len(claims) > 1 {
-		return "", fmt.Errorf("refusing multiple installed SysWarden package authorities")
+		return "", fmt.Errorf("refusing multiple installed SYSwarden package authorities")
 	}
 	if len(claims) == 1 {
 		return claims[0], nil
@@ -783,7 +783,7 @@ func attestAbsentSystemdFirewallOrderingDropIn(
 	}
 	second, err := detectInstalledSysWardenPackageAuthority(executor)
 	if err != nil || second != first {
-		return fmt.Errorf("SysWarden package authority changed during ordering absence attestation")
+		return fmt.Errorf("SYSwarden package authority changed during ordering absence attestation")
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {

@@ -52,7 +52,19 @@ func captureNativeInactiveOpenRC(ctx context.Context, host nativeOpenRCObserver)
 	}
 	defer root.Close()
 	reader := &nativeOpenRCRead{host: host, root: root, proofs: proofs}
+	historical, err := nativeInactiveHistoricalSource(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if historical {
+		if err := captureNativeInactiveHistoricalDirectories(reader); err != nil {
+			return nil, err
+		}
+	}
 	for _, name := range []string{"var/lib/syswarden", "var/log/syswarden", "run/syswarden-core.pid", "run/syswarden-firewall.lock", "run/syswarden-core.sock", "etc/wireguard/wg-syswarden.conf", "etc/ssh/sshd_config.d/00-syswarden-hardening.conf"} {
+		if historical && name == "var/lib/syswarden" {
+			continue
+		}
 		if err := reader.absent(name); err != nil {
 			return nil, errors.New("inactive native admission found retained product state")
 		}
@@ -63,9 +75,19 @@ func captureNativeInactiveOpenRC(ctx context.Context, host nativeOpenRCObserver)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) != 1 || entries[0].Name() != "config" || !entries[0].IsDir() {
-		return nil, errors.New("inactive native admission requires only the staged configuration directory")
+	expected := []string{"config"}
+	if historical {
+		expected = []string{"config", "lists", "tls"}
 	}
+	if len(entries) != len(expected) {
+		return nil, errors.New("inactive native admission preserves unclassified product-root entries")
+	}
+	for index, entry := range entries {
+		if entry.Name() != expected[index] || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil, errors.New("inactive native admission requires only the staged configuration and exact historical inert directories")
+		}
+	}
+
 	directory, err := reader.directory("etc/syswarden/config")
 	if err != nil {
 		return nil, err

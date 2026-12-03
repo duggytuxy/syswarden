@@ -38,6 +38,7 @@ type ActivationStateRemoval struct {
 	journal       *secureFileIdentity
 	unlock        func()
 	journalUnlock func()
+	runtime       *activationRuntimeCustody
 	closed        bool
 	retired       bool
 }
@@ -103,23 +104,53 @@ func inspectActivationStateRemovalAt(store activationApprovalStore) (*Activation
 	if state.record == nil {
 		return nil, errors.New("activation directory has no verified product approval; explicit recovery is required")
 	}
-	unlock, err := lockActivationStore(store)
-	if err != nil {
-		return nil, err
+	removal := &ActivationStateRemoval{store: store}
+	if state.record.Schema == activationExecutableApprovalSchema {
+		// Current core admission requires an existing original lock. Never let
+		// lockActivationStore create one and then mistake it for prior custody.
+		root, directory, err := openActivationDirectory(store.path, store.uid)
+		if err != nil {
+			return nil, err
+		}
+		_, lock, readErr := readActivationFile(root, activationLockName, store.uid, 0)
+		closeErr := root.Close()
+		if err := errors.Join(readErr, closeErr); err != nil {
+			return nil, err
+		}
+		if directory != state.directory {
+			return nil, errors.New("activation runtime namespace changed before retirement custody")
+		}
+		removal.runtime, err = openActivationRuntimeCustody(store.path, store.uid, directory, lock)
+		if err != nil {
+			return nil, err
+		}
+		if err := unix.Flock(int(removal.runtime.file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			return nil, errors.Join(errors.New("activation publication already holds custody"), removal.Close())
+		}
+	} else {
+		// Historical cleanup keeps its existing contract and gains no runtime
+		// exclusion claim from the new current-core protocol.
+		removal.unlock, err = lockActivationStore(store)
+		if err != nil {
+			return nil, err
+		}
 	}
-	removal := &ActivationStateRemoval{store: store, unlock: unlock}
 	failed := true
 	defer func() {
 		if failed {
 			_ = removal.Close()
 		}
 	}()
+	originalState := state
 	state, err = readActivationStateUsing(store, nil)
 	if err != nil {
 		return nil, err
 	}
 	if state == nil || state.record == nil {
 		return nil, errors.New("activation records disappeared during removal inspection")
+	}
+	if removal.runtime != nil && (state.directory != originalState.directory || state.identity != originalState.identity || !bytes.Equal(state.raw, originalState.raw)) {
+		return nil, errors.New("activation approval changed before original runtime retirement custody")
 	}
 	directory, identity, err := openActivationDirectory(store.path, store.uid)
 	if err != nil {
@@ -222,6 +253,15 @@ func (removal *ActivationStateRemoval) Revalidate() error {
 	if removal == nil || removal.closed || removal.record == nil {
 		return errors.New("activation removal custody is unavailable")
 	}
+	if removal.runtime != nil {
+		if removal.runtime.held {
+			if err := removal.runtime.Revalidate(); err != nil {
+				return err
+			}
+		} else if err := removal.runtime.checkNamespace(); err != nil {
+			return err
+		}
+	}
 	if removal.retired {
 		return nil
 	}
@@ -296,6 +336,14 @@ func (removal *ActivationStateRemoval) Retire() error {
 	if removal.retired {
 		return nil
 	}
+	// The fresh v2 path cannot publish retirement intent while a cooperating
+	// current core still retains this original inode. Interrupted historical
+	// intent remains governed by its existing exact recovery contract.
+	if removal.runtime != nil && !removal.runtime.held {
+		if err := removal.runtime.acquire(true); err != nil {
+			return err
+		}
+	}
 	parentPath := filepath.Dir(removal.store.path)
 	parent, _, err := openActivationDirectory(parentPath, removal.store.uid)
 	if err != nil {
@@ -355,6 +403,11 @@ func (removal *ActivationStateRemoval) Retire() error {
 			if err := removeConfigReplacementFile(directory, entry.Name, identity, defaultConfigReplacementOps()); err != nil {
 				return err
 			}
+			if entry.Name == activationLockName && removal.runtime != nil {
+				if err := removal.runtime.retiredLock(); err != nil {
+					return err
+				}
+			}
 			if err := syncRootDirectory(directory); err != nil {
 				return err
 			}
@@ -364,6 +417,11 @@ func (removal *ActivationStateRemoval) Retire() error {
 		}
 		if err := parent.Remove(filepath.Base(removal.store.path)); err != nil {
 			return err
+		}
+		if removal.runtime != nil {
+			if err := removal.runtime.retiredDirectory(); err != nil {
+				return err
+			}
 		}
 		if err := syncRootDirectory(parent); err != nil {
 			return err
@@ -393,5 +451,26 @@ func (removal *ActivationStateRemoval) Close() error {
 	if removal.unlock != nil {
 		removal.unlock()
 	}
+	if removal.runtime != nil {
+		return removal.runtime.Close()
+	}
 	return nil
+}
+
+// Called only after this retirement owner has removed the exact recorded name.
+// Namespace retirement never grants a replacement descriptor new authority.
+func (owner *activationRuntimeCustody) retiredLock() error {
+	if owner == nil || owner.mode != unix.F_WRLCK || !owner.held || owner.lockRemoved {
+		return errors.New("runtime lock retirement lacks exclusive custody")
+	}
+	owner.lockRemoved = true
+	return owner.Revalidate()
+}
+
+func (owner *activationRuntimeCustody) retiredDirectory() error {
+	if owner == nil || !owner.lockRemoved || owner.directoryRemoved {
+		return errors.New("runtime directory retirement lacks original lock custody")
+	}
+	owner.directoryRemoved = true
+	return owner.Revalidate()
 }

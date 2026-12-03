@@ -38,10 +38,12 @@ func ObserveSystemdRuntime() (summary SystemdSummary, err error) {
 		return summary, err
 	}
 	defer func() { err = errors.Join(err, tool.file.Close()) }()
-	endpoint, err := readSSHSystemdEndpoint(root, 0)
+	var socket *os.File
+	endpoint, err := inspectSSHBusSocket(root, 0, true, &socket)
 	if err != nil {
 		return summary, err
 	}
+	defer func() { err = errors.Join(err, socket.Close()) }()
 	guard := func() error {
 		current, err := readSSHSystemdEndpoint(root, 0)
 		if err != nil || !reflect.DeepEqual(current, endpoint) {
@@ -95,23 +97,42 @@ func (tool *sshSystemctl) recheck(root *os.File, uid int) error {
 // protected ancestors and endpoint identity bounds the ordinary-UID threat
 // model; this cannot defend against a hostile root or a compromised manager.
 func readSSHSystemdEndpoint(root *os.File, uid int) (inventorySnapshot, error) {
-	if root == nil {
+	return inspectSSHBusSocket(root, uid, true, nil)
+}
+
+// An O_PATH descriptor keeps the original socket inode allocated between
+// manager queries. Opening it does not connect to either bus.
+func inspectSSHBusSocket(root *os.File, uid int, manager bool, retain **os.File) (inventorySnapshot, error) {
+	if root == nil || retain != nil && *retain != nil {
 		return inventorySnapshot{}, ErrInventoryUnsafe
+	}
+	// The shared bus permits public clients. The manager socket is private.
+	parent, name, forbidden := "/run/dbus", "system_bus_socket", uint32(07000)
+	if manager {
+		parent, name, forbidden = "/run/systemd", "private", 07077
 	}
 	reader := inventoryReader{root: root, uid: uid, state: inventorySnapshot{nodes: make(map[string]inventoryStamp)}}
-	directory, err := reader.openDirectory("/run/systemd")
+	directory, err := reader.openDirectory(parent)
 	if err != nil || directory == nil {
-		return inventorySnapshot{}, errors.Join(fmt.Errorf("local systemd manager is unavailable; no offline or OpenRC fallback is inferred"), err)
+		return inventorySnapshot{}, errors.Join(ErrInventoryUnsafe, err)
 	}
-	defer directory.Close()
-	var st unix.Stat_t
-	if err := unix.Fstatat(int(directory.Fd()), "private", &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	fd, openErr := unix.Openat(int(directory.Fd()), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if openErr != nil {
+		return inventorySnapshot{}, errors.Join(openErr, directory.Close())
+	}
+	socket := os.NewFile(uintptr(fd), name)
+	var held, named unix.Stat_t
+	err = errors.Join(unix.Fstat(fd, &held), unix.Fstatat(int(directory.Fd()), name, &named, unix.AT_SYMLINK_NOFOLLOW), directory.Close())
+	if err != nil || stamp(held) != stamp(named) || int64(held.Uid) != int64(uid) ||
+		held.Mode&unix.S_IFMT != unix.S_IFSOCK || held.Mode&forbidden != 0 || held.Nlink != 1 {
+		return inventorySnapshot{}, errors.Join(ErrInventoryUnsafe, err, socket.Close())
+	}
+	reader.state.nodes[parent+"/"+name] = stamp(held)
+	if retain != nil {
+		*retain = socket
+	} else if err := socket.Close(); err != nil {
 		return inventorySnapshot{}, err
 	}
-	if int64(st.Uid) != int64(uid) || st.Mode&unix.S_IFMT != unix.S_IFSOCK || st.Mode&07077 != 0 || st.Nlink != 1 {
-		return inventorySnapshot{}, ErrInventoryUnsafe
-	}
-	reader.state.nodes["/run/systemd/private"] = stamp(st)
 	return sshEndpointAncestors(reader.state), nil
 }
 
@@ -148,6 +169,10 @@ func (tool *sshSystemctl) command(ctx context.Context, unit string) (*exec.Cmd, 
 	// observed property is interpolated into a command or a future action.
 	var command *exec.Cmd
 	switch unit {
+	case "ssh-services":
+		command = exec.CommandContext(ctx, "/proc/self/fd/3", "--system", "--no-pager", "--no-ask-password", "show", "--all", "--property="+sshSystemdService, "ssh.service", "sshd.service")
+	case "ssh-sockets":
+		command = exec.CommandContext(ctx, "/proc/self/fd/3", "--system", "--no-pager", "--no-ask-password", "show", "--all", "--property="+sshSystemdSocket, "ssh.socket", "sshd.socket")
 	case "ssh.service":
 		command = exec.CommandContext(ctx, "/proc/self/fd/3", "--system", "--no-pager", "--no-ask-password", "show", "--all", "--property="+sshSystemdService, "ssh.service")
 	case "sshd.service":

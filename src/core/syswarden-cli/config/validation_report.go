@@ -58,7 +58,7 @@ func ValidateModularConfig(configDir string) (ValidationReport, error) {
 		if err != nil {
 			return err
 		}
-		profileInventory.record(relative, document)
+		profileInventory.record(relative, document, content)
 		flattenTOMLKeys("", document, observed)
 		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
@@ -120,6 +120,9 @@ func ValidateModularConfig(configDir string) (ValidationReport, error) {
 		return report, err
 	}
 	resolveModularSaaSAliasFromTOML(v, observed)
+	if err := profileInventory.selector.resolve(v); err != nil {
+		return report, err
+	}
 	if err := resolveOptionalModules(v); err != nil {
 		return report, err
 	}
@@ -202,7 +205,7 @@ func GetValidatedModularValue(configDir, key string) (string, bool, error) {
 		if err != nil {
 			return err
 		}
-		profileInventory.record(relative, document)
+		profileInventory.record(relative, document, content)
 		flattenTOMLKeys("", document, observed)
 		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
@@ -260,6 +263,9 @@ func GetValidatedModularValue(configDir, key string) (string, bool, error) {
 	}
 	whitelistWasSet := v.IsSet("network.whitelist_ips")
 	resolveModularSaaSAlias(v, observed)
+	if err := profileInventory.selector.resolve(v); err != nil {
+		return "", false, err
+	}
 	if err := resolveOptionalModules(v); err != nil {
 		return "", false, err
 	}

@@ -27,9 +27,11 @@ import uuid
 try:
     from scripts.ci import native_dependency_transition_probe as native
     from scripts.ci import native_activation_descriptor as descriptor
+    from scripts.ci import package_stage_gate as stage
 except ModuleNotFoundError:
     import native_dependency_transition_probe as native
     import native_activation_descriptor as descriptor
+    import package_stage_gate as stage
 
 ROOT = Path(__file__).resolve().parents[2]
 NAMES = ("syswarden", "syswarden-base")
@@ -49,7 +51,7 @@ INACTIVE_KEYS = (
 )
 EMPTY_CONFIG_KEYS = ("core.ssh_port", "waap.bruteforce_logs", "waap.modsec_logs")
 REAL_STAGING_DISPOSITION = ("[INFO] Package installed without activating lists, modules, hardening, services or firewall rules. "
-    "Configure TOML with 'syswarden config', run 'syswarden config validate', then explicitly run 'syswarden install' when ready.")
+    "Configure TOML with 'syswarden config', run 'syswarden config validate', then use 'syswarden config activate' to review and explicitly approve the selected effects.")
 # Podman can report the difference from its default capabilities instead of the
 # literal drop-all/add-SYS_CHROOT request. Both effective sets remain mandatory.
 PODMAN_EXPANDED_CAP_DROP = frozenset({
@@ -61,20 +63,7 @@ SOURCE_FILES = {"local": ROOT / "build_packages.sh", "workflow": ROOT / ".github
 APK_LAUNCHER_ROOT = "/var/backups/syswarden-apk-launchers-v1"
 APK_ALIAS_PATHS = ("usr/local/bin/syswarden", "usr/local/bin/syswarden-tui")
 APK_ALIAS_TARGETS = ("/opt/syswarden/bin/syswarden-cli", "/opt/syswarden/bin/syswarden-tui")
-APK_PAYLOAD_MODES = {
-    "opt": 0o755, "opt/syswarden": 0o755, "opt/syswarden/bin": 0o755,
-    "usr": 0o755, "usr/share": 0o755, "usr/share/bash-completion": 0o755,
-    "usr/share/bash-completion/completions": 0o755, "usr/share/doc": 0o755,
-    "usr/share/doc/syswarden": 0o755, "etc": 0o755, "etc/apk": 0o755,
-    "etc/apk/commit_hooks.d": 0o755,
-    "opt/syswarden/bin/syswarden-cli": 0o750, "opt/syswarden/bin/syswarden-core": 0o750,
-    "opt/syswarden/bin/syswarden-tui": 0o750, "opt/syswarden/signatures.json": 0o640,
-    "opt/syswarden/activation-contract-v1.json": 0o644,
-    "usr/share/bash-completion/completions/syswarden": 0o644,
-    "usr/share/doc/syswarden/GEOIP-DATA-LICENSE.txt": 0o644,
-    "usr/share/doc/syswarden/LICENSE.txt": 0o644,
-    "etc/apk/commit_hooks.d/syswarden-recovery": 0o755,
-}
+APK_PAYLOAD_MODES = {path: entry.mode for path, entry in stage.APK_LINUX_ENTRIES.items() if path != "."}
 
 
 def apk_fixture_contents(root: Path, cli: bytes) -> tuple[list[dict], dict[str, str]]:
@@ -82,16 +71,20 @@ def apk_fixture_contents(root: Path, cli: bytes) -> tuple[list[dict], dict[str, 
     inert = b"#!/bin/sh\nprintf 'FORBIDDEN=synthetic-runtime\n' >> /tmp/sw-fresh-lab/forbidden\nexit 97\n"
     content = {
         "opt/syswarden/bin/syswarden-cli": cli,
+        stage.CRON_WRITER_PATH: (ROOT / "scripts/ci/package_cron_writer.lock").read_bytes(),
         "opt/syswarden/bin/syswarden-core": inert,
         "opt/syswarden/bin/syswarden-tui": inert,
         "opt/syswarden/signatures.json": b'{"synthetic_fixture":true}\n',
         "usr/share/bash-completion/completions/syswarden": b"# Inert fixture completion.\n",
         "usr/share/doc/syswarden/GEOIP-DATA-LICENSE.txt": b"Synthetic fixture, no GeoIP database.\n",
         "usr/share/doc/syswarden/LICENSE.txt": b"Synthetic fixture companion bytes.\n",
-        "etc/apk/commit_hooks.d/syswarden-recovery": (ROOT / "scripts/ci/package_apk_recovery_hook.sh").read_bytes(),
+        stage.APK_RECOVERY_PATH: (ROOT / "scripts/ci/package_apk_recovery_hook.sh").read_bytes(),
     }
     content[descriptor.DESCRIPTOR_PATH] = descriptor.descriptor_for_digests(
         hashlib.sha256(cli).hexdigest(), hashlib.sha256(inert).hexdigest())
+    expected_files = {path for path, entry in stage.APK_LINUX_ENTRIES.items() if entry.kind == "file"}
+    if set(content) != expected_files or content[stage.CRON_WRITER_PATH] != stage.CRON_WRITER_CONTENT:
+        raise ValueError("APK fixture content differs from the production staging contract")
     entries = []
     for index, (path, mode) in enumerate(APK_PAYLOAD_MODES.items()):
         entry = {"dst": "/" + path, "file_info": {"mode": mode, "owner": "root", "group": "root"}}
@@ -263,7 +256,7 @@ def parse_configuration_export(data: bytes) -> dict:
                 raise ValueError("configuration export lacks explicit selection " + key)
             value = value[part]
         return value
-    if type(documents["config.toml"].get("schema_version")) is not int or documents["config.toml"]["schema_version"] != 1:
+    if type(documents["config.toml"].get("schema_version")) is not int or documents["config.toml"]["schema_version"] != 2:
         raise ValueError("configuration export has an unsupported schema")
     for name in ("config.toml", "modules/00-core.toml"):
         if lookup(documents[name], "core.install_profile") != "unconfigured-v1":
@@ -280,10 +273,18 @@ def parse_configuration_export(data: bytes) -> dict:
                 raise ValueError("configuration export activates " + prefix)
             selections[prefix] = value
     for name in CONFIG_FILES:
-        flatten("", documents[name])
+        document = documents[name]
+        network = document.get("network", {})
+        if isinstance(network, dict) and isinstance(blocklists := network.get("blocklists"), dict):
+            if {"selector_version", "list_choice"}.intersection(blocklists):
+                version = blocklists.get("selector_version")
+                if type(version) is not int or version != 2 or blocklists.get("list_choice") != "3":
+                    raise ValueError("fresh threat-list selection must explicitly pair version 2 with no lists in " + name)
+        flatten("", document)
     expected = {"core.install_profile": "unconfigured-v1", "core.firewall_backend": "keep",
                 "core.config_dir": "/etc/syswarden/config/modules",
-                "network.policy_mode": "lists", "network.blocklists.list_choice": "4"}
+                "network.policy_mode": "lists", "network.blocklists.list_choice": "3",
+                "network.blocklists.selector_version": 2}
     for key, value in expected.items():
         if selections.get(key) != value:
             raise ValueError("configuration export has an unexpected inactive selection " + key)
@@ -365,6 +366,16 @@ def parse_launcher_export(data: bytes, package_name: str, payload_hashes: dict[s
     if len(payload) != len(payload_hashes) or {item["path"]: item["sha256"] for item in payload} != payload_hashes:
         raise ValueError("launcher intent does not bind the exact fixture payload")
     allowed = {"current.json", journal + "intent.json", journal + "receipt.json", journal + "before-installed"}
+    if "configuration_required" in intent and type(intent["configuration_required"]) is not bool:
+        raise ValueError("invalid fresh configuration scope")
+    if intent.get("configuration_required"):
+        name = journal + "configuration-staged.json"
+        success = record(name)
+        expected_success = {"schema": schema, "purpose": "fresh-configuration-staged", "intent_sha256": current["plan_sha256"],
+                            "action": "validated-inactive-configuration-only", "config_root": "/etc/syswarden/config"}
+        if success != expected_success:
+            raise ValueError("fresh configuration success is missing or bound to another action")
+        allowed.add(name)
     originals, committed = intent.get("aliases", []), receipt.get("aliases", [])
     if len(originals) != 2 or len(committed) != 2 or len(identities) != 2:
         raise ValueError("launcher receipt lacks both aliases")
@@ -455,6 +466,10 @@ case "$*" in
         test "$#" = 1
         printf 'CLI_PHASE=fresh\nCLI_ARGC=1\nCLI_ARG=install\n' >> /tmp/sw-fresh-lab/events
         ;;
+    'internal-apk-launchers --stage-fresh-configuration')
+        test "$#" = 2 && test "${SYSWARDEN_PKG_INSTALL:-}" = 1 && test "${SYSWARDEN_NATIVE_INSTALL_PHASE:-}" = fresh
+        printf 'CLI_LAUNCHERS=stage-fresh-configuration\n' >> /tmp/sw-fresh-lab/events
+        ;;
     'internal-apk-launchers --stage-fresh')
         test "$#" = 2 && test "${SYSWARDEN_NATIVE_INSTALL_PHASE:-}" = fresh
         printf 'CLI_LAUNCHERS=stage-fresh\n' >> /tmp/sw-fresh-lab/events
@@ -503,7 +518,8 @@ require_value() {
 require_value core.install_profile unconfigured-v1
 require_value core.firewall_backend keep
 require_value network.policy_mode lists
-require_value network.blocklists.list_choice 4
+require_value network.blocklists.selector_version 2
+require_value network.blocklists.list_choice 3
 for key in @INACTIVE_KEYS@; do
     require_value "$key" false
 done
@@ -528,6 +544,7 @@ printf 'REAL_CONFIGURATION_PASS\n'
 SCRIPT = r'''#!/bin/sh
 set -eu
 umask 077
+# __CHECKED_RPM_TRANSACTION__
 cd /tmp/sw-fresh-lab
 format=$1
 package=$2
@@ -597,7 +614,7 @@ if [ "$cli_mode" = real ]; then
 fi
 case "$format" in
     deb) dpkg --install package.deb; dpkg-query -W -f='${Status}\n' "$package" | grep -Fx 'install ok installed' ;;
-    rpm) rpm --install package.rpm; rpm -q "$package" ;;
+    rpm) run_checked_rpm_transaction rpm --install package.rpm; rpm -q "$package" ;;
     apk) apk --no-network --no-cache --repositories-file /dev/null --allow-untrusted add ./package.apk; apk info --quiet -e "$package" ;;
 esac
 if [ "$cli_mode" = real ]; then
@@ -635,7 +652,7 @@ printf 'HOOK_EVENTS_BEGIN\n'
 cat events
 printf 'HOOK_EVENTS_END\n'
 printf 'FRESH_HOOK_DISPATCH_PASS=%s:%s:%s\n' "$format" "$package" "$source"
-'''
+'''.replace("# __CHECKED_RPM_TRANSACTION__", Path(__file__).with_name("package_rpm_transaction.sh").read_text(encoding="utf-8"))
 
 
 def payload(root: Path, nfpm: Path, source: str, package_name: str, format_name: str, cli_snapshot=None) -> tuple[bytes, dict]:
@@ -777,12 +794,14 @@ def parse_result(output: bytes, source: str, package_name: str, format_name: str
     if len(output) > 1 << 20:
         raise ValueError("native dispatch output exceeds its evidence bound")
     lines = output.decode("utf-8", errors="strict").splitlines()
+    if format_name == "rpm" and "RPM reported a failed scriptlet." in lines:
+        raise ValueError("RPM reported a failed scriptlet")
     expected = f"FRESH_HOOK_DISPATCH_PASS={format_name}:{package_name}:{source}"
     if [line for line in lines if line.startswith("FRESH_HOOK_DISPATCH_PASS=")] != [expected] or not lines or lines[-1] != expected:
         raise ValueError("missing or ambiguous native dispatch outcome")
     if lines.count("HOOK_EVENTS_BEGIN") != 1 or lines.count("HOOK_EVENTS_END") != 1 or any("FORBIDDEN=" in line for line in lines):
         raise ValueError("ambiguous hook events or forbidden operation")
-    disposition = "SysWarden fresh installation: pre-install host mutation deferred."
+    disposition = "SYSwarden fresh installation: pre-install host mutation deferred."
     apk_disposition = "  * " + disposition
     observed_dispositions = [line for line in lines if line in (disposition, apk_disposition)]
     if (len(observed_dispositions) != 1
@@ -802,7 +821,7 @@ def parse_result(output: bytes, source: str, package_name: str, format_name: str
         events = events[2 + count:]
     expected_events = [] if real_cli else ["CLI_PHASE=fresh", "CLI_ARGC=1", "CLI_ARG=install"]
     if not real_cli and format_name == "apk":
-        expected_events = ["CLI_LAUNCHERS=stage-fresh", *expected_events, "CLI_LAUNCHERS=complete-fresh"]
+        expected_events = ["CLI_LAUNCHERS=stage-fresh-configuration", "CLI_LAUNCHERS=complete-fresh"]
     if events != expected_events:
         raise ValueError("fresh staging call absent, repeated or not exact")
     real_dispositions = [line for line in lines if line in (REAL_STAGING_DISPOSITION, "  * " + REAL_STAGING_DISPOSITION)]

@@ -3,7 +3,7 @@
 Status: internal v5.00.0 development component. Refs #235 and #337.
 This component does not publish SSH configuration, restart a service or expose
 an apply command. Installation and CIS hardening do not invoke it yet. A
-successful fixture test is not a completed migration or final IVVQ acceptance.
+successful fixture test is not a completed migration or final IVV acceptance.
 
 ## Keep private state outside the SSH input graph
 
@@ -19,7 +19,7 @@ later become SSH syntax. Recheck the same bytes, metadata, negative lookups and
 directory membership before publishing ownership, before rename and after
 completion. An external change stops the operation and preserves its evidence.
 The read-only migration planner applies this constraint to a proposed
-SysWarden-owned policy. External-owner observation stays read-only and does not
+SYSwarden-owned policy. External-owner observation stays read-only and does not
 impose a write-storage requirement on an externally managed policy.
 
 This deliberately refuses custom SSH configurations that include product state.

@@ -68,6 +68,81 @@ func configUserReviewFixture(t *testing.T) (string, *bytes.Buffer) {
 	return root, output
 }
 
+func TestConfigMenuRepairsRetiredThreatListOnlyWithExplicitApproval(t *testing.T) {
+	for _, test := range []struct {
+		name, choice, label, reply string
+	}{
+		{"cancel", "1", "Standard Data-Shield", ""},
+		{"standard", "1", "Standard Data-Shield", "APPROVE"},
+		{"custom", "2", "Custom feeds", "APPROVE"},
+		{"none", "3", "No lists", "APPROVE"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, output := configUserReviewFixture(t)
+			// Keep an earlier administrator module intact when publishing a reviewed override.
+			masterPath := filepath.Join(root, "config.toml")
+			master, err := os.ReadFile(masterPath) // #nosec G304 -- fixed file in the test-owned configuration root
+			if err != nil || !bytes.Contains(master, []byte("schema_version = 2")) {
+				t.Fatal("fresh master lacks the current schema", err)
+			}
+			fixtures, err := os.OpenRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fixtures.Close()
+			if err := fixtures.WriteFile("config.toml", bytes.Replace(master, []byte("schema_version = 2"), []byte("schema_version = 1"), 1), 0600); err != nil {
+				t.Fatal(err)
+			}
+			oldPath := filepath.Join(root, "modules", "10-network.toml")
+			old := []byte("[network]\npolicy_mode = 'lists'\n[network.blocklists]\nlist_choice = '2'\n")
+			if err := os.WriteFile(oldPath, old, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotRegularFiles(t, root)
+			if _, err := config.PreviewConfiguration(t.Context(), root); !errors.Is(err, config.ErrRetiredCriticalList) {
+				t.Fatal("preview did not identify the historical Critical selection", err)
+			}
+			candidate := "[network.blocklists]\nselector_version=2\nlist_choice='" + test.choice + "'\n"
+			if test.choice == "2" {
+				candidate += "custom_url_ipv6='https://private-feed.invalid/list'\ncustom_hash_ipv6='" + strings.Repeat("c", 64) + "'\n"
+			}
+			launchConfigEditor = func(_ string, path string, _ io.Reader, _ io.Writer, _ io.Writer) error {
+				return os.WriteFile(path, []byte(candidate), 0600)
+			}
+			configCmd.SetIn(&configReviewInput{output: output, lines: []string{"6", test.reply, "0"}})
+			if err := rootCmd.PersistentPreRunE(configCmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := configCmd.RunE(configCmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			plan := "Threat list choice: " + test.choice + " (" + test.label + ")"
+			for _, text := range []string{`"1" Standard Data-Shield`, `"2" Custom feeds`, `"3" No lists`, "selector_version = 2", plan} {
+				if !strings.Contains(output.String(), text) {
+					t.Fatalf("menu omitted %q", text)
+				}
+			}
+			if strings.Contains(output.String(), "private-feed.invalid") || strings.Contains(output.String(), strings.Repeat("c", 64)) {
+				t.Fatal("menu disclosed private feed details")
+			}
+			if test.reply == "" {
+				if !reflect.DeepEqual(before, snapshotRegularFiles(t, root)) {
+					t.Fatal("cancelled replacement changed the configuration")
+				}
+				return
+			}
+			preview, err := config.PreviewConfiguration(t.Context(), root)
+			if err != nil || !strings.Contains(strings.Join(preview.ModulePlan, "\n"), plan) {
+				t.Fatal("published replacement differs from the reviewed selection", err)
+			}
+			retained, err := os.ReadFile(oldPath) // #nosec G304 -- fixed file in the test-owned module directory
+			if err != nil || !bytes.Equal(retained, old) {
+				t.Fatal("approving a replacement modified the historical module", err)
+			}
+		})
+	}
+}
+
 func TestConfigUserMenuRequiresReviewBeforePublication(t *testing.T) {
 	for _, choice := range []string{"6", "7", "8"} {
 		for _, approve := range []bool{false, true} {

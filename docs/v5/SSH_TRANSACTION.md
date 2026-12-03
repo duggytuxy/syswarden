@@ -6,7 +6,7 @@ The public planning and observation commands remain read-only. The separate
 existing activation transaction, without enabling forward application.
 Installation and CIS callers do not invoke this engine yet. Configuration
 publication is not daemon activation,
-proof of a successful login, a migration-ready package or final IVVQ acceptance.
+proof of a successful login, a migration-ready package or final IVV acceptance.
 
 ## Explicit operator choice
 

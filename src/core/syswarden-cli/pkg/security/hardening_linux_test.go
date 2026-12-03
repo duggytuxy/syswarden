@@ -2511,23 +2511,10 @@ func TestHardeningQuarantineNeverDeletesSubstitutionWhenRestoreFails(t *testing.
 	if err := host.removeExpectedUsing(logical, expected, rename); !errors.Is(err, injected) {
 		t.Fatalf("quarantine restoration failure was not propagated: %v", err)
 	}
-	entries, err := os.ReadDir(parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	preserved := false
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), ".syswarden-quarantine-") {
-			continue
-		}
-		candidate := filepath.Join(parent, entry.Name())
-		info, statErr := os.Lstat(candidate)
-		if statErr == nil && os.SameFile(operatorIdentity, info) {
-			preserved = true
-		}
-	}
-	if !preserved {
-		t.Fatalf("substituted hardening file was deleted after restore failure: %v", entries)
+	retained := filepath.Join(parent, hardeningQuarantineName(filepath.Base(physical)))
+	info, statErr := os.Lstat(retained)
+	if statErr != nil || !os.SameFile(operatorIdentity, info) {
+		t.Fatalf("substituted hardening file was not preserved at %s: %v", retained, statErr)
 	}
 }
 

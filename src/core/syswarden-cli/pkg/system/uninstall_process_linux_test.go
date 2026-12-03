@@ -140,7 +140,7 @@ func TestFirewallRemovalProcessScanRejectsExactDirectTUI_SW2_FWBACKEND_001(t *te
 	)
 	scanner := newFirewallRemovalProcessScannerForTest(t, procRoot, cliPath, 999, "")
 	err := scanner.scan()
-	if err == nil || !strings.Contains(err.Error(), "SysWarden TUI") || !strings.Contains(err.Error(), "process 401") {
+	if err == nil || !strings.Contains(err.Error(), "SYSwarden TUI") || !strings.Contains(err.Error(), "process 401") {
 		t.Fatalf("exact TUI scan result = %v", err)
 	}
 
@@ -200,7 +200,7 @@ func TestFirewallRemovalProcessScanRejectsExactDirectCore_SW2_FWBACKEND_001(t *t
 	}
 	scanner.rejectCore = true
 	err := scanner.scan()
-	if err == nil || !strings.Contains(err.Error(), "SysWarden core") || !strings.Contains(err.Error(), "process 501") {
+	if err == nil || !strings.Contains(err.Error(), "SYSwarden core") || !strings.Contains(err.Error(), "process 501") {
 		t.Fatalf("exact core scan result = %v", err)
 	}
 

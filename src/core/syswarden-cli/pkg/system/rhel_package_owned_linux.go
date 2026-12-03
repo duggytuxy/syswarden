@@ -258,7 +258,7 @@ func exactRHELPackageOwnedRPMIdentity(output []byte, runningVersion string) erro
 		return err
 	}
 	if identity != (installedRPMIdentity{
-		name: installedRPMPackageName, epoch: "0", version: rhelPackageOwnedRPMVersion,
+		name: compatibilityNativePackageName, epoch: "0", version: rhelPackageOwnedRPMVersion,
 		release: rhelPackageOwnedRPMRelease, architecture: installedRPMArchitecture,
 	}) {
 		return fmt.Errorf("installed RPM identity is not exact RHEL package-owned NEVRA")
@@ -275,7 +275,7 @@ func exactStandardRPMIdentity(output []byte, runningVersion string) error {
 		return err
 	}
 	if identity != (installedRPMIdentity{
-		name: installedRPMPackageName, epoch: "0", version: strings.TrimPrefix(runningVersion, "v"),
+		name: compatibilityNativePackageName, epoch: "0", version: strings.TrimPrefix(runningVersion, "v"),
 		release: standardRPMPackageRelease, architecture: installedRPMArchitecture,
 	}) {
 		return fmt.Errorf("installed RPM identity is not exact standard SysWarden")
@@ -366,7 +366,9 @@ func (host rhelPackageOwnedAttestationHost) attest() (bool, error) {
 	// manager already owns the transaction lock. A completely absent RHELPO
 	// payload is the standard profile in that context and must not recursively
 	// query rpm. Partial RHELPO payloads still fail above before this fast path.
-	if !present && host.skipAbsentPackageQuery {
+	// This optional profile only shipped with v4.10.4. Other releases
+	// without any of its four distinctive files use their normal lifecycle.
+	if !present && (host.skipAbsentPackageQuery || host.runningVersion != "v"+rhelPackageOwnedRPMVersion) {
 		return false, nil
 	}
 	if host.queryInstalled == nil || host.queryFileOwner == nil || host.verifyInstalledPayload == nil {
@@ -680,7 +682,7 @@ func productionRHELPackageOwnedAttestationHost() rhelPackageOwnedAttestationHost
 		}
 		output, queryErr := executor.output(
 			rpm,
-			"--noplugins", "--query", "--queryformat", installedRPMQueryFormat, installedRPMPackageName,
+			"--noplugins", "--query", "--queryformat", installedRPMQueryFormat, compatibilityNativePackageName,
 		)
 		if queryErr != nil && bytes.Equal(output, []byte(syswardenDropInRPMAbsentEvidence)) {
 			return nil, errRHELPackageOwnedRPMUnavailable
@@ -705,7 +707,7 @@ func productionRHELPackageOwnedAttestationHost() rhelPackageOwnedAttestationHost
 		}
 		return executor.output(
 			installedRPMExecutablePath,
-			"--noplugins", "--verify", "--nodeps", "--noscripts", "--nomtime", installedRPMPackageName,
+			"--noplugins", "--verify", "--nodeps", "--noscripts", "--nomtime", compatibilityNativePackageName,
 		)
 	}
 	return rhelPackageOwnedAttestationHost{
