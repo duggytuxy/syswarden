@@ -183,8 +183,28 @@ func TestNativeRepairDebtBindsPublicRelationsToClosedUpdate(t *testing.T) {
 			unarmed := fixture.plan
 			unarmed.PreparationSHA256, unarmed.Source, unarmed.Registration = digest, repair, registration
 			execDigest := write("execution-", "execution-plan.json", unarmed)
-			if err := inspectNativeRepairExecutionDebt(t.Context(), repairs, "execution-"+execDigest, uid, gid, true); (err == nil) != allowed {
+			if err := inspectNativeRepairExecutionDebt(t.Context(), repairs, "execution-"+execDigest, uid, gid, true, ""); (err == nil) != allowed {
 				t.Fatal("incorrect paired repair recovery admission", err)
+			}
+			if state == "closed-public" || state == "closed-post-invoke-public" {
+				gatePath := filepath.Join(updates, "active-hook")
+				if err := os.WriteFile(gatePath, nativeRepairDebtGate(execDigest), 0700); err != nil { // #nosec G306 -- Verify the protected test dispatcher mode.
+					t.Fatal(err)
+				}
+				if err := verifyNativeRepairDebtExceptExecutionAt(t.Context(), repairs, uid, gid, execDigest, execDigest); err != nil {
+					t.Fatal("read-only partial observation rejected its exact repair gate", err)
+				}
+				for _, rejected := range []string{"", different} {
+					if err := verifyNativeRepairDebtExceptExecutionAt(t.Context(), repairs, uid, gid, execDigest, rejected); err == nil {
+						t.Fatal("ordinary or foreign dispatcher exception was accepted")
+					}
+				}
+				if err := os.WriteFile(gatePath, nativeRepairDebtGate(different), 0700); err != nil { // #nosec G306 -- Verify the protected test dispatcher mode.
+					t.Fatal(err)
+				}
+				if err := verifyNativeRepairDebtExceptExecutionAt(t.Context(), repairs, uid, gid, execDigest, execDigest); err == nil {
+					t.Fatal("foreign repair dispatcher was accepted by the partial reader")
+				}
 			}
 		})
 	}

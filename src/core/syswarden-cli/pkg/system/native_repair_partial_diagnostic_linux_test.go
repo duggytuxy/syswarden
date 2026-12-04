@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"syswarden-cli/config"
 )
 
 func TestNativeRepairPartialFilesCompareTheRegisteredOriginal(t *testing.T) {
@@ -76,8 +78,8 @@ func TestNativeRepairPartialFilesCompareTheRegisteredOriginal(t *testing.T) {
 			}
 			first := observeNativeRepairPartialFiles(t.Context(), source, read, capture)
 			last := observeNativeRepairPartialFiles(t.Context(), source, read, capture)
-			description := first.compare(last, expected)
-			if !strings.Contains(description, tc.message) || strings.Contains(description, "Both observations matched") != (tc.name == "original") {
+			description, matched := first.compare(last, expected)
+			if !strings.Contains(description, tc.message) || matched != (tc.name == "original") {
 				t.Fatal("wrong installed-file diagnosis", description)
 			}
 		})
@@ -125,7 +127,7 @@ func repairPartialFixture(t *testing.T) (string, nativeRepairExecution, nativeRe
 }
 
 func TestNativeRepairPartialDiagnosticRecords(t *testing.T) {
-	tests := []string{"original", "different-execution", "different-package", "different-version", "different-architecture", "hold", "fully-configured", "ordinary-error-flag", "different-archive", "different-update", "positive", "different-exit", "changed-output", "empty-output", "different-result-parent", "different-last-ack", "different-phase", "different-sequence", "different-predecessor", "different-handoff", "different-ack-parent", "different-helper-parent", "different-helper-image", "different-helper-start", "different-manager-image", "different-manager-parent", "noncanonical"}
+	tests := []string{"original", "different-execution", "different-package", "different-version", "different-architecture", "hold", "fully-configured", "ordinary-error-flag", "different-archive", "different-update", "positive", "pre-remove-generation", "failed-exit-generation", "different-exit", "changed-output", "empty-output", "different-result-parent", "different-last-ack", "different-phase", "different-sequence", "different-predecessor", "different-handoff", "different-ack-parent", "different-helper-parent", "different-helper-image", "different-helper-start", "different-manager-image", "different-manager-parent", "noncanonical"}
 	other := strings.Repeat("d", 64)
 	for _, scenario := range tests {
 		t.Run(scenario, func(t *testing.T) {
@@ -151,6 +153,10 @@ func TestNativeRepairPartialDiagnosticRecords(t *testing.T) {
 				e.Source.Origin.UpdateExecutionSHA256 = other
 			case "positive":
 				w.failure.Completed = true
+			case "pre-remove-generation":
+				w.ack.Receipt = &config.DEBRepairGenerationReceipt{}
+			case "failed-exit-generation":
+				w.failure.Receipt = &config.DEBRepairGenerationReceipt{}
 			case "different-exit":
 				w.failure.ExitCode = 1
 			case "changed-output":
@@ -254,6 +260,22 @@ func TestNativeRepairPartialDiagnosticInventory(t *testing.T) {
 	}
 }
 
+func TestNativeRepairPartialCheckpointPreparationUsesClosedUpdate(t *testing.T) {
+	digest, execution, registration, witness := repairPartialFixture(t)
+	got, err := classifyNativeRepairPartial(digest, execution, registration, witness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.Error(), "--origin-update") {
+		t.Fatal("an unobserved installation suggested checkpoint preparation")
+	}
+	got.CheckpointOrigin = execution.Source.Origin.UpdateExecutionSHA256
+	command := "syswarden repair native prepare --mode active --origin-update " + got.CheckpointOrigin
+	if !strings.Contains(got.Error(), command) || strings.Contains(got.Error(), "native apply") || got.CheckpointOrigin == digest {
+		t.Fatal("checkpoint preparation must refer to the closed update and require fresh execution review", got)
+	}
+}
+
 func TestNativeRepairPartialDiagnosticCannotAuthorizeRecovery(t *testing.T) {
 	for _, approval := range []string{"", strings.Repeat("f", 64)} {
 		f := newNativeRepairRecoveryControllerFixture(t)
@@ -278,7 +300,7 @@ func TestNativeRepairPartialDiagnosticCannotAuthorizeRecovery(t *testing.T) {
 		var diagnostic nativeRepairPartialDiagnostic
 		if review != nil || !errors.As(err, &diagnostic) || diagnostic.ExecutionSHA256 != f.digest ||
 			!strings.Contains(err.Error(), "install reinstreq half-configured") ||
-			!strings.Contains(err.Error(), diagnostic.ArchiveSHA256) || !strings.Contains(err.Error(), divergent) || len(f.calls) != 0 {
+			!strings.Contains(err.Error(), diagnostic.ArchiveSHA256) || !strings.Contains(err.Error(), divergent) || strings.Contains(err.Error(), "--origin-update") || len(f.calls) != 0 {
 			t.Fatal("interrupted recovery did not return its exact read-only diagnosis", review, err, f.calls)
 		}
 		if !reflect.DeepEqual(before, nativeRepairControllerFiles(t, f.directory.file.Name())) {

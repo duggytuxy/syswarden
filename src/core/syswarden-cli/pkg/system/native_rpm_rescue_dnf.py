@@ -48,9 +48,16 @@ def rescue_selection(base, state, pre_transaction):
     if (any(base.repos.iter_enabled()) or base.conf.install_weak_deps or not base.conf.history_record or
             not base.conf.gpgcheck or not base.conf.localpkg_gpgcheck):
         raise ValueError("the DNF4 transaction policy differs from the stopped review")
+    repair = selection["rows"][0]["action"] == "reinstall"
+    if repair:
+        source, candidate = state["requests"]
+        if (archive.get("package_name") != "syswarden-base" or
+                not all(re.fullmatch(r"[a-f0-9]{64}", candidate[key]) for key in ("manifest_sha256","signature_sha256")) or
+                any(source[key] != candidate[key] for key in ("artifact","version","manifest_sha256","signature_sha256"))):
+            raise ValueError("stopped reinstall requires the same original signed base archive")
     rows = list(base.transaction)
-    incoming, = [item for item in rows if item.action == native_transaction.TransactionItemAction_UPGRADE]
-    outgoing, = [item for item in rows if item.action == native_transaction.TransactionItemAction_UPGRADED]
+    incoming, = [item for item in rows if item.action == (native_transaction.TransactionItemAction_REINSTALL if repair else native_transaction.TransactionItemAction_UPGRADE)]
+    outgoing, = [item for item in rows if item.action == (native_transaction.TransactionItemAction_REINSTALLED if repair else native_transaction.TransactionItemAction_UPGRADED)]
     if len(rows) != 2 or incoming.pkg.reponame != "@commandline" or outgoing.pkg.reponame != "@System":
         raise ValueError("the DNF4 transaction does not replace exactly one installed package")
     def identity(package):
@@ -58,7 +65,7 @@ def rescue_selection(base, state, pre_transaction):
     actual = {
         "source_archive": state["requests"][0]["artifact"]["sha256"], "candidate_archive": archive["sha256"],
         "reason": outgoing.pkg.reason,
-        "rows": [{"action": "upgrade", "identity": identity(incoming.pkg)}, {"action": "upgraded", "identity": identity(outgoing.pkg)}],
+        "rows": [{"action": "reinstall" if repair else "upgrade", "identity": identity(incoming.pkg)}, {"action": "reinstalled" if repair else "upgraded", "identity": identity(outgoing.pkg)}],
         "rpm_rows": None,
     }
     if not os.path.samestat(os.fstat(4), os.lstat(incoming.pkg.localPkg())):
@@ -163,5 +170,5 @@ def run_rescue_transaction(state, peer):
             return super().run()
 
     argv = ["-y", "--disablerepo=*", "--setopt=install_weak_deps=False", "--setopt=localpkg_gpgcheck=True",
-            "--setopt=gpgcheck=True", "--setopt=history_record=True", "--setopt=rpmverbosity=debug", "upgrade", state["path"]]
+            "--setopt=gpgcheck=True", "--setopt=history_record=True", "--setopt=rpmverbosity=debug", "reinstall" if state["selection"]["rows"][0]["action"] == "reinstall" else "upgrade", state["path"]]
     return dnf.cli.main.main(argv, cli_class=RequiredCLI)

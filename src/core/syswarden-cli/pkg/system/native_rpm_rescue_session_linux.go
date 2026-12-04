@@ -99,6 +99,20 @@ func rpmRescueWireChallenge(protocol, stage string, machine rpmRescueMachine, sc
 	values := []string{machine.MachineSHA256, machine.RootFilesystemSHA256, machine.BootSHA256,
 		scope.Source.Artifact.SHA256, scope.Candidate.Artifact.SHA256, approval}
 	values = append(values, receipt...)
+	if scope.RepairAuthoritySHA256 != "" {
+		if scope.Source != scope.Candidate || !validSHA256(scope.RepairAuthoritySHA256) {
+			return nil, errors.New("invalid exact RPM repair controller binding")
+		}
+		switch protocol {
+		case rpmRescueSessionProtocol:
+			protocol = "syswarden-local-rpm-repair-session/v1"
+		case rpmRescueReturnProtocol:
+			protocol = "syswarden-local-rpm-repair-return/v1"
+		default:
+			return nil, errors.New("unknown exact RPM repair challenge")
+		}
+		values = append(values, scope.RepairAuthoritySHA256)
+	}
 	for _, digest := range values {
 		if !validSHA256(digest) {
 			return nil, errors.New("RPM rescue control request has an incomplete binding")

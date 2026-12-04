@@ -43,7 +43,9 @@ plugins and final transaction at a live DNF callback requires separate native
 evidence. The check creates no preparation record or approval. The historical
 `syswarden` RPM is refused before this check. Online RPM dispatch remains
 blocked. The [stopped-target rescue procedure](#read-only-preparation-for-a-stopped-target-rpm-upgrade)
-covers the qualified inactive `syswarden-base` upgrade.
+covers increasing-version upgrades of either inactive cooperative RPM on AlmaLinux
+AMD64. An [exact base RPM repair](#same-version-rpm-reinstall) has its own
+ordinary review.
 `syswarden` remains `syswarden`; `syswarden-base` remains `syswarden-base`.
 Both the installed source package and candidate package require their exact
 signed release manifest, manifest signature and complete native archive. Local
@@ -101,6 +103,33 @@ two strictly increasing versions. With the supported three-component
 version format there is no version between 5.00.0 and 5.00.1. Preserve
 the installed system and both archives for recovery review if this
 specific transition is refused.
+
+For an inactive four-script development `syswarden-base` installation
+with a verified pre-removal checkpoint, a separate native purge and
+coordinated first installation can provide a recovery path. Preserve the
+complete validated modular configuration, both bundles and the installed
+state before starting on an isolated copy. Record effective selections,
+SSH access and independent filtering so the recovered system can be
+checked against them. Reconcile later administrator changes separately.
+
+If the original purge reports unreviewed operator TOML, run the installed
+`syswarden prepare-package-removal` as a separate step. Review every file
+shown by `syswarden recover-removal --retain-operator-config` and apply
+only the exact reviewed plan with `--apply --plan-sha256`. Repeat the
+original native purge and check package records, payload, administrator
+files and unrelated protection after reload and reboot.
+
+A retained custom module alone can leave a new installation half
+configured. Inspect the text of `dpkg --audit` and preserve any failed
+attempt. On a separate copy of the verified post-purge checkpoint,
+restore missing policy files from the complete validated pre-removal
+configuration. Preserve existing operator files in place. Compare paths,
+content, modes and ownership before using the independently trusted
+[coordinated Debian installer](MINIMAL_NATIVE_INSTALL.md#which-debian-transaction-can-record-an-installation-origin).
+Verify successful closure, the selected package and version, an empty
+audit, effective module selections, SSH access and independent filtering
+after a new cold boot. This procedure was exercised on the inactive
+development base package with a separately trusted laboratory candidate.
 
 Native observations trust the installed operating system query programs. Before
 each invocation, the coordinator checks their resolved executable ownership and
@@ -241,8 +270,9 @@ outside the captured NFT-only contract, and uncertain ownership remain refused.
 
 ## Cooperative RPM base review
 
-Supply each signed release in its own protected
-directory outside the native update journal. The confined reader verifies both
+For the ordinary `syswarden update native prepare` preflight on an installed
+`syswarden-base` RPM, supply each signed release in its own protected directory
+outside the native update journal. The confined reader verifies both
 native package signatures against the original RPM keys and reads the installed
 RPM headers and DNF reasons from protected database copies. Preparation compares
 the installed source header and file states to the authenticated source archive.
@@ -267,16 +297,43 @@ terminal effects still require independent qualification.
 These are explicit admission limits, not proof that an arbitrary old host can
 be upgraded through this development route.
 
+## Stopped-target RPM upgrades and repair
+
+### Local QEMU controller for all three boots
+
+Stop the original VM before handing its private flat ext4 image to
+`scripts/rpm-rescue/qemu_controller.py`. Keep the same controller running
+from the ordinary review through the cold return. Its protected launch
+specification is a mode-0600 JSON file owned by the controller user with
+three entries, `ordinary`, `rescue` and `return`. Each entry supplies
+`command`, an argument array starting with the absolute QEMU executable, and
+`console`, a new private output path. The controller attaches the target disk
+and authentication channel. Prepare each guest to run its commands below and
+to exchange the reviews, approvals and receipts through protected storage.
+
+For an operation that will execute DNF, start the controller on the host with
+a writable rescue attachment. The guest still requires a separate approval of
+the stopped scope before a transaction can begin.
+
+```sh
+python3 scripts/rpm-rescue/qemu_controller.py \
+  --image "$STOPPED_TARGET_IMAGE" --launch-spec "$LAUNCH_SPEC" \
+  --original-vm-stopped --writable-rescue
+```
+
 ### Read-only preparation for a stopped-target RPM upgrade
 
-On an inactive cooperative base installation, run the CLI from the signed
-candidate RPM on the ordinary boot. Supply the two protected local release
-bundles and their exact versions. Keep the output in a root-owned private
-directory and review it before approving its digest independently.
+On the ordinary boot of an inactive cooperative AlmaLinux AMD64 installation,
+use the CLI extracted from the signed candidate RPM. Supply the protected
+signed release bundles for the installed and candidate versions. The
+transaction must increase the version within the installed package name,
+either `syswarden` or `syswarden-base`. The update journal must be empty.
+Keep the review in a root-owned private directory.
 
 ```sh
 umask 077
-"$CANDIDATE_CLI" update native rpm-rescue prepare \
+RESCUE_CLI="$CANDIDATE_CLI"
+"$RESCUE_CLI" update native rpm-rescue prepare \
   --source-bundle "$SOURCE_BUNDLE" --source-version "$SOURCE_VERSION" \
   --candidate-bundle "$CANDIDATE_BUNDLE" --candidate-version "$CANDIDATE_VERSION" \
   > "$ORDINARY_REVIEW"
@@ -296,22 +353,30 @@ administrator file on a second filesystem requires a separate volume binding
 and stops this preparation.
 The ordinary running services and firewall have a separate witness.
 
-During a distinct rescue boot, run the same CLI from the mounted target as its
-process root, in a private mount namespace with the rescue kernel's procfs and
-sysfs and fresh tmpfs at `/run`. Supply the independently approved digest and
-the original protected inputs. Both checks require a block-backed target root
-that exposes a 16-byte filesystem UUID to the kernel.
+#### Stopped verification, execution and cold return
+
+For upgrade or repair, independently approve the ordinary review and retain its
+SHA-256 as `ORDINARY_SHA256`. During a distinct rescue boot, run the same
+reviewing CLI with the mounted target as its process root, in a private mount
+namespace with the rescue kernel's procfs and sysfs and fresh tmpfs at `/run`.
+Supply the original protected inputs. Both checks require a block-backed
+target root that exposes a 16-byte filesystem UUID to the kernel.
 
 ```sh
-"$CANDIDATE_CLI" update native rpm-rescue verify-scope \
-  --review-file "$ORDINARY_REVIEW" --approve "$APPROVED_SHA256" \
-  --source-bundle "$SOURCE_BUNDLE" --candidate-bundle "$CANDIDATE_BUNDLE"
+"$RESCUE_CLI" update native rpm-rescue verify-scope \
+  --review-file "$ORDINARY_REVIEW" --approve "$ORDINARY_SHA256" \
+  --source-bundle "$SOURCE_BUNDLE" --candidate-bundle "$CANDIDATE_BUNDLE" \
+  > "$STOPPED_REVIEW"
 ```
 
 The stopped check loads the configured DNF4 plugin registry in its confined
 read-only helper. For a registered DNF command it binds both the decorator and
-the command module. The check also compares the four script bodies from
-the signed archives to the corresponding native RPM headers.
+the command module. It compares all four signed script bodies with their
+native headers: the incoming pre-install and post-install scripts and the
+outgoing pre-removal and post-removal scripts. DNF may select only the local
+incoming archive and the installed outgoing RPM database record. Upgrade
+requires the `upgrade` and `upgraded` actions. Repair requires `reinstall`
+and `reinstalled`, even though both instances have identical package identity.
 
 The AlmaLinux 10 profile authenticates the installed headers for Bash, glibc,
 glibc-common, systemd and rpm-plugin-selinux with the distribution certificate.
@@ -320,33 +385,29 @@ and native SELinux RPM plugin with their signed file records. The verifier
 checks the configured RPM plugin selection and the five reviewed systemd and
 glibc-common file-trigger groups before allowing the package transaction.
 
-The tested controller is `scripts/rpm-rescue/qemu_controller.py`. It holds one
-exclusive local ext4 disk description across the ordinary, rescue and return
-boots of the original QEMU child processes. Stop the original VM before
-granting this controller custody of its disk. The ordinary review and the
-separate rescue scope require independent administrator approval. The write
-route requires an explicit `--writable-rescue` controller invocation.
-
 A successful scope check prints a second JSON review. Keep both reviews outside
 the target volume. For qualification, compare the affected package and native
-triggers, then explicitly approve the scope digest while the storage controller
-retains exclusive custody of the stopped target. Record the execution and
-pending receipt digests from the output on independent storage.
+triggers, then separately approve the SHA-256 of the stopped review as
+`STOPPED_SCOPE_SHA256` while the controller retains exclusive disk custody.
+Approval of the ordinary review alone grants no execution authority. Retain
+the `execution` and `pending_sha256` values from a successful apply on
+independent storage for the cold return.
 
 ```sh
-"$CANDIDATE_CLI" update native rpm-rescue apply \
+"$RESCUE_CLI" update native rpm-rescue apply \
   --review-file "$ORDINARY_REVIEW" --approve-ordinary "$ORDINARY_SHA256" \
   --approve-execution "$STOPPED_SCOPE_SHA256" \
   --source-bundle "$SOURCE_BUNDLE" --candidate-bundle "$CANDIDATE_BUNDLE"
 ```
 
-On the cold ordinary boot, run the signed candidate CLI with the two retained
-digests and the same authenticated controller. Review the installed package,
-the unrelated package registrations and installation reasons, administrator
-files, services and packet filtering before closing the transaction.
+On a distinct cold ordinary boot, use the same reviewing CLI, authenticated
+controller and retained execution and pending digests. Verify installed RPM
+identity and dependencies, unrelated package registrations and DNF reasons,
+administrator files, services and effective packet filtering. Independently
+test allowed and denied SSH access, cron and enforcing SELinux before closure.
 
 ```sh
-"$CANDIDATE_CLI" update native rpm-rescue verify-return \
+"$RESCUE_CLI" update native rpm-rescue verify-return \
   --review-file "$ORDINARY_REVIEW" --approve-ordinary "$ORDINARY_SHA256" \
   --execution "$EXECUTION_SHA256" --pending-sha256 "$PENDING_SHA256"
 ```
@@ -358,15 +419,12 @@ that digest alongside the earlier receipts. Repeating verification for the
 same completed operation revalidates the original receipt. Runtime activation
 requires its own approval.
 
-In the AlmaLinux AMD64 qualification case, DNF replaced the inactive
-`syswarden-base` 5.00.0-1 package with 5.00.1-1 in one transaction. All four
-package scripts completed. A distinct ordinary boot verified the new RPM,
-unrelated RPM registrations and DNF reasons, the administrator's files,
-running services, SSH, cron, SELinux enforcing and independent packet
-filtering. The read-only check, explicit closure and idempotent retry each
-passed. This result applies to the signed qualification package pair and
-local exclusive-storage profile. Production package acceptance follows the
-protected release IVV.
+The AlmaLinux AMD64 laboratory exercised increasing-version transactions from
+5.00.0-1 to 5.00.1-1 for each inactive identity, and a same-version repair of
+a cold-closed `syswarden-base` 5.00.1-1 installation. Each ran all four package
+scripts and reached a verified cold closure under exclusive local disk custody.
+These observations apply to the exercised signed laboratory packages.
+Production package acceptance follows the protected release IVV.
 
 ### Historical 4.10.4 reinstall during maintenance
 
@@ -386,9 +444,45 @@ records the tested operation and its scope.
 
 ### Same-version RPM reinstall
 
-The stopped-target update requires a higher candidate version. An exact Debian
-reinstall has its own `syswarden repair native` protocol. Neither command
-currently accepts a same-version RPM reinstall.
+Use this procedure on an inactive `syswarden-base` RPM installed by a
+cold-closed stopped-target base upgrade with preparation schema v4. Retain the
+original upgrade **execution SHA-256**. The update journal must contain exactly
+that upgrade execution and its preparation. A fresh installation, a full
+`syswarden` installation, or additional journal entries fall outside this path.
+
+Prepare two protected local bundles containing the original RPM, signed
+manifest and manifest signature. Both bundles must match the bytes recorded
+by the original upgrade, including the signatures. A rebuilt or re-signed
+package with the same name and version cannot authorize repair. Extract the
+reviewing CLI from a separately authenticated `syswarden-base` coordinator
+bundle. Keep that bundle and its exact release version available for the
+ordinary check. The repair installs only the original RPM.
+
+Start the [local QEMU controller](#local-qemu-controller-for-all-three-boots)
+before the ordinary boot and capture a new private review.
+
+```sh
+umask 077
+RESCUE_CLI="$COORDINATOR_CLI"
+"$RESCUE_CLI" update native rpm-rescue prepare-repair \
+  --origin-update "$ORIGINAL_EXECUTION_SHA256" \
+  --source-bundle "$SOURCE_BUNDLE" --candidate-bundle "$CANDIDATE_BUNDLE" \
+  --coordinator-bundle "$COORDINATOR_BUNDLE" --coordinator-version "$COORDINATOR_VERSION" \
+  > "$ORDINARY_REVIEW"
+```
+
+Continue with [stopped verification, execution and cold return](#stopped-verification-execution-and-cold-return)
+using the same coordinator CLI, the two original package bundles and new
+approvals for this repair's ordinary and stopped reviews. Keep both reviews
+and both receipt digests. After verifying the cold return, explicit closure
+archives the repair execution under its own preparation in
+`/var/backups/syswarden-native-updates-v1/preparation-<repair-preparation>/execution-<repair-execution>/`.
+The original upgrade remains at its existing location. Retrying closure with
+the same retained inputs verifies the same receipt and its archived location.
+A second repair from that origin is outside the profile because the completed
+repair has added another preparation to the journal. Keep the archived records.
+
+#### Direct DNF reinstall
 
 On an ordinary AlmaLinux installation, `dnf reinstall` can finish dependency
 resolution and the transaction test, then stop in `%prein` before replacing
@@ -419,6 +513,12 @@ A successful native exit alone is insufficient. Closure additionally requires
 all authenticated hook acknowledgments, exact candidate registration and full
 payload, unchanged original protection and administrator state, unchanged other
 packages and dependency reasons, and independently closed native resources.
+
+For a stopped RPM operation, keep the controller, disk, reviews and receipts
+together. After a successful stopped transaction, use the [RPM cold-return
+procedure](#stopped-verification-execution-and-cold-return) with the retained
+execution and pending digests. Preserve an uncertain execution for inspection
+before attempting any further package transaction.
 
 If the original coordinator has exited after a positively witnessed native
 result, recovery can review and finish only that result:
@@ -585,5 +685,30 @@ before the reinstall, the operator can evaluate recovery outside SysWarden.
 4. Obtain fresh operator approval to return the validated copy to service.
    Keep the original interrupted instance isolated and retain its evidence.
 
-Without a verified pretransaction restore point, retain the interrupted host
-and its evidence for independent recovery.
+Without a verified pretransaction restore point, keep the interrupted disk
+offline. A clean replacement can restore service under a new installation
+and fresh activation approval. The original repair remains open on the
+preserved disk.
+
+1. Inventory administrator inputs, their effective values and any changes
+   made since the original approval. Record other package registrations,
+   APT selections, service enablement and the behavior of independent
+   filtering and access controls. Verify the origin of each input selected
+   for transfer. Resolve unexplained differences before proceeding.
+2. Provision a separate clean target. Restore and verify independent
+   services and policies before enrolling the new installation. Use a
+   signed archive and manifest trusted by the target installer. Run
+   `syswarden verify-deb` and `syswarden install native-deb` against the
+   same sealed archive descriptor. Check the original installation intent,
+   both native callbacks, successful dpkg exit and closure on this target.
+3. Compare the newly generated configuration with the preserved source.
+   Keep the target's generated schema and defaults when their meaning has
+   been verified. Restore the exact reviewed administrator inputs and
+   compare effective settings through the installed CLI. Schema and list
+   selector versions can affect the meaning of unchanged values. Preserve
+   any differences for explicit operator review.
+4. Review the new target's activation plan and candidate Core. Apply only
+   its freshly approved digest. Reboot the replacement, verify package
+   state, configuration and running services, and repeat independent access
+   and filtering checks. Obtain separate authorization for cutover. Retain
+   the source disk, transaction journals and activation receipts together.

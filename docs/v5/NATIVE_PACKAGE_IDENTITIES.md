@@ -102,11 +102,13 @@ bundle, then recheck the identity before installation. They continue to refuse
 [DEB native payload workflow](NATIVE_PAYLOAD_UPDATE.md), admit either exact
 same-identity package through separate preparation and execution reviews.
 
-For a cooperative, inactive `syswarden-base` RPM on AlmaLinux AMD64, the
-[stopped-target procedure](NATIVE_PAYLOAD_UPDATE.md#read-only-preparation-for-a-stopped-target-rpm-upgrade)
-uses `syswarden update native rpm-rescue`. It requires separate approval of
-the target and the reboot, an exclusive rescue boot and verification on the
-returned system. Online RPM execution is blocked. Manual installations use
+For an inactive cooperative `syswarden` or `syswarden-base` RPM on AlmaLinux
+AMD64, the [stopped-target procedure](NATIVE_PAYLOAD_UPDATE.md#read-only-preparation-for-a-stopped-target-rpm-upgrade)
+uses `syswarden update native rpm-rescue`. It requires independent approvals
+for the ordinary review and the stopped execution scope, exclusive disk
+custody and a cold return. An [exact base RPM repair](NATIVE_PAYLOAD_UPDATE.md#same-version-rpm-reinstall)
+requires the original archive from its cold-closed base upgrade and a separate
+coordinator. Online RPM execution is blocked. Manual installations use
 their documented installation procedure. Package
 registration checks are bounded read-only queries; they never authorize an
 automatic variant switch. Native lifecycle qualification
@@ -586,6 +588,55 @@ not as permission to repeat the completed action.
 These commands and local native scenarios are intermediate PR452 evidence. They
 do not establish acceptance of arbitrary legacy installations, the full DEB/RPM
 matrix, SSH access continuity or final v5.00.0 IVV qualification.
+
+### Running Alpine 4.10.4 with OpenRC
+
+Check the installed package and both services before approving maintenance:
+
+```sh
+apk info -v syswarden
+rc-service syswarden-core status
+rc-service syswarden-firewall status
+```
+
+The published 4.10.4 APK predates v5 activation approvals. Its running daemon,
+the native package signature and the current firewall rules do not supply a
+v5 approval. If active preparation reports a missing explicit approval, keep
+the running system available. On a historical OpenRC host with the private
+firewall ownership record, the original removal preparer can stop both product
+services and then fail while looking for `systemctl`. An observed retry after
+reboot retained that barrier. Switching to inactive mode, retrying erasure or
+manually clearing the marker cannot establish ownership of those services.
+
+For a separate replacement host, preserve a verified restore point, the
+original flat input (where available), the complete effective TOML configuration
+and administrator-owned service, scheduling and access settings. Keep the
+originals private. Install the candidate on the new root through its verified
+first-install path. Review the historical modules and every override against
+the new draft before approving activation. The flat input alone can omit
+settings that were present on the active host.
+
+In particular, v4.10.4 can record Standard in `network.blocklists.list_choice`
+even when the flat input omits the selector. A fresh draft from that flat
+input can select No lists. For a confirmed historical Standard selection,
+set the following pair together in the effective network table on the **new**
+root. Resolve other historical selections using the [feed migration
+reference](FEED_SOURCES.md).
+
+```toml
+[network.blocklists]
+selector_version = 2
+list_choice = "1"
+```
+
+Run `sudo syswarden config validate`, `sudo syswarden config preview` and
+`sudo syswarden config activate` on the replacement. Check the named feed,
+refresh schedule, services and firewall effects in the review. After approving
+its digest, verify current authenticated feed data, actual filtering, the
+administrator's normal SSH access and the same checks after reboot before
+switching workloads. An isolated lab install activated with No lists does not
+establish the Standard result. The source disk and its native removal debt
+must be tracked independently of the replacement.
 
 ## Signed identity and installed ownership
 

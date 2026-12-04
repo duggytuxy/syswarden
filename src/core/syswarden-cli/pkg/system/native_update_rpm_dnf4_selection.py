@@ -98,7 +98,9 @@ def resolve_dnf4_base_upgrade(base, candidate_fd, reference_fd, path, requests, 
     from libdnf import transaction
 
     source, target = requests
-    name = "syswarden-base"
+    name = source["artifact"].get("package_name")
+    if name not in ("syswarden-base", "syswarden"):
+        raise ValueError("DNF4 requires an explicit product package identity")
     if (source["role"], target["role"]) != ("source", "candidate") or any(
         item["artifact"].get("package_name") != name for item in requests
     ):
@@ -108,10 +110,10 @@ def resolve_dnf4_base_upgrade(base, candidate_fd, reference_fd, path, requests, 
 
     installed = list(base.sack.query().installed().filter(name=name))
     if len(installed) != 1 or installed[0].reponame != "@System":
-        raise ValueError("DNF4 requires one installed base source")
+        raise ValueError("DNF4 requires one installed product source")
     candidates = base.add_remote_rpms([path])
     if len(candidates) != 1 or candidates[0].reponame != "@commandline":
-        raise ValueError("DNF4 requires the local base candidate")
+        raise ValueError("DNF4 requires the local product candidate")
 
     def identity(package):
         return "\t".join((package.name, str(package.epoch or 0), package.version, package.release, package.arch))
@@ -125,13 +127,24 @@ def resolve_dnf4_base_upgrade(base, candidate_fd, reference_fd, path, requests, 
         raise ValueError("DNF4 candidate differs from the verified file")
 
     verify_dnf4_archive_reference(candidate_fd, reference_fd, path, target["artifact"])
-    base.package_upgrade(candidate)
+    repair = source["version"] == target["version"]
+    if repair:
+        if name != "syswarden-base" or any(source[key] != target[key] for key in ("artifact","manifest_sha256","signature_sha256")):
+            raise ValueError("RPM reinstall requires the exact original signed base archive")
+        base.package_reinstall(candidate)
+    else:
+        base.package_upgrade(candidate)
     if not base.resolve(allow_erasing=False):
         raise ValueError("DNF4 did not resolve a package upgrade")
     expected = {
         transaction.TransactionItemAction_UPGRADE: (candidate, "upgrade"),
         transaction.TransactionItemAction_UPGRADED: (original, "upgraded"),
     }
+    if repair:
+        expected = {
+            transaction.TransactionItemAction_REINSTALL: (candidate, "reinstall"),
+            transaction.TransactionItemAction_REINSTALLED: (original, "reinstalled"),
+        }
     selected = {}
     candidate_key = None
     for item in base.transaction:
@@ -140,7 +153,7 @@ def resolve_dnf4_base_upgrade(base, candidate_fd, reference_fd, path, requests, 
         package, action = expected[item.action]
         if item.pkg != package or item.pkg.reponame != package.reponame:
             raise ValueError("DNF4 selected a different package or repository")
-        if action == "upgrade":
+        if action in ("upgrade","reinstall"):
             if not os.path.samestat(os.fstat(candidate_fd), os.lstat(item.pkg.localPkg())):
                 raise ValueError("DNF4 resolved a different candidate file")
             candidate_key = item
@@ -155,7 +168,12 @@ def resolve_dnf4_base_upgrade(base, candidate_fd, reference_fd, path, requests, 
     if (not isinstance(source_header_digest, str) or len(source_header_digest) != 64 or
             len(installed_headers) != 1 or installed_headers[0][rpm.RPMTAG_SHA256HEADER] != source_header_digest):
         raise ValueError("DNF4 installed record differs from the authenticated source header")
-    rpm_set.addInstall(headers[1], candidate_key, "u")
+    if repair:
+        if headers[1][rpm.RPMTAG_SHA256HEADER] != source_header_digest:
+            raise ValueError("RPM reinstall archive differs from the original installed header")
+        rpm_set.addReinstall(headers[1], candidate_key)
+    else:
+        rpm_set.addInstall(headers[1], candidate_key, "u")
     rpm_set.addErase(original.rpmdbid)
     rpm_rows = dnf4_rpm_elements(rpm_set, candidate_fd, original.rpmdbid, candidate_key)
     if [row["identity"] for row in rpm_rows] != [identity(candidate), identity(original)]:

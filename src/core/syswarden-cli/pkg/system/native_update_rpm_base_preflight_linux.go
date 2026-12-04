@@ -15,7 +15,7 @@ import (
 // transaction. Hold protected package descriptors and native databases through
 // the confined read, and discard all observation state when it returns.
 func inspectNativeRPMBasePreflight(ctx context.Context, request NativeUpdateRequest) error {
-	return withNativeRPMBasePreflight(ctx, request, false, func(plan *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
+	return withNativeRPMPreflight(ctx, request, baseNativePackageName, false, func(plan *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
 		if err := classifyNativeRPMBasePreflight(ctx, plan, state); err != nil {
 			return err
 		}
@@ -31,20 +31,20 @@ func inspectNativeRPMBasePreflight(ctx context.Context, request NativeUpdateRequ
 
 type nativeRPMBaseInspector func(*nativeUpdatePreparation, *nativeRPMStateObservation, *nativeRPMConsumerCustody) error
 
-func withNativeRPMBasePreflight(ctx context.Context, request NativeUpdateRequest, stopped bool, inspect nativeRPMBaseInspector) error {
-	return withNativeRPMBasePair(ctx, request, stopped, true, inspect)
+func withNativeRPMPreflight(ctx context.Context, request NativeUpdateRequest, packageName string, stopped bool, inspect nativeRPMBaseInspector) error {
+	return withNativeRPMPair(ctx, request, packageName, stopped, true, inspect)
 }
 
 // After native completion, the source cannot be selected for another upgrade.
 // Authenticate the two already retained archives with the journal protocol and
 // inspect the actual installed registration without requesting a second solve.
-func withRetainedRPMRescuePair(ctx context.Context, request NativeUpdateRequest, preparation string, inspect nativeRPMBaseInspector) error {
+func withRetainedRPMRescuePair(ctx context.Context, request NativeUpdateRequest, packageName, preparation string, inspect nativeRPMBaseInspector) error {
 	if filepath.Clean(preparation) != preparation || filepath.Dir(preparation) != nativeUpdateRoot ||
 		!strings.HasPrefix(filepath.Base(preparation), "preparation-") || !validSHA256(strings.TrimPrefix(filepath.Base(preparation), "preparation-")) ||
 		request.SourceBundle != filepath.Join(preparation, "source") || request.CandidateBundle != filepath.Join(preparation, "candidate") {
 		return errors.New("retained stopped RPM pair is outside its original preparation")
 	}
-	return withNativeRPMBasePair(ctx, request, false, false, inspect)
+	return withNativeRPMPair(ctx, request, packageName, false, false, inspect)
 }
 
 func validateNativeRPMUpgrade(sourceVersion, candidateVersion string) error {
@@ -56,12 +56,15 @@ func validateNativeRPMUpgrade(sourceVersion, candidateVersion string) error {
 	return validateQualificationUpgrade(sourceVersion, candidateVersion)
 }
 
-func withNativeRPMBasePair(ctx context.Context, request NativeUpdateRequest, stopped, external bool, inspect nativeRPMBaseInspector) (result error) {
+func withNativeRPMPair(ctx context.Context, request NativeUpdateRequest, packageName string, stopped, external bool, inspect nativeRPMBaseInspector) (result error) {
 	keys, err := embeddedTrustedReleaseKeys()
 	if err != nil {
 		return err
 	}
-	if err := validateNativeRPMUpgrade(request.SourceVersion, request.CandidateVersion); err != nil {
+	if err := request.validateRPMVersions(); err != nil {
+		return err
+	}
+	if err := request.rpmRepair.revalidate(ctx); err != nil {
 		return err
 	}
 	var requests []nativeRPMQueryPackageRequest
@@ -69,7 +72,7 @@ func withNativeRPMBasePair(ctx context.Context, request NativeUpdateRequest, sto
 		{"source", request.SourceBundle, request.SourceVersion},
 		{"candidate", request.CandidateBundle, request.CandidateVersion},
 	} {
-		record, err := inspectNativeRPMBaseManifest(input.bundle, input.version, keys)
+		record, err := inspectNativeRPMManifest(input.bundle, input.version, packageName, keys)
 		if err != nil {
 			return fmt.Errorf("RPM base %s release bundle: %w", input.role, err)
 		}
@@ -87,12 +90,13 @@ func withNativeRPMBasePair(ctx context.Context, request NativeUpdateRequest, sto
 		return fmt.Errorf("RPM base preflight needs protected installed package and reason databases: %w", err)
 	}
 	source.stoppedReview = stopped
+	source.exactRepair = request.rpmRepair != nil
 	lease := newNativeRPMConsumerCustody(source)
 	defer func() { result = errors.Join(result, lease.Close()) }()
 	if err := source.retainPackageInputs(ctx, requests, keys, external); err != nil {
 		return fmt.Errorf("RPM base preflight could not bind both release archives: %w", err)
 	}
-	plan := nativeUpdatePreparation{Schema: nativeUpdatePreparationV1, Format: packageFormatRPM, Mode: request.Mode, PackageName: baseNativePackageName, RuntimeActivationPending: true}
+	plan := nativeUpdatePreparation{rpmRepair: request.rpmRepair, Schema: nativeUpdatePreparationV1, Format: packageFormatRPM, Mode: request.Mode, PackageName: packageName, RuntimeActivationPending: true}
 	for i, record := range []*nativeUpdateArtifactRecord{&plan.Source, &plan.Candidate} {
 		*record = requests[i].Expected
 		file := source.files[filepath.Join(requests[i].Bundle, record.Artifact.Filename)]
@@ -125,7 +129,7 @@ func withNativeRPMBasePair(ctx context.Context, request NativeUpdateRequest, sto
 	return source.revalidate(ctx)
 }
 
-func inspectNativeRPMBaseManifest(path, version string, keys map[string]ed25519.PublicKey) (record nativeUpdateArtifactRecord, result error) {
+func inspectNativeRPMManifest(path, version, packageName string, keys map[string]ed25519.PublicKey) (record nativeUpdateArtifactRecord, result error) {
 	bundle, err := openQualificationBundle(path, 0)
 	if err != nil {
 		return record, err
@@ -143,7 +147,7 @@ func inspectNativeRPMBaseManifest(path, version string, keys map[string]ed25519.
 	if err != nil {
 		return record, err
 	}
-	target, err := nativeUpdateTarget(version, packageFormatRPM, baseNativePackageName)
+	target, err := nativeUpdateTarget(version, packageFormatRPM, packageName)
 	if err != nil {
 		return record, err
 	}
@@ -151,8 +155,8 @@ func inspectNativeRPMBaseManifest(path, version string, keys map[string]ed25519.
 	if err != nil {
 		return record, err
 	}
-	if artifact.PackageName != baseNativePackageName {
-		return record, errors.New("RPM base release must declare its package identity")
+	if artifact.PackageName != packageName {
+		return record, errors.New("RPM release must declare the selected package identity")
 	}
 	if err := validateQualificationBundleInventory(bundle, artifact.Filename); err != nil {
 		return record, err

@@ -154,7 +154,7 @@ func TestNativeRepairRecoveryExclusionRetainsOtherDebt(t *testing.T) {
 				}
 			}
 			uid, gid := nativeDebtFixtureOwner(t, os.Geteuid()), nativeDebtFixtureOwner(t, os.Getegid())
-			err := verifyNativeRepairDebtExceptExecutionAt(t.Context(), root, uid, gid, digest)
+			err := verifyNativeRepairDebtExceptExecutionAt(t.Context(), root, uid, gid, digest, "")
 			valid := state != "other-execution" && state != "foreign-root-entry" && state != "bad-target-preparation"
 			if (err == nil) != valid {
 				t.Fatal("incorrect target-specific debt exclusion", state, err)

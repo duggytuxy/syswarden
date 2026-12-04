@@ -34,7 +34,7 @@ func validateNativeRPMDNF4Selection(preflight bool, reply nativeRPMQueryReply) e
 		return errors.New("DNF4 preflight requires exactly one upgrade and one upgraded source")
 	}
 	source, target := reply.Packages[0], reply.Packages[1]
-	if source.Input.Artifact.SHA256 != selection.SourceArchive || target.Input.Artifact.SHA256 != selection.CandidateArchive || selection.SourceArchive == selection.CandidateArchive {
+	if source.Input.Artifact.SHA256 != selection.SourceArchive || target.Input.Artifact.SHA256 != selection.CandidateArchive {
 		return errors.New("DNF4 selection differs from the signed RPM archives")
 	}
 	sourceID, err := nativeRPMQueryNEVRA(source.Header)
@@ -45,7 +45,16 @@ func validateNativeRPMDNF4Selection(preflight bool, reply nativeRPMQueryReply) e
 	if err != nil {
 		return err
 	}
-	if selection.Rows[0] != (nativeRPMDNF4Row{"upgrade", targetID}) || selection.Rows[1] != (nativeRPMDNF4Row{"upgraded", sourceID}) {
+	incoming, outgoing := "upgrade", "upgraded"
+	if selection.SourceArchive == selection.CandidateArchive {
+		if source.Input.Version != target.Input.Version || source.Input.Artifact != target.Input.Artifact || source.Input.ManifestSHA256 != target.Input.ManifestSHA256 || source.Input.SignatureSHA256 != target.Input.SignatureSHA256 || source.Input.Artifact.PackageName != baseNativePackageName || sourceID != targetID {
+			return errors.New("DNF4 reinstall differs from its single signed origin")
+		}
+		incoming, outgoing = "reinstall", "reinstalled"
+	} else if sourceID == targetID {
+		return errors.New("DNF4 refuses substitution at the installed RPM version")
+	}
+	if selection.Rows[0] != (nativeRPMDNF4Row{incoming, targetID}) || selection.Rows[1] != (nativeRPMDNF4Row{outgoing, sourceID}) {
 		return errors.New("DNF4 actions differ from the authenticated RPM headers")
 	}
 	if selection.RPMRows[0] != (nativeRPMDNF4Row{"add", targetID}) || selection.RPMRows[1] != (nativeRPMDNF4Row{"remove", sourceID}) {
@@ -54,17 +63,21 @@ func validateNativeRPMDNF4Selection(preflight bool, reply nativeRPMQueryReply) e
 	if selection.Reason != "user" && selection.Reason != "dependency" {
 		return errors.New("DNF4 preflight requires a user or dependency installation reason")
 	}
+	name := source.Input.Artifact.PackageName
+	if !validNativeProductPackageName(name) || target.Input.Artifact.PackageName != name || !strings.HasPrefix(sourceID, name+"\t") || !strings.HasPrefix(targetID, name+"\t") {
+		return errors.New("DNF4 selection requires the same authenticated product identity")
+	}
 	count := 0
 	for row := range strings.SplitSeq(reply.Rows, "\n") {
-		if strings.HasPrefix(row, baseNativePackageName+"\t") {
+		if strings.HasPrefix(row, name+"\t") {
 			if row != sourceID+"\t"+selection.Reason {
-				return errors.New("DNF4 selection differs from the installed base package or reason")
+				return errors.New("DNF4 selection differs from the installed product package or reason")
 			}
 			count++
 		}
 	}
 	if count != 1 {
-		return errors.New("DNF4 selection requires one installed base package")
+		return errors.New("DNF4 selection requires one installed product package")
 	}
 	return nil
 }

@@ -132,8 +132,9 @@ func RecoverNativeRepair(ctx context.Context, digest, approval string, nft func(
 		return nil, err
 	}
 	defer func() { result = errors.Join(result, closeAPKExecutionDirectory(repairRoot)) }()
-	if err := config.VerifyNativeRepairRecoveryOtherDebt(ctx, digest); err != nil {
-		return nil, err
+	debtErr := config.VerifyNativeRepairRecoveryOtherDebt(ctx, digest)
+	if debtErr != nil && (approval != "" || !errors.Is(debtErr, config.ErrNativeRepairOriginActiveDispatcher)) {
+		return nil, debtErr
 	}
 	directory, preparation, _, execution, err := loadNativeRepairExecution(ctx, updateRoot, digest)
 	if err != nil {
@@ -142,6 +143,18 @@ func RecoverNativeRepair(ctx context.Context, digest, approval string, nft func(
 	defer func() {
 		result = errors.Join(result, closeAPKExecutionDirectory(directory), closeAPKExecutionDirectory(preparation))
 	}()
+	if debtErr != nil {
+		// A historical origin and a failed repair share the dispatcher path.
+		// This branch can return only an error, including a verified diagnosis.
+		if err := nativeRepairRequireInventory(directory, nativeRepairPartialNames[:]); err != nil {
+			return nil, debtErr
+		}
+		diagnosis, err := inspectNativeRepairPartial(ctx, updateRoot, repairRoot, directory, preparation, digest, execution)
+		if err != nil {
+			return nil, errors.Join(debtErr, err)
+		}
+		return nil, diagnosis
+	}
 	return recoverNativeRepairAfterAdmission(ctx, updateRoot, directory, digest, approval, execution, nativeRepairRecoveryControl{
 		inspectPartial: func() (nativeRepairPartialDiagnostic, error) {
 			return inspectNativeRepairPartial(ctx, updateRoot, repairRoot, directory, preparation, digest, execution)

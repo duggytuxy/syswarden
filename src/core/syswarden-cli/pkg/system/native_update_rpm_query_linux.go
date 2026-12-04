@@ -56,6 +56,7 @@ type nativeRPMQueryReply struct {
 	Packages       []nativeRPMQueryPackage       `json:"packages"`
 }
 type nativeRPMQuerySource struct {
+	exactRepair   bool
 	stoppedReview bool
 	transaction   *nativeRPMDatabaseWriteSet
 	root          string

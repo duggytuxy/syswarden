@@ -60,6 +60,10 @@ func verifyOtherNativeDebt(ctx context.Context) error {
 }
 
 func verifyOtherNativeDebtExceptRPM(ctx context.Context, execution string) error {
+	return verifyOtherNativeDebtCatalog(ctx, execution, nil)
+}
+
+func verifyOtherNativeDebtCatalog(ctx context.Context, execution string, lookup *rpmRepairArchiveLookup) error {
 	if ctx == nil {
 		return errors.New("native update exclusion requires a context")
 	}
@@ -79,7 +83,7 @@ func verifyOtherNativeDebtExceptRPM(ctx context.Context, execution string) error
 	if err := verifyNativeRepairDebtAt(ctx, nativeRepairDebtRoot, 0, 0); err != nil {
 		return err
 	}
-	return verifyNativeUpdateDebtExceptAt(ctx, nativeUpdateDebtRoot, 0, 0, "", execution)
+	return verifyNativeUpdateDebtCatalog(ctx, nativeUpdateDebtRoot, 0, 0, "", execution, lookup)
 }
 
 type nativeDebtExecution struct {
@@ -205,7 +209,11 @@ func verifyNativeUpdateDebtForRepairRecoveryAt(ctx context.Context, path string,
 	return verifyNativeUpdateDebtExceptAt(ctx, path, uid, gid, repairDigest, "")
 }
 
-func verifyNativeUpdateDebtExceptAt(ctx context.Context, path string, uid, gid uint32, repairDigest, rpmReturn string) (result error) {
+func verifyNativeUpdateDebtExceptAt(ctx context.Context, path string, uid, gid uint32, repairDigest, rpmReturn string) error {
+	return verifyNativeUpdateDebtCatalog(ctx, path, uid, gid, repairDigest, rpmReturn, nil)
+}
+
+func verifyNativeUpdateDebtCatalog(ctx context.Context, path string, uid, gid uint32, repairDigest, rpmReturn string, lookup *rpmRepairArchiveLookup) (result error) {
 	if rpmReturn != "" && (!nativeDebtHex(rpmReturn) || repairDigest != "") {
 		return errors.New("invalid or overlapping native debt selection")
 	}
@@ -233,6 +241,8 @@ func verifyNativeUpdateDebtExceptAt(ctx context.Context, path string, uid, gid u
 		return errors.New("native update debt inventory exceeds its bound")
 	}
 	foundSelected := false
+	liveRepair := ""
+	selectedRepairPreparation := ""
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -249,13 +259,31 @@ func verifyNativeUpdateDebtExceptAt(ctx context.Context, path string, uid, gid u
 				return err
 			}
 			raw, readErr := nativeDebtRead(child, "plan.json", uid, gid)
+			var location rpmRepairLocation
+			preparation := strings.TrimPrefix(name, "preparation-")
+			if readErr == nil && nativeDebtDigest(raw) == preparation {
+				location, readErr = inspectRPMRepairPreparation(ctx, root, child, preparation, raw, rpmReturn, uid, gid)
+			}
 			namedChild, childErr := os.Lstat(filepath.Join(path, name))
 			closeErr := child.Close()
 			if childErr != nil || !nativeDebtSameStat(originalChild, namedChild) {
 				return errors.New("native update preparation directory changed")
 			}
 			if readErr != nil || closeErr != nil || nativeDebtDigest(raw) != strings.TrimPrefix(name, "preparation-") {
-				return errors.New("native update preparation custody is incomplete")
+				return errors.Join(errors.New("native update preparation custody is incomplete"), readErr, closeErr)
+			}
+			if location.live {
+				liveRepair = preparation
+			} else if location.execution != "" {
+				if rpmReturn == location.execution {
+					foundSelected = true
+				}
+				if lookup != nil && lookup.execution == location.execution {
+					if lookup.origin != location.origin || lookup.preparation != "" {
+						return errors.New("archived RPM repair differs from the selected origin or is ambiguous")
+					}
+					lookup.preparation = preparation
+				}
 			}
 			continue
 		}
@@ -271,6 +299,8 @@ func verifyNativeUpdateDebtExceptAt(ctx context.Context, path string, uid, gid u
 			raw, readErr := nativeDebtRead(child, "execution-plan.json", uid, gid)
 			if readErr != nil || nativeDebtDigest(raw) != rpmReturn || nativeDebtJSON(raw, &plan) != nil || !rpmDebtStoppedPlan(plan) {
 				err = errors.Join(errors.New("selected stopped RPM original differs"), readErr)
+			} else if plan.SourceArtifactSHA256 == plan.CandidateArtifactSHA256 {
+				selectedRepairPreparation = plan.PreparationSHA256
 			}
 			foundSelected = true
 		} else {
@@ -284,6 +314,9 @@ func verifyNativeUpdateDebtExceptAt(ctx context.Context, path string, uid, gid u
 		if err != nil {
 			return err
 		}
+	}
+	if liveRepair != selectedRepairPreparation {
+		return errors.New("selected stopped RPM repair lacks its exact live preparation")
 	}
 	if rpmReturn != "" && !foundSelected {
 		return errors.New("selected stopped RPM execution is absent")
@@ -316,6 +349,9 @@ func verifyNativeDebtExecution(root *os.Root, digest string, uid, gid uint32) er
 		return err
 	}
 	if plan.Mode == "stopped-target" {
+		if plan.SourceArtifactSHA256 == plan.CandidateArtifactSHA256 {
+			return errors.New("exact RPM repair awaits explicit cold closure and verified archival")
+		}
 		closed, err := nativeDebtRead(root, "terminal-closed.json", uid, gid)
 		if err != nil {
 			return errors.Join(errors.New("stopped RPM execution lacks a complete cold return"), err)

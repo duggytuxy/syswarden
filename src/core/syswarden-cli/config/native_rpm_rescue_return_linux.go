@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ type rpmDebtArtifact struct {
 }
 
 type rpmDebtNative struct {
+	RepairAuthoritySHA256  string          `json:"repair_authority_sha256,omitempty"`
 	Source                 rpmDebtArtifact `json:"source"`
 	Candidate              rpmDebtArtifact `json:"candidate"`
 	InstalledHeadersSHA256 string          `json:"installed_headers_sha256"`
@@ -51,21 +53,31 @@ type rpmDebtBackupReview struct {
 	DefaultLabel string `json:"default_selinux_label"`
 }
 
+type rpmDebtRepairAuthority struct {
+	OriginExecution   string          `json:"origin_execution"`
+	OriginClosure     string          `json:"origin_closure"`
+	OriginPreparation string          `json:"origin_preparation"`
+	Original          rpmDebtArtifact `json:"original_package"`
+	Coordinator       rpmDebtArtifact `json:"coordinator_package"`
+	CoordinatorCLI    string          `json:"coordinator_cli_sha256"`
+}
+
 type rpmDebtPreparation struct {
-	BackupParent             *rpmDebtBackupReview `json:"shared_backup_parent,omitempty"`
-	ColdProtectionSHA256     string               `json:"cold_protection_sha256,omitempty"`
-	ControllerSHA256         string               `json:"controller_session_sha256,omitempty"`
-	Schema                   string               `json:"schema"`
-	Machine                  rpmDebtMachine       `json:"machine"`
-	Native                   rpmDebtNative        `json:"native"`
-	Mode                     string               `json:"source_runtime_mode"`
-	BootSequence             []string             `json:"required_boot_sequence"`
-	NativeStateSHA256        string               `json:"ordinary_native_state_sha256"`
-	HostSHA256               string               `json:"ordinary_host_sha256"`
-	DiskAdministratorSHA256  string               `json:"disk_administrator_sha256"`
-	AdministratorSHA256      string               `json:"administrator_sha256"`
-	ExecutionAuthorized      bool                 `json:"execution_authorized"`
-	RuntimeActivationPending bool                 `json:"runtime_activation_pending"`
+	Repair                   *rpmDebtRepairAuthority `json:"repair,omitempty"`
+	BackupParent             *rpmDebtBackupReview    `json:"shared_backup_parent,omitempty"`
+	ColdProtectionSHA256     string                  `json:"cold_protection_sha256,omitempty"`
+	ControllerSHA256         string                  `json:"controller_session_sha256,omitempty"`
+	Schema                   string                  `json:"schema"`
+	Machine                  rpmDebtMachine          `json:"machine"`
+	Native                   rpmDebtNative           `json:"native"`
+	Mode                     string                  `json:"source_runtime_mode"`
+	BootSequence             []string                `json:"required_boot_sequence"`
+	NativeStateSHA256        string                  `json:"ordinary_native_state_sha256"`
+	HostSHA256               string                  `json:"ordinary_host_sha256"`
+	DiskAdministratorSHA256  string                  `json:"disk_administrator_sha256"`
+	AdministratorSHA256      string                  `json:"administrator_sha256"`
+	ExecutionAuthorized      bool                    `json:"execution_authorized"`
+	RuntimeActivationPending bool                    `json:"runtime_activation_pending"`
 }
 
 // The stopped writer publishes a sorted JSON object. Preserve its exact wire order.
@@ -133,7 +145,19 @@ func (v *rpmDebtHelperVolume) verifyFile(dir *os.Root, file *os.File, device uin
 	return nil
 }
 func (r *rpmDebtPreparation) validate(plan nativeDebtExecution) error {
-	if r.Schema != "syswarden-rpm-rescue-preparation/v4" || r.Mode != "inactive" || r.ExecutionAuthorized || !r.RuntimeActivationPending ||
+	full := plan.PackageName == "syswarden" && r.Schema == "syswarden-rpm-rescue-preparation/v5"
+	base := plan.PackageName == "syswarden-base" && r.Schema == "syswarden-rpm-rescue-preparation/v4"
+	repair := plan.PackageName == "syswarden-base" && r.Schema == "syswarden-rpm-rescue-preparation/v6" && r.Repair != nil
+	if repair {
+		a := r.Repair
+		wire, err := json.Marshal(a)
+		if err != nil || nativeDebtDigest(wire) != r.Native.RepairAuthoritySHA256 || !nativeDebtHex(a.OriginExecution) || !nativeDebtHex(a.OriginClosure) || !nativeDebtHex(a.OriginPreparation) || !nativeDebtHex(a.CoordinatorCLI) || a.Coordinator.Artifact.PackageName != "syswarden-base" || !nativeDebtHex(a.Coordinator.Artifact.SHA256) || !nativeDebtHex(a.Coordinator.ManifestSHA256) || !nativeDebtHex(a.Coordinator.SignatureSHA256) || a.Original != r.Native.Source || a.Original != r.Native.Candidate {
+			return errors.New("invalid exact RPM repair origin or coordinator")
+		}
+	} else if r.Repair != nil || r.Native.RepairAuthoritySHA256 != "" {
+		return errors.New("upgrade cannot carry exact repair authority")
+	}
+	if !(full || base || repair) || r.Mode != "inactive" || r.ExecutionAuthorized || !r.RuntimeActivationPending ||
 		!slices.Equal(r.BootSequence, []string{"ordinary", "stopped-target-rescue", "cold-return"}) || r.Native.TriggerGroupsForReview < 0 ||
 		r.Native.CandidateCLISHA256 != plan.CandidateCLISHA256 || r.Native.Source.Artifact.SHA256 != plan.SourceArtifactSHA256 || r.Native.Candidate.Artifact.SHA256 != plan.CandidateArtifactSHA256 {
 		return errors.New("stopped RPM return differs from the original ordinary review and signed pair")
@@ -151,12 +175,12 @@ func (r *rpmDebtPreparation) validate(plan nativeDebtExecution) error {
 	}
 	source, sOK := nativeRepairDebtVersionNumbers(r.Native.Source.Version)
 	target, tOK := nativeRepairDebtVersionNumbers(r.Native.Candidate.Version)
-	if !sOK || !tOK || slices.Compare(source[:], target[:]) >= 0 || plan.SourceArtifactSHA256 == plan.CandidateArtifactSHA256 {
+	if !sOK || !tOK || (repair && source != target) || (!repair && slices.Compare(source[:], target[:]) >= 0) || (plan.SourceArtifactSHA256 == plan.CandidateArtifactSHA256) != repair {
 		return errors.New("stopped RPM package versions or archives are ambiguous")
 	}
 	for _, role := range []rpmDebtArtifact{r.Native.Source, r.Native.Candidate} {
 		a := role.Artifact
-		if a.PackageName != "syswarden-base" || a.Format != "rpm" || a.OS != "linux" || a.Architecture != "amd64" || a.Filename != "syswarden-base-"+strings.TrimPrefix(role.Version, "v")+"-1.x86_64.rpm" ||
+		if a.PackageName != plan.PackageName || a.Format != "rpm" || a.OS != "linux" || a.Architecture != "amd64" || a.Filename != plan.PackageName+"-"+strings.TrimPrefix(role.Version, "v")+"-1.x86_64.rpm" ||
 			a.Size <= 0 || a.Size > 64<<20 || !nativeDebtHex(a.SHA256) || !nativeDebtHex(role.ManifestSHA256) || !nativeDebtHex(role.SignatureSHA256) {
 			return errors.New("ordinary RPM review has an invalid signed archive identity")
 		}
@@ -166,7 +190,15 @@ func (r *rpmDebtPreparation) validate(plan nativeDebtExecution) error {
 
 func (r rpmDebtReturnClosure) verifyController(o rpmDebtPreparation, p rpmDebtPending) error {
 	bits := strings.Split(strings.TrimSuffix(r.Request, "\n"), ":")
-	if len(bits) != 12 || len(r.Request) > 1024 || !strings.HasSuffix(r.Request, "\n") || bits[0] != "syswarden-local-rpm-rescue-return/v1" || bits[1] != "return" ||
+	protocol := "syswarden-local-rpm-rescue-return/v1"
+	if o.Repair != nil {
+		protocol = "syswarden-local-rpm-repair-return/v1"
+		if len(bits) != 13 || bits[11] != o.Native.RepairAuthoritySHA256 {
+			return errors.New("cold RPM repair lacks its original authority")
+		}
+		bits = append(bits[:11:11], bits[12])
+	}
+	if len(bits) != 12 || len(r.Request) > 1024 || !strings.HasSuffix(r.Request, "\n") || bits[0] != protocol || bits[1] != "return" ||
 		bits[2] != o.Machine.MachineSHA256 || bits[3] != o.Machine.RootFilesystemSHA256 || bits[5] != o.Native.Source.Artifact.SHA256 ||
 		bits[6] != o.Native.Candidate.Artifact.SHA256 || bits[7] != p.Scope || bits[8] != r.Execution || bits[8] != p.Execution ||
 		bits[9] != r.Pending || bits[10] != r.ColdProtection || bits[10] != o.ColdProtectionSHA256 ||
@@ -210,6 +242,13 @@ func verifyRPMDebtSelection(records map[string][]byte, execution string, pair rp
 		return strings.Join([]string{role.Artifact.PackageName, "0", strings.TrimPrefix(role.Version, "v"), "1", "x86_64"}, "\t")
 	}
 	candidate, source := nevra(pair.Candidate), nevra(pair.Source)
+	incoming, outgoing := "upgrade", "upgraded"
+	if pair.RepairAuthoritySHA256 != "" {
+		if pair.Source != pair.Candidate || !nativeDebtHex(pair.RepairAuthoritySHA256) {
+			return errors.New("DNF4 reinstall lacks an exact repair approval")
+		}
+		incoming, outgoing = "reinstall", "reinstalled"
+	}
 	var nonce, reason string
 	for _, stage := range []string{"resolved", "pre-transaction"} {
 		b := records["stopped-dnf4-"+stage+".json"]
@@ -220,7 +259,7 @@ func verifyRPMDebtSelection(records map[string][]byte, execution string, pair rp
 		}
 		s := p.Selection
 		if s.Source != pair.Source.Artifact.SHA256 || s.Candidate != pair.Candidate.Artifact.SHA256 || (s.Reason != "user" && s.Reason != "dependency") || reason != "" && s.Reason != reason ||
-			!slices.Equal(s.Rows, []rpmDebtDNFRow{{"upgrade", candidate}, {"upgraded", source}}) ||
+			!slices.Equal(s.Rows, []rpmDebtDNFRow{{incoming, candidate}, {outgoing, source}}) ||
 			stage == "resolved" && s.RPMRows != nil || stage == "pre-transaction" && !slices.Equal(s.RPMRows, []rpmDebtDNFRow{{"add", candidate}, {"remove", source}}) {
 			return errors.New("stopped RPM DNF4 selection differs from the original pair or reason")
 		}
@@ -343,7 +382,11 @@ func ValidateRPMRescueReturnClosure(root *os.Root, execution string, raw []byte,
 	if err != nil {
 		return err
 	}
-	if err := verifyNativeDebtHandoffHelper(root, execution, plan, p.Files, phases, uid, gid, &volume); err != nil {
+	coordinatorSHA256 := plan.CandidateCLISHA256
+	if o.Repair != nil {
+		coordinatorSHA256 = o.Repair.CoordinatorCLI
+	}
+	if err := verifyNativeDebtHandoffHelper(root, execution, plan, p.Files, phases, uid, gid, &volume, coordinatorSHA256); err != nil {
 		return err
 	}
 	if err := verifyRPMDebtMachine(o.Machine.MachineSHA256); err != nil {
@@ -410,9 +453,9 @@ func verifyRPMDebtMachine(want string) error {
 }
 
 func rpmDebtStoppedPlan(plan nativeDebtExecution) bool {
-	return plan.Schema == "syswarden-native-update-execution/v1" && plan.Mode == "stopped-target" && plan.PackageName == "syswarden-base" &&
+	return plan.Schema == "syswarden-native-update-execution/v1" && plan.Mode == "stopped-target" && (plan.PackageName == "syswarden-base" || plan.PackageName == "syswarden") &&
 		plan.Format == "rpm" && plan.SourceContract == "source-and-candidate-bound-native-preservation-v1" &&
 		plan.SourceExecutableFence == "" && len(plan.RPMContract) == 0 && plan.RuntimeActivationPending &&
 		nativeDebtHex(plan.PreparationSHA256) && nativeDebtHex(plan.CandidateCLISHA256) && nativeDebtHex(plan.SourceArtifactSHA256) &&
-		nativeDebtHex(plan.CandidateArtifactSHA256) && plan.SourceArtifactSHA256 != plan.CandidateArtifactSHA256
+		nativeDebtHex(plan.CandidateArtifactSHA256) && (plan.SourceArtifactSHA256 != plan.CandidateArtifactSHA256 || plan.PackageName == "syswarden-base")
 }

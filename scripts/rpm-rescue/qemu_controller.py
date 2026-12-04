@@ -201,8 +201,10 @@ sys.exit(2)
         require(raw.endswith(b"\n") and len(raw) <= 1024, "incomplete guest request")
         fields = raw[:-1].decode("ascii").split(":")
         require(all(re.fullmatch("[0-9a-f]{64}", s) for s in fields[2:]), "invalid guest request digest")
-        bound = len(fields) == 12 and fields[0] == "syswarden-local-rpm-rescue-return/v1"
-        require(bound or (len(fields) == 9 and fields[0] == "syswarden-local-rpm-rescue-session/v1"),
+        repair = ((len(fields) == 13 and fields[0] == "syswarden-local-rpm-repair-return/v1") or
+                  (len(fields) == 10 and fields[0] == "syswarden-local-rpm-repair-session/v1"))
+        bound = (len(fields) == 12 and fields[0] == "syswarden-local-rpm-rescue-return/v1") or (repair and len(fields) == 13)
+        require(bound or repair or (len(fields) == 9 and fields[0] == "syswarden-local-rpm-rescue-session/v1"),
                 "unknown guest request")
         _, step, machine, fs, boot_id, source, candidate, approval = fields[:8]
         nonce = fields[-1]
@@ -212,9 +214,9 @@ sys.exit(2)
                 require(self.return_binding == fields[8:11], "cold receipt differs from the stopped transaction")
         allowed = {"ordinary": {"ordinary"}, "rescue": {"verify", "apply", "pulse", "resolved", "pre-transaction",
                    "pre-install", "post-install", "pre-remove", "post-remove", "pending"}, "return": {"return", "ordinary"}}
-        require(step in allowed[boot] and fs == self.filesystem and source != candidate and
+        require(step in allowed[boot] and fs == self.filesystem and (source == candidate) == repair and
                 nonce not in self.seen_nonces and len(self.seen_nonces) < 128, "the guest request differs from the leased target")
-        binding = (machine, fs, source, candidate)
+        binding = (machine, fs, source, candidate, fields[-2]) if repair else (machine, fs, source, candidate)
         if self.native is None:
             require(boot == "ordinary" and approval == "0" * 64, "the ordinary boot is missing")
             self.native = binding

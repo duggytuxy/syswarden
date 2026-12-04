@@ -19,6 +19,16 @@ const nativeRepairDebtRecoveryPurpose = "explicit-native-repair-recovery-without
 // recovery target. It grants no mutation permission: the recovery controller
 // must authenticate origin, original result, live absence and separate approval.
 func VerifyNativeRepairRecoveryOtherDebt(ctx context.Context, digest string) error {
+	return verifyNativeRepairRecoveryOtherDebt(ctx, digest, "")
+}
+
+// VerifyNativeRepairPartialOtherDebt rechecks all other debt while observing
+// the exact failed repair's dispatcher. It grants no closure or mutation.
+func VerifyNativeRepairPartialOtherDebt(ctx context.Context, digest string) error {
+	return verifyNativeRepairRecoveryOtherDebt(ctx, digest, digest)
+}
+
+func verifyNativeRepairRecoveryOtherDebt(ctx context.Context, digest, partialGate string) error {
 	if ctx == nil || !nativeDebtHex(digest) {
 		return errors.New("native repair recovery exclusion requires an exact execution")
 	}
@@ -38,7 +48,7 @@ func VerifyNativeRepairRecoveryOtherDebt(ctx context.Context, digest string) err
 			return errors.New("native repair recovery ancestry is unsafe")
 		}
 	}
-	if err := verifyNativeRepairDebtExceptExecutionAt(ctx, nativeRepairDebtRoot, 0, 0, digest); err != nil {
+	if err := verifyNativeRepairDebtExceptExecutionAt(ctx, nativeRepairDebtRoot, 0, 0, digest, partialGate); err != nil {
 		return err
 	}
 	return verifyNativeUpdateDebtForRepairRecoveryAt(ctx, nativeUpdateDebtRoot, 0, 0, digest)

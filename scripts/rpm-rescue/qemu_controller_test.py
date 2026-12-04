@@ -22,6 +22,24 @@ class ColdReturnBindingTest(unittest.TestCase):
                   "6" * 64, "7" * 64, approval, *binding, format(self.nonce, "064x")]
         return self.controller.request((":".join(fields) + "\n").encode(), boot)
 
+    def test_repair_binds_original_and_dedicated_authority(self):
+        def wire(protocol, step, boot_id, incoming, outgoing, authority, nonce):
+            values = [protocol, step, "1" * 64, self.controller.filesystem, boot_id * 64,
+                      incoming * 64, outgoing * 64, "0" * 64]
+            if authority:
+                values.append(authority * 64)
+            return (":".join([*values, nonce * 64]) + "\n").encode()
+
+        self.controller.boots = [["ordinary", None]]
+        ordinary = wire("syswarden-local-rpm-repair-session/v1", "ordinary", "3", "6", "6", "8", "a")
+        self.assertEqual(self.controller.request(ordinary, "ordinary"), ordinary)
+        for protocol, candidate, authority in [
+                ("syswarden-local-rpm-repair-session/v1", "7", "8"),
+                ("syswarden-local-rpm-repair-session/v1", "6", "9"),
+                ("syswarden-local-rpm-rescue-session/v1", "6", "")]:
+            with self.assertRaises(RuntimeError):
+                self.controller.request(wire(protocol, "ordinary", "3", "6", candidate, authority, "b"), "ordinary")
+
     def test_return_requires_retained_stopped_receipt(self):
         own = ["8" * 64, "9" * 64, "a" * 64]
         scope = "b" * 64

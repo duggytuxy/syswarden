@@ -47,7 +47,7 @@ func nativeRepairDebtPreparationExecution(plan nativeRepairDebtPreparation, dige
 	return execution, nil
 }
 
-func readNativeRepairDebtPreparation(ctx context.Context, repairRoot, digest string, uid, gid uint32) (_ nativeRepairDebtExecution, result error) {
+func readNativeRepairDebtPreparation(ctx context.Context, repairRoot, digest string, uid, gid uint32, partialGate string) (_ nativeRepairDebtExecution, result error) {
 	var empty nativeRepairDebtExecution
 	if err := ctx.Err(); err != nil {
 		return empty, err
@@ -76,7 +76,7 @@ func readNativeRepairDebtPreparation(ctx context.Context, repairRoot, digest str
 	}
 	if plan.Source.Schema == nativeRepairDebtSourceV2 || plan.Source.DEBRemovalPolicy != "" {
 		updateRoot := filepath.Join(filepath.Dir(repairRoot), filepath.Base(nativeUpdateDebtRoot))
-		if err := verifyNativeRepairDebtOrigin(ctx, updateRoot, plan.Source, uid, gid); err != nil {
+		if err := verifyNativeRepairDebtOrigin(ctx, updateRoot, plan.Source, uid, gid, partialGate); err != nil {
 			return empty, err
 		}
 	}
@@ -93,10 +93,13 @@ func readNativeRepairDebtPreparation(ctx context.Context, repairRoot, digest str
 // Every effect-bearing record requires the distinct positive terminal or
 // exact unattempted cancellation consumer. Unknown and partial state blocks.
 func verifyNativeRepairDebtAt(ctx context.Context, path string, uid, gid uint32) (result error) {
-	return verifyNativeRepairDebtExceptExecutionAt(ctx, path, uid, gid, "")
+	return verifyNativeRepairDebtExceptExecutionAt(ctx, path, uid, gid, "", "")
 }
 
-func verifyNativeRepairDebtExceptExecutionAt(ctx context.Context, path string, uid, gid uint32, recovering string) (result error) {
+func verifyNativeRepairDebtExceptExecutionAt(ctx context.Context, path string, uid, gid uint32, recovering, partialGate string) (result error) {
+	if partialGate != "" && (partialGate != recovering || !nativeDebtHex(partialGate)) {
+		return errors.New("partial repair dispatcher differs from the selected recovery")
+	}
 	if ctx == nil {
 		return errors.New("native repair exclusion requires a context")
 	}
@@ -121,11 +124,11 @@ func verifyNativeRepairDebtExceptExecutionAt(ctx context.Context, path string, u
 		}
 		switch {
 		case strings.HasPrefix(name, "preparation-") && nativeDebtHex(strings.TrimPrefix(name, "preparation-")):
-			if _, err := readNativeRepairDebtPreparation(ctx, path, strings.TrimPrefix(name, "preparation-"), uid, gid); err != nil {
+			if _, err := readNativeRepairDebtPreparation(ctx, path, strings.TrimPrefix(name, "preparation-"), uid, gid, partialGate); err != nil {
 				return err
 			}
 		case strings.HasPrefix(name, "execution-") && nativeDebtHex(strings.TrimPrefix(name, "execution-")):
-			if err := inspectNativeRepairExecutionDebt(ctx, path, name, uid, gid, name == "execution-"+recovering); err != nil {
+			if err := inspectNativeRepairExecutionDebt(ctx, path, name, uid, gid, name == "execution-"+recovering, partialGate); err != nil {
 				return err
 			}
 		default:
@@ -141,7 +144,7 @@ func verifyNativeRepairDebtExceptExecutionAt(ctx context.Context, path string, u
 	return ctx.Err()
 }
 
-func inspectNativeRepairExecutionDebt(ctx context.Context, path, name string, uid, gid uint32, recovering bool) (result error) {
+func inspectNativeRepairExecutionDebt(ctx context.Context, path, name string, uid, gid uint32, recovering bool, partialGate string) (result error) {
 	childPath := filepath.Join(path, name)
 	child, before, err := nativeDebtDirectory(childPath, uid, gid)
 	if err != nil {
@@ -164,7 +167,7 @@ func inspectNativeRepairExecutionDebt(ctx context.Context, path, name string, ui
 	if err := validateNativeRepairDebtExecution(execution); err != nil {
 		return err
 	}
-	expected, err := readNativeRepairDebtPreparation(ctx, path, execution.PreparationSHA256, uid, gid)
+	expected, err := readNativeRepairDebtPreparation(ctx, path, execution.PreparationSHA256, uid, gid, partialGate)
 	if err != nil {
 		return err
 	}

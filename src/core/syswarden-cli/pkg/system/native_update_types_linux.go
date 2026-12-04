@@ -14,6 +14,7 @@ func nativeDEBCooperativeSource(contract string) bool {
 // NativeUpdateRequest separates preservation mode and both authenticated
 // artifacts. A bundle selects local bytes only and never permits fallback.
 type NativeUpdateRequest struct {
+	rpmRepair        *rpmRescueRepairAuthority
 	Mode             string
 	SourceBundle     string
 	SourceVersion    string
@@ -52,10 +53,12 @@ type nativeUpdateObservation struct {
 	Core                   *apkNativeProcess            `json:"core,omitempty"`
 }
 type nativeUpdatePreparation struct {
+	rpmRepair    *rpmRescueRepairAuthority
 	historical   *nativeHistoricalExecutable
 	retainedPath string
 	rpmState     *nativeRPMStateObservation
 
+	RPMRepairAuthoritySHA256 string                     `json:"rpm_repair_authority_sha256,omitempty"`
 	Schema                   string                     `json:"schema"`
 	Mode                     string                     `json:"mode"`
 	PackageName              string                     `json:"package_name"`

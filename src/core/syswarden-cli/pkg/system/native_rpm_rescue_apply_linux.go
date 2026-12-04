@@ -34,7 +34,7 @@ func retainStoppedInputs(ctx context.Context, root *pinnedServiceDirectory, ordi
 		return nil, "", nil, err
 	}
 	defer func() { result = errors.Join(result, closeAPKExecutionDirectory(d)) }()
-	plan := &nativeUpdatePreparation{Schema: nativeUpdatePreparationV1, Mode: "inactive", PackageName: baseNativePackageName, Format: packageFormatRPM, RuntimeActivationPending: true}
+	plan := &nativeUpdatePreparation{rpmRepair: ordinary.Repair, RPMRepairAuthoritySHA256: ordinary.Native.RepairAuthoritySHA256, Schema: nativeUpdatePreparationV1, Mode: "inactive", PackageName: ordinary.Native.Source.Artifact.PackageName, Format: packageFormatRPM, RuntimeActivationPending: true}
 	for _, role := range []struct {
 		name   string
 		input  rpmRescueArtifact
@@ -48,7 +48,7 @@ func retainStoppedInputs(ctx context.Context, root *pinnedServiceDirectory, ordi
 		if e != nil {
 			return nil, "", nil, e
 		}
-		target, e := nativeUpdateTarget(role.input.Version, packageFormatRPM, baseNativePackageName)
+		target, e := nativeUpdateTarget(role.input.Version, packageFormatRPM, plan.PackageName)
 		if e == nil {
 			*role.out, e = retainNativeUpdateBundle(ctx, role.bundle, role.input.Version, target, child)
 		}
@@ -264,10 +264,10 @@ func ApplyNativeRPMRescue(ctx context.Context, ordinaryFile, ordinarySHA, scopeS
 	if err := g.check(ctx); err != nil {
 		return nil, err
 	}
-	request := NativeUpdateRequest{Mode: "inactive", SourceVersion: ordinary.Native.Source.Version, SourceBundle: sourceBundle, CandidateVersion: ordinary.Native.Candidate.Version, CandidateBundle: candidateBundle}
+	request := NativeUpdateRequest{rpmRepair: ordinary.Repair, Mode: "inactive", SourceVersion: ordinary.Native.Source.Version, SourceBundle: sourceBundle, CandidateVersion: ordinary.Native.Candidate.Version, CandidateBundle: candidateBundle}
 	var initial *nativeRPMStateObservation
 	var foreign, reasons string
-	err = withNativeRPMBasePreflight(ctx, request, true, func(p *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
+	err = withNativeRPMPreflight(ctx, request, ordinary.Native.Source.Artifact.PackageName, true, func(p *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
 		n, e := rpmRescueNativeState(ctx, p, state)
 		if e != nil || n != ordinary.Native || state.Selection == nil || state.StoppedPlugins == nil {
 			return errors.Join(errors.New("stopped RPM native state changed before execution"), e)
@@ -286,6 +286,17 @@ func ApplyNativeRPMRescue(ctx context.Context, ordinaryFile, ordinarySHA, scopeS
 	if err := unix.Statfs("/", &rootFS); err != nil || rootFS.Flags&unix.ST_RDONLY != 0 {
 		return nil, errors.Join(errors.New("approved RPM execution requires a writable stopped target"), err)
 	}
+	var root *pinnedServiceDirectory
+	if ordinary.Repair != nil {
+		root, err = openNativeUpdateRoot(false)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { result = errors.Join(result, closeAPKExecutionDirectory(root)) }()
+		if err := ordinary.Repair.verifyJournal(ctx, root); err != nil {
+			return nil, err
+		}
+	}
 	if err := g.signal(ctx, "apply"); err != nil {
 		return nil, err
 	}
@@ -294,14 +305,15 @@ func ApplyNativeRPMRescue(ctx context.Context, ordinaryFile, ordinarySHA, scopeS
 	if err := prepareRPMRescueBackup(ctx, ordinary.BackupParent, initial); err != nil {
 		return nil, err
 	}
-	root, err := openNativeUpdateRoot(true)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { result = errors.Join(result, closeAPKExecutionDirectory(root)) }()
-	names, err := root.file.Readdirnames(-1)
-	if err != nil || len(names) != 0 {
-		return nil, errors.Join(errors.New("stopped target has pre-existing native update debt"), err)
+	if root == nil {
+		root, err = openNativeUpdateRoot(true)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { result = errors.Join(result, closeAPKExecutionDirectory(root)) }()
+		if err := ordinary.Repair.verifyJournal(ctx, root); err != nil {
+			return nil, err
+		}
 	}
 	plan, prepSHA, prep, err := retainStoppedInputs(ctx, root, ordinary, request, scopeSHA, initial)
 	if err != nil {
@@ -313,8 +325,8 @@ func ApplyNativeRPMRescue(ctx context.Context, ordinaryFile, ordinarySHA, scopeS
 		return nil, err
 	}
 	actor, err := observeAPKNativeProcess(ctx, os.Getpid())
-	if err != nil || execution.CandidateCLISHA256 != actor.Executable.SHA256 {
-		return nil, errors.Join(errors.New("stopped coordinator differs from the approved candidate"), err)
+	if err != nil || ordinary.coordinator() != actor.Executable.SHA256 {
+		return nil, errors.Join(errors.New("stopped coordinator differs from its approved executable"), err)
 	}
 	raw, err := apkExecutionJSON(execution)
 	if err != nil {
@@ -368,7 +380,7 @@ func ApplyNativeRPMRescue(ctx context.Context, ordinaryFile, ordinarySHA, scopeS
 	}
 	request.SourceBundle = filepath.Join(plan.retainedPath, "source")
 	request.CandidateBundle = filepath.Join(plan.retainedPath, "candidate")
-	err = withRetainedRPMRescuePair(ctx, request, plan.retainedPath, func(p *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
+	err = withRetainedRPMRescuePair(ctx, request, ordinary.Native.Source.Artifact.PackageName, plan.retainedPath, func(p *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
 		after, reason, e := rpmRescueUnrelated(p, state, true)
 		if e != nil || after != foreign || reason != reasons || state.Selection != nil {
 			return errors.Join(errors.New("completed RPM transaction changed unrelated registrations or reasons"), e)
@@ -572,7 +584,10 @@ func runStoppedDNF(ctx context.Context, h *nativeUpdateHandoff, initial *nativeR
 	}
 	defer parent.Close()
 	defer child.Close()
-	bundle := []nativeRPMQueryPackageInput{{Role: "source", Version: h.plan.Source.Version, Artifact: h.plan.Source.Artifact}, {Role: "candidate", Version: h.plan.Candidate.Version, Artifact: artifact}}
+	bundle := []nativeRPMQueryPackageInput{
+		{Role: "source", Version: h.plan.Source.Version, Artifact: h.plan.Source.Artifact, ManifestSHA256: h.plan.Source.ManifestSHA256, SignatureSHA256: h.plan.Source.SignatureSHA256},
+		{Role: "candidate", Version: h.plan.Candidate.Version, Artifact: artifact, ManifestSHA256: h.plan.Candidate.ManifestSHA256, SignatureSHA256: h.plan.Candidate.SignatureSHA256},
+	}
 	raw, err := json.Marshal(map[string]any{"requests": bundle, "selection": initial.Selection, "path": alias, "execution": h.digest, "plugins": initial.StoppedPlugins.Plugins, "runtime": initial.StoppedPlugins.Inputs, "program": programPath, "program_sha256": apkTransitionDigest([]byte(python))})
 	if err != nil {
 		return err

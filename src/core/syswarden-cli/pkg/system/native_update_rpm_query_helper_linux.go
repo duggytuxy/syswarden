@@ -450,7 +450,7 @@ def installed_headers(requests, solver=None):
             if logical.startswith("/var/backups/syswarden-native-updates-v1/"):
                 path = root + logical
             else:
-                if request["artifact"].get("package_name") != "syswarden-base": raise RuntimeError("external RPM preflight requires cooperative base identity")
+                if request["artifact"].get("package_name") not in ("syswarden-base", "syswarden"): raise RuntimeError("external RPM preflight requires an explicit product identity")
                 path = os.path.join(root, "preflight-bundles", request["role"], os.path.basename(logical))
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             try:

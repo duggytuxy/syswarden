@@ -1407,7 +1407,7 @@
       "field": "command",
       "before": null,
       "after": "added",
-      "reason": "Expose separately reviewed same-identity DEB payload coordination with explicit active or inactive mode, exact authenticated source and candidate archives, and preserved administrator protection. Online RPM execution is blocked. The rpm-rescue subcommand has separate stopped-target and cold-return approvals. Native admission and platform qualification remain distinct."
+      "reason": "Expose separately reviewed same-identity DEB payload coordination with explicit active or inactive mode, exact authenticated source and candidate archives, and preserved administrator protection. Online RPM execution is blocked. The rpm-rescue subcommand requires separate approvals of the ordinary and stopped reviews, followed by explicit cold closure. Native admission and platform qualification remain distinct."
     },
     {
       "path": "syswarden update native apply",
@@ -1449,7 +1449,14 @@
       "field": "command",
       "before": null,
       "after": "added",
-      "reason": "Record a read-only review of the running machine, the installed base RPM, the signed candidate and the two planned reboots."
+      "reason": "Record a read-only review of the running machine, its installed cooperative RPM, the same-name increasing-version candidate and the two planned reboots."
+    },
+    {
+      "path": "syswarden update native rpm-rescue prepare-repair",
+      "field": "command",
+      "before": null,
+      "after": "added",
+      "reason": "Review an exact reinstall of a base RPM from its cold-closed upgrade, both original signed bundles and the separately authenticated coordinator."
     },
     {
       "path": "syswarden update native rpm-rescue verify-scope",

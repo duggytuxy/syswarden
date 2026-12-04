@@ -43,7 +43,7 @@ func nativeUpdatePlanArgs(cmd *cobra.Command, args []string) error {
 }
 
 func newNativeUpdateCommand(operations nativeUpdateOperations) *cobra.Command {
-	parent := &cobra.Command{Use: "native", Short: "Review a source-bound native payload update", Long: "Authenticate the installed source and candidate archives for a separately approved DEB transaction. Preserve administrator configuration and the original running protection. Candidate runtime activation requires a later explicit configuration review. For a cooperative syswarden-base RPM, prepare checks the pair against the installed state and reports the first unmet prerequisite. Online RPM execution is blocked. For an inactive cooperative base package on a stopped local QEMU target, see rpm-rescue --help.", Args: cobra.NoArgs}
+	parent := &cobra.Command{Use: "native", Short: "Review a source-bound native payload update", Long: "Authenticate the installed source and candidate archives for a separately approved DEB transaction. Preserve administrator configuration and the original running protection. Candidate runtime activation requires a later explicit configuration review. For a cooperative syswarden-base RPM, prepare checks the pair against the installed state and reports the first unmet prerequisite. Online RPM execution is blocked. On a local QEMU target, rpm-rescue handles stopped upgrades of either inactive cooperative RPM and an exact reinstall of a base RPM from a cold-closed upgrade. See rpm-rescue --help.", Args: cobra.NoArgs}
 	var request system.NativeUpdateRequest
 	prepareArgs := func(cmd *cobra.Command, args []string) error {
 		if err := nativeUpdateSelectors(cmd); err != nil {
@@ -190,6 +190,7 @@ func init() {
 	rpmRescue := newNativeRPMRescueCommand(func(ctx context.Context, request system.NativeUpdateRequest) (*system.NativeUpdateReview, error) {
 		return system.PrepareNativeRPMRescue(ctx, request, observer)
 	}, system.VerifyNativeRPMRescueScope)
+	rpmRescue.AddCommand(newNativeRPMRepairPrepareCommand(observer))
 	registeredRPMRescueGroup = rpmRescue
 	registeredRPMRescueApply = newNativeRPMRescueApplyCommand()
 	registeredRPMRescueReturn = newNativeRPMRescueReturnCommand(observer)

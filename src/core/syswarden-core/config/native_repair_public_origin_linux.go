@@ -14,6 +14,10 @@ import (
 )
 
 const nativeRepairDebtSourceV2 = "syswarden-native-repair-source/v2"
+
+// ErrNativeRepairOriginActiveDispatcher identifies the shared gate left by a transaction.
+var ErrNativeRepairOriginActiveDispatcher = errors.New("native repair public update origin still has an active dispatcher")
+
 const nativeRepairPublicDEBSHA256 = "228c19d73a9191fc01942c741eb6d6bfb1a90381d096f2fb6d18af8988777cdf"
 
 // These script records come from the same reviewed published DEB as the
@@ -78,16 +82,16 @@ func VerifyCooperativeRepairOrigin(ctx context.Context, record []byte) error {
 	if source.DEBRemovalPolicy == "" || source.Schema != "syswarden-native-repair-source/v1" || !nativeDebtHex(source.Origin.UpdateExecutionSHA256) || !nativeDebtHex(source.Origin.UpdatePreparationSHA256) || !nativeDebtHex(source.Origin.TerminalClosureSHA256) {
 		return errors.New("cooperative repair origin is incomplete")
 	}
-	return verifyNativeRepairDebtOrigin(ctx, nativeUpdateDebtRoot, source, 0, 0)
+	return verifyNativeRepairDebtOrigin(ctx, nativeUpdateDebtRoot, source, 0, 0, "")
 }
 
 // Both harmless reviews and effect-bearing executions reach this check through
 // their exact repair preparation. An old repair retains its original v1 rules.
-func verifyNativeRepairDebtOrigin(ctx context.Context, path string, source nativeRepairDebtSource, uid, gid uint32) (result error) {
-	return verifyNativeRepairDebtOriginWithRoots(ctx, path, source, uid, gid, nativeRepairReleaseRoots)
+func verifyNativeRepairDebtOrigin(ctx context.Context, path string, source nativeRepairDebtSource, uid, gid uint32, partialGate string) (result error) {
+	return verifyNativeRepairDebtOriginWithRoots(ctx, path, source, uid, gid, nativeRepairReleaseRoots, partialGate)
 }
 
-func verifyNativeRepairDebtOriginWithRoots(ctx context.Context, path string, source nativeRepairDebtSource, uid, gid uint32, roots []byte) (result error) {
+func verifyNativeRepairDebtOriginWithRoots(ctx context.Context, path string, source nativeRepairDebtSource, uid, gid uint32, roots []byte, partialGate string) (result error) {
 	origin := source.Origin
 	root, rootBefore, err := nativeDebtDirectory(path, uid, gid)
 	if err != nil {
@@ -182,8 +186,14 @@ func verifyNativeRepairDebtOriginWithRoots(ctx context.Context, path string, sou
 	if _, err := nativeRepairDebtOriginRecord(exec, "terminal-closed.json", origin.TerminalClosureSHA256, uid, gid); err != nil {
 		return err
 	}
-	if _, err := root.Lstat("active-hook"); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("native repair public update origin still has an active dispatcher")
+	if partialGate != "" {
+		// Only the read-only partial observer supplies a gate. Its caller also
+		// pins the original armed dispatcher's inode before and after this read.
+		if err := nativeRepairDebtRecoveryGate(root, partialGate, uid, gid); err != nil {
+			return err
+		}
+	} else if _, err := root.Lstat("active-hook"); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(ErrNativeRepairOriginActiveDispatcher, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

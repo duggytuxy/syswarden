@@ -151,6 +151,7 @@ type rpmRescueArtifact struct {
 }
 
 type rpmRescueNative struct {
+	RepairAuthoritySHA256  string            `json:"repair_authority_sha256,omitempty"`
 	Source                 rpmRescueArtifact `json:"source"`
 	Candidate              rpmRescueArtifact `json:"candidate"`
 	InstalledHeadersSHA256 string            `json:"installed_headers_sha256"`
@@ -162,31 +163,38 @@ type rpmRescueNative struct {
 }
 
 type rpmRescuePreparation struct {
-	BackupParent             *rpmRescueBackupReview `json:"shared_backup_parent,omitempty"`
-	ColdProtectionSHA256     string                 `json:"cold_protection_sha256,omitempty"`
-	ControllerSHA256         string                 `json:"controller_session_sha256,omitempty"`
-	Schema                   string                 `json:"schema"`
-	Machine                  rpmRescueMachine       `json:"machine"`
-	Native                   rpmRescueNative        `json:"native"`
-	Mode                     string                 `json:"source_runtime_mode"`
-	BootSequence             []string               `json:"required_boot_sequence"`
-	NativeStateSHA256        string                 `json:"ordinary_native_state_sha256"`
-	HostSHA256               string                 `json:"ordinary_host_sha256"`
-	DiskAdministratorSHA256  string                 `json:"disk_administrator_sha256"`
-	AdministratorSHA256      string                 `json:"administrator_sha256"`
-	ExecutionAuthorized      bool                   `json:"execution_authorized"`
-	RuntimeActivationPending bool                   `json:"runtime_activation_pending"`
+	Repair                   *rpmRescueRepairAuthority `json:"repair,omitempty"`
+	BackupParent             *rpmRescueBackupReview    `json:"shared_backup_parent,omitempty"`
+	ColdProtectionSHA256     string                    `json:"cold_protection_sha256,omitempty"`
+	ControllerSHA256         string                    `json:"controller_session_sha256,omitempty"`
+	Schema                   string                    `json:"schema"`
+	Machine                  rpmRescueMachine          `json:"machine"`
+	Native                   rpmRescueNative           `json:"native"`
+	Mode                     string                    `json:"source_runtime_mode"`
+	BootSequence             []string                  `json:"required_boot_sequence"`
+	NativeStateSHA256        string                    `json:"ordinary_native_state_sha256"`
+	HostSHA256               string                    `json:"ordinary_host_sha256"`
+	DiskAdministratorSHA256  string                    `json:"disk_administrator_sha256"`
+	AdministratorSHA256      string                    `json:"administrator_sha256"`
+	ExecutionAuthorized      bool                      `json:"execution_authorized"`
+	RuntimeActivationPending bool                      `json:"runtime_activation_pending"`
 }
 
 func verifyRPMRescueCoordinator(ctx context.Context, expected string) error {
 	self, err := observeAPKNativeProcess(ctx, os.Getpid())
 	if err != nil || self.Executable.SHA256 != expected {
-		return errors.Join(errors.New("RPM rescue review requires the coordinator from the signed candidate RPM"), err)
+		return errors.Join(errors.New("RPM rescue review requires the coordinator from its approved signed RPM"), err)
 	}
 	return nil
 }
 
 func rpmRescueNativeState(ctx context.Context, plan *nativeUpdatePreparation, state *nativeRPMStateObservation) (out rpmRescueNative, err error) {
+	if plan.rpmRepair != nil {
+		out.RepairAuthoritySHA256, err = nativeRPMStateDigest(plan.rpmRepair)
+		if err != nil {
+			return out, err
+		}
+	}
 	input := nativeObservationInputsForUpdate(plan)
 	input.rpmState = state
 	if _, err := nativeRPMSelectedHeader(input, false); err != nil {
@@ -247,27 +255,30 @@ func PrepareNativeRPMRescue(ctx context.Context, request NativeUpdateRequest, nf
 	}
 	defer cancel()
 	if request.Mode != "inactive" || nft == nil {
-		return nil, errors.New("RPM rescue preparation currently requires an inactive base source")
+		return nil, errors.New("RPM rescue preparation currently requires an inactive source")
 	}
-	if err := validateNativeRPMUpgrade(request.SourceVersion, request.CandidateVersion); err != nil {
+	if err := request.validateRPMVersions(); err != nil {
+		return nil, err
+	}
+	if err := request.rpmRepair.reviewJournal(ctx); err != nil {
 		return nil, err
 	}
 	name, format, err := inspectNativeUpdatePreparationSource(ctx)
-	if err != nil || name != baseNativePackageName || format != packageFormatRPM {
-		return nil, errors.Join(errors.New("RPM rescue preparation requires the installed cooperative base RPM"), err)
+	if err != nil || !validNativeProductPackageName(name) || format != packageFormatRPM {
+		return nil, errors.Join(errors.New("RPM rescue preparation requires the installed cooperative product RPM"), err)
 	}
 	machine, err := captureRPMRescueMachine(false)
 	if err != nil {
 		return nil, err
 	}
-	var record rpmRescuePreparation
-	err = withNativeRPMBasePreflight(ctx, request, false, func(plan *nativeUpdatePreparation, state *nativeRPMStateObservation, _ *nativeRPMConsumerCustody) error {
+	record := rpmRescuePreparation{Repair: request.rpmRepair}
+	err = withNativeRPMPreflight(ctx, request, name, false, func(plan *nativeUpdatePreparation, state *nativeRPMStateObservation, _ *nativeRPMConsumerCustody) error {
 		var err error
 		record.Native, err = rpmRescueNativeState(ctx, plan, state)
 		if err != nil {
 			return err
 		}
-		if err := verifyRPMRescueCoordinator(ctx, record.Native.CandidateCLISHA256); err != nil {
+		if err := verifyRPMRescueCoordinator(ctx, record.coordinator()); err != nil {
 			return err
 		}
 		input := nativeObservationInputsForUpdate(plan)
@@ -312,6 +323,9 @@ func PrepareNativeRPMRescue(ctx context.Context, request NativeUpdateRequest, nf
 		return nil, err
 	}
 	if record.ControllerSHA256 == "" {
+		if name != baseNativePackageName || record.Repair != nil {
+			return nil, errors.New("full RPM rescue requires a stopped-target controller and cold protection review")
+		}
 		record.ColdProtectionSHA256 = ""
 		record.BackupParent = nil
 	}
@@ -320,6 +334,12 @@ func PrepareNativeRPMRescue(ctx context.Context, request NativeUpdateRequest, nf
 			return nil, errors.New("ordinary RPM controller or its reviewed inputs changed")
 		}
 		record.Schema = "syswarden-rpm-rescue-preparation/v4"
+		if record.Repair != nil {
+			record.Schema = "syswarden-rpm-rescue-preparation/v6"
+		}
+		if name == compatibilityNativePackageName {
+			record.Schema = "syswarden-rpm-rescue-preparation/v5"
+		}
 	}
 	record.Machine = machine
 	record.Mode = request.Mode
@@ -332,6 +352,40 @@ func PrepareNativeRPMRescue(ctx context.Context, request NativeUpdateRequest, nf
 	return &NativeUpdateReview{SHA256: apkTransitionDigest(raw), Record: raw, RuntimeActivationPending: true}, ctx.Err()
 }
 
+func (record rpmRescuePreparation) validProfile() bool {
+	name := record.Native.Source.Artifact.PackageName
+	if name != record.Native.Candidate.Artifact.PackageName {
+		return false
+	}
+	if record.Schema != "syswarden-rpm-rescue-preparation/v6" && (record.Repair != nil || record.Native.RepairAuthoritySHA256 != "") {
+		return false
+	}
+	switch record.Schema {
+	case "syswarden-rpm-rescue-preparation/v2":
+		return name == baseNativePackageName && record.ControllerSHA256 == "" && record.ColdProtectionSHA256 == "" && record.BackupParent == nil
+	case "syswarden-rpm-rescue-preparation/v4":
+		if name != baseNativePackageName {
+			return false
+		}
+	case "syswarden-rpm-rescue-preparation/v5":
+		if name != compatibilityNativePackageName {
+			return false
+		}
+	case "syswarden-rpm-rescue-preparation/v6":
+		a := record.Repair
+		if a == nil || name != baseNativePackageName || record.Native.Source != record.Native.Candidate || record.Native.Source != a.Original || !validSHA256(a.OriginExecution) || !validSHA256(a.OriginClosure) || !validSHA256(a.OriginPreparation) || !validSHA256(a.CoordinatorCLI) || a.Coordinator.Artifact.PackageName != baseNativePackageName || !validSHA256(a.Coordinator.Artifact.SHA256) || !validSHA256(a.Coordinator.ManifestSHA256) || !validSHA256(a.Coordinator.SignatureSHA256) {
+			return false
+		}
+		digest, err := nativeRPMStateDigest(a)
+		if err != nil || digest != record.Native.RepairAuthoritySHA256 {
+			return false
+		}
+	default:
+		return false
+	}
+	return validSHA256(record.ControllerSHA256) && validSHA256(record.ColdProtectionSHA256) && record.BackupParent != nil && record.BackupParent.valid()
+}
+
 func decodeRPMRescuePreparation(raw []byte, approval string) (record rpmRescuePreparation, err error) {
 	if len(raw) == 0 || len(raw) > 32768 || !validSHA256(approval) || apkTransitionDigest(raw) != approval {
 		return record, errors.New("RPM rescue requires the operator's exact ordinary preparation digest")
@@ -340,15 +394,16 @@ func decodeRPMRescuePreparation(raw []byte, approval string) (record rpmRescuePr
 		return record, err
 	}
 	canonical, err := apkExecutionJSON(record)
-	if err != nil || !bytes.Equal(canonical, raw) || !(record.Schema == "syswarden-rpm-rescue-preparation/v2" && record.ControllerSHA256 == "" && record.ColdProtectionSHA256 == "" && record.BackupParent == nil || record.Schema == "syswarden-rpm-rescue-preparation/v4" && validSHA256(record.ControllerSHA256) && validSHA256(record.ColdProtectionSHA256) && record.BackupParent != nil && record.BackupParent.valid()) || record.Mode != "inactive" || record.ExecutionAuthorized || !record.RuntimeActivationPending ||
+	if err != nil || !bytes.Equal(canonical, raw) || !record.validProfile() || record.Mode != "inactive" || record.ExecutionAuthorized || !record.RuntimeActivationPending ||
 		!slices.Equal(record.BootSequence, []string{"ordinary", "stopped-target-rescue", "cold-return"}) {
 		return record, errors.New("RPM rescue scope is noncanonical or lacks the complete stopped-target reboot sequence")
 	}
-	if err := validateNativeRPMUpgrade(record.Native.Source.Version, record.Native.Candidate.Version); err != nil {
+	request := NativeUpdateRequest{rpmRepair: record.Repair, SourceVersion: record.Native.Source.Version, CandidateVersion: record.Native.Candidate.Version}
+	if err := request.validateRPMVersions(); err != nil {
 		return record, err
 	}
 	for _, role := range []rpmRescueArtifact{record.Native.Source, record.Native.Candidate} {
-		target, err := nativeUpdateTarget(role.Version, packageFormatRPM, baseNativePackageName)
+		target, err := nativeUpdateTarget(role.Version, packageFormatRPM, record.Native.Source.Artifact.PackageName)
 		artifact := role.Artifact
 		if err != nil || artifact.PackageName != target.packageName || artifact.OS != target.os || artifact.Architecture != target.architecture ||
 			artifact.Format != target.format || artifact.Filename != target.filename || artifact.Size <= 0 || artifact.Size > nativeRPMQueryFileLimit ||
@@ -356,7 +411,7 @@ func decodeRPMRescuePreparation(raw []byte, approval string) (record rpmRescuePr
 			return record, errors.New("RPM rescue scope has an invalid signed package identity")
 		}
 	}
-	if record.Native.Source.Artifact.SHA256 == record.Native.Candidate.Artifact.SHA256 || record.Native.TriggerGroupsForReview < 0 {
+	if (record.Native.Source.Artifact.SHA256 == record.Native.Candidate.Artifact.SHA256) != (record.Repair != nil) || record.Native.TriggerGroupsForReview < 0 {
 		return record, errors.New("RPM rescue scope has ambiguous packages or trigger groups")
 	}
 	for _, digest := range []string{
@@ -434,6 +489,9 @@ func VerifyNativeRPMRescueScope(ctx context.Context, reviewPath, approval, sourc
 	if err != nil {
 		return nil, err
 	}
+	if err := record.Repair.reviewJournal(ctx); err != nil {
+		return nil, err
+	}
 	machine, err := captureRPMRescueMachine(true)
 	if err != nil {
 		return nil, err
@@ -441,16 +499,16 @@ func VerifyNativeRPMRescueScope(ctx context.Context, reviewPath, approval, sourc
 	if err := checkRPMRescueBootBinding(record.Machine, machine); err != nil {
 		return nil, err
 	}
-	request := NativeUpdateRequest{Mode: record.Mode, SourceVersion: record.Native.Source.Version, SourceBundle: sourceBundle, CandidateVersion: record.Native.Candidate.Version, CandidateBundle: candidateBundle}
+	request := NativeUpdateRequest{rpmRepair: record.Repair, Mode: record.Mode, SourceVersion: record.Native.Source.Version, SourceBundle: sourceBundle, CandidateVersion: record.Native.Candidate.Version, CandidateBundle: candidateBundle}
 	var scripts [4]rpmRescueScriptlet
 	var pluginCount int
 	var pluginSHA, vendorSHA string
-	err = withNativeRPMBasePreflight(ctx, request, true, func(plan *nativeUpdatePreparation, state *nativeRPMStateObservation, _ *nativeRPMConsumerCustody) error {
+	err = withNativeRPMPreflight(ctx, request, record.Native.Source.Artifact.PackageName, true, func(plan *nativeUpdatePreparation, state *nativeRPMStateObservation, _ *nativeRPMConsumerCustody) error {
 		current, err := rpmRescueNativeState(ctx, plan, state)
 		if err != nil || current != record.Native {
 			return errors.Join(errors.New("RPM rescue package pair, installed state, runtime inputs or trigger inventory differs from the approved ordinary review"), err)
 		}
-		if err := verifyRPMRescueCoordinator(ctx, current.CandidateCLISHA256); err != nil {
+		if err := verifyRPMRescueCoordinator(ctx, record.coordinator()); err != nil {
 			return err
 		}
 		disk, err := observeRPMRescueDiskAdministrator(ctx)

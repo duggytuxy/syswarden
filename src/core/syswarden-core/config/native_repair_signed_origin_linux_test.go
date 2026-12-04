@@ -236,7 +236,7 @@ func TestNativeRepairDebtVerifiesSignedCooperativeUpdateOrigins(t *testing.T) {
 					if change == "foreign-key" {
 						keys = nativeRepairReleaseRoots
 					}
-					err = verifyNativeRepairDebtOriginWithRoots(t.Context(), updates, repair, nativeDebtFixtureOwner(t, os.Geteuid()), nativeDebtFixtureOwner(t, os.Getegid()), keys)
+					err = verifyNativeRepairDebtOriginWithRoots(t.Context(), updates, repair, nativeDebtFixtureOwner(t, os.Geteuid()), nativeDebtFixtureOwner(t, os.Getegid()), keys, "")
 					if (err == nil) != (change == "intact") {
 						t.Fatal("incorrect signed cooperative repair admission", err)
 					}

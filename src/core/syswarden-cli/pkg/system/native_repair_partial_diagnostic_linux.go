@@ -24,6 +24,7 @@ type nativeRepairPartialDiagnostic struct {
 	PreRemoveSHA256    string
 	FailedResultSHA256 string
 	InstalledFiles     string
+	CheckpointOrigin   string
 }
 
 func (d nativeRepairPartialDiagnostic) Error() string {
@@ -34,8 +35,13 @@ func (d nativeRepairPartialDiagnostic) Error() string {
 	if d.InstalledFiles != "" {
 		history += " " + d.InstalledFiles
 	}
-	return fmt.Sprintf("%s Preserve both journals and the signed archive %s. "+
-		"If a verified pre-reinstall restore point exists, evaluate it on an isolated copy before returning the host to service", history, d.ArchiveSHA256)
+	history += fmt.Sprintf(" Preserve both journals and the signed archive %s.", d.ArchiveSHA256)
+	if d.CheckpointOrigin != "" {
+		return fmt.Sprintf("%s On an isolated copy of a verified pre-reinstall checkpoint, account for subsequent administrator and application changes. "+
+			"If the checkpoint preserves them and the original active runtime, prepare a fresh review with 'syswarden repair native prepare --mode active --origin-update %s'. "+
+			"Review the new proposal before approving its own execution digest", history, d.CheckpointOrigin)
+	}
+	return history + " If a verified pre-reinstall restore point exists, evaluate it on an isolated copy before returning the host to service"
 }
 
 var nativeRepairPartialNames = [...]string{
@@ -138,7 +144,7 @@ func inspectNativeRepairPartial(ctx context.Context, update, repairs, d, prep *p
 	if _, err := authenticateNativeRepairOriginWithRoot(ctx, update, execution.Source.Origin); err != nil {
 		return empty, err
 	}
-	if err := errors.Join(archive.Revalidate(ctx), config.VerifyNativeRepairRecoveryOtherDebt(ctx, digest)); err != nil {
+	if err := errors.Join(archive.Revalidate(ctx), config.VerifyNativeRepairPartialOtherDebt(ctx, digest)); err != nil {
 		return empty, err
 	}
 	installedAfter := observeNativeRepairPartialFiles(ctx, execution.Source, nativeUpdateReadCommand, captureNativeUpdatePayloadInputs)
@@ -148,7 +154,11 @@ func inspectNativeRepairPartial(ctx context.Context, update, repairs, d, prep *p
 	}
 	// A divergent installation still has the same authenticated failed result.
 	// Describe its files separately so the original diagnosis remains available.
-	last.report.InstalledFiles = installedBefore.compare(installedAfter, execution.Source.Observation)
+	var matched bool
+	last.report.InstalledFiles, matched = installedBefore.compare(installedAfter, execution.Source.Observation)
+	if matched {
+		last.report.CheckpointOrigin = execution.Source.Origin.UpdateExecutionSHA256
+	}
 	return last.report, ctx.Err()
 }
 
@@ -181,12 +191,12 @@ func observeNativeRepairPartialFiles(ctx context.Context, source nativeRepairSou
 	return result
 }
 
-func (before nativeRepairPartialFiles) compare(after nativeRepairPartialFiles, original nativeUpdateObservation) string {
+func (before nativeRepairPartialFiles) compare(after nativeRepairPartialFiles, original nativeUpdateObservation) (string, bool) {
 	if before != after {
-		return "The installed-file observations changed during inspection. Recheck the installed files and dpkg scripts."
+		return "The installed-file observations changed during inspection. Recheck the installed files and dpkg scripts.", false
 	}
 	if after.problem != "" {
-		return fmt.Sprintf("The installed-file check could not establish the original file inventory (%s).", after.problem)
+		return fmt.Sprintf("The installed-file check could not establish the original file inventory (%s).", after.problem), false
 	}
 	var different []string
 	for _, field := range []struct{ name, current, expected string }{
@@ -199,9 +209,9 @@ func (before nativeRepairPartialFiles) compare(after nativeRepairPartialFiles, o
 		}
 	}
 	if len(different) != 0 {
-		return fmt.Sprintf("The current %s differ from the original repair evidence.", strings.Join(different, ", "))
+		return fmt.Sprintf("The current %s differ from the original repair evidence.", strings.Join(different, ", ")), false
 	}
-	return "Both observations matched the registered file list to the signed archive and confirmed the original payload generations, ancestry, attributes and maintainer script contents."
+	return "Both observations matched the registered file list to the signed archive and confirmed the original payload generations, ancestry, attributes and maintainer script contents.", true
 }
 
 type nativeRepairPartialWitness struct {
@@ -297,7 +307,7 @@ func classifyNativeRepairPartial(digest string, execution nativeRepairExecution,
 		return empty, errors.New("partial native repair lacks its original manager lineage")
 	}
 	armedSHA, ackSHA := apkTransitionDigest(w.armedRaw), apkTransitionDigest(w.ackRaw)
-	if w.ack.Schema != "syswarden-native-repair-acknowledgment/v1" || w.ack.ExecutionSHA256 != digest || w.ack.Sequence != 1 ||
+	if w.ack.Schema != "syswarden-native-repair-acknowledgment/v1" || w.ack.ExecutionSHA256 != digest || w.ack.Sequence != 1 || w.ack.Receipt != nil ||
 		w.ack.Phase != "pre-remove" || w.ack.ArmedSHA256 != armedSHA || w.ack.PreviousSHA256 != armedSHA ||
 		w.ack.Native != native || w.ack.Helper.PID <= 1 || w.ack.Helper.PID == native.PID || w.ack.Helper.PID == w.armed.Coordinator.PID ||
 		w.ack.Helper.ParentPID != native.PID || w.ack.Helper.Start < native.Start || w.ack.Helper.Executable != w.armed.Helper {
@@ -305,7 +315,7 @@ func classifyNativeRepairPartial(digest string, execution nativeRepairExecution,
 	}
 	outputSHA := apkTransitionDigest(w.output)
 	if w.failure.Schema != "syswarden-native-repair-result/v1" || w.failure.ExecutionSHA256 != digest || w.failure.Native != native ||
-		w.failure.Completed || w.failure.ExitCode != -1 || w.failure.LastAckSHA256 != ackSHA || len(w.output) == 0 || w.failure.OutputSHA256 != outputSHA {
+		w.failure.Receipt != nil || w.failure.Completed || w.failure.ExitCode != -1 || w.failure.LastAckSHA256 != ackSHA || len(w.output) == 0 || w.failure.OutputSHA256 != outputSHA {
 		return empty, errors.New("partial native repair lacks the recorded failed manager result")
 	}
 	return nativeRepairPartialDiagnostic{ExecutionSHA256: digest, Registration: registration, ArchiveSHA256: execution.Source.Origin.Artifact.Artifact.SHA256,

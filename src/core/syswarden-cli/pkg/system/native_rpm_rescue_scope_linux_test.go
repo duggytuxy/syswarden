@@ -30,6 +30,83 @@ func rpmRescueTestScope(t *testing.T) rpmRescuePreparation {
 	}
 }
 
+func TestFullRPMRescueRequiresItsOwnControlledProfile(t *testing.T) {
+	original := rpmRescueTestScope(t)
+	controlled := original
+	controlled.ControllerSHA256 = strings.Repeat("b", 64)
+	controlled.ColdProtectionSHA256 = strings.Repeat("c", 64)
+	controlled.BackupParent = &rpmRescueBackupReview{Action: rpmRescueCreateParent, ParentSHA256: strings.Repeat("d", 64), DefaultLabel: "system_u:object_r:var_t:s0"}
+	for _, tc := range []struct {
+		source, candidate, schema string
+		controller, admitted      bool
+	}{
+		{baseNativePackageName, baseNativePackageName, "v2", false, true},
+		{baseNativePackageName, baseNativePackageName, "v4", true, true},
+		{compatibilityNativePackageName, compatibilityNativePackageName, "v5", true, true},
+		{compatibilityNativePackageName, compatibilityNativePackageName, "v4", true, false},
+		{compatibilityNativePackageName, compatibilityNativePackageName, "v2", false, false},
+		{compatibilityNativePackageName, compatibilityNativePackageName, "v5", false, false},
+		{baseNativePackageName, baseNativePackageName, "v5", true, false},
+		{compatibilityNativePackageName, baseNativePackageName, "v5", true, false},
+	} {
+		record := original
+		if tc.controller {
+			record = controlled
+		}
+		record.Schema = "syswarden-rpm-rescue-preparation/" + tc.schema
+		for i, artifact := range []*rpmRescueArtifact{&record.Native.Source, &record.Native.Candidate} {
+			name := []string{tc.source, tc.candidate}[i]
+			target, err := nativeUpdateTarget(artifact.Version, packageFormatRPM, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			artifact.Artifact.PackageName, artifact.Artifact.Filename = name, target.filename
+		}
+		wire, err := apkExecutionJSON(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = decodeRPMRescuePreparation(wire, apkTransitionDigest(wire))
+		if (err == nil) != tc.admitted {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
+func TestRPMRescueExactRepairRequiresDedicatedOrigin(t *testing.T) {
+	r := rpmRescueTestScope(t)
+	r.Native.Source = r.Native.Candidate
+	r.Schema = "syswarden-rpm-rescue-preparation/v6"
+	r.ControllerSHA256, r.ColdProtectionSHA256 = strings.Repeat("a", 64), strings.Repeat("b", 64)
+	r.BackupParent = &rpmRescueBackupReview{Action: rpmRescueCreateParent, ParentSHA256: strings.Repeat("c", 64), DefaultLabel: "system_u:object_r:var_t:s0"}
+	r.Repair = &rpmRescueRepairAuthority{OriginExecution: strings.Repeat("d", 64), OriginClosure: strings.Repeat("e", 64), OriginPreparation: strings.Repeat("f", 64), Original: r.Native.Source, Coordinator: r.Native.Candidate, CoordinatorCLI: r.Native.CandidateCLISHA256}
+	r.Native.RepairAuthoritySHA256, _ = nativeRPMStateDigest(r.Repair)
+	verify := func(record rpmRescuePreparation) error {
+		wire, err := apkExecutionJSON(record)
+		if err != nil {
+			return err
+		}
+		_, err = decodeRPMRescuePreparation(wire, apkTransitionDigest(wire))
+		return err
+	}
+	if err := verify(r); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*rpmRescuePreparation){
+		func(x *rpmRescuePreparation) { x.Schema = "syswarden-rpm-rescue-preparation/v4" },
+		func(x *rpmRescuePreparation) { x.Native.Candidate.Artifact.SHA256 = strings.Repeat("1", 64) },
+		func(x *rpmRescuePreparation) { x.Native.RepairAuthoritySHA256 = strings.Repeat("2", 64) },
+		func(x *rpmRescuePreparation) { x.ControllerSHA256 = "" },
+		func(x *rpmRescuePreparation) { x.Repair = nil },
+	} {
+		altered := r
+		change(&altered)
+		if verify(altered) == nil {
+			t.Fatal("unbound repair was accepted")
+		}
+	}
+}
+
 func TestRPMRescueScopeRequiresCompleteApprovedReview(t *testing.T) {
 	r := rpmRescueTestScope(t)
 	raw, err := apkExecutionJSON(r)

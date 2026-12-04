@@ -60,10 +60,10 @@ func nativeDebtUpdateGate(digest string) []byte {
 // records have no predecessor digest. The serialized phase names, original
 // helper processes and nondecreasing kernel start ticks can be checked offline.
 func verifyNativeDebtHandoff(root *os.Root, digest string, plan nativeDebtExecution, records map[string]string, phases []string, uid, gid uint32) error {
-	return verifyNativeDebtHandoffHelper(root, digest, plan, records, phases, uid, gid, nil)
+	return verifyNativeDebtHandoffHelper(root, digest, plan, records, phases, uid, gid, nil, plan.CandidateCLISHA256)
 }
 
-func verifyNativeDebtHandoffHelper(root *os.Root, digest string, plan nativeDebtExecution, records map[string]string, phases []string, uid, gid uint32, volume *rpmDebtHelperVolume) error {
+func verifyNativeDebtHandoffHelper(root *os.Root, digest string, plan nativeDebtExecution, records map[string]string, phases []string, uid, gid uint32, volume *rpmDebtHelperVolume, coordinatorSHA256 string) error {
 	read := func(name string, value any) error {
 		raw, err := nativeDebtRead(root, name, uid, gid)
 		if err != nil || nativeDebtDigest(raw) != records[name] {
@@ -86,8 +86,8 @@ func verifyNativeDebtHandoffHelper(root *os.Root, digest string, plan nativeDebt
 	if armed.Schema != schema || armed.ExecutionSHA256 != digest || armed.ApprovalSHA256 != records["execution-approval.json"] || armed.Coordinator.PID <= 1 || armed.Coordinator.ParentPID <= 0 || armed.Coordinator.ParentPID == armed.Coordinator.PID || armed.Coordinator.Start == 0 || !nativeDebtUpdateExecutable(armed.Coordinator.Executable) || armed.Helper.SHA256 != plan.CandidateCLISHA256 || !nativeRepairDebtFile(armed.Helper, 0700, 1) {
 		return errors.New("native update armed evidence differs from its approved execution")
 	}
-	if (plan.SourceExecutableFence != "" || volume != nil) && armed.Coordinator.Executable.SHA256 != plan.CandidateCLISHA256 {
-		return errors.New("native fenced update requires the candidate coordinator")
+	if (plan.SourceExecutableFence != "" || volume != nil) && armed.Coordinator.Executable.SHA256 != coordinatorSHA256 {
+		return errors.New("native update coordinator differs from its approved executable")
 	}
 	gate := nativeDebtUpdateGate(digest)
 	dispatcher := armed.Dispatcher

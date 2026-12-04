@@ -207,3 +207,23 @@ following recovery procedure. It applies to this fresh installation profile.
 4. Verify active product absence, the original shared APK hook directory,
    the retained TOML files and unrelated filtering after reload and reboot.
    The verified private recovery copy is separate from active state.
+
+
+### Historical erasure after loss of a shared directory
+
+When an older `apk del --purge` deregisters the package despite script
+errors, retain the stopped disk and both scripts' diagnostics. Verify the
+original shared hook directory from the pre-erasure checkpoint. A later
+object with the same inode number can be a regular file with a different
+filesystem generation. Recreating the directory at that path cannot restore
+the original object or its administrator hooks.
+
+Restore the verified pre-erasure checkpoint to a separate disk. Check the
+original hook directory and hook, native registration, package selection,
+third-party services and administrator inputs before choosing the next
+operation. Reconcile any operator changes made after that checkpoint. An
+observed two-boot rollback restored the pre-erasure state. Complete removal
+still requires its own successful native erase and independent checks after
+reboot. The current managed-hook path can preserve the original shared
+directory during purge when its transfer and the operator TOMLs were
+reviewed before erasure.

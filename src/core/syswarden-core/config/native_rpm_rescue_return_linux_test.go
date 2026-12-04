@@ -43,7 +43,7 @@ func signRPMDebtTestReturn(c *rpmDebtReturnClosure, o rpmDebtPreparation, p rpmD
 
 func TestRPMRescueReturnRequiresSignedDistinctBoots(t *testing.T) {
 	h := func(s string) string { return nativeDebtDigest([]byte(s)) }
-	plan := nativeDebtExecution{SourceArtifactSHA256: h("source"), CandidateArtifactSHA256: h("candidate"), CandidateCLISHA256: h("binary")}
+	plan := nativeDebtExecution{PackageName: "syswarden-base", SourceArtifactSHA256: h("source"), CandidateArtifactSHA256: h("candidate"), CandidateCLISHA256: h("binary")}
 	o, p, c, private := rpmDebtTestApproval(t, plan)
 	if err := o.validate(plan); err != nil {
 		t.Fatal(err)
@@ -90,6 +90,29 @@ func TestRPMRescueReturnRequiresSignedDistinctBoots(t *testing.T) {
 	modified.Request = strings.Replace(c.Request, parts[11], h("other nonce"), 1)
 	if modified.verifyController(o, p) == nil {
 		t.Fatal("stale signature accepted")
+	}
+}
+
+func TestFullRPMColdReturnMatchesBothSignedNames(t *testing.T) {
+	h := func(s string) string { return nativeDebtDigest([]byte(s)) }
+	plan := nativeDebtExecution{PackageName: "syswarden", SourceArtifactSHA256: h("source"), CandidateArtifactSHA256: h("candidate"), CandidateCLISHA256: h("binary")}
+	review, _, _, _ := rpmDebtTestApproval(t, plan)
+	review.Schema = "syswarden-rpm-rescue-preparation/v5"
+	for _, role := range []*rpmDebtArtifact{&review.Native.Source, &review.Native.Candidate} {
+		role.Artifact.PackageName = plan.PackageName
+		role.Artifact.Filename = strings.Replace(role.Artifact.Filename, "syswarden-base-", "syswarden-", 1)
+	}
+	if err := review.validate(plan); err != nil {
+		t.Fatal(err)
+	}
+	review.Schema = "syswarden-rpm-rescue-preparation/v4"
+	if review.validate(plan) == nil {
+		t.Fatal("base authority accepted a full package")
+	}
+	review.Schema = "syswarden-rpm-rescue-preparation/v5"
+	review.Native.Source.Artifact.PackageName = "syswarden-base"
+	if review.validate(plan) == nil {
+		t.Fatal("cold return accepted a substituted source")
 	}
 }
 

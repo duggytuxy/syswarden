@@ -101,7 +101,7 @@ func verifyRPMRescueReturn(ctx context.Context, ordinaryFile, ordinarySHA, execu
 	if err != nil || !validSHA256(ordinary.ControllerSHA256) {
 		return nil, errors.Join(errors.New("RPM rescue cold return requires the original controller"), err)
 	}
-	if err := verifyRPMRescueCoordinator(ctx, ordinary.Native.CandidateCLISHA256); err != nil {
+	if err := verifyRPMRescueCoordinator(ctx, ordinary.coordinator()); err != nil {
 		return nil, err
 	}
 	machine, err := captureRPMRescueMachine(false)
@@ -122,7 +122,7 @@ func verifyRPMRescueReturn(ctx context.Context, ordinaryFile, ordinarySHA, execu
 			return nil, err
 		}
 	}
-	d, err := openNativeUpdateDirectory(filepath.Join(nativeUpdateRoot, "execution-"+executionID))
+	d, archived, err := openRPMRescueReturnDirectory(ctx, executionID, ordinary.Repair)
 	if err != nil {
 		return nil, err
 	}
@@ -170,12 +170,12 @@ func verifyRPMRescueReturn(ctx context.Context, ordinaryFile, ordinarySHA, execu
 	defer func() { result = errors.Join(result, closeAPKExecutionDirectory(prep)) }()
 	raw, err = readAPKTransitionBytes(prep, "plan.json", 16<<20)
 	var plan nativeUpdatePreparation
-	if err != nil || apkTransitionDigest(raw) != execution.PreparationSHA256 || json.Unmarshal(raw, &plan) != nil {
+	if err != nil || apkTransitionDigest(raw) != execution.PreparationSHA256 || json.Unmarshal(raw, &plan) != nil || plan.RPMRepairAuthoritySHA256 != ordinary.Native.RepairAuthoritySHA256 {
 		return nil, errors.Join(errors.New("cold RPM preparation changed"), err)
 	}
 	var cold, closure string
-	req := NativeUpdateRequest{Mode: "inactive", SourceVersion: ordinary.Native.Source.Version, CandidateVersion: ordinary.Native.Candidate.Version, SourceBundle: filepath.Join(prepPath, "source"), CandidateBundle: filepath.Join(prepPath, "candidate")}
-	err = withRetainedRPMRescuePair(ctx, req, prepPath, func(p *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
+	req := NativeUpdateRequest{rpmRepair: ordinary.Repair, Mode: "inactive", SourceVersion: ordinary.Native.Source.Version, CandidateVersion: ordinary.Native.Candidate.Version, SourceBundle: filepath.Join(prepPath, "source"), CandidateBundle: filepath.Join(prepPath, "candidate")}
+	err = withRetainedRPMRescuePair(ctx, req, ordinary.Native.Source.Artifact.PackageName, prepPath, func(p *nativeUpdatePreparation, state *nativeRPMStateObservation, lease *nativeRPMConsumerCustody) error {
 		if p.Source.Artifact.SHA256 != ordinary.Native.Source.Artifact.SHA256 || p.Candidate.Artifact.SHA256 != pending.Candidate {
 			return errors.New("cold retained RPM pair differs")
 		}
@@ -230,6 +230,23 @@ func verifyRPMRescueReturn(ctx context.Context, ordinaryFile, ordinarySHA, execu
 	})
 	if err != nil {
 		return nil, err
+	}
+	if publish && ordinary.Repair != nil {
+		if !archived {
+			if err := archiveRPMRescueRepair(ctx, catalog, prep, d, executionID, closure); err != nil {
+				return nil, err
+			}
+		}
+		if err := errors.Join(prep.sync(), catalog.sync()); err != nil {
+			return nil, err
+		}
+		found, err := config.FindArchivedRPMRepair(ctx, executionID, ordinary.Repair.OriginExecution)
+		if err != nil || found != execution.PreparationSHA256 {
+			return nil, errors.Join(errors.New("closed RPM repair archive differs from the original preparation"), err)
+		}
+		if err := config.VerifyNativeUpdateDebt(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return &RPMRescueColdResult{Execution: executionID, PendingSHA256: pendingSHA, ColdProtectionSHA256: cold, ClosureSHA256: closure}, nil
 }

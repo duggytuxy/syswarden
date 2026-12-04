@@ -1037,9 +1037,25 @@ func removeOwnedGeneratedArtifactsForPackageRemovalAtUsing(
 	if _, err := removeExactLegacyBashCompletionAtUsing(parentPath, uid, gid, options); err != nil {
 		return err
 	}
-	directory, err := openWAFRsyslogDirectoryAt(parentPath, uid, gid)
+	directory, err := openWAFRsyslogDirectory(parentPath, uid, gid, false)
 	if err != nil {
 		return err
+	}
+	if directory == nil {
+		// The prior consumer may still hold a removed producer in memory.
+		// Check the public name again after the mandatory restart.
+		if err := activateRsyslog(false); err != nil {
+			return fmt.Errorf("restart rsyslog with an absent configuration directory: %w", err)
+		}
+		current, err := openWAFRsyslogDirectory(parentPath, uid, gid, false)
+		if err != nil {
+			return err
+		}
+		if current != nil {
+			_ = current.Close()
+			return fmt.Errorf("rsyslog configuration directory appeared during removal, retry with its current contents")
+		}
+		return nil
 	}
 	defer directory.Close()
 	if err := unix.Flock(int(directory.Fd()), unix.LOCK_EX); err != nil {

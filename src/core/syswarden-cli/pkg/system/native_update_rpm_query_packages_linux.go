@@ -71,13 +71,13 @@ func (s *nativeRPMQuerySource) retainPackages(ctx context.Context, requests []na
 	return s.retainPackageInputs(ctx, requests, keys, false)
 }
 
-// Only the non-authorizing base preflight may read external release bundles.
+// Only the non-authorizing RPM preflight may read external release bundles.
 // Review and execution always require their original retained journal inputs.
 func (s *nativeRPMQuerySource) retainPackageInputs(ctx context.Context, requests []nativeRPMQueryPackageRequest, keys map[string]ed25519.PublicKey, preflight bool) error {
 	if err := s.revalidate(ctx); err != nil {
 		return err
 	}
-	if len(requests) != 2 || len(s.packages) != 0 || requests[0].Expected.Version == requests[1].Expected.Version {
+	if len(requests) != 2 || len(s.packages) != 0 || (requests[0].Expected.Version == requests[1].Expected.Version) != s.exactRepair {
 		return errors.New("native package query requires distinct source and candidate artifacts for one identity")
 	}
 	sourceName, sourceErr := nativeRPMManifestPackageName("source", requests[0].Expected.Version, requests[0].Expected.Artifact)
@@ -85,11 +85,14 @@ func (s *nativeRPMQuerySource) retainPackageInputs(ctx context.Context, requests
 	if sourceErr != nil || candidateErr != nil || sourceName != candidateName {
 		return errors.Join(errors.New("native package query requires the same authenticated package identity"), sourceErr, candidateErr)
 	}
+	if s.exactRepair && (sourceName != baseNativePackageName || requests[0].Expected.Artifact != requests[1].Expected.Artifact || requests[0].Expected.ManifestSHA256 != requests[1].Expected.ManifestSHA256 || requests[0].Expected.SignatureSHA256 != requests[1].Expected.SignatureSHA256) {
+		return errors.New("RPM repair requires the same original signed archive")
+	}
 	for index, request := range requests {
 		want := request.Expected
 		target, err := nativeUpdateTarget(want.Version, packageFormatRPM, sourceName)
 		inJournal := strings.HasPrefix(request.Bundle, nativeUpdateRoot+"/")
-		if err != nil || preflight == inJournal || preflight && sourceName != baseNativePackageName ||
+		if err != nil || preflight == inJournal ||
 			!filepath.IsAbs(request.Bundle) || request.Bundle == "/" || request.Bundle == nativeUpdateRoot || filepath.Clean(request.Bundle) != request.Bundle || want.Artifact.Size <= 0 || want.Artifact.Size > nativeRPMQueryFileLimit || !validSHA256(want.ManifestSHA256) || !validSHA256(want.SignatureSHA256) || s.dirs[request.Bundle] != nil {
 			return errors.Join(errors.New("native package query input is outside retained update custody"), err)
 		}

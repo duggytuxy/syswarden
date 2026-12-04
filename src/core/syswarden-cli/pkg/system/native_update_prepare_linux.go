@@ -279,7 +279,7 @@ func validateNativeUpdatePair(plan *nativeUpdatePreparation) error {
 	if plan == nil || (plan.Schema != nativeUpdatePreparationV1 && plan.Schema != nativeUpdatePreparationV2) || (plan.Mode != "active" && plan.Mode != "inactive") || !validNativeProductPackageName(plan.PackageName) || (plan.Format != packageFormatDEB && plan.Format != packageFormatRPM) || !plan.RuntimeActivationPending {
 		return errors.New("native update preparation contract is incomplete")
 	}
-	if err := validateQualificationUpgrade(plan.Source.Version, plan.Candidate.Version); err != nil {
+	if err := validateNativeUpdatePairVersions(plan); err != nil {
 		return err
 	}
 	candidate := plan.Candidate.Archive

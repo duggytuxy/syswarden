@@ -30,7 +30,7 @@ func writeRPMRescueReview(cmd *cobra.Command, review *system.NativeUpdateReview,
 func newNativeRPMRescueCommand(prepareRPM rpmRescuePrepareFunc, verifyRPM rpmRescueVerifyFunc) *cobra.Command {
 	group := &cobra.Command{Use: "rpm-rescue", Short: "Review a stopped-target RPM rescue scope", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
 	var request system.NativeUpdateRequest
-	prepare := &cobra.Command{Use: "prepare", Short: "Print an ordinary-boot review of an inactive base RPM upgrade", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	prepare := &cobra.Command{Use: "prepare", Short: "Print an ordinary-boot review of an inactive SysWarden RPM upgrade", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := nativeUpdateSelectors(cmd); err != nil {
 			return err
 		}
@@ -44,9 +44,9 @@ func newNativeRPMRescueCommand(prepareRPM rpmRescuePrepareFunc, verifyRPM rpmRes
 		review, err := prepareRPM(cmd.Context(), request)
 		return writeRPMRescueReview(cmd, review, err)
 	}}
-	prepare.Flags().StringVar(&request.SourceBundle, "source-bundle", "", "protected signed bundle for the installed base RPM")
+	prepare.Flags().StringVar(&request.SourceBundle, "source-bundle", "", "protected signed bundle for the installed product RPM")
 	prepare.Flags().StringVar(&request.SourceVersion, "source-version", "", "exact installed source version")
-	prepare.Flags().StringVar(&request.CandidateBundle, "candidate-bundle", "", "protected signed bundle for the candidate base RPM")
+	prepare.Flags().StringVar(&request.CandidateBundle, "candidate-bundle", "", "protected signed bundle for the candidate product RPM")
 	prepare.Flags().StringVar(&request.CandidateVersion, "candidate-version", "", "exact candidate version")
 
 	var reviewPath, approval, sourceBundle, candidateBundle string
@@ -120,4 +120,30 @@ func newNativeRPMRescueReturnCommand(nft func(context.Context) (string, error)) 
 	cmd.Flags().StringVar(&pending, "pending-sha256", "", "independently retained stopped RPM receipt SHA-256")
 	cmd.Flags().BoolVar(&record, "record-closure", false, "Record the verified cold return and close this exact stopped RPM transaction")
 	return cmd
+}
+
+func newNativeRPMRepairPrepareCommand(nft func(context.Context) (string, error)) *cobra.Command {
+	var origin, source, candidate, coordinator, version string
+	command := &cobra.Command{Use: "prepare-repair", Short: "Review an exact reinstall of a cold-closed base RPM", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := nativeUpdateSelectors(cmd); err != nil {
+			return err
+		}
+		request := system.NativeUpdateRequest{Mode: "inactive", SourceBundle: source, CandidateBundle: candidate}
+		review, err := system.PrepareNativeRPMRescueRepair(cmd.Context(), request, origin, coordinator, version, nft)
+		return writeRPMRescueReview(cmd, review, err)
+	}}
+	for _, f := range []struct {
+		name, help string
+		value      *string
+	}{
+		{"origin-update", "exact execution digest of the installed cold-closed upgrade", &origin},
+		{"source-bundle", "original signed installed base RPM bundle", &source},
+		{"candidate-bundle", "separate protected copy of the exact signed original bundle", &candidate},
+		{"coordinator-bundle", "signed base RPM bundle supplying the rescue coordinator", &coordinator},
+		{"coordinator-version", "exact release of the separately verified coordinator", &version},
+	} {
+		command.Flags().StringVar(f.value, f.name, "", f.help)
+		_ = command.MarkFlagRequired(f.name)
+	}
+	return command
 }

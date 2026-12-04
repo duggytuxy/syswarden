@@ -431,6 +431,14 @@ func openWAFRsyslogDirectoryAt(
 	parentPath string,
 	expectedUID, expectedGID uint32,
 ) (*os.File, error) {
+	return openWAFRsyslogDirectory(parentPath, expectedUID, expectedGID, true)
+}
+
+// A lookup without creation returns nil only for an absent child of the
+// validated parent. A missing, symlinked or untrusted parent still fails.
+func openWAFRsyslogDirectory(
+	parentPath string, expectedUID, expectedGID uint32, create bool,
+) (*os.File, error) {
 	parentFD, err := unix.Open(
 		parentPath,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC,
@@ -455,12 +463,12 @@ func openWAFRsyslogDirectoryAt(
 	}
 
 	created := false
-	if err := unix.Mkdirat(parentFD, wafRsyslogDirectoryName, 0750); err != nil {
-		if !errors.Is(err, unix.EEXIST) {
+	if create {
+		err := unix.Mkdirat(parentFD, wafRsyslogDirectoryName, 0750)
+		if err != nil && !errors.Is(err, unix.EEXIST) {
 			return nil, fmt.Errorf("create anchored rsyslog directory: %w", err)
 		}
-	} else {
-		created = true
+		created = err == nil
 	}
 
 	directoryFD, err := unix.Openat(
@@ -469,6 +477,9 @@ func openWAFRsyslogDirectoryAt(
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC,
 		0,
 	)
+	if !create && errors.Is(err, unix.ENOENT) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open anchored rsyslog directory without following symlinks: %w", err)
 	}

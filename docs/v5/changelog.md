@@ -4,6 +4,13 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- The Debian repair diagnostic recognizes the dispatcher left by an interrupted
+  first pre-remove callback. Two matching file observations identify the
+  signed origin to review when restoring a healthy checkpoint. Refs #422.
+- During package removal, preserve the absence of `/etc/rsyslog.d` and the
+  contents of an existing administrator directory. If the directory appears
+  during the rsyslog restart, stop and inspect its contents on retry. Refs #422.
+
 - Resume an interrupted V3 SSH restoration across a controlled reboot when
   the administrator recorded a witness while the original SSH service was
   still running. After reboot, review and approve the new service before
@@ -145,7 +152,12 @@ the published stable version or grant migration or merge approval.
 - Develop separately reviewed native payload updates that preserve original
   protection and keep candidate runtime activation pending. Online RPM execution
   remains blocked. The separate [AlmaLinux rescue procedure](NATIVE_PAYLOAD_UPDATE.md#read-only-preparation-for-a-stopped-target-rpm-upgrade)
-  covers the cooperative, inactive base package on a stopped local QEMU target.
+  covers increasing-version upgrades of either inactive cooperative RPM on a
+  stopped local QEMU target. An [exact base RPM repair](NATIVE_PAYLOAD_UPDATE.md#same-version-rpm-reinstall)
+  uses its cold-closed upgrade origin, the original signed archive and a
+  separately authenticated coordinator. Both paths require independent approvals
+  of the ordinary review and the stopped execution scope, followed by a cold
+  return before closure.
 - Add a separately reviewed exact DEB reinstall and no-replay recovery controller
   for an intact installation with positively closed signed update provenance.
   Keep preparation, execution and recovery approvals distinct, preserve existing

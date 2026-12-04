@@ -3898,7 +3898,7 @@
     "path": "syswarden update native",
     "use": "native",
     "short": "Review a source-bound native payload update",
-    "long": "Authenticate the installed source and candidate archives for a separately approved DEB transaction. Preserve administrator configuration and the original running protection. Candidate runtime activation requires a later explicit configuration review. For a cooperative syswarden-base RPM, prepare checks the pair against the installed state and reports the first unmet prerequisite. Online RPM execution is blocked. For an inactive cooperative base package on a stopped local QEMU target, see rpm-rescue --help.",
+    "long": "Authenticate the installed source and candidate archives for a separately approved DEB transaction. Preserve administrator configuration and the original running protection. Candidate runtime activation requires a later explicit configuration review. For a cooperative syswarden-base RPM, prepare checks the pair against the installed state and reports the first unmet prerequisite. Online RPM execution is blocked. On a local QEMU target, rpm-rescue handles stopped upgrades of either inactive cooperative RPM and an exact reinstall of a base RPM from a cold-closed upgrade. See rpm-rescue --help.",
     "flags": [
       {
         "name": "config",
@@ -4167,13 +4167,13 @@
   {
     "path": "syswarden update native rpm-rescue prepare",
     "use": "prepare",
-    "short": "Print an ordinary-boot review of an inactive base RPM upgrade",
+    "short": "Print an ordinary-boot review of an inactive SysWarden RPM upgrade",
     "flags": [
       {
         "name": "candidate-bundle",
         "type": "string",
         "default": "",
-        "usage": "protected signed bundle for the candidate base RPM"
+        "usage": "protected signed bundle for the candidate product RPM"
       },
       {
         "name": "candidate-version",
@@ -4200,7 +4200,7 @@
         "name": "source-bundle",
         "type": "string",
         "default": "",
-        "usage": "protected signed bundle for the installed base RPM"
+        "usage": "protected signed bundle for the installed product RPM"
       },
       {
         "name": "source-version",
@@ -4215,6 +4215,65 @@
       "2": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare\"",
       "3": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare\"",
       "4": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare\""
+    }
+  },
+  {
+    "path": "syswarden update native rpm-rescue prepare-repair",
+    "use": "prepare-repair",
+    "short": "Review an exact reinstall of a cold-closed base RPM",
+    "flags": [
+      {
+        "name": "candidate-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "separate protected copy of the exact signed original bundle"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "coordinator-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "signed base RPM bundle supplying the rescue coordinator"
+      },
+      {
+        "name": "coordinator-version",
+        "type": "string",
+        "default": "",
+        "usage": "exact release of the separately verified coordinator"
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for prepare-repair"
+      },
+      {
+        "name": "origin-update",
+        "type": "string",
+        "default": "",
+        "usage": "exact execution digest of the installed cold-closed upgrade"
+      },
+      {
+        "name": "source-bundle",
+        "type": "string",
+        "default": "",
+        "usage": "original signed installed base RPM bundle"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare-repair\"",
+      "2": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare-repair\"",
+      "3": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare-repair\"",
+      "4": "unknown command \"arg-1\" for \"syswarden update native rpm-rescue prepare-repair\""
     }
   },
   {
