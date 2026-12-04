@@ -416,15 +416,23 @@ func attestDebPreparedName(state *pinnedServiceDirectory, name string, marker *o
 }
 
 func debPreparedRetention(configuration, records string) (string, error) {
-	plan, err := inspectOperatorConfigurationRetentionInventory(configuration, false)
-	if err != nil || len(plan.Files) == 0 {
+	decisions, err := readOperatorConfigurationDecisions(records)
+	if err != nil {
+		return "", err
+	}
+	plan, err := inspectOperatorConfigurationRetentionInventory(configuration, false, decisions.userOverrides...)
+	if err != nil || len(plan.Files) == 0 && plan.RetainedFreshTemplate == nil {
 		return "", err
 	}
 	digest, err := OperatorConfigurationRetentionPlanSHA256(plan)
 	if err != nil {
 		return "", err
 	}
-	_, err = readOperatorRetentionDecision(records, digest+".retention")
+	if plan.RetainedFreshTemplate == nil {
+		_, err = readOperatorRetentionDecision(records, digest+".retention")
+	} else {
+		_, err = persistedFreshTemplatePlan(records, digest)
+	}
 	if err != nil {
 		return "", fmt.Errorf("managed firewall writers are quiescent. Owned cron, firewall rules, integration, service files, generated state and native package removal are pending. Review 'sudo syswarden recover-removal --retain-operator-config' and approve the exact inventory before retrying the native removal: %w", err)
 	}

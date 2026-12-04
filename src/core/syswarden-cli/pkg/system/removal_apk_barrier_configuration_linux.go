@@ -14,6 +14,10 @@ func apkBarrierOperatorDecisions() (OperatorConfigurationRetentionPlan, string, 
 	previous := make(map[string][]string)
 	records, err := readOperatorConfigurationDecisionsWith(operatorRetentionRecordsPath, func(name string, plan OperatorConfigurationRetentionPlan) {
 		digest := strings.TrimSuffix(name, ".retention")
+		if template := plan.RetainedFreshTemplate; template != nil {
+			previous[retainedMigrationUserPath] = append(previous[retainedMigrationUserPath], digest)
+			return
+		}
 		for _, f := range plan.Files {
 			previous[f.Path] = append(previous[f.Path], digest)
 		}
@@ -30,6 +34,12 @@ func apkBarrierOperatorDecisions() (OperatorConfigurationRetentionPlan, string, 
 		return empty, "", nil, err
 	}
 	var decisions []string
+	if template := current.RetainedFreshTemplate; template != nil {
+		if !records.keepsFreshTemplate(*template) {
+			return empty, "", nil, errors.New("APK residual fresh user template requires its exact preservation decision")
+		}
+		decisions = append(decisions, previous[retainedMigrationUserPath]...)
+	}
 	for _, file := range current.Files {
 		receipts := previous[file.Path]
 		if len(receipts) == 0 {
@@ -70,6 +80,12 @@ func apkBarrierResidualLayout(saved []apkTransitionHostEntry, approved OperatorC
 		default:
 			return nil, errors.New("APK approved file escaped the supported configuration layout")
 		}
+	}
+	if approved.RetainedFreshTemplate != nil {
+		if !optional[modules.path] {
+			return nil, errors.New("APK retained fresh user template lacks its closed original directory")
+		}
+		modules.entries = append(modules.entries, filepath.Base(retainedMigrationUserPath))
 	}
 	if optional[modules.path] {
 		cfg.entries = append(cfg.entries, "modules")

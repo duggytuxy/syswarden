@@ -44,7 +44,7 @@ func RemovePristineDefaultConfigurationForRemoval() error {
 	if err != nil {
 		return err
 	}
-	return retirePristineDefaultConfigurationWithRetention("/etc/syswarden/config", check, retained.paths, retained.coreProfiles...)
+	return retirePristineDefaultConfigurationWithDecisions("/etc/syswarden/config", check, retained)
 }
 
 func retirePristineDefaultConfiguration(directory string, guard func() error) error {
@@ -52,6 +52,10 @@ func retirePristineDefaultConfiguration(directory string, guard func() error) er
 }
 
 func retirePristineDefaultConfigurationWithRetention(directory string, guard func() error, retained map[string]bool, approvedProfiles ...LegacyLogRetentionFile) error {
+	return retirePristineDefaultConfigurationWithDecisions(directory, guard, operatorConfigurationDecisions{paths: retained, coreProfiles: approvedProfiles, legacyUser: retained[retainedMigrationUserPath]})
+}
+
+func retirePristineDefaultConfigurationWithDecisions(directory string, guard func() error, retained operatorConfigurationDecisions) error {
 	if guard == nil {
 		return fmt.Errorf("default configuration retirement requires a complete removal guard")
 	}
@@ -78,14 +82,14 @@ func retirePristineDefaultConfigurationWithRetention(directory string, guard fun
 	}
 	var exact []candidate
 	var profile *retainedMigrationProfile
-	var masterUserScope string
+	var masterUserScope, masterFingerprint string
 	defer func() {
 		for _, item := range exact {
 			_ = item.original.Close()
 		}
 	}()
 	for _, relative := range paths {
-		if retained["/etc/syswarden/config/"+filepath.ToSlash(relative)] {
+		if retained.paths["/etc/syswarden/config/"+filepath.ToSlash(relative)] {
 			continue
 		}
 		path := filepath.Join(directory, relative)
@@ -114,11 +118,14 @@ func retirePristineDefaultConfigurationWithRetention(directory string, guard fun
 				exact = append(exact, candidate{relative, string(content), original, marked})
 				if relative == "config.toml" && marked && config.DeclaresMigrationDefaults(content) {
 					_, _, masterUserScope, readErr = config.GeneratedMigrationOriginGeneration(parent.root, original, relative, sha256.Sum256(content))
-					if readErr == nil {
-						readErr = verifyMigrationUserBeforeMaster(directory, masterUserScope, retained)
+					if readErr == nil && retained.paths[retainedMigrationUserPath] && !retained.legacyUser && config.MigrationScopePreservesUser(masterUserScope) {
+						masterFingerprint, readErr = config.RetainedUserMasterFingerprint(parent.root, original, sha256.Sum256(content), masterUserScope)
 					}
 					if readErr == nil {
-						profile, readErr = pinRetainedMigrationProfile(directory, content, retained, approvedProfiles)
+						readErr = verifyMigrationUserBeforeMaster(directory, masterUserScope, masterFingerprint, retained)
+					}
+					if readErr == nil {
+						profile, readErr = pinRetainedMigrationProfile(directory, content, retained.paths, retained.coreProfiles)
 					}
 					if profile != nil {
 						defer profile.close()
@@ -155,7 +162,18 @@ func retirePristineDefaultConfigurationWithRetention(directory string, guard fun
 		var checkProfile func() error
 		if item.relative == "config.toml" && (profile != nil || config.MigrationScopePreservesUser(masterUserScope)) {
 			checkProfile = func() error {
-				if err := verifyMigrationUserBeforeMaster(directory, masterUserScope, retained); err != nil {
+				digest := sha256.Sum256([]byte(item.content))
+				_, proven, scope, err := config.GeneratedMigrationOriginGeneration(parent.root, item.original, item.relative, digest)
+				if err != nil || !proven || scope != masterUserScope {
+					return fmt.Errorf("migration master origin changed during retirement")
+				}
+				if masterFingerprint != "" {
+					current, err := config.RetainedUserMasterFingerprint(parent.root, item.original, digest, scope)
+					if err != nil || current != masterFingerprint {
+						return fmt.Errorf("migration master no longer matches the original fresh template decision")
+					}
+				}
+				if err := verifyMigrationUserBeforeMaster(directory, masterUserScope, masterFingerprint, retained); err != nil {
 					return err
 				}
 				if profile != nil {

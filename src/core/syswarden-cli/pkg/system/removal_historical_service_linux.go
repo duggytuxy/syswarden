@@ -91,3 +91,12 @@ func selectedOpenRCRemovalContent(path string, expectedUID, expectedGID uint32) 
 	}
 	return selectExactRemovalServiceContent(path, current, historical, []os.FileMode{0755}, expectedUID, expectedGID)
 }
+
+// Historical service bytes establish what OpenRC will execute. They do not
+// prove who installed a definition with a mandatory logging dependency.
+func requireOpenRCServiceRemovalOrigin(core, firewall string) error {
+	if core == historicalV4104OpenRCCoreService || firewall == historicalV4104OpenRCFirewallService {
+		return errors.New("preserving the historical OpenRC service definition and its required rsyslog dependency: complete removal requires independent creation or administrator retention evidence")
+	}
+	return nil
+}

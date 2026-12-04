@@ -157,7 +157,7 @@ func (p debHistoryPlan) completedRetention(archive *pinnedServiceDirectory, reco
 	}
 	var complete bool
 	_, err := readOperatorConfigurationDecisionsWith(records, func(_ string, d OperatorConfigurationRetentionPlan) {
-		if len(d.Files) != 2 {
+		if d.RetainedFreshTemplate != nil || len(d.Files) != 2 {
 			return
 		}
 		for n, i := range []int{2, 3} {

@@ -17,7 +17,7 @@ var errRetiredMigrationMaster = errors.New("the user override has no named migra
 
 const retainedMigrationUserPath = "/etc/syswarden/config/modules/99-user.toml"
 
-func readMigrationMasterUserScope(modules *pinnedServiceDirectory) (string, bool, error) {
+func readMigrationMasterUserScope(modules *pinnedServiceDirectory, witness *string) (string, bool, error) {
 	dir := filepath.Dir(modules.file.Name())
 	masterParent, err := openExistingPinnedServiceDirectory(dir)
 	if err != nil {
@@ -52,6 +52,12 @@ func readMigrationMasterUserScope(modules *pinnedServiceDirectory) (string, bool
 	if (present || config.DeclaresMigrationDefaults(data)) && !proven {
 		return "", false, fmt.Errorf("migration master lacks original creation authority")
 	}
+	if witness != nil && proven && config.MigrationScopePreservesUser(scope) {
+		*witness, err = config.RetainedUserMasterFingerprint(masterParent.root, master, sha256.Sum256(data), scope)
+		if err != nil {
+			return "", false, err
+		}
+	}
 	after, err := masterParent.root.Lstat("config.toml")
 	initial, firstErr := exactRemovalArtifactIdentity(before)
 	final, lastErr := exactRemovalArtifactIdentity(after)
@@ -67,7 +73,7 @@ func migrationUserRetirementAuthority(parent *pinnedServiceDirectory, file *os.F
 	if !proven && !config.DeclaresGeneratedUserTemplate(data) {
 		return false, present, nil
 	}
-	scope, bound, err := readMigrationMasterUserScope(parent)
+	scope, bound, err := readMigrationMasterUserScope(parent, nil)
 	if err != nil {
 		return false, present, err
 	}
@@ -89,12 +95,12 @@ func migrationUserRetirementAuthority(parent *pinnedServiceDirectory, file *os.F
 
 // A master's preservation witness is needed to review an already existing
 // override. Keep the master until the operator has approved that original file.
-func verifyMigrationUserBeforeMaster(directory, scope string, retained map[string]bool) error {
+func verifyMigrationUserBeforeMaster(directory, scope, masterFingerprint string, retained operatorConfigurationDecisions) error {
 	if !config.MigrationScopePreservesUser(scope) {
 		return nil
 	}
-	if !retained[retainedMigrationUserPath] {
-		return fmt.Errorf("preserve migrated master until the original user override is approved with syswarden recover-removal --retain-operator-config")
+	if !retained.paths[retainedMigrationUserPath] {
+		return fmt.Errorf("preserve the migrated master and its original user file; review their retention with syswarden recover-removal --retain-operator-config")
 	}
 	parent, err := openExistingPinnedServiceDirectory(filepath.Join(directory, "modules"))
 	if err != nil {
@@ -118,11 +124,109 @@ func verifyMigrationUserBeforeMaster(directory, scope string, retained map[strin
 	if err != nil || !config.MigrationScopeMatchesUser(scope, actual) {
 		return fmt.Errorf("preserved user override changed before retirement of its master")
 	}
+	if !retained.legacyUser {
+		fileState, err := retainedUserFileState(info, content)
+		if err != nil {
+			return err
+		}
+		present, proven, generation, err := config.GeneratedMigrationOriginGeneration(parent.root, file, "modules/99-user.toml", sha256.Sum256(content))
+		fileState.CreationProvenance = true
+		expected := RetainedFreshTemplateOrigin{File: fileState, UserFingerprint: actual, MasterFingerprint: masterFingerprint}
+		if err != nil || !present || !proven || generation != "" || !retained.keepsFreshTemplate(expected) {
+			return fmt.Errorf("preserve the migrated master until the original fresh user template and both origin fingerprints match the reviewed retention decision")
+		}
+	}
 	after, err := parent.root.Lstat("99-user.toml")
 	initial, firstErr := exactRemovalArtifactIdentity(info)
 	final, lastErr := exactRemovalArtifactIdentity(after)
 	if err != nil || firstErr != nil || lastErr != nil || initial != final {
 		return fmt.Errorf("preserved user override changed during its final identity check")
+	}
+	return nil
+}
+
+// inspectRetainedFreshTemplate identifies only the unchanged current template
+// preserved across a migration. A positive read grants retention at this path.
+func inspectRetainedFreshTemplate(parent *pinnedServiceDirectory, content []byte, item LegacyLogRetentionFile, models []string) (*RetainedFreshTemplateOrigin, error) {
+	if len(models) == 0 || string(content) != models[0] {
+		return nil, nil
+	}
+	file, err := parent.root.OpenFile("99-user.toml", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	observed, err := retainedUserFileState(info, content)
+	if err != nil || observed != item {
+		return nil, fmt.Errorf("user template changed before its origin review")
+	}
+	digest := sha256.Sum256(content)
+	present, proven, generation, err := config.GeneratedMigrationOriginGeneration(parent.root, file, "modules/99-user.toml", digest)
+	if err != nil || !present || !proven || generation != "" {
+		return nil, err
+	}
+	var masterFingerprint string
+	scope, bound, err := readMigrationMasterUserScope(parent, &masterFingerprint)
+	if err != nil || !bound || !config.MigrationScopePreservesUser(scope) {
+		return nil, err
+	}
+	fingerprint, err := config.MigrationUserFingerprint(parent.root, file, digest)
+	if err != nil || !config.MigrationScopeMatchesUser(scope, fingerprint) {
+		return nil, fmt.Errorf("fresh user template differs from its migration master's original witness")
+	}
+	current, err := parent.root.Lstat("99-user.toml")
+	if err != nil {
+		return nil, err
+	}
+	confirmed, err := retainedUserFileState(current, content)
+	if err != nil || confirmed != item {
+		return nil, fmt.Errorf("user template changed while verifying its retained origin")
+	}
+	item.CreationProvenance = true
+	return &RetainedFreshTemplateOrigin{File: item, UserFingerprint: fingerprint, MasterFingerprint: masterFingerprint}, nil
+}
+
+func retainedUserFileState(info os.FileInfo, content []byte) (LegacyLogRetentionFile, error) {
+	id, err := exactRemovalArtifactIdentity(info)
+	if err != nil {
+		return LegacyLogRetentionFile{}, err
+	}
+	return LegacyLogRetentionFile{Path: retainedMigrationUserPath, Identity: legacyLogPlanIdentity(id), Size: id.size, Modified: id.mtime, Changed: id.ctime, SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}, nil
+}
+
+// The master may be retired only after publishing the companion decision.
+// Its historical fingerprint comes from that decision. The named user file
+// must still authenticate its own original generation and exact content.
+func verifyFreshTemplateAfterMaster(parent *pinnedServiceDirectory, content []byte, expected RetainedFreshTemplateOrigin, models []string) error {
+	if len(models) == 0 || string(content) != models[0] {
+		return fmt.Errorf("reviewed fresh user template changed after retirement of its master")
+	}
+	file, err := parent.root.OpenFile("99-user.toml", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	state, err := retainedUserFileState(info, content)
+	state.CreationProvenance = true
+	if err != nil || state != expected.File {
+		return fmt.Errorf("reviewed fresh user template lost its original file")
+	}
+	digest := sha256.Sum256(content)
+	present, proven, generation, err := config.GeneratedMigrationOriginGeneration(parent.root, file, "modules/99-user.toml", digest)
+	if err != nil || !present || !proven || generation != "" {
+		return fmt.Errorf("reviewed fresh user template no longer authenticates its creation")
+	}
+	fingerprint, err := config.MigrationUserFingerprint(parent.root, file, digest)
+	if err != nil || fingerprint != expected.UserFingerprint {
+		return fmt.Errorf("reviewed fresh user template differs from its retained fingerprint")
 	}
 	return nil
 }

@@ -16,7 +16,7 @@ func nativeRemovalOperatorAdmissionAt(configuration, records string) error {
 	return nativeRemovalOperatorAdmissionUsing(configuration, records, inspectOperatorConfigurationRetentionInventory)
 }
 
-func nativeRemovalOperatorAdmissionUsing(configuration, records string, inspect func(string, bool, ...LegacyLogRetentionFile) (OperatorConfigurationRetentionPlan, error)) error {
+func nativeRemovalOperatorAdmissionUsing(configuration, records string, inspect func(string, bool, ...reviewedUserOverride) (OperatorConfigurationRetentionPlan, error)) error {
 	uid, gid, err := nativeRemovalEffectiveIDs()
 	if err != nil {
 		return err
@@ -50,6 +50,9 @@ func nativeRemovalOperatorAdmissionUsing(configuration, records string, inspect 
 		if err != nil {
 			return err
 		}
+	}
+	if origin := plan.RetainedFreshTemplate; origin != nil && !decisions.legacyUser && !decisions.keepsFreshTemplate(*origin) {
+		return fmt.Errorf("preserve the original fresh user template and its migration master; review their retention with syswarden recover-removal --retain-operator-config")
 	}
 	for _, file := range plan.Files {
 		if !isRetainedOperatorConfiguration(file.Path, decisions.paths) {

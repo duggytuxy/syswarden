@@ -685,10 +685,10 @@ before the reinstall, the operator can evaluate recovery outside SysWarden.
 4. Obtain fresh operator approval to return the validated copy to service.
    Keep the original interrupted instance isolated and retain its evidence.
 
-Without a verified pretransaction restore point, keep the interrupted disk
-offline. A clean replacement can restore service under a new installation
-and fresh activation approval. The original repair remains open on the
-preserved disk.
+For this first-callback interruption, when a verified pretransaction restore
+point is unavailable, the supported recovery uses a clean replacement disk.
+Keep the interrupted disk offline with its original journals. Enroll and
+activate the replacement separately.
 
 1. Inventory administrator inputs, their effective values and any changes
    made since the original approval. Record other package registrations,
@@ -707,8 +707,10 @@ preserved disk.
    compare effective settings through the installed CLI. Schema and list
    selector versions can affect the meaning of unchanged values. Preserve
    any differences for explicit operator review.
-4. Review the new target's activation plan and candidate Core. Apply only
-   its freshly approved digest. Reboot the replacement, verify package
-   state, configuration and running services, and repeat independent access
-   and filtering checks. Obtain separate authorization for cutover. Retain
-   the source disk, transaction journals and activation receipts together.
+4. Review the replacement's activation plan and candidate Core, then approve
+   the digest on the running target. If a reboot changes the plan before
+   application, review and approve the new digest. Reboot after activation.
+   Verify package state, configuration and running services, then repeat
+   independent access and filtering checks. Obtain separate authorization for
+   cutover. Retain the source disk, transaction journals and activation
+   receipts together.

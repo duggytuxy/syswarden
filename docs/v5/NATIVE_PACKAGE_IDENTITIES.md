@@ -619,7 +619,8 @@ settings that were present on the active host.
 In particular, v4.10.4 can record Standard in `network.blocklists.list_choice`
 even when the flat input omits the selector. A fresh draft from that flat
 input can select No lists. For a confirmed historical Standard selection,
-set the following pair together in the effective network table on the **new**
+set the selector in a reviewed working copy of the input before migration.
+Verify the following two values in the resulting network table on the new
 root. Resolve other historical selections using the [feed migration
 reference](FEED_SOURCES.md).
 
@@ -637,6 +638,10 @@ administrator's normal SSH access and the same checks after reboot before
 switching workloads. An isolated lab install activated with No lists does not
 establish the Standard result. The source disk and its native removal debt
 must be tracked independently of the replacement.
+
+If a verified checkpoint of the same machine predates installation of
+4.10.4, follow the [OpenRC restoration procedure](OPENRC_NFTABLES_OBSERVATION.md#preserving-the-historical-openrc-logging-dependency)
+to retain administrator definitions and their required logging dependency.
 
 ## Signed identity and installed ownership
 

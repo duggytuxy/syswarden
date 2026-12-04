@@ -312,7 +312,23 @@ directly inside the `modules` directory. Exact pristine generated defaults are
 excluded. Links, executable files, unknown entries and invalid TOML are refused.
 The output contains paths, metadata and hashes, without configuration contents.
 
-After confirming that every listed file is administrator configuration to keep,
+When `config migrate` preserves an original empty `99-user.toml` created
+by `EnsureDefaults`, the review can identify it separately under
+`retained_fresh_template`. Check the listed administrator files, the
+template's original inode and content digest, and the fingerprints of its
+creation and of the migration master. Approval keeps that template at its
+original path. It authorizes retirement of the verified master while those
+witnesses still match. A separate decision is required to move the template
+to private recovery storage. Include it in the removal inventory until then.
+
+The administrator files use the existing private v1 decision. A separate
+record under `/var/backups/syswarden-retired-v1/preserved-fresh-user-template`
+keeps the approved template evidence after the master retires. Preserve both
+records. An interruption between their publication can be retried with the
+same digest after reviewing the state. Existing explicit decisions for this
+path retain their original meaning.
+
+After confirming the administrator files and any separately displayed template,
 apply the exact digest printed by inspection using the same flag with `--apply`
 and `--plan-sha256`. For standalone removal, repeat the original uninstall.
 For native removal, check whether the package manager still registers the

@@ -58,6 +58,10 @@ func runOperatorConfigurationRetention(cmd *cobra.Command, apply bool, digest st
 	if err != nil {
 		return err
 	}
+	return writeOperatorConfigurationRetention(cmd, plan, decision, apply, postErase)
+}
+
+func writeOperatorConfigurationRetention(cmd *cobra.Command, plan system.OperatorConfigurationRetentionPlan, decision string, apply, postErase bool) error {
 	wire, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
 		return err
@@ -69,14 +73,20 @@ func runOperatorConfigurationRetention(cmd *cobra.Command, apply bool, digest st
 	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n\nPlan SHA-256: %s\n", wire, actual); err != nil {
 		return err
 	}
-	if apply && postErase {
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Administrator configuration remains at its original paths. Private retention decision: %s\nThe APK registration was already absent. Remaining product artifacts require separate recovery.\n", decision)
-		return err
-	}
-	if apply {
+	switch {
+	case plan.RetainedFreshTemplate != nil && apply:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "The reviewed administrator files and the original empty SysWarden user template are preserved at their existing paths. Private template retention decision: %s\n", decision)
+	case plan.RetainedFreshTemplate != nil:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Review the administrator files and the separately identified original empty SysWarden template. This decision preserves them at their current paths. Its template evidence binds both the original file and its migration master. To approve this exact retention, run sudo syswarden recover-removal --retain-operator-config --apply --plan-sha256 %s\n", actual)
+	case apply && postErase:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Administrator configuration remains at its original paths. Private retention decision: %s\n", decision)
+	case apply:
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Administrator configuration remains unchanged at its original paths. Private retention decision: %s\nResume the original uninstall, remove or purge command. Later administrator edits remain protected; new unreviewed paths require a separate decision.\n", decision)
-		return err
+	default:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dry run only. Confirm that every listed file is administrator-owned configuration to preserve at its original path. This decision grants no deletion authority and publishes no file content. Apply this exact inventory with: sudo syswarden recover-removal --retain-operator-config --apply --plan-sha256 %s\n", actual)
 	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dry run only. Confirm that every listed file is administrator-owned configuration to preserve at its original path. This decision grants no deletion authority and publishes no file content. Apply this exact inventory with: sudo syswarden recover-removal --retain-operator-config --apply --plan-sha256 %s\n", actual)
+	if err == nil && apply && postErase {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "The APK registration was already absent. Remaining product artifacts require separate recovery.")
+	}
 	return err
 }

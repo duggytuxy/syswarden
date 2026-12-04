@@ -1718,3 +1718,49 @@ func TestActivateSystemdServicePreservesNonRestartingService(t *testing.T) {
 		t.Fatalf("unexpected calls: got %v, want %v", *calls, want)
 	}
 }
+
+func TestHistoricalOpenRCLoggingDependencySurvivesPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, previous, digest string
+	}{
+		{"syswarden-core", openRCCoreService, historicalV4104OpenRCCoreService, historicalV4104OpenRCCoreServiceSHA256},
+		{"syswarden-firewall", openRCFirewallService, historicalV4104OpenRCFirewallService, historicalV4104OpenRCFirewallServiceSHA256},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tc.name)
+			mustWriteFile(t, path, tc.previous)
+			mustChmodTestPath(t, path, 0755)
+			original, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := serviceArtifact{path: path, content: tc.current, mode: 0755,
+				historicalContent: tc.previous, historicalContentLength: len(tc.previous),
+				historicalContentSHA256: tc.digest, preserveHistoricalSHA256: tc.digest}
+			for range 2 {
+				change, err := publishMigratableServiceFile(a)
+				if err != nil || change.created || change.migration != nil {
+					t.Fatalf("historical definition publication changed state: %v", err)
+				}
+			}
+			current, err := os.Lstat(path)
+			if err != nil || !os.SameFile(original, current) {
+				t.Fatalf("original definition was replaced: %v", err)
+			}
+			if string(mustReadTestFile(t, path)) != tc.previous {
+				t.Fatal("historical dependency changed")
+			}
+			mustWriteFile(t, path, tc.previous+"#")
+			if _, err := publishMigratableServiceFile(a); err == nil {
+				t.Fatal("changed service definition accepted")
+			}
+		})
+	}
+	if requireOpenRCServiceRemovalOrigin(historicalV4104OpenRCCoreService, openRCFirewallService) == nil ||
+		requireOpenRCServiceRemovalOrigin(openRCCoreService, historicalV4104OpenRCFirewallService) == nil {
+		t.Fatal("historical definition was treated as product-owned")
+	}
+	if err := requireOpenRCServiceRemovalOrigin(openRCCoreService, openRCFirewallService); err != nil {
+		t.Fatal(err)
+	}
+}

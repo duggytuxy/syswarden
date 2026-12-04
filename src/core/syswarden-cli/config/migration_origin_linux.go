@@ -147,6 +147,20 @@ func MigrationUserFingerprint(root *os.Root, file *os.File, digest [sha256.Size]
 	return fmt.Sprintf("%x", sha256.Sum256(record)), nil
 }
 
+// RetainedUserMasterFingerprint identifies the authenticated creation record
+// of the master that preserved the exact user file. Callers verify its scope.
+func RetainedUserMasterFingerprint(root *os.Root, file *os.File, digest [sha256.Size]byte, scope string) (string, error) {
+	if !strings.HasPrefix(scope, retainedUserScope) || !validInitialMigrationUser(scope) {
+		return "", fmt.Errorf("invalid preserved user scope")
+	}
+	record, err := migrationOriginRecord(root, file, "config.toml", digest, true)
+	if err != nil {
+		return "", err
+	}
+	record = fmt.Appendf(record, "transaction=%s\n", scope)
+	return fmt.Sprintf("%x", sha256.Sum256(record)), nil
+}
+
 func observeMigrationUserScope(root *os.Root, before os.FileInfo, content []byte, generation string) (string, error) {
 	file, err := root.OpenFile(userModuleName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {

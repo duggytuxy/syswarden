@@ -1726,6 +1726,15 @@ func publishMigratableServiceFileUsing(
 	if err != nil {
 		return change, fmt.Errorf("refusing non-exact historical service file %s: %w", artifact.path, err)
 	}
+	// The v4.10.4 OpenRC definitions have the same executable interface
+	// and require rsyslog. Matching their bytes identifies behavior only.
+	if artifact.preserveHistoricalSHA256 != "" && selectedHistorical.contentSHA256 == artifact.preserveHistoricalSHA256 {
+		original, err := inspectSingleLinkExactServiceFile(directory, name, selectedHistorical.content, selectedHistoricalMode)
+		if err != nil || !os.SameFile(historicalIdentity, original) {
+			return change, errors.Join(errors.New("historical OpenRC definition changed during preservation"), err)
+		}
+		return change, nil
+	}
 	artifact.historicalContent = selectedHistorical.content
 	artifact.historicalContentLength = selectedHistorical.contentLength
 	artifact.historicalContentSHA256 = selectedHistorical.contentSHA256
@@ -1924,19 +1933,20 @@ func publishMigratableServiceEnablement(artifact serviceArtifact) (bool, error) 
 }
 
 type serviceArtifact struct {
-	path                    string
-	content                 string
-	target                  string
-	mode                    os.FileMode
-	legacyTargets           []string
-	attestedFilePath        string
-	attestedFileContent     string
-	attestedFileMode        os.FileMode
-	historicalContent       string
-	historicalContentLength int
-	historicalContentSHA256 string
-	historicalAlternates    []historicalServiceContent
-	historicalModes         []os.FileMode
+	path                     string
+	content                  string
+	target                   string
+	mode                     os.FileMode
+	legacyTargets            []string
+	attestedFilePath         string
+	attestedFileContent      string
+	attestedFileMode         os.FileMode
+	historicalContent        string
+	historicalContentLength  int
+	historicalContentSHA256  string
+	preserveHistoricalSHA256 string
+	historicalAlternates     []historicalServiceContent
+	historicalModes          []os.FileMode
 }
 
 type serviceArtifactChange struct {
@@ -2080,17 +2090,19 @@ func publishOpenRCServicesWithEnablement(enable bool) error {
 	return publishInstallationServiceArtifacts(enable, []serviceArtifact{
 		{
 			path: filepath.Join(serviceOpenRCUnitDir, "syswarden-core"), content: openRCCoreService, mode: 0755,
-			historicalContent:       historicalV4028OpenRCCoreService,
-			historicalContentLength: historicalV4028OpenRCCoreServiceLength,
-			historicalContentSHA256: historicalV4028OpenRCCoreServiceSHA256,
-			historicalAlternates:    []historicalServiceContent{{historicalV4104OpenRCCoreService, historicalV4104OpenRCCoreServiceLength, historicalV4104OpenRCCoreServiceSHA256}},
+			historicalContent:        historicalV4028OpenRCCoreService,
+			historicalContentLength:  historicalV4028OpenRCCoreServiceLength,
+			historicalContentSHA256:  historicalV4028OpenRCCoreServiceSHA256,
+			preserveHistoricalSHA256: historicalV4104OpenRCCoreServiceSHA256,
+			historicalAlternates:     []historicalServiceContent{{historicalV4104OpenRCCoreService, historicalV4104OpenRCCoreServiceLength, historicalV4104OpenRCCoreServiceSHA256}},
 		},
 		{
 			path: filepath.Join(serviceOpenRCUnitDir, "syswarden-firewall"), content: openRCFirewallService, mode: 0755,
-			historicalContent:       historicalV4028OpenRCFirewallService,
-			historicalContentLength: historicalV4028OpenRCFirewallServiceLength,
-			historicalContentSHA256: historicalV4028OpenRCFirewallServiceSHA256,
-			historicalAlternates:    []historicalServiceContent{{historicalV4104OpenRCFirewallService, historicalV4104OpenRCFirewallServiceLength, historicalV4104OpenRCFirewallServiceSHA256}},
+			historicalContent:        historicalV4028OpenRCFirewallService,
+			historicalContentLength:  historicalV4028OpenRCFirewallServiceLength,
+			historicalContentSHA256:  historicalV4028OpenRCFirewallServiceSHA256,
+			preserveHistoricalSHA256: historicalV4104OpenRCFirewallServiceSHA256,
+			historicalAlternates:     []historicalServiceContent{{historicalV4104OpenRCFirewallService, historicalV4104OpenRCFirewallServiceLength, historicalV4104OpenRCFirewallServiceSHA256}},
 		},
 		{path: filepath.Join(serviceOpenRCRunlevelDir, "syswarden-core"), target: "/etc/init.d/syswarden-core"},
 		{path: filepath.Join(serviceOpenRCRunlevelDir, "syswarden-firewall"), target: "/etc/init.d/syswarden-firewall"},

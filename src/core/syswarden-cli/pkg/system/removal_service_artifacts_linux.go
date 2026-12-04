@@ -644,6 +644,9 @@ func RemovePreparedServiceArtifactsForRemoval() error {
 		if err != nil {
 			return err
 		}
+		if err := requireOpenRCServiceRemovalOrigin(coreContent, firewallContent); err != nil {
+			return err
+		}
 		if err := removePreparedServiceEnablement(
 			"/etc/runlevels/default/syswarden-core",
 			"/etc/init.d/syswarden-core", coreContent, 0755,

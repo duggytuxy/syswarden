@@ -199,6 +199,58 @@ class PackageRemovalPreservationTests(unittest.TestCase):
                             self.assertEqual((before.st_dev, before.st_ino), (after.st_dev, after.st_ino))
                             self.assertEqual((root / name).read_bytes(), b"administrator intent or public enrollment\n")
 
+    def test_fresh_template_sibling_is_outside_native_operator_decisions(self) -> None:
+        rpm = (lifecycle_contract.REPOSITORY / "extensions/rhel-package-owned/scriptlets/postun-recovery.sh").read_text()
+        shared = rpm.split("# BEGIN shared operator configuration retention\n", 1)[1].split("# END shared operator configuration retention\n", 1)[0]
+        guards = shared.split("syswarden_operator_retention_record_has_path() (", 1)[0]
+        readers = {"rpm": shared, "v5": guards + lifecycle_contract.REMOVAL_STATE_HELPER.read_text()}
+        for name, reader in readers.items():
+            with self.subTest(reader=name), tempfile.TemporaryDirectory(prefix="sw-preserved-template-", dir="/tmp") as temporary:
+                base = Path(temporary)
+                config = base / "config-root"
+                modules = config / "config/modules"
+                modules.mkdir(parents=True, mode=0o700)
+                backups = base / "backups"
+                records = backups / "syswarden-retired-v1/operator-configuration"
+                records.mkdir(parents=True, mode=0o700)
+                records.parent.chmod(0o700)
+                sibling = records.parent / "preserved-fresh-user-template"
+                sibling.mkdir(mode=0o700)
+                lines = ["SYSWARDEN_OPERATOR_CONFIGURATION_RETENTION_V1", "explicit-operator-retention-at-original-paths"]
+                for leaf in ("00-core.toml", "10-network.toml", "30-waap.toml", "40-integrations.toml"):
+                    path = modules / leaf
+                    path.write_bytes(b"# reviewed operator settings\n")
+                    path.chmod(0o600)
+                    payload = path.read_bytes()
+                    lines.append("\t".join(("file", str(path), "1", "2", "33152", "0", "0", str(len(payload)),
+                                            "1", "0", "1", "0", hashlib.sha256(payload).hexdigest())))
+                wire = ("\n".join(lines) + "\n").encode()
+                record = records / (hashlib.sha256(wire).hexdigest() + ".retention")
+                record.write_bytes(wire)
+                record.chmod(0o600)
+                user = modules / "99-user.toml"
+                user.write_bytes(b"# SysWarden fresh user template.\n")
+                user.chmod(0o600)
+                # The native helpers preserve 99 and cannot interpret its private receipt.
+                private_wire = b"opaque fresh template custody evidence\n"
+                separate = sibling / (hashlib.sha256(private_wire).hexdigest() + ".retention")
+                separate.write_bytes(private_wire)
+                separate.chmod(0o600)
+                files = [*modules.iterdir(), record, separate]
+                before = [(p.stat().st_ino, p.read_bytes()) for p in files]
+                code = reader.replace("/etc/syswarden", str(config)).replace("/var/backups", str(backups))
+                code = code.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
+                code += "\nsyswarden_finalize_retained_operator_configuration\nsyswarden_assert_retained_operator_configuration\n"
+                result = subprocess.run(("/bin/sh", "-eu", "-c", code), capture_output=True, timeout=15, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                unknown = modules / "88-unreviewed.toml"
+                unknown.write_bytes(b"# independent administrator policy\n")
+                unknown.chmod(0o600)
+                result = subprocess.run(("/bin/sh", "-eu", "-c", code), capture_output=True, timeout=15, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(before, [(p.stat().st_ino, p.read_bytes()) for p in files])
+                self.assertTrue(unknown.is_file())
+
     def test_deferred_state_refuses_leftovers_and_preserves_its_barrier(self) -> None:
         for source_name, source in self.scripts.items():
             with self.subTest(source=source_name), tempfile.TemporaryDirectory(prefix="sw-state-finalize-", dir="/tmp") as temporary:

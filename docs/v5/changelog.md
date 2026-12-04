@@ -7,6 +7,10 @@ the published stable version or grant migration or merge approval.
 - The Debian repair diagnostic recognizes the dispatcher left by an interrupted
   first pre-remove callback. Two matching file observations identify the
   signed origin to review when restoring a healthy checkpoint. Refs #422.
+- Alpine activation preserves the original 4.10.4 OpenRC definitions when
+  their Core and firewall services require rsyslog. Package removal preserves
+  these files and reports incomplete cleanup when their origin is unresolved.
+  See [OpenRC restoration](OPENRC_NFTABLES_OBSERVATION.md#preserving-the-historical-openrc-logging-dependency). Refs #422.
 - During package removal, preserve the absence of `/etc/rsyslog.d` and the
   contents of an existing administrator directory. If the directory appears
   during the rsyslog restart, stop and inspect its contents on retry. Refs #422.

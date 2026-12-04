@@ -84,7 +84,7 @@ func TestNativeRemovalOperatorAdmissionRefusesAnEnumeratedMemberThatDisappears(t
 		t.Fatal(err)
 	}
 	enumerated := false
-	inspect := func(path string, _ bool, _ ...LegacyLogRetentionFile) (OperatorConfigurationRetentionPlan, error) {
+	inspect := func(path string, _ bool, _ ...reviewedUserOverride) (OperatorConfigurationRetentionPlan, error) {
 		var plan OperatorConfigurationRetentionPlan
 		parent, err := openExistingPinnedServiceDirectory(path)
 		if err != nil {
