@@ -104,6 +104,25 @@ func TestRPMRescueMachineAndBootBinding(t *testing.T) {
 	}
 }
 
+func TestRPMRescueSameVersionDiagnostic(t *testing.T) {
+	record := rpmRescueTestScope(t)
+	record.Native.Candidate.Version = record.Native.Source.Version
+	raw, err := apkExecutionJSON(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = decodeRPMRescuePreparation(raw, apkTransitionDigest(raw))
+	if err == nil || !strings.Contains(err.Error(), "same-version reinstall") || !strings.Contains(err.Error(), "rpm -V --noscripts") {
+		t.Fatalf("same-version review did not explain how to verify the installed package: %v", err)
+	}
+	for _, versions := range [][2]string{{"", ""}, {"invalid", "invalid"}, {"v5.00.1", "v5.00.0"}} {
+		err := validateNativeRPMUpgrade(versions[0], versions[1])
+		if err == nil || strings.Contains(err.Error(), "same-version reinstall") {
+			t.Fatalf("invalid or older candidate received reinstall guidance: %v", err)
+		}
+	}
+}
+
 func TestRPMRescuePendingTriggersRemainPending(t *testing.T) {
 	p, _ := nativeRPMGroupedTriggerFixture(t, false, "TRANSFILETRIGGER")
 	s, err := rpmRescueNativeState(t.Context(), p, p.rpmState)

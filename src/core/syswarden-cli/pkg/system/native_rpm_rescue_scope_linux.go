@@ -249,6 +249,9 @@ func PrepareNativeRPMRescue(ctx context.Context, request NativeUpdateRequest, nf
 	if request.Mode != "inactive" || nft == nil {
 		return nil, errors.New("RPM rescue preparation currently requires an inactive base source")
 	}
+	if err := validateNativeRPMUpgrade(request.SourceVersion, request.CandidateVersion); err != nil {
+		return nil, err
+	}
 	name, format, err := inspectNativeUpdatePreparationSource(ctx)
 	if err != nil || name != baseNativePackageName || format != packageFormatRPM {
 		return nil, errors.Join(errors.New("RPM rescue preparation requires the installed cooperative base RPM"), err)
@@ -341,7 +344,7 @@ func decodeRPMRescuePreparation(raw []byte, approval string) (record rpmRescuePr
 		!slices.Equal(record.BootSequence, []string{"ordinary", "stopped-target-rescue", "cold-return"}) {
 		return record, errors.New("RPM rescue scope is noncanonical or lacks the complete stopped-target reboot sequence")
 	}
-	if err := validateQualificationUpgrade(record.Native.Source.Version, record.Native.Candidate.Version); err != nil {
+	if err := validateNativeRPMUpgrade(record.Native.Source.Version, record.Native.Candidate.Version); err != nil {
 		return record, err
 	}
 	for _, role := range []rpmRescueArtifact{record.Native.Source, record.Native.Candidate} {

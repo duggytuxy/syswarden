@@ -74,6 +74,16 @@ func TestAPKRemovalHookPeerIdentityAndProposal(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
+			// Give the native fixture a supervisor with the same protected test
+			// image. The Go tool that launched this suite can have another owner.
+			if os.Getenv("SYSWARDEN_TEST_REMOVAL_HOOK_NATIVE") != kind {
+				command := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestAPKRemovalHookPeerIdentityAndProposal$/^"+kind+"$", "-test.v") // #nosec G204 -- Fixed current executable and an exact subtest from the closed fixture table.
+				command.Env = append(os.Environ(), "SYSWARDEN_TEST_REMOVAL_HOOK_NATIVE="+kind)
+				if output, err := command.CombinedOutput(); err != nil || !bytes.Contains(output, []byte("--- PASS: "+t.Name()+" (")) {
+					t.Fatalf("native peer fixture failed: %v\n%s", err, output)
+				}
+				return
+			}
 			self, err := observeAPKNativeProcess(ctx, os.Getpid())
 			if err != nil {
 				t.Fatal(err)

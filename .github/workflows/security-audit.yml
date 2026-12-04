@@ -258,6 +258,7 @@ jobs:
       - name: Run Go tests, race detector and vet by module
         shell: bash
         env:
+          SYSWARDEN_TEST_APK_PODMAN_USERNS: ${{ github.event.act == true && '0' || '1' }}
           SYSWARDEN_ACT_CONTAINER_ISOLATION: ${{ github.event.act == true && 'security-audit-v1' || '' }}
         run: |
           set -euo pipefail

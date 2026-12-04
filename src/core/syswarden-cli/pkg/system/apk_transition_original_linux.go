@@ -91,7 +91,7 @@ func (custody *apkOriginalPayloadCustody) watchReceipt(file *os.File) error {
 	return nil
 }
 
-func (custody *apkOriginalPayloadCustody) receiptUnchanged() error {
+func (custody *apkOriginalPayloadCustody) receiptUnchanged(ctx context.Context) error {
 	if custody.receiptWatch == nil {
 		return errors.New("original APK retention receipt has no event watch")
 	}
@@ -99,12 +99,24 @@ func (custody *apkOriginalPayloadCustody) receiptUnchanged() error {
 	if fd > 1<<31-1 {
 		return errors.New("original APK retention receipt has no live event watch")
 	}
-	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	ready, err := unix.Poll(poll, 0)
-	if err != nil || ready != 0 || poll[0].Revents != 0 {
-		return errors.Join(errors.New("original APK retention receipt changed or lost its watch"), err)
+	return checkAPKReceiptWatch(ctx, int32(fd), unix.Poll)
+}
+
+func checkAPKReceiptWatch(ctx context.Context, fd int32, poll func([]unix.PollFd, int) (int, error)) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		state := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+		ready, err := poll(state, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil || ready != 0 || state[0].Revents != 0 {
+			return errors.Join(errors.New("original APK retention receipt changed or lost its watch"), err)
+		}
+		return nil
 	}
-	return nil
 }
 
 func (custody *apkOriginalPayloadCustody) closeReceiptWatch() error {
@@ -479,7 +491,7 @@ func (custody *apkOriginalPayloadCustody) RevalidateRetained(ctx context.Context
 		return err
 	}
 	if custody.receipt != nil {
-		if err := custody.receiptUnchanged(); err != nil {
+		if err := custody.receiptUnchanged(ctx); err != nil {
 			return err
 		}
 		before, err := custody.execution.root.Lstat("original-runtime.json")
@@ -493,7 +505,7 @@ func (custody *apkOriginalPayloadCustody) RevalidateRetained(ctx context.Context
 		if err != nil || afterErr != nil || identityErr != nil || afterIdentity != custody.receiptIdentity || !bytes.Equal(receipt, custody.receipt) {
 			return errors.Join(errors.New("original APK retention receipt changed"), err, afterErr, identityErr)
 		}
-		return errors.Join(ctx.Err(), custody.receiptUnchanged())
+		return errors.Join(ctx.Err(), custody.receiptUnchanged(ctx))
 	}
 	return ctx.Err()
 }

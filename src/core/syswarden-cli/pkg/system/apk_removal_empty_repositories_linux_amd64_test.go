@@ -47,6 +47,42 @@ func apkRemovalRepositoryTestRoot(t *testing.T) bool {
 	return false
 }
 
+// Two fixtures need namespace capabilities for a private mount and a protected
+// journal append. Hosted Ubuntu supplies these in Podman's rootless namespace.
+func apkRemovalCapabilityTestRoot(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("SYSWARDEN_TEST_APK_PODMAN_USERNS") != "1" {
+		return apkRemovalRepositoryTestRoot(t)
+	}
+	if os.Getenv("SYSWARDEN_TEST_APK_PODMAN_CHILD") == "1" {
+		if os.Geteuid() != 0 || os.Getegid() != 0 {
+			t.Fatal("APK capability fixture requires namespace root")
+		}
+		for _, name := range []string{"/proc/self/uid_map", "/proc/self/gid_map"} {
+			raw, err := os.ReadFile(name) // #nosec G304 -- Closed pair of kernel namespace mapping paths.
+			if err != nil || !apkOracleRemappedRoot(raw) {
+				t.Fatal("APK capability fixture requires remapped root credentials", name, err)
+			}
+		}
+		return true
+	}
+	if os.Geteuid() == 0 || os.Getegid() == 0 {
+		t.Fatal("APK rootless fixture must be launched by an unprivileged user")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), "/usr/bin/podman", "--remote=false", "unshare", self, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v") // #nosec G204 -- The local rootless launcher reexecutes only the current binary and the exact selected test.
+	command.Env = append(os.Environ(), "SYSWARDEN_TEST_APK_PODMAN_CHILD=1")
+	output, err := command.CombinedOutput()
+	if err != nil || !bytes.Contains(output, []byte("--- PASS: "+t.Name()+" (")) {
+		t.Fatalf("rootless APK capability fixture failed: %v\n%s", err, output)
+	}
+	t.Logf("rootless APK capability fixture: %s", output)
+	return false
+}
+
 func TestAPKRemovalRepositoryBindingRequiresExactEmptyProfile(t *testing.T) {
 	original := apkRemovalRepositoryBinding{Descriptor: 8, Seals: apkRemovalRepositorySeals, SHA256: apkTransitionDigest(nil),
 		Identity: apkTransitionIdentity{Device: 1, Inode: 1, Mode: unix.S_IFREG | 0400}}

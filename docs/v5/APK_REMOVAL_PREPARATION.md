@@ -194,7 +194,16 @@ following recovery procedure. It applies to this fresh installation profile.
    package, use its original private recovery CLI for the retention review.
    Both paths present the exact files and hashes before applying a decision.
 
-3. Retry the original removal command with its original options. After
-   completion, check the package registration, active product services and
-   rules, the retained TOML files, and unrelated filtering after reload and
-   reboot. The verified private recovery copy is separate from active state.
+3. Check native registration again with `apk info -e syswarden-base` or
+   `apk info -e syswarden`, matching the original package name. If it is
+   still registered and preparation completed, retry the original removal
+   with its original options.
+
+   If registration is gone, read the output of both package scripts. APK
+   can report success after a script failed. Repeating `apk del` cannot
+   replay the scripts. Preserve the receipts and original recovery CLI and
+   follow the [post-erasure retention and barrier recovery procedure](../technical/VERIFIED_PRODUCT_REMOVAL.md#administrator-configuration-retention).
+
+4. Verify active product absence, the original shared APK hook directory,
+   the retained TOML files and unrelated filtering after reload and reboot.
+   The verified private recovery copy is separate from active state.

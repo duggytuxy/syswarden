@@ -11,7 +11,46 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestAPKReceiptWatchRetriesInterruptedPoll(t *testing.T) {
+	for _, outcome := range []string{"unchanged", "changed", "closed", "canceled"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			err := checkAPKReceiptWatch(ctx, 37, func(state []unix.PollFd, timeout int) (int, error) {
+				if len(state) != 1 || state[0] != (unix.PollFd{Fd: 37, Events: unix.POLLIN}) || timeout != 0 {
+					t.Fatal("retry changed the original descriptor or poll request")
+				}
+				calls++
+				if calls == 1 {
+					if outcome == "canceled" {
+						cancel()
+					}
+					return -1, unix.EINTR
+				}
+				switch outcome {
+				case "changed":
+					state[0].Revents = unix.POLLIN
+					return 1, nil
+				case "closed":
+					return -1, unix.EBADF
+				}
+				return 0, nil
+			})
+			if outcome == "canceled" {
+				if calls != 1 || !errors.Is(err, context.Canceled) {
+					t.Fatal("interrupted watch ignored cancellation", calls, err)
+				}
+			} else if calls != 2 || (err == nil) != (outcome == "unchanged") {
+				t.Fatal("interrupted watch produced the wrong verdict", calls, err)
+			}
+		})
+	}
+}
 
 func originalRuntimeFixture(t *testing.T, descriptor bool) (string, string, *apkOriginalPayloadProposal, string) {
 	t.Helper()

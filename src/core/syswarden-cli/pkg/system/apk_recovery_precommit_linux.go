@@ -360,5 +360,5 @@ func (custody *apkOriginalPayloadCustody) revalidateRecoveryNames(ctx context.Co
 	if err := attestBoundPayloadFiles(ctx, custody.saved.root, custody.snapshot, nil); err != nil {
 		return err
 	}
-	return custody.receiptUnchanged()
+	return custody.receiptUnchanged(ctx)
 }

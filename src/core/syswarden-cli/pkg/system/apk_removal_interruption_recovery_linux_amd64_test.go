@@ -160,7 +160,7 @@ func TestAPKPreparationRecoveryRequiresCurrentRestoredImages(t *testing.T) {
 }
 
 func TestAPKPreparationRecoveryAppendsOnlyExactCheckpoint(t *testing.T) {
-	if !apkRemovalRepositoryTestRoot(t) {
+	if !apkRemovalCapabilityTestRoot(t) {
 		return
 	}
 	intent, commit := strings.Repeat("1", 64), strings.Repeat("c", 64)

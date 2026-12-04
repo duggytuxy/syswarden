@@ -81,7 +81,7 @@ func apkFirstHookTraceTestEnvironment(mode string) []string {
 // The ELF touches only a temporary lock and inherited pipes/output. No package
 // manager, system path mutation, native hook or saved authority is exercised.
 func TestAPKRemovalFirstHookTraceOriginalPhaseAndPrematureExit(t *testing.T) {
-	if !apkRemovalRepositoryTestRoot(t) {
+	if !apkRemovalCapabilityTestRoot(t) {
 		return
 	}
 	for _, mode := range []string{"held", "wrong-cwd", "replaced-gate", "absolute-gate", "helper-extra-descriptor", "consumed-stop", "copied-stop", "copied-phase", "foreign-phase", "second-advance", "wrong-exec", "wrong-command", "second-birth", "foreign-birth", "second-exec", "helper-exit", "native-exit"} {

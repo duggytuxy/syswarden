@@ -47,12 +47,21 @@ func withRetainedRPMRescuePair(ctx context.Context, request NativeUpdateRequest,
 	return withNativeRPMBasePair(ctx, request, false, false, inspect)
 }
 
+func validateNativeRPMUpgrade(sourceVersion, candidateVersion string) error {
+	if sourceVersion == candidateVersion {
+		if _, err := parseReleaseVersion(sourceVersion); err == nil {
+			return errors.New("RPM updates require a newer candidate. After a same-version reinstall attempt, preserve the DNF transaction output and run rpm -V --noscripts with the installed package name")
+		}
+	}
+	return validateQualificationUpgrade(sourceVersion, candidateVersion)
+}
+
 func withNativeRPMBasePair(ctx context.Context, request NativeUpdateRequest, stopped, external bool, inspect nativeRPMBaseInspector) (result error) {
 	keys, err := embeddedTrustedReleaseKeys()
 	if err != nil {
 		return err
 	}
-	if err := validateQualificationUpgrade(request.SourceVersion, request.CandidateVersion); err != nil {
+	if err := validateNativeRPMUpgrade(request.SourceVersion, request.CandidateVersion); err != nil {
 		return err
 	}
 	var requests []nativeRPMQueryPackageRequest
