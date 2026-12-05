@@ -68,9 +68,9 @@ these boundaries for each claimed service and container profile.
 
 ## Installation and validation
 
-Issue422 remains unchanged: fresh native packages use the standard list only;
-SSH/CIS/OS hardening and optional modules require independent explicit TOML
-choices. Upgrades preserve administrator settings and existing protection.
+Issue #422 requires fresh native packages to select no list and defer activation
+until explicit configuration through `syswarden config`. SSH/CIS/OS hardening
+and optional modules require independent explicit TOML choices. Upgrades preserve administrator settings and existing protection.
 Neither an active process nor a listening socket supplies hardening consent.
 BunkerWeb remains independent, including source-owned temporary bans, expiry
 and HA. Linux AMD64 is the supported architecture.
@@ -85,7 +85,7 @@ native oracle; the production adapter still refuses unsupported visibility.
 Configuration consumption, activation, independent access, production wiring,
 minimal package defaults and the separate native uninstall/remove/purge paths
 remain qualification gates. This component is not a migration-ready package
-or final v5.00.0 IVVQ acceptance.
+or final v5.00.0 IVV acceptance.
 
 The separate [endpoint comparison](SSH_ENDPOINT_CORRESPONDENCE.md) binds
 these private observations to the protected standard graph's expected addresses

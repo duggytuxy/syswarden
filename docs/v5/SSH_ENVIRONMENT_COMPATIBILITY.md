@@ -1,6 +1,6 @@
 # SSH environment compatibility contract
 
-Status: required v5.00.0 integration and IVVQ criteria, not implemented runtime
+Status: required v5.00.0 integration and IVV criteria, not implemented runtime
 autodetection or a new configuration interface. Refs #235 and #337. The inactive
 [SSH preparer](SSH_DROPIN.md) checks two fixed policies; it does not yet select
 deployment roles, manage a bastion or replace either existing installer writer.
@@ -77,9 +77,9 @@ policy, remove an MFA step or change sudo policy merely to make a test pass.
 
 External management is an explicit ownership choice, not detection from an
 `Ansible managed` comment. Before enabling it on an existing installation,
-account for every already-owned SysWarden contribution and any legacy main-file
+account for every already-owned SYSwarden contribution and any legacy main-file
 edits. Report controls supplied externally separately from controls enforced by
-SysWarden. If an external manager rewrites an owned file or changes the Include
+SYSwarden. If an external manager rewrites an owned file or changes the Include
 graph, stop reconciliation with a precise conflict and retain recovery evidence.
 Repeated runs must not oscillate between two policies or restart SSH endlessly.
 
@@ -105,7 +105,7 @@ The SSH-02 through SSH-05 gates in [SSH_DROPIN.md](SSH_DROPIN.md) must include:
    or agent forwarding is introduced. Include multi-hop access where declared.
 5. Ansible command, upload/download, multiplexing, approved `become` and repeat
    run from the controller. Verify external-policy convergence before and after
-   SysWarden reconciliation, with no file churn or restart loop.
+   SYSwarden reconciliation, with no file churn or restart loop.
 6. Uninstall, native remove and native purge as separate paths, plus delayed
    purge, reload, reboot and interrupted migration/rollback. Preserve external
    files and effective access, retire only attested product contributions, and

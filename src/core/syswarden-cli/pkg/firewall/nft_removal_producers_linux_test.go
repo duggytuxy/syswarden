@@ -111,7 +111,7 @@ func TestNFTRemovalSessionRejectsUnknownRuntimeBeforeAnySourceMutation(t *testin
 			case "different-static-set":
 				runner.tables[nftTableTarget{family: "inet", name: "syswarden"}] = mutateNFTCurrentSet(t, fixture.InetJSON, "syswarden_whitelist", func(s map[string]any) { s["elem"] = append(s["elem"].([]any), "203.0.113.99") })
 			}
-			if err := session.retire(context.Background(), runner, defaultLegacyRetirementFileOps()); err == nil {
+			if err := session.retireRuntime(context.Background(), runner, defaultLegacyRetirementFileOps()); err == nil {
 				t.Fatal("unproven runtime was retired")
 			}
 			if _, err := session.host.root.Stat(legacyNFTIncludePath[1:]); err != nil {

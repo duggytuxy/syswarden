@@ -14,18 +14,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"syswarden-cli/pkg/nftpublication"
 )
 
 const (
 	nftTransactionJournalName          = ".firewall-transaction.journal"
-	nftTransactionJournalSchemaVersion = 2
-	maximumNFTJournalFieldBytes        = 48 << 20
+	nftTransactionJournalSchemaVersion = 3
+	maximumNFTJournalFieldBytes        = nftpublication.MaximumSourceBytes
 	maximumNFTJournalBytes             = 128 << 20
 )
 
@@ -37,8 +37,6 @@ const (
 	nftTransactionVerified  nftTransactionPhase = "verified"
 	nftTransactionPersisted nftTransactionPhase = "persisted"
 )
-
-var nftTransactionIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 var nftJournalRemove = os.Remove
 var nftJournalWriteDirectorySync = syncDirectory
@@ -126,6 +124,7 @@ func nftJournalWasUnlinked(err error) bool {
 // captured from the live ruleset during recovery so their remaining TTL keeps
 // aging instead of being extended from stale journal data.
 type nftTransactionJournal struct {
+	ListReadback              *nftListReadback      `json:"list_readback,omitempty"`
 	SchemaVersion             int                   `json:"schema_version"`
 	TransactionID             string                `json:"transaction_id"`
 	Phase                     nftTransactionPhase   `json:"phase"`
@@ -140,6 +139,8 @@ type nftTransactionJournal struct {
 	PreviousPersistentSHA256  string                `json:"previous_persistent_sha256"`
 	CandidateOwnership        []byte                `json:"candidate_ownership,omitempty"`
 	PreviousOwnership         []byte                `json:"previous_ownership,omitempty"`
+	CandidateObject           string                `json:"candidate_object,omitempty"`
+	PreviousObject            string                `json:"previous_object,omitempty"`
 }
 
 func nftSHA256Hex(content []byte) string {
@@ -151,17 +152,52 @@ func nftTransactionJournalPath(stateDirectory string) string {
 	return filepath.Join(stateDirectory, nftTransactionJournalName)
 }
 
-func newNFTTransactionJournal(
+func prepareNFTTransactionJournal(
 	stateDirectory, transactionID, rollbackRules string,
 	hadPreviousTables bool,
 	previousDynamicSets nftDynamicSetPresence,
 	candidatePersistent []byte,
+	candidatePath string,
+	readback *nftListReadback,
+	candidateOwnership ...[]byte,
+) (*nftTransactionJournal, error) {
+	journal, err := buildNFTTransactionJournal(stateDirectory, transactionID, rollbackRules, hadPreviousTables, previousDynamicSets, candidatePersistent, readback, candidateOwnership...)
+	if err != nil {
+		return nil, err
+	}
+	journal.CandidateObject, err = nftPolicyFileObject(candidatePath, journal.CandidatePersistentSHA256)
+	if err != nil {
+		return nil, fmt.Errorf("cannot bind staged persistent policy: %w", err)
+	}
+	if journal.CandidateObject == "" {
+		return nil, fmt.Errorf("staged persistent policy is missing")
+	}
+	statePath := filepath.Join(stateDirectory, filepath.Base(nftStateFile))
+	journal.PreviousObject, err = nftPolicyFileObject(statePath, journal.PreviousPersistentSHA256)
+	if err != nil {
+		return nil, fmt.Errorf("cannot bind previous persistent policy: %w", err)
+	}
+	if (journal.PreviousObject != "") != journal.PreviousPersistentExists {
+		return nil, fmt.Errorf("persistent policy changed during journal preparation")
+	}
+	if err := writeNFTTransactionJournal(stateDirectory, journal, true); err != nil {
+		return nil, err
+	}
+	return journal, nil
+}
+
+func buildNFTTransactionJournal(
+	stateDirectory, transactionID, rollbackRules string,
+	hadPreviousTables bool,
+	previousDynamicSets nftDynamicSetPresence,
+	candidatePersistent []byte,
+	readback *nftListReadback,
 	candidateOwnership ...[]byte,
 ) (*nftTransactionJournal, error) {
 	if err := attestNFTStateDirectory(stateDirectory); err != nil {
 		return nil, fmt.Errorf("attest firewall state directory: %w", err)
 	}
-	if !nftTransactionIDPattern.MatchString(transactionID) {
+	if !nftpublication.ValidTransactionID(transactionID) {
 		return nil, fmt.Errorf("invalid firewall transaction identifier %q", transactionID)
 	}
 	rollback := []byte(rollbackRules)
@@ -181,6 +217,7 @@ func newNFTTransactionJournal(
 		SchemaVersion:             nftTransactionJournalSchemaVersion,
 		TransactionID:             transactionID,
 		Phase:                     nftTransactionPrepared,
+		ListReadback:              readback,
 		CreatedAt:                 time.Now().UTC().Format(time.RFC3339Nano),
 		HadPreviousTables:         hadPreviousTables,
 		PreviousDynamicSets:       previousDynamicSets,
@@ -202,9 +239,6 @@ func newNFTTransactionJournal(
 		}
 		journal.PreviousOwnership = previousOwnership
 	}
-	if err := writeNFTTransactionJournal(stateDirectory, journal, true); err != nil {
-		return nil, err
-	}
 	return journal, nil
 }
 
@@ -212,10 +246,18 @@ func validateNFTTransactionJournal(journal *nftTransactionJournal) error {
 	if journal == nil {
 		return fmt.Errorf("firewall transaction journal is nil")
 	}
-	if journal.SchemaVersion != nftTransactionJournalSchemaVersion {
+	if journal.SchemaVersion != nftTransactionJournalSchemaVersion && journal.SchemaVersion != 2 {
 		return fmt.Errorf("unsupported firewall transaction journal schema %d", journal.SchemaVersion)
 	}
-	if !nftTransactionIDPattern.MatchString(journal.TransactionID) {
+	if journal.SchemaVersion == 2 {
+		if journal.PreviousObject != "" || journal.CandidateObject != "" {
+			return fmt.Errorf("legacy firewall journal contains an unexpected policy identity")
+		}
+	} else if validateNFTPersistentDigest(journal.CandidateObject) != nil || (journal.PreviousObject != "") != journal.PreviousPersistentExists ||
+		journal.PreviousObject != "" && validateNFTPersistentDigest(journal.PreviousObject) != nil || journal.PreviousObject == journal.CandidateObject {
+		return fmt.Errorf("firewall journal contains inconsistent persistent policy identities")
+	}
+	if !nftpublication.ValidTransactionID(journal.TransactionID) {
 		return fmt.Errorf("invalid firewall transaction journal identifier")
 	}
 	switch journal.Phase {
@@ -241,6 +283,12 @@ func validateNFTTransactionJournal(journal *nftTransactionJournal) error {
 	}
 	if !journal.HadPreviousTables && journal.PreviousDynamicSets.any() {
 		return fmt.Errorf("firewall transaction journal contains dynamic sets without previous tables")
+	}
+	if guard := journal.ListReadback; guard != nil {
+		receipt, err := decodeNFTPolicyOwnership(journal.CandidateOwnership)
+		if journal.Phase == nftTransactionPersisted || err != nil || receipt.Generation.PolicyMode != listPolicyVersion || guard.Generation == 0 || guard.Epoch.Inode == 0 || len(guard.Epoch.BootID) != 36 {
+			return fmt.Errorf("invalid list-only firewall readback generation in transaction journal")
+		}
 	}
 	return validateNFTJournalOwnership(journal)
 }
@@ -326,10 +374,13 @@ func updateNFTTransactionJournal(stateDirectory string, journal *nftTransactionJ
 	}
 	updated := *journal
 	updated.Phase = phase
+	if phase == nftTransactionPersisted {
+		updated.ListReadback = nil
+	}
 	if err := writeNFTTransactionJournal(stateDirectory, &updated, false); err != nil {
 		return err
 	}
-	journal.Phase = phase
+	*journal = updated
 	return nil
 }
 
@@ -372,39 +423,30 @@ func removeNFTTransactionJournal(stateDirectory string) error {
 	return nil
 }
 
-func restoreNFTJournalPersistentPolicy(stateDirectory string, journal *nftTransactionJournal) error {
-	if err := validateNFTTransactionJournal(journal); err != nil {
+func rollbackJournaledNftables(runner nftCommandRunner, stateDirectory string, journal *nftTransactionJournal, dynamic nftDynamicSnapshot) error {
+	ctx := context.Background()
+	if err := journal.checkListRollback(ctx); err != nil {
 		return err
 	}
-	statePath := filepath.Join(stateDirectory, filepath.Base(nftStateFile))
-	if err := restoreNftablesFile(
-		stateDirectory,
-		statePath,
-		journal.PreviousPersistent,
-		journal.PreviousPersistentExists,
-	); err != nil {
+	if err := restoreNFTJournalPolicy(stateDirectory, journal); err != nil {
 		return err
 	}
-	return verifyNFTPersistentPolicy(
-		statePath,
-		journal.PreviousPersistentExists,
-		journal.PreviousPersistentSHA256,
-	)
-}
-
-func rollbackJournaledNftables(
-	runner nftCommandRunner,
-	stateDirectory string,
-	journal *nftTransactionJournal,
-	dynamic nftDynamicSnapshot,
-) error {
-	if err := rollbackNftables(runner, string(journal.RollbackRules), dynamic, journal.PreviousDynamicSets); err != nil {
+	check := func() error {
+		if err := checkNFTActivePolicyObject(stateDirectory, journal, false); err != nil {
+			return err
+		}
+		return journal.checkListRollback(ctx)
+	}
+	// A prepared list witness still at the original generation proves the
+	// kernel candidate never committed. No rollback batch is required.
+	if journal.Phase != nftTransactionPrepared || journal.ListReadback == nil {
+		if err := rollbackNftables(runner, string(journal.RollbackRules), dynamic, journal.PreviousDynamicSets, check); err != nil {
+			return err
+		}
+	} else if err := check(); err != nil {
 		return err
 	}
-	if err := restoreNFTJournalPersistentPolicy(stateDirectory, journal); err != nil {
-		return err
-	}
-	return removeNFTTransactionJournal(stateDirectory)
+	return finishNFTJournalPolicy(stateDirectory, journal, false)
 }
 
 // recoverPendingNftablesTransaction rolls an interrupted, uncommitted operation
@@ -433,10 +475,13 @@ func recoverPendingNftablesTransaction(ctx context.Context, runner nftCommandRun
 				err,
 			)
 		}
+		if err := checkNFTActivePolicyObject(stateDirectory, journal, true); err != nil {
+			return err
+		}
 		if err := commitNFTPolicyOwnership(stateDirectory, journal); err != nil {
 			return fmt.Errorf("recover committed firewall transaction %s: ownership publication is incomplete; preserve the journal: %w", journal.TransactionID, err)
 		}
-		if err := removeNFTTransactionJournal(stateDirectory); err != nil {
+		if err := finishNFTJournalPolicy(stateDirectory, journal, true); err != nil {
 			if nftJournalWasUnlinked(err) {
 				return fmt.Errorf(
 					"recover committed firewall transaction %s: candidate remains committed, but journal cleanup durability is uncertain: %w",
@@ -459,14 +504,8 @@ func recoverPendingNftablesTransaction(ctx context.Context, runner nftCommandRun
 			return fmt.Errorf("recover firewall transaction %s: snapshot live dynamic bans: %w", journal.TransactionID, err)
 		}
 	}
-	if err := rollbackNftables(runner, string(journal.RollbackRules), dynamic, journal.PreviousDynamicSets); err != nil {
-		return fmt.Errorf("recover firewall transaction %s: restore previous kernel policy: %w", journal.TransactionID, err)
-	}
-	if err := restoreNFTJournalPersistentPolicy(stateDirectory, journal); err != nil {
-		return fmt.Errorf("recover firewall transaction %s: restore previous persistent policy: %w", journal.TransactionID, err)
-	}
-	if err := removeNFTTransactionJournal(stateDirectory); err != nil {
-		return fmt.Errorf("recover firewall transaction %s: remove durable journal: %w", journal.TransactionID, err)
+	if err := rollbackJournaledNftables(runner, stateDirectory, journal, dynamic); err != nil {
+		return fmt.Errorf("recover firewall transaction %s: rollback incomplete, preserve the active policy and journal: %w", journal.TransactionID, err)
 	}
 	return nil
 }
@@ -598,12 +637,5 @@ func nftDynamicSetPresenceFromSnapshot(snapshot nftDynamicSnapshot) nftDynamicSe
 }
 
 func validateNFTPersistentDigest(value string) error {
-	if len(value) != sha256.Size*2 || value != strings.ToLower(value) {
-		return fmt.Errorf("invalid lowercase SHA-256 digest")
-	}
-	decoded, err := hex.DecodeString(value)
-	if err != nil || len(decoded) != sha256.Size {
-		return fmt.Errorf("invalid SHA-256 digest")
-	}
-	return nil
+	return nftpublication.ValidateDigest(value)
 }

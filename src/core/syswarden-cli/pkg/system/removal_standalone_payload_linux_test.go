@@ -25,6 +25,9 @@ func standalonePayloadFixture(t *testing.T) (string, *os.Root, map[string]string
 		if err := root.Mkdir(name, 0750); err != nil {
 			t.Fatal(err)
 		}
+		if err := root.Chmod(name, 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+			t.Fatal(err)
+		}
 	}
 	expected := map[string]string{}
 	for _, name := range []string{"bin/syswarden-cli", "bin/syswarden-core", "bin/syswarden-tui", "signatures.json"} {
@@ -34,6 +37,9 @@ func standalonePayloadFixture(t *testing.T) (string, *os.Root, map[string]string
 			mode = 0640
 		}
 		if err := root.WriteFile("syswarden/"+name, wire, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Chmod("syswarden/"+name, mode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 			t.Fatal(err)
 		}
 		expected[name] = fmt.Sprintf("%x", sha256.Sum256(wire))

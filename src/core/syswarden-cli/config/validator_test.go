@@ -186,7 +186,7 @@ func TestValidateConfigContract_SW_CFG_002(t *testing.T) {
 
 	digest := "sha256:" + strings.Repeat("a", 64)
 	pinned := *valid
-	pinned.Network.Blocklists.ListChoice = "3"
+	pinned.Network.Blocklists.ListChoice = ThreatListCustom
 	pinned.Network.Blocklists.CustomURL = "https://feeds.example.invalid/deny-v4.txt"
 	pinned.Network.Blocklists.CustomHash = digest
 	if err := validateConfig(&pinned); err != nil {
@@ -194,13 +194,13 @@ func TestValidateConfigContract_SW_CFG_002(t *testing.T) {
 	}
 
 	for _, blocklists := range []BlocklistsConfig{
-		{ListChoice: "3", CustomURL: "https://feeds.example.invalid/deny-v4.txt"},
-		{ListChoice: "3", CustomURL6: "https://feeds.example.invalid/deny-v6.txt"},
-		{ListChoice: "3", CustomURL: "https://feeds.example.invalid/deny-v4.txt", CustomHash: digest, CustomURL6: "https://feeds.example.invalid/deny-v6.txt"},
-		{ListChoice: "4", CustomURL: "https://feeds.example.invalid/deny-v4.txt"},
-		{ListChoice: "4", CustomHash: digest},
-		{ListChoice: "4", CustomHash6: digest},
-		{ListChoice: "4", CustomURL: "https://feeds.example.invalid/deny-v4.txt", CustomHash6: digest},
+		{ListChoice: ThreatListCustom, CustomURL: "https://feeds.example.invalid/deny-v4.txt"},
+		{ListChoice: ThreatListCustom, CustomURL6: "https://feeds.example.invalid/deny-v6.txt"},
+		{ListChoice: ThreatListCustom, CustomURL: "https://feeds.example.invalid/deny-v4.txt", CustomHash: digest, CustomURL6: "https://feeds.example.invalid/deny-v6.txt"},
+		{ListChoice: ThreatListNone, CustomURL: "https://feeds.example.invalid/deny-v4.txt"},
+		{ListChoice: ThreatListNone, CustomHash: digest},
+		{ListChoice: ThreatListNone, CustomHash6: digest},
+		{ListChoice: ThreatListNone, CustomURL: "https://feeds.example.invalid/deny-v4.txt", CustomHash6: digest},
 	} {
 		candidate := *valid
 		candidate.Network.Blocklists = blocklists
@@ -340,7 +340,7 @@ func TestLegacyValidationUsesBoundedHAPeersAndPinnedCustomFeeds(t *testing.T) {
 	valid.HAEnabled = true
 	valid.HAToken = "shared-cluster-token"
 	valid.HAPeerIP = "10.20.30.7 10.20.30.0/24 fd00:20:30::7 fd00:20:30::/64"
-	valid.ListChoice = "3"
+	valid.ListChoice = ThreatListCustom
 	valid.CustomURL = "https://feeds.example.invalid/deny-v4.txt"
 	valid.CustomHash = digest
 	if err := validateLegacyConfig(valid); err != nil {

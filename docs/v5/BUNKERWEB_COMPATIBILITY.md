@@ -109,7 +109,7 @@ merely to display a log-only integration.
   same scoped approval, verification and audit contract as other console
   actions. No embedded BunkerWeb administrator session, general proxy or new
   secret exposure is implied by this tab.
-- Reuse official SysWarden components and maintain scope, time window and
+- Reuse official SYSwarden components and maintain scope, time window and
   selection between the tab, server inventory, alerts and evidence. This is
   visibility of the integration, not a replacement for BunkerWeb's own UI.
 
@@ -118,7 +118,7 @@ merely to display a log-only integration.
 The [withdrawal and applied-state contract](BUNKERWEB_WITHDRAWAL.md) adds
 executable API/publication and pinned partner-cache checks. It requires distinct
 native evidence for scheduler delivery, every serving worker and new HTTP
-requests before final IVVQ acceptance. A local unban is not a global allow.
+requests before final IVV acceptance. A local unban is not a global allow.
 
 The following source suites already exercise important SysWarden-side
 contracts. Keep them in the validation path when the related code changes:
@@ -159,7 +159,7 @@ Include the relevant HA configuration, TLS modes and degraded recovery. Verify
 that optional read-only views and push-only cycles do not cause unintended
 BunkerWeb/Nginx reloads.
 
-The existing eleven-scenario matrix distinguishes SysWarden fixtures from
+The existing eleven-scenario matrix distinguishes SYSwarden fixtures from
 partner execution. Retain that distinction: skipped/unavailable partner cases
 remain open, not a passing integration claim. Simulation complements these
 tests and does not replace them.

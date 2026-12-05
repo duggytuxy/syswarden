@@ -60,3 +60,55 @@ func TestRecoverRemovalOperatorConfigurationRequiresIndependentReviewedSelection
 		t.Fatal("exact reviewed configuration decision was not delegated once", err)
 	}
 }
+
+func TestRecoverOperatorConfigurationShowsPreservedFreshTemplateSeparately(t *testing.T) {
+	original := inspectOperatorConfigurationRetention
+	t.Cleanup(func() { inspectOperatorConfigurationRetention = original })
+	plan := system.OperatorConfigurationRetentionPlan{
+		Schema: "SYSWARDEN_OPERATOR_CONFIGURATION_RETENTION_V2", Authority: "explicit-operator-retention-at-original-paths",
+		Files: []system.LegacyLogRetentionFile{},
+		RetainedFreshTemplate: &system.RetainedFreshTemplateOrigin{
+			File:            system.LegacyLogRetentionFile{Path: "/etc/syswarden/config/modules/99-user.toml", Identity: system.LegacyLogRetentionIdentity{Inode: 2, Mode: syscall.S_IFREG | 0600}, SHA256: strings.Repeat("b", 64), CreationProvenance: true},
+			UserFingerprint: strings.Repeat("c", 64), MasterFingerprint: strings.Repeat("d", 64),
+		},
+	}
+	inspectOperatorConfigurationRetention = func() (system.OperatorConfigurationRetentionPlan, error) { return plan, nil }
+	digest, err := system.OperatorConfigurationRetentionPlanSHA256(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := &bytes.Buffer{}
+	command := newRecoverRemovalCommand()
+	command.SetOut(output)
+	command.SetArgs([]string{"--retain-operator-config"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{`"files": []`, `"retained_fresh_template"`, `"creation_provenance": true`, "original empty SysWarden template", "--plan-sha256 " + digest} {
+		if !strings.Contains(output.String(), text) {
+			t.Fatalf("retention review omitted %q", text)
+		}
+	}
+	for _, test := range []struct {
+		name                string
+		apply, postErase    bool
+		wantRecoveryMessage bool
+	}{
+		{"installed review", false, false, false},
+		{"installed apply", true, false, false},
+		{"post-erase review", false, true, false},
+		{"post-erase apply", true, true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output.Reset()
+			if err := writeOperatorConfigurationRetention(command, plan, "fixture.retention", test.apply, test.postErase); err != nil {
+				t.Fatal(err)
+			}
+			const reminder = "The APK registration was already absent. Remaining product artifacts require separate recovery."
+			count := strings.Count(output.String(), reminder)
+			if count > 1 || (count == 1) != test.wantRecoveryMessage {
+				t.Fatalf("unexpected recovery reminder count %d", count)
+			}
+		})
+	}
+}

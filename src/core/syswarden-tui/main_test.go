@@ -142,13 +142,87 @@ func TestTUIRemovalTombstoneRejectsUnsafeParentBeforeMissingFile_SW2_FWBACKEND_0
 	}
 }
 
+func TestTUIStartupRemovalFollowsFinalizingRename(t *testing.T) {
+	uid, gid := tuiTestIdentity(t)
+	lib := t.TempDir()
+	state := filepath.Join(lib, "syswarden")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(state, "removal-in-progress-v1")
+	destination := filepath.Join(lib, ".syswarden-removal-finalizing-v1")
+	var renameBeforeRead bool
+	var calls []string
+	inspect := func(path string, owner, group uint32) (bool, error) {
+		calls = append(calls, path)
+		if owner != 0 || group != 0 {
+			t.Fatalf("startup requested non-root ownership %d:%d", owner, group)
+		}
+		switch path {
+		case tuiRemovalTombstonePath:
+			if renameBeforeRead {
+				if err := os.Rename(source, destination); err != nil {
+					t.Fatal(err)
+				}
+				renameBeforeRead = false
+			}
+			return inspectTUIRemovalTombstone(source, uid, gid)
+		case tuiRemovalFinalizingPath:
+			return inspectTUIRemovalTombstone(destination, uid, gid)
+		default:
+			t.Fatalf("unexpected startup removal path %q", path)
+			return true, nil
+		}
+	}
+	check := func(present, invalid bool) {
+		t.Helper()
+		calls = nil
+		got, err := inspectTUIStartupRemoval(inspect)
+		if got != present || (err != nil) != invalid {
+			t.Fatalf("startup removal present=%v err=%v, want present=%v invalid=%v", got, err, present, invalid)
+		}
+		if len(calls) == 0 || calls[0] != tuiRemovalTombstonePath {
+			t.Fatalf("startup polled the wrong removal location first: %v", calls)
+		}
+	}
+	check(false, false)
+	if err := os.WriteFile(source, []byte(tuiRemovalTombstoneRecord), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
+	renameBeforeRead = true
+	check(true, false)
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
+	if err := os.Remove(destination); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(source, destination); err != nil {
+		t.Fatal(err)
+	}
+	check(true, true)
+	if err := os.Remove(destination); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(destination, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true, true)
+	if err := os.Remove(destination); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+}
+
 func TestTUIRemovalGuardRunsBeforeTerminalAndStateAccess_SW2_FWBACKEND_001(t *testing.T) {
 	source, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := string(source)
-	guard := strings.Index(content, "inspectTUIRemovalTombstone(tuiRemovalTombstonePath")
+	guard := strings.Index(content, "inspectTUIStartupRemoval(inspectTUIRemovalTombstone)")
 	terminal := strings.Index(content, "term.IsTerminal")
 	if guard < 0 || terminal < 0 || guard > terminal {
 		t.Fatalf("TUI removal guard is not the first startup boundary: guard=%d terminal=%d", guard, terminal)
@@ -183,6 +257,7 @@ func TestStrictTUIHACABundleParserConsumesAllBytes_SW_HA_001(t *testing.T) {
 	decoded, _ := pem.Decode(certificateA)
 	if decoded == nil {
 		t.Fatal("test certificate did not decode")
+		return
 	}
 	validMulti := append(append([]byte("\n\t"), certificateA...), certificateB...)
 	if err := addStrictHATrustCertificates(x509.NewCertPool(), validMulti); err != nil {

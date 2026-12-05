@@ -71,9 +71,12 @@ expected cursor with the current committed cursor before any write, so two
 concurrent requests using the same position cannot both succeed. Frames bind
 exact event bytes and the existing journal/node/epoch/sequence contract.
 The writer issues one kernel write without an implicit short-write retry loop.
-Acknowledgement follows a complete write, successful file sync and metadata
-checks. File sync also covers the changed file size; the already established
-directory entry need not be synchronized after every append.
+Before writing, the writer hashes the acknowledged prefix from its original
+descriptor and compares it with the digest retained by this handle. After a
+complete write and file sync, it hashes the stored bytes again and checks the
+expected prefix plus the new frame before acknowledging it. Each read is
+bounded by the segment byte limit. Equal file timestamps alone cannot mask
+changed bytes. File sync covers the changed file size.
 
 Short writes, ENOSPC, EIO, sync failures and post-write identity/size mismatches
 return a zero receipt. The handle becomes unusable for append and snapshots

@@ -40,7 +40,7 @@ class TrackRecordingTests(unittest.TestCase):
             "transition_commit": "b" * 40,
             "transition_parent": "c" * 40,
             "prefix": "Upgrade",
-            "track": "full-qualification",
+            "track": "intermediate-validation",
             "followup_commits": 3,
             "qualification_passed": False,
             "publication_authorized": False,
@@ -65,7 +65,7 @@ class TrackRecordingTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob("track.json.tmp.*")), [])
 
     def test_records_all_intermediate_prefixes(self):
-        for prefix in ["Patch", "Minor", "Major"]:
+        for prefix in ["Patch", "Minor", "Major", "Upgrade"]:
             with self.subTest(prefix=prefix):
                 self.doc.update(prefix=prefix, track="intermediate-validation", release="v4.10.0")
                 result = self.run_script()
@@ -75,8 +75,8 @@ class TrackRecordingTests(unittest.TestCase):
     def test_rejects_forged_classifications_without_retaining_json(self):
         original = dict(self.doc)
         for mutation in [
-            {"track": "intermediate-validation"},
-            {"prefix": "Major"},
+            {"track": "full-qualification"},
+            {"prefix": "Release"},
             {"qualification_passed": True},
             {"publication_authorized": True},
             {"candidate_commit": "d" * 40},

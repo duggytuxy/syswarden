@@ -149,7 +149,7 @@ func TestNFTPersistenceFilesystemRefusesLinksAndUnsafeMetadata(t *testing.T) {
 }
 
 func TestNFTPersistenceFilesystemRefusesChangesDuringRead(t *testing.T) {
-	for _, kind := range []string{"replace_file", "rewrite_file", "change_mode", "replace_directory"} {
+	for _, kind := range []string{"replace_file", "rewrite_file", "rewrite_original_bytes", "change_mode", "replace_directory"} {
 		t.Run(kind, func(t *testing.T) {
 			root, host := fixtureNFTPersistenceFilesystem(t)
 			logical := "etc/nftables.d/custom.nft"
@@ -165,6 +165,8 @@ func TestNFTPersistenceFilesystemRefusesChangesDuringRead(t *testing.T) {
 					}
 				case "rewrite_file":
 					writeNFTPersistenceFixture(t, root, logical, "# modified\n")
+				case "rewrite_original_bytes":
+					writeNFTPersistenceFixture(t, root, logical, "# original\n")
 				case "change_mode":
 					err = os.Chmod(path, 0644) // #nosec G302 -- Deliberately varies synthetic metadata inside a private temporary root to test validation.
 				case "replace_directory":

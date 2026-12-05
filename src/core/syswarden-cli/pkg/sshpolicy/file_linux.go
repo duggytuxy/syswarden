@@ -20,12 +20,23 @@ const maxSSHAttributes = 32 << 10
 // Attribute values can contain private labels. Errors deliberately omit names
 // and values. Reading integrity attributes is permitted; rewriting them is not.
 func readSSHAttributes(fd int) (map[string][]byte, error) {
-	buffer := make([]byte, maxSSHAttributes)
-	n, err := unix.Flistxattr(fd, buffer)
+	// Most protected files have no attributes or one short security label. Keep
+	// their bounded read on the stack; large legal values retain the same limit.
+	var small [256]byte
+	namesBuffer := small[:]
+	n, err := unix.Flistxattr(fd, namesBuffer)
 	if errors.Is(err, unix.ENOTSUP) {
 		return map[string][]byte{}, nil
 	}
-	if err != nil || n < 0 || n > len(buffer) {
+	if errors.Is(err, unix.ERANGE) {
+		size, sizeErr := unix.Flistxattr(fd, nil)
+		if sizeErr != nil || size < 1 || size > maxSSHAttributes {
+			return nil, errors.Join(ErrInventoryBounds, sizeErr)
+		}
+		namesBuffer = make([]byte, size)
+		n, err = unix.Flistxattr(fd, namesBuffer)
+	}
+	if err != nil || n < 0 || n > len(namesBuffer) || n > maxSSHAttributes {
 		return nil, errors.Join(ErrInventoryBounds, err)
 	}
 	result := make(map[string][]byte)
@@ -33,7 +44,7 @@ func readSSHAttributes(fd int) (map[string][]byte, error) {
 	if n == 0 {
 		return result, nil
 	}
-	names, terminated := strings.CutSuffix(string(buffer[:n]), "\x00")
+	names, terminated := strings.CutSuffix(string(namesBuffer[:n]), "\x00")
 	if !terminated {
 		return nil, ErrInventoryUnsafe
 	}
@@ -44,14 +55,23 @@ func readSSHAttributes(fd int) (map[string][]byte, error) {
 		if _, exists := result[name]; exists {
 			return nil, ErrInventoryUnsafe
 		}
-		// A zero-length syscall buffer asks for a size instead of reading bytes.
-		// Keep one byte allocated even when the total bound has been consumed.
-		value := make([]byte, max(1, remaining))
+		var valueSmall [256]byte
+		value := valueSmall[:min(len(valueSmall), max(1, remaining))]
 		size, err := unix.Fgetxattr(fd, name, value)
-		if err != nil || size < 0 || size > remaining {
+		if errors.Is(err, unix.ERANGE) {
+			wanted, sizeErr := unix.Fgetxattr(fd, name, nil)
+			if sizeErr != nil || wanted < 1 || wanted > remaining {
+				return nil, errors.Join(ErrInventoryBounds, sizeErr)
+			}
+			value = make([]byte, wanted)
+			size, err = unix.Fgetxattr(fd, name, value)
+		}
+		if err != nil || size < 0 || size > remaining || size > len(value) {
 			return nil, errors.Join(ErrInventoryBounds, err)
 		}
-		result[name] = value[:size]
+		// Retain exact-length independent bytes, including a non-nil empty value.
+		result[name] = make([]byte, size)
+		copy(result[name], value[:size])
 		remaining -= size
 	}
 	return result, nil

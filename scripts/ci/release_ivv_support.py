@@ -7,24 +7,20 @@ import tarfile
 import zipfile
 
 try:
-    from scripts.ci import release_ivv_current as current
-    from scripts.ci import current_candidate_update_verify as updater
+    from scripts.ci import release_ivv_common as frozen
     from scripts.ci import release_gate
 except ModuleNotFoundError:
-    import release_ivv_current as current
-    import current_candidate_update_verify as updater
+    import release_ivv_common as frozen
     import release_gate
 
-frozen=current.frozen
-require,equal=current.require,current.equal
+require,equal=frozen.require,frozen.equal
 REPO='duggytuxy/syswarden'
 WORKFLOW='.github/workflows/security-audit.yml'
-RUN=36813024209
 MAX_BYTES=128*1024*1024
 
 
-def metadata(repository: Path,row: dict,current=current) -> dict:
-    wire=updater.original.command(['gh','api',f"repos/{REPO}/actions/artifacts/{row['id']}"],repository)
+def metadata(repository: Path,row: dict,current) -> dict:
+    wire=frozen.command(['gh','api',f"repos/{REPO}/actions/artifacts/{row['id']}"],repository)
     doc=frozen.strict_json(wire)
     for key in ('id','name','size_in_bytes','digest'):
         equal(doc[key],row[key],'original product support artifact differs: '+key)
@@ -34,7 +30,7 @@ def metadata(repository: Path,row: dict,current=current) -> dict:
     return doc
 
 
-def verify_statement(wire: bytes,current=current) -> None:
+def verify_statement(wire: bytes,current) -> None:
     run=current.load_plan()['product_release_support'][0]['run_id']
     rows=frozen.strict_json(b'{"results":'+wire+b'}')['results']
     require(type(rows) is list and len(rows)==1,'one verified product build statement required')
@@ -62,7 +58,18 @@ def verify_statement(wire: bytes,current=current) -> None:
           f'https://github.com/{REPO}/actions/runs/{run}/attempts/1','wrong product run or retry')
 
 
-def verify(repository: Path,root: Path,current=current) -> dict:
+def product_sbom_includes_gosec(repository: Path, commit: str) -> bool:
+    """Select the exact source inventory of the authenticated product, including its tools."""
+    require(isinstance(commit, str) and frozen.SHA.fullmatch(commit), 'exact product commit required for SBOM')
+    manifests = frozen.git(repository, 'ls-tree', '-r', '--name-only', commit)
+    applications = {p for p in manifests.splitlines() if p == 'go.mod' or p.endswith('/go.mod')}
+    if applications == release_gate.HISTORICAL_SBOM_APPLICATIONS:
+        return False
+    equal(applications, release_gate.EXPECTED_SBOM_APPLICATIONS, 'unknown product Go module inventory')
+    return True
+
+
+def verify(repository: Path,root: Path,current) -> dict:
     plan=current.load_plan();rows=plan['product_release_support']
     require(root.is_absolute() and root==root.resolve(strict=True),'unsafe product support root')
     equal({p.name for p in root.iterdir()},{r['file']['path'] for r in rows},'unexpected support inventory')
@@ -71,7 +78,9 @@ def verify(repository: Path,root: Path,current=current) -> dict:
         metadata(repository,row,current)
         wires[row['file']['path']]=frozen.read_anchored(root,row['file'],MAX_BYTES)
     bundle=root/'syswarden-release.tar.gz'
-    release_gate.validate_bundle(bundle);release_gate.validate_sbom(root/'syswarden-sbom.spdx.json')
+    release_gate.validate_bundle(bundle)
+    release_gate.validate_sbom(root/'syswarden-sbom.spdx.json',
+                               includes_gosec=product_sbom_includes_gosec(repository, current.PRODUCT))
     expected={r['path']:r for r in plan['product_bundle_members']};seen=set()
     with tarfile.open(fileobj=io.BytesIO(wires[bundle.name]),mode='r:gz') as archive:
         for member in archive.getmembers():
@@ -82,7 +91,7 @@ def verify(repository: Path,root: Path,current=current) -> dict:
             equal(frozen.digest(archive.extractfile(member).read()),row['sha256'],'binary differs from tested candidate')
             seen.add(name)
     equal(seen,set(expected),'missing tested binary or signature catalogue')
-    verified=updater.original.command(['gh','attestation','verify',str(bundle),'--repo',REPO,
+    verified=frozen.command(['gh','attestation','verify',str(bundle),'--repo',REPO,
         '--signer-workflow',REPO+'/'+WORKFLOW,'--signer-digest',current.PRODUCT,
         '--source-digest',current.PRODUCT,'--source-ref','refs/heads/main',
         '--deny-self-hosted-runners','--format','json'],repository)
@@ -94,7 +103,7 @@ def verify(repository: Path,root: Path,current=current) -> dict:
         original_build_attestation_verified=True,publication_authorized=False)
 
 
-def fetch(repository: Path,work: Path,current=current) -> tuple[Path,dict]:
+def fetch(repository: Path,work: Path,current) -> tuple[Path,dict]:
     require(work.is_absolute() and work.parent==work.parent.resolve(strict=True) and not work.exists(),
             'product support workspace must be new')
     work.mkdir(mode=0o700);root=work/'files';root.mkdir(mode=0o700)

@@ -38,12 +38,14 @@ func checkSSHStateIsolation(snapshot inventorySnapshot) error {
 				if err != nil {
 					return errors.Join(ErrInventoryUnsafe, err)
 				}
-				matchesParent, err := path.Match(pattern, sshStateParent)
-				if err != nil {
-					return errors.Join(ErrInventoryUnsafe, err)
-				}
-				if matchesParent || strings.HasPrefix(pattern, sshStateParent+"/") {
-					return fmt.Errorf("SSH Include can reach private transaction storage; preserve configuration for review: %w", ErrInventoryUnsafe)
+				for _, privateParent := range []string{sshStateParent, sshRemovalBackupParent} {
+					matchesParent, err := path.Match(pattern, privateParent)
+					if err != nil {
+						return errors.Join(ErrInventoryUnsafe, err)
+					}
+					if matchesParent || strings.HasPrefix(pattern, privateParent+"/") {
+						return fmt.Errorf("SSH Include can reach private transaction storage; preserve configuration for review: %w", ErrInventoryUnsafe)
+					}
 				}
 			}
 		}

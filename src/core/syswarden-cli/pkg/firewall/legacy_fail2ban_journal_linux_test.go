@@ -401,7 +401,11 @@ func TestLegacyFail2banJournalPreservesUnsafeBackupPaths(t *testing.T) {
 		var err error
 		switch kind {
 		case "public_directory":
-			err = os.Mkdir(path, 0755) // #nosec G301 -- Models system-directory permissions inside a private temporary root for ownership checks.
+			err = os.Mkdir(path, 0700)
+			if err == nil {
+				// Set the adversarial mode explicitly, independent of the test runner umask.
+				err = os.Chmod(path, 0755) // #nosec G302 -- Deliberately unsafe directory metadata inside a private test root.
+			}
 		case "symlink":
 			err = os.Symlink(filepath.Join(root, "etc"), path)
 		case "regular_file":

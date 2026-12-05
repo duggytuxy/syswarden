@@ -265,7 +265,7 @@ func runtimeHistoryBackupName(snapshot retainedDirectorySnapshot) string {
 }
 
 func attestRetainedDirectoryParent(path string, directory *pinnedServiceDirectory, shared bool) error {
-	named, err := os.Lstat(path)
+	named, err := os.Lstat(path) // #nosec G703 -- Read-only name observation must match the already held directory identity before any retirement mutation.
 	opened, openErr := directory.file.Stat()
 	left, leftErr := exactRemovalArtifactIdentity(named)
 	right, rightErr := exactRemovalArtifactIdentity(opened)

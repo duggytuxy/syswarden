@@ -47,10 +47,10 @@ The reviewed service sources are flat under:
 
 ```text
 src/init/systemd/
-src/init/openrc/
+extensions/rhel-package-owned/reviewed-sources/v4.10.4/openrc/
 ```
 
-The OpenRC files are checksum-bound review sources. They are intentionally not
+The frozen OpenRC files match the original source paths and digests in the v4.10.4 inventory. They are intentionally not
 installed in this RHEL payload.
 
 ## Build the opt-in RPM

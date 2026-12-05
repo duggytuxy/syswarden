@@ -16,18 +16,18 @@ var updateFeedsCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fmt.Println("[*] Refreshing Threat Intelligence and Embedded GeoIP Policy Data...")
 
-		mirrorURL := config.GlobalConfig.CustomURL
-		if mirrorURL == "" && config.GlobalConfig.ListChoice != "3" {
-			mirrorURL = "https://codeberg.org/"
+		selection, err := network.ConfiguredThreatIntelSelection()
+		if err != nil {
+			return err
 		}
 
 		return runFeedUpdateCommand(
 			cmd,
 			firewall.PreflightConfiguredBackendMutation,
 			func() error {
-				return network.DownloadFeeds(mirrorURL, config.GlobalConfig.CustomURLIPv6, config.GlobalConfig.CustomHash, config.GlobalConfig.CustomHashIPv6, config.GlobalConfig.ListChoice, config.GlobalConfig.GeoCodes, config.GlobalConfig.ASNList, config.GlobalConfig.GeoAllowed, config.GlobalConfig.ASNAllowed, config.GlobalConfig.LANMode, config.GlobalConfig.UseSpamhaus)
+				return network.DownloadFeeds(selection.CustomURL, selection.CustomURLIPv6, selection.CustomHash, selection.CustomHashIPv6, selection.ListChoice, config.GlobalConfig.GeoCodes, config.GlobalConfig.ASNList, config.GlobalConfig.GeoAllowed, config.GlobalConfig.ASNAllowed, config.GlobalConfig.LANMode, config.GlobalConfig.UseSpamhaus, config.GlobalConfig.OSINTEnabled)
 			},
-			firewall.ApplyPolicies,
+			firewall.ApplyPoliciesAndRetireUnselectedFeeds,
 		)
 	},
 }
@@ -49,7 +49,7 @@ func runFeedUpdateGuarded(preflight func() error, download func() error, apply f
 func runFeedUpdate(download func() error, apply func() error) error {
 	downloadErr := download()
 	if downloadErr == nil {
-		fmt.Println("[*] Threat intelligence refreshed and validated. Reloading SYSWARDEN firewall engine in memory...")
+		fmt.Println("[*] Threat intelligence refreshed and validated. Reloading SYSwarden firewall engine in memory...")
 	} else {
 		fmt.Println("[WARNING] Threat-intelligence refresh or validation failed. Reapplying configured policy before returning failure...")
 	}

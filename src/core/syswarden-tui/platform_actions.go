@@ -12,12 +12,21 @@ func runSyswardenIPAction(action, target string) error {
 	}
 	switch action {
 	case "unblock":
+		if err := refuseTUIPreparationDebt(); err != nil {
+			return err
+		}
 		return runUnblockAction(target)
 	case "whitelist":
+		if err := refuseTUIPreparationDebt(); err != nil {
+			return err
+		}
 		return runWhitelistAction(target)
 	case "block":
+		if err := refuseTUIPreparationDebt(); err != nil {
+			return err
+		}
 		return runBlockAction(target)
 	default:
-		return fmt.Errorf("unsupported SysWarden action")
+		return fmt.Errorf("unsupported SYSwarden action")
 	}
 }

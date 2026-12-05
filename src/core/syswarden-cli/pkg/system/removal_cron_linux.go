@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"syswarden-cli/config"
 	"syswarden-cli/pkg/cronstate"
 )
 
@@ -116,12 +117,25 @@ func ReadOnlyRootCrontabEvidence() (content string, present bool, result error) 
 
 func removeOwnedCronStateForRemovalWithOptions(options cronstate.Options) error {
 	if err := cronstate.RemoveForUninstall(options); err != nil {
-		return fmt.Errorf("remove attested SysWarden cron.d state: %w", err)
+		return fmt.Errorf("remove attested SYSwarden cron.d state: %w", err)
 	}
 	return nil
 }
 
-// RemoveOwnedCronStateForRemoval removes only the exact SysWarden cron.d
+// A completed historical APK retirement may only attest an already empty
+// scheduling store. Both the installed APK generation and the original private
+// scheduling lease must remain valid while the read-only witness is taken.
+func verifyInstalledAPKEmptyCron(options cronstate.Options, guard func() error) (result error) {
+	lease, err := cronstate.AcquireWriterLease(options.RootPath, options.FileOwnerUID, options.FileOwnerGID)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, lease.Close()) }()
+	options.RevalidateLifecycle = guard
+	return lease.VerifyEmptyForRemoval(options)
+}
+
+// RemoveOwnedCronStateForRemoval removes only the exact SYSwarden cron.d
 // artifacts. The operator-controlled root crontab is read-only evidence and is
 // never filtered, replaced, or removed.
 func RemoveOwnedCronStateForRemoval() error {
@@ -129,8 +143,30 @@ func RemoveOwnedCronStateForRemoval() error {
 		return fmt.Errorf("require removal barrier before cron state removal: %w", err)
 	}
 	options := cronstate.DefaultOptions(ReadOnlyRootCrontabEvidence)
-	if err := removeOwnedCronStateForRemovalWithOptions(options); err != nil {
-		return err
+	options.RevalidateLifecycle = VerifyCronRemovalLifecycle
+	err := removeOwnedCronStateForRemovalWithOptions(options)
+	if errors.Is(err, config.ErrAPKUnknownTerminalEvidence) {
+		scoped := withInstalledAPKRetirement(context.Background(), false, func(guard func() error) error {
+			return verifyInstalledAPKEmptyCron(options, guard)
+		})
+		if scoped != nil {
+			return errors.Join(err, scoped)
+		}
+	} else if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		// A retry after package asset retirement may verify positive absence only.
+		// Existing scheduling or uncertain producer shutdown remains incomplete.
+		options.RevalidateLifecycle = func() error {
+			if err := VerifyCronRemovalLifecycle(); err != nil {
+				return err
+			}
+			return ReattestFirewallStatePreparedForRemoval()
+		}
+		if absentErr := cronstate.VerifyAbsentForRemoval(options); absentErr != nil {
+			return errors.Join(err, absentErr)
+		}
 	}
 	if err := RequireRemovalTombstone(); err != nil {
 		return fmt.Errorf("reattest removal barrier after cron state removal: %w", err)

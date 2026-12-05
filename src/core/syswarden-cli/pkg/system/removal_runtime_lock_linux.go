@@ -21,7 +21,7 @@ func warnPreservedFirewallRuntimeLock(writer io.Writer, path string, reason erro
 	}
 	_, _ = fmt.Fprintf(
 		writer,
-		"[WARN] Preserving ambiguous SysWarden firewall runtime lock %s: %v.\n",
+		"[WARN] Preserving ambiguous SYSwarden firewall runtime lock %s: %v.\n",
 		path,
 		reason,
 	)
@@ -160,7 +160,7 @@ func removePreparedFirewallRuntimeLockAt(
 		return err
 	}
 	if err := reattest(); err != nil {
-		err = fmt.Errorf("reattest stopped SysWarden services and processes before runtime lock quarantine: %w", err)
+		err = fmt.Errorf("reattest stopped SYSwarden services and processes before runtime lock quarantine: %w", err)
 		warnPreservedFirewallRuntimeLock(warnings, path, err)
 		return err
 	}
@@ -205,7 +205,7 @@ func removePreparedFirewallRuntimeLockAt(
 	}
 	if err := reattest(); err != nil {
 		return restoreAfterFailure(fmt.Errorf(
-			"reattest stopped SysWarden services and processes before runtime lock commit: %w", err,
+			"reattest stopped SYSwarden services and processes before runtime lock commit: %w", err,
 		))
 	}
 	_, committedIdentity, inspectErr := attestExactFirewallRuntimeLock(
@@ -236,7 +236,7 @@ func removePreparedFirewallRuntimeLockAt(
 }
 
 // RemovePreparedFirewallRuntimeLockForRemoval removes the shared nftables
-// runtime lock only after every exact SysWarden mutator has been stopped and
+// runtime lock only after every exact SYSwarden mutator has been stopped and
 // the durable package-removal barrier is present. Unsafe or unattributable
 // objects are never changed.
 func RemovePreparedFirewallRuntimeLockForRemoval() error {

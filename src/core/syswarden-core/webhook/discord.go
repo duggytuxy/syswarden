@@ -603,7 +603,7 @@ func SendBanAlertContext(ctx context.Context, ip, jail, action string) {
 		Content: nil,
 		Embeds: []DiscordEmbed{
 			{
-				Title:       "🚨 SYSWARDEN Security Alert",
+				Title:       "🚨 SYSwarden Security Alert",
 				Description: "An intrusion attempt was detected and automatically mitigated by the native firewall engine.",
 				Color:       15158332,
 				Fields: []EmbedField{
@@ -613,14 +613,14 @@ func SendBanAlertContext(ctx context.Context, ip, jail, action string) {
 					{Name: "NODE", Value: hostname, Inline: true},
 				},
 				Footer: EmbedFooter{
-					Text: "SYSWARDEN v4.10.4 - Advanced Agentic Defense",
+					Text: "SYSwarden v4.10.4 - Advanced Agentic Defense",
 				},
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			},
 		},
 	}
 
-	sendAlertContext(ctx, cfg, payload, "🚨 **SYSWARDEN Security Alert**\nAttacker IP: "+ip+"\nThreat Vector: "+jail+"\nNODE: "+hostname)
+	sendAlertContext(ctx, cfg, payload, "🚨 **SYSwarden Security Alert**\nAttacker IP: "+ip+"\nThreat Vector: "+jail+"\nNODE: "+hostname)
 }
 
 func SendDetectedAlert(ip, jail, action string) {
@@ -650,7 +650,7 @@ func SendDetectedAlertContext(ctx context.Context, ip, jail, action string) {
 		Content: nil,
 		Embeds: []DiscordEmbed{
 			{
-				Title:       "⚠️ SYSWARDEN Threat Detected",
+				Title:       "⚠️ SYSwarden Threat Detected",
 				Description: description,
 				Color:       16753920, // Orange
 				Fields: []EmbedField{
@@ -660,14 +660,14 @@ func SendDetectedAlertContext(ctx context.Context, ip, jail, action string) {
 					{Name: "NODE", Value: hostname, Inline: true},
 				},
 				Footer: EmbedFooter{
-					Text: "SYSWARDEN v4.10.4 - Advanced Agentic Defense",
+					Text: "SYSwarden v4.10.4 - Advanced Agentic Defense",
 				},
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			},
 		},
 	}
 
-	sendAlertContext(ctx, cfg, payload, "⚠️ **SYSWARDEN Threat Detected**\nAttacker IP: "+ip+"\nThreat Vector: "+jail+"\nNODE: "+hostname)
+	sendAlertContext(ctx, cfg, payload, "⚠️ **SYSwarden Threat Detected**\nAttacker IP: "+ip+"\nThreat Vector: "+jail+"\nNODE: "+hostname)
 }
 
 func SendAllowAlert(ip, service string) {
@@ -692,7 +692,7 @@ func SendAllowAlertContext(ctx context.Context, ip, service string) {
 		Content: nil,
 		Embeds: []DiscordEmbed{
 			{
-				Title:       "✅ SYSWARDEN Access Granted",
+				Title:       "✅ SYSwarden Access Granted",
 				Description: "A legitimate connection was authorized by the firewall.",
 				Color:       3066993, // Green color
 				Fields: []EmbedField{
@@ -702,14 +702,14 @@ func SendAllowAlertContext(ctx context.Context, ip, service string) {
 					{Name: "NODE", Value: hostname, Inline: true},
 				},
 				Footer: EmbedFooter{
-					Text: "SYSWARDEN - Zero-Trust Telemetry",
+					Text: "SYSwarden - Zero-Trust Telemetry",
 				},
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			},
 		},
 	}
 
-	sendAlertContext(ctx, cfg, payload, "✅ **SYSWARDEN Access Granted**\nAllowed IP: "+ip+"\nService: "+service+"\nNODE: "+hostname)
+	sendAlertContext(ctx, cfg, payload, "✅ **SYSwarden Access Granted**\nAllowed IP: "+ip+"\nService: "+service+"\nNODE: "+hostname)
 }
 
 func SendShadowAlert(ip, jail string) {
@@ -732,13 +732,13 @@ func SendShadowAlertContext(ctx context.Context, ip, jail string) {
 
 	isInsider := utils.IsWhitelisted(ip)
 
-	title := "⚠️ SYSWARDEN HIGH RISK THREAT TRACKING"
+	title := "⚠️ SYSwarden HIGH RISK THREAT TRACKING"
 	desc := "An external IP triggered a tracked security rule."
 	ipLabel := "Attacker IP"
 	color := 16753920 // Orange
 
 	if isInsider {
-		title = "⚠️ SYSWARDEN INSIDER THREAT ALERT"
+		title = "⚠️ SYSwarden INSIDER THREAT ALERT"
 		desc = "A Whitelisted IP triggered a malicious signature (Shadow Mode)."
 		ipLabel = "Insider IP"
 		color = 16711680 // Red
@@ -758,7 +758,7 @@ func SendShadowAlertContext(ctx context.Context, ip, jail string) {
 					{Name: "NODE", Value: hostname, Inline: true},
 				},
 				Footer: EmbedFooter{
-					Text: "SYSWARDEN - Zero-Trust Telemetry",
+					Text: "SYSwarden - Zero-Trust Telemetry",
 				},
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			},
@@ -800,7 +800,7 @@ func SendComplianceAlertContext(ctx context.Context, msg, status string) {
 					{Name: "Status", Value: status, Inline: true},
 				},
 				Footer: EmbedFooter{
-					Text: "SYSWARDEN v4.10.4 - Advanced Agentic Defense",
+					Text: "SYSwarden v4.10.4 - Advanced Agentic Defense",
 				},
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			},
@@ -812,7 +812,7 @@ func SendComplianceAlertContext(ctx context.Context, msg, status string) {
 
 func localCheckAlertPresentation(status string) (string, int) {
 	if status == "OK" {
-		return "✅ SYSWARDEN Local Check: No Deviation Observed", 3066993
+		return "✅ SYSwarden Local Check: No Deviation Observed", 3066993
 	}
-	return "❌ SYSWARDEN Local Check: Deviation Observed", 15158332
+	return "❌ SYSwarden Local Check: Deviation Observed", 15158332
 }

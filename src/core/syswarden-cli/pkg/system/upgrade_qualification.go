@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"syswarden-cli/config"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -38,6 +40,10 @@ const maximumQualificationPackageExpandedBytes = 2 * maxPackageBytes
 
 const maximumQualificationDecoderDiagnostics = 4 * 1024
 
+const maximumQualificationQueryOutputBytes = 64 << 10
+
+const installedDEBIdentityShowFormat = "--showformat=${Package}\t${db:Status-Abbrev}\t${Version}\t${Architecture}\n"
+
 func qualificationTarHeaderIsRegular(typeflag byte) bool {
 	return typeflag == tar.TypeReg || typeflag == 0
 }
@@ -52,6 +58,8 @@ type qualificationCommandExitError struct {
 func (failure *qualificationCommandExitError) Error() string {
 	return fmt.Sprintf("qualification query exited with status %d", failure.code)
 }
+
+func (failure *qualificationCommandExitError) ExitCode() int { return failure.code }
 
 type qualificationBoundedBuffer struct {
 	buffer   bytes.Buffer
@@ -131,21 +139,25 @@ func newQualificationUpdater() (*updater, error) {
 		return nil, err
 	}
 	return &updater{
-		goos:               runtime.GOOS,
-		goarch:             runtime.GOARCH,
-		tempBase:           productionTempBase,
-		trustedKeys:        trustedKeys,
-		lookPath:           exec.LookPath,
-		runCommand:         runQualificationExternalCommand,
-		effectiveUID:       os.Geteuid(),
-		requireRoot:        true,
-		stdout:             os.Stdout,
-		installTimeout:     packageInstallationTimeout,
-		attestTimeout:      qualificationAttestTimeout,
-		attestInstalled:    attestInstalledQualificationVersion,
-		attestDependencies: attestOfflineQualificationPackageDependencies,
-		attestCandidateCLI: attestQualificationPackageCLI,
-		activateCandidate:  runQualificationActivationCommand,
+		goos:                    runtime.GOOS,
+		goarch:                  runtime.GOARCH,
+		tempBase:                productionTempBase,
+		trustedKeys:             trustedKeys,
+		lookPath:                exec.LookPath,
+		installPackage:          runAuthenticatedQualificationInstall,
+		prepareAPKTransition:    prepareProductionAPKTransition,
+		guardNativeActivation:   requireProductionNativeActivationTransaction,
+		effectiveUID:            os.Geteuid(),
+		requireRoot:             true,
+		stdout:                  os.Stdout,
+		installTimeout:          packageInstallationTimeout,
+		attestTimeout:           qualificationAttestTimeout,
+		attestInstalled:         attestInstalledQualificationVersion,
+		preflightNativeIdentity: preflightStandardNativeUpdate,
+		attestDependencies:      attestOfflineQualificationPackageDependencies,
+		attestCandidateCLI:      attestQualificationPackageCLI,
+		attestPackageIdentity:   attestNativePackageHeader,
+		activateCandidate:       runQualificationActivationCommand,
 		retireWebTUI: func() error {
 			return config.RemoveRetiredWebTUIConfiguration("/etc/syswarden/config")
 		},
@@ -153,8 +165,8 @@ func newQualificationUpdater() (*updater, error) {
 }
 
 func (u *updater) validateQualificationConfiguration() error {
-	if u.lookPath == nil || u.runCommand == nil || u.stdout == nil || u.attestInstalled == nil ||
-		u.attestDependencies == nil || u.attestCandidateCLI == nil || u.activateCandidate == nil {
+	if u.lookPath == nil || u.installPackage == nil || u.stdout == nil || u.attestInstalled == nil ||
+		u.attestDependencies == nil || u.attestCandidateCLI == nil || u.activateCandidate == nil || u.preflightNativeIdentity == nil || u.attestPackageIdentity == nil || u.guardNativeActivation == nil {
 		return errors.New("offline qualification updater dependencies are incomplete")
 	}
 	if u.installTimeout <= 0 {
@@ -210,18 +222,28 @@ func (u *updater) attestQualificationInstallation(
 ) (installedQualificationEvidence, error) {
 	attestationCtx, cancelAttestation := context.WithTimeout(ctx, u.attestTimeout)
 	defer cancelAttestation()
+	if err := attestationCtx.Err(); err != nil {
+		return installedQualificationEvidence{}, fmt.Errorf("attest %s SYSwarden version: %w", label, err)
+	}
 	evidence, err := u.attestInstalled(attestationCtx, target, u.effectiveUID)
+	if ctxErr := attestationCtx.Err(); ctxErr != nil {
+		return installedQualificationEvidence{}, fmt.Errorf("attest %s SYSwarden version: %w", label, ctxErr)
+	}
 	if err != nil {
-		return installedQualificationEvidence{}, fmt.Errorf("attest %s SysWarden version: %w", label, err)
+		return installedQualificationEvidence{}, fmt.Errorf("attest %s SYSwarden version: %w", label, err)
 	}
 	if !validSHA256(evidence.cliSHA256) {
-		return installedQualificationEvidence{}, fmt.Errorf("%s SysWarden CLI attestation lacks a valid SHA-256 digest", label)
+		return installedQualificationEvidence{}, fmt.Errorf("%s SYSwarden CLI attestation lacks a valid SHA-256 digest", label)
 	}
 	return evidence, nil
 }
 
 func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candidateVersion string) (returnErr error) {
 	if err := u.validateQualificationConfiguration(); err != nil {
+		return err
+	}
+	identity, err := u.preflightStandardNativeIdentity(ctx, u.attestTimeout)
+	if err != nil {
 		return err
 	}
 	if err := validateQualificationCandidateVersion(candidateVersion); err != nil {
@@ -253,7 +275,7 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	if err != nil {
 		return fmt.Errorf("verify qualification update manifest: %w", err)
 	}
-	target, err := detectPackageTarget(u.goos, u.goarch, candidateVersion, u.lookPath)
+	target, err := detectPackageTargetForMode(u.goos, u.goarch, candidateVersion, identity, u.lookPath, u.nativeMode)
 	if err != nil {
 		return err
 	}
@@ -273,6 +295,7 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	}
 	dependencyCtx, cancelDependencies := context.WithTimeout(ctx, u.attestTimeout)
 	err = u.attestDependencies(dependencyCtx, target)
+	err = errors.Join(err, dependencyCtx.Err())
 	cancelDependencies()
 	if err != nil {
 		return fmt.Errorf("attest locally installed dependencies before candidate transaction: %w", err)
@@ -287,6 +310,9 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 		return fmt.Errorf("create secure update workspace: %w", err)
 	}
 	defer func() {
+		if retainAPKTransitionWorkspace(returnErr, workspace) {
+			return
+		}
 		if cleanupErr := removeSecureWorkspace(workspace); cleanupErr != nil {
 			returnErr = errors.Join(returnErr, fmt.Errorf("clean update workspace: %w", cleanupErr))
 		}
@@ -328,8 +354,12 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	if err := verifySecurePackageForInstallation(packageFile, packagePath, artifact, u.effectiveUID); err != nil {
 		return fmt.Errorf("verify package immediately before installation: %w", err)
 	}
+	if err := u.attestAuthenticatedPackageIdentity(ctx, target, candidateVersion, packageFile, u.attestTimeout); err != nil {
+		return fmt.Errorf("attest authenticated native package identity before qualification installation: %w", err)
+	}
 	payloadAttestationCtx, cancelPayloadAttestation := context.WithTimeout(ctx, u.attestTimeout)
 	expectedCandidateCLISHA256, err := u.attestCandidateCLI(payloadAttestationCtx, target, packageFile)
+	err = errors.Join(err, payloadAttestationCtx.Err())
 	cancelPayloadAttestation()
 	if err != nil {
 		return fmt.Errorf("attest candidate CLI from authenticated package: %w", err)
@@ -342,10 +372,38 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	}
 	fmt.Fprintf(u.stdout, "[INFO] Verified package SHA-256 %s.\n", artifact.SHA256)
 
+	if err := u.recheckStandardNativeIdentity(ctx, u.attestTimeout, identity); err != nil {
+		return fmt.Errorf("native package identity changed before qualification installation: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := verifySecurePackageForInstallation(packageFile, packagePath, artifact, u.effectiveUID); err != nil {
+		return fmt.Errorf("reverify package after qualification installation preflight: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if err := u.preflightNativeActivation(ctx, target, candidateVersion, artifact, packageFile, packagePath, manifestBytes, signatureBytes, expectedCandidateCLISHA256, true); err != nil {
+		return err
+	}
+	if err := u.preflightAPKTransition(ctx, target, candidateVersion, artifact, packageFile, packagePath, manifestBytes, signatureBytes, expectedCandidateCLISHA256, true); err != nil {
+		return err
+	}
+
+	// Preparation mode never gains native execution authority, including if a
+	// future preparer unexpectedly returns nil instead of a retained review.
+	if u.nativeMode != nativeUpdateStandard {
+		return errors.New("preparation-only updater cannot execute a native package")
+	}
+
 	fmt.Fprintf(u.stdout, "[INFO] Installing authenticated %s qualification package without repository access...\n", target.format)
 	installCtx, cancelInstall := context.WithTimeout(ctx, u.installTimeout)
-	qualificationInstaller, qualificationArguments := target.qualificationInstallCommand(packagePath)
-	err = u.runCommand(installCtx, qualificationInstaller, qualificationArguments...)
+	err = u.installPackage(installCtx, target, packagePath, func(ctx context.Context) error {
+		return verifyPackageAtNativeExecution(ctx, packageFile, packagePath, artifact, u.effectiveUID)
+	})
+	err = errors.Join(err, installCtx.Err())
 	cancelInstall()
 	if err != nil {
 		return fmt.Errorf("install %s qualification package: %w", target.format, err)
@@ -380,6 +438,7 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	fmt.Fprintln(u.stdout, "[INFO] Activating the exactly attested candidate through the offline qualification install path...")
 	activationCtx, cancelActivation := context.WithTimeout(ctx, u.installTimeout)
 	err = u.activateCandidate(activationCtx, preActivationCandidate)
+	err = errors.Join(err, activationCtx.Err())
 	cancelActivation()
 	if err != nil {
 		return fmt.Errorf("qualification candidate attested but activation failed: %w", err)
@@ -607,30 +666,33 @@ func attestInstalledQualificationVersionWith(
 	binaryPath string,
 	output qualificationCommandOutput,
 ) (evidence installedQualificationEvidence, returnErr error) {
-	if output == nil || binaryPath == "" || !filepath.IsAbs(binaryPath) || filepath.Clean(binaryPath) != binaryPath {
+	if ctx == nil || output == nil || !validNativeProductPackageName(target.packageName) || binaryPath == "" || !filepath.IsAbs(binaryPath) || filepath.Clean(binaryPath) != binaryPath {
 		return installedQualificationEvidence{}, errors.New("invalid installed-version attestation configuration")
 	}
-	binaryRoot, binary, identity, err := openInstalledQualificationBinary(binaryPath, expectedUID)
+	if err := ctx.Err(); err != nil {
+		return installedQualificationEvidence{}, err
+	}
+	binaryRoot, binary, identity, err := openInstalledQualificationBinaryWithHistorical(ctx, binaryPath, expectedUID)
 	if err != nil {
 		return installedQualificationEvidence{}, err
 	}
 	defer func() {
 		if closeErr := binary.Close(); closeErr != nil {
-			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SysWarden CLI: %w", closeErr))
+			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SYSwarden CLI: %w", closeErr))
 		}
 		if closeErr := binaryRoot.Close(); closeErr != nil {
-			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SysWarden CLI directory: %w", closeErr))
+			returnErr = errors.Join(returnErr, fmt.Errorf("close installed SYSwarden CLI directory: %w", closeErr))
 		}
 	}()
 
 	var version string
 	switch target.format {
 	case packageFormatDEB:
-		version, err = attestInstalledDEBVersion(ctx, binaryPath, output)
+		version, err = attestInstalledDEBVersionForName(ctx, target.packageName, binaryPath, output)
 	case packageFormatRPM:
-		version, err = attestInstalledRPMVersion(ctx, binaryPath, output)
+		version, err = attestInstalledRPMVersionForName(ctx, target.packageName, binaryPath, output)
 	case packageFormatAPK:
-		version, err = attestInstalledAPKVersion(ctx, target.installer, binaryPath, output)
+		version, err = attestInstalledAPKVersionForName(ctx, target.packageName, target.installer, binaryPath, output)
 	default:
 		err = fmt.Errorf("unsupported qualification package format %q", target.format)
 	}
@@ -640,16 +702,23 @@ func attestInstalledQualificationVersionWith(
 	if err := revalidateInstalledQualificationBinary(binaryRoot, binary, filepath.Base(binaryPath), identity, expectedUID); err != nil {
 		return installedQualificationEvidence{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return installedQualificationEvidence{}, err
+	}
 	return installedQualificationEvidence{
 		version: version, cliSHA256: hex.EncodeToString(identity.digest[:]),
 	}, nil
 }
 
 func openInstalledQualificationBinary(path string, expectedUID int) (*os.Root, *os.File, qualificationFileIdentity, error) {
+	return openInstalledQualificationBinaryWithHistorical(context.Background(), path, expectedUID)
+}
+
+func openInstalledQualificationBinaryWithHistorical(ctx context.Context, path string, expectedUID int) (*os.Root, *os.File, qualificationFileIdentity, error) {
 	directory := filepath.Dir(path)
 	name := filepath.Base(path)
 	if !safeAssetName(name) {
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI name is unsafe")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI name is unsafe")
 	}
 	root, err := openOwnedInstalledQualificationDirectory(directory, expectedUID)
 	if err != nil {
@@ -658,40 +727,53 @@ func openInstalledQualificationBinary(path string, expectedUID int) (*os.Root, *
 	pathInfo, err := root.Lstat(name)
 	if err != nil {
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SysWarden CLI: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SYSwarden CLI: %w", err)
 	}
 	if !pathInfo.Mode().IsRegular() || pathInfo.Mode()&os.ModeSymlink != 0 {
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI is not a regular non-symlink file")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI is not a regular non-symlink file")
 	}
-	binary, err := root.OpenFile(name, os.O_RDONLY, 0)
+	binary, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("open installed SysWarden CLI: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("open installed SYSwarden CLI: %w", err)
 	}
 	openedInfo, err := binary.Stat()
 	if err != nil || !os.SameFile(pathInfo, openedInfo) {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI changed while opening")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI changed while opening")
 	}
 	var status unix.Stat_t
 	if err := unix.Fstat(int(binary.Fd()), &status); err != nil {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SysWarden CLI descriptor: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("inspect installed SYSwarden CLI descriptor: %w", err)
 	}
 	if status.Mode&unix.S_IFMT != unix.S_IFREG || status.Nlink != 1 || status.Size <= 0 {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, errors.New("installed SysWarden CLI must be a nonempty regular file with link count 1")
+		return nil, nil, qualificationFileIdentity{}, errors.New("installed SYSwarden CLI must be a nonempty regular file with link count 1")
 	}
 	if int(status.Uid) != expectedUID {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("installed SysWarden CLI owner is UID %d, want %d", status.Uid, expectedUID)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("installed SYSwarden CLI owner is UID %d, want %d", status.Uid, expectedUID)
 	}
-	if status.Mode&07777 != 0750 {
+	wantMode := uint32(0750)
+	var historical *nativeHistoricalExecutable
+	if ctx != nil {
+		historical, err = historicalNativeObservationOwner(ctx, path, apkTransitionStat(openedInfo.Sys().(*syscall.Stat_t)))
+		if err != nil {
+			_ = binary.Close()
+			_ = root.Close()
+			return nil, nil, qualificationFileIdentity{}, err
+		}
+		if historical != nil && historical.original.Identity.Mode == syscall.S_IFREG|0750 {
+			wantMode = historical.fenced.Identity.Mode & 07777
+		}
+	}
+	if status.Mode&07777 != wantMode {
 		_ = binary.Close()
 		_ = root.Close()
 		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("installed SysWarden CLI mode is %#o, want 0750", status.Mode&07777)
@@ -701,9 +783,21 @@ func openInstalledQualificationBinary(path string, expectedUID int) (*os.Root, *
 	if err != nil {
 		_ = binary.Close()
 		_ = root.Close()
-		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("hash installed SysWarden CLI: %w", err)
+		return nil, nil, qualificationFileIdentity{}, fmt.Errorf("hash installed SYSwarden CLI: %w", err)
 	}
 	identity.digest = digest
+	if historical != nil {
+		if hex.EncodeToString(digest[:]) != historical.original.SHA256 {
+			err = errors.New("historical installed CLI bytes changed")
+		} else {
+			err = historical.Validate(false)
+		}
+		if err != nil {
+			_ = binary.Close()
+			_ = root.Close()
+			return nil, nil, qualificationFileIdentity{}, err
+		}
+	}
 	return root, binary, identity, nil
 }
 
@@ -711,7 +805,7 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 	const installedSuffix = "/opt/syswarden/bin"
 	if directory == "" || !filepath.IsAbs(directory) || filepath.Clean(directory) != directory ||
 		!strings.HasSuffix(directory, installedSuffix) {
-		return nil, fmt.Errorf("installed SysWarden CLI directory is outside the fixed package path")
+		return nil, fmt.Errorf("installed SYSwarden CLI directory is outside the fixed package path")
 	}
 	anchor := strings.TrimSuffix(directory, installedSuffix)
 	if anchor == "" {
@@ -719,13 +813,13 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 	}
 	current, err := os.OpenRoot(anchor)
 	if err != nil {
-		return nil, fmt.Errorf("open installed SysWarden CLI path anchor: %w", err)
+		return nil, fmt.Errorf("open installed SYSwarden CLI path anchor: %w", err)
 	}
 	validate := func(info os.FileInfo, label string) error {
 		status, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(status.Uid) != expectedUID ||
 			info.Mode().Perm()&0022 != 0 {
-			return fmt.Errorf("installed SysWarden CLI directory component %s has unsafe ownership or mode", label)
+			return fmt.Errorf("installed SYSwarden CLI directory component %s has unsafe ownership or mode", label)
 		}
 		return nil
 	}
@@ -733,7 +827,7 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 	if err != nil || validate(anchorInfo, anchor) != nil {
 		_ = current.Close()
 		if err != nil {
-			return nil, fmt.Errorf("inspect installed SysWarden CLI path anchor: %w", err)
+			return nil, fmt.Errorf("inspect installed SYSwarden CLI path anchor: %w", err)
 		}
 		return nil, validate(anchorInfo, anchor)
 	}
@@ -741,7 +835,7 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 		before, err := current.Lstat(component)
 		if err != nil {
 			_ = current.Close()
-			return nil, fmt.Errorf("inspect installed SysWarden CLI directory component %s: %w", component, err)
+			return nil, fmt.Errorf("inspect installed SYSwarden CLI directory component %s: %w", component, err)
 		}
 		if err := validate(before, component); err != nil {
 			_ = current.Close()
@@ -750,13 +844,13 @@ func openOwnedInstalledQualificationDirectory(directory string, expectedUID int)
 		next, err := current.OpenRoot(component)
 		if err != nil {
 			_ = current.Close()
-			return nil, fmt.Errorf("open installed SysWarden CLI directory component %s: %w", component, err)
+			return nil, fmt.Errorf("open installed SYSwarden CLI directory component %s: %w", component, err)
 		}
 		after, err := next.Stat(".")
 		if err != nil || !os.SameFile(before, after) || validate(after, component) != nil {
 			_ = next.Close()
 			_ = current.Close()
-			return nil, fmt.Errorf("installed SysWarden CLI directory component %s changed while opening", component)
+			return nil, fmt.Errorf("installed SYSwarden CLI directory component %s changed while opening", component)
 		}
 		_ = current.Close()
 		current = next
@@ -773,24 +867,24 @@ func revalidateInstalledQualificationBinary(
 ) error {
 	var status unix.Stat_t
 	if err := unix.Fstat(int(binary.Fd()), &status); err != nil {
-		return fmt.Errorf("reinspect installed SysWarden CLI descriptor: %w", err)
+		return fmt.Errorf("reinspect installed SYSwarden CLI descriptor: %w", err)
 	}
 	actual := identityFromQualificationStat(status)
 	digest, err := qualificationFileSHA256(binary, status.Size)
 	if err != nil {
-		return fmt.Errorf("rehash installed SysWarden CLI: %w", err)
+		return fmt.Errorf("rehash installed SYSwarden CLI: %w", err)
 	}
 	actual.digest = digest
 	if actual != expected || int(status.Uid) != expectedUID {
-		return errors.New("installed SysWarden CLI changed during package attestation")
+		return errors.New("installed SYSwarden CLI changed during package attestation")
 	}
 	pathInfo, err := root.Lstat(name)
 	if err != nil {
-		return fmt.Errorf("reinspect installed SysWarden CLI path: %w", err)
+		return fmt.Errorf("reinspect installed SYSwarden CLI path: %w", err)
 	}
 	openedInfo, err := binary.Stat()
 	if err != nil || !os.SameFile(pathInfo, openedInfo) {
-		return errors.New("installed SysWarden CLI path no longer names the attested descriptor")
+		return errors.New("installed SYSwarden CLI path no longer names the attested descriptor")
 	}
 	return nil
 }
@@ -909,27 +1003,27 @@ func qualificationTarPayloadCLISHA256(ctx context.Context, reader io.Reader, for
 			continue
 		}
 		if cliDigest != "" {
-			return "", fmt.Errorf("authenticated %s contains duplicate SysWarden CLI payloads", format)
+			return "", fmt.Errorf("authenticated %s contains duplicate SYSwarden CLI payloads", format)
 		}
 		if !qualificationTarHeaderIsRegular(header.Typeflag) {
-			return "", fmt.Errorf("authenticated %s SysWarden CLI payload is not a regular file", format)
+			return "", fmt.Errorf("authenticated %s SYSwarden CLI payload is not a regular file", format)
 		}
 		if header.Linkname != "" || header.Mode&07777 != 0750 || header.Uid != 0 || header.Gid != 0 ||
 			header.Size <= 0 || header.Size > maxPackageBytes {
-			return "", fmt.Errorf("authenticated %s SysWarden CLI payload metadata is invalid", format)
+			return "", fmt.Errorf("authenticated %s SYSwarden CLI payload metadata is invalid", format)
 		}
 		hash := sha256.New()
 		read, err := io.Copy(hash, io.LimitReader(typedReader, header.Size+1))
 		if err != nil {
-			return "", fmt.Errorf("hash authenticated %s SysWarden CLI payload: %w", format, err)
+			return "", fmt.Errorf("hash authenticated %s SYSwarden CLI payload: %w", format, err)
 		}
 		if read != header.Size {
-			return "", fmt.Errorf("hash authenticated %s SysWarden CLI payload: read %d bytes, want %d", format, read, header.Size)
+			return "", fmt.Errorf("hash authenticated %s SYSwarden CLI payload: read %d bytes, want %d", format, read, header.Size)
 		}
 		cliDigest = hex.EncodeToString(hash.Sum(nil))
 	}
 	if cliDigest == "" {
-		return "", fmt.Errorf("authenticated %s lacks one exact SysWarden CLI payload", format)
+		return "", fmt.Errorf("authenticated %s lacks one exact SYSwarden CLI payload", format)
 	}
 	return cliDigest, nil
 }
@@ -1178,7 +1272,7 @@ func qualificationCPIOPayloadCLISHA256(ctx context.Context, reader io.Reader) (s
 				}
 			}
 			if cliDigest == "" {
-				return "", errors.New("authenticated RPM lacks one exact SysWarden CLI payload")
+				return "", errors.New("authenticated RPM lacks one exact SYSwarden CLI payload")
 			}
 			return cliDigest, nil
 		}
@@ -1186,16 +1280,16 @@ func qualificationCPIOPayloadCLISHA256(ctx context.Context, reader io.Reader) (s
 		isCLI := normalizedName == qualificationPackageCLIPath
 		if isCLI {
 			if cliDigest != "" {
-				return "", errors.New("authenticated RPM contains duplicate SysWarden CLI payloads")
+				return "", errors.New("authenticated RPM contains duplicate SYSwarden CLI payloads")
 			}
 			if mode&0170000 != 0100000 || mode&07777 != 0750 || uid != 0 || gid != 0 || links != 1 ||
 				fileSize == 0 || fileSize > uint64(maxPackageBytes) {
-				return "", errors.New("authenticated RPM SysWarden CLI payload metadata is invalid")
+				return "", errors.New("authenticated RPM SYSwarden CLI payload metadata is invalid")
 			}
 			hash := sha256.New()
 			read, err := io.CopyN(hash, bounded, int64(fileSize))
 			if err != nil || read != int64(fileSize) {
-				return "", fmt.Errorf("hash authenticated RPM SysWarden CLI payload: read %d bytes, want %d: %w", read, fileSize, err)
+				return "", fmt.Errorf("hash authenticated RPM SYSwarden CLI payload: read %d bytes, want %d: %w", read, fileSize, err)
 			}
 			cliDigest = hex.EncodeToString(hash.Sum(nil))
 		} else if _, err := io.CopyN(io.Discard, bounded, int64(fileSize)); err != nil {
@@ -1297,26 +1391,26 @@ func qualificationAPKPayloadCLISHA256WithContext(ctx context.Context, packageFil
 			}
 			if cliDigest != "" {
 				_ = gzipReader.Close()
-				return "", errors.New("authenticated APK contains duplicate SysWarden CLI payloads")
+				return "", errors.New("authenticated APK contains duplicate SYSwarden CLI payloads")
 			}
 			if !qualificationTarHeaderIsRegular(header.Typeflag) {
 				_ = gzipReader.Close()
-				return "", errors.New("authenticated APK SysWarden CLI payload is not a regular file")
+				return "", errors.New("authenticated APK SYSwarden CLI payload is not a regular file")
 			}
 			if header.Linkname != "" || header.Mode&07777 != 0750 || header.Uid != 0 || header.Gid != 0 ||
 				header.Size <= 0 || header.Size > maxPackageBytes {
 				_ = gzipReader.Close()
-				return "", errors.New("authenticated APK SysWarden CLI payload metadata is invalid")
+				return "", errors.New("authenticated APK SYSwarden CLI payload metadata is invalid")
 			}
 			hash := sha256.New()
 			read, err := io.Copy(hash, io.LimitReader(tarReader, header.Size+1))
 			if err != nil {
 				_ = gzipReader.Close()
-				return "", fmt.Errorf("hash authenticated APK SysWarden CLI payload: %w", err)
+				return "", fmt.Errorf("hash authenticated APK SYSwarden CLI payload: %w", err)
 			}
 			if read != header.Size {
 				_ = gzipReader.Close()
-				return "", fmt.Errorf("hash authenticated APK SysWarden CLI payload: read %d bytes, want %d", read, header.Size)
+				return "", fmt.Errorf("hash authenticated APK SYSwarden CLI payload: read %d bytes, want %d", read, header.Size)
 			}
 			cliDigest = hex.EncodeToString(hash.Sum(nil))
 		}
@@ -1329,39 +1423,77 @@ func qualificationAPKPayloadCLISHA256WithContext(ctx context.Context, packageFil
 		}
 	}
 	if members == 0 || cliDigest == "" {
-		return "", errors.New("authenticated APK lacks one exact SysWarden CLI payload")
+		return "", errors.New("authenticated APK lacks one exact SYSwarden CLI payload")
 	}
 	return cliDigest, nil
 }
 
 func attestInstalledDEBVersion(ctx context.Context, binaryPath string, output qualificationCommandOutput) (string, error) {
+	return attestInstalledDEBVersionForName(ctx, compatibilityNativePackageName, binaryPath, output)
+}
+
+func installedPackageIdentityLine(output []byte, allowTabs bool) (string, error) {
+	if len(output) == 0 || len(output) > maximumQualificationQueryOutputBytes || output[len(output)-1] != '\n' || !utf8.Valid(output) {
+		return "", errors.New("installed package identity output is malformed or exceeds its bound")
+	}
+	line := string(output[:len(output)-1])
+	for _, character := range line {
+		if allowTabs && character == '\t' {
+			continue
+		}
+		if unicode.IsControl(character) || character == '\u2028' || character == '\u2029' {
+			return "", errors.New("installed package identity output contains extra records or control characters")
+		}
+	}
+	return line, nil
+}
+
+func attestInstalledDEBVersionForName(ctx context.Context, packageName, binaryPath string, output qualificationCommandOutput) (string, error) {
+	if ctx == nil || output == nil || !validNativeProductPackageName(packageName) {
+		return "", errors.New("installed package attestation requires an exact native identity")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	versionOutput, err := output(
 		ctx,
 		"/usr/bin/dpkg-query",
 		"--show",
-		"--showformat=${db:Status-Abbrev}\t${Version}\n",
-		"syswarden",
+		installedDEBIdentityShowFormat,
+		packageName,
 	)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("query installed DEB version: %w", err)
 	}
-	const prefix = "ii \t"
-	if !bytes.HasPrefix(versionOutput, []byte(prefix)) || bytes.Count(versionOutput, []byte{'\n'}) != 1 || versionOutput[len(versionOutput)-1] != '\n' {
-		return "", errors.New("installed DEB status and version are ambiguous")
+	line, err := installedPackageIdentityLine(versionOutput, true)
+	if err != nil {
+		return "", fmt.Errorf("installed DEB identity is ambiguous: %w", err)
 	}
-	rawVersion := strings.TrimSuffix(strings.TrimPrefix(string(versionOutput), prefix), "\n")
-	version, err := canonicalInstalledSyswardenVersion(rawVersion, packageFormatDEB)
+	fields := strings.Split(line, "\t")
+	if len(fields) != 4 || fields[0] != packageName || fields[1] != "ii " || fields[3] != "amd64" {
+		return "", errors.New("installed DEB name, status, version or architecture is ambiguous")
+	}
+	version, err := canonicalInstalledSyswardenVersion(fields[2], packageFormatDEB)
 	if err != nil {
 		return "", err
 	}
 	ownerOutput, err := output(ctx, "/usr/bin/dpkg-query", "--search", binaryPath)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("query installed CLI DEB ownership: %w", err)
 	}
-	if string(ownerOutput) != "syswarden: "+binaryPath+"\n" {
-		return "", errors.New("installed CLI DEB ownership does not match the syswarden package")
+	if string(ownerOutput) != packageName+": "+binaryPath+"\n" {
+		return "", errors.New("installed CLI DEB ownership does not match the selected package")
 	}
-	verification, err := output(ctx, "/usr/bin/dpkg", "--verify", "--verify-format=rpm", "syswarden")
+	verification, err := output(ctx, "/usr/bin/dpkg", "--verify", "--verify-format=rpm", packageName)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err := validateQualificationPackageVerificationResult(verification, err); err != nil {
 		return "", fmt.Errorf("installed DEB package integrity verification: %w", err)
 	}
@@ -1369,12 +1501,28 @@ func attestInstalledDEBVersion(ctx context.Context, binaryPath string, output qu
 }
 
 func attestInstalledRPMVersion(ctx context.Context, binaryPath string, output qualificationCommandOutput) (string, error) {
+	return attestInstalledRPMVersionForName(ctx, compatibilityNativePackageName, binaryPath, output)
+}
+
+func attestInstalledRPMVersionForName(ctx context.Context, packageName, binaryPath string, output qualificationCommandOutput) (string, error) {
+	if ctx == nil || output == nil || !validNativeProductPackageName(packageName) {
+		return "", errors.New("installed package attestation requires an exact native identity")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	const queryFormat = "%{NAME}\t%{VERSION}\t%{ARCH}\n"
-	packageOutput, err := output(ctx, "/usr/bin/rpm", "--query", "syswarden", "--queryformat", queryFormat)
+	packageOutput, err := output(ctx, "/usr/bin/rpm", "--query", packageName, "--queryformat", queryFormat)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("query installed RPM version: %w", err)
 	}
 	ownerOutput, err := output(ctx, "/usr/bin/rpm", "--query", "--file", binaryPath, "--queryformat", queryFormat)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("query installed CLI RPM ownership: %w", err)
 	}
@@ -1382,14 +1530,17 @@ func attestInstalledRPMVersion(ctx context.Context, binaryPath string, output qu
 		return "", errors.New("installed RPM package and CLI ownership versions disagree")
 	}
 	fields := strings.Split(strings.TrimSuffix(string(packageOutput), "\n"), "\t")
-	if len(fields) != 3 || fields[0] != "syswarden" || fields[2] != "x86_64" || bytes.Count(packageOutput, []byte{'\n'}) != 1 {
+	if len(fields) != 3 || fields[0] != packageName || fields[2] != "x86_64" || bytes.Count(packageOutput, []byte{'\n'}) != 1 {
 		return "", errors.New("installed RPM identity is ambiguous")
 	}
 	version, err := canonicalInstalledSyswardenVersion(fields[1], packageFormatRPM)
 	if err != nil {
 		return "", err
 	}
-	verification, err := output(ctx, "/usr/bin/rpm", "--verify", "syswarden", "--noscripts")
+	verification, err := output(ctx, "/usr/bin/rpm", "--verify", packageName, "--noscripts")
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err := validateQualificationPackageVerificationResult(verification, err); err != nil {
 		return "", fmt.Errorf("installed RPM package integrity verification: %w", err)
 	}
@@ -1439,33 +1590,87 @@ func validateQualificationPackageVerificationResult(output []byte, commandErr er
 }
 
 func attestInstalledAPKVersion(ctx context.Context, apkPath, binaryPath string, output qualificationCommandOutput) (string, error) {
+	return attestInstalledAPKVersionForName(ctx, compatibilityNativePackageName, apkPath, binaryPath, output)
+}
+
+func attestInstalledAPKVersionForName(ctx context.Context, packageName, apkPath, binaryPath string, output qualificationCommandOutput) (string, error) {
+	if ctx == nil || output == nil || !validNativeProductPackageName(packageName) {
+		return "", errors.New("installed package attestation requires an exact native identity")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if apkPath != "/sbin/apk" && apkPath != "/usr/sbin/apk" {
 		return "", fmt.Errorf("untrusted APK package manager path %q", apkPath)
 	}
-	packageOutput, err := output(ctx, apkPath, "info", "--verbose", "syswarden")
+	// APK 2.14 and APK 3 list the installed package architecture at normal
+	// verbosity. Fixed offline options exclude configured repository metadata.
+	packageOutput, err := output(ctx, apkPath, "--no-network", "--repositories-file", "/dev/null", "list", "--installed", packageName)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("query installed APK version: %w", err)
 	}
-	const packagePrefix = "syswarden-"
-	if !bytes.HasPrefix(packageOutput, []byte(packagePrefix)) || bytes.Count(packageOutput, []byte{'\n'}) != 1 || packageOutput[len(packageOutput)-1] != '\n' {
-		return "", errors.New("installed APK version is ambiguous")
+	line, err := installedPackageIdentityLine(packageOutput, false)
+	if err != nil {
+		return "", fmt.Errorf("installed APK identity is ambiguous: %w", err)
 	}
-	rawVersion := strings.TrimSuffix(strings.TrimPrefix(string(packageOutput), packagePrefix), "\n")
-	version, err := canonicalInstalledSyswardenVersion(rawVersion, packageFormatAPK)
+	fields := strings.SplitN(line, " ", 3)
+	packagePrefix := packageName + "-"
+	if len(fields) != 3 || !strings.HasPrefix(fields[0], packagePrefix) || fields[1] != "x86_64" {
+		return "", errors.New("installed APK name, version or architecture is ambiguous")
+	}
+	metadata := fields[2]
+	if !strings.HasPrefix(metadata, "{") || !strings.HasSuffix(metadata, ") [installed]") {
+		return "", errors.New("installed APK metadata or status is ambiguous")
+	}
+	origin, _, hasLicense := strings.Cut(strings.TrimSuffix(metadata[1:], ") [installed]"), "} (")
+	if !hasLicense || strings.ContainsAny(origin, "{}") {
+		return "", errors.New("installed APK display metadata is malformed")
+	}
+	// Origin and license are display metadata, not package identity. Their
+	// values may vary, and licenses may contain spaces or nested parentheses.
+	rawVersion := strings.TrimPrefix(fields[0], packagePrefix)
+	version, err := canonicalInstalledAPKVersionForName(rawVersion, packageName)
 	if err != nil {
 		return "", err
 	}
 	ownerOutput, err := output(ctx, apkPath, "info", "--who-owns", binaryPath)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("query installed CLI APK ownership: %w", err)
 	}
-	if string(ownerOutput) != binaryPath+" is owned by syswarden-"+rawVersion+"\n" {
+	if string(ownerOutput) != binaryPath+" is owned by "+packagePrefix+rawVersion+"\n" {
 		return "", errors.New("installed APK package and CLI ownership versions disagree")
 	}
 	return version, nil
 }
 
 func qualificationRequiredPackages(format string) []string {
+	return qualificationRequiredPackagesForName(format, compatibilityNativePackageName)
+}
+
+func qualificationRequiredPackagesForName(format, packageName string) []string {
+	if !validNativeProductPackageName(packageName) {
+		return nil
+	}
+	if packageName == baseNativePackageName {
+		switch format {
+		case packageFormatDEB:
+			return []string{"bash-completion", "cron", "curl", "jq", "nftables", "procps", "wget"}
+		case packageFormatRPM:
+			// systemd is a runtime attestation prerequisite in addition to the
+			// minimal package's declared dependency metadata.
+			return []string{"bash-completion", "cronie", "curl", "jq", "nftables", "procps-ng", "systemd", "wget"}
+		case packageFormatAPK:
+			return []string{"bash-completion", "cronie", "cronie-openrc", "curl", "jq", "nftables", "openrc", "procps-ng", "shadow", "wget"}
+		default:
+			return nil
+		}
+	}
 	switch format {
 	case packageFormatDEB:
 		return []string{
@@ -1505,14 +1710,23 @@ func attestOfflineQualificationPackageDependenciesWith(
 	target packageTarget,
 	output qualificationCommandOutput,
 ) error {
-	if output == nil {
+	if ctx == nil || output == nil || !validNativeProductPackageName(target.packageName) {
 		return errors.New("offline package dependency attestation is unavailable")
 	}
-	required := qualificationRequiredPackages(target.format)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if target.format == packageFormatAPK && target.installer != "/sbin/apk" && target.installer != "/usr/sbin/apk" {
+		return errors.New("offline APK dependency attestation requires a trusted frontend")
+	}
+	required := qualificationRequiredPackagesForName(target.format, target.packageName)
 	if len(required) == 0 {
 		return fmt.Errorf("unsupported package format %q for dependency attestation", target.format)
 	}
 	for _, dependency := range required {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var (
 			name string
 			args []string
@@ -1528,11 +1742,14 @@ func attestOfflineQualificationPackageDependenciesWith(
 			args = []string{"--query", "--quiet", dependency}
 		case packageFormatAPK:
 			name = target.installer
-			args = []string{"info", "--exists", dependency}
+			args = []string{"info", "--quiet", "-e", dependency}
 		default:
 			return fmt.Errorf("unsupported package format %q for dependency attestation", target.format)
 		}
 		result, err := output(ctx, name, args...)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			return fmt.Errorf("required package dependency %q is unavailable: %w", dependency, err)
 		}
@@ -1541,6 +1758,48 @@ func attestOfflineQualificationPackageDependenciesWith(
 		}
 	}
 	return nil
+}
+
+// Historical compatibility APK builds normalized the numeric minor version.
+// Only compatibility v4 evidence may omit a revision or use that spelling. Raw
+// ownership evidence is still compared exactly before this interpretation.
+func canonicalInstalledAPKVersionForName(rawVersion, packageName string) (string, error) {
+	if !validNativeProductPackageName(packageName) {
+		return "", errors.New("installed APK version requires an exact native identity")
+	}
+	version, revision, ok := strings.Cut(rawVersion, "-r")
+	if !ok && packageName == compatibilityNativePackageName && strings.HasPrefix(rawVersion, "4.") {
+		// Published v4 APKs omitted the native revision. This changes only
+		// interpretation after exact installed-owner comparison, never bytes.
+		rawVersion += "-r0"
+		version, revision, ok = strings.Cut(rawVersion, "-r")
+	}
+	if !ok || revision == "" || (len(revision) > 1 && revision[0] == '0') {
+		return "", errors.New("installed APK version has a noncanonical revision")
+	}
+	for _, character := range revision {
+		if character < '0' || character > '9' {
+			return "", errors.New("installed APK revision must be numeric")
+		}
+	}
+	if !strings.HasPrefix(version, "4.") && revision != "0" {
+		return "", errors.New("installed APK revision differs from the release contract")
+	}
+	canonical, err := canonicalInstalledSyswardenVersion(rawVersion, packageFormatAPK)
+	if err == nil && packageName == baseNativePackageName {
+		parsed, parseErr := parseReleaseVersion(canonical)
+		if parseErr != nil || parsed.major < 5 {
+			return "", errors.New("installed base APK version predates the native identity contract")
+		}
+	}
+	if err == nil || packageName != compatibilityNativePackageName {
+		return canonical, err
+	}
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 || parts[0] != "4" || len(parts[1]) != 1 || parts[1][0] < '0' || parts[1][0] > '9' {
+		return "", err
+	}
+	return canonicalInstalledSyswardenVersion("4.0"+parts[1]+"."+parts[2]+"-r"+revision, packageFormatAPK)
 }
 
 func canonicalInstalledSyswardenVersion(rawVersion, format string) (string, error) {
@@ -1598,6 +1857,9 @@ func (target packageTarget) qualificationInstallCommand(packagePath string) (str
 			"--cacheonly",
 			"--disablerepo=*",
 			"--setopt=localpkg_gpgcheck=1",
+			"--setopt=install_weak_deps=False",
+			"--setopt=clean_requirements_on_remove=False",
+			"--setopt=obsoletes=False",
 			"install",
 			"-y",
 			packagePath,
@@ -1625,12 +1887,13 @@ func validateQualificationExternalCommand(name string, args []string) error {
 			return nil
 		}
 	case "/usr/bin/dnf", "/usr/bin/yum":
-		if len(args) != 7 {
+		if len(args) != 10 {
 			break
 		}
 		if args[0] == "--noplugins" && args[1] == "--cacheonly" && args[2] == "--disablerepo=*" &&
-			args[3] == "--setopt=localpkg_gpgcheck=1" && args[4] == "install" && args[5] == "-y" &&
-			validSecurePackageArgument(args[6]) {
+			args[3] == "--setopt=localpkg_gpgcheck=1" && args[4] == "--setopt=install_weak_deps=False" &&
+			args[5] == "--setopt=clean_requirements_on_remove=False" && args[6] == "--setopt=obsoletes=False" &&
+			args[7] == "install" && args[8] == "-y" && validSecurePackageArgument(args[9]) {
 			return nil
 		}
 	case "/sbin/apk", "/usr/sbin/apk":
@@ -1666,15 +1929,14 @@ func qualificationActivationEnvironment() []string {
 		"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
 		offlineQualificationEnvironment + "=" + offlineQualificationActivationValue,
 		"SYSWARDEN_PKG_INSTALL=1",
+		nativeInstallPhaseEnvironment + "=upgrade",
 	}
 }
 
-func runQualificationExternalCommand(ctx context.Context, name string, args ...string) error {
-	if err := validateQualificationExternalCommand(name, args); err != nil {
-		return err
-	}
-	command := exec.Command(name, args...) // #nosec G204 -- executable and arguments passed the exact allowlist above
+func executeQualificationExternalCommand(ctx context.Context, name string, args ...string) error {
+	command := exec.Command(name, args...) // #nosec G204 -- executable and arguments passed the wrapper exact allowlist
 	command.Env = qualificationExternalCommandEnvironment()
+	command.Dir = "/"
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	return runQualificationProcessGroup(ctx, command)
@@ -1722,55 +1984,10 @@ func runQualificationActivationCommandAt(
 }
 
 func runQualificationProcessGroup(ctx context.Context, command *exec.Cmd) error {
-	if command == nil {
-		return errors.New("qualification command is unavailable")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := command.Start(); err != nil {
-		return err
-	}
-	processGroupID := command.Process.Pid
-	waited := make(chan error, 1)
-	go func() {
-		waited <- command.Wait()
-	}()
-
-	select {
-	case err := <-waited:
-		if qualificationProcessGroupAlive(processGroupID) {
-			terminationErr := terminateQualificationProcessGroup(processGroupID)
-			return errors.Join(err, errors.New("qualification command left a live descendant process"), terminationErr)
-		}
-		return err
-	case <-ctx.Done():
-	}
-
-	terminationErr := signalQualificationProcessGroup(processGroupID, syscall.SIGTERM)
-	timer := time.NewTimer(qualificationCommandTerminationGrace)
-	defer timer.Stop()
-	select {
-	case <-waited:
-	case <-timer.C:
-		terminationErr = errors.Join(terminationErr, signalQualificationProcessGroup(processGroupID, syscall.SIGKILL))
-		<-waited
-	}
-	if qualificationProcessGroupAlive(processGroupID) {
-		terminationErr = errors.Join(terminationErr, terminateQualificationProcessGroup(processGroupID))
-	}
-	return errors.Join(ctx.Err(), terminationErr)
+	return runQualificationProcessGroupWith(ctx, command, signalQualificationProcessGroup)
 }
 
-func qualificationProcessGroupAlive(processGroupID int) bool {
-	if processGroupID <= 0 {
-		return false
-	}
-	err := syscall.Kill(-processGroupID, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
+// The caller must retain the original child until all group signals finish.
 func signalQualificationProcessGroup(processGroupID int, signal syscall.Signal) error {
 	if processGroupID <= 0 {
 		return errors.New("qualification process group identity is invalid")
@@ -1781,34 +1998,36 @@ func signalQualificationProcessGroup(processGroupID int, signal syscall.Signal) 
 	return nil
 }
 
-func terminateQualificationProcessGroup(processGroupID int) error {
-	if !qualificationProcessGroupAlive(processGroupID) {
-		return nil
-	}
-	if err := signalQualificationProcessGroup(processGroupID, syscall.SIGTERM); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(qualificationCommandTerminationGrace)
-	for qualificationProcessGroupAlive(processGroupID) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if qualificationProcessGroupAlive(processGroupID) {
-		return signalQualificationProcessGroup(processGroupID, syscall.SIGKILL)
-	}
-	return nil
-}
-
 func runQualificationCommandOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
 	if !allowedQualificationQuery(name, args) {
 		return nil, fmt.Errorf("refusing unapproved installed-version query for %q", name)
 	}
 	command := exec.Command(name, args...) // #nosec G204 -- executable and arguments passed allowedQualificationQuery
 	command.Env = []string{"LC_ALL=C", "LANG=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
-	stdout := qualificationBoundedBuffer{limit: 64 << 10}
+	stdout := qualificationBoundedBuffer{limit: maximumQualificationQueryOutputBytes}
 	stderr := qualificationBoundedBuffer{limit: 4 << 10}
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	err := runQualificationProcessGroup(ctx, command)
+	return qualificationCommandOutputResult(ctx, &stdout, &stderr, err)
+}
+
+// Preserve diagnostic identity through errors.Is, but deliberately do not expose
+// nested exit codes through Unwrap. Failed supervision cannot authorize package
+// absence or the exception for ordinary conffile-only verification exit one.
+type qualificationCommandSupervisionError struct {
+	cause error
+}
+
+func (failure *qualificationCommandSupervisionError) Error() string {
+	return "installed-version query lacks a reliable exit status: " + failure.cause.Error()
+}
+
+func (failure *qualificationCommandSupervisionError) Is(target error) bool {
+	return errors.Is(failure.cause, target)
+}
+
+func qualificationCommandOutputResult(ctx context.Context, stdout, stderr *qualificationBoundedBuffer, err error) ([]byte, error) {
 	output := stdout.Bytes()
 	if stdout.overflow {
 		return nil, errors.New("installed-version query output exceeds 65536 bytes")
@@ -1820,9 +2039,9 @@ func runQualificationCommandOutput(ctx context.Context, name string, args ...str
 		return output, ctx.Err()
 	}
 	if err != nil {
-		var exitFailure *exec.ExitError
-		if !errors.As(err, &exitFailure) {
-			return output, err
+		exitFailure, pureExit := err.(*exec.ExitError)
+		if !pureExit {
+			return output, &qualificationCommandSupervisionError{cause: err}
 		}
 		return output, &qualificationCommandExitError{code: exitFailure.ExitCode(), stderr: stderr.Bytes()}
 	}
@@ -1833,6 +2052,9 @@ func runQualificationCommandOutput(ctx context.Context, name string, args ...str
 }
 
 func allowedQualificationQuery(name string, args []string) bool {
+	if allowedNativeProductRegistrationQuery(name, args) {
+		return true
+	}
 	same := func(want ...string) bool {
 		if len(args) != len(want) {
 			return false
@@ -1846,22 +2068,23 @@ func allowedQualificationQuery(name string, args []string) bool {
 	}
 	switch name {
 	case "/usr/bin/dpkg-query":
-		return same("--show", "--showformat=${db:Status-Abbrev}\t${Version}\n", "syswarden") ||
+		return (len(args) == 3 && args[0] == "--show" && args[1] == installedDEBIdentityShowFormat && validNativeProductPackageName(args[2])) ||
 			same("--search", installedSyswardenCLIPath) ||
 			(len(args) == 3 && args[0] == "--show" && args[1] == "--showformat=${db:Status-Abbrev}\n" &&
 				qualificationRequiredPackage(packageFormatDEB, args[2]))
 	case "/usr/bin/dpkg":
-		return same("--verify", "--verify-format=rpm", "syswarden")
+		return (len(args) == 3 && args[0] == "--verify" && args[1] == "--verify-format=rpm" && validNativeProductPackageName(args[2]))
 	case "/usr/bin/rpm":
-		return same("--query", "syswarden", "--queryformat", "%{NAME}\t%{VERSION}\t%{ARCH}\n") ||
+		return (len(args) == 4 && args[0] == "--query" && validNativeProductPackageName(args[1]) && args[2] == "--queryformat" && args[3] == "%{NAME}\t%{VERSION}\t%{ARCH}\n") ||
 			same("--query", "--file", installedSyswardenCLIPath, "--queryformat", "%{NAME}\t%{VERSION}\t%{ARCH}\n") ||
-			same("--verify", "syswarden", "--noscripts") ||
+			(len(args) == 3 && args[0] == "--verify" && validNativeProductPackageName(args[1]) && args[2] == "--noscripts") ||
 			(len(args) == 3 && args[0] == "--query" && args[1] == "--quiet" &&
 				qualificationRequiredPackage(packageFormatRPM, args[2]))
 	case "/sbin/apk", "/usr/sbin/apk":
-		return same("info", "--verbose", "syswarden") || same("info", "--who-owns", installedSyswardenCLIPath) ||
-			(len(args) == 3 && args[0] == "info" && args[1] == "--exists" &&
-				qualificationRequiredPackage(packageFormatAPK, args[2]))
+		return (len(args) == 6 && args[0] == "--no-network" && args[1] == "--repositories-file" && args[2] == "/dev/null" &&
+			args[3] == "list" && args[4] == "--installed" && validNativeProductPackageName(args[5])) || same("info", "--who-owns", installedSyswardenCLIPath) ||
+			(len(args) == 4 && args[0] == "info" && args[1] == "--quiet" && args[2] == "-e" &&
+				qualificationRequiredPackage(packageFormatAPK, args[3]))
 	default:
 		return false
 	}

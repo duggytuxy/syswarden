@@ -923,12 +923,39 @@ class GitleaksContractTests(unittest.TestCase):
         worktree = tomllib.loads(
             (self.repository / ".gitleaks.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual(history, {"title": history["title"], "extend": {"useDefault": True}})
-        rules = worktree.get("rules", [])
-        self.assertEqual(len(rules), 1)
-        self.assertEqual(rules[0].get("id"), "generic-api-key")
-        allowlists = rules[0].get("allowlists", [])
-        self.assertEqual(allowlists, [])
+        expected_rule = {
+            "id": "generic-api-key",
+            "allowlists": [
+                {
+                    "description": (
+                        "Exact Debian 13 qualified library alias, not a credential."
+                    ),
+                    "condition": "AND",
+                    "regexTarget": "line",
+                    "paths": [
+                        r"^src/core/syswarden-cli/pkg/sshpolicy/"
+                        r"qualified_debian13_manifest\.json$"
+                    ],
+                    "regexes": [
+                        r'^\n?    "/usr/lib/x86_64-linux-gnu/libgssapi_krb5\.so\.2": '
+                        r'"libgssapi_krb5\.so\.2\.2",$'
+                    ],
+                }
+            ],
+        }
+        for policy, title in (
+            (history, "SYSwarden Git history Gitleaks policy"),
+            (worktree, "SYSwarden Gitleaks policy"),
+        ):
+            with self.subTest(policy=title):
+                self.assertEqual(
+                    policy,
+                    {
+                        "title": title,
+                        "extend": {"useDefault": True},
+                        "rules": [expected_rule],
+                    },
+                )
 
     def test_workflow_uses_pinned_binary_and_explicit_policies(self) -> None:
         workflow = (

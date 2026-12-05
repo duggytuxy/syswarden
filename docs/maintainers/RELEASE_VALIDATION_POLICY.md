@@ -1,78 +1,158 @@
-# SysWarden release validation policy
+# SYSwarden release validation policy
 
-Status: approved release strategy, 29 September 2026. The v4.10.0 intermediate IVV producer and independent publisher consumers implement the current acceptance plan. A merged implementation is not an acceptance result: the exact protected producer must complete successfully before publication can proceed. Track classification grants no release verdict.
+Status: owner-approved IVV policy, November 4, 2026. This decision supersedes
+the September 29 distinction between intermediate IVV releases and Upgrade
+IVVQ generations. The reason is financial capacity: a separate full
+Qualification campaign is no longer an affordable release commitment.
 
-## Two release tracks
+## One assurance contract for every release
 
-**IVV** means Integration, Verification and Validation. It is the required assurance level for intermediate `Patch`, `Minor` and `Major` releases. **IVVQ** adds Qualification and applies to `Upgrade` generation releases such as v5.00.0 and v6.00.0. These terms describe the required work; classifying a release does not mean that work has passed.
+**IVV** means Integration, Verification and Validation. It applies to `Patch`,
+`Minor`, `Major` and `Upgrade` releases, including v5.00.0 and later generations.
+**IVVQ** adds Qualification. That separate, comprehensive qualification claim
+is no longer required or promised by this policy. Historical results retain
+their original scope and names.
 
-| Track | Releases | Required assurance | Public claim |
-| --- | --- | --- | --- |
-| Upgrade IVVQ qualification | `Upgrade` transitions, including v5.00.0 LTS and v6.00.0 | Complete IVVQ against a versioned qualification plan, including all supported native profiles, lifecycle, migrations, HA endurance, performance, protected acceptance and verified restoration | Fully qualified only after acceptance passes |
-| Intermediate IVV validation | `Patch`, `Minor` and `Major` transitions within a generation, including v4.10.0 | IVV through CI, security checks, package integrity, functional non-regression, installation/update coverage and tests selected by documented change impact | Validated for release under the named policy, with scope and limitations |
+The new contract is impact-based validation of the exact product being released.
+It does not certify that every environment or workload has been tested. A policy
+change is not a completed test, acceptance result or release announcement. The
+v5.00.0 development campaign remains incomplete until its own IVV acceptance.
 
-## Exact distinction in auto-versioning
+| Release types | Required assurance | Public claim after acceptance |
+| --- | --- | --- |
+| Patch, Minor, Major and Upgrade | Reviewed IVV plan, required checks, exact source and signed artifact bindings, protected acceptance and independent publication verification | Validated under the named IVV policy for the documented scope, with exclusions and limitations |
 
-The main release PR uses the canonical title prefix `Upgrade : <description>` to prepare a new generation. Preserve that prefix in the first line of its resulting commit on `main`: the current Auto-Versioning workflow validates the pushed head commit message, not a mere occurrence of the word in the PR body.
+## Version transitions remain explicit
 
-The release track follows the validated transition defined by `scripts/versionctl/version.go`:
+The main generation-change PR still uses `Upgrade : <description>`. Preserve
+that prefix in the resulting first commit line on `main`: auto-versioning
+validates the pushed head message, not a word in a PR description.
 
-| PR/commit prefix | Version effect | Example | Validation track |
+| PR/commit prefix | Version effect | Example | Assurance |
 | --- | --- | --- | --- |
 | `Patch :` | Increment the last component | v0.00.0 to v0.00.1 | IVV |
 | `Minor :` | Increment the middle component; reset the last to zero | v0.00.0 to v0.01.0 | IVV |
 | `Major :` | Advance the middle component to its next multiple of ten; reset the last to zero | v0.00.0 to v0.10.0 | IVV |
-| `Upgrade :` | Increment the first component; reset the other components to `00.0` | v0.00.0 to v1.00.0; subsequently v4.xx.y to v5.00.0 and v5.xx.y to v6.00.0 | Complete IVVQ qualification |
+| `Upgrade :` | Increment the first component; reset the others to `00.0` | v4.xx.y to v5.00.0; v5.xx.y to v6.00.0 | IVV |
 
-`Major` is a distinct SysWarden auto-versioning operation and does not mean `Upgrade`. It remains in the same generation. `Patch`, `Minor` and `Major` cannot overflow the middle component into the next generation; the version validator requires an explicit `Upgrade` instead.
+`Major` remains distinct from `Upgrade`. Patch, Minor and Major cannot overflow
+into another generation. Record the originating PR, prefix, previous version,
+resulting version and corrective commits. Reject inconsistent combinations.
+The assurance decision changes no version arithmetic or release lineage.
 
-Record the originating release PR, its recognized prefix, previous version and resulting version in the release plan. Subsequent corrective or policy-only PRs on that candidate do not downgrade an Upgrade release to intermediate validation. A v5.00.0 or v6.00.0 release remains on the full-qualification track until accepted. An inconsistent prefix/version combination is rejected.
+An LTS label, target date or development estimate does not establish acceptance
+or a support promise. Publish achievable support terms before activating them.
 
-The LTS label and the approximate three-month v5 development estimate do not select the track. The estimate is not an acceptance criterion or a promised release date.
+## Required IVV work
 
-## IVV checks for every intermediate release
+1. Identify the last public release, exact candidate, source tree, build inputs,
+   package hashes and policy revision. Compare the complete unpublished change,
+   not just the latest small patch. Freeze the product inputs during validation.
+2. Review change impact across runtime code, shared callers, configuration,
+   package hooks, toolchain, dependencies, test machinery and advertised behavior.
+   For each area, record required fresh checks, retained evidence and exclusions.
+3. Pass applicable CI, security, regression and malformed-input checks on the
+   exact candidate. Investigate unknown impact and resolve release-blocking
+   defects. A budget limit cannot turn a required failed or missing check green.
+4. Exercise affected installation, update, service startup/reload, restart,
+   migration and recovery paths. Validate standalone uninstall, native remove
+   and native purge separately where affected. Preserve administrator access,
+   unrelated protection, configuration and dependency reasons. An untested
+   platform cannot be advertised as validated based on another platform.
+5. Test changed protection with positive and negative cases: expected blocking,
+   legitimate traffic, operator access and rejection of invalid input. Apply
+   relevant HA, performance and integration regressions when changes or public
+   claims depend on those mechanisms.
+6. Verify native signatures for every distributed package variant and bind
+   source, build and final signed bytes. Reject substituted packages, unknown
+   signers, wrong candidates and mismatched digests. Record laboratory restoration
+   and cleanup where resources were modified.
+7. Produce a protected IVV report with exact product and publication identities,
+   policy, required results, justified exclusions, retained evidence and residual
+   limits. Only completed required checks may pass. Keep operational evidence
+   private; public reporting describes independently verified product behavior.
+8. Verify the annotated signed Git tag, native package signatures, immutable
+   manifest, checksums, SBOM, provenance and downloaded public assets. Sigstore
+   verification must bind the expected issuer, identity, source and artifact.
+   Independent publishers must verify the original accepted report themselves.
 
-1. Identify the previously published release, the exact candidate commit, source tree, build inputs, package hashes and policy revision. Freeze the release payload while validating it.
-2. Require the applicable CI and security workflows to pass for that exact candidate. Preserve regression tests, provenance, package checks and security scanning. Record unresolved findings and their release disposition.
-3. Verify the native signatures of all distributed package variants and the relation between source, build and final signed bytes. Reject altered packages, unknown signing identities and mismatched digests.
-4. Cover installation, service startup, reload, persistence after restart, supported update paths and recovery. Test the affected packaging, init-system and platform variants. A platform newly supported by the release needs actual validation; a label or a container-only result cannot stand in for an untested native claim.
-5. Exercise changed protections with positive and negative tests: a real expected block, legitimate traffic allowed, preserved operator access and rejection of invalid inputs. Include shared callers and dependencies in the impact analysis.
-6. Resolve release-blocking defects and verify restoration of every modified lab node. Preserve failures, observations and cleanup evidence.
-7. Produce a protected release-validation report binding the policy, exact source/payload identity, checks, retained evidence, justified omissions and known limitations. Only completed required checks may pass.
-8. Create and verify an annotated signed Git tag. Attest the immutable release manifest and asset digests using Sigstore, then verify identity, issuer, source binding and all downloaded assets before publication. Native package signatures remain required. This defines what is signed; mutable GitHub page text alone is not the signed release payload.
+Signing establishes origin and integrity. IVV records the checks and supported
+claims. Neither substitutes for the other, and neither is full Qualification
+or a guarantee that the product has no security defects.
 
-Signing establishes the origin and integrity of the identified material. The validation report establishes which checks were performed. Neither substitutes for the other.
+## Proportionate scope and financial limits
 
-## Selective regression and retained evidence
+Use available local or explicitly authorized resources. A separate comprehensive
+qualification campaign, exhaustive environment matrix, broad benchmark campaign
+or long endurance run is not an automatic prerequisite because a release changes
+generation. Select such checks when impact or an advertised claim requires them.
 
-Compare changes both with the last public release and with the last tested candidate. A short final patch does not erase the risks of earlier unpublished changes.
+The reviewed impact record names each tested platform, feature and workload. It
+also states which planned campaigns were excluded, why, and what claim remains
+unsupported. If a required check cannot be completed, fix the limitation or
+explicitly reduce the supported release scope through review. Do not quietly
+remove its assertion, mark it passed or imply that the original scope is covered.
 
-Retain every historical result with its original commit, package hashes, environment, timestamps and verdict. A new decision may cite that result as support; it must not rewrite it as a fresh pass on another candidate.
+Security and ownership invariants remain in force. Recovery must not destroy
+unrelated configuration or turn an uncertain transaction into success. Product
+support, migration and performance claims must fit the evidence actually held.
 
-An explicit impact record must identify changed runtime code, shared dependencies, configuration, package scripts, toolchain, catalogue and test machinery. It states which checks remain relevant, which require fresh observations and which complete-qualification campaigns are outside the intermediate release claim. Unknown impact requires investigation or additional testing.
+## Retained evidence and historical integrity
 
-Long endurance and broad performance campaigns are not automatic requirements for an intermediate release. Run targeted functional HA and recovery checks when activation or integration changes. Repeat the relevant endurance or performance campaign if the changed mechanism, an observed regression or the release's advertised claim requires it. A security, compatibility or migration defect is not waived merely because the version is intermediate.
+Preserve original commits, package digests, environments, timestamps and verdicts.
+A reviewed continuity record can reuse unaffected evidence after proving its
+relevance. It cannot rename an old pass as a fresh run on another candidate.
 
-For policy-only or documentation-only commits, retain product evidence only after verifying identical release inputs and payloads, or documenting and verifying an explicitly allowed build-metadata difference. Record `product_candidate`, `publication_commit` and `policy_commit` separately. A changed full commit hash alone need not trigger every native campaign, but no identity substitution or unverified binary equivalence is allowed.
+For policy or documentation changes, retain product evidence only after verifying
+unchanged release inputs and payloads, or an explicitly permitted and verified
+build-metadata difference. Keep `product_candidate`, `publication_commit` and
+`policy_commit` distinct. No identity substitution is permitted.
 
-## CI integration
+Frozen qualification reports, plans, schemas and literal workflow/environment
+identifiers are historical records. Do not rewrite them to remove the letter Q.
+The November 4 policy applies prospectively; historical IVVQ records do not imply
+new IVV acceptance, and older IVV reports do not validate v5.
 
-Implement a versioned `intermediate-release-validation` contract alongside full qualification. Keep its schema, artifact and success claim distinct from `syswarden-release-qualification`.
+## CI and publication contract
 
-The publisher must select the track from validated version-transition data and the originating release PR recorded in the reviewed release plan, using the mapping above. Do not infer the track from the generic word "major" or only from the latest corrective PR. Reject unknown policies, inconsistent prefix/version combinations, missing checks and attempts to select the intermediate track for an `Upgrade`. Do not implement a free-form `skip_qualification` switch or convert old missing gates into successful qualification results.
+Release classification selects IVV for every recognized transition. Retain the
+machine identifier `intermediate-validation` for compatibility; under this policy
+it names the IVV route for all prefixes, including Upgrade, rather than a promise
+about version size. Version-transition validation remains mandatory.
 
-Adapt both release coordination and the privileged publishing job to verify the same report, exact candidate, policy and artifacts independently. Preserve the protected release environment, native signing and final provenance verification.
+Each release still requires a separately reviewed, versioned IVV profile that
+binds its original transition, exact product, policy, protected producer and
+artifact. An unknown profile, including an unfinished v5 profile, must refuse
+publication. Do not borrow a v4 product identity or fabricate an accepted plan.
+Existing literal workflow and artifact names remain stable.
 
-Regression tests for this workflow change must reject a wrong candidate, substituted package, untrusted signer, missing required check, old verdict relabeled as current, unapproved evidence continuity and an `Upgrade` using intermediate validation. Include valid cases for all four prefixes, v4 to v5 and v5 to v6 Upgrade transitions, rejection of a `Major` generation change, and preservation of the Upgrade track across subsequent corrective PRs.
+Both release coordination and the privileged publishing boundary independently
+verify the exact original producer run, successful required checks, owner and
+repository identity, source bindings, report and artifacts. Preserve protected
+environments, native signing and final provenance verification. No free-form
+`skip_qualification` or success override is introduced.
 
-The existing frozen qualification contracts and their historical verdicts remain unchanged. The new track changes the release assurance claim prospectively. Publication remains unavailable until the implementation has been reviewed and merged, the selected protected track has passed, and each independent publisher boundary has verified its original report and artifact. The current v4.10.0 implementation is documented in [the current intermediate acceptance plan](../qualification/INTERMEDIATE_CURRENT_ACCEPTANCE_V4.10.0.md). The separately versioned [v4.10.1 Patch plan](../qualification/INTERMEDIATE_ACCEPTANCE_V4.10.1.md) preserves that historical plan and binds its own product, observations and signed artifacts. The separately versioned [v4.10.2 Patch plan](../qualification/INTERMEDIATE_ACCEPTANCE_V4.10.2.md) binds fresh native Debian 13 observations to the exact signed product and preserves the earlier plans and verdicts.
+Regression coverage must accept every valid transition's IVV classification,
+retain Upgrade lineage across corrections, and reject inconsistent version
+arithmetic, unknown profiles, wrong candidates, altered packages, untrusted
+signers, missing checks, forged pass flags and substituted producer reports.
 
-The separately versioned [v4.10.3 Patch plan](../qualification/INTERMEDIATE_ACCEPTANCE_V4.10.3.md) binds fresh signed-product observations for the actual historical updater, half-configured recovery, original VPN client continuity and filesystem device renumbering. Its protected producer and three independent publisher consumers preserve the earlier acceptance identities.
+`./scripts/versioning.sh release-track --repo . --tag <version>` validates release
+history and emits classification. An existing tag must resolve to HEAD. Its
+`qualification_passed` and `publication_authorized` fields remain false:
+classification is not acceptance. The selected IVV profile and all independent
+publisher checks must pass before publication. v5 has no acceptance by implication.
 
-The separately versioned [v4.10.4 Patch plan](../qualification/INTERMEDIATE_ACCEPTANCE_V4.10.4.md) binds fresh signed Debian migration and removal, AlmaLinux IPv6 renewal and native lifecycle, optional RPM recovery, bounded kernel performance and both final restorations. All fifteen protected IVV checks passed before production review and independent verification of the twelve public files. The [dated publication record](../releases/v4.10.4/README.md) establishes this outcome and its limits. The previous accepted product retains its original identity. Public release references advance only after protected acceptance and downloaded asset verification.
+## Historical release plans
 
-## Read-only implementation
+Previously accepted releases keep their own immutable product and report bindings:
 
-`./scripts/versioning.sh release-track --repo . --tag v4.10.0` validates the same source, changelog and linear release history as `validate-release`, but also works before a tag is created. It emits JSON identifying the candidate, originating transition, prefix, track and intervening corrective commits. An existing tag must still resolve to HEAD. Historical versions before the existing v4.03.3 release-chain boundary remain outside this command; the v0 examples above illustrate version arithmetic.
+- [v4.10.0 intermediate plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_CURRENT_ACCEPTANCE_V4.10.0.md).
+- [v4.10.1 Patch plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_ACCEPTANCE_V4.10.1.md).
+- [v4.10.2 Patch plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_ACCEPTANCE_V4.10.2.md).
+- [v4.10.3 Patch plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_ACCEPTANCE_V4.10.3.md).
+- [v4.10.4 Patch plan](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/qualification/INTERMEDIATE_ACCEPTANCE_V4.10.4.md) and
+  [verified publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.4/README.md).
 
-The Auto-Versioning, qualification and publication workflows record this classification. Its JSON explicitly sets `qualification_passed` and `publication_authorized` to false. It does not admit old results to a new candidate or bypass the frozen publisher gates.
+Those records are not changed by this decision. Current release references advance
+only after the new release's protected acceptance and public asset verification.

@@ -3,7 +3,7 @@
 Status: internal v5.00.0 development component. Refs #235 and #337.
 The public SSH planner and parser verifier remain read-only. Installation,
 CIS hardening and package removal do not invoke provisioning yet. This is not
-a complete migration package or final IVVQ acceptance.
+a complete migration package or final IVV acceptance.
 
 ## Independent attribution
 

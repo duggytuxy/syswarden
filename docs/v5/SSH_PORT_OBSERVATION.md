@@ -12,7 +12,7 @@ sudo syswarden ssh-policy ports
 
 The command reads the fixed standard SSH configuration graph and uses the
 installed OpenSSH parser. It requires root but does not require or create
-`/etc/syswarden/ssh-policy.json`. It does not load the general SysWarden
+`/etc/syswarden/ssh-policy.json`. It does not load the general SYSwarden
 configuration, migrate TOML, recover firewall state, create transaction state,
 write a drop-in or call a service manager. It remains available during product
 removal for read-only diagnostics.
@@ -67,9 +67,10 @@ to reload SSH. It cannot justify closing an administrator port.
 
 ## Minimal installation integration boundary
 
-Issue #422 requires a fresh native package installation to select only the
-standard blocklist profile and its required infrastructure. Reading SSH
-configuration must never imply consent to change it.
+Issue #422 requires fresh native installation to select no list and defer
+activation until explicit configuration through `syswarden config`. Mandatory
+platform prerequisites remain installed. Reading SSH configuration must never
+imply consent to change it.
 
 The current production `system.ConfigureSSH` both writes SSH configuration and
 sets the in-memory port used by the firewall. Production integration must remove
@@ -107,8 +108,8 @@ flags, no partial output and no change to the in-memory configured SSH port.
 
 The installed OpenSSH oracle uses temporary configurations and a disposable
 fixture key. It preserves externally managed forwarding and authentication and
-creates no SysWarden policy or state. It opens no network listener.
+creates no SYSwarden policy or state. It opens no network listener.
 
 Native activation, independent direct/ProxyJump/Ansible access, the complete
-minimal installation profile and final v5.00.0 IVVQ remain open. This component
+minimal installation profile and final v5.00.0 IVV remain open. This component
 alone does not make a package ready for SSH migration testing.

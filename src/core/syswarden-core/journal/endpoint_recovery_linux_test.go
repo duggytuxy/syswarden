@@ -288,7 +288,7 @@ func TestEndpointRecoveryRefusesMalformedAndUnboundReceipts(t *testing.T) {
 }
 
 func TestEndpointRecoveryIndependentApplyApproval(t *testing.T) {
-	for _, kind := range []string{"inspect-only", "wrong-plan", "wrong-uid", "no-audit", "expired", "future", "unbounded", "reverse-window", "callback-error", "backward-clock", "peer-closed", "changed-receipt", "changed-directory", "replaced-socket"} {
+	for _, kind := range []string{"inspect-only", "wrong-plan", "wrong-uid", "no-audit", "expired", "future", "unbounded", "reverse-window", "callback-error", "backward-clock", "peer-closed", "changed-receipt", "changed-directory", "transient-sibling", "replaced-socket"} {
 		t.Run(kind, func(t *testing.T) {
 			c, path, s := endpointRecoveryFixture(t)
 			abandonEndpoint(t, s)
@@ -326,9 +326,15 @@ func TestEndpointRecoveryIndependentApplyApproval(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(path, AuthorityEndpointRecordName), []byte("changed"), 0600); err != nil {
 						t.Fatal(err)
 					}
-				case "changed-directory":
-					if err := os.WriteFile(filepath.Join(path, "new-entry"), []byte("administrator"), 0600); err != nil {
+				case "changed-directory", "transient-sibling":
+					name := filepath.Join(path, "new-entry")
+					if err := os.WriteFile(name, []byte("administrator"), 0600); err != nil {
 						t.Fatal(err)
+					}
+					if kind == "transient-sibling" {
+						if err := os.Remove(name); err != nil {
+							t.Fatal(err)
+						}
 					}
 				case "replaced-socket":
 					if err := os.Rename(filepath.Join(path, AuthoritySocketName), filepath.Join(path, "retained-socket")); err != nil {
@@ -344,6 +350,36 @@ func TestEndpointRecoveryIndependentApplyApproval(t *testing.T) {
 				t.Fatal("receipt removed on denial", err)
 			}
 		})
+	}
+}
+
+func TestEndpointPlanBindsIndependentDirectoryInventory(t *testing.T) {
+	c, path, s := endpointRecoveryFixture(t)
+	abandonEndpoint(t, s)
+	before := endpointPlan(t, c)
+	name := filepath.Join(path, "administrator")
+	if err := os.WriteFile(name, []byte("retain"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	after := endpointPlan(t, c)
+	var previous, current endpointRecoveryDocument
+	if err := json.Unmarshal(before.Document, &previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(after.Document, &current); err != nil {
+		t.Fatal(err)
+	}
+	if previous.SiblingsSHA256 != "" || !validRecoveryApproval(current.SiblingsSHA256) {
+		t.Fatal("independent review did not bind the retained sibling")
+	}
+	if _, err := ApplyEndpointRecovery(c, before.SHA256); !errors.Is(err, ErrEndpointRecoveryApproval) {
+		t.Fatal("obsolete review accepted", err)
+	}
+	if _, err := ApplyEndpointRecovery(c, after.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	if string(readFile(t, name)) != "retain" {
+		t.Fatal("sibling changed during approved retirement")
 	}
 }
 

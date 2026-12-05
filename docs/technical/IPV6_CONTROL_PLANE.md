@@ -1,7 +1,7 @@
 # IPv6 control-plane preservation
 
 Published in v4.10.4 after protected Patch IVV and independent public asset
-verification. The [publication record](../releases/v4.10.4/README.md) binds
+verification. The [publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.4/README.md) binds
 the accepted scope and artifacts. Operator guidance is available in the
 [IPv6 and administrator-access guide](https://syswarden.io/docs/ipv6-and-administrator-access/).
 
@@ -12,7 +12,7 @@ established conntrack entry. Neighbour discovery and router advertisements can
 be untracked. Dropping them can leave existing connections working briefly
 while the default route, neighbour cache or address lease expires.
 
-The generated `ipv6-control-plane` chain runs first in SysWarden's netdev ingress
+The generated `ipv6-control-plane` chain runs first in SYSwarden's netdev ingress
 and inet host input chains. It admits these bounded protocol classes:
 
 | Traffic | Conditions |

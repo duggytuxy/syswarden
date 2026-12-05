@@ -145,6 +145,25 @@ class SarifGateTests(unittest.TestCase):
                     self.report(), json_report, "src/core/module", self.repository
                 )
 
+    def test_repeated_rule_descriptors(self) -> None:
+        for variant in ("identical", "conflicting", "indexed"):
+            with self.subTest(variant=variant):
+                report = self.report()
+                run = report["runs"][0]
+                rules = run["tool"]["driver"]["rules"]
+                rules.append(copy.deepcopy(rules[0]))
+                if variant == "conflicting":
+                    rules[1]["help"]["text"] += "different evidence"
+                if variant == "indexed":
+                    run["results"][0]["ruleIndex"] = 1
+                if variant == "identical":
+                    sarif_gate.normalize(report, self.json_report(), "src/core/module", self.repository)
+                    self.assertEqual(len(run["tool"]["driver"]["rules"]), 1)
+                    self.assertEqual(len(run["results"]), 1)
+                else:
+                    with self.assertRaises(sarif_gate.SarifError):
+                        sarif_gate.normalize(report, self.json_report(), "src/core/module", self.repository)
+
     def test_exact_physical_duplicate_is_removed(self) -> None:
         report = self.report()
         report["runs"][0]["results"].append(

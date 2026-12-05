@@ -72,6 +72,10 @@ The private plan uses schema `syswarden.authority-endpoint-recovery.v1` and dige
 domain `syswarden/authority-endpoint-recovery/v1` followed by a zero byte. It binds:
 
 - The single operation `retire-stale-endpoint` and exact receipt bytes and hash.
+- The names and device/inode identities of any sibling entries, encoded in a
+  digest. The inventory admits at most 4,096 entries, including the endpoint
+  pair. A kernel watch detects changes during either authorization call, even
+  when the directory timestamps have the same value before and after the change.
 - Directory, socket and receipt device/inode, permissions, UID/GID, links, size,
   modification and change timestamps, represented as exact decimal strings.
 - When local custody is selected, the private pin directory and file resource

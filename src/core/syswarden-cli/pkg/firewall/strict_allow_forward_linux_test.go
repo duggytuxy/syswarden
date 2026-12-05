@@ -239,7 +239,13 @@ func runStrictAllowForwardKernel(t *testing.T) {
 				t.Fatalf("actual nft runtime rejected: %v; verify=%v", err, verifyStrictAllowForward(document, strictAllowForwardVersion, base))
 			}
 			original := append([]byte(nil), observed...)
-			normalized, err := normalizeStrictAllowForwardRuntime(observed, strictAllowForwardVersion, base)
+			bound, err := bindNFT109Table(observed, nftTableTarget{"inet", "syswarden"}, func() ([]byte, error) {
+				return nft("", "-ta", "list", "table", "inet", "syswarden"), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			normalized, err := normalizeStrictAllowForwardRuntime(bound, strictAllowForwardVersion, base)
 			if err != nil || !reflect.DeepEqual(observed, original) {
 				t.Fatalf("runtime normalization changed evidence: %v", err)
 			}

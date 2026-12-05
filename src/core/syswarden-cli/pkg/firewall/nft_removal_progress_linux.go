@@ -39,9 +39,13 @@ func encodeNFTRemovalProgress(plan nftHistoricalPersistencePlan, writer nftPersi
 // A fixed private reference selects one exact graph. Never search for the
 // newest backup or infer authority from a now-missing active configuration.
 func readNFTRemovalProgress(host nftPersistenceFilesystem) (nftHistoricalPersistencePlan, nftPolicyOwnershipInspection, bool, error) {
+	snapshot, err := host.snapshot(nftRemovalProgressPath)
+	return verifyNFTRemovalProgress(host, snapshot, err)
+}
+
+func verifyNFTRemovalProgress(host nftPersistenceFilesystem, snapshot nftPersistenceRead, err error) (nftHistoricalPersistencePlan, nftPolicyOwnershipInspection, bool, error) {
 	var empty nftHistoricalPersistencePlan
 	var origin nftPolicyOwnershipInspection
-	snapshot, err := host.snapshot(nftRemovalProgressPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return empty, origin, false, nil
 	}
@@ -110,6 +114,7 @@ func bindNFTRemovalProgress(host nftPersistenceFilesystem, plan nftHistoricalPer
 		return err
 	}
 	before, err := host.snapshot(nftRemovalProgressPath)
+	selected := before.identity
 	if errors.Is(err, fs.ErrNotExist) {
 		state, stateErr := inspectNFTPersistenceGraphState(host, plan.graph)
 		if stateErr != nil || len(state.edited) != 0 || len(state.retired) != 0 {
@@ -118,7 +123,7 @@ func bindNFTRemovalProgress(host nftPersistenceFilesystem, plan nftHistoricalPer
 		if err := guard(); err != nil {
 			return err
 		}
-		if err := publishLegacyRetirementJSON(directory, fd, nftRemovalProgressKind, content, ops); err != nil {
+		if err := publishLegacyRetirementJSONWithIdentity(directory, fd, nftRemovalProgressKind, content, ops, &selected); err != nil {
 			return err
 		}
 	} else if err != nil || before.identity == nil || before.identity.Mode().Perm() != 0600 || !bytes.Equal(before.content, content) {
@@ -130,7 +135,7 @@ func bindNFTRemovalProgress(host nftPersistenceFilesystem, plan nftHistoricalPer
 	}
 	opened, statErr := file.Stat()
 	current, readErr := host.snapshot(nftRemovalProgressPath)
-	if statErr != nil || readErr != nil || !sameNFTPersistenceIdentity(opened, current.identity) || !bytes.Equal(current.content, content) {
+	if statErr != nil || readErr != nil || !sameNFTPersistenceIdentity(selected, opened) || !sameNFTPersistenceIdentity(opened, current.identity) || !bytes.Equal(current.content, content) {
 		_ = file.Close()
 		return fmt.Errorf("removal progress changed before synchronization")
 	}
@@ -144,7 +149,14 @@ func bindNFTRemovalProgress(host nftPersistenceFilesystem, plan nftHistoricalPer
 	if err != nil || !present || !reflect.DeepEqual(recovered, plan) {
 		return fmt.Errorf("removal progress changed during publication or synchronization")
 	}
-	return guard()
+	if err := guard(); err != nil {
+		return err
+	}
+	final, err := host.snapshot(nftRemovalProgressPath)
+	if err != nil || !sameLegacyFail2banSource(current, final) {
+		return fmt.Errorf("removal progress generation changed during synchronization")
+	}
+	return nil
 }
 
 func applyNFTOwnedRemovalSources(host nftPersistenceFilesystem, plan nftHistoricalPersistencePlan, guard func(string, string) error, ops legacyRetirementFileOps) error {

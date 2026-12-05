@@ -17,7 +17,7 @@ use the same adapter, probe, environment attestation and baseline and candidate
 artifact bytes. Campaign timestamps and baseline and candidate sample
 documents must be distinct.
 
-`idle_cpu_percent` and `loaded_cpu_percent` measure SysWarden process CPU
+`idle_cpu_percent` and `loaded_cpu_percent` measure SYSwarden process CPU
 consumption over the reviewed observation window. Both are cost metrics, so a
 lower value is better.
 
@@ -102,8 +102,8 @@ The canonical CSV is sorted, contains no duplicate and changes by quota:
 metrics requiring 30 aggregate samples are requested for all ten iterations;
 `install_milliseconds` is requested only for iteration 1.
 
-- `idle_cpu_percent`: SysWarden process CPU over the fixed idle window.
-- `loaded_cpu_percent`: SysWarden process CPU over the fixed loaded window.
+- `idle_cpu_percent`: SYSwarden process CPU over the fixed idle window.
+- `loaded_cpu_percent`: SYSwarden process CPU over the fixed loaded window.
 - `rss_bytes`: resident bytes at the defined sampling point.
 - `startup_milliseconds`: service start request to ready-state transition.
 - `install_milliseconds`: verified package-manager transaction duration.
@@ -241,7 +241,7 @@ printing it. The adapter supplies only its fixed sanitized environment.
 `ready` returns zero only after the service is genuinely ready. `pid` queries
 the service manager for the service's actual main PID and emits only its
 canonical decimal value plus a newline; the adapter does not assume that
-SysWarden creates a PID file. `identity`
+SYSwarden creates a PID file. `identity`
 queries the installed package database and its stdout must match the
 subject-specific value byte for byte. `loaded_workload` submits exactly
 `waap_events` real inputs. Cleanup commands remove only their iteration's

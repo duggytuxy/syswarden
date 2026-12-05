@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"syswarden-cli/pkg/nftpublication"
 )
 
-const ipv6ControlPlaneVersion = "ipv6-host-v1"
+const ipv6ControlPlaneVersion = nftpublication.IPv6ControlPlaneVersion
 const ipv6ControlPlaneChain = "ipv6-control-plane"
 const ipv6ControlPlaneDispatch = "\t\tjump ipv6-control-plane\n"
 

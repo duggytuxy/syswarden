@@ -11,8 +11,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"syscall"
+
+	"syswarden-cli/internal/changeguard"
 )
 
 const (
@@ -38,6 +40,22 @@ type legacyFail2banInventory struct {
 	parent      os.FileInfo
 	directories []legacyFail2banDirectorySnapshot
 	sources     []legacyFail2banSource
+}
+
+// Read through the original directory descriptor. Compare names independently
+// of timestamps, which can be identical for successive directory changes.
+func legacyFail2banDirectoryNames(directory *os.Root) ([]string, error) {
+	file, err := directory.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	names, err := file.Readdirnames(maximumLegacyFail2banFiles + 1)
+	closeErr := file.Close()
+	if err != nil && !errors.Is(err, io.EOF) || closeErr != nil || len(names) > maximumLegacyFail2banFiles {
+		return nil, errors.New("Fail2ban configuration directory cannot be enumerated within its limit")
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // inspectLegacyFail2banInventory captures all files and directory membership,
@@ -71,7 +89,36 @@ func inspectLegacyFail2banInventory(host nftPersistenceFilesystem) (legacyFail2b
 	if err != nil || !host.trustedMetadata(info, true) {
 		return inventory, errors.Join(fmt.Errorf("Fail2ban configuration root is unavailable or unsafe"), err)
 	}
+	// Every read installs and checks its own inode watch. A read-only batch
+	// shares the queue so releasing a kernel inotify group is not necessary
+	// for each file of both complete inventory passes.
+	var changes *changeguard.Guard
+	reads := 0
+	finishBatch := func() error {
+		if changes == nil {
+			return nil
+		}
+		err := errors.Join(changes.Check(), changes.Close())
+		changes = nil
+		return err
+	}
+	defer func() { _ = changes.Close() }()
+	readSource := func(path string) (nftPersistenceRead, error) {
+		if reads%changeguard.MaximumRegistrations == 0 {
+			if err := finishBatch(); err != nil {
+				return nftPersistenceRead{}, err
+			}
+			var err error
+			changes, err = changeguard.New()
+			if err != nil {
+				return nftPersistenceRead{}, err
+			}
+		}
+		reads++
+		return host.snapshotWatching(path, changes)
+	}
 	inventory.present = true
+	membership := make(map[string][]string)
 	totalBytes, entries := 0, 0
 	var visit func(string, int) error
 	visit = func(path string, depth int) error {
@@ -87,27 +134,22 @@ func inspectLegacyFail2banInventory(host nftPersistenceFilesystem) (legacyFail2b
 		if err != nil {
 			return err
 		}
-		file, err := directory.Open(".")
+		names, err := legacyFail2banDirectoryNames(directory)
 		if err != nil {
 			return err
 		}
-		children, readErr := file.ReadDir(maximumLegacyFail2banFiles + 1)
-		closeErr := file.Close()
-		if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil || len(children) > maximumLegacyFail2banFiles {
-			return fmt.Errorf("Fail2ban configuration directory cannot be enumerated within its limit")
-		}
-		entries += len(children) + 1
+		entries += len(names) + 1
 		if entries > maximumLegacyFail2banFiles {
 			return fmt.Errorf("Fail2ban configuration tree exceeds the entry limit")
 		}
-		sort.Slice(children, func(i, j int) bool { return children[i].Name() < children[j].Name() })
+		membership[path] = names
 		inventory.directories = append(inventory.directories, legacyFail2banDirectorySnapshot{path, before})
-		for _, child := range children {
-			childPath := filepath.Join(path, child.Name())
+		for _, name := range names {
+			childPath := filepath.Join(path, name)
 			if !canonicalNFTPersistencePath(childPath, false) {
 				return fmt.Errorf("Fail2ban configuration has an unsupported entry name")
 			}
-			info, err := directory.Lstat(child.Name())
+			info, err := directory.Lstat(name)
 			if err != nil {
 				return err
 			}
@@ -117,7 +159,7 @@ func inspectLegacyFail2banInventory(host nftPersistenceFilesystem) (legacyFail2b
 				}
 				continue
 			}
-			snapshot, err := host.snapshot(childPath)
+			snapshot, err := readSource(childPath)
 			if err != nil {
 				return fmt.Errorf("inspect Fail2ban configuration source %q: %w", childPath, err)
 			}
@@ -139,7 +181,7 @@ func inspectLegacyFail2banInventory(host nftPersistenceFilesystem) (legacyFail2b
 	// A change to an earlier file while later files were read must also be
 	// caught. Reattest every snapshot and directory at the end of inspection.
 	for _, source := range inventory.sources {
-		current, err := host.snapshot(source.path)
+		current, err := readSource(source.path)
 		if err != nil || !sameLegacyFail2banSource(source.snapshot, current) {
 			return legacyFail2banInventory{}, fmt.Errorf("Fail2ban configuration source changed during inventory: %q", source.path)
 		}
@@ -149,13 +191,17 @@ func inspectLegacyFail2banInventory(host nftPersistenceFilesystem) (legacyFail2b
 		if err != nil {
 			return legacyFail2banInventory{}, err
 		}
+		names, readErr := legacyFail2banDirectoryNames(current)
 		info, statErr := current.Stat(".")
 		closeErr := current.Close()
-		if statErr != nil || closeErr != nil || !sameNFTPersistenceIdentity(snapshot.identity, info) {
+		if readErr != nil || statErr != nil || closeErr != nil || !sameNFTPersistenceIdentity(snapshot.identity, info) || !slices.Equal(membership[snapshot.path], names) {
 			return legacyFail2banInventory{}, fmt.Errorf("Fail2ban configuration directory changed during inventory: %q", snapshot.path)
 		}
 	}
 	if err := attestLegacyRetirementDirectory(host, "/etc", inventory.parent); err != nil {
+		return legacyFail2banInventory{}, err
+	}
+	if err := finishBatch(); err != nil {
 		return legacyFail2banInventory{}, err
 	}
 	return inventory, nil

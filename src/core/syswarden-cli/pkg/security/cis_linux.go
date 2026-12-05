@@ -1510,21 +1510,20 @@ func restoreOfflineAutomaticUpdateLinkUsing(
 	snapshot offlineAutomaticUpdateTimerSnapshot,
 	rename hardeningArtifactRename,
 ) error {
-	exists, err := inspectOfflineAutomaticUpdateLink(host, snapshot)
-	if err != nil {
-		return err
-	}
-	if snapshot.linkExisted {
-		if !exists {
+	if snapshot.linkExisted || !snapshot.linkCreated {
+		exists, err := inspectOfflineAutomaticUpdateLink(host, snapshot)
+		if err != nil {
+			return err
+		}
+		if snapshot.linkExisted && !exists {
 			return fmt.Errorf("preexisting automatic-update enablement link is absent during rollback: %s", snapshot.linkLogical)
 		}
 		return nil
 	}
-	if !snapshot.linkCreated {
-		return nil
-	}
-	if !exists {
-		return nil
+	// A missing created link can still have a retained quarantine. Pass that
+	// state through the same admission as a present link.
+	if err := host.verifyHardeningPolicyParent(snapshot.linkLogical); err != nil {
+		return err
 	}
 	target, err := host.target(snapshot.linkLogical, false)
 	if err != nil {
@@ -1550,7 +1549,7 @@ func restoreOfflineAutomaticUpdateLinkUsing(
 	); err != nil {
 		return fmt.Errorf("remove automatic-update enablement link: %w", err)
 	}
-	exists, err = inspectOfflineAutomaticUpdateLink(host, snapshot)
+	exists, err := inspectOfflineAutomaticUpdateLink(host, snapshot)
 	if err != nil || exists {
 		return errors.Join(fmt.Errorf("automatic-update enablement rollback attestation failed: %s", snapshot.linkLogical), err)
 	}

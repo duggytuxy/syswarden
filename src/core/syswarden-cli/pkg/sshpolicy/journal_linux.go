@@ -27,13 +27,14 @@ const (
 // any active or staging name can be published. Only the future transaction
 // adapter may advance it using separate durable records and fresh observations.
 type sshPreparation struct {
-	Schema       int              `json:"schema"`
-	Transaction  string           `json:"transaction"`
-	PlanSHA256   string           `json:"plan_sha256"`
-	ParserSHA256 string           `json:"parser_sha256"`
-	MainBefore   sshRecoveryImage `json:"main_before"`
-	MainAfter    sshRecoveryImage `json:"main_after"`
-	DropIn       sshRecoveryImage `json:"drop_in"`
+	Schema              int              `json:"schema"`
+	Transaction         string           `json:"transaction"`
+	PlanSHA256          string           `json:"plan_sha256"`
+	ParserSHA256        string           `json:"parser_sha256"`
+	MainBefore          sshRecoveryImage `json:"main_before"`
+	MainAfter           sshRecoveryImage `json:"main_after"`
+	DropIn              sshRecoveryImage `json:"drop_in"`
+	SelectionGeneration string           `json:"selection_generation_sha256,omitempty"`
 }
 
 type sshRecoveryImage struct {
@@ -70,7 +71,19 @@ func (image sshRecoveryImage) validate(uid int, links uint64) error {
 }
 
 func (record sshPreparation) validate(uid int) error {
-	if record.Schema != 1 || !lowerDigest.MatchString(record.Transaction) ||
+	switch record.Schema {
+	case 1:
+		if record.SelectionGeneration != "" {
+			return ErrInventoryUnsafe
+		}
+	case 2:
+		if !lowerDigest.MatchString(record.SelectionGeneration) {
+			return ErrInventoryUnsafe
+		}
+	default:
+		return ErrInventoryUnsafe
+	}
+	if !lowerDigest.MatchString(record.Transaction) ||
 		!lowerDigest.MatchString(record.PlanSHA256) || !lowerDigest.MatchString(record.ParserSHA256) {
 		return ErrInventoryUnsafe
 	}
@@ -102,7 +115,7 @@ func (record sshPreparation) validate(uid int) error {
 // prepareSSHRecord binds already inspected images to the exact approved plan.
 // This helper does not grant approval, run a parser or authorize a live write.
 func prepareSSHRecord(plan migrationPlan, approved, parser string, before sshFileImage, main, drop *sshAnonymousStage, uid int) (sshPreparation, error) {
-	if plan.intent.Owner != "syswarden" || approved != plan.summary.PlanSHA256 || approved != planDigest(plan) ||
+	if plan.intent.Owner != "syswarden" || plan.selection.Authorize(plan.intent.Owner, plan.intent.Profile) != nil || !lowerDigest.MatchString(plan.inventory.selectionGeneration) || approved != plan.summary.PlanSHA256 || approved != planDigest(plan) ||
 		main == nil || main.file == nil || drop == nil || drop.file == nil ||
 		before.state != plan.inventory.nodes[MainPath] || !bytes.Equal(before.data, plan.inventory.files[MainPath]) ||
 		!reflect.DeepEqual(before.attrs, plan.inventory.attributes[MainPath]) {
@@ -120,8 +133,8 @@ func prepareSSHRecord(plan migrationPlan, approved, parser string, before sshFil
 	if _, err := rand.Read(random[:]); err != nil {
 		return sshPreparation{}, err
 	}
-	record := sshPreparation{1, hex.EncodeToString(random[:]), approved, parser,
-		recoveryImage(before), recoveryImage(mainImage), recoveryImage(dropImage)}
+	record := sshPreparation{2, hex.EncodeToString(random[:]), approved, parser,
+		recoveryImage(before), recoveryImage(mainImage), recoveryImage(dropImage), plan.inventory.selectionGeneration}
 	if err := record.validate(uid); err != nil {
 		return sshPreparation{}, err
 	}
@@ -136,12 +149,13 @@ func prepareSSHRecord(plan migrationPlan, approved, parser string, before sshFil
 // does not create or repair storage; the internal provisioner owns that step.
 // This lock coordinates product processes only, not administrator tools.
 type sshJournal struct {
-	root      *os.File // borrowed for the handle lifetime
-	directory *os.File
-	uid       int
-	poisoned  bool
-	owner     sshFileImage
-	retained  *sshRetainedJournal // read-only history inspection during retirement
+	root       *os.File // borrowed for the handle lifetime
+	directory  *os.File
+	uid        int
+	poisoned   bool
+	owner      sshFileImage
+	retained   *sshRetainedJournal       // read-only history inspection during retirement
+	generation *sshRestorationGeneration // explicitly selected append-only restoration exchange
 	// Sync injection is private to filesystem failure tests.
 	syncDirectory func(*os.File) error
 }
@@ -230,7 +244,10 @@ func (journal *sshJournal) read() (sshPreparation, error) {
 }
 
 func sshRecordName(name string) bool {
-	if name == sshPreparedRecord || name == sshRollbackStartName || name == sshPreparationAbortName || name == sshActivationIntentName || name == sshAccessEvidenceName {
+	if _, _, ok := parseSSHRestorationGenerationName(name); ok {
+		return true
+	}
+	if name == sshBootWitnessName || name == sshBootTargetName || name == sshLegacyResumeName || name == sshRestorationAcceptedName || name == sshActivationAcceptedName || name == sshPreparedRecord || name == sshRollbackStartName || name == sshPreparationAbortName || name == sshActivationIntentName || name == sshAccessEvidenceName || name == sshAccessIssuanceName || name == sshRuntimeRecoveryName || name == sshRuntimeRecoveryReloadName || name == sshRuntimeRecoveryObservationName || name == sshActivationObservationName || name == sshRestoredAccessIssuanceName || name == sshRestoredAccessEvidenceName {
 		return true
 	}
 	for step := 1; step <= 3; step++ {
@@ -239,7 +256,8 @@ func sshRecordName(name string) bool {
 		}
 	}
 	for step := 1; step <= 2; step++ {
-		if name == sshRollbackName(step, false) || name == sshRollbackName(step, true) {
+		if name == sshRollbackName(step, false) || name == sshRollbackName(step, true) ||
+			name == sshRuntimeRecoveryPhase(step, false) || name == sshRuntimeRecoveryPhase(step, true) {
 			return true
 		}
 	}
@@ -247,6 +265,7 @@ func sshRecordName(name string) bool {
 }
 
 func (journal *sshJournal) readRecord(name string) ([]byte, error) {
+	name = sshRestorationRecordName(journal, name)
 	if !sshRecordName(name) {
 		return nil, ErrInventoryUnsafe
 	}
@@ -316,6 +335,7 @@ func (journal *sshJournal) writeRecord(name string, data []byte) error {
 // Return the image from the original retained descriptor. A later reader must
 // not adopt a byte-identical replacement as evidence of this write's durability.
 func (journal *sshJournal) writeRecordImage(name string, data []byte) (sshFileImage, error) {
+	name = sshRestorationRecordName(journal, name)
 	if journal == nil || journal.retained != nil || !sshRecordName(name) {
 		return sshFileImage{}, ErrInventoryUnsafe
 	}

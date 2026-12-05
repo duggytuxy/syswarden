@@ -1110,7 +1110,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--repo-root",
         type=Path,
         default=Path(__file__).resolve().parents[2],
-        help="SysWarden repository root",
+        help="SYSwarden repository root",
     )
     parser.add_argument(
         "--report",

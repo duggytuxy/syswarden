@@ -149,11 +149,37 @@ func RetireCreatedUISnapshotsForRemoval() error {
 		return err
 	}
 	if len(entries) == 0 {
-		return guard()
+		return retireEmptyProductSnapshotDirectory("/var/lib/syswarden/ui", 0, 0, guard)
 	}
 	backup, err := retireAttestedDirectory("/var/lib/syswarden", "ui", "/var/backups", "ui-snapshots", guard, inspectProductSnapshotDirectory, unix.Renameat2)
 	if err == nil && backup != "" {
 		fmt.Printf("[INFO] Retained verified UI snapshots in private recovery backup: %s\n", backup)
 	}
 	return err
+}
+
+// The core can create its documented UI directory before publishing a first
+// snapshot. Retire only that empty skeleton while the recovery CLI still
+// exists. Every unexpected entry remains protected by the shared refusal path.
+func retireEmptyProductSnapshotDirectory(path string, uid, gid uint32, guard func() error) error {
+	if guard == nil {
+		return errors.New("empty snapshot retirement requires removal guards")
+	}
+	if err := guard(); err != nil {
+		return err
+	}
+	var guardErr error
+	if err := removeDedicatedRemovalTreeFromSharedParentAtUsingMountInfo(
+		path, uid, gid, uid, refuseUnprovenRemovalEntry,
+		func(fd int, name string, flags int) error {
+			if guardErr != nil {
+				return guardErr
+			}
+			return unix.Unlinkat(fd, name, flags)
+		}, readProcRemovalMountInfo,
+		sharedRemovalRaceHooks{beforeFinalUnlink: func() { guardErr = guard() }},
+	); err != nil {
+		return err
+	}
+	return guard()
 }

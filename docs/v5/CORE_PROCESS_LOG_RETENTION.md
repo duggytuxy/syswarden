@@ -2,7 +2,7 @@
 
 Status: development correction for [issue #391](https://github.com/duggytuxy/syswarden/issues/391).
 The published baseline remains v4.10.4. Local component results do not establish
-native lifecycle or final v5.00.0 IVVQ acceptance.
+native lifecycle or final v5.00.0 IVV acceptance.
 
 ## Retention contract
 

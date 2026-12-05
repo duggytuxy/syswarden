@@ -452,7 +452,7 @@ def _validate_checkpoint(
         if any(checkpoint[key] != "absent" for key in absent_fields):
             raise MigrationEvidenceError("purged checkpoint must attest absence")
         if checkpoint["core_service_state"] != "absent" or checkpoint["firewall_service_state"] != "absent":
-            raise MigrationEvidenceError("purged checkpoint still exposes a SysWarden service")
+            raise MigrationEvidenceError("purged checkpoint still exposes a SYSwarden service")
     else:
         expected_commit = {
             BASELINE_RELEASE: BASELINE_COMMIT,

@@ -1,9 +1,9 @@
 # Explicit SSH hardening selection
 
-Status: internal v5.00.0 integration under #235, #337 and #422. This contract
-does not switch the existing package installation pipeline, expose a public
-apply command or establish migration readiness. Native installation defaults
-and the complete SSH lifecycle still require their own validation.
+The v5 development candidate uses the dedicated TOML module below to select
+an SSH profile. Applying that profile requires separate operator approval
+through the [qualified SSH activation workflow](SSH_QUALIFIED_ACTIVATION.md).
+Fresh package installation leaves SSH hardening inactive.
 
 ## Independent TOML choice
 
@@ -52,7 +52,7 @@ The choice must agree with the profile in the independently reviewed
 `/etc/syswarden/ssh-policy.json` intent. Publication requires all three:
 
 1. Explicit TOML selection of the requested SSH profile.
-2. Explicit SysWarden ownership, target role and access contexts.
+2. Explicit SYSwarden ownership, target role and access contexts.
 3. Approval of the exact freshly inspected migration plan digest.
 
 The [shared transaction](SSH_TRANSACTION.md) rejects missing, disabled or
@@ -68,9 +68,39 @@ Publication and rollback retain and compare the inventory at their existing
 transaction boundaries. The TOML and JSON declarations are never passed to
 OpenSSH as configuration files.
 
-The new plan digest domain is `SYSWARDEN-SSH-MIGRATION-PLAN-V3`. Prior
-development approvals are not reusable. Existing private records must be
-preserved; this change does not convert or overwrite historical journals.
+A plan that observes the selection file uses
+`SYSWARDEN-SSH-MIGRATION-PLAN-V4`. Its digest includes the filesystem
+identity and the generation-bearing handle of the open file. Recreating the
+same TOML with identical bytes and timestamps requires a fresh inspection and
+approval. The reader recognizes the ext4, Btrfs and tmpfs handle layouts.
+Other layouts cause inspection of a present selection to fail. A missing
+selection retains the V3 digest format and cannot authorize hardening.
+
+Sealed V3 journals retain their original bytes and digest. Ownership and
+activation assessments can recheck what those records establish, while their
+live guards monitor the current selection during the read. The original
+approval covers the observations recorded at that time. A new forward reload or
+file-only rollback requires a generation-bound approval.
+
+For a V3 activation, inspect `restore-original` with the original plan
+digest. The separate recovery digest binds the current selection generation,
+original activation history, parser and live target. If a V3 binary already
+started the inverse, inspect again with the current binary. Its review binds
+the exact original inverse intent and the inverse phase files already present.
+Applying that review writes a fixed private selection record before continuing.
+Keep every existing record in place. If the selection changes after review,
+the old approval cannot authorize another inode exchange or reload. A
+recorded restoring reload still fences all retries. Read-only assessment can
+check the restored configuration after the request. A V3 journal cannot
+establish the original TOML file generation before the first separate review.
+The qualified completion command separately checks policy consumption,
+authenticates the enrolled route and verifies the controller receipt before
+acceptance. Its private archive retains the exact journal, selection binding
+and staged inodes. An unexpected binding or changed file stops that transfer.
+A plain restoring request retains the active journal for inspection.
+A previously witnessed inverse may receive a separately approved target
+after a reboot. Follow the [boot witness procedure](SSH_OPERATOR_RECOVERY.md#a-v3-inverse-that-must-cross-a-reboot)
+before the original runtime exits.
 
 The independent [port observer](SSH_PORT_OBSERVATION.md) still requires no
 hardening selection. Parser observations do not establish active listeners,
@@ -83,9 +113,9 @@ historical main-file edits, delete a journal or restore daemon state. Those
 operations require exact ownership and their separately reviewed lifecycle
 or recovery procedure. Do not remove evidence to bypass a refusal.
 
-Issue #422 remains open for the standard-list-only native package profile,
-independent OS/CIS opt-in, optional module inventory and preserved upgrade
-choices. SSH integration also requires owned updates, service and socket
-activation, independent access checks, public recovery, and separate native
-uninstall, remove and purge trials. This intermediate component evidence does
-not constitute final v5.00.0 IVVQ acceptance.
+Issue #422 native qualification remains open for fresh packages that select no
+list and defer activation until explicit configuration through `syswarden config`,
+independent OS/CIS opt-in, optional module inventory and preserved upgrade choices.
+The [qualified SSH lifecycle results](SSH_QUALIFIED_ACTIVATION.md) distinguish
+the tested systemd configuration, independent access checks and recovery
+scenarios from the remaining work on the final integrated candidate.

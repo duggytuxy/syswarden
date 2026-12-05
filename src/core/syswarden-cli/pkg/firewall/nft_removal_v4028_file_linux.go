@@ -8,14 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+
+	"syswarden-cli/pkg/nftpublication"
 )
 
-type nftV4028PersistenceInputs struct {
-	Inet         nftInetTemplateInputs
-	Interfaces   []string
-	ARP          bool
-	ARPAddresses []string
-}
+type nftV4028PersistenceInputs = nftpublication.BaseInputs
 
 type nftV4028PersistenceEvidence struct {
 	sourceSHA256, inputsSHA256 string

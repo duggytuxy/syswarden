@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -164,6 +165,29 @@ func TestNFTGenerationRequiresBoundedTargetsAndNonzeroGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNFTGenerationFenceReportsWhichDeadlineExpiredBeforeSubmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			enclosing, issued time.Duration
+			want              string
+		}{
+			{time.Minute, 10 * time.Second, "issued nftables generation fence expired"},
+			{time.Second, 10 * time.Second, "enclosing nftables retirement context ended"},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), tc.enclosing)
+			fence := &nftGenerationFence{socket: &nftGenerationSocket{fd: -1}, generation: 1, expires: time.Now().Add(tc.issued)}
+			err := fence.apply(ctx, func() error {
+				time.Sleep(11 * time.Second)
+				return nil
+			})
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.want) || fence.socket != nil {
+				t.Fatalf("incorrect pre-submission refusal: %v", err)
+			}
+		}
+	})
 }
 
 // Synthetic traffic and nftables objects exist only in a distinct single-user

@@ -1,5 +1,9 @@
 # OSINT supplement availability during installation
 
+Historical v4 behavior. The v5 candidate retires this supplement from managed
+lists; see the [v5 source contract](../v5/FEED_SOURCES.md). The historical
+qualification record below does not attest the v5 candidate.
+
 The built-in OSINT supplement accepts only public host addresses present in
 both configured HTTPS sources. Its minimum intersection remains four entries.
 Both responses must independently pass the existing transport, size, format,
@@ -46,7 +50,7 @@ using independent valid HTTPS fixtures with no common addresses. Configuration
 completed while retaining the validated primary snapshot, reporting the omitted
 supplement and preserving unrelated firewall state. Explicit refresh and
 malformed-source refusal were also checked. The
-[publication record](../releases/v4.10.3/README.md) records protected Patch IVV
+[publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.3/README.md) records protected Patch IVV
 acceptance. Fixture results do not establish live upstream availability.
 
 The upstream lists represent distinct observation sources. See the

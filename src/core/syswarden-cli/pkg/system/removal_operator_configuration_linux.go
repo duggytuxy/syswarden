@@ -30,7 +30,7 @@ func finalizeRetainedOperatorConfigurationAt(path string, uid, gid uint32, after
 	return finalizeRetainedOperatorConfigurationWithRetention(path, uid, gid, afterInventory, nil)
 }
 
-func finalizeRetainedOperatorConfigurationWithRetention(path string, uid, gid uint32, afterInventory func(), approved map[string]bool) error {
+func finalizeRetainedOperatorConfigurationWithRetention(path string, uid, gid uint32, afterInventory func(), approved map[string]bool) (result error) {
 	if err := attestRuntimeRetirementRootWithRetention(path, "/etc/syswarden", uid, gid, afterInventory, approved); err != nil {
 		return err
 	}
@@ -43,7 +43,9 @@ func finalizeRetainedOperatorConfigurationWithRetention(path string, uid, gid ui
 		return nil
 	}
 	bindings := make(map[string]removalArtifactIdentity)
-	if err := attestRuntimeRetirementTreeWithRetention(tree, "/etc/syswarden", uid, gid, bindings, approved); err != nil {
+	var pins removalInventoryPins
+	defer func() { result = errors.Join(result, pins.close()) }()
+	if err := attestRuntimeRetirementTreeWithRetention(tree, "/etc/syswarden", uid, gid, bindings, approved, &pins); err != nil {
 		return err
 	}
 	retained, err := finalizeOperatorConfigurationChildren(tree.root, "/etc/syswarden", bindings, approved)

@@ -1,4 +1,4 @@
-# SysWarden v4.10.0 native capability qualification
+# SYSwarden v4.10.0 native capability qualification
 
 This laboratory qualifies HIDS, HIPS, WAAP, ASN, GEO, OSINT, TUI, and GRC behavior on real AMD64 hosts. It is a manual release-owner gate. GitHub Actions only tests the evidence harness and must never execute the native scenarios.
 
@@ -14,8 +14,6 @@ Run one campaign for each profile, using the same candidate commit and candidate
 | `DEB-U2604` | `node02` | Ubuntu 26.04 | DEB |
 | `RPM-A10` | `node03` | AlmaLinux 10.2 | RPM |
 | `APK-324` | `node04` | Alpine 3.24 | APK |
-| `RPM-A9-RHELPO` | `node05` | AlmaLinux 9.8 | package-owned RPM |
-| `RPM-A10-RHELPO` | `node03` | AlmaLinux 10.2 | package-owned RPM |
 
 The machine-readable contract is `scripts/ci/native_capability_contract_v4.10.0.json`. The validator pins its SHA-256 and rejects changes to its inventory, limits, order, or safety rules.
 
@@ -77,11 +75,7 @@ Capture the following JSON from the installed candidate before a campaign. Hash 
 
 Hash the signature catalog installed by the candidate package. It must be byte-identical to the candidate catalog passed to the harness. The attestation, campaign, observations, evidence, verdict, and raw evidence directory must be stored outside the tested host before snapshot restoration.
 
-Copy every `package_binding` value from the verified signing bundle. For a
-package-owned profile, use the exact `1.rhelpo` filename, a non-null
-`rpm_identity`, the `rpm-openpgp` mechanism, the approved RPM key and both the
-root and RHEL sub-bundle seal digests. The validator rejects placeholders,
-standard-RPM substitution and values inferred only from an installed filename.
+Copy every `package_binding` value from the verified standard signing bundle.
 
 ## Prepare the campaign
 
@@ -105,7 +99,7 @@ The campaign binds the candidate commit, host attestation SHA-256, exact contrac
 1. Record a clean baseline of telemetry, TUI, GRC, firewall state, active claims, and lifecycle counters.
 2. Set the isolated lab SSH tracking threshold to four with a positive window. From the controlled public source, perform exactly four real failed SSH attempts inside that window. Confirm that the native authentication journal is read through the installed rsyslog imfile to UDS path, rule `ssh-auth` matches all four records, and no record is rejected. This is the HIDS detection proof. Do not write authentication records directly.
 3. Confirm four admitted hits, four physical hits, four jail hits, four policy hits, threshold evidence, and a native ban decision for the same SSH sequence. This is the HIPS prevention proof. Record the first event, last event, enforcement, and active-state timestamps.
-4. Delete the SSH ban through the supported SysWarden command. Capture `active`, `deleted`, then `tombstoned` runtime and projection states. Bind this lifecycle evidence to the HIPS scenario, source address, rule, and raw attack evidence digest.
+4. Delete the SSH ban through the supported SYSwarden command. Capture `active`, `deleted`, then `tombstoned` runtime and projection states. Bind this lifecycle evidence to the HIPS scenario, source address, rule, and raw attack evidence digest.
 5. Only after the SSH tombstone is observed, send one real SQL injection request from the same controlled public source to a supported test web service. The service must create its normal access record. Confirm rule `sqli`, one admitted hit, one physical hit, one policy hit, a native ban decision, and severity derived from the candidate catalog. Record the first event, last event, and enforcement timestamps.
 6. After the WAAP enforcement timestamp, use the authenticated HA temporary-ban path to submit a 60-second ban with source `native-capability-lab`. Use a second public source address that you control and that is not local, whitelisted, protected as a peer, or already present in another claim. Capture the request and its digest, then capture `active`, `expired`, and `tombstoned` runtime and projection states. Do not describe this as expiry of the WAAP ban: native HIPS and WAAP decisions use the product's longer default ban lifetime.
 7. Confirm that Top Attackers retains five physical hits for the source. Confirm that TUI and GRC expose the same hit count, selected jail, policy count, catalog identity, severity score, and severity label. Evidence quality must be `attested`, policy quality must be `attested`, hit quality must be `measured`, and degraded hits must be zero.
@@ -127,7 +121,7 @@ statement is not native evidence.
 2. Race one controlled CLI mutation with one controlled runtime mutation and
    prove serialization without a lost update.
 3. Restart, roll back and reapply the candidate policy. Prove the expected
-   SysWarden state returns and an independently inventoried third-party rule is
+   SYSwarden state returns and an independently inventoried third-party rule is
    byte-identical throughout.
 4. Exercise authentication-log rotation, truncation, inode replacement and a
    delayed write. Record admitted events and duplicates for every boundary.
@@ -145,12 +139,6 @@ statement is not native evidence.
 The evidence validator rejects missing, reordered, duplicated or unknown
 controls, non-canonical timestamps, repeated evidence references, mismatched
 digests, altered assertion keys and any control bound to another candidate SHA.
-
-Each package-owned campaign also proves three ordered controls: staging inside
-an offline `mock` or chroot without an active systemd instance, ownership of
-configuration, firewall integration and systemd assets by the RPM, and service
-activation on the first real boot. These controls are additional to the common
-capability sequence and cannot reuse evidence from a standard RPM campaign.
 
 Every lifecycle state must be linked to the runtime snapshot. Only `active` may be currently blocked or visible in the current TUI registry. Historical TUI evidence must remain visible for `deleted`, `expired`, and `tombstoned` states.
 
@@ -187,10 +175,8 @@ python3 scripts/ci/native_capability_evidence.py validate \
 ```
 
 A `pass` verdict attests only the named host campaign and cannot be reused for
-another frozen profile. NODE03 may run both RPM profiles only after restoring
-the approved clean snapshot; the campaigns, host attestations, evidence
-namespaces and package bindings must remain distinct. After validating all six
-campaigns, assemble the exact profile inventory:
+another frozen profile. The campaigns, host attestations, evidence namespaces
+and package bindings must remain distinct. After validating all four campaigns, assemble the exact profile inventory:
 
 ```bash
 python3 scripts/ci/native_capability_evidence.py aggregate \
@@ -199,8 +185,6 @@ python3 scripts/ci/native_capability_evidence.py aggregate \
   --verdict /private/evidence/node02/verdict.json \
   --verdict /private/evidence/node03/verdict.json \
   --verdict /private/evidence/node04/verdict.json \
-  --verdict /private/evidence/node05-rhelpo/verdict.json \
-  --verdict /private/evidence/node03-rhelpo/verdict.json \
   --signing-bundle /private/evidence/native-signing \
   --output /private/evidence/native-capability-aggregate.json
 ```
@@ -208,8 +192,8 @@ python3 scripts/ci/native_capability_evidence.py aggregate \
 The aggregate rejects a missing, unknown or duplicate profile, a host that is
 not bound to its frozen profile, reused attestation, campaign, evidence or
 artifact-set identities, any non-pass verdict and any candidate mismatch. It
-also revalidates the complete signed bundle and the separate `1.rhelpo` seal.
-The release-owner decision requires this six-profile aggregate to pass.
+also revalidates the complete standard signed bundle.
+The release-owner decision requires this four-profile aggregate to pass.
 
 The aggregate becomes release input only after the protected native-evidence
 workflow seals it into `NATIVE_RELEASE_EVIDENCE_MANIFEST.json`, generates

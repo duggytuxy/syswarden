@@ -7,7 +7,7 @@ instant. Node-state uncertainty cannot erase independent integration history.
 Status: inactive v5 read-model component for #224, #233 and #315. It composes
 the [bound node projection](NODE_VIEW.md) over complete authorized membership.
 Stable remains v4.10.4. This helper does not enroll nodes, discover servers,
-open a listener, compute protection verdicts or accept v5.00.0 IVVQ.
+open a listener, compute protection verdicts or accept v5.00.0 IVV.
 
 ## Preserve the complete population
 
@@ -96,4 +96,4 @@ A bounded permutation fuzzer is part of the existing CI fuzz gate.
 
 Authenticated ingestion and enrollment, membership lifecycle, field RBAC,
 persistent history, consumer integration, native lifecycle and final v5.00.0
-IVVQ acceptance remain open. These are component regression results only.
+IVV acceptance remain open. These are component regression results only.

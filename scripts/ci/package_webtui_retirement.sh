@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # One-release package compatibility helper. This code retires only the exact
-# legacy browser service and credential owned by SysWarden.
+# legacy browser service and credential owned by SYSwarden.
 
 syswarden_normalize_webtui_root() {
     syswarden_webtui_root_input="$1"
@@ -220,7 +220,7 @@ syswarden_remove_exact_service_enablement() {
     shift
     [ -e "${syswarden_service_link}" ] || [ -L "${syswarden_service_link}" ] || return 0
     [ -L "${syswarden_service_link}" ] || {
-        printf 'Refusing modified SysWarden service enablement: %s\n' "${syswarden_service_link}" >&2
+        printf 'Refusing modified SYSwarden service enablement: %s\n' "${syswarden_service_link}" >&2
         return 1
     }
     syswarden_service_actual_target="$(readlink "${syswarden_service_link}" 2>/dev/null || true)"
@@ -232,7 +232,7 @@ syswarden_remove_exact_service_enablement() {
         fi
     done
     if [ "${syswarden_service_target_allowed}" -ne 1 ]; then
-        printf 'Refusing modified SysWarden service enablement: %s\n' "${syswarden_service_link}" >&2
+        printf 'Refusing modified SYSwarden service enablement: %s\n' "${syswarden_service_link}" >&2
         return 1
     fi
     rm -f -- "${syswarden_service_link}" || return 1
@@ -243,11 +243,26 @@ syswarden_remove_exact_service_file() {
     syswarden_service_file="$1"
     syswarden_service_hash="$2"
     syswarden_service_mode="$3"
+    shift 3
     [ -e "${syswarden_service_file}" ] || [ -L "${syswarden_service_file}" ] || return 0
     if [ -L "${syswarden_service_file}" ] || [ ! -f "${syswarden_service_file}" ] || \
-       [ "$(stat -c '%u:%g:%a' "${syswarden_service_file}" 2>/dev/null || true)" != "0:0:${syswarden_service_mode}" ] || \
-       [ "$(sha256sum "${syswarden_service_file}" 2>/dev/null | awk '{ print $1 }')" != "${syswarden_service_hash}" ]; then
-        printf 'Refusing modified SysWarden service file: %s\n' "${syswarden_service_file}" >&2
+       [ "$(stat -c '%u:%g:%a:%h' "${syswarden_service_file}" 2>/dev/null || true)" != "0:0:${syswarden_service_mode}:1" ]; then
+        printf 'Refusing modified SYSwarden service file: %s\n' "${syswarden_service_file}" >&2
+        return 1
+    fi
+    syswarden_service_actual_hash="$(sha256sum "${syswarden_service_file}" 2>/dev/null | awk '{ print $1 }')"
+    syswarden_service_hash_allowed=0
+    for syswarden_service_expected_hash in "${syswarden_service_hash}" "$@"; do
+        if [ -n "${syswarden_service_expected_hash}" ] && \
+           [ "${syswarden_service_actual_hash}" = "${syswarden_service_expected_hash}" ]; then
+            syswarden_service_hash_allowed=1
+            break
+        fi
+    done
+    if [ -L "${syswarden_service_file}" ] || [ ! -f "${syswarden_service_file}" ] || \
+       [ "$(stat -c '%u:%g:%a:%h' "${syswarden_service_file}" 2>/dev/null || true)" != "0:0:${syswarden_service_mode}:1" ] || \
+       [ "${syswarden_service_hash_allowed}" -ne 1 ]; then
+        printf 'Refusing modified SYSwarden service file: %s\n' "${syswarden_service_file}" >&2
         return 1
     fi
     rm -f -- "${syswarden_service_file}" || return 1
@@ -280,10 +295,12 @@ syswarden_remove_exact_product_services() {
                 /etc/runlevels/default/syswarden-firewall /etc/init.d/syswarden-firewall || return 1
             syswarden_remove_exact_service_file \
                 /etc/init.d/syswarden-core \
-                99adff6d6bcb6c5f0fad472e11668d3f8f4e19136c3b3ce473493101db136558 755 || return 1
+                7150c0149f47bd48a0171b168f855fc67551cb73a83fd25e50eb4de1ae77ae6d 755 \
+                99adff6d6bcb6c5f0fad472e11668d3f8f4e19136c3b3ce473493101db136558 || return 1
             syswarden_remove_exact_service_file \
                 /etc/init.d/syswarden-firewall \
-                d8c57c59dae9493523275026acb2a5c599bd4949ff8993add6760e725f89a5ba 755 || return 1
+                28d63eb6456c5dd5c051da77fdcdaa3ab9a5b87a97e1da45239bccfc8d7f3174 755 \
+                d8c57c59dae9493523275026acb2a5c599bd4949ff8993add6760e725f89a5ba || return 1
             ;;
         *) return 1 ;;
     esac
@@ -1150,18 +1167,18 @@ syswarden_find_exact_webtui_processes() {
         else
             syswarden_retire_cmdline_status=$?
             [ "${syswarden_retire_cmdline_status}" -ne 2 ] || {
-                printf 'Unable to safely inspect deleted SysWarden CLI process %s while proving Web-TUI retirement\n' \
+                printf 'Unable to safely inspect deleted SYSwarden CLI process %s while proving Web-TUI retirement\n' \
                     "${syswarden_retire_proc##*/}" >&2
                 return 2
             }
         fi
     done
     if [ -L "${syswarden_retire_executable}" ]; then
-        printf '%s\n' 'Refusing a symlinked SysWarden CLI while proving Web-TUI retirement' >&2
+        printf '%s\n' 'Refusing a symlinked SYSwarden CLI while proving Web-TUI retirement' >&2
         return 2
     fi
     if [ -e "${syswarden_retire_executable}" ] && [ ! -f "${syswarden_retire_executable}" ]; then
-        printf '%s\n' 'Refusing a non-regular SysWarden CLI while proving Web-TUI retirement' >&2
+        printf '%s\n' 'Refusing a non-regular SYSwarden CLI while proving Web-TUI retirement' >&2
         return 2
     fi
     if [ ! -f "${syswarden_retire_executable}" ]; then
@@ -1181,7 +1198,7 @@ syswarden_find_exact_webtui_processes() {
         else
             syswarden_retire_match_status=$?
             [ "${syswarden_retire_match_status}" -ne 2 ] || {
-                printf 'Unable to safely inspect SysWarden CLI process %s while proving Web-TUI retirement\n' \
+                printf 'Unable to safely inspect SYSwarden CLI process %s while proving Web-TUI retirement\n' \
                     "${syswarden_retire_pid}" >&2
                 return 2
             }
@@ -1447,15 +1464,15 @@ syswarden_verify_webtui_retirement() {
     fi
     syswarden_retire_root="${SYSWARDEN_NORMALIZED_WEBTUI_ROOT}"
     [ -x "${syswarden_retire_root}/opt/syswarden/bin/syswarden-tui" ] || {
-        printf '%s\n' 'Native SysWarden TUI payload is missing after installation' >&2
+        printf '%s\n' 'Native SYSwarden TUI payload is missing after installation' >&2
         return 1
     }
     [ -L "${syswarden_retire_root}/usr/local/bin/syswarden-tui" ] || {
-        printf '%s\n' 'Native SysWarden TUI launcher is missing after installation' >&2
+        printf '%s\n' 'Native SYSwarden TUI launcher is missing after installation' >&2
         return 1
     }
     [ "$(readlink "${syswarden_retire_root}/usr/local/bin/syswarden-tui")" = /opt/syswarden/bin/syswarden-tui ] || {
-        printf '%s\n' 'Native SysWarden TUI launcher has an unexpected target' >&2
+        printf '%s\n' 'Native SYSwarden TUI launcher has an unexpected target' >&2
         return 1
     }
 }

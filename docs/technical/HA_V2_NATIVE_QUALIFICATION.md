@@ -68,11 +68,6 @@ runner-local directory:
   native-capability/DEB-U2604.json
   native-capability/RPM-A10.json
   native-capability/APK-324.json
-  native-capability/RPM-A9-RHELPO.json
-  native-capability/RPM-A10-RHELPO.json
-  native-lifecycle/node05-almalinux9.8-rhelpo.json
-  native-lifecycle/node03-almalinux10.2-rhelpo.json
-  native-signing/rhel-package-owned/
   performance/EVIDENCE.json
 ```
 
@@ -80,13 +75,7 @@ runner-local directory:
 contract. The root and child directories must be owned by the runner account
 with mode `0700`. Every input must be a singly linked, non-symlink regular file
 owned by that account with mode `0600`. The producer revalidates HA v2, the
-six-profile native capability aggregate and the performance gate before it
+four-profile native capability aggregate and the performance gate before it
 creates and attests one canonical manifest. Release qualification resolves and
 downloads that exact run artifact by REST identity, reconstructs the manifest
 inventory and repeats the validations.
-
-The package-owned RHEL profile is part of the v4.10.0 candidate scope. Its
-distinct `1.rhelpo` RPM and signing provenance are excluded from the standard
-updater channel but included in the protected release inventory. Qualification
-requires independent AlmaLinux 9 and AlmaLinux 10 campaigns, including offline
-mock or chroot staging, first real boot and two subsequent reboots.

@@ -185,7 +185,7 @@ var runtimeLegacyMigrationKeys = []string{
 	"SYSWARDEN_ENABLE_ASN",
 	"SYSWARDEN_ASN_LIST",
 	"SYSWARDEN_ASN_ALLOWED",
-	"SYSWARDEN_LIST_CHOICE",
+	"SYSWARDEN_LIST_CHOICE", "SYSWARDEN_LIST_SELECTOR_VERSION",
 	"SYSWARDEN_USE_SPAMHAUS",
 	"SYSWARDEN_CUSTOM_URL",
 	"SYSWARDEN_CUSTOM_HASH",
@@ -239,7 +239,7 @@ var runtimeLegacyAliases = map[string]string{
 }
 
 func TestRuntimeLegacyMigrationMatrixIsExhaustive_SW_CFG_002(t *testing.T) {
-	parsed, err := (&Migrator{}).ParseFromMemory(migrationFixture)
+	parsed, err := (&Migrator{}).ParseFromMemory(migrationFixture + "\nSYSWARDEN_LIST_SELECTOR_VERSION=1\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +380,10 @@ func TestMigrationPreservesLegacySaaSIntent_SW_SAAS_001(t *testing.T) {
 			fixture: migrationFixture,
 			want:    true,
 		},
+		{
+			name:    "explicit false remains an operator choice",
+			fixture: strings.Replace(migrationFixture, "SYSWARDEN_ALLOW_SAAS_MONITORS=\"y\"", "SYSWARDEN_ALLOW_SAAS_MONITORS=\"n\"", 1),
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -392,8 +396,23 @@ func TestMigrationPreservesLegacySaaSIntent_SW_SAAS_001(t *testing.T) {
 			if err := (&Migrator{SourcePath: source, OutputDir: output}).Run(); err != nil {
 				t.Fatalf("Migrator.Run() error = %v", err)
 			}
-			if got := readModularSaaSAllowance(t, output); got != test.want {
-				t.Fatalf("migrated allow_monitors = %t, want %t", got, test.want)
+			const key = "network.saas.allow_monitors"
+			got, found, err := GetValidatedModularValue(output, key)
+			if err != nil || !found || got != fmt.Sprint(test.want) {
+				t.Fatalf("migrated allow_monitors = %q, found=%t, error=%v", got, found, err)
+			}
+			module, err := configFixtureRoot(t, output).ReadFile(filepath.Join("modules", "10-network.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := parseTOMLDocument(module, "modules/10-network.toml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := map[string]struct{}{}
+			flattenTOMLKeys("", doc, keys)
+			if _, recorded := keys[key]; recorded != strings.Contains(test.fixture, "SYSWARDEN_ALLOW_SAAS_MONITORS=") {
+				t.Fatal("operator projection lost the distinction between absent and explicit SaaS settings")
 			}
 		})
 	}
@@ -544,18 +563,23 @@ func TestMigrationAtomicPublicationPreservesOwnerGroupAndMode_SW_CFG_002(t *test
 func TestMigratorIsRepeatableAndPreservesUserModule(t *testing.T) {
 	outputDir := filepath.Join(t.TempDir(), "config")
 	sourceDir := t.TempDir()
+	sourceRoot, err := os.OpenRoot(sourceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sourceRoot.Close() }()
 
 	runMigration := func(name string) {
 		t.Helper()
 		source := filepath.Join(sourceDir, name)
-		if err := os.WriteFile(source, []byte(migrationFixture), 0600); err != nil {
+		if err := sourceRoot.WriteFile(name, []byte(migrationFixture), 0600); err != nil {
 			t.Fatal(err)
 		}
 		migrator := &Migrator{SourcePath: source, OutputDir: outputDir}
 		if err := migrator.Run(); err != nil {
 			t.Fatalf("Migrator.Run() error = %v", err)
 		}
-		if _, err := os.Stat(source + ".migrated"); err != nil {
+		if _, err := sourceRoot.Stat(name + ".migrated"); err != nil {
 			t.Fatalf("migrated source was not retained: %v", err)
 		}
 	}
@@ -709,7 +733,7 @@ func TestMigratorDryRunNeverRecoversOrMutatesInterruptedTransactions_SW_CFG_002(
 			wantState: migrationPublishing,
 			prepare: func(t *testing.T, source, output string) error {
 				previous := publishMigrationFile
-				publishMigrationFile = func(string, string, []byte, bool) error {
+				publishMigrationFile = func(string, string, migrationArtifact) error {
 					return errors.New("stop in publishing")
 				}
 				defer func() { publishMigrationFile = previous }()
@@ -1030,12 +1054,12 @@ func TestMigrationTransactionRetriesEveryArtifactPublishWithoutDefaultFill_SW_CF
 			}
 			previousPublisher := publishMigrationFile
 			calls := 0
-			publishMigrationFile = func(directory, name string, content []byte, noReplace bool) error {
+			publishMigrationFile = func(directory, name string, artifact migrationArtifact) error {
 				calls++
 				if calls == failAt {
 					return fmt.Errorf("injected publish failure %d", failAt)
 				}
-				return previousPublisher(directory, name, content, noReplace)
+				return previousPublisher(directory, name, artifact)
 			}
 			err := (&Migrator{SourcePath: source, OutputDir: output}).Run()
 			publishMigrationFile = previousPublisher
@@ -1087,8 +1111,8 @@ func TestMigrationUserModuleNoReplaceInterleavingPreservesConcurrentInodeAndRetr
 	previousPublisher := publishMigrationFile
 	injected := false
 	var concurrentInfo os.FileInfo
-	publishMigrationFile = func(directory, name string, content []byte, noReplace bool) error {
-		if name == userModuleName && noReplace && !injected {
+	publishMigrationFile = func(directory, name string, artifact migrationArtifact) error {
+		if name == userModuleName && artifact.noReplace && !injected {
 			injected = true
 			if err := writeMissingSecureFile(directory, name, []byte(concurrent)); err != nil {
 				return err
@@ -1099,7 +1123,7 @@ func TestMigrationUserModuleNoReplaceInterleavingPreservesConcurrentInodeAndRetr
 				return err
 			}
 		}
-		return previousPublisher(directory, name, content, noReplace)
+		return previousPublisher(directory, name, artifact)
 	}
 	t.Cleanup(func() { publishMigrationFile = previousPublisher })
 
@@ -1187,8 +1211,8 @@ func TestMigrationRejectsUnexpectedTOMLInventoryBeforeSourceFinalizationAndRetri
 			previousPublisher := publishMigrationFile
 			previousCommitHook := migrationCommitHook
 			injected := test.phase == "preexisting"
-			publishMigrationFile = func(directory, name string, content []byte, noReplace bool) error {
-				if err := previousPublisher(directory, name, content, noReplace); err != nil {
+			publishMigrationFile = func(directory, name string, artifact migrationArtifact) error {
+				if err := previousPublisher(directory, name, artifact); err != nil {
 					return err
 				}
 				if !injected && test.phase == "publication" && name == "config.toml" {

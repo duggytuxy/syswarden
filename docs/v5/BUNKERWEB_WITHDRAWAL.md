@@ -1,14 +1,14 @@
 # BunkerWeb withdrawal and applied-state regression contract
 
-Status: mandatory v5.00.0 IVVQ coverage. Component tests are executable;
+Status: mandatory v5.00.0 IVV coverage. Component tests are executable;
 real scheduler delivery, worker application and HTTP acceptance remain open.
 This is a general integration contract, not a diagnosis of a deployment.
 
 ## Separate decisions and evidence
 
-The SysWarden API publishes a list snapshot. BunkerWeb's SysWarden plugin
+The SYSwarden API publishes a list snapshot. BunkerWeb's SYSwarden plugin
 downloads lists into its own cache and builds local worker matchers. Removing
-a local SysWarden entry does not prove that every configured peer, BunkerWeb
+a local SYSwarden entry does not prove that every configured peer, BunkerWeb
 cache or worker has removed the corresponding restriction. The plugin reason
 `syswarden` identifies the decision source, not a live query of the host kernel.
 Historical request reports are not the current ban inventory.
@@ -64,7 +64,7 @@ It reads no deployment credentials and downloads no moving code during CI.
 ## Required native evidence before acceptance
 
 Use the existing authorized AMD64 laboratory and exact candidate packages.
-Record SysWarden, BunkerWeb and plugin identities separately, the peer set,
+Record SYSwarden, BunkerWeb and plugin identities separately, the peer set,
 enabled list directions and actual scheduling settings. Keep operational
 evidence private. Do not infer installed versions from a release page.
 
@@ -88,13 +88,13 @@ Use a controlled backend and expected application response; absence of a
 | Integration independence | The same sequence works without the dashboard; log-only or disabled synchronization creates no unexpected peer traffic or reload. |
 
 A missing or skipped native case remains open. Source fixtures do not provide
-native HTTP, all-worker or final IVVQ acceptance. Do not flush shared Redis or
+native HTTP, all-worker or final IVV acceptance. Do not flush shared Redis or
 nftables state, delete ownership records, or add blanket allowlist entries to
 make a test pass.
 
 ## Dashboard interpretation
 
-The BunkerWeb tab must distinguish local SysWarden state, last successful list
+The BunkerWeb tab must distinguish local SYSwarden state, last successful list
 exchange, cache/delivery state when observed, and partner applied state when
 independently verified. Use `unknown`, `stale` or `pending verification` when
 evidence is missing. API success, a ping or a reload request is not an applied

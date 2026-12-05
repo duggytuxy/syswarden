@@ -2,7 +2,7 @@
 
 Status: inactive shared v5 development contract. Refs #224 and #315. Stable
 remains v4.10.4. This component does not enable a dashboard or establish native
-integration acceptance or final v5.00.0 IVVQ acceptance.
+integration acceptance or final v5.00.0 IVV acceptance.
 
 ## Registration is separate from current configuration
 
@@ -130,4 +130,4 @@ cannot infer it from configuration.
 The [BunkerWeb compatibility boundary](BUNKERWEB_COMPATIBILITY.md) remains mandatory.
 No API, authentication, TTL, per-source ownership, retry, HA fence, firewall,
 package or service is changed. Dashboard availability never controls the existing
-integration. Native lifecycle and final v5.00.0 IVVQ acceptance remain open.
+integration. Native lifecycle and final v5.00.0 IVV acceptance remain open.

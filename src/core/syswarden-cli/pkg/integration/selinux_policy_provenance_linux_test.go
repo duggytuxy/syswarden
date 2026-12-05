@@ -21,6 +21,13 @@ type selinuxLifecycleRunnerCall struct {
 	arguments  []string
 }
 
+func installRsyslogSELinuxPolicyWithProvenanceAtUsing(
+	workspace, parentPath string, uid, gid uint32, run selinuxModuleCommandRunner,
+	preflight rsyslogMutationPreflight, syncDirectory func(*os.File) error,
+) (*rsyslogSELinuxPolicyTransaction, error) {
+	return installRsyslogSELinuxPolicyInWorkspaceUsing(workspace, parentPath, uid, gid, run, os.Mkdir, preflight, syncDirectory)
+}
+
 type fakeSELinuxLifecycleRunner struct {
 	candidatePackage         []byte
 	candidateIdentity        selinuxModuleIdentity

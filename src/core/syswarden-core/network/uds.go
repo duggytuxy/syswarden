@@ -7,11 +7,12 @@ import (
 	"log"
 	"net"
 	"net/netip"
-	"os"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
+	"syswarden-core/config"
 	"syswarden-core/engine"
 	"syswarden-core/firewall"
 	"syswarden-core/logger"
@@ -26,6 +27,14 @@ type udsProducerIdentity struct {
 }
 
 type UDSServer struct {
+	nativeJournal       bool
+	relayMu             sync.Mutex
+	relayCustody        *udsRelayCustody
+	relayNextRefresh    time.Time
+	relayNextDiagnostic time.Time
+
+	lifecycleMu             sync.Mutex
+	closeSocket             func() error
 	socketPath              string
 	conn                    *net.UnixConn
 	engine                  *engine.Engine
@@ -39,6 +48,7 @@ type UDSServer struct {
 	enforcementMode         func() string
 	isInternalLogLine       func(string) bool
 	producerUIDs            []uint32
+	trustedSyslogProducers  map[string]uint32
 	wg                      sync.WaitGroup
 }
 
@@ -68,25 +78,35 @@ func configuredUDSEnforcementMode() string {
 }
 
 func (s *UDSServer) Start() error {
-	// Remove existing socket if it exists
-	if _, err := os.Stat(s.socketPath); err == nil {
-		_ = os.Remove(s.socketPath)
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.conn != nil || s.ctx.Err() != nil {
+		return errors.New("UDS server already started or stopped")
 	}
-
-	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: s.socketPath, Net: "unixgram"})
+	grants, err := config.ParseTrustedSyslogProducers(viper.GetString("waap.trusted_syslog_producers"))
 	if err != nil {
-		return fmt.Errorf("failed to listen on uds socket: %w", err)
+		return err
 	}
-	identity, err := configureUDSProducerAccess(conn, s.socketPath)
+	s.trustedSyslogProducers = grants
+	if len(grants) != 0 {
+		s.nativeJournal, err = usesLocalSystemJournal()
+		if err != nil {
+			return fmt.Errorf("select original-producer transport: %w", err)
+		}
+	}
+	conn, identity, closeSocket, err := listenUDSProducer(s.socketPath, configureUDSProducerAccess)
 	if err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("attest UDS producer access: %w", err)
+		return err
 	}
-	s.conn = conn
+	s.conn, s.closeSocket = conn, closeSocket
 	s.producerUIDs = identity.uids
 
-	log.Printf("[UDS] Listening for unixgram zero-disk streams on %s (0660)", s.socketPath)
+	log.Printf("[UDS] Listening on %s (0660); original-producer grants=%d; raw aggregate messages cannot authorize detection effects", s.socketPath, len(grants))
 
+	if s.nativeJournal {
+		s.wg.Add(1)
+		go s.readOriginalJournalLoop()
+	}
 	s.wg.Add(1)
 	go s.readLoop()
 	return nil
@@ -129,7 +149,11 @@ func (s *UDSServer) readLoop() {
 			continue
 		}
 
-		s.processLogLine(string(buf[:n]))
+		// Refusal stays local and carries no attacker-controlled log payload.
+		// Unattributed records never reach correlation or external reporting.
+		if err := s.processAuthenticatedDatagram(buf[:n], control[:controlBytes], flags); s.shouldReportRelayFailure(err, time.Now()) {
+			log.Print("[UDS] Original syslog attribution unavailable: managed relay inspection failed; input is refused. Check relay service state and process-inspection permissions without weakening service isolation.")
+		}
 	}
 }
 
@@ -249,9 +273,25 @@ func (s *UDSServer) logError(message string, err error) {
 }
 
 func (s *UDSServer) Stop() {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
 	s.cancel()
 	if s.conn != nil {
 		_ = s.conn.Close()
 	}
 	s.wg.Wait()
+	if s.closeSocket != nil {
+		if err := s.closeSocket(); err != nil {
+			log.Printf("[UDS] Failed to retire the original logging socket: %v", err)
+		}
+		s.closeSocket = nil
+	}
+	s.relayMu.Lock()
+	defer s.relayMu.Unlock()
+	if s.relayCustody != nil {
+		if err := s.relayCustody.Close(); err != nil {
+			log.Printf("[UDS] Failed to close relay custody: %v", err)
+		}
+		s.relayCustody = nil
+	}
 }

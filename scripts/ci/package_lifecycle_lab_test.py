@@ -1064,7 +1064,7 @@ class PackageLifecycleLabTests(unittest.TestCase):
             + f'EXPECTED_CANDIDATE_VERSION={candidate_version}\n'
             + f'FORWARD_ONLY_APK_TRANSITION={1 if forward_only_apk else 0}\n'
             + functions
-            + f'\nvalidate_manifest_contract "$1" {role}\n'
+            + f'\nvalidate_manifest_contract "$1" {role} || exit 1\n'
             + (
                 f'validate_inventory_contract "$2" {role}\n'
                 if inventory_lines is not None
@@ -4597,6 +4597,57 @@ probe
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_deb_shared_directories_are_bound_to_the_complete_layout(self) -> None:
+        lab = package_lifecycle_lab
+        _, old_rows = self.exact_v404x_inventory("deb", "4.10.4", "previous")
+        template = {row["path"]: row for row in old_rows}
+
+        def verify(rows, role, accepted):
+            paths = sorted(rows)
+            ordered = [rows[path] for path in paths]
+            lines = ["\t".join(str(row[key]) for key in ("path", "type", "mode", "uid", "gid", "value")) for row in ordered]
+            embedded = self.run_embedded_inventory_contract(
+                "deb", paths, lines, role=role, version="5.00.1", candidate_version="5.00.1"
+            )
+            self.assertEqual(embedded.returncode == 0, accepted, embedded.stderr)
+            if accepted:
+                lab.validate_inventory_snapshot("deb", paths, ordered, role=role, version="5.00.1", candidate_version="5.00.1")
+            else:
+                with self.assertRaises(lab.LifecycleLabError):
+                    lab.validate_inventory_snapshot("deb", paths, ordered, role=role, version="5.00.1", candidate_version="5.00.1")
+
+        for name in ("syswarden", "syswarden-base"):
+            with self.subTest(name=name):
+                rows = {}
+                for path in lab.deb_removal_paths(name):
+                    if path in template:
+                        rows[path] = template[path].copy()
+                        continue
+                    value = "-"
+                    kind, mode = "directory", "755"
+                    if path in lab.DEB_REMOVAL_FILES:
+                        kind = "file"
+                        mode, value = lab.DEB_REMOVAL_FILES[path]
+                    elif path.endswith("/changelog.gz"):
+                        kind, mode, value = "file", "644", "b" * 64
+                    elif path == "/" + lab.native_activation_descriptor.DESCRIPTOR_PATH:
+                        kind, mode = "file", "644"
+                        descriptor = lab.native_activation_descriptor.descriptor_for_digests(
+                            template["/opt/syswarden/bin/syswarden-cli"]["value"], template["/opt/syswarden/bin/syswarden-core"]["value"]
+                        )
+                        value = hashlib.sha256(descriptor).hexdigest()
+                    rows[path] = dict(path=path, type=kind, mode=mode, value=value, uid=0, gid=0)
+                verify(rows, "candidate", True)
+                previous = dict(rows)
+                for path in lab.DEB_RETAINED_PARENT_PATHS:
+                    previous[path] = dict(path=path, type="directory", mode="755", value="-", uid=0, gid=0)
+                verify(previous, "previous", True)
+                verify(previous, "candidate", False)
+                verify(dict(rows, **{"/usr/local/bin": previous["/usr/local/bin"]}), "previous", False)
+                corrupt = dict(rows)
+                corrupt[lab.DEB_ADMISSION_PATH] = dict(corrupt[lab.DEB_ADMISSION_PATH], value="0" * 64)
+                verify(corrupt, "candidate", False)
+
     def test_v4043_systemd_ordering_inventory_is_version_and_family_bound(
         self,
     ) -> None:
@@ -5948,6 +5999,36 @@ printf() {
                 )
                 self.assertFalse(restart.exists())
 
+    def test_rpm_install_and_erase_require_successful_scriptlets(self) -> None:
+        source = package_lifecycle_lab.LIFECYCLE_SCRIPT
+        dispatch = source[source.index("run_checked_rpm_transaction() ("):source.index("\npurge_package() {")]
+        with tempfile.TemporaryDirectory() as scratch:
+            script = (
+                'set -eu\nPACKAGE_FAMILY=rpm\n'
+                'rpm() { printf "%s\\n" "$message" >&2; return "$native_status"; }\n'
+                + dispatch + '\n"$@"\n'
+            )
+            cases = (
+                ("Running scriptlet: sample-1.0-1.x86_64", 0, 0),
+                ("warning: %post(sample-1.0-1.x86_64) scriptlet failed, exit status 1", 0, 1),
+                ("Error in POSTUN scriptlet in rpm package sample", 0, 1),
+                ("warning: %postun(sample-1.0-1.x86_64) scriptlet failed, signal 9", 15, 15),
+                ("Package transaction refused", 4, 4),
+            )
+            for command in (["install_package", "candidate.rpm"], ["remove_package"]):
+                for message, native_status, expected in cases:
+                    with self.subTest(command=command, message=message):
+                        result = subprocess.run(
+                            ["/bin/sh", "-c", script, "case", *command],
+                            env={**os.environ, "TMPDIR": scratch, "message": message, "native_status": str(native_status)},
+                            capture_output=True, text=True, check=False,
+                        )
+                        self.assertEqual(result.returncode, expected, result.stderr)
+                        self.assertIn(message, result.stdout)
+                        self.assertEqual(list(Path(scratch).iterdir()), [])
+                        if expected != native_status:
+                            self.assertIn("Native package manager exit status: 0", result.stdout)
+
     def test_maintainer_panic_is_canonical_only_when_manager_returns_zero(self) -> None:
         source = package_lifecycle_lab.LIFECYCLE_SCRIPT
         functions = source[
@@ -6060,6 +6141,138 @@ printf() {
                     ],
                 )
                 self.assertNotEqual(missing_completion.returncode, 0)
+
+    def test_v5_apk_recovery_inventory_is_exact_and_version_bound(self) -> None:
+        lab = package_lifecycle_lab
+        hook = lab.APK_RECOVERY_HOOK_PATH
+        root = Path(__file__).resolve().parent
+        contract = json.loads((root / "package_apk_recovery_contract.json").read_text())
+        source = (root / "package_apk_recovery_hook.sh").read_bytes()
+        self.assertEqual(hashlib.sha256(source).hexdigest(), lab.APK_LAUNCHER_RECOVERY_HOOK_SHA256)
+        self.assertEqual(contract, {"sha256": lab.APK_LAUNCHER_RECOVERY_HOOK_SHA256, "size": len(source)})
+        hook_entry = {
+            "path": hook, "type": "file", "mode": "755", "uid": 0, "gid": 0,
+            "value": lab.APK_RECOVERY_HOOK_SHA256,
+        }
+
+        def check(paths, entries, role, version, valid):
+            inventory = [
+                "\t".join(str(entry[key]) for key in ("path", "type", "mode", "uid", "gid", "value"))
+                for entry in entries
+            ]
+            result = self.run_embedded_inventory_contract(
+                "apk", paths, inventory, role=role, version=version,
+                candidate_version=version if role == "candidate" else "5.00.1",
+            )
+            self.assertEqual(result.returncode == 0, valid, result.stderr)
+            if valid:
+                lab.validate_inventory_snapshot(
+                    "apk", paths, entries, role=role, version=version,
+                    candidate_version="5.00.1",
+                )
+            else:
+                with self.assertRaises(lab.LifecycleLabError):
+                    lab.validate_inventory_snapshot(
+                        "apk", paths, entries, role=role, version=version,
+                        candidate_version="5.00.1",
+                    )
+
+        for role in ("candidate", "previous"):
+            for version in ("4.10.4", "5.00.0", "5.00.1"):
+                base_paths, base_entries = self.exact_v404x_inventory("apk", "4.10.4", role)
+                paths = sorted([*base_paths, hook])
+                entries = sorted([*base_entries, hook_entry], key=lambda entry: entry["path"])
+                with self.subTest(role=role, version=version):
+                    current = version.startswith("5.")
+                    check(base_paths, base_entries, role, version, not current)
+                    check(paths, entries, role, version, current)
+                    if not current:
+                        continue
+                    for key, value in (
+                        ("type", "symlink"), ("mode", "777"), ("mode", "644"),
+                        ("uid", 1), ("gid", 1), ("value", "a" * 64),
+                        ("value", lab.APK_RECOVERY_HOOK_SHA256.upper()),
+                    ):
+                        with self.subTest(field=key, value=value):
+                            changed = [dict(entry) for entry in entries]
+                            next(entry for entry in changed if entry["path"] == hook)[key] = value
+                            check(paths, changed, role, version, False)
+                    check(sorted([*paths, hook]), sorted([*entries, hook_entry], key=lambda entry: entry["path"]), role, version, False)
+                    extra = {**hook_entry, "path": hook + "-extra"}
+                    check(sorted([*paths, extra["path"]]), sorted([*entries, extra], key=lambda entry: entry["path"]), role, version, False)
+                    # A valid filesystem view must not hide an extra manager path.
+                    check(sorted([*paths, "/etc/shadow"]), entries, role, version, False)
+        for family in ("deb", "rpm"):
+            paths, entries = self.exact_v404x_inventory(family, "5.00.0", "candidate")
+            paths = sorted([*paths, hook])
+            with self.subTest(family=family):
+                with self.assertRaises(lab.LifecycleLabError):
+                    lab._validate_manager_paths(family, paths, role="candidate", version="5.00.0", candidate_version="5.00.0")
+                self.assertNotEqual(self.run_embedded_inventory_contract(family, paths, version="5.00.0", candidate_version="5.00.0").returncode, 0)
+
+    def test_launcher_free_apk_inventory_requires_exact_descriptor_and_hook(self) -> None:
+        lab = package_lifecycle_lab
+        paths, entries = self.exact_v404x_inventory("apk", "4.10.4", "candidate")
+        entries = [dict(entry) for entry in entries if entry["path"] not in lab.APK_SHARED_LAUNCHERS]
+        cli = next(entry["value"] for entry in entries if entry["path"] == "/opt/syswarden/bin/syswarden-cli")
+        core = next(entry["value"] for entry in entries if entry["path"] == "/opt/syswarden/bin/syswarden-core")
+        descriptor = lab.native_activation_descriptor.descriptor_for_digests(cli, core)
+        entries.extend([
+            {"path": "/" + lab.native_activation_descriptor.DESCRIPTOR_PATH, "type": "file", "mode": "644", "uid": 0, "gid": 0, "value": hashlib.sha256(descriptor).hexdigest()},
+            {"path": lab.APK_RECOVERY_HOOK_PATH, "type": "file", "mode": "755", "uid": 0, "gid": 0, "value": lab.APK_LAUNCHER_RECOVERY_HOOK_SHA256},
+        ])
+        entries.sort(key=lambda entry: entry["path"])
+
+        def check(values, valid, role="candidate", version="4.10.4"):
+            target_version = version if role == "candidate" else "5.00.1"
+            paths = [entry["path"] for entry in values]
+            inventory = ["\t".join(str(entry[key]) for key in ("path", "type", "mode", "uid", "gid", "value")) for entry in values]
+            result = self.run_embedded_inventory_contract("apk", paths, inventory, role=role, version=version, candidate_version=target_version)
+            self.assertEqual(result.returncode == 0, valid, result.stderr)
+            if valid:
+                lab.validate_inventory_snapshot("apk", paths, values, role=role, version=version, candidate_version=target_version)
+            else:
+                with self.assertRaises(lab.LifecycleLabError):
+                    lab.validate_inventory_snapshot("apk", paths, values, role=role, version=version, candidate_version=target_version)
+
+        check(entries, True)
+        for change in ("old-hook", "no-descriptor", "bad-descriptor", "adopted-alias"):
+            with self.subTest(change=change):
+                altered = [dict(entry) for entry in entries]
+                if change == "old-hook":
+                    next(entry for entry in altered if entry["path"] == lab.APK_RECOVERY_HOOK_PATH)["value"] = lab.APK_RECOVERY_HOOK_SHA256
+                elif change == "no-descriptor":
+                    altered = [entry for entry in altered if entry["path"] != "/" + lab.native_activation_descriptor.DESCRIPTOR_PATH]
+                elif change == "bad-descriptor":
+                    next(entry for entry in altered if entry["path"] == "/" + lab.native_activation_descriptor.DESCRIPTOR_PATH)["value"] = "0" * 64
+                else:
+                    altered.append({"path": "/usr/local/bin/syswarden", "type": "symlink", "mode": "777", "uid": 0, "gid": 0, "value": "/opt/syswarden/bin/syswarden-cli"})
+                    altered.sort(key=lambda entry: entry["path"])
+                check(altered, False)
+
+
+        lock = {
+            "path": lab.APK_CRON_LOCK_PATH, "type": "file", "mode": "600",
+            "uid": 0, "gid": 0, "value": lab.APK_CRON_LOCK_SHA256,
+        }
+        private = [dict(entry) for entry in entries] + [lock]
+        next(row for row in private if row["path"] == lab.APK_RECOVERY_HOOK_PATH)["path"] = lab.APK_PRIVATE_HOOK_PATH
+        for role in ("candidate", "previous"):
+            def validate(rows, passed, version="5.00.1"):
+                check(sorted(rows, key=lambda row: row["path"]), passed, role, version)
+
+            with self.subTest(role=role):
+                validate(private, True)
+                validate(private, False, "4.10.4")
+                validate(entries, True)
+                validate([row for row in private if row["path"] != lab.APK_CRON_LOCK_PATH], False)
+                validate(private + [row for row in entries if row["path"] == lab.APK_RECOVERY_HOOK_PATH], False)
+                validate(private + [dict(lock, path="/etc/apk/commit_hooks.d")], False)
+                for path in (lab.APK_PRIVATE_HOOK_PATH, lab.APK_CRON_LOCK_PATH):
+                    for field, changed_value in (("type", "symlink"), ("mode", "644"), ("uid", 1), ("gid", 1), ("value", "0" * 64)):
+                        with self.subTest(path=path, field=field):
+                            changed = [dict(row, **{field: changed_value}) if row["path"] == path else row for row in private]
+                            validate(changed, False)
 
     def test_v4040_packages_require_exact_license_payloads(self) -> None:
         build_id_paths = {
@@ -6335,6 +6548,56 @@ printf() {
                     "rpm", adversarial
                 )
                 self.assertNotEqual(rejected.returncode, 0)
+
+    def test_activation_descriptor_inventory_requires_exact_runtime_binding(self):
+        descriptor_path = "/" + package_lifecycle_lab.native_activation_descriptor.DESCRIPTOR_PATH
+        for family in ("deb", "apk", "rpm"):
+            with self.subTest(family=family):
+                paths, filesystem = self.exact_v404x_inventory(family, "4.04.0", "candidate")
+                by_path = {entry["path"]: entry for entry in filesystem}
+                raw = package_lifecycle_lab.native_activation_descriptor.descriptor_for_digests(
+                    by_path["/opt/syswarden/bin/syswarden-cli"]["value"],
+                    by_path["/opt/syswarden/bin/syswarden-core"]["value"],
+                )
+                digest = hashlib.sha256(raw).hexdigest()
+                paths = sorted([*paths, descriptor_path])
+                descriptor_entry = {"path": descriptor_path, "type": "file", "mode": "644", "uid": 0, "gid": 0, "value": digest}
+                filesystem = sorted([*filesystem, descriptor_entry], key=lambda entry: entry["path"])
+                for mutation in (None, "digest", "mode", "owner"):
+                    descriptor_entry.update(value=digest, mode="644", uid=0)
+                    if mutation == "digest":
+                        descriptor_entry["value"] = "0" * 64
+                    elif mutation == "mode":
+                        descriptor_entry["mode"] = "664"
+                    elif mutation == "owner":
+                        descriptor_entry["uid"] = 1000
+                    validate = lambda: package_lifecycle_lab.validate_inventory_snapshot(
+                        family, paths, filesystem, role="candidate", version="4.04.0", candidate_version="4.04.0")
+                    if mutation is None:
+                        validate()
+                    else:
+                        with self.assertRaises(package_lifecycle_lab.LifecycleLabError):
+                            validate()
+                    wire = ["\t".join(str(entry[field]) for field in ("path", "type", "mode", "uid", "gid", "value")) for entry in filesystem]
+                    result = self.run_embedded_inventory_contract(family, paths, wire, version="4.04.0", candidate_version="4.04.0")
+                    self.assertEqual(result.returncode == 0, mutation is None, result.stderr)
+                for historical in ({"legacy": True}, {"publication_v2": True}, {"executable_v3": True}):
+                    legacy = package_lifecycle_lab.native_activation_descriptor.descriptor_for_digests(
+                        by_path["/opt/syswarden/bin/syswarden-cli"]["value"],
+                        by_path["/opt/syswarden/bin/syswarden-core"]["value"], **historical)
+                    descriptor_entry.update(value=hashlib.sha256(legacy).hexdigest(), mode="644", uid=0)
+                    wire = ["\t".join(str(entry[field]) for field in ("path", "type", "mode", "uid", "gid", "value")) for entry in filesystem]
+                    for role in ("previous", "candidate"):
+                        validate = lambda: package_lifecycle_lab.validate_inventory_snapshot(
+                            family, paths, filesystem, role=role, version="4.04.0", candidate_version="4.04.0")
+                        if role == "previous":
+                            validate()
+                        else:
+                            with self.assertRaises(package_lifecycle_lab.LifecycleLabError):
+                                validate()
+                        result = self.run_embedded_inventory_contract(family, paths, wire, role=role, version="4.04.0", candidate_version="4.04.0")
+                        self.assertEqual(result.returncode == 0, role == "previous", result.stderr)
+
 
     def test_embedded_inventory_contract_rejects_type_mode_owner_and_link_drift(
         self,
@@ -6820,7 +7083,7 @@ printf() {
         self.assertEqual(
             family_coverage, {"deb": "pass", "rpm": "pass", "apk": "pass"}
         )
-        self.assertIn("not a SysWarden product rollback", report["scope"]["rollback_model"])
+        self.assertIn("not a SYSwarden product rollback", report["scope"]["rollback_model"])
         run_calls = [call for call in runner.calls if call[1] == "run"]
         self.assertEqual(len(run_calls), 8)
         lifecycle_creates = [
@@ -8184,6 +8447,144 @@ printf() {
         for key in ("opt_root", "config_root", "data_root", "log_root"):
             self.assertIn(f"purge.purge.state.{key}", direct_purge)
 
+    def test_v5_debian_removal_is_independent_and_retains_reviewed_configuration(self):
+        source = package_lifecycle_lab.LIFECYCLE_SCRIPT
+        scenario = source.split("scenario_v5_deb_removal() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('run_step "${SCENARIO}" dpkg "--${SCENARIO}" "${deb_identity}" || return 1', scenario)
+        self.assertNotIn("reinstall", scenario)
+        for operation in ("remove", "purge"):
+            with self.subTest(operation=operation):
+                checks = package_lifecycle_lab.expected_event_checks(
+                    "deb", operation, candidate_version="5.00.0",
+                )
+                required = (
+                    "reviewed-ui-config-recovery", "registration.before", operation,
+                    "registration.after", f"{operation}.state.operator_config_retained",
+                    f"{operation}.state.unrelated_certificate.hash",
+                )
+                positions = [checks.index(f"{operation}.{step}") for step in required]
+                self.assertEqual(positions, sorted(positions))
+                self.assertFalse(any("deferred_purge_marker" in key or "reinstall" in key for key in checks))
+                legacy = package_lifecycle_lab.expected_event_checks(
+                    "deb", operation, candidate_version="4.10.4",
+                )
+                events = [dict(check=key, status="pass", detail="fixture") for key in legacy]
+                with self.assertRaisesRegex(package_lifecycle_lab.LifecycleLabError, "contract mismatch"):
+                    package_lifecycle_lab.validate_event_contract(
+                        events, "deb", operation, candidate_version="5.00.0",
+                    )
+
+    def deb_removal_fixture_path(self) -> str:
+        directory = self.root / "deb-tools"
+        directory.mkdir()
+        for name, body in {
+            "dpkg-deb": 'printf "%s\\n" "$identity"',
+            "dpkg-query": 'cat "$PERSIST_ROOT/$phase"\nexit "$query_status"',
+        }.items():
+            command = directory / name
+            command.write_text(f"#!/bin/sh\nset -eu\n{body}\n", encoding="ascii")
+            command.chmod(0o700)
+        return os.pathsep.join((str(directory), os.environ["PATH"]))
+
+    def test_v5_debian_scenario_calls_one_selected_manager_action(self):
+        source = package_lifecycle_lab.LIFECYCLE_SCRIPT
+        body = source.split("scenario_v5_deb_removal() {", 1)[1].split("\n}", 1)[0]
+        path = self.deb_removal_fixture_path()
+        script = """
+            seed_generated_runtime_artifacts() { :; }
+            prepare_reviewed_removal_fixture() { return "$review_status"; }
+            observe_deb_removal_registration() { printf '%s\\n' "$1"; }
+            dpkg() { printf '%s %s\\n' "$1" "$2"; return "$native_status"; }
+            run_step() { shift; "$@"; }
+            assert_package_absent() { :; }
+            assert_generated_runtime_artifact_contract() { :; }
+            assert_dedicated_roots_absent() { printf 'configuration %s\\n' "$1"; }
+        """ + "scenario_v5_deb_removal() {" + body + "\n}\nscenario_v5_deb_removal"
+        for operation in ("remove", "purge"):
+            for package in ("syswarden", "syswarden-base"):
+                for review, native in ((0, 0), (1, 0), (0, 1)):
+                    with self.subTest(operation=operation, package=package, review=review, native=native):
+                        result = subprocess.run(
+                            ["sh", "-eu", "-c", script], check=False, capture_output=True, text=True,
+                            env={**os.environ, "PATH": path, "SCENARIO": operation, "identity": package,
+                                 "review_status": str(review), "native_status": str(native),
+                                 "CANDIDATE_PACKAGE": "fixture.deb"},
+                        )
+                        self.assertEqual(result.returncode == 0, review == native == 0, result.stderr)
+                        expected = [] if review else ["before", f"--{operation} {package}"]
+                        if not review and not native:
+                            expected.extend(["after", f"configuration {operation}"])
+                        self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_v5_debian_cron_review_only_authorizes_the_fixture_record(self):
+        source = package_lifecycle_lab.LIFECYCLE_SCRIPT
+        helper = source.split("verify_deb_fixture_cron_plan() (", 1)[1].split("\n)", 1)[0]
+        spool = self.root / "spool"
+        helper = helper.replace("spool=/var/spool/cron/crontabs/root", "spool=" + shlex.quote(str(spool)))
+        helper = helper.replace("/results/cron-plan", str(self.root / "plan"))
+        expected = b"17 * * * * /opt/syswarden/bin/syswarden-cli update-feeds >/dev/null 2>&1\n"
+        original = b"# generated spool header\n" + expected + b"23 * * * * /srv/operator/job\n"
+        for name, raw, selected, digest_source, passed in (
+            ("exact", original, [2], original, True),
+            ("extra-selected", original, [2, 3], original, False),
+            ("substituted", original, [3], original, False),
+            ("preexisting-duplicate", original + expected, [2], original + expected, False),
+            ("stale-digest", original, [2], original + b"extra", False),
+        ):
+            with self.subTest(name=name):
+                spool.write_bytes(raw)
+                plan = {
+                    "schema": "syswarden-legacy-root-cron-retirement-v1",
+                    "original": {"path": "/var/spool/cron/crontabs/root",
+                                 "sha256": hashlib.sha256(digest_source).hexdigest()},
+                    "removed_lines": selected, "preserves_other_records_byte_for_byte": True,
+                }
+                (self.root / "plan").write_text(json.dumps(plan) + "\n\nPlan SHA-256: fixture\n")
+                result = subprocess.run(["sh", "-eu", "-c", helper], check=False, capture_output=True)
+                self.assertEqual(result.returncode == 0, passed, result.stderr)
+                self.assertEqual(spool.read_bytes(), raw)
+
+    def test_v5_debian_removal_requires_positive_database_evidence(self):
+        source = package_lifecycle_lab.LIFECYCLE_SCRIPT
+        helper = source.split("observe_deb_removal_registration() (", 1)[1].split("\n)", 1)[0]
+        info = self.root / "info"
+        info.mkdir()
+        helper = helper.replace("/var/lib/dpkg/info", str(info))
+        path = self.deb_removal_fixture_path()
+        # The query executable reads the phase selected by the real shell function.
+        script = (
+            "export phase\n"
+            "observe_deb_removal_registration() (" + helper + "\n)\n"
+            'observe_deb_removal_registration "$1"'
+        )
+        def run(phase, name, status=0):
+            return subprocess.run(
+                ["sh", "-eu", "-c", script, "fixture", phase], check=False, capture_output=True,
+                env={**os.environ, "PATH": path, "PERSIST_ROOT": str(self.root), "CANDIDATE_PACKAGE": "fixture.deb",
+                     "EXPECTED_CANDIDATE_VERSION": "5.00.0", "identity": name, "query_status": str(status)},
+            )
+        foreign = "unrelated\tamd64\tinstall ok installed\t1\n"
+        for name in ("syswarden", "syswarden-base"):
+            selected = f"{name}\tamd64\tinstall ok installed\t5.00.0\n"
+            (self.root / "before").write_text(foreign + selected)
+            self.assertEqual(run("before", name).returncode, 0)
+            for description, wire, status, passed in (
+                ("absent", foreign, 0, True),
+                ("query-error", foreign, 1, False),
+                ("empty", "", 0, False),
+                ("config-files", foreign + selected.replace("install ok installed", "deinstall ok config-files"), 0, False),
+                ("foreign-changed", foreign.replace("installed", "config-files"), 0, False),
+                ("foreign-duplicate", foreign + foreign, 0, False),
+            ):
+                with self.subTest(name=name, description=description):
+                    (self.root / "after").write_text(wire)
+                    self.assertEqual(run("after", name, status).returncode == 0, passed)
+            (self.root / "after").write_text(foreign)
+            leftover = info / (name + ".postrm")
+            leftover.symlink_to("missing")
+            self.assertNotEqual(run("after", name).returncode, 0)
+            leftover.unlink()
+
     def test_owned_cron_seed_state_exception_is_exact_and_fail_closed(self) -> None:
         source = package_lifecycle_lab.LIFECYCLE_SCRIPT
         start = source.index("attest_owned_cron_seed_state() {")
@@ -8459,11 +8860,19 @@ printf() {
             'ruleset="waf_bridge"',
             exact[ruleset_guard_start:ruleset_guard_end],
         )
-        self.assertIn('module(load="omuxsock")', exact)
-        self.assertIn("$OMUxSockSocket /var/run/syswarden.sock", exact)
-        self.assertIn('/var/log/nginx/*.log', exact)
-        self.assertIn('/var/log/auth.log', exact)
-        self.assertIn("*.* :omuxsock:;SYSWARDENRaw", exact)
+        self.assertIn(
+            "attest_generated_waf_bridge_profile /etc/rsyslog.d/99-syswarden-waf-bridge.conf || return 1",
+            exact,
+        )
+        profile = source.split("attest_generated_waf_bridge_profile() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('[ "$#" -eq 1 ] || return 1', profile)
+        self.assertIn('grep -F -q "${fragment}"', profile)
+        self.assertIn('"$1" || return 1', profile)
+        self.assertIn('module(load="omuxsock")', profile)
+        self.assertIn("$OMUxSockSocket /var/run/syswarden.sock", profile)
+        self.assertIn('/var/log/nginx/*.log', profile)
+        self.assertIn('/var/log/auth.log', profile)
+        self.assertIn("*.* :omuxsock:;SYSWARDENRaw", profile)
         self.assertIn("/usr/sbin/rsyslogd -N1 -f /etc/rsyslog.conf", exact)
         self.assertIn("operator-owned ambiguous SIEM bridge", ambiguous)
         self.assertIn("operator-owned ambiguous WAF bridge", ambiguous)
@@ -9130,7 +9539,12 @@ printf() {
         end = script.index("\nprepare_expected_payloads() {", start)
         emitted = list(
             dict.fromkeys(
-                re.findall(r"\$\{label\}\.([a-z0-9_.-]+)", script[start:end])
+                key
+                for legacy_check in ("root_crontab_legacy_residual", "root_crontab_legacy_retired")
+                for key in re.findall(
+                    r"\$\{label\}\.([a-z0-9_.-]+)",
+                    script[start:end].replace("${legacy_check}", legacy_check),
+                )
             )
         )
         declared = {
@@ -9145,6 +9559,12 @@ printf() {
                 check.removeprefix("remove.remove.")
                 for check in package_lifecycle_lab._generated_cleanup_event_checks(
                     "remove", "remove"
+                )
+            ),
+            *(
+                check.removeprefix("remove.remove.")
+                for check in package_lifecycle_lab._generated_cleanup_event_checks(
+                    "remove", "remove", exact_rsyslog=True, reviewed_removal=True
                 )
             ),
         }
@@ -9282,7 +9702,7 @@ printf() {
             script,
         )
         self.assertIn(
-            "one exact inert legacy record remains as a bounded residual",
+            "legacy cron count matches the version-bound fixture contract",
             script,
         )
         self.assertIn("/etc/cron.d/.syswarden.pending-v1", script)
@@ -10153,21 +10573,31 @@ prepare_package_transition
             + feed_override
             + b'[user]\nprofile_name = "lifecycle-operator"\n'
         )
-        for scenario, expected in (
-            ("upgrade-rollback", upgrade_fixture),
-            ("remove", base_fixture),
-            ("purge", base_fixture),
+        current_override = feed_override[feed_override.index(b'[network.blocklists]'):].replace(
+            b'list_choice = "4"', b'selector_version = 2\nlist_choice = "3"'
+        )
+        current_fixture = base_fixture.replace(feed_override, current_override)
+        for scenario, previous, candidate, expected in (
+            ("upgrade-rollback", "4.10.0", "4.10.4", upgrade_fixture),
+            ("upgrade-rollback", "4.10.4", "5.00.0", upgrade_fixture),
+            ("upgrade-rollback", "5.00.0", "6.00.0", upgrade_fixture.replace(feed_override, current_override)),
+            ("remove", "4.10.0", "4.10.4", base_fixture),
+            ("remove", "4.10.0", "5.00.0", current_fixture),
+            ("purge", "4.10.0", "4.10.4", base_fixture),
+            ("purge", "4.10.0", "5.00.0", current_fixture),
         ):
-            with self.subTest(scenario=scenario):
+            with self.subTest(scenario=scenario, candidate=candidate):
                 result = subprocess.run(
                     [
                         "/bin/sh",
                         "-c",
                         writer
-                        + '\nSCENARIO="$1"; write_seeded_operator_token "$2"',
+                        + '\nSCENARIO="$1"; EXPECTED_CANDIDATE_VERSION="$3"; EXPECTED_PREVIOUS_VERSION="$4"; write_seeded_operator_token "$2"',
                         "seed",
                         scenario,
                         str(token),
+                        candidate,
+                        previous,
                     ],
                     check=False,
                     capture_output=True,
@@ -10267,7 +10697,7 @@ prepare_package_transition
             line.strip()
             for line in seed.splitlines()
             if line.strip().endswith(
-                "> /var/lib/syswarden/ui/lifecycle-operator.json || return 1"
+                '> "${FIXTURE_DATA}" || return 1'
             )
         )
         sentinel_tokens = shlex.split(sentinel_line)
@@ -10275,7 +10705,7 @@ prepare_package_transition
             sentinel_tokens[-5:],
             [
                 ">",
-                "/var/lib/syswarden/ui/lifecycle-operator.json",
+                "${FIXTURE_DATA}",
                 "||",
                 "return",
                 "1",
@@ -10306,11 +10736,11 @@ prepare_package_transition
         self.assertNotIn("hash_file /var/lib/syswarden/ui/data.json", source)
         self.assertNotIn("STATE_DATA_HASH", source)
         self.assertIn(
-            'STATE_OPERATOR_DATA_HASH="$(hash_file /var/lib/syswarden/ui/lifecycle-operator.json)"',
+            'STATE_OPERATOR_DATA_HASH="$(hash_file "${FIXTURE_DATA}")"',
             seed,
         )
         self.assertIn(
-            'assert_preserved "${label}" operator_data /var/lib/syswarden/ui/lifecycle-operator.json "${STATE_OPERATOR_DATA_HASH}" 600',
+            'assert_preserved "${label}" operator_data "${FIXTURE_DATA}" "${STATE_OPERATOR_DATA_HASH}" 600',
             source,
         )
         self.assertIn(
@@ -10442,6 +10872,221 @@ assert_all_state_preserved "$1"
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, f"{label}\t{contract}\n")
+
+    @staticmethod
+    def local_native_lifecycle_fixture() -> dict[str, object]:
+        snapshot = {
+            "schema_version": 1,
+            "identity": "a" * 64,
+            "sequence": 4,
+            "model_sha256": "b" * 64,
+            "updated_at": "2026-09-03T10:02:00Z",
+            "captured_at": "2026-09-03T10:02:00Z",
+            "active": 1,
+            "expired": 1,
+            "deleted": 1,
+            "tombstoned": 1,
+            "truncated": False,
+            "claims": [
+                {
+                    "entry": entry,
+                    "generation": index + 1,
+                    "state": state,
+                    "cause": cause,
+                    "created_at": "2026-09-03T10:00:00Z",
+                    "transition_at": "2026-09-03T10:01:00Z",
+                    **extra,
+                }
+                for index, (entry, state, cause, extra) in enumerate(
+                    (
+                        ("198.51.100.8", "active", "verified-ban", {}),
+                        ("198.51.100.9", "deleted", "verified-deletion", {}),
+                        (
+                            "2001:db8::/64",
+                            "expired",
+                            "native-expiry",
+                            {"expires_at": "2026-09-03T10:00:30Z"},
+                        ),
+                        (
+                            "2001:db8::1",
+                            "tombstoned",
+                            "verified-deletion",
+                            {"confirmed_at": "2026-09-03T10:01:30Z"},
+                        ),
+                    )
+                )
+            ],
+        }
+        return {
+            "scope": "local-native-runtime-snapshot",
+            "deletion_records": 0,
+            "expiry_records": 0,
+            "tombstone_records": 0,
+            "runtime_state_linked": True,
+            "runtime_snapshot_complete": True,
+            "runtime_model_sha256": snapshot["model_sha256"],
+            "runtime_captured_at": snapshot["captured_at"],
+            "active_claims": 1,
+            "expired_claims": 1,
+            "deleted_claims": 1,
+            "tombstoned_claims": 1,
+            "runtime_local_snapshot": snapshot,
+        }
+
+    def test_local_native_lifecycle_schema_rejects_adversarial_drift(self) -> None:
+        source = package_lifecycle_lab.LIFECYCLE_SCRIPT
+        start = source.index("        def integer:", source.index("live_telemetry_schema_valid() {"))
+        end = source.index("        def grc_record_valid:", start)
+        program = source[start:end] + "\ntry grc_lifecycle_valid catch false"
+        baseline = self.local_native_lifecycle_fixture()
+
+        def accepted(document: dict[str, object]) -> bool:
+            result = subprocess.run(
+                [
+                    "jq", "-e", "--arg", "telemetry_source",
+                    json.dumps({"lifecycle": document}), program,
+                ],
+                input=json.dumps(document),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertIn(result.returncode, (0, 1), result.stderr)
+            return result.returncode == 0
+
+        def changed(path: tuple[object, ...], value: object) -> dict[str, object]:
+            document = json.loads(json.dumps(baseline))
+            target = document
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return document
+
+        self.assertTrue(accepted(baseline))
+        snapshot_path = ("runtime_local_snapshot",)
+        claim_path = (*snapshot_path, "claims", 0)
+        variants = {
+            "unlinked local authority": changed(("runtime_state_linked",), False),
+            "missing native snapshot": changed(snapshot_path, None),
+            "HA scope with local evidence": changed(("scope",), "ha-v2-runtime-snapshot"),
+            "records-only scope with local evidence": changed(("scope",), "observed-telemetry-records-only"),
+            "model projection mismatch": changed(("runtime_model_sha256",), "c" * 64),
+            "capture projection mismatch": changed(("runtime_captured_at",), "2026-09-03T10:02:01Z"),
+            "count projection mismatch": changed(("active_claims",), 2),
+            "truncation projection mismatch": changed((*snapshot_path, "truncated"), True),
+            "both completeness flags": changed(("runtime_snapshot_truncated",), True),
+            "false completeness flag": changed(("runtime_snapshot_complete",), False),
+            "counter inventory mismatch": changed((*snapshot_path, "active"), 2),
+            "negative count": changed((*snapshot_path, "active"), -1),
+            "count overflow": changed((*snapshot_path, "active"), 16385),
+            "boolean count": changed((*snapshot_path, "active"), True),
+            "wrong schema": changed((*snapshot_path, "schema_version"), 2),
+            "noncanonical identity": changed((*snapshot_path, "identity"), "A" * 64),
+            "invalid model": changed((*snapshot_path, "model_sha256"), "g" * 64),
+            "zero sequence": changed((*snapshot_path, "sequence"), 0),
+            "fractional sequence": changed((*snapshot_path, "sequence"), 1.5),
+            "boolean sequence": changed((*snapshot_path, "sequence"), True),
+            "inexact sequence": changed((*snapshot_path, "sequence"), 9007199254740992),
+            "zero generation": changed((*claim_path, "generation"), 0),
+            "future generation": changed((*claim_path, "generation"), 5),
+            "fractional generation": changed((*claim_path, "generation"), 1.5),
+            "invalid state": changed((*claim_path, "state"), "absent"),
+            "invalid active cause": changed((*claim_path, "cause"), "native-expiry"),
+            "active confirmation": changed((*claim_path, "confirmed_at"), "2026-09-03T10:01:30Z"),
+            "already expired active claim": changed((*claim_path, "expires_at"), "2026-09-03T10:02:00Z"),
+            "expiry before creation": changed((*claim_path, "expires_at"), "2026-09-03T09:59:00Z"),
+            "transition before creation": changed((*claim_path, "transition_at"), "2026-09-03T09:59:00Z"),
+            "transition after head": changed((*claim_path, "transition_at"), "2026-09-03T10:02:00.000000001Z"),
+            "head after capture": changed((*snapshot_path, "updated_at"), "2026-09-03T10:02:00.000000001Z"),
+            "null claims": changed((*snapshot_path, "claims"), None),
+            "excessive claims": changed((*snapshot_path, "claims"), [{}] * 1025),
+            "unknown lifecycle field": changed(("unexpected",), True),
+            "unknown snapshot field": changed((*snapshot_path, "unexpected"), True),
+            "unknown claim field": changed((*claim_path, "unexpected"), True),
+        }
+        for field in (
+            "runtime_cluster_id", "runtime_epoch", "runtime_node_id",
+            "runtime_role", "runtime_coordination", "runtime_checkpoint_sha256",
+            "runtime_peer_checkpoint_sha256", "runtime_checkpoint_at",
+        ):
+            variants[f"mixed authority {field}"] = changed((field,), "")
+        for field in baseline["runtime_local_snapshot"]:
+            document = json.loads(json.dumps(baseline))
+            del document["runtime_local_snapshot"][field]
+            variants[f"missing snapshot field {field}"] = document
+        for field in baseline["runtime_local_snapshot"]["claims"][0]:
+            document = json.loads(json.dumps(baseline))
+            del document["runtime_local_snapshot"]["claims"][0][field]
+            variants[f"missing claim field {field}"] = document
+        for value in (
+            "2026-02-30T10:00:00Z", "2026-09-03T10:00:00.0Z",
+            "2026-09-03T10:00:00.120Z", "2026-09-03T10:00:00+00:00",
+            "0001-01-01T00:00:00Z", "2026-09-03T10:00:00.1234567891Z",
+        ):
+            variants[f"noncanonical timestamp {value}"] = changed(
+                (*claim_path, "created_at"), value
+            )
+        for entry in (
+            "198.51.100.008", "256.51.100.8", "198.51.100.8/24",
+            "198.51.100.0/024", "198.51.100.0/33", "198.51.100.8/32/32",
+            "2001:DB8::1", "2001:0db8::1", "2001:db8:0:0:0:0:0:1",
+            "2001:db8::1/64", "2001:db8::/129", "::ffff:192.0.2.1",
+            "::ffff:c000:201", "fe80::1%eth0", "1::2::3", "2001:db8:",
+            "1:0:2:0:3:0:4::5", "1:0:0:2::3:4:5", "",
+        ):
+            variants[f"invalid claim entry {entry}"] = changed((*claim_path, "entry"), entry)
+        for index, field, value in (
+            (1, "cause", "native-expiry"),
+            (1, "confirmed_at", "2026-09-03T10:01:30Z"),
+            (2, "cause", "verified-deletion"),
+            (2, "expires_at", ""),
+            (2, "expires_at", "2026-09-03T10:01:00.000000001Z"),
+            (3, "cause", "verified-ban"),
+            (3, "confirmed_at", "2026-09-03T10:01:29.999999999Z"),
+            (3, "confirmed_at", "2026-09-03T10:02:00.000000001Z"),
+        ):
+            variants[f"invalid terminal claim {index} {field} {value}"] = changed(
+                (*snapshot_path, "claims", index, field), value
+            )
+        variants["duplicate claim"] = changed(
+            (*snapshot_path, "claims", 1, "entry"), "198.51.100.8"
+        )
+        variants["unsorted claims"] = changed(
+            (*snapshot_path, "claims"),
+            list(reversed(baseline["runtime_local_snapshot"]["claims"])),
+        )
+        for name, document in variants.items():
+            with self.subTest(name=name):
+                self.assertFalse(accepted(document))
+
+        for entry in (
+            "0.0.0.0/0", "198.51.100.8/32", "198.51.100.0/24",
+            "::", "::/0", "::1", "2001:db8::/64",
+            "1::2:0:0:3:4", "1:0:2:3:4:5:6:7", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128",
+        ):
+            with self.subTest(valid_entry=entry):
+                document = changed((*snapshot_path, "claims"), [
+                    {**baseline["runtime_local_snapshot"]["claims"][0], "entry": entry}
+                ])
+                for state in ("deleted", "expired", "tombstoned"):
+                    document["runtime_local_snapshot"][state] = 0
+                    del document[f"{state}_claims"]
+                self.assertTrue(accepted(document))
+
+        empty = changed((*snapshot_path, "claims"), [])
+        for state in ("active", "deleted", "expired", "tombstoned"):
+            empty["runtime_local_snapshot"][state] = 0
+            del empty[f"{state}_claims"]
+        self.assertTrue(accepted(empty))
+        truncated = json.loads(json.dumps(baseline))
+        del truncated["runtime_snapshot_complete"]
+        truncated["runtime_snapshot_truncated"] = True
+        truncated["runtime_local_snapshot"]["truncated"] = True
+        truncated["runtime_local_snapshot"]["claims"].pop()
+        self.assertTrue(accepted(truncated))
+        truncated["runtime_local_snapshot"]["active"] = 0
+        truncated.pop("active_claims")
+        self.assertFalse(accepted(truncated))
 
     def test_live_telemetry_schema_is_exact_and_rejects_adversarial_drift(self) -> None:
         source = package_lifecycle_lab.LIFECYCLE_SCRIPT
@@ -10637,6 +11282,39 @@ assert_all_state_preserved "$1"
         self.assertTrue(accepted(feed_kpi_payload, "kpi-feed-v1"))
         self.assertFalse(accepted(feed_kpi_payload, "kpi-v1"))
         self.assertFalse(accepted(feed_kpi_payload, "legacy"))
+
+        local_feed = json.loads(json.dumps(feed_kpi))
+        local_feed["waf"]["grc_kpi"]["lifecycle"] = self.local_native_lifecycle_fixture()
+        local_payload = json.dumps(local_feed).encode("utf-8")
+        self.assertTrue(accepted(local_payload, "kpi-feed-v1"))
+        self.assertFalse(accepted(local_payload, "kpi-v1"))
+        self.assertFalse(accepted(local_payload, "legacy"))
+        for original, alternate in (
+            (b'"sequence": 4', b'"sequence": 4.0000000000000001'),
+            (b'"sequence": 4', b'"sequence": 4e0'),
+            (b'"generation": 1', b'"generation": 1.0'),
+            (b'"active_claims": 1', b'"active_claims": 1.0000000000000001'),
+        ):
+            with self.subTest(noninteger_local_wire=alternate):
+                self.assertFalse(accepted(local_payload.replace(original, alternate, 1), "kpi-feed-v1"))
+        compact_local = json.dumps(local_feed, separators=(",", ":")).encode("utf-8")
+        self.assertTrue(accepted(compact_local, "kpi-feed-v1"))
+        reordered_local = json.dumps(local_feed, sort_keys=True, indent=2).encode("utf-8")
+        self.assertTrue(accepted(reordered_local, "kpi-feed-v1"))
+        for status in ("complete", "degraded"):
+            partial_window = json.loads(json.dumps(local_feed))
+            partial_window["waf"]["grc_kpi"]["status"] = status
+            partial_window["waf"]["grc_kpi"]["evidence"]["journal_bytes_scanned"] = 4095
+            self.assertFalse(accepted(json.dumps(partial_window).encode("utf-8"), "kpi-feed-v1"))
+        local_feed["waf"]["grc_kpi"]["status"] = "degraded"
+        lifecycle = local_feed["waf"]["grc_kpi"]["lifecycle"]
+        del lifecycle["runtime_snapshot_complete"]
+        lifecycle["runtime_snapshot_truncated"] = True
+        lifecycle["runtime_local_snapshot"]["truncated"] = True
+        lifecycle["runtime_local_snapshot"]["claims"].pop()
+        self.assertTrue(accepted(json.dumps(local_feed).encode("utf-8"), "kpi-feed-v1"))
+        local_feed["waf"]["grc_kpi"]["status"] = "complete"
+        self.assertFalse(accepted(json.dumps(local_feed).encode("utf-8"), "kpi-feed-v1"))
 
         empty_ban_inventory = json.loads(json.dumps(feed_kpi))
         empty_ban_inventory["waf"]["banned_ips"] = []
@@ -11016,7 +11694,7 @@ assert_all_state_preserved "$1"
         ).read_text(encoding="utf-8")
 
         self.assertIn(
-            'legacyValue(oldConfig, "SYSWARDEN_LIST_CHOICE", "1")',
+            'flatThreatListChoice(oldConfig)',
             migrator,
         )
         production_helper = install.index("func prepareNetworkIntelligenceForInstall() error")

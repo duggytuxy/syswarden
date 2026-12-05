@@ -580,6 +580,9 @@ func TestHistoricalSourceSystemdUnitAttestationAcceptsOnlyExactModesAndBytes(t *
 			if err := os.WriteFile(path, []byte(systemdCoreService), mode); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(path, mode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+				t.Fatal(err)
+			}
 			if err := readExactFirewallRemovalFileWithOwnerModes(
 				path, systemdCoreService, allowedModes, uid, gid,
 			); err != nil {
@@ -619,6 +622,9 @@ func TestHistoricalSourceSystemdUnitAttestationAcceptsOnlyExactModesAndBytes(t *
 			if err := os.WriteFile(path, []byte(testCase.content), testCase.mode); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(path, testCase.mode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
+				t.Fatal(err)
+			}
 			if testCase.afterWrite != nil {
 				testCase.afterWrite(t, path)
 			}
@@ -632,6 +638,9 @@ func TestHistoricalSourceSystemdUnitAttestationAcceptsOnlyExactModesAndBytes(t *
 
 	path := filepath.Join(t.TempDir(), "syswarden-core.service")
 	if err := os.WriteFile(path, []byte(systemdCoreService), historicalSourceSystemdUnitMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, historicalSourceSystemdUnitMode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 		t.Fatal(err)
 	}
 	if err := readExactFirewallRemovalFileWithOwnerModes(

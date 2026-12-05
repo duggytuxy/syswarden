@@ -11,8 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type sshBusctl struct {
@@ -77,6 +75,8 @@ func (tool *sshBusctl) command(ctx context.Context, unit string) (*exec.Cmd, err
 		command = exec.CommandContext(ctx, "/proc/self/fd/3", "--address=unix:path=/run/dbus/system_bus_socket", "--no-pager", "--json=short", "--timeout=5", "--auto-start=no", "--allow-interactive-authorization=no", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1/unit/sshd_2eservice", "org.freedesktop.systemd1.Service", "EnvironmentFiles")
 	case "sshd.service/pam-name":
 		command = exec.CommandContext(ctx, "/proc/self/fd/3", "--address=unix:path=/run/dbus/system_bus_socket", "--no-pager", "--json=short", "--timeout=5", "--auto-start=no", "--allow-interactive-authorization=no", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1/unit/sshd_2eservice", "org.freedesktop.systemd1.Service", "PAMName")
+	case "manager-credentials":
+		command = exec.CommandContext(ctx, "/proc/self/fd/3", "--address=unix:path=/run/dbus/system_bus_socket", "--no-pager", "--json=short", "--timeout=5", "--auto-start=no", "--allow-interactive-authorization=no", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionCredentials", "s", "org.freedesktop.systemd1")
 	case "manager-pid":
 		command = exec.CommandContext(ctx, "/proc/self/fd/3", "--address=unix:path=/run/dbus/system_bus_socket", "--no-pager", "--json=short", "--timeout=5", "--auto-start=no", "--allow-interactive-authorization=no", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", "org.freedesktop.systemd1")
 	case "manager-uid":
@@ -141,7 +141,7 @@ func (tool *sshBusctl) run(parent context.Context, unit string) ([]byte, error) 
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	return querySSHStartupBus(ctx, unit, tool.execute)
+	return querySSHStartupWithCredentials(ctx, unit, tool.execute)
 }
 
 func (tool *sshBusctl) execute(ctx context.Context, unit string) ([]byte, error) {
@@ -151,38 +151,14 @@ func (tool *sshBusctl) execute(ctx context.Context, unit string) ([]byte, error)
 	}
 	var stdout, stderr sshSystemdOutput
 	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil || stderr.buffer.Len() != 0 {
+	if err := runSSHQueryProcess(ctx, command); err != nil || stderr.buffer.Len() != 0 {
 		return nil, fmt.Errorf("SSH startup query failed or exceeded its bounds")
 	}
 	return stdout.buffer.Bytes(), nil
 }
 
-func readSSHSystemBusEndpoint(root *os.File, uid int) (snapshot inventorySnapshot, err error) {
-	if root == nil {
-		return inventorySnapshot{}, ErrInventoryUnsafe
-	}
-	reader := inventoryReader{root: root, uid: uid, state: inventorySnapshot{nodes: make(map[string]inventoryStamp)}}
-	directory, err := reader.openDirectory("/run/dbus")
-	if err != nil || directory == nil {
-		return inventorySnapshot{}, errors.Join(ErrInventoryUnsafe, err)
-	}
-	defer func() {
-		err = errors.Join(err, directory.Close())
-		if err != nil {
-			snapshot = inventorySnapshot{}
-		}
-	}()
-	var st unix.Stat_t
-	if err := unix.Fstatat(int(directory.Fd()), "system_bus_socket", &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return inventorySnapshot{}, err
-	}
-	// Connection permissions may be public. Protected ancestors, root ownership
-	// and broker-reported manager credentials establish this read-only boundary.
-	if int64(st.Uid) != int64(uid) || st.Mode&unix.S_IFMT != unix.S_IFSOCK || st.Mode&07000 != 0 || st.Nlink != 1 {
-		return inventorySnapshot{}, ErrInventoryUnsafe
-	}
-	reader.state.nodes["/run/dbus/system_bus_socket"] = stamp(st)
-	return reader.state, nil
+func readSSHSystemBusEndpoint(root *os.File, uid int) (inventorySnapshot, error) {
+	return inspectSSHBusSocket(root, uid, false, nil)
 }
 
 func validSSHStartupQuery(key string) bool {

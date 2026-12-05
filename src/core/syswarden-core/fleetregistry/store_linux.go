@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	contracts "syswarden-core/contracts/v5"
+	"syswarden-core/internal/changeguard"
 )
 
 const SnapshotFileName = "registry-v1.swr"
@@ -33,6 +34,7 @@ type Store struct {
 	mu        sync.Mutex
 	directory *os.File
 	file      snapshotFile
+	events    *changeguard.Guard
 	dirStamp  unix.Stat_t
 	stamp     unix.Stat_t
 	poisoned  bool
@@ -89,6 +91,15 @@ func OpenSnapshotStore(directory *os.File, expected contracts.NodeRegistryContin
 	}
 	s := &Store{directory: dir, dirStamp: ds}
 	fail := func(err error) (*Store, error) { return nil, errors.Join(err, s.Close()) }
+	s.events, err = changeguard.New()
+	if err != nil {
+		return fail(errors.Join(ErrUnsafeStorage, err))
+	}
+	// Namespace changes and the directory's own metadata can share one
+	// filesystem timestamp, even across a complete validated read.
+	if err := s.events.Watch(dir, unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_FROM|unix.IN_MOVED_TO|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF|unix.IN_ATTRIB); err != nil {
+		return fail(errors.Join(ErrUnsafeStorage, err))
+	}
 	var entry unix.Stat_t
 	if err := unix.Fstatat(int(dir.Fd()), SnapshotFileName, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil || !privateFile(entry) {
 		return fail(errors.Join(ErrUnsafeStorage, err))
@@ -97,7 +108,11 @@ func OpenSnapshotStore(directory *os.File, expected contracts.NodeRegistryContin
 	if err != nil {
 		return fail(errors.Join(ErrUnsafeStorage, err))
 	}
-	s.file = os.NewFile(uintptr(fd), "fleet-registry-snapshot")
+	file := os.NewFile(uintptr(fd), "fleet-registry-snapshot")
+	s.file = file
+	if err := s.events.Watch(file, unix.IN_ATTRIB|unix.IN_MODIFY|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF); err != nil {
+		return fail(errors.Join(ErrUnsafeStorage, err))
+	}
 	s.stamp = entry
 	if _, err := s.Read(expected); err != nil {
 		return fail(err)
@@ -109,7 +124,7 @@ func (s *Store) unchanged() bool {
 	var dir, file, entry unix.Stat_t
 	return unix.Fstat(int(s.directory.Fd()), &dir) == nil && privateDirectory(dir) && sameStamp(dir, s.dirStamp) &&
 		unix.Fstat(int(s.file.Fd()), &file) == nil && privateFile(file) && sameStamp(file, s.stamp) &&
-		unix.Fstatat(int(s.directory.Fd()), SnapshotFileName, &entry, unix.AT_SYMLINK_NOFOLLOW) == nil && privateFile(entry) && sameStamp(entry, file)
+		unix.Fstatat(int(s.directory.Fd()), SnapshotFileName, &entry, unix.AT_SYMLINK_NOFOLLOW) == nil && privateFile(entry) && sameStamp(entry, file) && s.events.Check() == nil
 }
 
 // Read reattests directory, descriptor, named entry and complete bytes. Expected
@@ -153,9 +168,10 @@ func (s *Store) Close() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var err error
+	err := s.events.Close()
+	s.events = nil
 	if s.file != nil {
-		err = s.file.Close()
+		err = errors.Join(err, s.file.Close())
 		s.file = nil
 	}
 	if s.directory != nil {

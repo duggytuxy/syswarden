@@ -1,5 +1,5 @@
-# Vector.dev configuration for SysWarden v2.0
-# This configuration collects logs from systemd/journald and forwards them to the SysWarden Zero-Disk UDS.
+# Vector.dev configuration for SYSwarden v2.0
+# This configuration collects logs from systemd/journald and forwards them to the SYSwarden Zero-Disk UDS.
 
 [sources.journald_auth]
 type = "journald"
@@ -19,7 +19,7 @@ read_from = "end"
 type = "remap"
 inputs = ["journald_auth", "flat_files"]
 source = '''
-  # Extract message and structure the payload for SysWarden Core
+  # Extract message and structure the payload for SYSwarden Core
   . = string!(.message)
 '''
 

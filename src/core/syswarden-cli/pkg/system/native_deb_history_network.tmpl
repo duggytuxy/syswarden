@@ -1,0 +1,31 @@
+[network]
+interfaces = '%s'
+lan_subnets = []
+whitelist_infra = %t
+whitelist_ips = []
+
+[network.asn]
+allowed_asns = []
+blocked_asns = []
+enabled = %t
+
+[network.blocklists]
+custom_hash = ''
+custom_hash_ipv6 = ''
+custom_url = ''
+custom_url_ipv6 = ''
+list_choice = '4'
+use_spamhaus = %t
+
+[network.geo]
+allowed_countries = []
+blocked_countries = []
+enabled = %t
+
+[network.saas]
+allow_monitors = false
+
+[network.wireguard]
+enabled = false
+port = ''
+subnet = ''

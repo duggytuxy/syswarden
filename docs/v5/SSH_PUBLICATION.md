@@ -2,8 +2,10 @@
 
 Status: internal v5.00.0 development component. Refs #235 and #337.
 The installation and CIS entry points do not invoke this component yet.
-There is no public apply command or complete migration package. Final IVVQ
-acceptance remains open.
+There is no public forward-publication command or complete migration package.
+The separate [original-restoration command](SSH_OPERATOR_RECOVERY.md) operates
+only on an existing attributable activation transaction. Final IVV acceptance
+remains open.
 
 ## Write sequence
 
@@ -89,7 +91,7 @@ cancelled operations and post-publication parser disagreement.
 An opt-in installed-OpenSSH oracle publishes real fixture files for forwarding,
 CIS and reviewed historical CIS migration. It compares effective settings for
 declared direct, ProxyJump and Ansible contexts without opening a listener.
-These are component checks, not native access tests or final IVVQ acceptance.
+These are component checks, not native access tests or final IVV acceptance.
 
 Still required: target-policy SELinux label integration, the shared installation
 and CIS adapter, service activation, public recovery orchestration,

@@ -1,24 +1,28 @@
 #!/bin/bash
-# SysWarden Local Builder & Packager for Beta Testers
+# SYSwarden Local Builder & Packager for Beta Testers
 # Supported OS: Debian/Ubuntu & RHEL/CentOS/AlmaLinux
 # This script compiles the Native Go binaries and generates .deb, .rpm, and .apk packages locally.
 
 set -euo pipefail
 umask 077
 
+LOCAL_PACKAGE_VARIANT=compatibility
 RHEL_PACKAGE_OWNED_PROFILE=0
 case "$#:$*" in
     0:) ;;
     1:--rhel-package-owned-profile)
         RHEL_PACKAGE_OWNED_PROFILE=1
         ;;
+    1:--minimal-package)
+        LOCAL_PACKAGE_VARIANT=minimal
+        ;;
     *)
-        echo "Usage: $0 [--rhel-package-owned-profile]" >&2
+        echo "Usage: $0 [--minimal-package | --rhel-package-owned-profile]" >&2
         exit 2
         ;;
 esac
 
-echo "[*] Initializing SysWarden Local Package Builder..."
+echo "[*] Initializing SYSwarden Local Package Builder..."
 
 REPOSITORY_ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 cd "${REPOSITORY_ROOT}"
@@ -54,6 +58,9 @@ SOURCE_ROOT="${PACKAGE_WORKSPACE}/source"
 SOURCE_ARCHIVE="${PACKAGE_WORKSPACE}/source.tar"
 PACKAGE_REPOSITORY_STATE="${PACKAGE_WORKSPACE}/repository-state.json"
 LOCAL_PACKAGE_OUTPUT="${REPOSITORY_ROOT}/dist/packages"
+if [ "${LOCAL_PACKAGE_VARIANT}" = minimal ]; then
+    LOCAL_PACKAGE_OUTPUT="${LOCAL_PACKAGE_OUTPUT}/minimal"
+fi
 PACKAGE_STATE_CAPTURED=0
 PACKAGE_STATE_VERIFIED=0
 
@@ -129,7 +136,10 @@ secure_builder_directory() {
     fi
 }
 secure_builder_directory "${REPOSITORY_ROOT}/dist"
-secure_builder_directory "${LOCAL_PACKAGE_OUTPUT}"
+secure_builder_directory "${REPOSITORY_ROOT}/dist/packages"
+if [ "${LOCAL_PACKAGE_VARIANT}" = minimal ]; then
+    secure_builder_directory "${LOCAL_PACKAGE_OUTPUT}"
+fi
 
 # 1. Detect OS and attest the pinned build toolchain.
 if [ -f /etc/debian_version ]; then
@@ -306,15 +316,24 @@ case "${SOURCE_TAG}" in
         ;;
 esac
 VERSION="${SOURCE_TAG#v}"
+# Read metadata from the same committed source snapshot as the payload.
+source "${SOURCE_ROOT}/scripts/ci/package_variant_metadata.sh"
+syswarden_select_local_package_variant "${LOCAL_PACKAGE_VARIANT}"
+DEB_PACKAGE_FILENAME="${PACKAGE_NAME}_${VERSION}_amd64.deb"
+APK_PACKAGE_FILENAME="${PACKAGE_NAME}_${VERSION}_x86_64.apk"
 RPM_PACKAGE_RELEASE="1"
 if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-    RPM_PACKAGE_RELEASE="1.rhelpo"
+    [[ ${VERSION} == 4.10.4 ]] || { echo 'The package-owned image profile requires v4.10.4.' >&2; exit 1; }
+    RPM_PACKAGE_RELEASE=1.rhelpo
 fi
-RPM_PACKAGE_FILENAME="syswarden-${VERSION}-${RPM_PACKAGE_RELEASE}.x86_64.rpm"
-echo "[+] Detected SysWarden Version: v${VERSION}"
+RPM_PACKAGE_FILENAME="${PACKAGE_NAME}-${VERSION}-${RPM_PACKAGE_RELEASE}.x86_64.rpm"
+echo "[+] Detected SYSwarden Version: v${VERSION}"
+if [ "${LOCAL_PACKAGE_VARIANT}" = minimal ]; then
+    echo "[INFO] Building local syswarden-base metadata; updater and native lifecycle acceptance remain incomplete."
+fi
 
 # 2. Compile Go Binaries
-echo "[*] Compiling SysWarden Native Go Modules..."
+echo "[*] Compiling SYSwarden Native Go Modules..."
 for module in syswarden-core syswarden-tui syswarden-cli; do
     echo " -> Downloading locked ${module} modules..."
     "${GO_BIN}" -C "${SOURCE_ROOT}/src/core/${module}" mod download
@@ -427,13 +446,16 @@ install -d -m 0755 \
     staging-apk/opt/syswarden \
     staging-apk/opt/syswarden/bin \
     staging-apk/usr \
-    staging-apk/usr/local \
-    staging-apk/usr/local/bin \
     staging-apk/usr/share \
     staging-apk/usr/share/bash-completion \
     staging-apk/usr/share/bash-completion/completions \
     staging-apk/usr/share/doc \
     staging-apk/usr/share/doc/syswarden
+
+# The immutable private lock is payload, never runtime-created state.
+install -d -m 0755 staging/usr/lib/syswarden staging-apk/usr/lib staging-apk/usr/lib/syswarden
+install -m 0600 "${SOURCE_ROOT}/scripts/ci/package_cron_writer.lock" staging/usr/lib/syswarden/cron-writer.lock
+install -m 0600 "${SOURCE_ROOT}/scripts/ci/package_cron_writer.lock" staging-apk/usr/lib/syswarden/cron-writer.lock
 
 # Copy files
 cp "${SOURCE_ROOT}/src/core/syswarden-core/signatures.json" staging/opt/syswarden/
@@ -456,8 +478,6 @@ install -m 0644 \
     staging/usr/lib/systemd/system/syswarden-core.service.d/10-syswarden-socket-ownership.conf
 cp "${SOURCE_ROOT}/src/core/syswarden-core/signatures.json" staging-apk/opt/syswarden/
 cp dist/bin-apk/syswarden-cli dist/bin-apk/syswarden-core dist/bin-apk/syswarden-tui staging-apk/opt/syswarden/bin/
-ln -s /opt/syswarden/bin/syswarden-cli staging-apk/usr/local/bin/syswarden
-ln -s /opt/syswarden/bin/syswarden-tui staging-apk/usr/local/bin/syswarden-tui
 staging-apk/opt/syswarden/bin/syswarden-cli completion bash > \
     staging-apk/usr/share/bash-completion/completions/syswarden
 install -m 0644 \
@@ -467,6 +487,9 @@ install -m 0644 \
     "${SOURCE_ROOT}/LICENSE" \
     staging-apk/usr/share/doc/syswarden/LICENSE.txt
 
+apk_recovery_member=$(syswarden_apk_hook_member "${VERSION}")
+install -D -m 0755 "${SOURCE_ROOT}/scripts/ci/package_apk_recovery_hook.sh" \
+    "./staging-apk/${apk_recovery_member}"
 # Permissions
 chmod 750 staging/opt/syswarden/bin/*
 chmod 640 staging/opt/syswarden/signatures.json
@@ -474,6 +497,10 @@ chmod 644 staging/usr/share/bash-completion/completions/syswarden
 chmod 750 staging-apk/opt/syswarden/bin/*
 chmod 640 staging-apk/opt/syswarden/signatures.json
 chmod 644 staging-apk/usr/share/bash-completion/completions/syswarden
+PYTHONDONTWRITEBYTECODE=1 python3 \
+    "${SOURCE_ROOT}/scripts/ci/native_activation_descriptor.py" --root staging
+PYTHONDONTWRITEBYTECODE=1 python3 \
+    "${SOURCE_ROOT}/scripts/ci/native_activation_descriptor.py" --root staging-apk
 PYTHONDONTWRITEBYTECODE=1 python3 \
     "${SOURCE_ROOT}/scripts/ci/package_stage_gate.py" \
     linux --root staging \
@@ -498,6 +525,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 \
     "${SOURCE_ROOT}/scripts/ci/package_stage_gate.py" \
     linux --root staging-apk \
     --service-manager openrc \
+    --apk-recovery-contract "${SOURCE_ROOT}/scripts/ci/package_apk_recovery_contract.json" \
+    --apk-recovery-member "${apk_recovery_member}" --apk-recovery-source "${SOURCE_ROOT}/scripts/ci/package_apk_recovery_hook.sh" \
     --completion-contract "${SOURCE_ROOT}/scripts/ci/package_completion_contract.json" \
     --geoip-data-license-contract \
     "${SOURCE_ROOT}/scripts/ci/package_geoip_data_license_contract.json" \
@@ -584,46 +613,12 @@ prepare_rpm_build_id_links() {
 
 install -d -m 0755 staging-rpm
 cp -a staging/. staging-rpm/
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 0 ]; then
-    prepare_rpm_build_id_links \
-        staging-rpm \
-        staging-rpm/opt/syswarden/bin/syswarden-cli \
-        staging-rpm/opt/syswarden/bin/syswarden-core \
-        staging-rpm/opt/syswarden/bin/syswarden-tui
-fi
+prepare_rpm_build_id_links \
+    staging-rpm \
+    staging-rpm/opt/syswarden/bin/syswarden-cli \
+    staging-rpm/opt/syswarden/bin/syswarden-core \
+    staging-rpm/opt/syswarden/bin/syswarden-tui
 
-RHEL_PROFILE_STAGE=""
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-    RHEL_PROFILE_STAGE="${PACKAGE_WORKSPACE}/rhel-package-owned-profile"
-    # Vendor-owned units already carry CAP_CHOWN and do not need the standard
-    # package's generated-unit compatibility policy.
-    cmp -s \
-        "${SOURCE_ROOT}/src/init/systemd/syswarden-core.service.d/10-syswarden-socket-ownership.conf" \
-        staging-rpm/usr/lib/systemd/system/syswarden-core.service.d/10-syswarden-socket-ownership.conf
-    rm -- staging-rpm/usr/lib/systemd/system/syswarden-core.service.d/10-syswarden-socket-ownership.conf
-    rmdir -- staging-rpm/usr/lib/systemd/system/syswarden-core.service.d
-    PYTHONDONTWRITEBYTECODE=1 python3 \
-        "${REPOSITORY_ROOT}/extensions/rhel-package-owned/stage.py" \
-        --enable-rhel-package-owned-profile \
-        --shared-base-payload "${PACKAGE_WORKSPACE}/staging-rpm" \
-        --output "${RHEL_PROFILE_STAGE}"
-    rhel_profile_build_id_tree="${PACKAGE_WORKSPACE}/staging-rpm/usr/lib/.build-id"
-    [ ! -e "${rhel_profile_build_id_tree}" ] && [ ! -L "${rhel_profile_build_id_tree}" ] || {
-        echo "[-] RHEL package-owned staging unexpectedly contains a build-id tree." >&2
-        exit 1
-    }
-    for profile_path in \
-        usr/lib/systemd/system/syswarden-core.service \
-        usr/lib/systemd/system/syswarden-firewall.service \
-        usr/lib/systemd/system-preset/90-syswarden-rhel-image.preset \
-        usr/share/doc/syswarden/rhel-package-owned-profile.json; do
-        if [ -e "staging-rpm/${profile_path}" ] || [ -L "staging-rpm/${profile_path}" ]; then
-            echo "[-] Refusing an RPM profile payload collision: ${profile_path}" >&2
-            exit 1
-        fi
-    done
-    cp -a "${RHEL_PROFILE_STAGE}/payload/." staging-rpm/
-fi
 
 # Pre-Install / Pre-Upgrade script
 cat "${SOURCE_ROOT}/scripts/ci/package_webtui_retirement.sh" > preinst.sh
@@ -631,27 +626,48 @@ cat "${SOURCE_ROOT}/scripts/ci/package_deferred_purge_postinstall.sh" >> preinst
 cat "${SOURCE_ROOT}/scripts/ci/package_alpine_cronie_preflight.sh" >> preinst.sh
 cat "${SOURCE_ROOT}/scripts/ci/package_systemd_ordering_preflight.sh" >> preinst.sh
 cat "${SOURCE_ROOT}/scripts/ci/package_wireguard_preflight.sh" >> preinst.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_install_phase.sh" >> preinst.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_native_update_hook.sh" >> preinst.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_native_removal_admission.sh" >> preinst.sh
 cat << 'EOF' >> preinst.sh
 set -e
 export SYSWARDEN_PKG_INSTALL=1
+syswarden_set_native_install_phase preinstall "$@"
+case "${1:-}" in install|upgrade) syswarden_preflight_native_removal_admission before || exit 1 ;; esac
+syswarden_dispatch_native_payload_upgrade pre-install "$@" || exit 1
+syswarden_require_fresh_native_install || exit 1
+if [ -f /etc/alpine-release ]; then
+    syswarden_preflight_apk_launchers /
+else
+    syswarden_preflight_launchers / before
+fi
 syswarden_preflight_wireguard /
-syswarden_preflight_alpine_cronie
 syswarden_preflight_install_barriers
 syswarden_preflight_systemd_ordering_dropin
 syswarden_preflight_systemd_socket_dropin
+if [ "${SYSWARDEN_NATIVE_INSTALL_PHASE:-unknown}" = fresh ]; then
+    if [ "${syswarden_deferred_present:-0}" -ne 0 ] || \
+       [ "${syswarden_finalizing_present:-0}" -ne 0 ]; then
+        printf '%s\n' 'Fresh installation refuses retained package-removal barriers.' >&2
+        exit 1
+    fi
+    printf '%s\n' 'SYSwarden fresh installation: pre-install host mutation deferred.'
+    exit 0
+fi
+syswarden_preflight_alpine_cronie
 if [ "${SYSWARDEN_OFFLINE_QUALIFICATION:-}" = 1 ]; then
     if [ "${syswarden_deferred_present:-0}" -ne 0 ] || \
        [ "${syswarden_finalizing_present:-0}" -ne 0 ]; then
         printf '%s\n' 'Offline qualification requires an installation state without deferred removal barriers.' >&2
         exit 1
     fi
-    printf '%s\n' 'SysWarden offline qualification staging: pre-install host mutation deferred.'
+    printf '%s\n' 'SYSwarden offline qualification staging: pre-install host mutation deferred.'
     exit 0
 fi
 secure_private_directory() {
     path="$1"
     if [ -L "${path}" ] || { [ -e "${path}" ] && [ ! -d "${path}" ]; }; then
-        echo "Refusing unsafe SysWarden directory: ${path}" >&2
+        echo "Refusing unsafe SYSwarden directory: ${path}" >&2
         exit 1
     fi
     if [ ! -d "${path}" ]; then
@@ -660,13 +676,13 @@ secure_private_directory() {
     expected_user="$(id -un)"
     expected_group="$(id -gn)"
     if [ "$(find "${path}" -prune -user "${expected_user}" -group "${expected_group}" -print)" != "${path}" ]; then
-        echo "Refusing non-owner-controlled SysWarden directory: ${path}" >&2
+        echo "Refusing non-owner-controlled SYSwarden directory: ${path}" >&2
         exit 1
     fi
     chmod go-w,o-rwx "${path}"
     if [ -L "${path}" ] || [ ! -d "${path}" ] || \
        [ "$(find "${path}" -prune -user "${expected_user}" -group "${expected_group}" -print)" != "${path}" ]; then
-        echo "SysWarden directory identity changed while securing it: ${path}" >&2
+        echo "SYSwarden directory identity changed while securing it: ${path}" >&2
         exit 1
     fi
 }
@@ -702,10 +718,19 @@ EOF
 cat "${SOURCE_ROOT}/scripts/ci/package_webtui_retirement.sh" > postinst.sh
 cat "${SOURCE_ROOT}/scripts/ci/package_deferred_purge_postinstall.sh" >> postinst.sh
 cat "${SOURCE_ROOT}/scripts/ci/package_alpine_cronie_preflight.sh" >> postinst.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_install_phase.sh" >> postinst.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_native_update_hook.sh" >> postinst.sh
 cat << 'EOF' >> postinst.sh
 set -e
 export SYSWARDEN_PKG_INSTALL=1
-syswarden_preflight_alpine_cronie
+syswarden_set_native_install_phase postinstall "$@"
+syswarden_dispatch_native_payload_upgrade post-install "$@" || exit 1
+syswarden_require_fresh_native_install || exit 1
+if [ -f /etc/alpine-release ]; then
+    syswarden_preflight_apk_launchers /
+else
+    syswarden_preflight_launchers / after
+fi
 syswarden_preflight_install_barriers
 if [ "${SYSWARDEN_OFFLINE_QUALIFICATION:-}" = 1 ]; then
     if [ "${syswarden_deferred_present:-0}" -ne 0 ] || \
@@ -713,11 +738,27 @@ if [ "${SYSWARDEN_OFFLINE_QUALIFICATION:-}" = 1 ]; then
         printf '%s\n' 'Offline qualification requires an installation state without deferred removal barriers.' >&2
         exit 1
     fi
-    printf '%s\n' 'SysWarden offline qualification staging: post-install host mutation deferred.'
+    if [ -f /etc/alpine-release ]; then
+        /opt/syswarden/bin/syswarden-cli internal-apk-launchers --stage-fresh
+    fi
+    printf '%s\n' 'SYSwarden offline qualification staging: post-install host mutation deferred.'
     exit 0
 fi
-ln -sf /opt/syswarden/bin/syswarden-cli /usr/local/bin/syswarden
-ln -sf /opt/syswarden/bin/syswarden-tui /usr/local/bin/syswarden-tui
+if [ "${SYSWARDEN_NATIVE_INSTALL_PHASE:-unknown}" = fresh ]; then
+    if [ "${syswarden_deferred_present:-0}" -ne 0 ] || \
+       [ "${syswarden_finalizing_present:-0}" -ne 0 ]; then
+        printf '%s\n' 'Fresh installation refuses retained package-removal barriers.' >&2
+        exit 1
+    fi
+    # APK holds exact fresh intent custody during configuration-only staging.
+    if [ -f /etc/alpine-release ]; then
+        /opt/syswarden/bin/syswarden-cli internal-apk-launchers --stage-fresh-configuration
+    else
+        /opt/syswarden/bin/syswarden-cli install
+    fi
+    exit 0
+fi
+syswarden_preflight_alpine_cronie
 
 package_service_manager() {
     if [ -f /etc/alpine-release ]; then
@@ -791,8 +832,10 @@ EOF
 
 cat "${SOURCE_ROOT}/scripts/ci/package_webtui_retirement.sh" > postrm.sh
 cat "${SOURCE_ROOT}/scripts/ci/package_removal_state.sh" >> postrm.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_native_update_hook.sh" >> postrm.sh
 cat << 'EOF' >> postrm.sh
 export SYSWARDEN_PKG_INSTALL=1
+syswarden_dispatch_native_payload_upgrade post-remove "$@" || exit 1
 
 syswarden_refresh_systemd_after_rpm_payload_transition() {
     [ "${1:-}" = 1 ] || return 0
@@ -859,37 +902,6 @@ syswarden_attest_dedicated_root() {
     esac
 }
 
-syswarden_remove_exact_product_link() {
-    syswarden_link_path="$1"
-    syswarden_link_target="$2"
-    syswarden_path_absent "${syswarden_link_path}" && return 0
-    [ -L "${syswarden_link_path}" ] || {
-        printf 'Refusing non-symlink product launcher: %s\n' "${syswarden_link_path}" >&2
-        return 1
-    }
-    [ "$(stat -c '%u:%g:%h' "${syswarden_link_path}")" = '0:0:1' ] || return 1
-    [ "$(readlink "${syswarden_link_path}")" = "${syswarden_link_target}" ] || {
-        printf 'Refusing unexpected product launcher target: %s\n' "${syswarden_link_path}" >&2
-        return 1
-    }
-    [ "$(readlink "${syswarden_link_path}")" = "${syswarden_link_target}" ] || return 1
-    rm -f -- "${syswarden_link_path}" || return 1
-    syswarden_path_absent "${syswarden_link_path}"
-}
-
-syswarden_remove_exact_runtime_socket() {
-    syswarden_socket_path="$1"
-    syswarden_path_absent "${syswarden_socket_path}" && return 0
-    [ ! -L "${syswarden_socket_path}" ] && [ -S "${syswarden_socket_path}" ] || {
-        printf 'Refusing non-attributable product socket: %s\n' "${syswarden_socket_path}" >&2
-        return 1
-    }
-    [ "$(stat -c '%u:%g:%h' "${syswarden_socket_path}")" = '0:0:1' ] || return 1
-    [ ! -L "${syswarden_socket_path}" ] && [ -S "${syswarden_socket_path}" ] || return 1
-    rm -f -- "${syswarden_socket_path}" || return 1
-    syswarden_path_absent "${syswarden_socket_path}"
-}
-
 syswarden_remove_dedicated_root() {
     syswarden_root_path="$1"
     syswarden_path_absent "${syswarden_root_path}" && return 0
@@ -907,10 +919,7 @@ syswarden_remove_dedicated_root() {
 
 if [ -f /etc/alpine-release ] || [ "$1" = "0" ] || [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     cleanup_generated_runtime_artifacts || exit 1
-    syswarden_remove_exact_product_link /usr/local/bin/syswarden /opt/syswarden/bin/syswarden-cli || exit 1
-    syswarden_remove_exact_product_link /usr/local/bin/syswarden-tui /opt/syswarden/bin/syswarden-tui || exit 1
-    syswarden_remove_exact_runtime_socket /run/syswarden.sock || exit 1
-    syswarden_remove_exact_runtime_socket /run/syswarden-control.sock || exit 1
+    syswarden_assert_retired_runtime_paths || exit 1
     if [ "$1" = "remove" ] || [ -f /etc/alpine-release ] || [ "$1" = "0" ] || [ "$1" = "purge" ]; then
         syswarden_select_removal_barrier
         syswarden_barrier_status=$?
@@ -944,12 +953,22 @@ syswarden_refresh_systemd_after_rpm_payload_transition "${1:-}" || exit 1
 EOF
 
 cat "${SOURCE_ROOT}/scripts/ci/package_webtui_retirement.sh" > prerm.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_native_update_hook.sh" >> prerm.sh
+cat "${SOURCE_ROOT}/scripts/ci/package_native_removal_admission.sh" >> prerm.sh
 cat << 'EOF' >> prerm.sh
 export SYSWARDEN_PKG_INSTALL=1
+syswarden_dispatch_native_payload_upgrade pre-remove "$@" || exit 1
+case "${1:-}" in remove|purge) syswarden_preflight_native_removal_admission remove || exit 1 ;; esac
 case "${APK_PACKAGE:-}:${APK_SCRIPT:-}:${1:-}" in
 ::0|::remove|::purge) ;;
-::*grade|::reinstall|::deconfigure) exit;;
-syswarden:pre-deinstall:*|::*.*.*) case "$1" in *[!0-9.]*) exit 1;;esac;printf %s "$1"|grep -Eq '^[1-9][0-9]*(\.(0|[1-9][0-9]*)){2}$'||exit;[ -n "${APK_SCRIPT:-}" ]||[ -f /etc/alpine-release ]||exit;;
+::upgrade|::failed-upgrade|::downgrade|::reinstall|::deconfigure) exit 1;;
+syswarden:pre-deinstall:*|::*.*.*)
+    # Accept legacy numeric versions and the exact v5 source spelling.
+    # Native v5 packages carry revision r0; other suffixes remain refused.
+    case "$1" in *[!0-9.r-]*) exit 1;;esac
+    printf %s "$1" | grep -Eq '^([1-9][0-9]*\.(0|[1-9][0-9]*)|5\.[0-9]{2})\.(0|[1-9][0-9]*)(-r0)?$' || exit 1
+    [ -n "${APK_SCRIPT:-}" ] || [ -f /etc/alpine-release ] || exit 1
+    ;;
 ::*) [ "$1" -gt 0 ] 2>/dev/null&&exit;exit 1;;
 *) exit 1;;
 esac
@@ -958,7 +977,14 @@ syswarden_retire_legacy_webtui / || exit 1
 printf '%s\n' 'Root crontab bytes and ambiguous legacy host artifacts were preserved for manual recovery.' >&2
 EOF
 
-chmod +x preinst.sh postinst.sh postrm.sh prerm.sh
+for package_hook in preinst.sh postinst.sh prerm.sh postrm.sh; do
+    syswarden_render_local_package_hook "${package_hook}" > "${package_hook}.variant"
+    mv -- "${package_hook}.variant" "${package_hook}"
+done
+# Upgrade hooks require the separately approved live native dispatcher.
+cp "${SOURCE_ROOT}/scripts/ci/package_apk_preupgrade.sh" preupgrade.sh
+cp "${SOURCE_ROOT}/scripts/ci/package_apk_postupgrade.sh" postupgrade.sh
+chmod 0755 preinst.sh preupgrade.sh postinst.sh postupgrade.sh postrm.sh prerm.sh
 
 RPM_SCRIPTS="${PACKAGE_WORKSPACE}/rpm-scripts"
 install -d -m 0700 "${RPM_SCRIPTS}"
@@ -982,12 +1008,6 @@ RPM_EXPECTED_PREIN="${PACKAGE_WORKSPACE}/preinst.sh"
 RPM_EXPECTED_POSTIN="${PACKAGE_WORKSPACE}/postinst.sh"
 RPM_EXPECTED_PREUN="${PACKAGE_WORKSPACE}/prerm.sh"
 RPM_EXPECTED_POSTUN="${PACKAGE_WORKSPACE}/postrm.sh"
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-    RPM_EXPECTED_PREIN="${RHEL_PROFILE_STAGE}/rpm-scriptlets/pre-install.sh"
-    RPM_EXPECTED_POSTIN="${RHEL_PROFILE_STAGE}/rpm-scriptlets/post-install.sh"
-    RPM_EXPECTED_PREUN="${RHEL_PROFILE_STAGE}/rpm-scriptlets/pre-uninstall.sh"
-    RPM_EXPECTED_POSTUN="${RHEL_PROFILE_STAGE}/rpm-scriptlets/post-uninstall.sh"
-fi
 prepare_rpm_scriptlet "${RPM_EXPECTED_PREIN}" "${RPM_SCRIPTS}/preinst.sh"
 prepare_rpm_scriptlet "${RPM_EXPECTED_POSTIN}" "${RPM_SCRIPTS}/postinst.sh"
 prepare_rpm_scriptlet "${RPM_EXPECTED_PREUN}" "${RPM_SCRIPTS}/prerm.sh"
@@ -1004,7 +1024,7 @@ prepare_rpm_changelog() {
     case "${RPM_CHANGELOG_EPOCH}" in
         ''|0|*[!0-9]*) return 1 ;;
     esac
-    printf '* %s SysWarden Engineering - %s-%s\n- Package created with FPM\n' \
+    printf '* %s SYSwarden Engineering - %s-%s\n- Package created with FPM\n' \
         "${changelog_date}" "${VERSION}" "${package_release}" > "${destination}"
     chmod 0600 "${destination}"
 }
@@ -1026,7 +1046,9 @@ normalize_package_mtimes \
     staging-rpm \
     staging-apk \
     preinst.sh \
+    preupgrade.sh \
     postinst.sh \
+    postupgrade.sh \
     prerm.sh \
     postrm.sh \
     "${RPM_SCRIPTS}" \
@@ -1039,95 +1061,83 @@ RPM_SOCKET_FPM_OPTIONS=(
     --directories /usr/lib/systemd/system/syswarden-core.service.d
     --rpm-attr "0755,root,root:/usr/lib/systemd/system/syswarden-core.service.d"
 )
-RPM_PROFILE_DEPENDENCIES=()
-RPM_PROFILE_FPM_OPTIONS=()
 RPM_BUILD_ID_FPM_OPTIONS=(--directories /usr/lib/.build-id)
-RPM_BUILD_ID_DEFINE_OPTIONS=()
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-    RPM_PROFILE_DEPENDENCIES=(-d "systemd")
-    RPM_SOCKET_FPM_OPTIONS=()
-    RPM_BUILD_ID_FPM_OPTIONS=()
-    RPM_BUILD_ID_DEFINE_OPTIONS=(--rpm-rpmbuild-define "_build_id_links none")
-    RPM_PROFILE_FPM_OPTIONS=(
-        --rpm-digest sha256
-        --directories /etc/syswarden
-        --directories /etc/syswarden/config
-        --directories /etc/syswarden/config/modules
-        --directories /etc/syswarden/lists
-        --directories /etc/syswarden/tls
-        --directories /var/lib/syswarden
-        --directories /var/lib/syswarden/ui
-        --directories /var/log/syswarden
-        --rpm-attr "0750,root,root:/etc/syswarden"
-        --rpm-attr "0750,root,root:/etc/syswarden/config"
-        --rpm-attr "0750,root,root:/etc/syswarden/config/modules"
-        --rpm-attr "0750,root,root:/etc/syswarden/lists"
-        --rpm-attr "0750,root,root:/etc/syswarden/tls"
-        --rpm-attr "0750,root,root:/var/lib/syswarden"
-        --rpm-attr "0750,root,root:/var/lib/syswarden/ui"
-        --rpm-attr "0750,root,root:/var/log/syswarden"
-        --rpm-attr "0755,root,root:/usr/share/doc/syswarden"
-    )
-fi
 
 # Generate DEB
+# The dedicated immutable admission file is not an administrator conffile.
+# Read-only hooks refuse changed bytes before native removal can erase it.
+syswarden_stage_deb_removal_policy "${VERSION}" "${SOURCE_ROOT}" staging
+normalize_package_mtimes staging
 (
     # FPM creates the generated Debian changelog under the active umask.
     # Scope 022 to this public package payload while the private workspace
     # and every other intermediate remain protected by the global 077.
     umask 022
+    DEB_SCRIPTS="${PACKAGE_WORKSPACE}/deb-scripts"
+    python3 -B "${SOURCE_ROOT}/scripts/ci/package_deb_shared_directories.py" --prepare-hooks \
+        "${PACKAGE_WORKSPACE}" "${DEB_SCRIPTS}" "${PACKAGE_NAME}"
+    syswarden_prepare_deb_removal_hooks "${VERSION}" "${SOURCE_ROOT}" staging "${DEB_SCRIPTS}" "${PACKAGE_NAME}"
     fpm -f -s dir -t deb \
-        -n syswarden \
+        --deb-no-default-config-files \
+        -n "${PACKAGE_NAME}" \
         -v "${VERSION}" \
-        --vendor "SysWarden Security" \
-        --maintainer "SysWarden Engineering" \
-        --description "SysWarden Host-based Security Orchestrator for Linux" \
+        --vendor "SYSwarden Security" \
+        --maintainer "SYSwarden Engineering" \
+        --description "SYSwarden Host-based Security Orchestrator for Linux" \
         --url "https://github.com/duggytuxy/syswarden" \
         --license "GPL-3.0-or-later" \
         --source-date-epoch-default "${SOURCE_DATE_EPOCH}" \
-        -d "nftables" -d "ipset" -d "curl" -d "wget" -d "rsyslog" -d "cron" -d "bash-completion" \
-        -d "wireguard-tools" -d "qrencode" -d "jq" -d "unattended-upgrades" -d "apt-listchanges" -d "procps" -d "e2fsprogs" \
-        --before-install preinst.sh \
-        --after-install postinst.sh \
-        --before-remove prerm.sh \
-        --after-remove postrm.sh \
-        -p "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_amd64.deb" \
+        "${DEB_PACKAGE_FPM_DEPENDENCIES[@]}" \
+        --conflicts "${PACKAGE_CONFLICT}" \
+        --before-install "${DEB_SCRIPTS}/preinst.sh" \
+        --after-install "${DEB_SCRIPTS}/postinst.sh" \
+        --before-remove "${DEB_SCRIPTS}/prerm.sh" \
+        "${DEB_POST_REMOVE_OPTIONS[@]}" \
+        -p "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}" \
         -C staging .
+    python3 -B "${SOURCE_ROOT}/scripts/ci/package_deb_shared_directories.py" \
+        "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}"
+    ar p "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}" control.tar.gz |
+        python3 -B "${SOURCE_ROOT}/scripts/ci/package_deb_control_profile.py" --gzip "${VERSION}" "${DEB_SCRIPTS}"
+    rm -- staging/etc/dpkg/dpkg.cfg.d/70-syswarden-removal-admission
+    rmdir -- staging/etc/dpkg/dpkg.cfg.d staging/etc/dpkg staging/etc
 )
 
 # Generate RPM
 (
+    if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
+        exec bash "${SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh" \
+            "${PACKAGE_WORKSPACE}/staging" "${PACKAGE_WORKSPACE}/rhel-image" \
+            "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" "${VERSION}"
+    fi
     # FPM recreates explicitly owned RPM directories under the active umask.
     # Match the workflow's public 0755 build-id directories in this bounded
     # package subprocess while retaining 077 everywhere else.
     umask 022
     fpm -f -s dir -t rpm \
-        -n syswarden \
+        -n "${PACKAGE_NAME}" \
         -v "${VERSION}" \
         --iteration "${RPM_PACKAGE_RELEASE}" \
-        --vendor "SysWarden Security" \
-        --maintainer "SysWarden Engineering" \
-        --description "SysWarden Host-based Security Orchestrator for Linux" \
+        --vendor "SYSwarden Security" \
+        --maintainer "SYSwarden Engineering" \
+        --description "SYSwarden Host-based Security Orchestrator for Linux" \
         --url "https://github.com/duggytuxy/syswarden" \
         --license "GPL-3.0-or-later" \
         --source-date-epoch-default "${SOURCE_DATE_EPOCH}" \
         --rpm-changelog "${RPM_CHANGELOG}" \
-        -d "nftables" -d "ipset" -d "curl" -d "wget" -d "rsyslog" -d "cronie" -d "bash-completion" \
-        -d "wireguard-tools" -d "jq" -d "checkpolicy" -d "policycoreutils-python-utils" \
-        -d "dnf-automatic" -d "procps-ng" -d "e2fsprogs" \
-        "${RPM_PROFILE_DEPENDENCIES[@]}" \
-        "${RPM_PROFILE_FPM_OPTIONS[@]}" \
+        "${RPM_PACKAGE_FPM_DEPENDENCIES[@]}" \
+        --conflicts "${PACKAGE_CONFLICT}" \
         --before-install "${RPM_SCRIPTS}/preinst.sh" \
         --after-install "${RPM_SCRIPTS}/postinst.sh" \
         --before-remove "${RPM_SCRIPTS}/prerm.sh" \
         --after-remove "${RPM_SCRIPTS}/postrm.sh" \
         --rpm-digest sha256 \
-        "${RPM_BUILD_ID_DEFINE_OPTIONS[@]}" \
         --rpm-rpmbuild-define "_binary_filedigest_algorithm 8" \
         --rpm-rpmbuild-define "_source_filedigest_algorithm 8" \
         --rpm-rpmbuild-define "use_source_date_epoch_as_buildtime 1" \
         --rpm-rpmbuild-define "clamp_mtime_to_source_date_epoch 1" \
         --rpm-rpmbuild-define "_buildhost syswarden-build.invalid" \
+        --rpm-rpmbuild-define "_build_id_links none" \
         "${RPM_BUILD_ID_FPM_OPTIONS[@]}" \
         "${RPM_SOCKET_FPM_OPTIONS[@]}" \
         --directories /usr/lib/systemd/system/syswarden-firewall.service.d \
@@ -1138,38 +1148,30 @@ fi
 )
 
 # Generate Alpine APK via nfpm
+# Local artifacts use the explicit r0 native revision required for candidates.
 echo "[*] Generating .apk package via nfpm..."
 cat << EOF > nfpm_alpine_amd64.yaml
-name: "syswarden"
+name: "${PACKAGE_NAME}"
 arch: "amd64"
 platform: "linux"
 version: "${VERSION}"
-maintainer: "SysWarden Engineering"
-description: "SysWarden Host-based Security Orchestrator for Alpine Linux"
-vendor: "SysWarden Security"
+version_schema: none
+release: "0"
+maintainer: "SYSwarden Engineering"
+description: "SYSwarden Host-based Security Orchestrator for Alpine Linux"
+vendor: "SYSwarden Security"
 homepage: "https://github.com/duggytuxy/syswarden"
 license: "GPL-3.0-or-later"
 depends:
-  - nftables
-  - openrc
-  - cronie
-  - cronie-openrc
-  - curl
-  - wget
-  - rsyslog
-  - rsyslog-uxsock
-  - bash-completion
-  - wireguard-tools
-  - libqrencode-tools
-  - jq
-  - procps-ng
-  - e2fsprogs-extra
-  - shadow
+${APK_PACKAGE_DEPENDENCIES_YAML}
+conflicts:
+  - "${PACKAGE_CONFLICT}"
 contents:
   - src: "./staging-apk/opt"
     dst: "/opt"
   - src: "./staging-apk/usr"
     dst: "/usr"
+$(syswarden_apk_extra_hook_contents "${VERSION}" "./staging-apk")
 scripts:
   preinstall: "./preinst.sh"
   postinstall: "./postinst.sh"
@@ -1177,13 +1179,16 @@ scripts:
   postremove: "./postrm.sh"
 apk:
   scripts:
-    preupgrade: "./preinst.sh"
-    postupgrade: "./postinst.sh"
+    preupgrade: "./preupgrade.sh"
+    postupgrade: "./postupgrade.sh"
 EOF
 "${NFPM_BIN}" pkg \
     --config nfpm_alpine_amd64.yaml \
     --packager apk \
-    --target "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_x86_64.apk"
+    --target "${PACKAGE_WORKSPACE}/${APK_PACKAGE_FILENAME}"
+python3 -B "${SOURCE_ROOT}/scripts/ci/apk_transition_payload_gate.py" \
+    --apk "${PACKAGE_WORKSPACE}/${APK_PACKAGE_FILENAME}" --stage ./staging-apk --scripts . \
+    --hook-member "${apk_recovery_member}"
 
 PYTHONDONTWRITEBYTECODE=1 python3 \
     "${SOURCE_ROOT}/scripts/ci/package_systemd_ordering_artifact_gate.py" \
@@ -1195,7 +1200,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 \
 PYTHONDONTWRITEBYTECODE=1 python3 \
     "${SOURCE_ROOT}/scripts/ci/package_systemd_ordering_artifact_gate.py" \
     --artifact socket --format deb \
-    --package "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_amd64.deb" \
+    --package "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}" \
     --source \
     "${SOURCE_ROOT}/src/init/systemd/syswarden-core.service.d/10-syswarden-socket-ownership.conf" \
     --contract "${SOURCE_ROOT}/scripts/ci/package_systemd_socket_capability_contract.json"
@@ -1219,7 +1224,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 \
 PYTHONDONTWRITEBYTECODE=1 python3 \
     "${SOURCE_ROOT}/scripts/ci/package_systemd_ordering_artifact_gate.py" \
     --format deb \
-    --package "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_amd64.deb" \
+    --package "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}" \
     --source \
     "${SOURCE_ROOT}/src/init/systemd/syswarden-firewall.service.d/10-syswarden-wireguard-ordering.conf" \
     --contract "${SOURCE_ROOT}/scripts/ci/package_systemd_wireguard_ordering_contract.json"
@@ -1234,17 +1239,18 @@ PYTHONDONTWRITEBYTECODE=1 python3 \
 validate_local_deb_changelog() {
     local deb_path="$1"
     local deb_data_members deb_changelog_metadata
+    local changelog_path="./usr/share/doc/${PACKAGE_NAME}/changelog.gz"
     deb_data_members="$(ar t "${deb_path}" | awk '$0 == "data.tar.gz" { print }')" || return 1
     [ "${deb_data_members}" = data.tar.gz ] || return 1
     deb_changelog_metadata="$(
         ar p "${deb_path}" data.tar.gz |
-            LC_ALL=C tar -tzvf - ./usr/share/doc/syswarden/changelog.gz
+            LC_ALL=C tar -tzvf - "${changelog_path}"
     )" || return 1
-    if ! printf '%s\n' "${deb_changelog_metadata}" | awk '
+    if ! printf '%s\n' "${deb_changelog_metadata}" | awk -v expected="${changelog_path}" '
         NR == 1 && NF == 6 &&
         $1 == "-rw-r--r--" && $2 == "0/0" &&
         $3 ~ /^[1-9][0-9]*$/ &&
-        $6 == "./usr/share/doc/syswarden/changelog.gz" { valid = 1 }
+        $6 == expected { valid = 1 }
         END { exit !(NR == 1 && valid == 1) }
     '; then
         echo "[-] Debian changelog is not one root-owned 0644 regular file." >&2
@@ -1288,6 +1294,26 @@ validate_local_apk_homepage() {
     [ "$(grep -Fxc 'url = https://github.com/duggytuxy/syswarden' <<< "${metadata}")" -eq 1 ]
 }
 
+validate_local_apk_install_hooks() {
+    local apk_path="$1"
+    local hook expected
+    local -a members=()
+    for hook in pre-install pre-upgrade post-install post-upgrade; do
+        case "${hook}" in
+            pre-install) expected=preinst.sh ;;
+            pre-upgrade) expected=preupgrade.sh ;;
+            post-install) expected=postinst.sh ;;
+            post-upgrade) expected=postupgrade.sh ;;
+        esac
+        mapfile -t members < <(
+            tar --list --file "${apk_path}" | awk -v hook=".${hook}" '$0 == hook || $0 == "./" hook { print }'
+        )
+        [ "${#members[@]}" -eq 1 ] || return 1
+        cmp -s "${PACKAGE_WORKSPACE}/${expected}" \
+            <(tar --extract --to-stdout --file "${apk_path}" "${members[0]}") || return 1
+    done
+}
+
 validate_local_rpm_scriptlet() {
     local rpm_path="$1"
     local tag="$2"
@@ -1324,14 +1350,6 @@ validate_local_rpm_build_ids() {
             '[%{FILENAMES}\t%{FILEMODES:perms}\t%{FILEUSERNAME}:%{FILEGROUPNAME}\t%{FILELINKTOS}\n]' \
             "${rpm_path}"
     )" || return 1
-    if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-        while IFS=$'\t' read -r rpm_pathname _; do
-            case "${rpm_pathname}" in
-                /usr/lib/.build-id|/usr/lib/.build-id/*) return 1 ;;
-            esac
-        done <<< "${rpm_inventory}"
-        return 0
-    fi
     while IFS=$'\t' read -r rpm_pathname rpm_permissions rpm_owner rpm_target; do
         case "${rpm_pathname}" in
             /usr/lib/.build-id)
@@ -1376,21 +1394,21 @@ validate_local_rpm_build_ids() {
 }
 
 if ! validate_local_deb_changelog \
-    "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_amd64.deb"; then
+    "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}"; then
     echo "[-] Local Debian archive validation failed." >&2
     exit 1
 fi
 if ! validate_local_deb_license \
-    "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_amd64.deb"; then
+    "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}"; then
     echo "[-] Local Debian license metadata validation failed." >&2
     exit 1
 fi
 if ! validate_local_deb_homepage \
-    "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_amd64.deb"; then
+    "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}"; then
     echo "[-] Local Debian homepage metadata validation failed." >&2
     exit 1
 fi
-if ! validate_local_rpm_build_ids \
+if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 0 ] && ! validate_local_rpm_build_ids \
     "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}"; then
     echo "[-] Local RPM build-id validation failed." >&2
     rpm -qp --qf \
@@ -1398,27 +1416,18 @@ if ! validate_local_rpm_build_ids \
         "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" >&2 || true
     exit 1
 fi
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-    RPM_PROFILE_SHA256="$(
-        sha256sum "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" |
-            awk 'NF == 2 && $1 ~ /^[0-9a-f]{64}$/ { print $1 }'
-    )"
-    if [[ ! "${RPM_PROFILE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
-        echo "[-] Unable to bind the RHEL package-owned RPM digest." >&2
-        exit 1
-    fi
-    PYTHONDONTWRITEBYTECODE=1 python3 \
-        "${REPOSITORY_ROOT}/extensions/rhel-package-owned/verify-rpm.py" \
-        --rpm "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" \
-        --sha256 "${RPM_PROFILE_SHA256}"
+if ! validate_local_apk_install_hooks \
+    "${PACKAGE_WORKSPACE}/${APK_PACKAGE_FILENAME}"; then
+    echo "[-] Local APK install hook validation failed." >&2
+    exit 1
 fi
 if ! validate_local_apk_license \
-    "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_x86_64.apk"; then
+    "${PACKAGE_WORKSPACE}/${APK_PACKAGE_FILENAME}"; then
     echo "[-] Local Alpine license metadata validation failed." >&2
     exit 1
 fi
 if ! validate_local_apk_homepage \
-    "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_x86_64.apk"; then
+    "${PACKAGE_WORKSPACE}/${APK_PACKAGE_FILENAME}"; then
     echo "[-] Local Alpine homepage metadata validation failed." >&2
     exit 1
 fi
@@ -1464,9 +1473,9 @@ publish_local_package() {
 publish_local_checksums() {
     local destination expected_group expected_user filename manifest temporary
     local -a filenames=(
-        "syswarden_${VERSION}_amd64.deb"
+        "${DEB_PACKAGE_FILENAME}"
         "${RPM_PACKAGE_FILENAME}"
-        "syswarden_${VERSION}_x86_64.apk"
+        "${APK_PACKAGE_FILENAME}"
     )
     destination="${LOCAL_PACKAGE_OUTPUT}/SHA256SUMS.txt"
     manifest="${PACKAGE_WORKSPACE}/SHA256SUMS.txt"
@@ -1574,9 +1583,9 @@ publish_local_artifacts() (
     expected_user="$(id -un)"
     expected_group="$(id -gn)"
     for artifact in \
-        "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_amd64.deb" \
+        "${PACKAGE_WORKSPACE}/${DEB_PACKAGE_FILENAME}" \
         "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" \
-        "${PACKAGE_WORKSPACE}/syswarden_${VERSION}_x86_64.apk"; do
+        "${PACKAGE_WORKSPACE}/${APK_PACKAGE_FILENAME}"; do
         if [ ! -f "${artifact}" ] || [ -L "${artifact}" ] || \
            [ "$(find "${artifact}" -prune -user "${expected_user}" \
                -group "${expected_group}" -links 1 -print)" != "${artifact}" ]; then
@@ -1600,6 +1609,6 @@ publish_local_artifacts
 
 echo "[SUCCESS] Packages have been generated in ${LOCAL_PACKAGE_OUTPUT}."
 ls -lh \
-    "${LOCAL_PACKAGE_OUTPUT}/syswarden_${VERSION}_amd64.deb" \
+    "${LOCAL_PACKAGE_OUTPUT}/${DEB_PACKAGE_FILENAME}" \
     "${LOCAL_PACKAGE_OUTPUT}/${RPM_PACKAGE_FILENAME}" \
-    "${LOCAL_PACKAGE_OUTPUT}/syswarden_${VERSION}_x86_64.apk"
+    "${LOCAL_PACKAGE_OUTPUT}/${APK_PACKAGE_FILENAME}"

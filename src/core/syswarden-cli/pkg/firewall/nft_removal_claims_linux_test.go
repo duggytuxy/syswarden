@@ -295,34 +295,51 @@ func TestNFTRuntimeHistoryDigestBindsPersistentFilesystemAndStrictLease(t *testi
 	}
 }
 
+// The synthetic kernel reports the remaining lease at each read, including
+// when durable filesystem operations separate two observations of the table.
+type nftCountdownFixture struct {
+	*nftRemovalFixtureRunner
+	expires time.Time
+}
+
+func (runner nftCountdownFixture) Run(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+	wire, err := runner.nftRemovalFixtureRunner.Run(ctx, input, args...)
+	if err != nil || len(args) != 5 || args[4] == "administrator" {
+		return wire, err
+	}
+	document, err := decodeLegacyFail2banNFTJSON(wire)
+	if err != nil {
+		return nil, err
+	}
+	remaining := int64(time.Until(runner.expires) / time.Second)
+	if remaining <= 0 {
+		return nil, fmt.Errorf("fixture lease expired before observation")
+	}
+	for _, raw := range document["nftables"].([]any) {
+		if set, ok := raw.(map[string]any)["set"].(map[string]any); ok && set["name"] == "banned_ips" {
+			set["elem"] = []any{fixtureNativeTimedElement("192.0.2.4", fmt.Sprint(remaining))}
+		}
+	}
+	return json.Marshal(document)
+}
+
 func TestNFTRuntimeClaimsBindDurableKernelIntent(t *testing.T) {
 	fixture := fixtureNFTCurrentFiles(t)[7]
 	host, plan, guard := fixtureNFTCurrentRuntimePlan(t, fixture, true)
-	fixtureNativeHistoryFiles(t, host, fixtureNativeHistoryModel(time.Now().UTC()))
+	// The claim predates the observation by more than the kernel rounding allowance.
+	created := time.Now().UTC().Add(-5 * time.Second)
+	model := fixtureNativeHistoryModel(created)
+	fixtureNativeHistoryFiles(t, host, model)
 	lease, err := acquireNFTRuntimeHistory(host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lease.close()
-	runner := fixtureNFTCurrentRuntimeRunner(fixture)
-	for target, wire := range runner.tables {
-		if target.family != "inet" && target.family != "netdev" || target.name == "administrator" {
-			continue
-		}
-		document, err := decodeLegacyFail2banNFTJSON(wire)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, raw := range document["nftables"].([]any) {
-			if set, ok := raw.(map[string]any)["set"].(map[string]any); ok && set["name"] == "banned_ips" {
-				set["elem"] = []any{fixtureNativeTimedElement("192.0.2.4", "600")}
-			}
-		}
-		runner.tables[target], err = json.Marshal(document)
-		if err != nil {
-			t.Fatal(err)
-		}
+	expires, err := time.Parse(time.RFC3339Nano, model.Records[0].ExpiresAt)
+	if err != nil {
+		t.Fatal(err)
 	}
+	runner := nftCountdownFixture{fixtureNFTCurrentRuntimeRunner(fixture), expires}
 	applied := false
 	factory := func(ctx context.Context, inspect func(context.Context) ([]nftTableTarget, error)) (nftRemovalFence, error) {
 		targets, err := inspect(ctx)

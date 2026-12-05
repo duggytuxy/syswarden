@@ -4,7 +4,6 @@ package firewall
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,79 +14,31 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
 	"syswarden-cli/config"
+	"syswarden-cli/pkg/nftpublication"
 
 	"golang.org/x/sys/unix"
 )
 
 const (
-	nftPolicyOwnershipName         = ".firewall-policy-ownership-v1.json"
-	nftPolicyOwnershipSchema       = "syswarden-generated-policy-v1"
-	maximumNFTPolicyOwnershipBytes = 128 << 10
+	nftPolicyOwnershipName = nftpublication.ReceiptName
+
+	maximumNFTPolicyOwnershipBytes = nftpublication.MaximumReceiptBytes
 )
 
 // Generation inputs are captured by the policy writer, before its transaction.
 // They are never inferred from an existing table or an unmarked source file.
-type nftPolicyGeneration struct {
-	Base               nftV4028PersistenceInputs `json:"base"`
-	OperatorChain      string                    `json:"operator_chain"`
-	IPv6ControlPlane   string                    `json:"ipv6_control_plane,omitempty"`
-	ForwardStrictAllow string                    `json:"forward_strict_allow,omitempty"`
-}
+type nftPolicyGeneration = nftpublication.Generation
 
-type nftPolicyOwnership struct {
-	Schema       string              `json:"schema"`
-	Transaction  string              `json:"transaction_id"`
-	SourceSHA256 string              `json:"source_sha256"`
-	Generation   nftPolicyGeneration `json:"generation"`
-}
+type nftPolicyOwnership = nftpublication.Receipt
 
 func decodeNFTPolicyOwnership(content []byte) (nftPolicyOwnership, error) {
-	var record nftPolicyOwnership
-	if len(content) == 0 || len(content) > maximumNFTPolicyOwnershipBytes || json.Unmarshal(content, &record) != nil {
-		return record, fmt.Errorf("generated policy ownership is not a bounded record")
-	}
-	canonical, err := json.Marshal(record)
-	if err != nil || !bytes.Equal(append(canonical, '\n'), content) || record.Schema != nftPolicyOwnershipSchema ||
-		!nftTransactionIDPattern.MatchString(record.Transaction) || validateNFTPersistentDigest(record.SourceSHA256) != nil ||
-		len(record.Generation.OperatorChain) == 0 || len(record.Generation.OperatorChain) > maximumCompiledOperatorPolicyBytes ||
-		record.Generation.IPv6ControlPlane != "" && record.Generation.IPv6ControlPlane != ipv6ControlPlaneVersion {
-		return record, fmt.Errorf("generated policy ownership has noncanonical or inconsistent fields")
-	}
-	if err := validateStrictAllowForwardGeneration(record.Generation.ForwardStrictAllow, record.Generation.Base); err != nil {
-		return record, err
-	}
-	return record, nil
+	return nftpublication.Decode(content)
 }
 
 func prepareNFTPolicyOwnership(source []byte, generation *nftPolicyGeneration, transaction string) ([]byte, error) {
-	if generation == nil {
-		return nil, nil
-	}
-	if len(source) == 0 || len(source) > maximumNFTJournalFieldBytes || !nftTransactionIDPattern.MatchString(transaction) {
-		return nil, fmt.Errorf("generated policy ownership lacks bounded transaction input")
-	}
-	baseEnd := bytes.Index(source, []byte("add element "))
-	if baseEnd < 0 {
-		baseEnd = len(source)
-	}
-	// The operator chain remains explicitly separate from product ownership.
-	// Capture every writer input without imposing retirement profile limits on
-	// normal policy application. Retirement separately checks the full model.
-	base := source[:baseEnd]
-	if generation.OperatorChain == "" || bytes.Count(base, []byte(generation.OperatorChain)) != 1 {
-		return nil, fmt.Errorf("generated policy ownership does not match its operator chain")
-	}
-	record := nftPolicyOwnership{nftPolicyOwnershipSchema, transaction, nftSHA256Hex(source), *generation}
-	content, err := json.Marshal(record)
-	if err != nil {
-		return nil, err
-	}
-	content = append(content, '\n')
-	if _, err := decodeNFTPolicyOwnership(content); err != nil {
-		return nil, err
-	}
-	return content, nil
+	return nftpublication.Prepare(source, generation, transaction)
 }
 
 // Reconstruct populations only after their exact source hash is authorized by
@@ -116,7 +67,7 @@ func currentNFTInputsFromPreservedOwnership(source, ownership []byte, preservati
 	if err != nil || record.Generation.OperatorChain != operator.chain {
 		return empty, fmt.Errorf("operator policy requires separate preservation before product retirement")
 	}
-	input := nftCurrentPersistenceInputs{Base: record.Generation.Base, IPv6ControlPlane: record.Generation.IPv6ControlPlane, ForwardStrictAllow: record.Generation.ForwardStrictAllow}
+	input := nftCurrentPersistenceInputs{PolicyMode: record.Generation.PolicyMode, Base: record.Generation.Base, IPv6ControlPlane: record.Generation.IPv6ControlPlane, ForwardStrictAllow: record.Generation.ForwardStrictAllow}
 	if preservation != nil {
 		input.Operator = &nftPreservedOperatorInputs{Rules: rules, Proof: preservation.Proof}
 	}
@@ -215,7 +166,7 @@ func commitNFTPolicyOwnershipUsing(stateDirectory string, journal *nftTransactio
 	if journal.Phase != nftTransactionPersisted || !validLegacyRetirementOperations(func() error { return nil }, ops) {
 		return fmt.Errorf("ownership publication requires a persisted transaction and complete filesystem operations")
 	}
-	if err := verifyNFTPersistentPolicy(filepath.Join(stateDirectory, filepath.Base(nftStateFile)), true, journal.CandidatePersistentSHA256); err != nil {
+	if err := checkNFTActivePolicyObject(stateDirectory, journal, true); err != nil {
 		return err
 	}
 	directory, err := os.OpenRoot(stateDirectory)
@@ -246,7 +197,7 @@ func commitNFTPolicyOwnershipUsing(stateDirectory string, journal *nftTransactio
 		if err != nil || !reflect.DeepEqual(durable, journal) {
 			return nil, nil, fmt.Errorf("ownership publication differs from the durable transaction")
 		}
-		if err := verifyNFTPersistentPolicy(filepath.Join(stateDirectory, filepath.Base(nftStateFile)), true, journal.CandidatePersistentSHA256); err != nil {
+		if err := checkNFTActivePolicyObject(stateDirectory, journal, true); err != nil {
 			return nil, nil, err
 		}
 		target, err := readOptionalNFTPolicyOwnership(targetPath)
@@ -259,6 +210,12 @@ func commitNFTPolicyOwnershipUsing(stateDirectory string, journal *nftTransactio
 	target, staged, err := check()
 	if err != nil {
 		return err
+	}
+	if journal.SchemaVersion == 2 {
+		if !bytes.Equal(target, journal.CandidateOwnership) || len(staged) != 0 {
+			return fmt.Errorf("legacy committed policy lacks an object witness for receipt publication; retain its active state and journal for reviewed recovery")
+		}
+		return nil
 	}
 	if !bytes.Equal(target, journal.CandidateOwnership) {
 		if !bytes.Equal(target, journal.PreviousOwnership) {

@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 
@@ -68,9 +68,9 @@ class RHELPackageOwnedStageTests(unittest.TestCase):
             source = entry["source"]
             if source is None:
                 continue
-            destination = repository / source
+            destination = stage_contract.profile_source_path(repository, PurePosixPath(source))
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPOSITORY_ROOT / source, destination)
+            shutil.copy2(stage_contract.profile_source_path(REPOSITORY_ROOT, PurePosixPath(source)), destination)
         inventory_path = repository / "extensions/rhel-package-owned/inventory.json"
         inventory_path.write_text(
             json.dumps(inventory, indent=2) + "\n", encoding="utf-8"
@@ -115,7 +115,7 @@ class RHELPackageOwnedStageTests(unittest.TestCase):
                 self.assertIsNone(entry["source"])
                 self.assertIsNone(entry["sha256"])
             else:
-                source = REPOSITORY_ROOT / entry["source"]
+                source = stage_contract.profile_source_path(REPOSITORY_ROOT, PurePosixPath(entry["source"]))
                 self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), entry["sha256"])
             if entry["rpm_ownership"] in {"payload", "scriptlet"}:
                 self.assertEqual(entry["rpm_package"], "syswarden")
@@ -139,7 +139,7 @@ class RHELPackageOwnedStageTests(unittest.TestCase):
                 destination = output / entry["destination"]
                 self.assertEqual(stat.S_IMODE(destination.stat().st_mode), int(entry["mode"], 8))
                 if entry["type"] == "regular":
-                    self.assertEqual(destination.read_bytes(), (REPOSITORY_ROOT / entry["source"]).read_bytes())
+                    self.assertEqual(destination.read_bytes(), (stage_contract.profile_source_path(REPOSITORY_ROOT, PurePosixPath(entry["source"]))).read_bytes())
                     self.assertEqual(destination.stat().st_nlink, 1)
             manifest = json.loads((output / "assembly-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema_version"], 1)
@@ -404,11 +404,17 @@ class RHELPackageOwnedStageTests(unittest.TestCase):
         self.assertIn('RPM_EXPECTED_POSTIN="${PACKAGE_WORKSPACE}/postinst.sh"', builder)
         self.assertIn('RPM_EXPECTED_PREUN="${PACKAGE_WORKSPACE}/prerm.sh"', builder)
         self.assertIn('RPM_EXPECTED_POSTUN="${PACKAGE_WORKSPACE}/postrm.sh"', builder)
-        self.assertIn("--rpm-digest sha256", builder)
-        self.assertIn("verify-rpm.py", builder)
-        self.assertIn('RPM_PACKAGE_RELEASE="1.rhelpo"', builder)
-        self.assertIn('--iteration "${RPM_PACKAGE_RELEASE}"', builder)
-        self.assertIn('--shared-base-payload "${PACKAGE_WORKSPACE}/staging-rpm"', builder)
+        self.assertIn(
+            '# Generate RPM\n(\n    if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then\n'
+            '        exec bash "${SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh"',
+            builder,
+        )
+        profile_builder = (REPOSITORY_ROOT / "scripts/ci/package_rhel_image_rpm.sh").read_text(encoding="utf-8")
+        for contract in (
+            "--rpm-digest sha256", "verify-rpm.py", "--iteration 1.rhelpo",
+            '--shared-base-payload "$RHEL_PROFILE_STAGING"', 'syswarden-${VERSION}-1.rhelpo.x86_64.rpm',
+        ):
+            self.assertIn(contract, profile_builder)
 
     def test_shared_drop_in_must_match_bytes_mode_and_owner(self) -> None:
         relative = stage_contract.SHARED_PAYLOADS[0]

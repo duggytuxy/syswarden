@@ -191,7 +191,7 @@ func TestStoreMetadataOwnerAndType(t *testing.T) {
 }
 
 func TestStoreChangedHandleStaysPoisoned(t *testing.T) {
-	for _, scenario := range []string{"content", "replace", "symlink", "chmod", "directory-mode", "sibling", "unlink", "hardlink", "expected"} {
+	for _, scenario := range []string{"content", "replace", "symlink", "chmod", "directory-mode", "sibling", "transient-sibling", "unlink", "hardlink", "expected"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir, input, original, x := provisionFixture(t)
 			s, err := OpenSnapshotStore(input, x)
@@ -219,8 +219,12 @@ func TestStoreChangedHandleStaysPoisoned(t *testing.T) {
 				err = chmodFixture(name, 0644)
 			case "directory-mode":
 				err = chmodFixture(dir, 0755)
-			case "sibling":
-				err = os.WriteFile(filepath.Join(dir, "unexpected"), []byte("unrelated"), 0600)
+			case "sibling", "transient-sibling":
+				sibling := filepath.Join(dir, "unexpected")
+				err = os.WriteFile(sibling, []byte("unrelated"), 0600)
+				if err == nil && scenario == "transient-sibling" {
+					err = os.Remove(sibling)
+				}
 			case "unlink":
 				err = os.Remove(name)
 			case "hardlink":

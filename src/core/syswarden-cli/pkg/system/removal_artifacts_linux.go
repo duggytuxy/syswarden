@@ -350,6 +350,9 @@ func preflightDedicatedProductLogTree() error {
 }
 
 func preflightHostProductRemovalArtifacts() error {
+	if err := PreflightAPKLauncherRemoval(); err != nil {
+		return err
+	}
 	for _, path := range []string{"/opt/syswarden", "/etc/syswarden"} {
 		if err := preflightDedicatedRemovalTree(path); err != nil {
 			return fmt.Errorf("preflight dedicated product root %s: %w", path, err)
@@ -358,18 +361,40 @@ func preflightHostProductRemovalArtifacts() error {
 	if err := preflightDedicatedProductLogTree(); err != nil {
 		return fmt.Errorf("preflight shared product log root: %w", err)
 	}
-	for _, link := range []struct {
-		path   string
-		target string
-	}{
-		{"/usr/local/bin/syswarden", "/opt/syswarden/bin/syswarden-cli"},
-		{"/usr/local/bin/syswarden-tui", "/opt/syswarden/bin/syswarden-tui"},
-	} {
-		if err := preflightExactProductSymlinkAt(link.path, link.target, 0, 0); err != nil {
-			return fmt.Errorf("preflight exact product link %s: %w", link.path, err)
-		}
-	}
 	return nil
+}
+
+type removalProductLaunchers struct {
+	cli, tui *attestedProductSymlink
+}
+
+func pinProductLaunchers(root string, uid, gid uint32) (*removalProductLaunchers, error) {
+	cli, err := openAttestedProductSymlink(filepath.Join(root, apkLauncherPaths[0]), apkLauncherTargets[0], uid, gid)
+	if err != nil {
+		return nil, err
+	}
+	tui, err := openAttestedProductSymlink(filepath.Join(root, apkLauncherPaths[1]), apkLauncherTargets[1], uid, gid)
+	if err != nil {
+		cli.close()
+		return nil, err
+	}
+	return &removalProductLaunchers{cli, tui}, nil
+}
+
+func (links *removalProductLaunchers) close() {
+	links.cli.close()
+	links.tui.close()
+}
+
+// The native manager owns its two payload paths. Refuse an administrator
+// replacement before the manager can erase its package inventory.
+func preflightPackagedLauncherPaths(root string, uid, gid uint32) error {
+	links, err := pinProductLaunchers(root, uid, gid)
+	if err != nil {
+		return err
+	}
+	defer links.close()
+	return errors.Join(links.cli.check(), links.tui.check())
 }
 
 func openAttestedRemovalParent(
@@ -386,7 +411,7 @@ func openAttestedRemovalParent(
 		!removalArtifactOwnedBy(parent, expectedUID, expectedGID) {
 		return nil, fmt.Errorf("refusing unsafe removal parent %s", parentPath)
 	}
-	directory, err := openPinnedServiceDirectory(parentPath)
+	directory, err := openExistingPinnedServiceDirectory(parentPath)
 	if err != nil {
 		return nil, err
 	}
@@ -487,9 +512,10 @@ func refuseUnprovenRemovalEntry(_ *os.Root, _, path string) error {
 }
 
 type attestedProductSymlink struct {
-	parent *pinnedServiceDirectory
-	name   string
-	absent bool
+	parent   *pinnedServiceDirectory
+	name     string
+	file     *os.File
+	identity removalArtifactIdentity
 }
 
 func openAttestedProductSymlink(
@@ -509,7 +535,6 @@ func openAttestedProductSymlink(
 	link := &attestedProductSymlink{parent: parent, name: filepath.Base(path)}
 	before, err := parent.root.Lstat(link.name)
 	if errors.Is(err, os.ErrNotExist) {
-		link.absent = true
 		return link, nil
 	}
 	if err != nil {
@@ -526,119 +551,66 @@ func openAttestedProductSymlink(
 		parent.close()
 		return nil, errors.Join(fmt.Errorf("refusing unexpected product link target %q for %s", target, path), err)
 	}
-	after, err := parent.root.Lstat(link.name)
-	if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+	link.identity, err = exactRemovalArtifactIdentity(before)
+	if err != nil {
 		parent.close()
-		return nil, errors.Join(fmt.Errorf("product link %s changed during attestation", path), err)
+		return nil, err
+	}
+	fd, err := unix.Openat(parent.fd, link.name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		parent.close()
+		return nil, err
+	}
+	link.file = os.NewFile(uintptr(fd), path)
+	if err := link.check(); err != nil {
+		link.close()
+		return nil, err
 	}
 	return link, nil
 }
 
-func preflightExactProductSymlinkAt(
-	path string,
-	expectedTarget string,
-	expectedUID uint32,
-	expectedGID uint32,
-) error {
-	link, err := openAttestedProductSymlink(path, expectedTarget, expectedUID, expectedGID)
-	if err != nil {
-		return err
+func (link *attestedProductSymlink) close() {
+	if link.file != nil {
+		_ = link.file.Close()
 	}
 	link.parent.close()
+}
+
+func (link *attestedProductSymlink) check() error {
+	if err := attestRetainedDirectoryParent(link.parent.root.Name(), link.parent, false); err != nil {
+		return err
+	}
+	named, err := link.parent.root.Lstat(link.name)
+	if link.file == nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return errors.Join(fmt.Errorf("previously absent launcher appeared: %s", link.name), err)
+	}
+	opened, openErr := link.file.Stat()
+	current, currentErr := exactRemovalArtifactIdentity(named)
+	held, heldErr := exactRemovalArtifactIdentity(opened)
+	if err != nil || openErr != nil || currentErr != nil || heldErr != nil || current != link.identity || held != link.identity {
+		return errors.Join(fmt.Errorf("launcher differs from its originally inspected inode: %s", link.name), err, openErr, currentErr, heldErr)
+	}
 	return nil
 }
 
-func removeExactProductSymlinkAt(
-	path string,
-	expectedTarget string,
-	expectedUID uint32,
-	expectedGID uint32,
-) error {
-	link, err := openAttestedProductSymlink(path, expectedTarget, expectedUID, expectedGID)
-	if err != nil {
+func (link *attestedProductSymlink) remove() error {
+	if err := link.check(); err != nil || link.file == nil {
 		return err
-	}
-	defer link.parent.close()
-	if link.absent {
-		return nil
 	}
 	if err := link.parent.root.Remove(link.name); err != nil {
-		return fmt.Errorf("remove exact product link %s: %w", path, err)
-	}
-	if _, err := link.parent.root.Lstat(link.name); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("verify product link absence %s: %w", path, err)
-	}
-	return fmt.Errorf("product link remains after removal: %s", path)
-}
-
-func removeExactRuntimeSocketAt(path string, expectedUID, expectedGID uint32) error {
-	return removeExactRuntimeSocketWithPrivateGroupAt(path, expectedUID, expectedGID, nil)
-}
-
-func removeExactRuntimeSocketWithPrivateGroupAt(path string, expectedUID, expectedGID uint32, privateGroup func() (uint32, error)) error {
-	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return fmt.Errorf("runtime socket removal path is not clean and absolute")
-	}
-	parent, err := openAttestedRemovalParent(path, expectedUID, expectedGID)
-	if err != nil {
 		return err
 	}
-	defer parent.close()
-	name := filepath.Base(path)
-	before, err := parent.root.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	if _, err := link.parent.root.Lstat(link.name); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(fmt.Errorf("launcher remains after retirement: %s", link.name), err)
 	}
-	if err != nil {
-		return fmt.Errorf("inspect runtime socket %s: %w", path, err)
-	}
-	identity, err := attestRuntimeSocketIdentity(before, expectedUID, expectedGID, privateGroup)
-	if err != nil {
-		return fmt.Errorf("refusing non-attributable runtime socket %s: %w", path, err)
-	}
-	confirmed, err := parent.root.Lstat(name)
-	confirmedIdentity, identityErr := exactRemovalArtifactIdentity(confirmed)
-	if err != nil || identityErr != nil || identity != confirmedIdentity {
-		return errors.Join(fmt.Errorf("runtime socket %s changed during attestation", path), err, identityErr)
-	}
-	if err := parent.root.Remove(name); err != nil {
-		return fmt.Errorf("remove exact runtime socket %s: %w", path, err)
-	}
-	if _, err := parent.root.Lstat(name); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("verify runtime socket absence %s: %w", path, err)
-	}
-	return fmt.Errorf("runtime socket remains after removal: %s", path)
+	return link.parent.sync()
 }
 
-// RemoveExactRuntimeSocketForPackageRemoval removes only the root-owned,
-// single-link Unix socket used by the stopped SysWarden core. Package removal
-// calls this only after every rsyslog producer has been restarted without the
-// SysWarden bridge and before the matching SELinux policy is removed.
-func RemoveExactRuntimeSocketForPackageRemoval() error {
-	return removeExactRuntimeSocketForPackageRemovalUsing(removePackageRuntimeSocketAt)
-}
-
-func removeExactRuntimeSocketForPackageRemovalUsing(
-	remove func(string, uint32, uint32) error,
-) error {
-	if remove == nil {
-		return fmt.Errorf("runtime socket removal operator is unavailable")
-	}
-	for _, path := range []string{"/run/syswarden.sock", "/run/syswarden-control.sock"} {
-		if err := remove(path, 0, 0); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// AttestRuntimeSocketAbsentForPackageRemoval provides the read-only half of the
-// exact socket contract. It is used only to accept an already-complete removal
-// retry while the service-manager runtime is offline.
+// Only the original server can retire the filesystem inode it bound. Both
+// active and offline removal require the named endpoints to be absent.
 func AttestRuntimeSocketAbsentForPackageRemoval() error {
 	for _, path := range []string{"/run/syswarden.sock", "/run/syswarden-control.sock"} {
 		if err := attestRuntimeSocketAbsentAt(path, 0, 0); err != nil {

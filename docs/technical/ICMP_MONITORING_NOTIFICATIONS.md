@@ -16,7 +16,7 @@ signals retain their existing handling. It is not a general per-rule allowlist.
 
 A provider firewall permission does not override the host firewall. To make
 monitoring pings succeed, an operator must explicitly permit echo requests in
-SysWarden's typed operator policy. A dynamic monitoring IP can be handled with a
+SYSwarden's typed operator policy. A dynamic monitoring IP can be handled with a
 protocol-specific source CIDR rule, without globally trusting that source for
 other traffic. Earlier mandatory protection rules continue to apply.
 

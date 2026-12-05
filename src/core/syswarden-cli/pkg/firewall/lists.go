@@ -1735,7 +1735,7 @@ func WhitelistInfra() error {
 	if err != nil {
 		return fmt.Errorf("retire legacy metadata whitelist entry: %w", err)
 	}
-	fmt.Println("[INFO] SYSWARDEN Auto-Whitelist Infrastructure")
+	fmt.Println("[INFO] SYSwarden Auto-Whitelist Infrastructure")
 
 	// 1. Admin IP Detection
 	adminIP := ""
@@ -1829,7 +1829,7 @@ func CheckIP(ip string) {
 		return
 	}
 
-	fmt.Printf("\n=== SYSWARDEN Global Search: %s ===\n", ip)
+	fmt.Printf("\n=== SYSwarden Global Search: %s ===\n", ip)
 
 	checkFile := func(filepath, name string) {
 		fmt.Printf("[Storage] %-20s : ", name)
@@ -1859,7 +1859,7 @@ func CheckIP(ip string) {
 
 // ListIPs prints out all custom IP lists
 func ListIPs() {
-	fmt.Printf("\n=== SYSWARDEN Custom IP Registry (%s) ===\n", system.Version)
+	fmt.Printf("\n=== SYSwarden Custom IP Registry (%s) ===\n", system.Version)
 
 	printFile := func(filepath, title string) {
 		fmt.Printf("\n[ %s ]\n", title)

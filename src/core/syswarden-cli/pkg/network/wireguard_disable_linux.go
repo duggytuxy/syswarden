@@ -103,7 +103,7 @@ func reconcileDisabledWireGuard() (resultErr error) {
 		return err
 	}
 	if !owned {
-		fmt.Println("[INFO] WireGuard is disabled in SYSWARDEN configuration; no manifest-bound runtime requires reconciliation.")
+		fmt.Println("[INFO] WireGuard is disabled in SYSwarden configuration; no manifest-bound runtime requires reconciliation.")
 		return nil
 	}
 

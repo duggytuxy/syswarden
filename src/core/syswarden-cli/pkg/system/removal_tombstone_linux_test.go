@@ -205,11 +205,11 @@ func TestExactRemovalRecordPublicationRepairsRestrictiveTemporaryModes_SW2_PKG_0
 					t.Fatal(err)
 				}
 
-				// Production recovery runs as root and can open a 0000 file. Keep a
+				// Production recovery runs as root and can read owner-unreadable files. Keep a
 				// descriptor opened before chmod so a non-root test process can cover
 				// the same descriptor-bound repair logic.
 				var preopened *os.File
-				if mode == 0000 && os.Geteuid() != 0 {
+				if mode&0400 == 0 && os.Geteuid() != 0 {
 					var err error
 					preopened, err = os.OpenFile(temporaryPath, os.O_RDWR|syscall.O_NOFOLLOW, 0) // #nosec G304 -- private test fixture
 					if err != nil {
@@ -321,6 +321,15 @@ func TestExactRemovalRecordPublicationRejectsUnsafeTemporary_SW2_PKG_001(t *test
 			},
 		},
 		{
+			name: "wrong prefix in restrictive temporary",
+			create: func(t *testing.T, path string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte("X"), 0400); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
 			name: "oversized",
 			create: func(t *testing.T, path string) {
 				t.Helper()
@@ -334,6 +343,9 @@ func TestExactRemovalRecordPublicationRejectsUnsafeTemporary_SW2_PKG_001(t *test
 			create: func(t *testing.T, path string) {
 				t.Helper()
 				if err := os.WriteFile(path, []byte(record), 0640); err != nil { // #nosec G306 -- adversarial fixture intentionally creates a group-readable recovery record
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, 0640); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
 					t.Fatal(err)
 				}
 			},
@@ -545,8 +557,8 @@ func TestRecoverableRemovalRecordAttestationRejectsOwnerAndSubstitution_SW2_PKG_
 			t.Fatalf("replacement was changed by descriptor-bound repair: info=%v err=%v identity_err=%v", current, statErr, identityErr)
 		}
 		displacedInfo, statErr := os.Lstat(displaced)
-		if statErr != nil || displacedInfo.Mode().Perm() != 0600 {
-			t.Fatalf("pinned original was not repaired through its descriptor: info=%v err=%v", displacedInfo, statErr)
+		if statErr != nil || displacedInfo.Mode().Perm() != 0400 {
+			t.Fatalf("displaced original changed after the name lost its binding: info=%v err=%v", displacedInfo, statErr)
 		}
 	})
 }

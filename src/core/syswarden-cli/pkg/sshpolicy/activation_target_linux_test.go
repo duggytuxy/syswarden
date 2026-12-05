@@ -81,13 +81,14 @@ func TestSSHRetainedProcessSurvivesObservationAndRefusesDrift(t *testing.T) {
 }
 
 func TestSSHActivationTargetOneShotGuardAndCancellation(t *testing.T) {
-	for _, scenario := range []string{"success", "nil-context", "nil-guard", "bind-cancel", "request-cancel", "target-drift", "cancel-during-check", "policy-drift", "send-error", "cancel-after-send", "post-send-drift", "close-error"} {
+	for _, scenario := range []string{"success", "nil-context", "nil-guard", "bind-cancel", "request-cancel", "target-drift", "cancel-during-check", "cancel-during-pre-send", "target-drift-pre-send", "policy-drift", "policy-drift-after-pre-send", "send-error", "cancel-after-send", "post-send-drift", "close-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			bound, cancelBound := context.WithCancel(context.Background())
 			defer cancelBound()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			calls, checks, guards, closes := 0, 0, 0, 0
+			prepared := false
 			l := &sshActivationTarget{ctx: bound, target: strings.Repeat("d", 64),
 				verify: func(ctx context.Context) error {
 					checks++
@@ -98,6 +99,15 @@ func TestSSHActivationTargetOneShotGuardAndCancellation(t *testing.T) {
 						cancel()
 						<-ctx.Done()
 						return ctx.Err()
+					}
+					return nil
+				}, preSend: func() error {
+					prepared = true
+					if scenario == "cancel-during-pre-send" {
+						cancel()
+					}
+					if scenario == "target-drift-pre-send" {
+						return ErrInventoryChanged
 					}
 					return nil
 				}, send: func() error {
@@ -119,7 +129,7 @@ func TestSSHActivationTargetOneShotGuardAndCancellation(t *testing.T) {
 			defer l.Close()
 			guard := func() error {
 				guards++
-				if (scenario == "policy-drift" && guards == 2) || (scenario == "post-send-drift" && guards == 3) {
+				if (scenario == "policy-drift" && guards == 2) || (scenario == "post-send-drift" && calls == 1) || (scenario == "policy-drift-after-pre-send" && prepared) {
 					return ErrInventoryChanged
 				}
 				return nil
@@ -152,7 +162,7 @@ func TestSSHActivationTargetOneShotGuardAndCancellation(t *testing.T) {
 			if (closeErr != nil) != (scenario == "close-error") || closes != 1 || l.identity() != "" || l.Close() != nil || closes != 1 || calls != before {
 				t.Fatal("close lost ownership or replayed")
 			}
-			if ok && (checks != 1 || guards != 4) {
+			if ok && (checks != 1 || guards != 5) {
 				t.Fatal("missing pre/post guards")
 			}
 		})

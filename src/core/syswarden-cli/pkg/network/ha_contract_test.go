@@ -188,6 +188,7 @@ func TestStrictHACABundleParserConsumesAllBytes_SW_HA_001(t *testing.T) {
 	decoded, _ := pem.Decode(certificateA)
 	if decoded == nil {
 		t.Fatal("test certificate did not decode")
+		return
 	}
 	validMulti := append(append([]byte("\n\t"), certificateA...), certificateB...)
 	if err := addStrictHACertificates(x509.NewCertPool(), validMulti); err != nil {

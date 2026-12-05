@@ -55,6 +55,21 @@ class OSINTTLSFixtureContractTest(unittest.TestCase):
             len([address for address in addresses if address != six_to_four]), 3
         )
 
+    def test_standard_mirrors_serve_only_the_standard_list(self) -> None:
+        mirrors = {
+            "raw.githubusercontent.com": "/duggytuxy/Data-Shield_IPv4_Blocklist/refs/heads/main/",
+            "gitlab.com": "/duggytuxy/Data-Shield-IPv4-Blocklist/-/raw/main/",
+            "cdn.jsdelivr.net": "/gh/duggytuxy/Data-Shield_IPv4_Blocklist@refs/heads/main/",
+            "bitbucket.org": "/duggytuxy/data-shield-ipv4-blocklist/raw/HEAD/",
+            "codeberg.org": "/duggytuxy21/Data-Shield_IPv4_Blocklist/raw/branch/main/",
+        }
+        for host, prefix in mirrors.items():
+            with self.subTest(host=host):
+                standard = prefix + "prod_data-shield_ipv4_blocklist.txt"
+                retired = prefix + "prod_critical_data-shield_ipv4_blocklist.txt"
+                self.assertEqual(FIXTURE.fixture_response(host, standard, "success"), (200, FIXTURE.DATA_SHIELD))
+                self.assertEqual(FIXTURE.fixture_response(host, retired, "success")[0], 404)
+
     def test_unknown_route_and_mode_fail_closed(self) -> None:
         self.assertEqual(
             FIXTURE.fixture_response("lists.blocklist.de", "/unknown", "success")[0],

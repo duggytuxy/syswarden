@@ -5,7 +5,7 @@ Status: inactive v5 read-model component for #224 and #315. It composes the
 The [fleet context](FLEET_CONTEXT.md) binds this inventory to the BunkerWeb
 inventory before exposing a consistent selection from both components.
 Stable remains v4.10.4. No dashboard, enrollment service, network scan, address
-geolocation or final v5.00.0 IVVQ acceptance is implemented by this helper.
+geolocation or final v5.00.0 IVV acceptance is implemented by this helper.
 
 ## One population and three explicit groups
 
@@ -117,4 +117,4 @@ local resources, not a deployed fleet or authenticated transport capacity test.
 
 The component performs no I/O or service changes. Authenticated ingestion,
 persistent history, field RBAC, live views, maps, exports, native lifecycle and
-final v5.00.0 IVVQ acceptance remain open.
+final v5.00.0 IVV acceptance remain open.

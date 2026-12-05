@@ -47,8 +47,8 @@ func validSSHRestoredReceiptName(name string) bool {
 }
 
 func (r sshRestoredRetirement) validate(uid int) (sshStateOwner, error) {
-	if r.Schema != 1 || !lowerDigest.MatchString(r.Instance) || !lowerDigest.MatchString(r.Transaction) ||
-		!lowerDigest.MatchString(r.Plan) || !lowerDigest.MatchString(r.Parser) || len(r.Files) < 8 || len(r.Files) > 13 {
+	if (r.Schema != 1 && r.Schema != 2 && r.Schema != 3) || !lowerDigest.MatchString(r.Instance) || !lowerDigest.MatchString(r.Transaction) ||
+		!lowerDigest.MatchString(r.Plan) || !lowerDigest.MatchString(r.Parser) || !validSSHRestoredFileCount(r.Schema, len(r.Files), sshRecoveryBindingCount(r.Files)) {
 		return sshStateOwner{}, ErrInventoryUnsafe
 	}
 	if err := r.Owner.validate(uid, 1); err != nil {
@@ -58,13 +58,23 @@ func (r sshRestoredRetirement) validate(uid int) (sshStateOwner, error) {
 		return sshStateOwner{}, ErrInventoryUnsafe
 	}
 	for name, digest := range r.Files {
-		if !restoredSSHRecordName(name) || !lowerDigest.MatchString(digest) {
+		if !restoredSSHRecordVersion(r.Schema, name) || !lowerDigest.MatchString(digest) {
 			return sshStateOwner{}, ErrInventoryUnsafe
 		}
 	}
 	required := []string{sshMarkerName, sshPreparedRecord, sshPublicationName(1, false), sshRollbackStartName}
 	for step := 1; step <= 2; step++ {
 		required = append(required, sshRollbackName(step, false), sshRollbackName(step, true))
+	}
+	if r.Schema == 2 {
+		required = requiredSSHRuntimeRetirementRecords()
+	}
+	if r.Schema == 3 {
+		var err error
+		required, err = requiredSSHGenerationRetirementRecords(r.Files)
+		if err != nil {
+			return sshStateOwner{}, err
+		}
 	}
 	for _, name := range required {
 		if !lowerDigest.MatchString(r.Files[name]) {
@@ -95,18 +105,32 @@ func decodeSSHRestoredRetirement(data []byte, uid int) (sshRestoredRetirement, e
 }
 
 func restoredSSHRecordName(name string) bool {
-	return name == sshMarkerName || (sshRecordName(name) && name != sshPreparationAbortName && name != sshActivationIntentName)
+	if _, _, ok := parseSSHRestorationGenerationName(name); ok {
+		return false
+	}
+	// Generic journal publication names do not grant file-only retirement
+	// authority for the separately approved restoration access exchange.
+	return name == sshMarkerName || (sshRecordName(name) && name != sshBootWitnessName && name != sshBootTargetName && name != sshLegacyResumeName && name != sshPreparationAbortName && name != sshActivationIntentName &&
+		name != sshRestorationAcceptedName && name != sshActivationAcceptedName && name != sshRestoredAccessIssuanceName && name != sshRestoredAccessEvidenceName && name != sshRuntimeRecoveryObservationName && name != sshActivationObservationName)
 }
 
 func observeSSHRestoredFiles(directory *os.File, uid int) (map[string]string, sshPreparation, error) {
-	names, err := sshDirectoryNames(directory, 13)
+	names, err := sshDirectoryNames(directory, 26+4*maxSSHRestorationGenerations)
 	if err != nil || len(names) < 8 {
 		return nil, sshPreparation{}, errors.Join(ErrInventoryUnsafe, err)
+	}
+	membership := map[string]string{}
+	for _, name := range names {
+		membership[name] = "present"
+	}
+	schema := sshRestorationRetirementSchema(membership)
+	if !validSSHRestoredFileCount(schema, len(names), sshRecoveryBindingCount(membership)) {
+		return nil, sshPreparation{}, ErrInventoryUnsafe
 	}
 	hashes := make(map[string]string)
 	var prepared sshPreparation
 	for _, name := range names {
-		if !restoredSSHRecordName(name) {
+		if !restoredSSHRecordVersion(schema, name) {
 			return nil, prepared, ErrInventoryUnsafe
 		}
 		image, err := readSSHPrivateChild(directory, name, uid, maxSSHJournalBytes)
@@ -128,9 +152,11 @@ func observeSSHRestoredFiles(directory *os.File, uid int) (map[string]string, ss
 // an original directory during either rename. It cannot authorize publication,
 // rollback or new records, even while the directory still has its active name.
 type sshRetainedJournal struct {
-	parent    *os.File
-	record    sshRestoredRetirement
-	completed bool
+	// A relocation guard is private, read-only custody for verified removal backups.
+	relocation func() error
+	parent     *os.File
+	record     sshRestoredRetirement
+	completed  bool
 }
 
 func (retained *sshRetainedJournal) recheck(journal *sshJournal) error {
@@ -141,6 +167,9 @@ func (retained *sshRetainedJournal) recheck(journal *sshJournal) error {
 	actual, err := sshDirectoryImage(journal.directory, journal.uid)
 	if err != nil || !reflect.DeepEqual(actual, owner.Directory) {
 		return errors.Join(ErrInventoryChanged, err)
+	}
+	if retained.relocation != nil {
+		return retained.relocation()
 	}
 	if err := recheckSSHStateParent(journal.root, retained.parent, journal.uid, owner.Parent); err != nil {
 		return err
@@ -229,6 +258,9 @@ func sshRestoredPhase(parent *os.File, r sshRestoredRetirement, uid int) (int, e
 
 // Rebuild and verify every transition, not just the final completion filename.
 func inspectSSHRestoredHistory(journal *sshJournal) (migrationPlan, sshStoredInventory, error) {
+	if journal != nil && journal.retained != nil && (journal.retained.record.Schema == 2 || journal.retained.record.Schema == 3) {
+		return inspectSSHRuntimeRestoredHistory(journal)
+	}
 	prepared, err := journal.read()
 	if err != nil {
 		return migrationPlan{}, sshStoredInventory{}, err
@@ -406,11 +438,22 @@ func retireSSHRestoredTransaction(ctx context.Context, root *os.File, uid int, i
 			return err
 		}
 		r.Files, r.Transaction = hashes, prepared.Transaction
+		r.Schema = sshRestorationRetirementSchema(hashes)
 	}
-	return finishSSHRestoredRetirement(ctx, root, parent, directory, uid, r, fresh, run, parserCheck, ops)
+	return finishSSHRestoredRetirement(ctx, root, parent, directory, uid, r, fresh, run, parserCheck, ops, "")
 }
 
-func finishSSHRestoredRetirement(ctx context.Context, root, parent, directory *os.File, uid int, r sshRestoredRetirement, fresh bool, run sshParserRun, parserCheck func() error, ops sshProvisionOps) error {
+func matchesSSHRetirementInventory(current, expected sshStoredInventory, approvedGeneration string) bool {
+	if approvedGeneration != "" {
+		if !lowerDigest.MatchString(approvedGeneration) || expected.SelectionGeneration != "" || current.SelectionGeneration != approvedGeneration {
+			return false
+		}
+		current.SelectionGeneration = ""
+	}
+	return reflect.DeepEqual(current, expected)
+}
+
+func finishSSHRestoredRetirement(ctx context.Context, root, parent, directory *os.File, uid int, r sshRestoredRetirement, fresh bool, run sshParserRun, parserCheck func() error, ops sshProvisionOps, approvedGeneration string) error {
 	owner, err := r.validate(uid)
 	if err != nil {
 		return err
@@ -439,7 +482,7 @@ func finishSSHRestoredRetirement(ctx context.Context, root, parent, directory *o
 			return err
 		}
 		current, err := collectSSHRollback(root, uid, r.Transaction)
-		if err != nil || !reflect.DeepEqual(current, expected) {
+		if err != nil || !matchesSSHRetirementInventory(current, expected, approvedGeneration) {
 			return errors.Join(ErrInventoryChanged, err)
 		}
 		return checkSSHRetainedCandidates(root, uid, r.Transaction, expected)

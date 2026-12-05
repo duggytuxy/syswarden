@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build candidate-bound SysWarden performance campaign evidence."""
+"""Build candidate-bound SYSwarden performance campaign evidence."""
 
 from __future__ import annotations
 

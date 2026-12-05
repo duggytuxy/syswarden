@@ -1,6 +1,6 @@
 # Native package public keys
 
-This directory is the only accepted distribution root for reviewed SysWarden
+This directory is the only accepted distribution root for reviewed SYSwarden
 native package public keys. It must never contain a private key, passphrase,
 revocation secret or recovery secret.
 

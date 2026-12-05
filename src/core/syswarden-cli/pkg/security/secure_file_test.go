@@ -101,6 +101,9 @@ func TestRewriteSecurityFileFailurePreservesOldContentAndRemovesStagingFile(t *t
 	if err := root.WriteFile("config", []byte("old-content\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
+	if err := root.Chmod("config", 0640); err != nil {
+		t.Fatal(err)
+	}
 	target := securityFileTarget{directory: directory, name: "config"}
 	before, err := root.Lstat(target.name)
 	if err != nil {

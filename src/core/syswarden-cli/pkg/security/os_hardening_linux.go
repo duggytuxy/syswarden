@@ -17,7 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// RsyslogAntiForgingPolicy is the byte-exact SysWarden-owned logging policy
+// RsyslogAntiForgingPolicy is the byte-exact SYSwarden-owned logging policy
 // shared by hardening setup and attributed package removal.
 const RsyslogAntiForgingPolicy = "# --- SYSWARDEN: Anti Log Forging & CRLF Mitigation ---\n" +
 	"$EscapeControlCharactersOnReceive on\n" +

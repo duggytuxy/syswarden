@@ -11,7 +11,7 @@ import (
 
 var auditCmd = &cobra.Command{
 	Use:   "audit",
-	Short: "Run a local SYSWARDEN operational diagnostic",
+	Short: "Run a local SYSwarden operational diagnostic",
 	Long:  "Checks selected local services, files, firewall state, and configuration. Its output is not a compliance certification.",
 	Run: func(cmd *cobra.Command, args []string) {
 		system.RunAudit()

@@ -468,7 +468,7 @@ class PerformanceGateTests(unittest.TestCase):
 
                 for label, mutation in (
                     (
-                        "legacy standard-only verdict",
+                        "truncated native profile set",
                         lambda item: item.update(
                             profile_count=3,
                             raw_evidence_count=87,
@@ -476,19 +476,20 @@ class PerformanceGateTests(unittest.TestCase):
                         ),
                     ),
                     (
-                        "missing package-owned profile",
+                        "missing required profile",
                         lambda item: item["profiles"].pop(),
                     ),
                     (
                         "duplicate profile",
-                        lambda item: item["profiles"][3]["host"].update(
+                        lambda item: next(row for row in item["profiles"]
+                                          if row["host"]["profile_id"] == "APK-324")["host"].update(
                             profile_id="RPM-A9"
                         ),
                     ),
                     (
                         "unknown profile",
                         lambda item: item["profiles"][2]["host"].update(
-                            profile_id="RPM-A9-PACKAGE-OWNED"
+                            profile_id="RPM-UNREVIEWED"
                         ),
                     ),
                     (

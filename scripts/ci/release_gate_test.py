@@ -299,9 +299,12 @@ class ReleaseGateTests(unittest.TestCase):
                 archive.addfile(info, io.BytesIO(payload))
         return directory
 
-    def make_sbom(self) -> Path:
+    def make_sbom(self, *, for_tag: str | None = None) -> Path:
         directory = self.root / "sbom"
         directory.mkdir()
+        names = set(release_gate.EXPECTED_SBOM_APPLICATIONS)
+        if for_tag is not None and not release_gate.release_sbom_requires_gosec(for_tag):
+            names.remove(release_gate.SBOM_GOSEC_MODULE)
         (directory / release_gate.SBOM_NAME).write_text(
             json.dumps(
                 {
@@ -310,7 +313,7 @@ class ReleaseGateTests(unittest.TestCase):
                     "creationInfo": {"creators": ["Tool: trivy-0.70.0"]},
                     "packages": [
                         {"name": name, "primaryPackagePurpose": "APPLICATION"}
-                        for name in sorted(release_gate.EXPECTED_SBOM_APPLICATIONS)
+                        for name in sorted(names)
                     ],
                 }
             ),
@@ -346,7 +349,7 @@ class ReleaseGateTests(unittest.TestCase):
                 "tag": self.tag,
                 "packages": self.make_packages(),
                 "bundle": self.make_bundle(),
-                "sbom": self.make_sbom(),
+                "sbom": self.make_sbom(for_tag=self.tag),
                 "compliance": self.make_compliance(),
                 "output": output,
                 "notes_output": notes,
@@ -556,7 +559,7 @@ class ReleaseGateTests(unittest.TestCase):
                 "tag": self.tag,
                 "packages": self.make_packages(),
                 "bundle": self.make_bundle(),
-                "sbom": self.make_sbom(),
+                "sbom": self.make_sbom(for_tag=self.tag),
                 "compliance": self.make_compliance(),
                 "output": self.root / "output",
                 "notes_output": self.root / "release_notes.md",
@@ -584,7 +587,7 @@ class ReleaseGateTests(unittest.TestCase):
                 "tag": self.tag,
                 "packages": self.make_packages(),
                 "bundle": self.make_bundle(),
-                "sbom": self.make_sbom(),
+                "sbom": self.make_sbom(for_tag=self.tag),
                 "compliance": self.make_compliance(),
                 "output": output,
                 "notes_output": self.root / "release_notes.md",
@@ -864,6 +867,50 @@ class ReleaseGateTests(unittest.TestCase):
         )
         with self.assertRaises(release_gate.ReleaseGateError):
             release_gate.validate_sbom(sbom)
+
+    def test_sbom_checks_exact_product_and_tool_inventory(self) -> None:
+        sbom = self.make_sbom() / release_gate.SBOM_NAME
+        document = json.loads(sbom.read_bytes())
+        product = {f"src/core/syswarden-{role}/go.mod" for role in ("cli", "core", "tui")}
+        tools = {"scripts/versionctl/go.mod", "scripts/gosecscan/go.mod"}
+        self.assertEqual({r["name"] for r in document["packages"]}, product | tools)
+        original = document["packages"]
+        by_name = {r["name"]: r for r in original}
+        for name in sorted(product | tools):
+            with self.subTest(missing=name):
+                document["packages"] = [r for r in original if r["name"] != name]
+                sbom.write_text(json.dumps(document), encoding="utf-8")
+                with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
+                    release_gate.validate_sbom(sbom)
+        for added in (by_name["scripts/gosecscan/go.mod"], {"name": "other/go.mod", "primaryPackagePurpose": "APPLICATION"}):
+            with self.subTest(extra=added["name"]):
+                document["packages"] = [*original, added]
+                sbom.write_text(json.dumps(document), encoding="utf-8")
+                with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
+                    release_gate.validate_sbom(sbom)
+        document["packages"] = [
+            dict(r, primaryPackagePurpose="LIBRARY") if r["name"] == "scripts/gosecscan/go.mod" else r for r in original
+        ]
+        sbom.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
+            release_gate.validate_sbom(sbom)
+
+    def test_sbom_keeps_historical_release_inventory_exact(self) -> None:
+        sbom = self.make_sbom(for_tag="v4.10.4") / release_gate.SBOM_NAME
+        original = sbom.read_bytes()
+        document = json.loads(original)
+        self.assertEqual(len(document["packages"]), 4)
+        self.assertFalse(release_gate.release_sbom_requires_gosec("v4.10.4"))
+        self.assertTrue(release_gate.release_sbom_requires_gosec("v4.10.5"))
+        self.assertTrue(release_gate.release_sbom_requires_gosec("v5.00.0"))
+        release_gate.validate_sbom(sbom, includes_gosec=False)
+        self.assertEqual(sbom.read_bytes(), original)
+        with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
+            release_gate.validate_sbom(sbom)
+        document["packages"].append({"name": "scripts/gosecscan/go.mod", "primaryPackagePurpose": "APPLICATION"})
+        sbom.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
+            release_gate.validate_sbom(sbom, includes_gosec=False)
 
     def test_sbom_rejects_partial_or_wrong_tool_inventory(self) -> None:
         sbom = self.make_sbom() / release_gate.SBOM_NAME

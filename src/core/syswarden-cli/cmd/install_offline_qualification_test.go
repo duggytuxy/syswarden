@@ -115,6 +115,22 @@ func TestOfflineQualificationPackageStageFailsClosedOnDependencyAttestation(t *t
 	}
 }
 
+func loadNoListsInstallFixture(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "config")
+	if err := config.EnsureDefaults(root); err != nil {
+		t.Fatal(err)
+	}
+	module := "[network.blocklists]\nselector_version = 2\nlist_choice = '3'\n"
+	if err := os.WriteFile(filepath.Join(root, "modules", "99-user.toml"), []byte(module), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.ParseConfig(root); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func TestOfflineQualificationInstallAttestsFeedsWithoutNetworkCalls(t *testing.T) {
 	rejectInstallNetworkProbes(t)
 	previousConfig := config.GlobalConfig
@@ -127,19 +143,20 @@ func TestOfflineQualificationInstallAttestsFeedsWithoutNetworkCalls(t *testing.T
 	})
 	t.Setenv("SYSWARDEN_OFFLINE_QUALIFICATION", "1")
 	t.Setenv("SYSWARDEN_PKG_INSTALL", "1")
-	config.GlobalConfig = &config.Config{ListChoice: "4", GeoCodes: "be", GeoAllowed: "fr"}
-	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool) error {
+	loadNoListsInstallFixture(t)
+	config.GlobalConfig.GeoCodes, config.GlobalConfig.GeoAllowed = "be", "fr"
+	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error {
 		t.Fatal("offline qualification invoked the feed downloader")
 		return nil
 	}
 	attestCalls := 0
 	attestOfflineQualificationFeedsForInstall = func(
 		mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, geoAllowed string,
-		lanMode bool,
+		lanMode, osintEnabled bool,
 	) error {
 		attestCalls++
-		if mirrorURL != "https://codeberg.org/" || customURLIPv6 != "" || customHash != "" ||
-			customHashIPv6 != "" || listChoice != "4" || geoCodes != "be" || geoAllowed != "fr" || lanMode {
+		if mirrorURL != "" || customURLIPv6 != "" || customHash != "" ||
+			customHashIPv6 != "" || listChoice != "3" || geoCodes != "be" || geoAllowed != "fr" || lanMode {
 			return fmt.Errorf("unexpected offline feed selection")
 		}
 		return nil
@@ -165,16 +182,16 @@ func TestOrdinaryPackageInstallDownloadsFeedsWithoutHomepageProbe(t *testing.T) 
 	})
 	t.Setenv("SYSWARDEN_OFFLINE_QUALIFICATION", "")
 	t.Setenv("SYSWARDEN_PKG_INSTALL", "1")
-	config.GlobalConfig = &config.Config{ListChoice: "4"}
+	loadNoListsInstallFixture(t)
 	downloadCalls := 0
-	downloadFeedsForInstall = func(mirror string, _ string, _ string, _ string, choice string, _ string, _ string, _ string, _ string, _ bool, _ bool) error {
+	downloadFeedsForInstall = func(mirror string, _ string, _ string, _ string, choice string, _ string, _ string, _ string, _ string, _ bool, _ bool, _ bool) error {
 		downloadCalls++
-		if mirror != "https://codeberg.org/" || choice != "4" {
+		if mirror != "" || choice != "3" {
 			t.Fatalf("feed selection changed: mirror=%q choice=%q", mirror, choice)
 		}
 		return nil
 	}
-	attestOfflineQualificationFeedsForInstall = func(string, string, string, string, string, string, string, bool) error {
+	attestOfflineQualificationFeedsForInstall = func(string, string, string, string, string, string, string, bool, bool) error {
 		t.Fatal("ordinary package install entered the offline qualification path")
 		return nil
 	}
@@ -185,7 +202,7 @@ func TestOrdinaryPackageInstallDownloadsFeedsWithoutHomepageProbe(t *testing.T) 
 	if downloadCalls != 1 {
 		t.Fatalf("ordinary path downloads=%d, want 1", downloadCalls)
 	}
-	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool) error {
+	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error {
 		return errors.New("feed mirror quorum unavailable")
 	}
 	if err := prepareNetworkIntelligenceForInstall(); err == nil || !strings.Contains(err.Error(), "feed mirror quorum unavailable") {
@@ -247,5 +264,44 @@ func TestProductionInstallRetainsWebhookAndWireGuardSetup(t *testing.T) {
 	}
 	if webhookCalls != 1 || wireGuardCalls != 1 {
 		t.Fatalf("production webhook calls=%d WireGuard calls=%d, want 1 each", webhookCalls, wireGuardCalls)
+	}
+}
+
+func TestRetiredCriticalLoadStopsInstallAndRefreshBeforeFeedMutation(t *testing.T) {
+	rejectInstallNetworkProbes(t)
+	root := loadNoListsInstallFixture(t)
+	accepted := config.GlobalConfig
+	legacy := filepath.Join(t.TempDir(), "syswarden-auto.conf")
+	if err := os.WriteFile(legacy, []byte("SYSWARDEN_LIST_CHOICE=2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = config.ParseConfig(root) })
+	if err := config.ParseConfig(legacy); !errors.Is(err, config.ErrRetiredCriticalList) {
+		t.Fatalf("historical Critical was not refused: %v", err)
+	}
+	if config.GlobalConfig != accepted {
+		t.Fatal("a failed replacement overwrote the previous configuration")
+	}
+	previousDownload, previousAttest := downloadFeedsForInstall, attestOfflineQualificationFeedsForInstall
+	t.Cleanup(func() {
+		downloadFeedsForInstall, attestOfflineQualificationFeedsForInstall = previousDownload, previousAttest
+	})
+	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error {
+		t.Fatal("invalid load reached the online downloader")
+		return nil
+	}
+	attestOfflineQualificationFeedsForInstall = func(string, string, string, string, string, string, string, bool, bool) error {
+		t.Fatal("invalid load reached offline cache handling")
+		return nil
+	}
+	for _, offline := range []string{"", "1"} {
+		t.Setenv("SYSWARDEN_OFFLINE_QUALIFICATION", offline)
+		t.Setenv("SYSWARDEN_PKG_INSTALL", "1")
+		if err := prepareNetworkIntelligenceForInstall(); err == nil || !strings.Contains(err.Error(), "Critical Data-Shield") {
+			t.Fatalf("failed selection reached install: %v", err)
+		}
+	}
+	if err := updateFeedsCmd.RunE(updateFeedsCmd, nil); err == nil || !strings.Contains(err.Error(), "Critical Data-Shield") {
+		t.Fatalf("failed selection reached explicit or scheduled refresh: %v", err)
 	}
 }

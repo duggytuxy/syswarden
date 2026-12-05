@@ -5,6 +5,7 @@ package firewall
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -151,6 +152,25 @@ func TestNFTPersistenceLoaderBindsCommandsAndEveryUnitFile(t *testing.T) {
 				t.Fatal("changed loader evidence was not rejected", err)
 			}
 		})
+	}
+}
+
+func TestNFTPersistenceLoaderDistinguishesObservationFailureFromEffectiveChange(t *testing.T) {
+	_, inspection := fixtureNFTPersistenceLoaderInspection(t)
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := inspection.verify(expired); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired loader observation lost its cause: %v", err)
+	}
+	previous := bytes.ReplaceAll(fixtureNFTPersistenceLoaderStatus(), []byte("ActiveState=active"), []byte("ActiveState=inactive"))
+	previous = bytes.ReplaceAll(previous, []byte("SubState=exited"), []byte("SubState=dead"))
+	status, err := decodeNFTPersistenceLoaderStatus(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspection.status = status
+	if err := inspection.verify(context.Background()); err == nil || !strings.Contains(err.Error(), "effective properties changed") {
+		t.Fatalf("valid but different loader state escaped reattestation: %v", err)
 	}
 }
 

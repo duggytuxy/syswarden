@@ -248,7 +248,7 @@ func (w *WAAPEngine) tailFile(ctx context.Context, path string) {
 		}
 	}()
 
-	log.Printf("[WAAP Engine] Actively tailing %s", path)
+	log.Printf("[WAAP Engine] Tailing %s; detection effects require its explicit original-producer grant", path)
 
 	for {
 		text, err := follower.Next(ctx)
@@ -259,6 +259,11 @@ func (w *WAAPEngine) tailFile(ctx context.Context, path string) {
 			return
 		}
 
+		// Unattributed input cannot poison thresholds or deduplication, mutate
+		// firewall state, or reach webhook/AbuseIPDB reporting.
+		if !follower.lastRecordTrusted {
+			continue
+		}
 		w.processLogLine(text)
 	}
 }

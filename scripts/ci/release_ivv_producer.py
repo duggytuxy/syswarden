@@ -11,36 +11,32 @@ import stat
 import zipfile
 
 try:
-    from scripts.ci import release_ivv_current as current
-    from scripts.ci import current_candidate_update_verify as updater
+    from scripts.ci import release_ivv_common as frozen
     from scripts.ci import release_ivv_native_signatures as native_signatures
     from scripts.ci import release_ivv_support as support
     from scripts.ci import release_ivv_profile as profiles
 except ModuleNotFoundError:
-    import release_ivv_current as current
-    import current_candidate_update_verify as updater
+    import release_ivv_common as frozen
     import release_ivv_native_signatures as native_signatures
     import release_ivv_support as support
     import release_ivv_profile as profiles
 
-frozen = current.frozen
-require, equal = current.require, current.equal
+require, equal = frozen.require, frozen.equal
 REPOSITORY = 'duggytuxy/syswarden'
 OWNER_ID = 61513268
 REPOSITORY_ID = 1153695079
-WORKFLOW = '.github/workflows/release-ivv.yml'
 REPORT = 'RELEASE_IVV.json'
 ENVIRONMENT = 'syswarden-release-qualification'
 CI_WORKFLOWS = ('auto-versioning.yml', 'package.yml', 'security-audit.yml', 'compliance.yml', 'scorecard.yml')
 
 
 def api(repository: Path, path: str, *args: str) -> dict:
-    wire = updater.original.command(['gh', 'api', '--method', 'GET',
+    wire = frozen.command(['gh', 'api', '--method', 'GET',
                                      'repos/' + REPOSITORY + '/' + path, *args], repository)
     return frozen.strict_json(wire)
 
 
-def verify_context(event: dict, publication: str, workflow: str = WORKFLOW) -> dict:
+def verify_context(event: dict, publication: str, workflow: str) -> dict:
     require(type(publication) is str and frozen.SHA.fullmatch(publication), 'exact publication commit required')
     expected = dict(GITHUB_REPOSITORY=REPOSITORY, GITHUB_REPOSITORY_ID=str(REPOSITORY_ID),
         GITHUB_REPOSITORY_OWNER='duggytuxy', GITHUB_REPOSITORY_OWNER_ID=str(OWNER_ID),
@@ -95,7 +91,7 @@ def check_run(row: dict, sha: str, path: str, event='push', branch='main') -> di
                                     'status', 'conclusion', 'run_attempt')}
 
 
-def ci_verification(repository: Path, publication: str, current=current) -> dict:
+def ci_verification(repository: Path, publication: str, current) -> dict:
     product = []
     for expected in current.load_plan()['product_ci']:
         row = api(repository, 'actions/runs/' + str(expected['run_id']))
@@ -126,7 +122,7 @@ def file_snapshot(root: Path) -> dict[str, bytes]:
     return files
 
 
-def check_native_archive(archive: Path, native: Path, current=current) -> None:
+def check_native_archive(archive: Path, native: Path, current) -> None:
     require(archive.is_absolute() and archive == archive.resolve(strict=True), 'unsafe native archive')
     wire = frozen.bundle.regular_bytes(archive, 128 * 1024 * 1024, 'original native archive')
     equal('sha256:' + frozen.digest(wire), current.load_plan()['product_native_signing']['artifact_digest'],
@@ -156,7 +152,7 @@ def check_inventory(files: dict[str, bytes]) -> list[dict]:
 
 
 def acceptance_checks(input_result: dict, signatures: dict, update: dict,
-                      current=current, updater=updater) -> list[dict]:
+                      current, updater) -> list[dict]:
     """Admission is scoped IVV, never a replacement historical native verdict."""
     plan = current.load_plan()
     equal(input_result['product_candidate'], current.PRODUCT, 'input candidate differs')
@@ -165,7 +161,8 @@ def acceptance_checks(input_result: dict, signatures: dict, update: dict,
           'required native observation absent')
     require(all(r['original_bytes_verified'] is True and r['admitted_as_current_native_pass'] is False
                 for r in input_result['reviewed_observations']), 'historical verdict was transferred')
-    require(signatures['four_native_signatures_verified'] is True and signatures['purpose'] == 'publishing'
+    _, verified, _ = native_signatures.receipt_contract(plan['release'])
+    require(signatures[verified] is True and signatures['purpose'] == 'publishing'
             and signatures['product_candidate'] == current.PRODUCT, 'native signatures are not reverified')
     require(update['product_candidate'] == current.PRODUCT and update['producer_run_id'] == updater.RUN
             and update['status'] == 'current-candidate-manifest-cryptographically-verified'
@@ -186,7 +183,7 @@ def acceptance_checks(input_result: dict, signatures: dict, update: dict,
 
 def produce(repository: Path, publication: str, private: Path, native: Path,
             native_archive: Path, update_root: Path, update_archive: Path, work: Path,
-            *, current=current, updater=updater, workflow: str = WORKFLOW) -> dict:
+            *, current, updater, workflow: str) -> dict:
     context = verify_context(dict(os.environ), publication, workflow)
     source = current.source_binding(repository, publication)
     environment = api(repository, 'environments/' + ENVIRONMENT)
@@ -206,7 +203,7 @@ def produce(repository: Path, publication: str, private: Path, native: Path,
     public = work / 'public'; public.mkdir(mode=0o700)
     native_files = file_snapshot(native)
     copy_files(native_files, public / 'native-signing')
-    snapshot = getattr(updater, 'snapshot', updater.original.snapshot)
+    snapshot = updater.snapshot if hasattr(updater, 'snapshot') else updater.original.snapshot
     updater_files = snapshot(update_root)
     # These are public package/provenance files, never the private native captures.
     copy_files(updater_files, public / 'updater')
@@ -219,7 +216,8 @@ def produce(repository: Path, publication: str, private: Path, native: Path,
     equal(ci_verification(repository, publication, current), ci, 'required CI changed during verification')
     verify_environment(api(repository, 'environments/' + ENVIRONMENT),
                        api(repository, 'environments/' + ENVIRONMENT + '/deployment-branch-policies', '-f', 'per_page=100'))
-    report = dict(schema='syswarden-protected-intermediate-ivv/v1',
+    schema, _, _ = native_signatures.receipt_contract(current.load_plan()['release'])
+    report = dict(schema='syswarden-protected-intermediate-ivv/' + schema,
         status='ivv-accepted-for-release', release=current.load_plan()['release'], required_assurance='IVV',
         accepted_at=datetime.now(timezone.utc).isoformat(), context=context, source_binding=source,
         plan_sha256=current.PLAN_SHA256, input_verification=inputs,
@@ -241,7 +239,7 @@ def main() -> int:
                  'candidate-bundle', 'candidate-archive', 'work'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--publication-sha', required=True)
-    parser.add_argument('--release', choices=tuple(profiles.REVIEWED), default='v4.10.0')
+    parser.add_argument('--release', required=True)
     args = parser.parse_args()
     try:
         profile = profiles.load(args.release)

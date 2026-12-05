@@ -1,6 +1,6 @@
 # Security Policy
 
-Cyber security is central to SysWarden and to its maintainer.
+Cyber security is central to SYSwarden and to its maintainer.
 
 ## Supported Versions
 
@@ -12,6 +12,6 @@ If you discover any issue regarding security, please disclose the information re
 
 ## Release Readiness
 
-- [SysWarden v4.03.3 Public Release Readiness Report](docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md)
+- [SYSwarden v4.03.3 Public Release Readiness Report](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/reports/PUBLIC_RELEASE_READINESS_REPORT_v4.03.3.md)
 
 Please note that I do not currently offer a bug bounty program.

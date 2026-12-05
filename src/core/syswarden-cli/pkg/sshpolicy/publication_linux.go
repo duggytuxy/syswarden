@@ -75,6 +75,10 @@ func (journal *sshJournal) readPublication(step int, done bool, prepared sshPrep
 }
 
 func (journal *sshJournal) readSSHPhase(name string, step int, done bool, prepared sshPreparation, digest string) (sshPublicationRecord, error) {
+	return journal.readSSHPhaseWithSelection(name, step, done, prepared, digest, prepared.SelectionGeneration)
+}
+
+func (journal *sshJournal) readSSHPhaseWithSelection(name string, step int, done bool, prepared sshPreparation, digest, selection string) (sshPublicationRecord, error) {
 	data, err := journal.readRecord(name)
 	if err != nil {
 		return sshPublicationRecord{}, err
@@ -85,7 +89,8 @@ func (journal *sshJournal) readSSHPhase(name string, step int, done bool, prepar
 	}
 	canonical, err := json.Marshal(record)
 	if err != nil || !bytes.Equal(data, canonical) || record.Schema != 1 || record.Step != step ||
-		record.Transaction != prepared.Transaction || record.Prepared != digest || (record.After != nil) != done {
+		record.Transaction != prepared.Transaction || record.Prepared != digest || (record.After != nil) != done ||
+		record.Before.SelectionGeneration != selection || record.After != nil && record.After.SelectionGeneration != selection {
 		return sshPublicationRecord{}, ErrInventoryUnsafe
 	}
 	if err := record.Before.validate(); err != nil {
@@ -113,7 +118,8 @@ func publishSSHConfiguration(ctx context.Context, journal *sshJournal, plan migr
 	if err != nil {
 		return err
 	}
-	if record.PlanSHA256 != plan.summary.PlanSHA256 || record.PlanSHA256 != planDigest(plan) ||
+	if record.Schema != 2 || record.SelectionGeneration != plan.inventory.selectionGeneration ||
+		record.PlanSHA256 != plan.summary.PlanSHA256 || record.PlanSHA256 != planDigest(plan) ||
 		plan.intent.Owner != "syswarden" || !bytes.Equal(record.MainAfter.Data, plan.main) ||
 		!bytes.Equal(record.DropIn.Data, plan.candidate.Bytes()) ||
 		!matchesSSHRecovery(storeSSHInventory(plan.inventory), MainPath, record.MainBefore) ||

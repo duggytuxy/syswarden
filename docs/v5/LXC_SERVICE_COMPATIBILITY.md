@@ -2,7 +2,7 @@
 
 Status: development correction for [issue #384](https://github.com/duggytuxy/syswarden/issues/384).
 The published baseline remains v4.10.4. Component evidence does not establish
-native LXC support or final v5.00.0 IVVQ acceptance.
+native LXC support or final v5.00.0 IVV acceptance.
 
 ## Why an active scheduler can be rejected
 
@@ -46,7 +46,7 @@ remain refusals. Cron executable and package checks are not bypassed.
 ## Isolation and lifecycle
 
 The upstream profile relaxes several service-level restrictions to accommodate
-the container runtime. SysWarden does not write, install, modify or delete this
+the container runtime. SYSwarden does not write, install, modify or delete this
 shared file and does not claim host-equivalent service hardening. Container host
 policy, network namespace isolation, netfilter capabilities, kernel support and
 other product features require separate native assessment. Do not grant broad

@@ -1,4 +1,4 @@
-# SysWarden visual assets
+# SYSwarden visual assets
 
 The repository and syswarden.io share a graphite, teal and pale neutral identity.
 Keep content readable on both light and dark publication surfaces.
@@ -26,3 +26,14 @@ Keep release version numbers out of decorative assets. Put version status in
 accessible text alongside the image so stable releases, source candidates and
 future plans stay distinct. Do not add remote resources, scripts or tracking to
 published SVGs.
+
+## Display name and compatibility
+
+Use **SYSwarden** for maintained prose, logos, diagrams, titles and user-facing
+output. Keep the existing shield, palette and visual identity.
+
+The executable and package names, URLs, configuration keys, environment prefix,
+Go identifiers and protocol headers keep their established spelling. Exact
+historical ownership templates, signed material, workflow identifiers, frozen
+reports and deliberate test inputs also retain their original bytes. Their
+spelling is compatibility data, not a current display-name recommendation.

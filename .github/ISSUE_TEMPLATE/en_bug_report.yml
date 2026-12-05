@@ -1,4 +1,4 @@
-name: 🐞 Bug Report (SysWarden)
+name: 🐞 Bug Report (SYSwarden)
 description: Report errors, crashes, or unexpected behavior of the script.
 title: "[BUG] "
 labels: ["bug", "triage"]
@@ -8,9 +8,10 @@ body:
     attributes:
       value: |
         Thank you for taking the time to report an issue!
-        To help us fix SysWarden quickly, please fill out this form as accurately as possible.
+        To help us fix SYSwarden quickly, please fill out this form as accurately as possible.
         
-        ⚠️ **Important:** Please ensure you **mask your public IP** and **AbuseIPDB API key** in any logs before posting.
+        This is a public form. Keep raw logs, host identifiers, network addresses,
+        configuration files and credentials private.
 
   - type: checkboxes
     id: prerequisites
@@ -68,22 +69,16 @@ body:
     attributes:
       label: Problem Description
       description: What is happening? What was the expected behavior vs. the actual behavior?
-      placeholder: "I ran the installation, everything looked fine, but Fail2ban does not seem to start..."
+      placeholder: "After approving Standard Data-Shield, the manual refresh reported that it could not verify the feed."
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: Installation Logs & Errors
-      description: |
-        Please paste the last lines of the `/var/log/syswarden-install.log` file or your terminal output here.
-        Use code blocks (```) for readability.
-      render: shell
-      placeholder: |
-        Example:
-        [ERROR] Failed to download blocklist.
-        [INFO] Reverting changes...
+      label: Error Summary
+      description: Identify the operation and summarize its outcome in your own words.
+      placeholder: "The refresh stopped because the configured mirrors did not agree."
     validations:
       required: true
 
@@ -91,20 +86,19 @@ body:
     id: service_status
     attributes:
       label: Service Status (Optional)
-      description: If the issue concerns Fail2ban or the Reporter, paste the output of `systemctl status fail2ban` or `syswarden-reporter` here.
-      render: shell
+      description: If a SysWarden service was involved, give its name and whether it was active, inactive or failed.
 
   - type: dropdown
     id: install_mode
     attributes:
-      label: Installation Mode
-      description: Which blocklist option did you choose?
+      label: Threat List Selection
+      description: Select the named option used by your installation. The numbers below apply to the v5 selector. For an older selection, describe it in the problem description.
       options:
-        - 1) Standard List (~85k IPs)
-        - 2) Critical List (~100k IPs)
-        - 3) Custom List
+        - 1) Standard Data-Shield
+        - 2) Custom feeds
+        - 3) No lists
     validations:
-      required: true
+      required: false
 
   - type: input
     id: ssh_port

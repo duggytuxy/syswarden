@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"strings"
 	"syscall"
-	"time"
 )
 
 type nftRemovalEpoch struct {
@@ -264,14 +263,17 @@ func retireNFTCurrentRuntimeUsing(ctx context.Context, host nftPersistenceFilesy
 	if guard == nil || runner == nil || newFence == nil || reviewed != plan.sha256 || plan.binding.Current == nil || !validLegacyRetirementOperations(func() error { return nil }, ops) {
 		return fmt.Errorf("current runtime retirement lacks exact reviewed evidence and complete guards")
 	}
-	check := func() error {
+	checkInputs := func(ctx context.Context) error {
 		if err := verifyNFTOperatorRemovalBinding(ctx, plan.binding.Current); err != nil {
 			return err
 		}
 		if err := history.verify(); err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		return ctx.Err()
+	}
+	check := func() error {
+		if err := checkInputs(ctx); err != nil {
 			return err
 		}
 		if err := guard(plan.binding.Origins, plan.binding.Producers); err != nil {
@@ -327,8 +329,12 @@ func retireNFTCurrentRuntimeUsing(ctx context.Context, host nftPersistenceFilesy
 	if err := ops.checkpoint("kernel-retirement-intent-durable"); err != nil {
 		return err
 	}
+	// The durable-intent check above has revalidated all host producers under
+	// the reload lock. Inspect the actual tables between the two kernel
+	// generation reads. The full producer check runs again in the final guard
+	// before the one-use, generation-conditional batch.
 	fence, err := newFence(ctx, func(ctx context.Context) ([]nftTableTarget, error) {
-		if err := check(); err != nil {
+		if err := checkInputs(ctx); err != nil {
 			return nil, err
 		}
 		source, err := currentNFTRetiredSource(host, plan)
@@ -338,9 +344,7 @@ func retireNFTCurrentRuntimeUsing(ctx context.Context, host nftPersistenceFilesy
 		observations := make([][]byte, len(targets))
 		windows := map[string]nftRuntimeCapture{}
 		for index, target := range targets {
-			start := time.Now().UTC()
-			observations[index], err = runner.Run(ctx, nil, "-j", "list", "table", target.family, target.name)
-			windows[target.family] = nftRuntimeCapture{start, time.Now().UTC()}
+			observations[index], windows[target.family], err = observeNFTRemovalTable(ctx, runner, target)
 			if err != nil {
 				return nil, fmt.Errorf("observe current table before retirement: %w", err)
 			}
@@ -360,13 +364,13 @@ func retireNFTCurrentRuntimeUsing(ctx context.Context, host nftPersistenceFilesy
 		if evidence.sourceSHA256 != intent.Source || evidence.inputSHA256 != intent.Inputs {
 			return nil, fmt.Errorf("live retirement inspection differs from its durable intent")
 		}
-		if err := check(); err != nil {
+		if err := checkInputs(ctx); err != nil {
 			return nil, err
 		}
 		return targets, nil
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("capture current nftables table ownership under the kernel generation fence: %w", err)
 	}
 	if fence == nil {
 		return fmt.Errorf("kernel retirement fence is unavailable")
@@ -392,7 +396,7 @@ func retireNFTCurrentRuntimeUsing(ctx context.Context, host nftPersistenceFilesy
 		return nil
 	}
 	if err := fence.apply(ctx, final); err != nil {
-		return err
+		return fmt.Errorf("complete the final nftables ownership check and generation-bound retirement: %w", err)
 	}
 	if err := ops.checkpoint("kernel-retirement-applied"); err != nil {
 		return err

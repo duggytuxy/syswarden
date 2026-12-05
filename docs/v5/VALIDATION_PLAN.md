@@ -1,9 +1,19 @@
-# Initial v5 validation plan
+# v5 IVV validation plan
 
-Status: proposed WP01 review inputs. Component checks can begin now; native
-campaigns use their applicable authorization. The final v5 Upgrade release
-requires full IVVQ under the existing release policy. No result is implied by
-listing a test here.
+Status: IVV contract revised by the owner on November 4, 2026. v5.00.0 follows
+Integration, Verification and Validation, as do all release types. Financial
+constraints remove the separate full Qualification campaign. The
+[release validation policy](../maintainers/RELEASE_VALIDATION_POLICY.md) governs
+acceptance. No result is implied by listing a test here.
+
+The cases below form the validation catalogue. Before release, the reviewed
+change-impact record selects required checks for the delivered behavior,
+supported platforms and public claims. It records retained evidence, fresh
+runs, exclusions and residual limits. Preserve explicit security and ownership
+invariants: budget constraints do not turn failed or missing required checks
+into passes. Broad endurance or exhaustive platform campaigns are not automatic
+release prerequisites, but advertised behavior must have adequate evidence.
+Deferred scope is identified as untested or excluded, never silently accepted.
 
 ## Evidence levels
 
@@ -13,7 +23,7 @@ listing a test here.
 | Local integration fixtures | Actual local sockets/TLS, process boundaries and adapter behavior with controlled dependencies. | A complete deployed BunkerWeb stack or native lifecycle acceptance. |
 | Simulated fleet load | Console capacity under a declared model of independent agent identities, events, sessions and failures. | End-to-end operation on 500 physical hosts or real network diversity. |
 | Native IVV | Real signed product, supported host behavior, integration, lifecycle, access preservation and actual reboots. | Other untested profiles or a release verdict without the required acceptance process. |
-| Protected Upgrade IVVQ | The accepted complete plan on the exact candidate, with immutable evidence and independent publisher checks. | An unlimited performance or security guarantee. |
+| Protected release IVV | The accepted impact-based plan on the exact candidate, with immutable evidence, explicit exclusions and independent publisher checks. | Full qualification, an untested platform claim or an unlimited performance/security guarantee. |
 
 Record candidate identity, command, environment/toolchain, start/end, exit
 status, skipped tests, scope and limitations. Keep raw operational evidence
@@ -27,7 +37,7 @@ agents on existing hardware. Use distinct authenticated identities and scopes,
 not 500 copies of an identical unauthenticated response. Bound and measure the
 generator independently from the console, and disclose shared-host contention.
 
-Use existing laboratory machines for real-agent and BunkerWeb IVV. Do not rent
+Use available local or already authorized resources for real-agent and BunkerWeb IVV. Retired cloud nodes are not an available test prerequisite. Do not rent
 servers, buy hardware, subscribe to a paid service or incur extra license/test
 resource costs. If a test cannot fit existing resources, document the limitation
 and revise the test design without silently weakening its assertion. A listed
@@ -246,7 +256,7 @@ not a financial allocation.
   The [withdrawal regression contract](BUNKERWEB_WITHDRAWAL.md) keeps source
   removal, cached lists, delivery and applied worker state separate. Run the
   automated API and pinned partner-job tests; complete the native HTTP matrix
-  before v5.00.0 IVVQ acceptance.
+  before v5.00.0 IVV acceptance.
 - Response changes: exact approved targets, preconditions, TTL, durable outcome,
   retries, partial failure and rollback, with administrator access preserved.
 - Lifecycle changes: uninstall, native remove, native purge and deferred purge
@@ -373,32 +383,32 @@ provider and retirement fixtures plus changed-profile, unsafe-file, context and
 stale-manager refusals. A controlled LXC campaign must separately prove actual
 scheduling, guest reload/reboot, independent removal paths and preservation of
 unrelated jobs. Component success does not establish container capability or
-complete v5.00.0 IVVQ acceptance. Track the remaining native evidence in #384.
+complete v5.00.0 IVV acceptance. Track the remaining native evidence in #384.
 
 The [bound node state projection](NODE_VIEW.md) is exercised with exact report
 selection, nanosecond expiry, agent/collector clock separation and all source
 availability states. Its existing node fuzz target now covers current and stale
 projection as well as canonical round trips. These checks do not authenticate
-ingestion, activate remote reads or establish final v5.00.0 IVVQ acceptance.
+ingestion, activate remote reads or establish final v5.00.0 IVV acceptance.
 
 The [complete authorized node-state inventory](NODE_STATE_INVENTORY.md) now
 retains missing and stale members without inventing current reachability or
 protection. Its bound manifest, source quality, resource limits and synthetic
 500-node outage cases are component evidence; consumer integration, enrollment
-and native v5.00.0 IVVQ acceptance remain open.
+and native v5.00.0 IVV acceptance remain open.
 
 The [shared fleet state](FLEET_STATE.md) joins exposure, BunkerWeb context and
 node observations only after exact authority-context and identity-population
 matching. Its canonical vectors, defensive copies, 500-node partial and total
 outages, independent freshness and reclassification checks prevent a missing
 report from becoming a healthy state or an omitted member. These are component
-checks; enrollment, consumer wiring and native v5.00.0 IVVQ remain open.
+checks; enrollment, consumer wiring and native v5.00.0 IVV remain open.
 
 The [fleet selection percentage adapter](FLEET_NODE_RATES.md) verifies exact
 selection, scope, policy, instant and complete eligibility before delegating to
 the existing node rate resolver. Independent golden bytes, group boundaries,
 source-change replay refusal, 500-node unknown coverage and empty-denominator
-cases are mandatory component checks. Producer attestation, UI and native IVVQ
+cases are mandatory component checks. Producer attestation, UI and native IVV
 remain open; this adapter cannot infer protection from reachability.
 
 The [population-bound node rate reports](NODE_RATE_REPORTS.md) require exact
@@ -406,7 +416,7 @@ source basis, population digest, scalar partition and current read selection.
 Independent vectors, unchanged-total substitution, changed evidence, source
 quality, thresholds and complete selected-fleet codec/projection scenarios are
 mandatory component checks. A fresh report cannot refresh historical evidence.
-Authentication, consumer parity and native major IVVQ remain separate gates.
+Authentication, consumer parity and native release IVV remain separate gates.
 
 The [checked fleet KPI projection](FLEET_RATE_PROJECTION.md) requires complete
 formula coverage, exact actual identity matching, common measurement and read
@@ -414,7 +424,7 @@ instants, and independently retained eligibility/quality for all three node KPIs
 Coherent foreign populations, late-slot failures, mixed read contexts, exact
 freshness boundaries and zero/500-node selected-fleet simulations are mandatory
 component checks. These do not authenticate assessments, activate a dashboard
-or establish final v5.00.0 IVVQ acceptance.
+or establish final v5.00.0 IVV acceptance.
 
 The [individual node admission grants](NODE_ADMISSION_GRANTS.md) require strict
 bounded decoding, exact independently supplied record/registry/policy/identity
@@ -422,7 +432,7 @@ bindings, exclusive expiry and purpose separation. Synthetic certificate paths
 must reject ambiguous SANs, server-purpose leaves, wrong keys/issuers, invalid
 signatures and inactive grants. Golden vectors and bounded grant fuzzing are
 component evidence only. Real TLS key possession, protected registry revocation,
-collection/rotation limits, signed samples and native IVVQ remain open.
+collection/rotation limits, signed samples and native IVV remain open.
 
 The [bounded admission registry snapshot](NODE_ADMISSION_REGISTRY.md) additionally
 requires complete digest binding, unique keys across its nodes and purposes,
@@ -430,7 +440,7 @@ source/credential/count/byte ceilings, defensive copies and exclusive slot
 retirement independent of public certificate expiry. Test one-hour rotation
 boundaries, source/schema widening refusal, late faults, complete 500-member
 synthetic lookups and deterministic permutation. Protected history, durable
-revocation, TLS, issuance and native capacity/IVVQ remain separate evidence.
+revocation, TLS, issuance and native capacity/IVV remain separate evidence.
 
 The [disposable SSH runtime oracle](SSH_RUNTIME_ACCESS_ORACLE.md) requires fresh
 pinned-key authentication on direct and ProxyJump paths for forwarding and CIS
@@ -438,7 +448,7 @@ candidates. Publication without reload, an existing authenticated channel,
 missing target authorization and disk-only restoration are negative controls.
 These explicitly requested native tests remain separate from production
 activation, independent controller access, complete runtime recovery, native
-package lifecycle and final v5.00.0 IVVQ acceptance. Ordinary hosted unit-test
+package lifecycle and final v5.00.0 IVV acceptance. Ordinary hosted unit-test
 success does not establish that an opt-in runtime oracle executed.
 
 The private [fresh SSH transport](SSH_FRESH_ACCESS_PROBE.md) requires actual

@@ -147,11 +147,11 @@ func TestNFTUninstallOperatorPolicyRefusesBeforeWrapperAndTableDeletion(t *testi
 			if when == "appears after preflight" {
 				runner.rulesets = append([][]byte{nftRemovalOperatorFixture(t)}, runner.rulesets...)
 			}
-			prepareNFTCleanupForUninstall = func(ctx context.Context, runner nftCommandRunner) (func() error, func(), error) {
+			prepareNFTCleanupForUninstall = func(ctx context.Context, runner nftCommandRunner) (*preparedNFTCleanup, func(), error) {
 				if err := preflightNFTablesForUninstall(ctx, runner); err != nil {
 					return nil, nil, err
 				}
-				return func() error { return cleanupReservedNFTablesForUninstall(ctx, runner) }, func() {}, nil
+				return &preparedNFTCleanup{retire: func() error { return cleanupReservedNFTablesForUninstall(ctx, runner) }}, func() {}, nil
 			}
 			wrapperCalls := 0
 			firewallCleanupEffectiveUserID = func() int { return 0 }

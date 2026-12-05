@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Normalize and validate SysWarden gosec SARIF paths and fingerprints."""
+"""Normalize and validate SYSwarden gosec SARIF paths and fingerprints."""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ def sarif_rule_metadata(
     if not isinstance(rules, list):
         raise SarifError("gosec SARIF run has no tool rule metadata")
     metadata: dict[str, tuple[str, str, str]] = {}
+    descriptors: dict[str, dict[str, Any]] = {}
     for rule in rules:
         if not isinstance(rule, dict):
             raise SarifError("gosec SARIF rule metadata must be objects")
@@ -68,8 +69,17 @@ def sarif_rule_metadata(
         if not rule_id or not severity or confidence_match is None or not level:
             raise SarifError(f"incomplete gosec SARIF rule metadata for {rule_id!r}")
         if rule_id in metadata:
-            raise SarifError(f"duplicate gosec SARIF rule metadata for {rule_id}")
+            if descriptors[rule_id] != rule:
+                raise SarifError(f"conflicting gosec SARIF rule metadata for {rule_id}")
+            continue
+        descriptors[rule_id] = rule
         metadata[rule_id] = (severity, confidence_match.group(1), level)
+    if len(descriptors) != len(rules):
+        # The pinned formatter can repeat identical descriptors. Its results
+        # reference rules by ID. Preserve the meaning of any indexed references.
+        if any("ruleIndex" in result or "rule" in result for result in run["results"]):
+            raise SarifError("cannot collapse duplicate gosec rules with indexed references")
+        driver["rules"] = list(descriptors.values())
     return metadata
 
 

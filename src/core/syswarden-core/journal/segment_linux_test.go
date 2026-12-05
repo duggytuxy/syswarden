@@ -638,6 +638,38 @@ func TestSegmentUncertainAppendPreservesExactTail(t *testing.T) {
 	}
 }
 
+func TestSegmentRejectsOriginalPrefixRewriteDuringSync(t *testing.T) {
+	dir, path := testDirectory(t)
+	s := create(t, dir, testLimits())
+	receipt := appendEvent(t, s)
+	data := bytes.Clone(snapshot(t, s).Data)
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	original := s.file
+	s.file = &faultFile{segmentFile: original, sync: func() error {
+		writer, err := root.OpenFile(testName, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		data[0] ^= 1
+		_, err = writer.WriteAt(data[:1], 0)
+		return errors.Join(err, writer.Close(), original.Sync())
+	}}
+	if got, err := s.Append(receipt.End, event(t)); !errors.Is(err, ErrCommitUncertain) || got != (Receipt{}) || s.receipt != receipt {
+		t.Fatal("changed prefix acknowledged", err)
+	}
+	if _, err := s.Snapshot(); !errors.Is(err, ErrCommitUncertain) {
+		t.Fatal("uncertain segment reused", err)
+	}
+	actual := readFile(t, filepath.Join(path, testName))
+	if !bytes.HasPrefix(actual, data) || len(actual) <= len(data) {
+		t.Fatal("uncertain bytes were changed after the failed verification")
+	}
+}
+
 func TestSegmentSyncCreationFailurePreservesFileAndReleasesLock(t *testing.T) {
 	for _, kind := range []string{"file-sync", "directory-sync", "success"} {
 		t.Run(kind, func(t *testing.T) {

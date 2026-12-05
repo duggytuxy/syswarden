@@ -3,7 +3,7 @@
 Applies to: the v4.10.0 source candidate. This document does not establish
 release qualification and must not be used as a v4.04.3 configuration guide.
 
-SysWarden records verified native enforcement independently of the attack
+SYSwarden records verified native enforcement independently of the attack
 journal. Standalone and legacy HA operation use a local durable history. HA v2
 continues to use its replicated model, writer fence, and peer checkpoints.
 Local history never supplies invented HA identities or peer acknowledgements.
@@ -64,8 +64,7 @@ with v4.04.3. The package owns a separate systemd policy at
 `/usr/lib/systemd/system/syswarden-core.service.d/10-syswarden-socket-ownership.conf`
 that adds `CAP_CHOWN` for the private rsyslog socket. The CLI verifies its exact
 content, metadata and stable package ownership before selecting that layout.
-Native downgrade removes the policy with the newer package. Source installs
-and the RHEL package-owned profile retain their existing self-contained units
+Native downgrade removes the policy with the newer package. Source installs retain their existing self-contained units
 with the same effective capabilities. Modified or unowned policies are refused.
 
 For legacy HA, the CLI and core hold compatible read leases on the existing

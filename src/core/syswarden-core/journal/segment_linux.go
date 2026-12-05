@@ -3,7 +3,10 @@
 package journal
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
+	"hash"
 	"io"
 	"os"
 	"strings"
@@ -71,6 +74,7 @@ type Segment struct {
 	limits           Limits
 	receipt          Receipt
 	stamp            unix.Stat_t
+	prefixSHA256     [sha256.Size]byte
 	sealed, poisoned bool
 	created          bool
 }
@@ -203,6 +207,7 @@ func acquire(directory *os.File, name string, start contracts.JournalCursor, lim
 		return nil, errors.Join(ErrUnsafeStorage, err, s.Close())
 	}
 	s.stamp = st
+	s.prefixSHA256 = sha256.Sum256(nil)
 	return s, nil
 }
 
@@ -279,6 +284,17 @@ func (s *Segment) readExact() ([]byte, error) {
 	return data, nil
 }
 
+// prefixHash reads the entire acknowledged prefix from the original descriptor.
+// A same-length rewrite can share the original ext4 timestamps.
+func (s *Segment) prefixHash(size int) (hash.Hash, error) {
+	digest := sha256.New()
+	n, err := io.Copy(digest, io.NewSectionReader(s.file, 0, int64(size)))
+	if err == nil && n != int64(size) {
+		err = io.ErrUnexpectedEOF
+	}
+	return digest, err
+}
+
 // Append acknowledges only a complete write followed by successful fsync and
 // metadata verification. A short write or any uncertain result poisons this handle.
 // It never retries, truncates, repairs, evicts or acknowledges an uncertain frame.
@@ -304,6 +320,14 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 	if s.receipt.Frames >= s.limits.MaxFrames || len(frame) > s.limits.MaxBytes-s.receipt.Bytes {
 		return Receipt{}, ErrFull
 	}
+	prefix, err := s.prefixHash(s.receipt.Bytes)
+	if err != nil || !bytes.Equal(prefix.Sum(nil), s.prefixSHA256[:]) {
+		s.poisoned = true
+		return Receipt{}, errors.Join(ErrChanged, err)
+	}
+	if err = s.unchanged(); err != nil {
+		return Receipt{}, err
+	}
 	n, err := s.file.Write(frame)
 	if err == nil && n != len(frame) {
 		err = io.ErrShortWrite
@@ -321,6 +345,15 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 		s.poisoned = true
 		return Receipt{}, errors.Join(ErrCommitUncertain, err)
 	}
+	_, _ = prefix.Write(frame)
+	expectedDigest := prefix.Sum(nil)
+	actual, readErr := s.prefixHash(s.receipt.Bytes + len(frame))
+	after, attestErr := s.attest()
+	if readErr != nil || attestErr != nil || !sameStamp(st, after) || !bytes.Equal(expectedDigest, actual.Sum(nil)) {
+		s.poisoned = true
+		return Receipt{}, errors.Join(ErrCommitUncertain, readErr, attestErr)
+	}
+	copy(s.prefixSHA256[:], expectedDigest)
 	s.receipt.End = next
 	s.receipt.Bytes += len(frame)
 	s.receipt.Frames++

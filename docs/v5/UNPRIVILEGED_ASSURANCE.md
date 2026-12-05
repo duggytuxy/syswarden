@@ -10,7 +10,7 @@ pentest or as complete native acceptance.
 ## Threat model
 
 The principal attacker is an ordinary local Linux account, distinct from every
-SysWarden service identity, without sudo, capabilities, privileged supplementary
+SYSwarden service identity, without sudo, capabilities, privileged supplementary
 groups, inherited trusted descriptors or administrator-approved credentials. It
 can run programs, create its own files, submit untrusted observations where
 permitted and contact reachable interfaces. Add explicit cases for an unrelated

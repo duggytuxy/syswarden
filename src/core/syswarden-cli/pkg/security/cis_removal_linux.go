@@ -121,6 +121,7 @@ func inspectCISRemovalArtifact(
 	host hardeningHost,
 	logical string,
 	expectedContent [][]byte,
+	held *[]*os.File,
 ) (cisRemovalDisposition, hardeningFileSnapshot, string, error) {
 	physical, err := host.path(logical)
 	if err != nil {
@@ -143,7 +144,7 @@ func inspectCISRemovalArtifact(
 	if err != nil {
 		return cisRemovalAbsent, hardeningFileSnapshot{}, "", fmt.Errorf("open CIS hardening policy parent %s: %w", logical, err)
 	}
-	pathInfo, inspectErr := root.Lstat(target.name)
+	original, inspectErr := holdHardeningArtifact(root, target.name)
 	closeErr := root.Close()
 	if inspectErr != nil {
 		return cisRemovalAbsent, hardeningFileSnapshot{}, "", errors.Join(
@@ -151,8 +152,13 @@ func inspectCISRemovalArtifact(
 			closeErr,
 		)
 	}
+	*held = append(*held, original)
 	if closeErr != nil {
 		return cisRemovalAbsent, hardeningFileSnapshot{}, "", fmt.Errorf("close CIS hardening policy parent %s: %w", logical, closeErr)
+	}
+	pathInfo, err := original.Stat()
+	if err != nil {
+		return cisRemovalAbsent, hardeningFileSnapshot{}, "", err
 	}
 	if !cisRemovalMetadataIsExact(host, pathInfo) {
 		return cisRemovalPreserved, hardeningFileSnapshot{}, "metadata is not the exact managed state", nil
@@ -181,11 +187,12 @@ type cisRemovalPlan struct {
 	reason      string
 }
 
-func inspectCISRemovalPolicy(host hardeningHost, policy cisRemovalPolicy) (cisRemovalPlan, error) {
+func inspectCISRemovalPolicy(host hardeningHost, policy cisRemovalPolicy, held *[]*os.File) (cisRemovalPlan, error) {
 	disposition, snapshot, reason, err := inspectCISRemovalArtifact(
 		host,
 		policy.path,
 		policy.expectedContent,
+		held,
 	)
 	if err != nil {
 		return cisRemovalPlan{}, err
@@ -194,6 +201,7 @@ func inspectCISRemovalPolicy(host hardeningHost, policy cisRemovalPolicy) (cisRe
 		host,
 		policy.quarantinePath,
 		policy.expectedContent,
+		held,
 	)
 	if err != nil {
 		return cisRemovalPlan{}, err
@@ -494,9 +502,15 @@ func removeExactCISHardeningPoliciesForRemovalOn(
 	host hardeningHost,
 	rename hardeningArtifactRename,
 ) error {
+	var held []*os.File
+	defer func() {
+		for _, original := range held {
+			_ = original.Close()
+		}
+	}()
 	plans := make([]cisRemovalPlan, 0, len(cisRemovalPolicies()))
 	for _, policy := range cisRemovalPolicies() {
-		plan, err := inspectCISRemovalPolicy(host, policy)
+		plan, err := inspectCISRemovalPolicy(host, policy, &held)
 		if err != nil {
 			return err
 		}
@@ -508,18 +522,18 @@ func removeExactCISHardeningPoliciesForRemovalOn(
 		case cisRemovalAbsent:
 			continue
 		case cisRemovalPreserved:
-			fmt.Printf("[WARN] Preserving modified or ambiguous SysWarden CIS hardening policy %s: %s.\n", plan.policy.path, plan.reason)
+			fmt.Printf("[WARN] Preserving modified or ambiguous SYSwarden CIS hardening policy %s: %s.\n", plan.policy.path, plan.reason)
 			continue
 		case cisRemovalPending:
 			if err := finishPendingCISPolicyRemovalUsing(host, plan, rename); err != nil {
 				return err
 			}
-			fmt.Printf("[INFO] Finished pending removal of exact SysWarden CIS hardening policy: %s\n", plan.policy.path)
+			fmt.Printf("[INFO] Finished pending removal of exact SYSwarden CIS hardening policy: %s\n", plan.policy.path)
 		case cisRemovalExact:
 			if err := removeAttestedCISPolicyUsing(host, plan.policy, plan.snapshot, rename); err != nil {
 				return err
 			}
-			fmt.Printf("[INFO] Removed exact SysWarden CIS hardening policy: %s\n", plan.policy.path)
+			fmt.Printf("[INFO] Removed exact SYSwarden CIS hardening policy: %s\n", plan.policy.path)
 		default:
 			return fmt.Errorf("unknown CIS hardening removal disposition for %s", plan.policy.path)
 		}
@@ -527,7 +541,7 @@ func removeExactCISHardeningPoliciesForRemovalOn(
 	return nil
 }
 
-// RemoveExactCISHardeningPoliciesForRemoval removes only exact SysWarden CIS
+// RemoveExactCISHardeningPoliciesForRemoval removes only exact SYSwarden CIS
 // policy artifacts. Modified or ambiguous host policy is preserved.
 func RemoveExactCISHardeningPoliciesForRemoval() error {
 	return removeExactCISHardeningPoliciesForRemovalOn(productionHardeningHost(), unix.Renameat2)

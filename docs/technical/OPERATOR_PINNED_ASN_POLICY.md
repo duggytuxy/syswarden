@@ -11,7 +11,7 @@ not silently drop these routes or treat newly downloaded WHOIS data as trusted.
 An operator can approve the exact bytes of an existing IPv4/IPv6 pair using a
 private policy pin. This approval is local configuration authority. It is not
 a publisher signature, a proof of ASN membership, or authorization to download
-and accept a new snapshot. SysWarden never creates these pins automatically.
+and accept a new snapshot. SYSwarden never creates these pins automatically.
 
 ## Review and pin an exact pair
 
@@ -42,7 +42,7 @@ cannot be reused as approval of a deny pair or another ASN.
    mode 0600 and one hard link. Preserve their exact approved bytes. The list
    directory must be a real owner-controlled directory, with no writable group
    or other permissions. Coordinate writes using an exclusive lock on that
-   directory; SysWarden holds its shared snapshot lock while preparing policy.
+   directory; SYSwarden holds its shared snapshot lock while preparing policy.
 5. Run the normal installation or reload only after preserving operator SSH
    and the verified recovery path. Check the native exit status, package
    database, product services and actual firewall sets after the operation.

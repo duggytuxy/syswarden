@@ -3,12 +3,11 @@ package firewall
 import (
 	"fmt"
 	"net/netip"
-	"regexp"
 	"strconv"
 	"strings"
-)
 
-var interfaceNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	"syswarden-cli/pkg/nftpublication"
+)
 
 const (
 	minimumFirewallListIPv4PrefixBits = 24
@@ -264,7 +263,7 @@ func canonicalPorts(label string, values []string) ([]string, error) {
 }
 
 func canonicalInterfaceName(value string) (string, error) {
-	if !interfaceNameRE.MatchString(value) {
+	if !nftpublication.ValidInterfaceName(value) {
 		return "", fmt.Errorf("invalid network interface name %q", value)
 	}
 	return value, nil

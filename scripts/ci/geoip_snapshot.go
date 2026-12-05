@@ -1,7 +1,7 @@
 //go:build ignore
 
 // Command geoip_snapshot creates the deterministic GeoIP allocation snapshot
-// embedded in the SysWarden CLI. The source is an immutable commit archive of
+// embedded in the SYSwarden CLI. The source is an immutable commit archive of
 // ipverse/country-ip-blocks, published under CC0-1.0. The archive is accepted
 // only when its URL, commit, size and independently recorded SHA-256 all match.
 //

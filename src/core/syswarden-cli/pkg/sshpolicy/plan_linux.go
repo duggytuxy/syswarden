@@ -31,7 +31,10 @@ type PlanSummary struct {
 	PlanSHA256           string `json:"plan_sha256"`
 	SSHHardening         string `json:"ssh_hardening"`
 	SSHSelectionDeclared bool   `json:"ssh_selection_declared"`
-	ApplyAvailable       bool   `json:"apply_available"`
+	// A file-only plan cannot establish installed build or runtime eligibility.
+	ApplyAvailable            bool   `json:"apply_available"`
+	ExplicitActivationCommand string `json:"explicit_activation_command,omitempty"`
+	QualificationRequired     bool   `json:"qualification_required,omitempty"`
 }
 
 type migrationPlan struct {
@@ -44,7 +47,7 @@ type migrationPlan struct {
 }
 
 // InspectPlan performs a root-only, read-only inspection of fixed production
-// paths. It neither loads general SysWarden configuration nor creates a lock,
+// paths. It neither loads general SYSwarden configuration nor creates a lock,
 // backup, receipt, directory or configuration file. No daemon is executed.
 func InspectPlan() (PlanSummary, error) {
 	if os.Geteuid() != 0 {
@@ -156,7 +159,7 @@ func preparePlan(snapshot inventorySnapshot, declaration intent) (migrationPlan,
 	if declaration.Owner == "external" {
 		for _, content := range files {
 			if strings.Contains(string(content), "SYSWARDEN OVERRIDE:") || strings.Contains(string(content), "SYSWARDEN CIS SSH HARDENING") {
-				return migrationPlan{}, fmt.Errorf("external SSH observation cannot retire unresolved legacy SysWarden edits")
+				return migrationPlan{}, fmt.Errorf("external SSH observation cannot retire unresolved legacy SYSwarden edits")
 			}
 		}
 		plan.summary.Operation = "observe"
@@ -175,6 +178,10 @@ func preparePlan(snapshot inventorySnapshot, declaration intent) (migrationPlan,
 		plan.summary.DropInSHA256 = digestBytes(plan.candidate.Bytes())
 	}
 	plan.summary.PlanSHA256 = planDigest(plan)
+	if plan.summary.Operation != "observe" && plan.selection.Authorize(plan.intent.Owner, plan.intent.Profile) == nil {
+		plan.summary.ExplicitActivationCommand = "syswarden ssh-policy activate"
+		plan.summary.QualificationRequired = true
+	}
 	return plan, nil
 }
 
@@ -196,7 +203,12 @@ func hashPart(h hash.Hash, value []byte) {
 // Both capture and any eventual apply must freshly attest the same inputs.
 func planDigest(plan migrationPlan) string {
 	h := sha256.New()
-	hashPart(h, []byte("SYSWARDEN-SSH-MIGRATION-PLAN-V3"))
+	if plan.inventory.selectionGeneration == "" {
+		hashPart(h, []byte("SYSWARDEN-SSH-MIGRATION-PLAN-V3"))
+	} else {
+		hashPart(h, []byte("SYSWARDEN-SSH-MIGRATION-PLAN-V4"))
+		hashPart(h, []byte(plan.inventory.selectionGeneration))
+	}
 	hashPart(h, []byte(plan.summary.Operation))
 	hashPart(h, plan.main)
 	hashPart(h, plan.candidate.Bytes())

@@ -2,7 +2,7 @@
 
 Status: published in v4.10.3 after signed native testing, protected Patch IVV
 and independent public asset verification. The
-[publication record](../releases/v4.10.3/README.md) preserves exact identities
+[publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.3/README.md) preserves exact identities
 and limits. Operator steps belong in the
 [canonical recovery guide](https://syswarden.io/docs/historical-recovery/).
 

@@ -12,7 +12,7 @@ import (
 )
 
 var noRestart bool
-var applyPoliciesForReload = firewall.ApplyPolicies
+var applyPoliciesForReload = firewall.ApplyPoliciesAndRetireUnselectedFeeds
 var ensurePersistentBlocklistPairForReload = firewall.EnsurePersistentBlocklistPair
 var ensurePersistentWhitelistPairForReload = firewall.EnsurePersistentWhitelistPair
 var recoverPendingWireGuardForwardingForReload = network.RecoverPendingWireGuardForwardingState
@@ -26,12 +26,24 @@ var setupAbuseForReload = integration.SetupAbuseIPDB
 var reloadCmd = &cobra.Command{
 	Use:   "reload",
 	Short: "Reapply policy and normally restart syswarden-core",
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) (result error) {
+		defer func() { result = closeConfigurationActivation(cmd, result) }()
+		if err := preflightWireGuardPolicyTransition(); err != nil {
+			return fmt.Errorf("WireGuard policy transition requires recovery before lifecycle mutation: %w", err)
+		}
+		if configurationActivationExecution(cmd) != nil {
+			if err := beginConfigurationActivationApplication(cmd); err != nil {
+				return fmt.Errorf("activation authority changed before reload effects: %w", err)
+			}
+		}
 		if err := preflightConfiguredCronScheduling(); err != nil {
 			return fmt.Errorf("cron scheduling preflight failed before reload mutation: %w", err)
 		}
 		if err := preflightConfiguredFirewallBackend(); err != nil {
 			return fmt.Errorf("firewall backend preflight failed before reload mutation: %w", err)
+		}
+		for _, line := range config.ModulePlan(config.GlobalConfig) {
+			fmt.Println("[PLAN] " + line)
 		}
 		if err := recoverPendingWireGuardForwardingForReload(); err != nil {
 			return fmt.Errorf("WireGuard forwarding persistence recovery failed before reload mutation: %w", err)
@@ -42,13 +54,16 @@ var reloadCmd = &cobra.Command{
 		if err := preflightWireGuardForReload(); err != nil {
 			return fmt.Errorf("WireGuard preflight failed before reload mutation: %w", err)
 		}
+		if err := preflightModuleDependencies(); err != nil {
+			return fmt.Errorf("selected module prerequisite failed before reload mutation: %w", err)
+		}
 		if err := ensurePersistentBlocklistPairForReload(); err != nil {
 			return fmt.Errorf("persistent blocklist initialization failed before policy reload: %w", err)
 		}
 		if err := ensurePersistentWhitelistPairForReload(); err != nil {
 			return fmt.Errorf("persistent whitelist initialization failed before policy reload: %w", err)
 		}
-		fmt.Println("[*] Reloading SYSWARDEN configuration from memory...")
+		fmt.Println("[*] Reloading SYSwarden configuration from memory...")
 		var failures []error
 
 		// Re-apply Firewall and Whitelists based on new config
@@ -74,7 +89,7 @@ var reloadCmd = &cobra.Command{
 		failures = append(failures, rsyslogFailures...)
 		// Never activate producer grants while an older generic imfile bridge is
 		// still active. Standard startup also uses this reload as a dependency.
-		if config.GlobalConfig != nil && config.GlobalConfig.TrustedLogProducers != "" && len(rsyslogFailures) > 0 {
+		if config.GlobalConfig != nil && (config.GlobalConfig.TrustedLogProducers != "" || config.GlobalConfig.TrustedSyslogProducers != "") && len(rsyslogFailures) > 0 {
 			return fmt.Errorf("explicit log producer policy cannot activate before verified rsyslog reconciliation: %w", errors.Join(failures...))
 		}
 
@@ -108,7 +123,7 @@ var reloadCmd = &cobra.Command{
 		if len(failures) > 0 {
 			return fmt.Errorf("reload sequence did not reach a verified state: %w", errors.Join(failures...))
 		}
-		return nil
+		return markConfigurationActivationApplied(cmd)
 	},
 }
 

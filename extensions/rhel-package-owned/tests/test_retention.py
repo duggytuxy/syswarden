@@ -15,14 +15,16 @@ SOURCE = ROOT / "extensions/rhel-package-owned/scriptlets/postun-recovery.sh"
 
 
 class RHELConfigurationRetentionTests(unittest.TestCase):
-    def test_shared_retention_parser_is_identical_to_standard_packages(self) -> None:
+    def test_released_retention_parser_and_common_path_guards(self) -> None:
         build = (ROOT / "build_packages.sh").read_text()
-        state = (ROOT / "scripts/ci/package_removal_state.sh").read_text()
-        guards = build[build.index("syswarden_path_absent() {\n"):build.index("syswarden_remove_exact_product_link() {\n")]
-        parser = state[state.index("syswarden_operator_retention_record_has_path() (\n"):state.index("syswarden_assert_external_removal_terminal() {\n")]
-        helper = SOURCE.read_text()
-        actual = helper.split("# BEGIN shared operator configuration retention\n", 1)[1].split("# END shared operator configuration retention\n", 1)[0]
-        self.assertEqual(actual, guards + parser)
+        guards = build[build.index("syswarden_path_absent() {\n"):build.index("syswarden_remove_dedicated_root() {\n")]
+        helper = SOURCE.read_bytes()
+        frozen = helper.split(b"# BEGIN shared operator configuration retention\n", 1)[1].split(b"# END shared operator configuration retention\n", 1)[0]
+        self.assertTrue(frozen.startswith(guards.encode()))
+        # The v5 native terminal also handles its SSH policy. This released
+        # RPM uses only its original paths and its original retention schema.
+        self.assertEqual(hashlib.sha256(frozen).hexdigest(),
+                         "1a8b2e8dd63f0f98e2c3544853bd7b811dde4f6be85d4a3f210fdf72a77b6d32")
 
     def fixture(self, base: Path, kind: str) -> tuple[Path, Path, list[Path], bytes]:
         # Only fixed product paths are redirected. Host tools and /proc remain

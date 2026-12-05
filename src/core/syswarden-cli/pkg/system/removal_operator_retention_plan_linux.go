@@ -5,6 +5,7 @@ package system
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,14 +17,28 @@ import (
 )
 
 const operatorRetentionSchema = "SYSWARDEN_OPERATOR_CONFIGURATION_RETENTION_V1"
+const freshTemplateRetentionSchema = "SYSWARDEN_OPERATOR_CONFIGURATION_RETENTION_V2"
+const freshTemplateRetentionDirectory = "preserved-fresh-user-template"
+
+type RetainedFreshTemplateOrigin struct {
+	File              LegacyLogRetentionFile `json:"file"`
+	UserFingerprint   string                 `json:"user_fingerprint"`
+	MasterFingerprint string                 `json:"master_fingerprint"`
+}
+
+type reviewedUserOverride struct {
+	file   LegacyLogRetentionFile
+	origin *RetainedFreshTemplateOrigin
+}
 
 // This decision grants retention at the original paths, never deletion or
 // product ownership. Content fingerprints bind the initial review; subsequent
 // administrator edits do not revoke the decision to preserve these paths.
 type OperatorConfigurationRetentionPlan struct {
-	Schema    string                   `json:"schema"`
-	Authority string                   `json:"authority"`
-	Files     []LegacyLogRetentionFile `json:"files"`
+	Schema                string                       `json:"schema"`
+	Authority             string                       `json:"authority"`
+	Files                 []LegacyLogRetentionFile     `json:"files"`
+	RetainedFreshTemplate *RetainedFreshTemplateOrigin `json:"retained_fresh_template,omitempty"`
 }
 
 func operatorRetentionPath(path string) bool {
@@ -47,6 +62,10 @@ func operatorRetentionPath(path string) bool {
 }
 
 func inspectOperatorConfigurationRetention(directory string) (OperatorConfigurationRetentionPlan, error) {
+	return inspectOperatorConfigurationRetentionInventory(directory, true)
+}
+
+func inspectOperatorConfigurationRetentionInventory(directory string, requireCustomized bool, reviewedUsers ...reviewedUserOverride) (OperatorConfigurationRetentionPlan, error) {
 	plan := OperatorConfigurationRetentionPlan{Schema: operatorRetentionSchema, Authority: operatorRetentionAuthority}
 	if err := config.CheckModularRetirementState(directory); err != nil {
 		return plan, err
@@ -81,7 +100,7 @@ func inspectOperatorConfigurationRetention(directory string) (OperatorConfigurat
 				return plan, err
 			}
 		case "modules":
-			if err := appendOperatorRetentionModules(&plan, root, directory, models, &total); err != nil {
+			if err := appendOperatorRetentionModules(&plan, root, directory, models, &total, reviewedUsers); err != nil {
 				return plan, err
 			}
 		default:
@@ -89,7 +108,7 @@ func inspectOperatorConfigurationRetention(directory string) (OperatorConfigurat
 		}
 	}
 	slices.SortFunc(plan.Files, func(a, b LegacyLogRetentionFile) int { return strings.Compare(a.Path, b.Path) })
-	if len(plan.Files) == 0 || len(plan.Files) > 128 {
+	if requireCustomized && len(plan.Files) == 0 && plan.RetainedFreshTemplate == nil || len(plan.Files) > 128 {
 		return plan, fmt.Errorf("no customized configuration requires explicit retention")
 	}
 	after, err := root.root.Stat(".")
@@ -101,7 +120,7 @@ func inspectOperatorConfigurationRetention(directory string) (OperatorConfigurat
 	return plan, nil
 }
 
-func appendOperatorRetentionModules(plan *OperatorConfigurationRetentionPlan, parent *pinnedServiceDirectory, directory string, models map[string][]string, total *int64) error {
+func appendOperatorRetentionModules(plan *OperatorConfigurationRetentionPlan, parent *pinnedServiceDirectory, directory string, models map[string][]string, total *int64, reviewedUsers []reviewedUserOverride) error {
 	before, err := parent.root.Lstat("modules")
 	if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("configuration modules must be a real directory")
@@ -121,7 +140,7 @@ func appendOperatorRetentionModules(plan *OperatorConfigurationRetentionPlan, pa
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if err := appendOperatorRetentionFile(plan, modules, name, "modules/"+name, models, total); err != nil {
+		if err := appendOperatorRetentionFile(plan, modules, name, "modules/"+name, models, total, reviewedUsers...); err != nil {
 			return err
 		}
 	}
@@ -132,7 +151,7 @@ func appendOperatorRetentionModules(plan *OperatorConfigurationRetentionPlan, pa
 	return nil
 }
 
-func appendOperatorRetentionFile(plan *OperatorConfigurationRetentionPlan, directory *pinnedServiceDirectory, name, relative string, models map[string][]string, total *int64) error {
+func appendOperatorRetentionFile(plan *OperatorConfigurationRetentionPlan, directory *pinnedServiceDirectory, name, relative string, models map[string][]string, total *int64, reviewedUsers ...reviewedUserOverride) error {
 	path := "/etc/syswarden/config/" + relative
 	if !operatorRetentionPath(path) {
 		return fmt.Errorf("unsupported configuration retention path: %q", path)
@@ -153,13 +172,66 @@ func appendOperatorRetentionFile(plan *OperatorConfigurationRetentionPlan, direc
 	if !bytes.Equal(bytes.ToValidUTF8(content, nil), content) || bytes.IndexByte(content, 0) >= 0 || toml.Unmarshal(content, &document) != nil {
 		return fmt.Errorf("configuration retention requires a valid bounded TOML document: %q", path)
 	}
-	if slices.Contains(models[filepath.FromSlash(relative)], string(content)) {
-		return nil
-	}
 	identity, err := exactRemovalArtifactIdentity(before)
 	if err != nil {
 		return err
 	}
-	plan.Files = append(plan.Files, LegacyLogRetentionFile{Path: path, Identity: legacyLogPlanIdentity(identity), Size: identity.size, Modified: identity.mtime, Changed: identity.ctime, SHA256: fmt.Sprintf("%x", sha256.Sum256(content))})
+	item := LegacyLogRetentionFile{Path: path, Identity: legacyLogPlanIdentity(identity), Size: identity.size, Modified: identity.mtime, Changed: identity.ctime, SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}
+	original, _, err := openRetirableConfigurationFile(directory, name, relative, before, content, models[filepath.FromSlash(relative)])
+	if path == retainedMigrationUserPath && errors.Is(err, errRetiredMigrationMaster) {
+		// After retirement the exact previous decision can only preserve its original.
+		var matched bool
+		for _, user := range reviewedUsers {
+			if user.file != item {
+				continue
+			}
+			matched = true
+			if user.origin != nil {
+				if plan.RetainedFreshTemplate != nil && *plan.RetainedFreshTemplate != *user.origin {
+					return fmt.Errorf("conflicting retained origins for the original fresh user template")
+				}
+				plan.RetainedFreshTemplate = user.origin
+			}
+		}
+		if matched {
+			if origin := plan.RetainedFreshTemplate; origin != nil {
+				if err := verifyFreshTemplateAfterMaster(directory, content, *origin, models[filepath.FromSlash(relative)]); err != nil {
+					return err
+				}
+			}
+			after, statErr := directory.root.Lstat(name)
+			current, idErr := exactRemovalArtifactIdentity(after)
+			if statErr != nil || idErr != nil || current != identity {
+				return fmt.Errorf("reviewed override changed while confirming its retention")
+			}
+			err = nil
+		}
+	} else if path == retainedMigrationUserPath && err == nil && original == nil {
+		plan.RetainedFreshTemplate, err = inspectRetainedFreshTemplate(directory, content, item, models[filepath.FromSlash(relative)])
+	}
+	if err != nil {
+		return err
+	}
+	if original != nil {
+		_ = original.Close()
+		return nil
+	}
+	if path == retainedMigrationUserPath && plan.RetainedFreshTemplate != nil {
+		for _, user := range reviewedUsers {
+			if user.origin == nil && user.file == item {
+				// Honor the original v1 classification during replay of its decision.
+				plan.RetainedFreshTemplate = nil
+				break
+			}
+		}
+	}
+	if path == retainedMigrationUserPath && plan.RetainedFreshTemplate != nil {
+		plan.Schema = freshTemplateRetentionSchema
+		if plan.Files == nil {
+			plan.Files = []LegacyLogRetentionFile{}
+		}
+		return nil
+	}
+	plan.Files = append(plan.Files, item)
 	return nil
 }

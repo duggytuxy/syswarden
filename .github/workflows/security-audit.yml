@@ -23,7 +23,7 @@ jobs:
   hygiene:
     name: Code Hygiene
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +47,7 @@ jobs:
             src/core/syswarden-cli/go.sum
             src/core/syswarden-core/go.sum
             src/core/syswarden-tui/go.sum
+            scripts/gosecscan/go.sum
 
       - name: Install pinned firewall sandbox
         env:
@@ -187,7 +188,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -d '' -t go_files < <(
-            find src/core scripts/versionctl \
+            find src/core scripts/versionctl scripts/gosecscan \
               -type f -name '*.go' -print0 | sort -z
           )
           test "${#go_files[@]}" -gt 0
@@ -257,6 +258,7 @@ jobs:
       - name: Run Go tests, race detector and vet by module
         shell: bash
         env:
+          SYSWARDEN_TEST_APK_PODMAN_USERNS: ${{ github.event.act == true && '0' || '1' }}
           SYSWARDEN_ACT_CONTAINER_ISOLATION: ${{ github.event.act == true && 'security-audit-v1' || '' }}
         run: |
           set -euo pipefail
@@ -274,7 +276,12 @@ jobs:
               echo "Running fresh functional tests for ${module}"
               time go test -count=1 -timeout=20m -mod=readonly ./...
               echo "Running fresh race tests for ${module}"
-              time go test -count=1 -timeout=20m -race -mod=readonly ./...
+              race_timeout=20m
+              if [[ "${module}" == "src/core/syswarden-cli" ]]; then
+                # The complete CLI race suite includes long process-custody scenarios.
+                race_timeout=40m
+              fi
+              time go test -count=1 -timeout="${race_timeout}" -race -mod=readonly ./...
               echo "Running vet for ${module}"
               time go vet -mod=readonly ./...
             )
@@ -289,6 +296,16 @@ jobs:
             echo "Running vet for scripts/versionctl"
             time go vet -mod=readonly ./...
           )
+
+      - name: Test complete-package security scanner
+        shell: bash
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          cd scripts/gosecscan
+          go test -count=1 -timeout=5m -race -mod=readonly ./...
+          go vet -mod=readonly ./...
 
       - name: Run bounded parser and network fuzz campaigns
         shell: bash
@@ -354,12 +371,17 @@ jobs:
         run: |
           set -euo pipefail
           go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
-          golangci-lint run \
+          # Loading the three modules can exceed the one-minute default on two workers.
+          golangci-lint run --timeout=10m \
             ./src/core/syswarden-cli/... \
             ./src/core/syswarden-core/... \
             ./src/core/syswarden-tui/...
           (
             cd scripts/versionctl
+            GOWORK=off golangci-lint run ./...
+          )
+          (
+            cd scripts/gosecscan
             GOWORK=off golangci-lint run ./...
           )
 
@@ -372,6 +394,7 @@ jobs:
           govulncheck -C ./src/core/syswarden-core ./...
           govulncheck -C ./src/core/syswarden-tui ./...
           GOWORK=off govulncheck -C ./scripts/versionctl ./...
+          GOWORK=off govulncheck -C ./scripts/gosecscan ./...
 
       - name: Prove hygiene did not mutate candidate repository state
         if: always()
@@ -424,11 +447,16 @@ jobs:
           go-version: '1.26.11'
           cache: false
 
-      - name: Install pinned gosec
+      - name: Build complete-package scanner with pinned gosec rules
         shell: bash
         run: |
           set -euo pipefail
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.28.0
+          (
+            cd scripts/gosecscan
+            GOWORK=off go build -mod=readonly -trimpath \
+              -o "${RUNNER_TEMP}/gosecscan" .
+          )
+          go version -m "${RUNNER_TEMP}/gosecscan"
 
       - name: Scan module and enforce reviewed baseline
         shell: bash
@@ -447,24 +475,18 @@ jobs:
           report="${RUNNER_TEMP}/gosec-${SCAN}.json"
           sarif="${RUNNER_TEMP}/gosec-${SCAN}.sarif"
           diagnostics="${RUNNER_TEMP}/gosec-${SCAN}.log"
-          target="./..."
           if [[ "${MODULE}" == "scripts/versionctl" ]]; then
             export GOWORK=off
-            target="."
           fi
-          (
-            cd "${MODULE}"
-            # Render both reports from the same findings and keep diagnostics on stderr.
-            gosec -tests -no-fail -fmt=json -out="${report}" \
-              -stdout -verbose=sarif -color=false "${target}" >"${sarif}" 2>"${diagnostics}"
-          )
+          "${RUNNER_TEMP}/gosecscan" -dir "${MODULE}" \
+            -fmt=json -out="${report}" -sarif-out="${sarif}" 2>"${diagnostics}"
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/security_gate.py gosec-log \
             --log "${diagnostics}"
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/security_gate.py gosec \
             --report "${report}" \
             --baseline .github/baselines/gosec.json \
             --scan "${SCAN}" \
-            --tool-binary "$(command -v gosec)" \
+            --tool-binary "${RUNNER_TEMP}/gosecscan" \
             --base-ref "${base_ref}" \
             --goos "${GOOS}" \
             --goarch "${GOARCH}" \
@@ -477,6 +499,24 @@ jobs:
             --module "${MODULE}"
           cp "${report}" "gosec-${SCAN}.json"
           cp "${sarif}" "gosec-${SCAN}.sarif"
+
+      - name: Require complete zero-finding scanner self-analysis
+        if: ${{ matrix.scan == 'linux-versionctl' }}
+        shell: bash
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/gosec-adapter.json"
+          diagnostics="${RUNNER_TEMP}/gosec-adapter.log"
+          "${RUNNER_TEMP}/gosecscan" -dir scripts/gosecscan \
+            -fmt=json -out="${report}" 2>"${diagnostics}"
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/security_gate.py gosec-self \
+            --report "${report}" --diagnostic-log "${diagnostics}" \
+            --tool-binary "${RUNNER_TEMP}/gosecscan"
 
       - name: Upload gosec report artifact
         if: ${{ !github.event.act }}

@@ -261,8 +261,8 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 	row := alertRow{
 		Phase:       phase,
 		Date:        now.Format("2006-01-02 15:04:05"),
-		Module:      "SYSWARDEN WAF",
-		TextModule:  "SYSWARDEN L7",
+		Module:      "SYSwarden WAF",
+		TextModule:  "SYSwarden L7",
 		Action:      "BANNED",
 		Source:      event.IP,
 		Target:      "JAIL: " + event.Jail,
@@ -357,7 +357,7 @@ func newAlertTextStatusReporter(writer io.Writer, source string) func(alertSourc
 			return
 		}
 		lastKey = key
-		fmt.Fprintln(writer, "[SYSWARDEN ALERTS] "+formatAlertSourceStatus(source, status))
+		fmt.Fprintln(writer, "[SYSwarden ALERTS] "+formatAlertSourceStatus(source, status))
 	}
 }
 

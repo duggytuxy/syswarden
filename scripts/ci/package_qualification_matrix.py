@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the frozen SysWarden AMD64 package qualification matrix."""
+"""Validate the frozen SYSwarden AMD64 package qualification matrix."""
 
 from __future__ import annotations
 

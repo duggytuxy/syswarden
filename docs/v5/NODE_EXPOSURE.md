@@ -2,7 +2,7 @@
 
 Status: inactive shared v5 development contract. Refs #224 and #315. The published
 stable baseline remains v4.10.4. This component neither enables the dashboard nor
-establishes v5.00.0 IVVQ acceptance.
+establishes v5.00.0 IVV acceptance.
 
 ## Separate exposure, hosting and operational state
 
@@ -135,4 +135,4 @@ The [BunkerWeb contract](BUNKERWEB_COMPATIBILITY.md) is unchanged: its API,
 authentication, temporary ban ownership, TTL, retries and HA remain independent
 of this schema and of dashboard availability. No production caller, firewall,
 package hook, service or server is changed. The remaining native integration
-work and complete v5.00.0 IVVQ are separate acceptance requirements.
+work and complete v5.00.0 IVV are separate acceptance requirements.

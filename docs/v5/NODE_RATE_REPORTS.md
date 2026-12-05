@@ -4,7 +4,7 @@ Status: inactive v5 component for #224, #233 and #315. Stable remains v4.10.4.
 This connects the [node population resolver](NODE_RATE_POPULATION.md) and
 [fleet selection adapter](FLEET_NODE_RATES.md) to the existing
 [percentage snapshot codec](RATE_SNAPSHOT.md). It does not establish producer
-authentication, an operational dashboard or final v5.00.0 IVVQ acceptance.
+authentication, an operational dashboard or final v5.00.0 IVV acceptance.
 
 ## Construct from the actual population
 
@@ -84,6 +84,6 @@ view. This uses existing resources and is not deployed capacity evidence.
 The existing formula catalog, population manifest and report schema remain
 unchanged. No new parser, dependency, network call or background task is added.
 Authentication, field RBAC, verified assessment producers, UI/export parity,
-enrollment, native lifecycle and final major IVVQ remain open. BunkerWeb's API,
+enrollment, native lifecycle and final release IVV remain open. BunkerWeb's API,
 authentication, TTL, source ownership, retries, HA and withdrawal/cache checks
 remain independent of these read models and the dashboard.

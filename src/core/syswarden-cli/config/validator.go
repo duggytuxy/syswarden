@@ -88,11 +88,17 @@ func validateConfig(config *ModularConfig) error {
 	if err := validateGeoIPCountryList("network.geo.allowed_countries", config.Network.Geo.AllowedCountries); err != nil {
 		return err
 	}
+	if config.Network.PolicyMode == "lists" && (config.Network.Wireguard.Enabled || config.Security.L2.EnableL2 || config.Security.L2.ARPProtect || config.Network.Geo.Enabled || config.Network.ASN.Enabled || len(config.Security.Honeyports) != 0 || len(config.OperatorPolicy.Rules) != 0) {
+		return fmt.Errorf("selected host firewall modules require explicit network.policy_mode = host")
+	}
 	if err := config.SSH.Validate(); err != nil {
 		return err
 	}
 	if err := validate.Struct(config); err != nil {
 		return err
+	}
+	if _, err := ParseTrustedSyslogProducers(config.WAAP.TrustedSyslogProducers); err != nil {
+		return fmt.Errorf("invalid waap.trusted_syslog_producers: %w", err)
 	}
 	if _, err := ParseTrustedLogProducers(config.WAAP.TrustedLogProducers); err != nil {
 		return fmt.Errorf("invalid waap.trusted_log_producers: %w", err)
@@ -112,13 +118,8 @@ func validateConfig(config *ModularConfig) error {
 	if config.Network.Wireguard.Subnet != "" && !validCanonicalIPv4Prefix(config.Network.Wireguard.Subnet) {
 		return fmt.Errorf("network.wireguard.subnet must be a canonical IPv4 prefix")
 	}
-	blocklists := config.Network.Blocklists
-	if blocklists.ListChoice == "3" && blocklists.CustomURL == "" && blocklists.CustomURL6 == "" {
-		return fmt.Errorf("network.blocklists.list_choice=3 requires at least one custom HTTPS URL")
-	}
-	if (blocklists.CustomURL == "") != (blocklists.CustomHash == "") ||
-		(blocklists.CustomURL6 == "") != (blocklists.CustomHash6 == "") {
-		return fmt.Errorf("network.blocklists custom HTTPS URLs and SHA-256 values must be configured in matching pairs")
+	if err := validateBlocklistSources(config.Network.Blocklists); err != nil {
+		return err
 	}
 	if config.Integrations.BunkerWeb.Enabled {
 		if !config.Integrations.HA.Enabled {
@@ -657,4 +658,18 @@ func hasDuplicateStrings(values []string) bool {
 		seen[value] = struct{}{}
 	}
 	return false
+}
+
+func validateBlocklistSources(blocklists BlocklistsConfig) error {
+	if err := validateSelectedThreatSource(blocklists.ListChoice, blocklists.CustomURL, blocklists.CustomURL6); err != nil {
+		return err
+	}
+	if blocklists.ListChoice == ThreatListCustom && blocklists.CustomURL == "" && blocklists.CustomURL6 == "" {
+		return fmt.Errorf("network.blocklists.list_choice=2 requires at least one custom HTTPS URL")
+	}
+	if (blocklists.CustomURL == "") != (blocklists.CustomHash == "") ||
+		(blocklists.CustomURL6 == "") != (blocklists.CustomHash6 == "") {
+		return fmt.Errorf("network.blocklists custom HTTPS URLs and SHA-256 values must be configured in matching pairs")
+	}
+	return nil
 }

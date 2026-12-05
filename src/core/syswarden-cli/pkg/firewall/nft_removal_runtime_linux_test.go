@@ -262,6 +262,32 @@ func TestNFTRemovalSessionLiveFixture(t *testing.T) {
 	runNFTRuntimeRetirementLiveFixture(t, true, true)
 }
 
+func fixtureNativeNFTCommandRunner(t *testing.T) nftCommandRunner {
+	t.Helper()
+	// A private exact copy gives the installed executable the fixture UID in
+	// this single-user mapping. Production executable validation is unchanged.
+	binary, err := os.ReadFile("/usr/bin/nft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binaryDirectory := t.TempDir()
+	binaryRoot, err := os.OpenRoot(binaryDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = binaryRoot.Close() }()
+	binaryPath := filepath.Join(binaryDirectory, "nft-fixture")
+	if err := binaryRoot.WriteFile("nft-fixture", binary, 0700); err != nil { // #nosec G306 -- Owner-only executable fixture copied from the installed nft binary.
+		t.Fatal(err)
+	}
+	fixtureLegacyFail2banNFTExecutable(t, binaryPath)
+	runner, err := newExecNFTCommandRunner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runner
+}
+
 func runNFTRuntimeRetirementLiveFixture(t *testing.T, owned, sessionMode bool) {
 	if os.Getenv("SYSWARDEN_TEST_NFT_RUNTIME_RETIREMENT_LIVE") != "1" {
 		t.Skip("requires a disposable runtime-retirement namespace")
@@ -273,13 +299,13 @@ func runNFTRuntimeRetirementLiveFixture(t *testing.T, owned, sessionMode bool) {
 	if err != nil || mapErr != nil || parent == "" || parent == current || os.Geteuid() != 0 || len(fields) != 3 || fields[0] != "0" || fields[2] != "1" {
 		t.Fatal("fixture requires a distinct single-user network namespace")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
 	command := func(binary string, input []byte, args ...string) []byte {
 		t.Helper()
 		if binary != "/usr/bin/nft" && binary != "/usr/bin/ip" {
 			t.Fatal("unsupported fixture executable")
 		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, args...) // #nosec G204 -- Fixed fixture binaries in a verified disposable network namespace.
 		cmd.Stdin = bytes.NewReader(input)
 		out, err := cmd.CombinedOutput()
@@ -319,29 +345,25 @@ func runNFTRuntimeRetirementLiveFixture(t *testing.T, owned, sessionMode bool) {
 			t.Fatal("administrator protection was lost")
 		}
 	}
-	// A private exact copy gives the installed executable the fixture UID in
-	// this single-user mapping. Production executable validation is unchanged.
-	binary, err := os.ReadFile("/usr/bin/nft")
-	if err != nil {
-		t.Fatal(err)
-	}
-	binaryDirectory := t.TempDir()
-	binaryRoot, err := os.OpenRoot(binaryDirectory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = binaryRoot.Close() }()
-	binaryPath := filepath.Join(binaryDirectory, "nft-fixture")
-	if err := binaryRoot.WriteFile("nft-fixture", binary, 0700); err != nil { // #nosec G306 -- Owner-only executable fixture copied from the installed nft binary.
-		t.Fatal(err)
-	}
-	fixtureLegacyFail2banNFTExecutable(t, binaryPath)
-	runner, err := newExecNFTCommandRunner()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner := fixtureNativeNFTCommandRunner(t)
 	replay := []byte(admin)
-	for index, fixture := range fixtureNFTCurrentFiles(t) {
+	fixtures := fixtureNFTCurrentFiles(t)
+	if owned {
+		// Exercise the scoped strict generation through the same receipt,
+		// persistence, runtime fence and independent traffic checks.
+		strict := strictForwardFixtures(t)
+		for _, scoped := range []nftCurrentFileFixture{strict[0], strict[len(strict)-1]} {
+			scoped.Source = ipv6ControlPlaneFixtureSource(t, scopedForwardFixture(t, scoped.Source, scoped.Interfaces))
+			scoped.forwardStrictAllow = strictAllowForwardVersion
+			scoped.ipv6ControlPlane = ipv6ControlPlaneVersion
+			fixtures = append(fixtures, scoped)
+		}
+	}
+	for index, fixture := range fixtures {
+		// Each independent configuration receives its own lifecycle deadline.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		t.Cleanup(cancel)
+		t.Logf("Validating retirement fixture %d with %d interfaces", index, len(fixture.Interfaces))
 		var host nftPersistenceFilesystem
 		var plan nftHistoricalPersistencePlan
 		var guard func(string, string) error
@@ -393,6 +415,59 @@ func runNFTRuntimeRetirementLiveFixture(t *testing.T, owned, sessionMode bool) {
 			replay = preserved
 		}
 		ops := defaultLegacyRetirementFileOps()
+		if index == 0 && !owned {
+			late := ops
+			inspected := false
+			late.checkpoint = func(phase string) error {
+				inspected = phase == "kernel-retirement-inspected"
+				return nil
+			}
+			originalGuard := guard
+			lateGuard := func(origin, producers string) error {
+				if inspected {
+					select {
+					case <-time.After(11 * time.Second):
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return originalGuard(origin, producers)
+			}
+			err := retireNFTCurrentRuntime(ctx, host, plan, plan.sha256, lateGuard, runner, late, nil)
+			if !errors.Is(err, context.DeadlineExceeded) || !inspected || ctx.Err() != nil {
+				t.Fatal("expected refusal before submission after the final check exceeded the issued fence", err)
+			}
+			nft(nil, "list", "table", "inet", "syswarden")
+			nft(nil, "list", "table", "netdev", "syswarden_hw_drop")
+			traffic()
+			// Two complete six-second producer observations do not fit inside
+			// the ten-second kernel capture. The last ownership check must
+			// still run before the actual isolated netlink batch.
+			afterIntent, finalChecked := false, false
+			ops.checkpoint = func(phase string) error {
+				switch phase {
+				case "kernel-retirement-intent-durable":
+					afterIntent = true
+				case "kernel-retirement-applied":
+					afterIntent = false
+					if !finalChecked {
+						return fmt.Errorf("kernel mutation skipped the final producer review")
+					}
+				}
+				return nil
+			}
+			guard = func(origin, producers string) error {
+				if afterIntent {
+					select {
+					case <-time.After(6 * time.Second):
+						finalChecked = true
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return originalGuard(origin, producers)
+			}
+		}
 		if index == 7 {
 			// A real administrator change after live inspection must invalidate
 			// the kernel generation instead of being deleted with the table.
@@ -427,6 +502,7 @@ func runNFTRuntimeRetirementLiveFixture(t *testing.T, owned, sessionMode bool) {
 				t.Fatal("completed runtime could not be reconciled", err)
 			}
 		}
+		cancel()
 	}
 	traffic()
 	nft(nil, "delete", "table", "inet", "administrator")

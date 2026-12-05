@@ -1,6 +1,6 @@
 # HA state retention during removal
 
-This development recovery path belongs to the v5.00.0 IVVQ scope. It does
+This development recovery path belongs to the v5.00.0 IVV scope. It does
 not change the published v4.10.4 package or establish native acceptance.
 
 After an HA-enabled installation, the default state directory can contain a
@@ -19,7 +19,7 @@ It prints filenames, metadata and hashes, never key material or state contents.
 It does not normalize configuration, restart services or change firewall rules.
 
 The operator must confirm that every listed file is exclusively used by the
-retired SysWarden instance, with no other consumer or producer. Only then may
+retired SYSwarden instance, with no other consumer or producer. Only then may
 the exact displayed plan be applied with `--apply`, `--plan-sha256` and the
 separate `--confirm-exclusive-ha-state` flag. A changed inventory requires a
 fresh inspection and decision. Do not confirm a shared TLS identity simply

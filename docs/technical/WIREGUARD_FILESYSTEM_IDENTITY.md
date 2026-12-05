@@ -5,7 +5,7 @@ asset verification. The earlier signed candidate
 `1920f2065d6280d41211007895f969ea1f4fce36` failed a native reboot test; that
 failure remains recorded. The final signed product passed a fresh native
 campaign including actual device renumbering and verified restoration. See the
-[publication record](../releases/v4.10.3/README.md) for exact identities and limits.
+[publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.3/README.md) for exact identities and limits.
 
 ## Defect and ownership boundary
 

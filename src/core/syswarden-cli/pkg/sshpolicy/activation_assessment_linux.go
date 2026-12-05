@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"time"
 )
 
@@ -18,24 +19,31 @@ import (
 // that policy, or whether access works. RecoveryRequired is always true on
 // success. This is not authority to retry, roll back or retire the journal.
 type ActivationAssessment struct {
-	Schema           int             `json:"schema"`
-	Publication      OwnedSummary    `json:"publication"`
-	Endpoints        EndpointSummary `json:"endpoints"`
-	IntentSHA256     string          `json:"intent_sha256"`
-	TargetSHA256     string          `json:"target_sha256"`
-	IntentObserved   bool            `json:"intent_observed"`
-	RecoveryRequired bool            `json:"recovery_required"`
+	Schema                       int             `json:"schema"`
+	Publication                  OwnedSummary    `json:"publication"`
+	Endpoints                    EndpointSummary `json:"endpoints"`
+	IntentSHA256                 string          `json:"intent_sha256"`
+	TargetSHA256                 string          `json:"target_sha256"`
+	IntentObserved               bool            `json:"intent_observed"`
+	RecoveryRequired             bool            `json:"recovery_required"`
+	ReloadObservationObserved    bool            `json:"reload_observation_observed,omitempty"`
+	ReloadObservationSHA256      string          `json:"reload_observation_sha256,omitempty"`
+	ReloadObservationImageSHA256 string          `json:"reload_observation_image_sha256,omitempty"`
+	RuntimeGenerationSHA256      string          `json:"runtime_generation_sha256,omitempty"`
 }
 
 type sshActivationAssessment struct {
-	owned    *sshOwnedPublication
-	intent   sshFileImage
-	target   string
-	evidence *sshFileImage // exact image pinned by the writer or read-only evidence observer
+	owned       *sshOwnedPublication
+	intent      sshFileImage
+	target      string
+	evidence    *sshFileImage // exact image pinned by the writer or read-only evidence observer
+	issuance    *sshFileImage // independently bound durable challenge, never adopted implicitly
+	observation *sshFileImage // exact bounded post-request kernel observation
+	acceptance  *sshFileImage // live terminal writer or explicitly pinned recovery history only
 }
 
 func (a *sshActivationAssessment) recheck() error {
-	if a.evidence != nil {
+	if a.evidence != nil || a.issuance != nil || a.observation != nil || a.acceptance != nil {
 		return recheckSSHAccessEvidence(a)
 	}
 	return recheckSSHActivation(a.owned, a.intent)
@@ -43,15 +51,32 @@ func (a *sshActivationAssessment) recheck() error {
 
 // An optional evidence image extends only this private observer's closed set.
 // It never establishes that the original writer acknowledged durability.
-func inspectSSHActivationEvidenceHistory(journal *sshJournal, approved, parser string, evidence *sshFileImage) (*sshActivationAssessment, error) {
+func inspectSSHActivationAccessHistory(journal *sshJournal, approved, parser string, evidence, issuance *sshFileImage) (*sshActivationAssessment, error) {
+	return inspectSSHActivationRecoveryHistory(journal, approved, parser, evidence, issuance, nil, false)
+}
+
+// A separate recovery approval binds an existing terminal image as opaque
+// history. It grants no current access, consumption or completion authority.
+// Ordinary access callers still pass nil and refuse an occupied terminal slot.
+func inspectSSHActivationRecoveryHistory(journal *sshJournal, approved, parser string, evidence, issuance, acceptance *sshFileImage, historical bool) (*sshActivationAssessment, error) {
 	if journal == nil || journal.retained != nil || !lowerDigest.MatchString(approved) || !lowerDigest.MatchString(parser) {
 		return nil, ErrInventoryUnsafe
 	}
-	records, err := observeSSHRecordMembership(journal, true, evidence != nil)
+	observation, err := readSSHActivationObservationImage(journal)
+	if err != nil {
+		return nil, err
+	}
+	records, err := observeSSHAcceptedRecordMembership(journal, true, evidence != nil, issuance != nil, observation != nil, acceptance != nil)
 	if err != nil {
 		return nil, err
 	}
 	if evidence != nil && records[sshAccessEvidenceName] != sshImageDigest(*evidence) {
+		return nil, ErrInventoryChanged
+	}
+	if issuance != nil && records[sshAccessIssuanceName] != sshImageDigest(*issuance) {
+		return nil, ErrInventoryChanged
+	}
+	if acceptance != nil && records[sshActivationAcceptedName] != sshImageDigest(*acceptance) {
 		return nil, ErrInventoryChanged
 	}
 	image, err := readSSHPrivateChild(journal.directory, sshActivationIntentName, journal.uid, 2048)
@@ -93,25 +118,39 @@ func inspectSSHActivationEvidenceHistory(journal *sshJournal, approved, parser s
 	}
 	// This is the only activation-aware caller of the history-only matcher.
 	// Exact membership above excludes rollback/retirement and incomplete files.
-	position, err := matchSSHRecordedPublication(journal, prepared, current)
+	history := current.forHistoricalRead(prepared, historical)
+	position, err := matchSSHRecordedPublication(journal, prepared, history)
 	if err != nil || position != (sshPublicationPosition{3, "complete"}) {
 		return nil, errors.Join(ErrInventoryChanged, err)
 	}
 	original := maps.Clone(records)
 	delete(original, sshActivationIntentName)
 	delete(original, sshAccessEvidenceName)
+	delete(original, sshAccessIssuanceName)
+	delete(original, sshActivationObservationName)
+	delete(original, sshActivationAcceptedName)
 	owned := &sshOwnedPublication{journal, prepared, plan, stage, current, original}
-	expected, err := makeSSHActivationIntent(owned, intent.Target)
+	originalPublication := *owned
+	originalPublication.inventory = history
+	expected, err := makeSSHActivationIntent(&originalPublication, intent.Target)
 	if err != nil || intent != expected {
 		return nil, errors.Join(ErrInventoryChanged, err)
 	}
-	assessment := &sshActivationAssessment{owned: owned, intent: image, target: intent.Target, evidence: evidence}
+	assessment := &sshActivationAssessment{owned: owned, intent: image, target: intent.Target, evidence: evidence, issuance: issuance, observation: observation, acceptance: acceptance}
+	if observation != nil {
+		if records[sshActivationObservationName] != sshImageDigest(*observation) {
+			return nil, ErrInventoryChanged
+		}
+		if _, err := decodeSSHActivationObservation(&originalPublication, image, *observation); err != nil {
+			return nil, err
+		}
+	}
 	return assessment, assessment.recheck()
 }
 
 func assessSSHActivation(ctx context.Context, journal *sshJournal, approved, parser string,
 	run sshParserRun, parserCheck func() error, observe sshEndpointObserver) (ActivationAssessment, error) {
-	return withSSHActivationAssessment(ctx, journal, approved, parser, run, parserCheck, observe, nil)
+	return withSSHActivationAccessAssessment(ctx, journal, approved, parser, run, parserCheck, observe, nil, nil, true, nil)
 }
 
 // The private action runs inside the original journal lock and inode guards.
@@ -127,6 +166,12 @@ func withSSHActivationAssessment(ctx context.Context, journal *sshJournal, appro
 func withSSHActivationEvidenceAssessment(ctx context.Context, journal *sshJournal, approved, parser string,
 	run sshParserRun, parserCheck func() error, observe sshEndpointObserver, evidence *sshFileImage,
 	action func(context.Context, *sshActivationAssessment, ActivationAssessment, func() error) error) (ActivationAssessment, error) {
+	return withSSHActivationAccessAssessment(ctx, journal, approved, parser, run, parserCheck, observe, evidence, nil, false, action)
+}
+
+func withSSHActivationAccessAssessment(ctx context.Context, journal *sshJournal, approved, parser string,
+	run sshParserRun, parserCheck func() error, observe sshEndpointObserver, evidence, issuance *sshFileImage, historical bool,
+	action func(context.Context, *sshActivationAssessment, ActivationAssessment, func() error) error) (ActivationAssessment, error) {
 	if ctx == nil || run == nil || parserCheck == nil || observe == nil {
 		return ActivationAssessment{}, ErrInventoryUnsafe
 	}
@@ -135,7 +180,7 @@ func withSSHActivationEvidenceAssessment(ctx context.Context, journal *sshJourna
 	if err := errors.Join(ctx.Err(), parserCheck()); err != nil {
 		return ActivationAssessment{}, err
 	}
-	a, err := inspectSSHActivationEvidenceHistory(journal, approved, parser, evidence)
+	a, err := inspectSSHActivationRecoveryHistory(journal, approved, parser, evidence, issuance, nil, historical)
 	if err != nil {
 		return ActivationAssessment{}, err
 	}
@@ -169,8 +214,43 @@ func withSSHActivationEvidenceAssessment(ctx context.Context, journal *sshJourna
 			Profile: a.owned.plan.intent.Profile, ContextsVerified: len(a.owned.plan.intent.Contexts),
 			OwnershipVerified: true, PublicationObserved: true, ParserVerified: true,
 		}}
+	if a.observation != nil {
+		originalPublication := *a.owned
+		originalPublication.inventory = originalPublication.inventory.forHistoricalRead(originalPublication.prepared, historical)
+		record, err := decodeSSHActivationObservation(&originalPublication, a.intent, *a.observation)
+		if err != nil {
+			return ActivationAssessment{}, err
+		}
+		process, err := sshActivationDigest(endpoints.Listeners.Process)
+		if err != nil || process != record.ProcessSummarySHA256 || endpoints.Listeners.SocketsSHA256 != record.AfterSocketsSHA256 {
+			return ActivationAssessment{}, errors.Join(ErrInventoryChanged, err)
+		}
+		generation, err := sshActivationDigest([]string{"ssh-activated-runtime-generation-v1", process, record.AfterSocketsSHA256})
+		if err != nil {
+			return ActivationAssessment{}, err
+		}
+		summary.Schema, summary.ReloadObservationObserved = 2, true
+		summary.ReloadObservationSHA256, summary.ReloadObservationImageSHA256 = digestBytes(a.observation.data), sshImageDigest(*a.observation)
+		summary.RuntimeGenerationSHA256 = generation
+	}
 	if action != nil {
-		if err := action(ctx, a, summary, guard); err != nil {
+		actionGuard := guard
+		if a.observation != nil {
+			actionGuard = func() error {
+				if err := guard(); err != nil {
+					return err
+				}
+				current, err := observeSSHEndpoints(ctx, inventory, parser, run, guard, observe)
+				if err != nil || !reflect.DeepEqual(current, endpoints) {
+					return errors.Join(ErrInventoryChanged, err)
+				}
+				return guard()
+			}
+		}
+		if err := action(ctx, a, summary, actionGuard); err != nil {
+			return ActivationAssessment{}, err
+		}
+		if err := actionGuard(); err != nil {
 			return ActivationAssessment{}, err
 		}
 	}

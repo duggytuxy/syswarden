@@ -33,3 +33,8 @@ updates:
     directory: "/scripts/versionctl"
     schedule:
       interval: "weekly"
+
+  - package-ecosystem: "gomod"
+    directory: "/scripts/gosecscan"
+    schedule:
+      interval: "weekly"

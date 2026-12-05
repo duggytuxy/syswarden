@@ -352,7 +352,9 @@ func runLinuxFirewallGoldenHelper(t *testing.T) {
 		}
 		return validateTestLinuxWrapperExecutable(path)
 	}
+	loaded := loadNoListsFirewallConfig(t)
 	config.GlobalConfig = &config.Config{
+		ListChoice: loaded.ListChoice,
 		Interfaces: "eth-test0,eth-test1",
 		SSHPort:    "2222",
 		LANSubnets: "203.0.113.0/24",

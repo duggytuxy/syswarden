@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"syswarden-cli/config"
+	"syswarden-cli/pkg/network"
 	"syswarden-cli/pkg/system"
 	"time"
 )
@@ -151,6 +152,15 @@ func recoverPendingAuthoritativeTransactionAt(
 // permissions proven by the ownership manifest. Any unavailable or ambiguous
 // frontend leaves the manifest intact and aborts the caller's uninstall.
 func CleanupOwnedCompatibilityRulesForUninstall() error {
+	return CleanupOwnedCompatibilityRulesForUninstallContext(context.Background())
+}
+
+// CleanupOwnedCompatibilityRulesForUninstallContext honors the caller's cancellation
+// and deadline across both bounded phases of the same verified retirement.
+func CleanupOwnedCompatibilityRulesForUninstallContext(parent context.Context) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	if firewallCleanupEffectiveUserID() != 0 {
 		return fmt.Errorf("compatibility wrapper cleanup requires root")
 	}
@@ -162,7 +172,8 @@ func CleanupOwnedCompatibilityRulesForUninstall() error {
 	if err := firewallRemovalServiceReattest(); err != nil {
 		return fmt.Errorf("reattest stopped firewall mutators before cleanup: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	const phaseLimit = 5 * time.Minute
+	ctx, cancel := context.WithTimeout(parent, phaseLimit)
 	defer cancel()
 	runner, err := uninstallNFTRunnerFactory()
 	if err != nil {
@@ -179,8 +190,22 @@ func CleanupOwnedCompatibilityRulesForUninstall() error {
 	if err := applyLinuxFirewallWrappersForUninstall(nil, nil); err != nil {
 		return fmt.Errorf("clean owned compatibility wrapper permissions: %w", err)
 	}
-	if err := cleanup(); err != nil {
-		return fmt.Errorf("clean reserved SysWarden nftables tables: %w", err)
+	if err := cleanup.retire(); err != nil {
+		return fmt.Errorf("clean reserved SYSwarden nftables tables: %w", err)
+	}
+	if cleanup.retireMetadata != nil {
+		// Only a successful runtime retirement can start the terminal phase.
+		// It rechecks producers, sources and the empty kernel under the same locks.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("finish nftables runtime retirement: %w", err)
+		}
+		cancel()
+		terminal, stop := context.WithTimeout(parent, phaseLimit)
+		defer stop()
+		if err := cleanup.retireMetadata(terminal); err != nil {
+			return fmt.Errorf("retire verified nftables metadata: %w", err)
+		}
+		ctx = terminal
 	}
 	if err := preflightLegacyIPTablesUsing(ctx, runner); err != nil {
 		return err
@@ -188,7 +213,7 @@ func CleanupOwnedCompatibilityRulesForUninstall() error {
 	if err := firewallRemovalServiceReattest(); err != nil {
 		return fmt.Errorf("reattest stopped firewall mutators after cleanup: %w", err)
 	}
-	return nil
+	return ctx.Err()
 }
 
 func validateLinuxWrapperBackendConstraint(backend string, activePaths map[string]string) error {
@@ -212,14 +237,24 @@ func validateLinuxWrapperBackendConstraint(backend string, activePaths map[strin
 
 // ApplyPolicies triggers the main Linux firewall injection using native Netlink / CLI Nftables
 func ApplyPolicies() error {
-	return applyPolicies(nil)
+	return applyPolicies(nil, false)
+}
+
+// ApplyPoliciesAndRetireUnselectedFeeds reconciles the feed cache only for
+// configuration activation or an explicitly scheduled or requested refresh.
+func ApplyPoliciesAndRetireUnselectedFeeds() error {
+	return applyPolicies(nil, true)
 }
 
 func applyPoliciesWithDynamicUnban(network string) error {
 	return applyPoliciesWithAuthoritativeUnban(network, preflightRuntimeUnban, ApplyPolicies, unbanRuntime)
 }
 
-func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval) error {
+func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval, retireUnselectedFeeds bool) error {
+	selection, err := network.ConfiguredThreatIntelSelection()
+	if err != nil {
+		return err
+	}
 	if err := RecoverPendingAuthoritativeTransaction(); err != nil {
 		return err
 	}
@@ -427,9 +462,12 @@ func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval) error {
 
 	// ZERO-TRUST MODE: Drop everything that is not in the Zero-Trust allowed GEO/ASN list
 	appendStrictAllowInputRules(&nftRules, strictAllow.configured, validLANSubnets4, validLANSubnets6)
-	sshPort, err := effectiveSSHPort(config.GlobalConfig.SSHPort)
-	if err != nil {
-		return err
+	sshPort := "22" // Unused reference parameter in list-only mode.
+	if config.GlobalConfig.FirewallPolicyMode != "lists" {
+		sshPort, err = effectiveSSHPort(config.GlobalConfig.SSHPort)
+		if err != nil {
+			return err
+		}
 	}
 	haPort := ""
 	if config.GlobalConfig.HAEnabled && config.GlobalConfig.HAPeerPort != "" {
@@ -443,7 +481,10 @@ func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval) error {
 	}
 
 	// Dynamically allow explicitly opened ports
-	detectedTCPPorts, detectedUDPPorts := GetOpenPorts()
+	var detectedTCPPorts, detectedUDPPorts []string
+	if config.GlobalConfig.FirewallPolicyMode != "lists" {
+		detectedTCPPorts, detectedUDPPorts = GetOpenPorts()
+	}
 	tcpPorts, err := canonicalPorts("detected TCP ports", detectedTCPPorts)
 	if err != nil {
 		return err
@@ -454,7 +495,7 @@ func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval) error {
 	}
 
 	// Port 62027 belonged to the retired Web-TUI. Never adopt a listener on
-	// that port into SysWarden policy; an unrelated local service owns its own
+	// that port into SYSwarden policy; an unrelated local service owns its own
 	// exposure decision.
 	filteredTCPPorts := tcpPorts[:0]
 	for _, port := range tcpPorts {
@@ -601,7 +642,7 @@ func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval) error {
 	// wrapper state has been mutated when this phase returns an error.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	populations, err := prepareNftSetPopulations(ctx, sshPort, strictAllow)
+	populations, err := prepareNftSetPopulations(ctx, sshPort, strictAllow, selection)
 	if err != nil {
 		return fmt.Errorf("failed to prepare nftables sets: %w", err)
 	}
@@ -627,17 +668,35 @@ func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval) error {
 	if err != nil {
 		return fmt.Errorf("prepare authoritative nftables runner: %w", err)
 	}
+	policySource := nftRules.String()
+	if config.GlobalConfig.FirewallPolicyMode == "lists" {
+		verification.generation.PolicyMode = listPolicyVersion
+		if err := validateListPolicyGeneration(listPolicyVersion, verification.generation.Base); err != nil {
+			return err
+		}
+		projected, err := listPolicySource([]byte(policySource))
+		if err != nil {
+			return err
+		}
+		policySource = string(projected)
+		verification.operatorPolicy.listOnly = true
+	}
+	wrapperSources := validLANSubnets
+	if config.GlobalConfig.FirewallPolicyMode == "lists" {
+		// List filtering does not require trusted-zone exemptions for private networks.
+		wrapperSources = nil
+	}
 	var wrapperPlan *linuxWrapperReconciliationPlan
 	transactionID, err := applyNftablesPolicyWithWrappers(
 		ctx,
 		runner,
 		nftStateDirectory,
-		nftRules.String(),
+		policySource,
 		populations,
 		verification,
 		func() error {
 			var prepareErr error
-			wrapperPlan, prepareErr = prepareLinuxFirewallWrapperReconciliationForInterfaces(firewallBackend, validLANSubnets, wrapperPorts, portInterfaces)
+			wrapperPlan, prepareErr = prepareLinuxFirewallWrapperReconciliationForInterfaces(firewallBackend, wrapperSources, wrapperPorts, portInterfaces)
 			if prepareErr != nil {
 				return prepareErr
 			}
@@ -661,10 +720,13 @@ func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval) error {
 	if err != nil {
 		return err
 	}
-	_ = exec.Command("sysctl", "-w", "net.core.wmem_max=8388608").Run() // #nosec
-	_ = exec.Command("sysctl", "-w", "net.core.rmem_max=8388608").Run() // #nosec
 
 	fmt.Printf("[INFO] Nftables transaction %s applied and verified successfully.\n", transactionID)
+	if retireUnselectedFeeds {
+		if err := selection.RetireUnselectedFeeds(); err != nil {
+			return fmt.Errorf("firewall transaction %s committed, deselected threat feed retirement incomplete: %w", transactionID, err)
+		}
+	}
 	return nil
 }
 
@@ -842,6 +904,7 @@ func prepareNftSetPopulations(
 	ctx context.Context,
 	effectiveSSHPort string,
 	strictAllow strictAllowConfiguration,
+	selection network.ThreatIntelSelection,
 ) ([]nftSetPopulation, error) {
 	const listDirectory = "/etc/syswarden/lists"
 	if _, err := maybeAdoptLegacySaaSListPair(listDirectory, config.GlobalConfig.AllowSaaSMonitors); err != nil {
@@ -867,8 +930,21 @@ func prepareNftSetPopulations(
 		includeSaaSPair, saasPairErr = validateSaaSListPair(listDirectory)
 	}
 	whitelist4, whitelist6 := whitelistNftSources(listDirectory, includeSaaSPair)
-	blacklist4 := []nftListSource{optional("syswarden_blacklist.ipv4"), optional("syswarden_threatintel.ipv4")}
-	blacklist6 := []nftListSource{optional("syswarden_blacklist.ipv6"), optional("syswarden_threatintel.ipv6")}
+	blacklist4 := []nftListSource{optional("syswarden_blacklist.ipv4")}
+	blacklist6 := []nftListSource{optional("syswarden_blacklist.ipv6")}
+	for _, family := range []int{4, 6} {
+		if !selection.IncludesFamily(family) {
+			continue
+		}
+		source := optional(fmt.Sprintf("syswarden_threatintel.ipv%d", family))
+		source.feedSelection = &selection
+		source.required = selection.ListChoice == config.ThreatListCustom
+		if family == 4 {
+			blacklist4 = append(blacklist4, source)
+		} else {
+			blacklist6 = append(blacklist6, source)
+		}
+	}
 
 	ztASN4, ztASN6, ztASNSourceErr := configuredASNNftSources(listDirectory, strictAllow.asns, true)
 	asn4, asn6, asnErr := configuredASNNftSources(listDirectory, config.GlobalConfig.ASNList, false)
@@ -950,10 +1026,19 @@ func prepareNftSetPopulations(
 }
 
 func validateStrictAllowPopulations(configured bool, ipv4, ipv6 nftSetPopulation) error {
-	if !configured || len(ipv4.entries) > 0 || len(ipv6.entries) > 0 {
+	if !configured || len(ipv4.entries) > 0 && len(ipv6.entries) > 0 {
 		return nil
 	}
-	return fmt.Errorf("strict allow policy is configured but the merged GeoIP and ASN allow populations are empty for both IPv4 and IPv6")
+	// Strict allow emits a restriction for each family. An empty population
+	// would silently deny that entire family rather than enforce a usable
+	// dual-stack selection. Refuse preparation before the policy transaction.
+	missingFamily := "both IPv4 and IPv6"
+	if len(ipv4.entries) > 0 {
+		missingFamily = "IPv6"
+	} else if len(ipv6.entries) > 0 {
+		missingFamily = "IPv4"
+	}
+	return fmt.Errorf("strict allow policy is configured but the merged GeoIP and ASN allow populations are empty for %s; both address families require a nonempty allow selection", missingFamily)
 }
 
 type strictAllowConfiguration struct {
@@ -1924,9 +2009,9 @@ func linuxWrapperRulePresent(rule linuxWrapperRule, path string, owned, permanen
 	if err != nil || present || owned || rule.backend != "iptables" && rule.backend != "ip6tables" {
 		return present, err
 	}
-	// A simple operator-owned ACCEPT may predate SysWarden and has no ownership
+	// A simple operator-owned ACCEPT may predate SYSwarden and has no ownership
 	// comment. Treat it as sufficient compatibility coverage, but never record
-	// or later remove it through the SysWarden ownership manifest.
+	// or later remove it through the SYSwarden ownership manifest.
 	var body []string
 	if rule.kind == "port" {
 		body = []string{"-C", "INPUT", "-p", "tcp", "--dport", rule.value, "-j", "ACCEPT"}

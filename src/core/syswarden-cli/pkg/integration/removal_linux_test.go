@@ -912,6 +912,65 @@ func TestPackageRemovalRsyslogCleanupForcesRestartWhenFragmentsAreAlreadyAbsent_
 	if restartCalls != 1 {
 		t.Fatalf("already-absent package-removal restart calls = %d, want 1", restartCalls)
 	}
+	if _, err := os.Lstat(filepath.Join(parent, wafRsyslogDirectoryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("package removal created the absent rsyslog directory: %v", err)
+	}
+}
+
+func TestPackageRemovalPreservesAdministratorRsyslogDirectory(t *testing.T) {
+	parent := t.TempDir()
+	path := filepath.Join(parent, wafRsyslogDirectoryName)
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(path, "administrator.conf")
+	content := []byte("# administrator policy\n")
+	writeOwnedArtifactFixture(t, policy, content, 0640)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := before.Sys().(*syscall.Stat_t)
+	calls := 0
+	err = removeOwnedRsyslogArtifactsForPackageRemovalAtUsing(config.NewFailSafeConfig(),
+		parent, stat.Uid, stat.Gid, defaultExactOwnedArtifactRemovalOptions(), func(changed bool) error {
+			calls++
+			if changed {
+				t.Fatal("administrator-only directory reported a configuration change")
+			}
+			return nil
+		})
+	if err != nil || calls != 1 {
+		t.Fatalf("package removal restart calls = %d, error = %v", calls, err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+		t.Fatalf("administrator directory changed: %v", err)
+	}
+	t.Chdir(path)
+	if data, err := os.ReadFile("administrator.conf"); err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("administrator policy changed: %v", err)
+	}
+}
+
+func TestPackageRemovalRefusesRsyslogDirectoryAppearingDuringRestart(t *testing.T) {
+	parent := t.TempDir()
+	info, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	path := filepath.Join(parent, wafRsyslogDirectoryName)
+	err = removeOwnedRsyslogArtifactsForPackageRemovalAtUsing(config.NewFailSafeConfig(),
+		parent, stat.Uid, stat.Gid, defaultExactOwnedArtifactRemovalOptions(), func(bool) error {
+			return os.Mkdir(path, 0750)
+		})
+	if err == nil || !strings.Contains(err.Error(), "appeared during removal") {
+		t.Fatalf("unexpected result for a newly occupied directory: %v", err)
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Fatalf("new directory was not preserved: %v", err)
+	}
 }
 
 func TestPackageRemovalRsyslogCleanupRefusesRemainingSocketProducer_SW2_PKG_001(t *testing.T) {
@@ -945,7 +1004,7 @@ func TestPackageRemovalRsyslogCleanupRefusesRemainingSocketProducer_SW2_PKG_001(
 					return nil
 				},
 			)
-			if err == nil || !strings.Contains(err.Error(), "potential SysWarden rsyslog socket producer") {
+			if err == nil || !strings.Contains(err.Error(), "potential SYSwarden rsyslog socket producer") {
 				t.Fatalf("remaining producer refusal = %v", err)
 			}
 			if restartCalls != 0 {

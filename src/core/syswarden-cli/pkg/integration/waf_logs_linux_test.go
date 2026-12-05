@@ -21,8 +21,8 @@ import (
 func TestPrivateSELinuxPolicyWorkspaceUsesPrivateUniqueDirectory(t *testing.T) {
 	parent := t.TempDir()
 	var workspace string
-	err := withPrivateSELinuxPolicyWorkspace(parent, func(privateWorkspace string) error {
-		workspace = privateWorkspace
+	operationErr, cleanupErr := withPrivateSELinuxPolicyWorkspace(parent, func(held *selinuxPolicyWorkspace) error {
+		workspace = held.path
 		tePath := filepath.Join(workspace, "syswarden_rsyslog.te")
 		modulePath := filepath.Join(workspace, "syswarden_rsyslog.mod")
 		packagePath := filepath.Join(workspace, "syswarden_rsyslog.pp")
@@ -42,9 +42,31 @@ func TestPrivateSELinuxPolicyWorkspaceUsesPrivateUniqueDirectory(t *testing.T) {
 		if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
 			t.Fatalf("SELinux source mode = %v, want regular 0600", info.Mode())
 		}
+		run := held.commandRunner(func(directory, tool string, args ...string) ([]byte, error) {
+			staging := filepath.Join(directory, "compiler-output.tmp")
+			if err := os.WriteFile(staging, []byte("compiled"), 0600); err != nil {
+				return nil, err
+			}
+			return nil, os.Rename(staging, args[0])
+		})
+		if _, err := run(workspace, trustedCheckmodulePath, modulePath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run(workspace, trustedSemodulePackagePath, packagePath); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"baseline", "installed", "rollback-current"} {
+			subdir := filepath.Join(workspace, name)
+			if err := held.mkdirExtraction(subdir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := run(subdir, trustedSemodulePath, filepath.Join(subdir, "syswarden_rsyslog.pp")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		return nil
 	})
-	if err != nil {
+	if err := errors.Join(operationErr, cleanupErr); err != nil {
 		t.Fatalf("withPrivateSELinuxPolicyWorkspace() error = %v", err)
 	}
 	if workspace == "" || !strings.HasPrefix(filepath.Base(workspace), "syswarden-rsyslog-") {
@@ -58,11 +80,11 @@ func TestPrivateSELinuxPolicyWorkspaceUsesPrivateUniqueDirectory(t *testing.T) {
 func TestPrivateSELinuxPolicyWorkspaceCleansUpAfterFailure(t *testing.T) {
 	parent := t.TempDir()
 	sentinel := errors.New("synthetic policy failure")
-	err := withPrivateSELinuxPolicyWorkspace(parent, func(workspace string) error {
+	operationErr, cleanupErr := withPrivateSELinuxPolicyWorkspace(parent, func(workspace *selinuxPolicyWorkspace) error {
 		return sentinel
 	})
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("workspace error = %v, want sentinel", err)
+	if !errors.Is(operationErr, sentinel) || cleanupErr != nil {
+		t.Fatalf("workspace errors = (%v, %v), want action failure alone", operationErr, cleanupErr)
 	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -70,6 +92,106 @@ func TestPrivateSELinuxPolicyWorkspaceCleansUpAfterFailure(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("failed policy action left temporary artifacts: %#v", entries)
+	}
+}
+
+func TestPrivateSELinuxPolicyWorkspacePreservesReplacementAndReturnsCleanupFailure(t *testing.T) {
+	for _, name := range []string{"workspace", "extraction", "compiled-output"} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			var originalPath, observedPath, independentPath string
+			var replacement os.FileInfo
+			var policyResult error
+			err := configureRsyslogAccessPolicies(func(action func() error) error {
+				policyResult = action()
+				return policyResult
+			}, func() (error, error) {
+				return withPrivateSELinuxPolicyWorkspace(parent, func(held *selinuxPolicyWorkspace) error {
+					workspace := held.path
+					observedPath = workspace
+					switch name {
+					case "extraction":
+						observedPath = filepath.Join(workspace, "installed")
+						if err := held.mkdirExtraction(observedPath, 0700); err != nil {
+							t.Fatal(err)
+						}
+					case "compiled-output":
+						observedPath = filepath.Join(workspace, "syswarden_rsyslog.mod")
+						run := held.commandRunner(func(string, string, ...string) ([]byte, error) {
+							return nil, os.WriteFile(observedPath, []byte("compiled"), 0600)
+						})
+						if _, err := run(workspace, trustedCheckmodulePath); err != nil {
+							t.Fatal(err)
+						}
+					}
+					originalPath = filepath.Join(parent, "saved-original")
+					if err := os.Rename(observedPath, originalPath); err != nil {
+						t.Fatal(err)
+					}
+					independentPath = observedPath
+					if name != "compiled-output" {
+						if err := os.Mkdir(observedPath, 0700); err != nil {
+							t.Fatal(err)
+						}
+						independentPath = filepath.Join(observedPath, "syswarden_rsyslog.pp")
+					}
+					if err := os.WriteFile(independentPath, []byte("independent"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					replacement, err = os.Lstat(observedPath)
+					return err
+				})
+			})
+			if policyResult != nil || !errors.Is(err, errSELinuxWorkspaceChanged) {
+				t.Fatalf("policy result %v, reported result %v; want cleanup identity failure only", policyResult, err)
+			}
+			if _, err := os.Stat(originalPath); err != nil {
+				t.Fatal(err)
+			}
+			current, err := os.Lstat(observedPath)
+			if err != nil || !os.SameFile(replacement, current) {
+				t.Fatal("replacement inode changed", err)
+			}
+			relative, err := filepath.Rel(parent, independentPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if content := readWAFRsyslogTestFile(t, parent, relative); string(content) != "independent" {
+				t.Fatalf("replacement contents %q", content)
+			}
+		})
+	}
+}
+
+func TestPrivateSELinuxPolicyWorkspaceReportsOperationAndUnlinkErrors(t *testing.T) {
+	parent := t.TempDir()
+	operationFailure := errors.New("synthetic policy failure")
+	var unknownFile string
+	err := configureRsyslogAccessPolicies(func(action func() error) error {
+		err := action()
+		if err != operationFailure {
+			t.Fatalf("AppArmor action saw %v, want original operation failure", err)
+		}
+		return err
+	}, func() (error, error) {
+		return withPrivateSELinuxPolicyWorkspace(parent, func(held *selinuxPolicyWorkspace) error {
+			unknownFile = filepath.Join(held.path, "independent")
+			if err := os.WriteFile(unknownFile, []byte("retained"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			return operationFailure
+		})
+	})
+	if !errors.Is(err, operationFailure) || !errors.Is(err, unix.ENOTEMPTY) {
+		t.Fatalf("reported result %v, want operation failure and ENOTEMPTY", err)
+	}
+	relative, err := filepath.Rel(parent, unknownFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content := readWAFRsyslogTestFile(t, parent, relative); string(content) != "retained" {
+		t.Fatalf("unexpected independent file contents %q", content)
 	}
 }
 

@@ -329,6 +329,7 @@ func TestRsyslogAppArmorPackageRemovalRequiresProducerQuiescence(t *testing.T) {
 		{RsyslogPackageRemovalActiveQuiesced, sentinel, nil, 0, true},
 		{RsyslogPackageRemovalActiveQuiesced, nil, sentinel, 1, true},
 		{RsyslogPackageRemovalOfflineAlreadyComplete, nil, nil, 0, false},
+		{RsyslogPackageRemovalOptionalAbsent, nil, nil, 0, false},
 		{RsyslogPackageRemovalOutcomeUnknown, nil, nil, 0, true},
 	} {
 		calls := 0

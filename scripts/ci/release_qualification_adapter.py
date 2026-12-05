@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strictly bind raw SysWarden runtime-lab reports to release evidence.
+"""Strictly bind raw SYSwarden runtime-lab reports to release evidence.
 
 The native package shards carry an explicit qualification-run binding so their
 cross-run aggregation is independently reproducible. This adapter validates all

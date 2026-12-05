@@ -55,15 +55,15 @@ func TestEmbeddedGeoIPSelectionPreservesLegacyNoneSentinelIssue128(t *testing.T)
 }
 
 func TestFeedLifecycleValidatesEmbeddedGeoIPBeforeLANShortCircuitIssue128(t *testing.T) {
-	for name, update := range map[string]func(string, string, string, string, string, string, string, string, string, bool, bool) error{
+	for name, update := range map[string]func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error{
 		"explicit": DownloadFeeds,
 		"install":  DownloadFeedsForInstall,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := update("https://codeberg.org/", "", "", "", "1", "ru cn", "", "kp", "", true, false); err != nil {
+			if err := update("https://codeberg.org/", "", "", "", "1", "ru cn", "", "kp", "", true, false, true); err != nil {
 				t.Fatalf("fresh embedded GeoIP selection failed: %v", err)
 			}
-			if err := update("https://codeberg.org/", "", "", "", "1", "zz", "", "", "", true, false); err == nil || !strings.Contains(err.Error(), "zz") {
+			if err := update("https://codeberg.org/", "", "", "", "1", "zz", "", "", "", true, false, true); err == nil || !strings.Contains(err.Error(), "zz") {
 				t.Fatalf("unsupported embedded GeoIP selection error = %v", err)
 			}
 		})
@@ -72,16 +72,16 @@ func TestFeedLifecycleValidatesEmbeddedGeoIPBeforeLANShortCircuitIssue128(t *tes
 
 func TestCustomFeedContractKeepsChoiceOneHashlessAndChoiceThreePinnedIssue128(t *testing.T) {
 	t.Parallel()
-	if err := validateCustomFeedContract("1", "https://codeberg.org/", "", "", ""); err != nil {
+	if err := validateThreatListSelection("1", "https://codeberg.org/", "", "", ""); err != nil {
 		t.Fatalf("Data-Shield choice 1 unexpectedly requires a custom digest: %v", err)
 	}
 	customURL := "https://feeds.example.invalid/deny-v4.txt"
-	if err := validateCustomFeedContract("3", customURL, "", "", ""); err == nil || !strings.Contains(err.Error(), "SHA-256") {
-		t.Fatalf("custom choice 3 without digest error = %v", err)
+	if err := validateThreatListSelection("2", customURL, "", "", ""); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("custom choice 2 without digest error = %v", err)
 	}
 	digest := "sha256:" + strings.Repeat("a", 64)
-	if err := validateCustomFeedContract("3", customURL, "", digest, ""); err != nil {
-		t.Fatalf("pinned custom choice 3 was rejected: %v", err)
+	if err := validateThreatListSelection("2", customURL, "", digest, ""); err != nil {
+		t.Fatalf("pinned custom choice 2 was rejected: %v", err)
 	}
 }
 

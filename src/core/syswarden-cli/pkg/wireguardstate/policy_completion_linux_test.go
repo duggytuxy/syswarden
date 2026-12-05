@@ -1,0 +1,85 @@
+//go:build linux
+
+package wireguardstate
+
+import (
+	"errors"
+	"os"
+	"reflect"
+	"testing"
+)
+
+func TestPolicyCompletionReconfirmsEachUncertainSynchronization(t *testing.T) {
+	original := syncPolicyDurabilityFile
+	t.Cleanup(func() { syncPolicyDurabilityFile = original })
+	for _, after := range []bool{false, true} {
+		for failAt := 1; failAt <= 10; failAt++ {
+			root, uid, gid, source, _ := openRCPolicyFenceFixture(t)
+			guard := func() error { return nil }
+			if err := runGuardedPolicyFixture(root, uid, gid, source, guard); err != nil {
+				t.Fatal(err)
+			}
+			before, err := InspectPolicyTransition(root, uid, gid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fenceBefore, err := InspectOpenRCPolicyFence(root, uid, gid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			uncertain := errors.New("injected completed synchronization uncertainty")
+			syncPolicyDurabilityFile = func(file *os.File) error {
+				calls++
+				if calls == failAt && !after {
+					return uncertain
+				}
+				err := original(file)
+				if calls == failAt && after {
+					return errors.Join(err, uncertain)
+				}
+				return err
+			}
+			if err := ConfirmInactiveOpenRCPolicyCompletion(root, uid, gid, guard); !errors.Is(err, uncertain) {
+				t.Fatal("sync failure was hidden", failAt, after, err)
+			}
+			syncPolicyDurabilityFile = original
+			current, err := InspectPolicyTransition(root, uid, gid)
+			if err != nil || !reflect.DeepEqual(before, current) {
+				t.Fatal("uncertain synchronization changed completed files", err)
+			}
+			fence, err := InspectOpenRCPolicyFence(root, uid, gid)
+			if err != nil || !reflect.DeepEqual(fenceBefore, fence) {
+				t.Fatal("uncertain synchronization changed retained fence", err)
+			}
+			if err := ConfirmInactiveOpenRCPolicyCompletion(root, uid, gid, guard); err != nil {
+				t.Fatal("exact repeated synchronization failed", err)
+			}
+		}
+	}
+}
+
+func TestPolicyCompletionRequiresLiveGuardAndUnchangedLineage(t *testing.T) {
+	for _, kind := range []string{"missing-guard", "lost-guard", "changed-lineage"} {
+		t.Run(kind, func(t *testing.T) {
+			root, uid, gid, source, files := openRCPolicyFenceFixture(t)
+			if err := runGuardedPolicyFixture(root, uid, gid, source, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			guard := func() error { return nil }
+			switch kind {
+			case "missing-guard":
+				guard = nil
+			case "lost-guard":
+				guard = func() error { return errors.New("native lease lost") }
+			case "changed-lineage":
+				if err := files.Chmod("etc/conf.d/.syswarden-wg-policy-fence-v1.retained", 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := ConfirmInactiveOpenRCPolicyCompletion(root, uid, gid, guard); err == nil {
+				t.Fatal("invalid completion custody accepted")
+			}
+		})
+	}
+}

@@ -16,7 +16,7 @@ import (
 
 // These are complete CommandAction data profiles produced by the Debian
 // 1.1.0-8 reader from the exact default nftables-allports action or the exact
-// historical SysWarden action. Only the jail name and properties unused by
+// historical SYSwarden action. Only the jail name and properties unused by
 // these kernel expressions are normalized. Every hook and address-family
 // substitution remains part of the fingerprint. No hook is evaluated here.
 const (

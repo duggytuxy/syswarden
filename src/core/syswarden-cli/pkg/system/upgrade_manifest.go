@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,46 +11,40 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"syswarden-cli/config"
 
 	_ "embed"
 )
 
 const (
-	updateManifestSchema             = "syswarden-update-manifest/v1"
-	updateManifestAssetName          = "syswarden-update-manifest-v1.json"
-	updateManifestSignatureAssetName = updateManifestAssetName + ".sig"
-	maxReleaseAPIBytes               = 1 << 20
-	maxManifestBytes                 = 64 << 10
-	maxSignatureAssetBytes           = 256
-	maxPackageBytes                  = 1 << 30
-	packageFormatDEB                 = "deb"
-	packageFormatRPM                 = "rpm"
-	packageFormatAPK                 = "apk"
-	aptDPkgLockTimeoutOption         = "DPkg::Lock::Timeout=300"
-	releaseTrustRootsSchema          = "syswarden-release-trust-roots/v1"
+	updateManifestSchema              = "syswarden-update-manifest/v1"
+	updateManifestIdentitySchema      = "syswarden-update-manifest/v3"
+	nativeDependencyRetentionContract = "syswarden-native-dependency-retention/v1"
+	updateManifestAssetName           = "syswarden-update-manifest-v1.json"
+	updateManifestSignatureAssetName  = updateManifestAssetName + ".sig"
+	maxReleaseAPIBytes                = 1 << 20
+	maxManifestBytes                  = 64 << 10
+	maxSignatureAssetBytes            = 256
+	maxPackageBytes                   = 1 << 30
+	packageFormatDEB                  = "deb"
+	packageFormatRPM                  = "rpm"
+	packageFormatAPK                  = "apk"
+	aptDPkgLockTimeoutOption          = "DPkg::Lock::Timeout=300"
 )
 
 //go:embed release_trust_roots.json
 var embeddedReleaseTrustRoots []byte
 
-type releaseTrustRootSet struct {
-	Schema string             `json:"schema"`
-	Keys   []releaseTrustRoot `json:"keys"`
-}
-
-type releaseTrustRoot struct {
-	ID        string `json:"id"`
-	PublicKey string `json:"public_key"`
-}
-
 type updateManifest struct {
-	Schema    string           `json:"schema"`
-	KeyID     string           `json:"key_id"`
-	Version   string           `json:"version"`
-	Artifacts []updateArtifact `json:"artifacts"`
+	Schema           string           `json:"schema"`
+	KeyID            string           `json:"key_id"`
+	Version          string           `json:"version"`
+	NativeTransition string           `json:"native_transition,omitempty"`
+	Artifacts        []updateArtifact `json:"artifacts"`
 }
 
 type updateArtifact struct {
+	PackageName  string `json:"package_name,omitempty"`
 	OS           string `json:"os"`
 	Architecture string `json:"architecture"`
 	Format       string `json:"format"`
@@ -61,6 +54,7 @@ type updateArtifact struct {
 }
 
 type packageTarget struct {
+	packageName  string
 	os           string
 	architecture string
 	format       string
@@ -78,49 +72,7 @@ type releaseVersion struct {
 // compiled into the updater. Any missing or malformed identity fails closed
 // before package bytes are downloaded or installed.
 func embeddedTrustedReleaseKeys() (map[string]ed25519.PublicKey, error) {
-	decoder := json.NewDecoder(bytes.NewReader(embeddedReleaseTrustRoots))
-	decoder.DisallowUnknownFields()
-	var roots releaseTrustRootSet
-	if err := decoder.Decode(&roots); err != nil {
-		return nil, fmt.Errorf("decode embedded release trust roots: %w", err)
-	}
-	if err := requireJSONEOF(decoder); err != nil {
-		return nil, fmt.Errorf("decode embedded release trust roots: %w", err)
-	}
-	canonical, err := json.Marshal(&roots)
-	if err != nil {
-		return nil, fmt.Errorf("encode embedded release trust roots: %w", err)
-	}
-	canonical = append(canonical, '\n')
-	if !bytes.Equal(canonical, embeddedReleaseTrustRoots) {
-		return nil, errors.New("embedded release trust roots are not canonical JSON")
-	}
-	if roots.Schema != releaseTrustRootsSchema {
-		return nil, fmt.Errorf("unsupported embedded release trust-root schema %q", roots.Schema)
-	}
-	keys := make(map[string]ed25519.PublicKey, len(roots.Keys))
-	previousID := ""
-	for _, root := range roots.Keys {
-		if !validKeyID(root.ID) {
-			return nil, fmt.Errorf("embedded release key ID %q is invalid", root.ID)
-		}
-		if previousID != "" && root.ID <= previousID {
-			return nil, errors.New("embedded release keys must have unique, sorted IDs")
-		}
-		decoded, err := base64.StdEncoding.Strict().DecodeString(root.PublicKey)
-		if err != nil {
-			return nil, fmt.Errorf("decode embedded release key %q: %w", root.ID, err)
-		}
-		if len(decoded) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("embedded release key %q has length %d, want %d", root.ID, len(decoded), ed25519.PublicKeySize)
-		}
-		if base64.StdEncoding.EncodeToString(decoded) != root.PublicKey {
-			return nil, fmt.Errorf("embedded release key %q is not canonical base64", root.ID)
-		}
-		keys[root.ID] = ed25519.PublicKey(bytes.Clone(decoded))
-		previousID = root.ID
-	}
-	return keys, nil
+	return config.DecodeReleaseTrustRoots(embeddedReleaseTrustRoots)
 }
 
 func parseLatestRelease(data []byte) (string, error) {
@@ -138,25 +90,25 @@ func parseLatestRelease(data []byte) (string, error) {
 
 func parseReleaseVersion(raw string) (releaseVersion, error) {
 	if len(raw) < len("v1.00.0") || raw[0] != 'v' {
-		return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+		return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	parts := strings.Split(raw[1:], ".")
 	if len(parts) != 3 || parts[0] == "" || len(parts[1]) != 2 || parts[2] == "" {
-		return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+		return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	if (len(parts[0]) > 1 && parts[0][0] == '0') || (len(parts[2]) > 1 && parts[2][0] == '0') {
-		return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+		return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 	}
 	values := make([]int64, len(parts))
 	for index, part := range parts {
 		for _, character := range part {
 			if character < '0' || character > '9' {
-				return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q", raw)
+				return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q", raw)
 			}
 		}
 		value, err := strconv.ParseInt(part, 10, 31)
 		if err != nil {
-			return releaseVersion{}, fmt.Errorf("invalid SYSWARDEN version %q: %w", raw, err)
+			return releaseVersion{}, fmt.Errorf("invalid SYSwarden version %q: %w", raw, err)
 		}
 		values[index] = value
 	}
@@ -201,12 +153,8 @@ func verifySignedManifest(
 	if len(publicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("trusted key %q has invalid length", manifest.KeyID)
 	}
-	signature, err := parseCanonicalSignature(signatureBytes)
-	if err != nil {
+	if err := config.VerifyNativeReleaseSignature(manifestBytes, signatureBytes, publicKey); err != nil {
 		return nil, err
-	}
-	if !ed25519.Verify(publicKey, manifestBytes, signature) {
-		return nil, errors.New("Ed25519 manifest signature is invalid")
 	}
 	if err := manifest.validate(); err != nil {
 		return nil, err
@@ -259,48 +207,56 @@ func requireJSONEOF(decoder *json.Decoder) error {
 	return nil
 }
 
-func parseCanonicalSignature(data []byte) ([]byte, error) {
-	if len(data) == 0 || len(data) > maxSignatureAssetBytes || data[len(data)-1] != '\n' {
-		return nil, errors.New("manifest signature asset is not canonical base64")
-	}
-	encoded := string(data[:len(data)-1])
-	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
+func manifestSchemaForVersion(version string) (string, error) {
+	parsed, err := parseReleaseVersion(version)
 	if err != nil {
-		return nil, fmt.Errorf("decode manifest signature: %w", err)
+		return "", fmt.Errorf("invalid manifest version: %w", err)
 	}
-	if len(decoded) != ed25519.SignatureSize {
-		return nil, fmt.Errorf("manifest signature length is %d, want %d", len(decoded), ed25519.SignatureSize)
+	if parsed.major >= 5 {
+		return updateManifestIdentitySchema, nil
 	}
-	if base64.StdEncoding.EncodeToString(decoded)+"\n" != string(data) {
-		return nil, errors.New("manifest signature asset is not canonical base64")
-	}
-	return decoded, nil
+	return updateManifestSchema, nil
 }
 
 func (manifest *updateManifest) validate() error {
-	if manifest.Schema != updateManifestSchema {
-		return fmt.Errorf("unsupported update manifest schema %q", manifest.Schema)
+	expectedSchema, err := manifestSchemaForVersion(manifest.Version)
+	if err != nil {
+		return err
+	}
+	if manifest.Schema != expectedSchema {
+		return fmt.Errorf("update manifest schema %q is not %q required for %s", manifest.Schema, expectedSchema, manifest.Version)
+	}
+	wantTransition := ""
+	if expectedSchema == updateManifestIdentitySchema {
+		wantTransition = nativeDependencyRetentionContract
+	}
+	if manifest.NativeTransition != wantTransition {
+		return errors.New("update manifest native transition contract does not match its version")
 	}
 	if !validKeyID(manifest.KeyID) {
 		return fmt.Errorf("invalid manifest key ID %q", manifest.KeyID)
 	}
-	if _, err := parseReleaseVersion(manifest.Version); err != nil {
-		return fmt.Errorf("invalid manifest version: %w", err)
+	expected, err := expectedManifestIdentities(manifest.Version)
+	if err != nil {
+		return err
 	}
-	expected := expectedManifestIdentities()
 	if len(manifest.Artifacts) != len(expected) {
 		return fmt.Errorf("manifest contains %d artifacts, want %d", len(manifest.Artifacts), len(expected))
 	}
 	for index, identity := range expected {
 		artifact := manifest.Artifacts[index]
-		if artifact.OS != identity.os || artifact.Architecture != identity.architecture || artifact.Format != identity.format {
+		packageName := ""
+		if expectedSchema == updateManifestIdentitySchema {
+			packageName = identity.packageName
+		}
+		if artifact.PackageName != packageName || artifact.OS != identity.os || artifact.Architecture != identity.architecture || artifact.Format != identity.format {
 			return fmt.Errorf(
-				"manifest artifact %d identity is %s/%s/%s, want %s/%s/%s",
-				index, artifact.OS, artifact.Architecture, artifact.Format,
-				identity.os, identity.architecture, identity.format,
+				"manifest artifact %d identity is %s/%s/%s/%s, want %s/%s/%s/%s",
+				index, artifact.PackageName, artifact.OS, artifact.Architecture, artifact.Format,
+				packageName, identity.os, identity.architecture, identity.format,
 			)
 		}
-		expectedFilename, err := packageFilename(manifest.Version, artifact.Format, artifact.Architecture)
+		expectedFilename, err := packageFilenameForName(manifest.Version, artifact.Format, artifact.Architecture, identity.packageName)
 		if err != nil {
 			return fmt.Errorf("manifest artifact %d: %w", index, err)
 		}
@@ -317,12 +273,22 @@ func (manifest *updateManifest) validate() error {
 	return nil
 }
 
-func expectedManifestIdentities() []packageTarget {
-	return []packageTarget{
-		{os: "linux", architecture: "amd64", format: packageFormatDEB},
-		{os: "linux", architecture: "amd64", format: packageFormatRPM},
-		{os: "linux", architecture: "amd64", format: packageFormatAPK},
+func expectedManifestIdentities(version string) ([]packageTarget, error) {
+	parsed, err := parseReleaseVersion(version)
+	if err != nil {
+		return nil, err
 	}
+	names := []string{compatibilityNativePackageName}
+	if parsed.major >= 5 {
+		names = append(names, baseNativePackageName)
+	}
+	identities := make([]packageTarget, 0, len(names)*3)
+	for _, name := range names {
+		for _, format := range []string{packageFormatDEB, packageFormatRPM, packageFormatAPK} {
+			identities = append(identities, packageTarget{packageName: name, os: "linux", architecture: "amd64", format: format})
+		}
+	}
+	return identities, nil
 }
 
 func validKeyID(value string) bool {
@@ -349,27 +315,39 @@ func validSHA256(value string) bool {
 
 func detectPackageTarget(
 	goos, goarch, version string,
+	identity nativeUpdateIdentity,
 	lookPath func(string) (string, error),
 ) (packageTarget, error) {
+	return detectPackageTargetForMode(goos, goarch, version, identity, lookPath, nativeUpdateStandard)
+}
+
+func detectPackageTargetForMode(goos, goarch, version string, identity nativeUpdateIdentity, lookPath func(string) (string, error), mode nativeUpdateMode) (packageTarget, error) {
 	if goos != "linux" {
 		return packageTarget{}, fmt.Errorf("in-place updater does not support operating system %q", goos)
 	}
 	if goarch != "amd64" {
 		return packageTarget{}, fmt.Errorf("in-place updater does not support architecture %q", goarch)
 	}
+	if err := identity.validateFor(mode); err != nil {
+		return packageTarget{}, err
+	}
 	if lookPath == nil {
 		return packageTarget{}, errors.New("package-manager lookup is unavailable")
 	}
 	managerCandidates := []struct {
-		name   string
-		format string
+		name      string
+		format    string
+		authority string
 	}{
-		{name: "apt-get", format: packageFormatDEB},
-		{name: "dnf", format: packageFormatRPM},
-		{name: "yum", format: packageFormatRPM},
-		{name: "apk", format: packageFormatAPK},
+		{name: "apt-get", format: packageFormatDEB, authority: "dpkg-query"},
+		{name: "dnf", format: packageFormatRPM, authority: "rpm"},
+		{name: "yum", format: packageFormatRPM, authority: "rpm"},
+		{name: "apk", format: packageFormatAPK, authority: "apk"},
 	}
 	for _, candidate := range managerCandidates {
+		if candidate.authority != identity.manager {
+			continue
+		}
 		resolved, err := lookPath(candidate.name)
 		if err != nil {
 			continue
@@ -380,11 +358,12 @@ func detectPackageTarget(
 		if !trustedPackageManagerPath(candidate.name, resolved) {
 			return packageTarget{}, fmt.Errorf("package manager %q resolved to untrusted path %q", candidate.name, resolved)
 		}
-		filename, err := packageFilename(version, candidate.format, goarch)
+		filename, err := packageFilenameForName(version, candidate.format, goarch, identity.name)
 		if err != nil {
 			return packageTarget{}, err
 		}
 		return packageTarget{
+			packageName:  identity.name,
 			os:           goos,
 			architecture: goarch,
 			format:       candidate.format,
@@ -392,7 +371,7 @@ func detectPackageTarget(
 			installer:    resolved,
 		}, nil
 	}
-	return packageTarget{}, errors.New("no supported package manager found (apt-get/dnf/yum/apk)")
+	return packageTarget{}, fmt.Errorf("no supported package frontend found for registered %s authority; refusing another package manager", identity.manager)
 }
 
 func trustedPackageManagerPath(name, resolved string) bool {
@@ -411,22 +390,30 @@ func trustedPackageManagerPath(name, resolved string) bool {
 }
 
 func packageFilename(version, format, goarch string) (string, error) {
-	if _, err := parseReleaseVersion(version); err != nil {
+	return packageFilenameForName(version, format, goarch, compatibilityNativePackageName)
+}
+
+func packageFilenameForName(version, format, goarch, packageName string) (string, error) {
+	parsed, err := parseReleaseVersion(version)
+	if err != nil {
 		return "", err
+	}
+	if !validNativeProductPackageName(packageName) || (parsed.major < 5 && packageName != compatibilityNativePackageName) {
+		return "", fmt.Errorf("unsupported native package identity %q for %s", packageName, version)
 	}
 	cleanVersion := strings.TrimPrefix(version, "v")
 	switch format {
 	case packageFormatDEB:
 		if goarch == "amd64" {
-			return fmt.Sprintf("syswarden_%s_amd64.deb", cleanVersion), nil
+			return fmt.Sprintf("%s_%s_amd64.deb", packageName, cleanVersion), nil
 		}
 	case packageFormatRPM:
 		if goarch == "amd64" {
-			return fmt.Sprintf("syswarden-%s-1.x86_64.rpm", cleanVersion), nil
+			return fmt.Sprintf("%s-%s-1.x86_64.rpm", packageName, cleanVersion), nil
 		}
 	case packageFormatAPK:
 		if goarch == "amd64" {
-			return fmt.Sprintf("syswarden_%s_x86_64.apk", cleanVersion), nil
+			return fmt.Sprintf("%s_%s_x86_64.apk", packageName, cleanVersion), nil
 		}
 	}
 	return "", fmt.Errorf("unsupported package target format=%q architecture=%q", format, goarch)
@@ -439,9 +426,13 @@ func (target packageTarget) installArguments(packagePath string) []string {
 		// exact option and value are also enforced by validateExternalCommand;
 		// the updater never removes locks, terminates package-manager processes,
 		// or retries outside its independent installation deadline.
-		return []string{"-o", aptDPkgLockTimeoutOption, "install", "-y", packagePath}
+		return []string{"-o", aptDPkgLockTimeoutOption, "--no-install-recommends", "--no-remove", "install", "-y", packagePath}
 	case packageFormatRPM:
-		return []string{"--setopt=localpkg_gpgcheck=1", "install", "-y", packagePath}
+		// Keep dependency cleanup and weak/obsolete substitutions out of this
+		// transaction. This does not change historical dependency reasons or
+		// protect an unprepared direct native upgrade.
+		return []string{"--setopt=localpkg_gpgcheck=1", "--setopt=install_weak_deps=False",
+			"--setopt=clean_requirements_on_remove=False", "--setopt=obsoletes=False", "install", "-y", packagePath}
 	case packageFormatAPK:
 		return []string{"add", packagePath}
 	default:
@@ -450,13 +441,26 @@ func (target packageTarget) installArguments(packagePath string) []string {
 }
 
 func (manifest *updateManifest) artifactFor(target packageTarget) (updateArtifact, error) {
+	if err := manifest.validate(); err != nil {
+		return updateArtifact{}, err
+	}
+	filename, err := packageFilenameForName(manifest.Version, target.format, target.architecture, target.packageName)
+	if err != nil || filename != target.filename {
+		return updateArtifact{}, fmt.Errorf("package target filename does not match its native identity")
+	}
 	for _, artifact := range manifest.Artifacts {
-		if artifact.OS == target.os && artifact.Architecture == target.architecture && artifact.Format == target.format {
+		packageName := artifact.PackageName
+		if manifest.Schema == updateManifestSchema {
+			// The legacy schema has exactly the compatibility artifacts and
+			// forbids an explicit package_name field.
+			packageName = compatibilityNativePackageName
+		}
+		if packageName == target.packageName && artifact.OS == target.os && artifact.Architecture == target.architecture && artifact.Format == target.format {
 			if artifact.Filename != target.filename {
 				return updateArtifact{}, fmt.Errorf("manifest selected filename %q, want %q", artifact.Filename, target.filename)
 			}
 			return artifact, nil
 		}
 	}
-	return updateArtifact{}, fmt.Errorf("manifest has no artifact for %s/%s/%s", target.os, target.architecture, target.format)
+	return updateArtifact{}, fmt.Errorf("manifest has no artifact for %s/%s/%s/%s", target.packageName, target.os, target.architecture, target.format)
 }

@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    SysWarden native binary compiler (PowerShell 7+ edition).
+    SYSwarden native binary compiler (PowerShell 7+ edition).
 .DESCRIPTION
-    Builds the SysWarden CLI, core, and TUI for every configured build target.
+    Builds the SYSwarden CLI, core, and TUI for every configured build target.
     The build is read-only with respect to Go module manifests and verifies every
     generated binary before reporting success.
 #>
@@ -410,10 +410,10 @@ function Assert-ExactDistInventory {
     }
 }
 
-Write-Host '[*] Initializing SysWarden native build (PowerShell edition)...' -ForegroundColor Cyan
+Write-Host '[*] Initializing SYSwarden native build (PowerShell edition)...' -ForegroundColor Cyan
 
 if (!(Get-Command 'go' -ErrorAction SilentlyContinue)) {
-    throw 'Go is required to build SysWarden. Install the repository-required Go version and retry.'
+    throw 'Go is required to build SYSwarden. Install the repository-required Go version and retry.'
 }
 
 foreach ($Component in $Components) {

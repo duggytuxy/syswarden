@@ -9,7 +9,7 @@ Component tests do not establish native boot, reload or release acceptance.
 Docker can create a firewalld zone containing its bridge interfaces and a
 forwarding policy allowing traffic into that zone. NetworkManager restores the
 connection-to-zone bindings that it manages. These are expected behaviors.
-SysWarden must preserve both, including unrelated administrator rules.
+SYSwarden must preserve both, including unrelated administrator rules.
 
 The compatibility layer reconciles only the product's bounded required ports
 and trusted sources. It does not replace firewalld as the administrator's policy
@@ -136,7 +136,7 @@ requirements, including continued operation of unrelated administrator policy.
 
 ## Strict country selection and container traffic
 
-GeoIP/ASN strict allow in SysWarden uses packet source addresses. It does not
+GeoIP/ASN strict allow in SYSwarden uses packet source addresses. It does not
 interpret HTTP real-client-IP headers. An upstream proxy or CDN changes the
 source visible to this layer; application-level real-IP configuration cannot
 change a packet that the kernel has already rejected.
@@ -177,12 +177,12 @@ Before changing policy, distinguish:
 - Client-to-published-port ingress from container-to-backend and container egress.
 - An IP-layer timeout from an HTTP denial or an unavailable upstream backend.
 - IPv4 from IPv6, including the actual source visible on each path.
-- SysWarden strict allow from BunkerWeb's own country and real-IP settings.
+- SYSwarden strict allow from BunkerWeb's own country and real-IP settings.
 
 Do not use a broad private-range whitelist or a client-supplied HTTP header as
 an automatic bypass. Preserve independent source-owned bans, expiry and HA
 behavior. No BunkerWeb upstream defect is established by a multi-zone refusal
-inside SysWarden.
+inside SYSwarden.
 
 ## Verification boundaries
 

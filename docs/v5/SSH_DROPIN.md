@@ -3,7 +3,7 @@
 Status: inactive SSH-01 preparation component for v5.00.0. Refs #235 and #337.
 The current installer still uses its existing SSH configuration paths. This
 component does not write a file, restart a service, migrate an installation or
-change the published v4.10.4 behavior. Final v5.00.0 IVVQ remains open.
+change the published v4.10.4 behavior. Final v5.00.0 IVV remains open.
 
 ## Target and policy boundary
 
@@ -139,4 +139,4 @@ It checks both profiles, preserved port/authentication settings, earlier-main
 precedence, a `Match` override invisible in the default view, and absent drop-in
 behavior. Missing tools fail when the test is enabled. The default suite records
 this oracle as skipped rather than claiming native coverage. This local parser
-evidence is not distribution-level lifecycle acceptance or final IVVQ.
+evidence is not distribution-level lifecycle acceptance or final IVV.

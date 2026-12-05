@@ -70,7 +70,7 @@ func recoverSSHPlan(journal *sshJournal, prepared sshPreparation, digest string)
 			nodes[name] = inventoryNode(node)
 		}
 	}
-	snapshot := inventorySnapshot{files: first.Before.Files, nodes: nodes, entries: first.Before.Entries, links: first.Before.Links, attributes: first.Before.Attributes}
+	snapshot := inventorySnapshot{selectionGeneration: first.Before.SelectionGeneration, files: first.Before.Files, nodes: nodes, entries: first.Before.Entries, links: first.Before.Links, attributes: first.Before.Attributes}
 	declaration, err := parseIntent(snapshot.files[IntentPath])
 	if err != nil {
 		return migrationPlan{}, err

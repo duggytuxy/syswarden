@@ -2,7 +2,7 @@
 
 Status: inactive v5 component for #224 and #315. It does not implement the
 dashboard, enrollment, a trusted collector or an authenticated export. Stable
-remains v4.10.4. The major v5.00.0 release still requires full IVVQ acceptance.
+remains v4.10.4. The major v5.00.0 release still requires full IVV acceptance.
 
 The [fleet selection adapter](FLEET_NODE_RATES.md) additionally verifies that
 these complete member decisions match one exact authorized fleet view before
@@ -129,7 +129,7 @@ claim. Boundary cases and permutation fuzzing verify bounded deterministic behav
 
 Complete source authentication and population resolution, freshness evaluation,
 chart-wide category partition checks, UI integration, export permissions and
-native IVVQ remain open. Event, telemetry-slot and transaction formulas require
+native IVV remain open. Event, telemetry-slot and transaction formulas require
 their own identities; this resolver deliberately refuses them. BunkerWeb's
 authenticated API, source-owned TTL claims, retries and HA remain independent.
 

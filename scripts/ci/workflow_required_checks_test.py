@@ -16,7 +16,7 @@ PLUMBER_ACTION = (
     " # v0.7.23"
 )
 OFFICIAL_LOGO_SHA256 = (
-    "616227e08ee7a93e27582976af16664c86d049319f2a8d6774ec5da4c7881895"
+    "34a8363b4d4c2f0c5afaee64b379a7a0a39a4a6179ee9277ae8f71f1258f4db4"
 )
 OFFICIAL_MARK_CONTRACTS = (
     'd="M50 0 L100 20 V60 C100 90 75 110 50 120 C25 110 0 90 0 60 V20 L50 0 Z"',
@@ -218,7 +218,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
                     1,
                 )
                 self.assertIn("<text x=\"160\" y=\"90\"", visual)
-                self.assertIn(">SYSWARDEN</text>", visual)
+                self.assertIn(">SYSwarden</text>", visual)
                 self.assertIn(">ACTIVE DEFENSE HIDS/HIPS</text>", visual)
                 for contract in OFFICIAL_MARK_CONTRACTS:
                     self.assertEqual(visual.count(contract), 1)
@@ -314,7 +314,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
         )
         wordmark = re.search(
             r'<text x="(?P<x>[0-9.]+)" y="90" '
-            r'class="official-logo-text">SYSWARDEN</text>',
+            r'class="official-logo-text">SYSwarden</text>',
             hero,
         )
         self.assertIsNotNone(mark_placement)
@@ -500,10 +500,11 @@ github:
                 "/src/core/syswarden-cli",
                 "/src/core/syswarden-tui",
                 "/scripts/versionctl",
+                "/scripts/gosecscan",
             ],
         )
         self.assertEqual(len(gomod_entries), len(set(gomod_entries)))
-        self.assertEqual(self.dependabot.count("  - package-ecosystem:"), 5)
+        self.assertEqual(self.dependabot.count("  - package-ecosystem:"), 6)
 
     def test_package_terminal_check_reflects_the_existing_build(self) -> None:
         gate = job_block(self.package, "package")
@@ -620,9 +621,9 @@ github:
 
     def test_gosec_checks_both_reports_from_the_same_scan(self) -> None:
         scan = job_block(self.security, "gosec")
-        self.assertEqual(len(re.findall(r"(?m)^ +gosec -tests ", scan)), 1)
-        self.assertIn('-fmt=json -out="${report}"', scan)
-        self.assertIn('-stdout -verbose=sarif -color=false "${target}" >"${sarif}" 2>"${diagnostics}"', scan)
+        self.assertEqual(scan.count('"${RUNNER_TEMP}/gosecscan" -dir "${MODULE}"'), 1)
+        self.assertIn('-fmt=json -out="${report}" -sarif-out="${sarif}" 2>"${diagnostics}"', scan)
+        self.assertIn("security_gate.py gosec-self", scan)
         for command in ("security_gate.py gosec-log", "security_gate.py gosec ", "sarif_gate.py"):
             self.assertIn(command, scan)
         self.assertIn('--report "${sarif}"', scan)

@@ -6,7 +6,7 @@ release qualification and must not be used as a v4.04.3 configuration guide.
 ## Purpose
 
 The offline candidate channel permits a protected native lab to install an
-unpublished SysWarden candidate without changing the production update
+unpublished SYSwarden candidate without changing the production update
 discovery contract. It is selected only by an explicit command:
 
 ```console
@@ -85,7 +85,7 @@ records. This external result does not claim that the candidate self-verified
 its own native package trust root.
 
 The canonical v1 manifest must be signed by an Ed25519 key already embedded in
-SysWarden. The explicit candidate version, platform identity, package filename,
+SYSwarden. The explicit candidate version, platform identity, package filename,
 size, and SHA-256 digest must all match. The candidate must be at least the first
 signed-updater version and strictly newer than the installed host version.
 

@@ -442,7 +442,7 @@ func readFeedProvenance(target feedFileTarget, suffix string) (feedProvenance, e
 	return metadata, nil
 }
 
-func markFeedProvenanceState(target feedFileTarget, suffix string, state feedFreshnessState, rejectedCount int) error {
+func markFeedProvenanceState(target feedFileTarget, suffix string, state feedFreshnessState, rejectedCount int, matches func(feedProvenance) bool) error {
 	if state == feedStateCurrent || rejectedCount < 0 || (state == feedStateRejected && rejectedCount == 0) ||
 		state == feedStateUnavailable && rejectedCount != 0 {
 		return fmt.Errorf("invalid feed provenance state transition")
@@ -460,6 +460,9 @@ func markFeedProvenanceState(target feedFileTarget, suffix string, state feedFre
 	_, metadata, err := readAttestedFeedInDirectory(directory, target)
 	if err != nil {
 		return err
+	}
+	if matches != nil && !matches(metadata) {
+		return nil
 	}
 	metadata.State = state
 	metadata.RejectedCount = rejectedCount

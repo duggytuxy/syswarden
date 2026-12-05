@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package cronstate owns the SysWarden system cron file without modifying the
+// Package cronstate owns the SYSwarden system cron file without modifying the
 // operator-controlled root crontab.
 package cronstate
 
@@ -64,6 +64,9 @@ type Options struct {
 	ReadRootCrontab     RootCrontabReader
 	RandomMinute        func() (int, error)
 	AttestCronDProvider func() error
+	// RevalidateLifecycle checks native replacement and removal under writer custody.
+	RevalidateLifecycle func() error
+	writerLease         *WriterLease
 
 	beforeMutation func()
 	beforeReplace  func()
@@ -363,23 +366,6 @@ func reattestPinnedDirectoryPath(directory *os.Root, options Options) error {
 	return reattestDirectoryPath(options, identity)
 }
 
-func lockDirectory(directory *os.Root) (*os.File, error) {
-	file, err := directory.Open(".")
-	if err != nil {
-		return nil, fmt.Errorf("open cron directory lock: %w", err)
-	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("lock cron directory: %w", err)
-	}
-	return file, nil
-}
-
-func unlockDirectory(file *os.File) {
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	_ = file.Close()
-}
-
 func readBounded(file *os.File, declared int64) ([]byte, error) {
 	if declared < 0 || declared > maximumCronBytes {
 		return nil, fmt.Errorf("cron file exceeds %d bytes", maximumCronBytes)
@@ -423,7 +409,7 @@ func inspectFile(directory *os.Root, name string, uid, gid int, allowedModes ...
 	if int64(stat.Uid) != int64(uid) || int64(stat.Gid) != int64(gid) || stat.Nlink != 1 {
 		return fileIdentity{}, nil, false, fmt.Errorf("cron file %s has unsafe ownership or link count", name)
 	}
-	file, err := directory.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	file, err := directory.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fileIdentity{}, nil, false, fmt.Errorf("open cron file %s: %w", name, err)
 	}
@@ -632,6 +618,15 @@ func ensureReservedAbsent(directory *os.Root, options Options, name string, mode
 }
 
 func guardFilesystemMutation(options Options, operation string) error {
+	if options.writerLease == nil || options.RevalidateLifecycle == nil {
+		return fmt.Errorf("cron mutation %s requires private writer custody and lifecycle validation", operation)
+	}
+	if err := options.writerLease.Validate(); err != nil {
+		return err
+	}
+	if err := options.RevalidateLifecycle(); err != nil {
+		return err
+	}
 	if err := options.mutationGuard(); err != nil {
 		return fmt.Errorf("refuse cron filesystem mutation %s: %w", operation, err)
 	}
@@ -908,7 +903,7 @@ func readLegacy(reader RootCrontabReader) (legacyState, error) {
 			state.haCount++
 		}
 		if !platformpaths.IsManagedCronLine(line) && legacyCronLookalike(line) {
-			return legacyState{}, fmt.Errorf("root crontab contains a noncanonical SysWarden scheduling record")
+			return legacyState{}, fmt.Errorf("root crontab contains a noncanonical SYSwarden scheduling record")
 		}
 	}
 	if state.feedCount > 1 {
@@ -1012,7 +1007,7 @@ func parseOwned(content []byte, cli string) (ownedState, error) {
 	if err == nil && string(wire) == contentString {
 		return haOnly, nil
 	}
-	return ownedState{}, fmt.Errorf("owned cron file does not match the canonical SysWarden grammar")
+	return ownedState{}, fmt.Errorf("owned cron file does not match the canonical SYSwarden grammar")
 }
 
 func inspectOwned(directory *os.Root, options Options) (ownedState, fileIdentity, bool, error) {
@@ -1954,13 +1949,20 @@ func withState(options Options, mutate func(legacyState, ownedState) (ownedState
 		return nil, err
 	}
 	defer func() { _ = directory.root.Close() }()
-	lock, err := lockDirectory(directory.root)
+	lock, err := lockDirectory(directory.root, options)
 	if err != nil {
 		return nil, err
 	}
 	defer unlockDirectory(lock)
+	options.writerLease = lock.lease
+	if options.RevalidateLifecycle == nil {
+		return nil, errors.New("scheduling mutation requires lifecycle validation")
+	}
+	if err := options.RevalidateLifecycle(); err != nil {
+		return nil, err
+	}
 	options = bindMutationGuard(options, directory, legacy, true)
-	legacy, err = recoverTransaction(directory, lock, options, legacy, true)
+	legacy, err = recoverTransaction(directory, lock.File, options, legacy, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1993,7 +1995,7 @@ func withState(options Options, mutate func(legacyState, ownedState) (ownedState
 		return value, nil
 	}
 	return value, applyOwnedTransaction(
-		directory, lock, options, legacy, identity, exists, wire, true,
+		directory, lock.File, options, legacy, identity, exists, wire, true,
 	)
 }
 
@@ -2032,6 +2034,20 @@ func ReconcileFeed(options Options) (FeedResult, error) {
 	return result, nil
 }
 
+// DisableFeed retires only the exact owned feed entry. HA and unrelated cron
+// state remain intact. A legacy root record cannot be silently rewritten.
+func DisableFeed(options Options) error {
+	_, err := withState(options, func(legacy legacyState, owned ownedState) (ownedState, any, error) {
+		if legacy.feedCount != 0 {
+			return ownedState{}, nil, fmt.Errorf("legacy feed refresh requires separately reviewed retirement before disabling its source")
+		}
+		owned.feed = false
+		owned.feedMinute = 0
+		return owned, nil, nil
+	})
+	return err
+}
+
 // ReconcileHA enables or disables only the owned HA record. A canonical legacy
 // HA record satisfies enablement but makes disablement fail closed.
 func ReconcileHA(options Options, enabled bool) error {
@@ -2048,7 +2064,7 @@ func ReconcileHA(options Options, enabled bool) error {
 	return err
 }
 
-// RemoveForUninstall removes only safely attested SysWarden cron.d state. The
+// RemoveForUninstall removes only safely attested SYSwarden cron.d state. The
 // root crontab is read-only evidence and is never changed. Unsafe or
 // noncanonical owned and staging files are preserved with an error.
 func RemoveForUninstall(options Options) error {
@@ -2065,13 +2081,20 @@ func RemoveForUninstall(options Options) error {
 		return err
 	}
 	defer func() { _ = directory.root.Close() }()
-	lock, err := lockDirectory(directory.root)
+	lock, err := lockDirectory(directory.root, options)
 	if err != nil {
 		return err
 	}
 	defer unlockDirectory(lock)
+	options.writerLease = lock.lease
+	if options.RevalidateLifecycle == nil {
+		return errors.New("scheduling removal requires lifecycle validation")
+	}
+	if err := options.RevalidateLifecycle(); err != nil {
+		return err
+	}
 	options = bindMutationGuard(options, directory, legacy, false)
-	legacy, err = recoverTransaction(directory, lock, options, legacy, false)
+	legacy, err = recoverTransaction(directory, lock.File, options, legacy, false)
 	if err != nil {
 		return err
 	}
@@ -2081,7 +2104,7 @@ func RemoveForUninstall(options Options) error {
 	}
 	if exists {
 		return applyOwnedTransaction(
-			directory, lock, options, legacy, identity, true, nil, false,
+			directory, lock.File, options, legacy, identity, true, nil, false,
 		)
 	}
 	return verifyTransactionEvidence(
@@ -2092,6 +2115,14 @@ func RemoveForUninstall(options Options) error {
 // Inspect reads and validates both scheduling stores without recovering or
 // modifying either one.
 func Inspect(options Options) (Inspection, error) {
+	return inspectScheduling(options, nil)
+}
+
+func inspectScheduling(options Options, finish func(openedDirectory, legacyState, journalIdentity) error) (Inspection, error) {
+	return inspectSchedulingWithLease(options, nil, finish)
+}
+
+func inspectSchedulingWithLease(options Options, held *WriterLease, finish func(openedDirectory, legacyState, journalIdentity) error) (Inspection, error) {
 	options = normalizeOptions(options)
 	if err := validateOptions(options); err != nil {
 		return Inspection{}, err
@@ -2111,11 +2142,19 @@ func Inspect(options Options) (Inspection, error) {
 		return Inspection{}, err
 	}
 	defer func() { _ = directory.root.Close() }()
-	lock, err := lockDirectory(directory.root)
-	if err != nil {
-		return Inspection{}, err
+	if held != nil {
+		if err := held.validateObservationOptions(options); err != nil {
+			return Inspection{}, err
+		}
+		options.writerLease = held
+	} else {
+		lock, err := lockDirectory(directory.root, options)
+		if err != nil {
+			return Inspection{}, err
+		}
+		defer unlockDirectory(lock)
+		options.writerLease = lock.lease
 	}
-	defer unlockDirectory(lock)
 	transactions, err := inspectTransactionFiles(directory.root, options)
 	if err != nil {
 		return Inspection{}, err
@@ -2150,6 +2189,11 @@ func Inspect(options Options) (Inspection, error) {
 	if legacy.feedCount == 1 {
 		minute = legacy.feedMinute
 	}
+	if finish != nil {
+		if err := finish(directory, legacy, journalIdentityFromFile(identity, exists)); err != nil {
+			return Inspection{}, err
+		}
+	}
 	return Inspection{
 		LegacyFeedCount: legacy.feedCount,
 		LegacyHACount:   legacy.haCount,
@@ -2162,11 +2206,22 @@ func Inspect(options Options) (Inspection, error) {
 // Preflight performs the read-only scheduling, collision, and provider checks
 // required before an install or reload begins any mutable work.
 func Preflight(options Options, haEnabled bool) (Inspection, error) {
+	return PreflightSelected(options, true, haEnabled)
+}
+
+// PreflightSelected refuses a non-retirable legacy feed before any lifecycle
+// effect. Exact owned feed state can be retired by the existing transaction.
+func PreflightSelected(options Options, feedEnabled, haEnabled bool) (Inspection, error) {
 	inspection, err := Inspect(options)
 	if err != nil {
 		return Inspection{}, err
 	}
-	if !haEnabled && (inspection.LegacyHACount == 1 || inspection.OwnedHA) {
+	if !feedEnabled && inspection.LegacyFeedCount != 0 {
+		return Inspection{}, fmt.Errorf("legacy feed refresh remains scheduled without a selected source; explicit recovery is required")
+	}
+	// Exact owned HA scheduling is retired by the approved reconciliation.
+	// A root-crontab entry needs its separate administrator review.
+	if !haEnabled && inspection.LegacyHACount == 1 {
 		return Inspection{}, fmt.Errorf("HA synchronization remains scheduled while HA is disabled")
 	}
 	return inspection, nil

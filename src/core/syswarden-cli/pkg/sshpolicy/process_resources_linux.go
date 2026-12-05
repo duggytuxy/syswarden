@@ -15,13 +15,15 @@ import (
 // process lease has closed. Fixed endpoint identities are rechecked on use;
 // no caller-provided summary or environment hint selects a runtime target.
 type sshProcessResources struct {
-	root                  *os.File
-	uid                   int
-	tool                  *sshSystemctl
-	daemon                *pinnedSSHD
-	bus                   *sshBusctl
-	endpoint, busEndpoint inventorySnapshot
-	startupRequired       bool
+	root                        *os.File
+	uid                         int
+	tool                        *sshSystemctl
+	daemon                      *pinnedSSHD
+	bus                         *sshBusctl
+	endpoint, busEndpoint       inventorySnapshot
+	managerSocket, systemSocket *os.File
+	startupRequired             bool
+	imageCustody                *sshConfigurationCustody
 }
 
 func openSSHProcessResources(ctx context.Context, startup bool) (*sshProcessResources, error) {
@@ -61,7 +63,7 @@ func ownSSHProcessResources(ctx context.Context, root *os.File, uid int, startup
 	if err != nil {
 		return nil, err
 	}
-	r.endpoint, err = readSSHSystemdEndpoint(root, uid)
+	r.endpoint, err = inspectSSHBusSocket(root, uid, true, &r.managerSocket)
 	if err != nil {
 		return nil, err
 	}
@@ -70,10 +72,21 @@ func ownSSHProcessResources(ctx context.Context, root *os.File, uid int, startup
 		if err != nil {
 			return nil, err
 		}
-		r.busEndpoint, err = readSSHSystemBusEndpoint(root, uid)
+		r.busEndpoint, err = inspectSSHBusSocket(root, uid, false, &r.systemSocket)
 		if err != nil {
 			return nil, err
 		}
+	}
+	helpers := map[string]sshHeldHelper{
+		"/usr/bin/systemctl":      {r.tool.state, r.tool.digest},
+		r.daemon.parent + "/sshd": {r.daemon.state, r.daemon.digest},
+	}
+	if r.bus != nil {
+		helpers["/usr/bin/busctl"] = sshHeldHelper{r.bus.state, r.bus.digest}
+	}
+	r.imageCustody, err = pinSSHHelperCustody(ctx, r.root, r.uid, helpers)
+	if err != nil {
+		return nil, err
 	}
 	if err := errors.Join(ctx.Err(), r.recheck()); err != nil {
 		return nil, err
@@ -86,12 +99,17 @@ func (r *sshProcessResources) Close() error {
 		return nil
 	}
 	var err error
-	for _, file := range []*os.File{r.busFile(), r.daemonFile(), r.toolFile(), r.root} {
+	if r.imageCustody != nil {
+		err = r.imageCustody.Close()
+		r.imageCustody = nil
+	}
+	for _, file := range []*os.File{r.systemSocket, r.managerSocket, r.busFile(), r.daemonFile(), r.toolFile(), r.root} {
 		if file != nil {
 			err = errors.Join(err, file.Close())
 		}
 	}
 	r.bus, r.daemon, r.tool, r.root = nil, nil, nil, nil
+	r.managerSocket, r.systemSocket = nil, nil
 	return err
 }
 
@@ -117,18 +135,20 @@ func (r *sshProcessResources) toolFile() *os.File {
 }
 
 func (r *sshProcessResources) recheck() error {
-	if r == nil || r.root == nil || r.toolFile() == nil || r.daemonFile() == nil || (r.startupRequired && r.busFile() == nil) {
+	if r == nil || r.root == nil || r.toolFile() == nil || r.daemonFile() == nil || r.managerSocket == nil || (r.startupRequired && (r.busFile() == nil || r.systemSocket == nil)) {
 		return ErrInventoryClosed
 	}
-	files := []struct {
+	type pinnedFile struct {
 		file  *os.File
 		state inventoryStamp
-	}{{r.tool.file, r.tool.state}, {r.daemon.file, r.daemon.state}}
+	}
+	files := []pinnedFile{
+		{r.tool.file, r.tool.state},
+		{r.daemon.file, r.daemon.state},
+		{r.managerSocket, r.endpoint.nodes["/run/systemd/private"]},
+	}
 	if r.bus != nil {
-		files = append(files, struct {
-			file  *os.File
-			state inventoryStamp
-		}{r.bus.file, r.bus.state})
+		files = append(files, pinnedFile{r.bus.file, r.bus.state}, pinnedFile{r.systemSocket, r.busEndpoint.nodes["/run/dbus/system_bus_socket"]})
 	}
 	for _, held := range files {
 		var state unix.Stat_t
@@ -141,7 +161,7 @@ func (r *sshProcessResources) recheck() error {
 		if err != nil || !reflect.DeepEqual(r.busEndpoint, current) {
 			return errors.Join(ErrInventoryChanged, err)
 		}
-		if err := r.bus.recheck(r.root, r.uid); err != nil {
+		if err := recheckSSHPinnedHelper(r.root, r.uid, "/usr/bin/busctl", r.bus.file, r.bus.state, r.imageCustody); err != nil {
 			return err
 		}
 	}
@@ -149,7 +169,9 @@ func (r *sshProcessResources) recheck() error {
 	if err != nil || !reflect.DeepEqual(r.endpoint, current) {
 		return errors.Join(ErrInventoryChanged, err)
 	}
-	return errors.Join(r.tool.recheck(r.root, r.uid), r.daemon.recheck(r.root, r.uid))
+	return errors.Join(
+		recheckSSHPinnedHelper(r.root, r.uid, "/usr/bin/systemctl", r.tool.file, r.tool.state, r.imageCustody),
+		recheckSSHPinnedHelper(r.root, r.uid, r.daemon.parent+"/sshd", r.daemon.file, r.daemon.state, r.imageCustody))
 }
 
 func (r *sshProcessResources) startup(ctx context.Context, snapshot sshSystemdSnapshot, guard func() error) (StartupSummary, error) {
@@ -160,4 +182,25 @@ func (r *sshProcessResources) startup(ctx context.Context, snapshot sshSystemdSn
 		return captureSSHStartupEnvironment(ctx, unit, r.root, r.uid, r.bus.run, guard)
 	}
 	return observeSSHStartupEnvironment(ctx, snapshot, r.daemon.parent+"/sshd", r.bus.run, guard, capture)
+}
+
+// The process first proves its executable by a full descriptor hash. Only this
+// live resource owner can then lend the matching installed-inode custody. The
+// process closes before these resources; a closed or poisoned lease still fails.
+func (r *sshProcessResources) bindProcess(pid int, group string, activation bool) (*sshProcessBinding, error) {
+	if r == nil || r.daemon == nil || r.imageCustody == nil {
+		return nil, ErrInventoryClosed
+	}
+	if err := r.recheck(); err != nil {
+		return nil, err
+	}
+	binding, err := bindSSHProcessNamespaces(pid, r.uid, group, r.daemon.state, r.daemon.digest, activation)
+	if err != nil {
+		return nil, err
+	}
+	binding.imageCustody = r.imageCustody
+	if err := errors.Join(r.recheck(), binding.checkExecutable()); err != nil {
+		return nil, errors.Join(err, binding.Close())
+	}
+	return binding, nil
 }

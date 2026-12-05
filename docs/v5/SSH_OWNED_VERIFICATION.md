@@ -77,8 +77,9 @@ access and separate uninstall, package remove and package purge outcomes.
 
 The minimal installation contract in
 [#422](https://github.com/duggytuxy/syswarden/issues/422) remains mandatory:
-fresh native packages select the standard list only; SSH, CIS and OS hardening
-need explicit independent TOML choices. This command neither changes package
+fresh native packages must select no list and defer activation until explicit
+configuration through `syswarden config`. SSH, CIS and OS hardening need explicit
+independent TOML choices. This command neither changes package
 defaults nor turns historical generated settings into consent.
 
 The internal [owned endpoint adapter](SSH_OWNED_ENDPOINTS.md) retains this
@@ -98,4 +99,4 @@ The installed OpenSSH oracle covers forwarding, CIS and attributed historical
 CIS migration with direct, ProxyJump and Ansible declarations. It publishes
 into an isolated fixture, reopens the journal, verifies ownership twice, then
 restores the original configuration. It uses parser modes only. Component
-success is neither native migration acceptance nor final v5.00.0 IVVQ acceptance.
+success is neither native migration acceptance nor final v5.00.0 IVV acceptance.

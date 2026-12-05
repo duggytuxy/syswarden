@@ -133,7 +133,7 @@ func (manager *runtimeLifecycleManager) restoreRetainedClaims() error {
 			continue
 		}
 		if record.ExpiresAt == "" {
-			if err := manager.BanPermanent(record.Entry); err != nil {
+			if err := manager.mutateRetainedClaim(firewall.RecoverableMutation{Entry: record.Entry, Present: true, Permanent: true}, &record); err != nil {
 				return err
 			}
 			continue
@@ -153,7 +153,7 @@ func (manager *runtimeLifecycleManager) restoreRetainedClaims() error {
 		if ttl > firewall.MaximumBanTTL {
 			ttl = firewall.MaximumBanTTL
 		}
-		if err := manager.BanWithTTL(record.Entry, ttl); err != nil {
+		if err := manager.mutateRetainedClaim(firewall.RecoverableMutation{Entry: record.Entry, Present: true, TTL: ttl, PreserveStronger: true}, &record); err != nil {
 			return err
 		}
 	}
@@ -188,4 +188,26 @@ func (manager *runtimeLifecycleManager) restoreRetainedClaimsAtStartup() error {
 	// Keep the shared lease until every replayed claim has its native witness
 	// and durable commit. An exclusive fence transition cannot interleave.
 	return manager.restoreRetainedClaims()
+}
+
+// Allow only native timer precision around the original deadline. A stronger,
+// weaker or permanent conflicting claim belongs to recovery, not startup
+// adoption. Refusal before Prepare leaves both the kernel and history intact;
+// refusal after apply keeps the durable pending intent for explicit recovery.
+func verifyRetainedRuntimeWitness(record runtimeLifecycleRecord, witness firewall.NativeRuntimeEntrySnapshot) error {
+	if witness.Entry != record.Entry || !witness.Present || witness.Permanent != (record.ExpiresAt == "") || witness.Permanent != witness.ExpiresAt.IsZero() {
+		return fmt.Errorf("native startup witness contradicts retained runtime claim")
+	}
+	if witness.Permanent {
+		return nil
+	}
+	expiry, err := runtimeLifecycleTime(record.ExpiresAt)
+	if err != nil || !expiry.After(witness.CapturedAt) || !witness.ExpiresAt.After(witness.CapturedAt) {
+		return fmt.Errorf("retained runtime claim expired before startup witness")
+	}
+	delta := witness.ExpiresAt.Sub(expiry)
+	if delta < -2*time.Second || delta > 2*time.Second {
+		return fmt.Errorf("native startup expiry differs from original runtime claim")
+	}
+	return nil
 }

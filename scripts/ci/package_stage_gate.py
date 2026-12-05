@@ -13,6 +13,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from scripts.ci import native_activation_descriptor
+except ModuleNotFoundError:  # Direct execution from scripts/ci.
+    import native_activation_descriptor
+
 
 class PackageStageError(ValueError):
     """Raised when a package-staging tree violates its contract."""
@@ -34,6 +39,9 @@ class ContentContract:
 
 DIRECTORY = ExpectedEntry("directory", mode=0o755)
 
+CRON_WRITER_PATH = "usr/lib/syswarden/cron-writer.lock"
+CRON_WRITER_CONTENT = b"syswarden-cron-writer-lock/v1\n"
+
 LINUX_ENTRIES = {
     ".": DIRECTORY,
     "opt": DIRECTORY,
@@ -51,7 +59,13 @@ LINUX_ENTRIES = {
     "opt/syswarden/signatures.json": ExpectedEntry(
         "file", mode=0o640, nonempty=True
     ),
+    native_activation_descriptor.DESCRIPTOR_PATH: ExpectedEntry(
+        "file", mode=0o644, nonempty=True
+    ),
     "usr": DIRECTORY,
+    "usr/lib": DIRECTORY,
+    "usr/lib/syswarden": DIRECTORY,
+    CRON_WRITER_PATH: ExpectedEntry("file", mode=0o600, nonempty=True),
     "usr/local": DIRECTORY,
     "usr/local/bin": DIRECTORY,
     "usr/local/bin/syswarden": ExpectedEntry(
@@ -94,6 +108,23 @@ SYSTEMD_LINUX_ENTRIES = {
     "usr/lib/systemd/system/syswarden-core.service.d": DIRECTORY,
     SYSTEMD_SOCKET_PATH: ExpectedEntry("file", mode=0o644, nonempty=True),
 }
+
+APK_RECOVERY_PATH = "usr/lib/syswarden/apk-recovery-hook"
+APK_LEGACY_RECOVERY_PATH = "etc/apk/commit_hooks.d/syswarden-recovery"
+APK_LINUX_ENTRIES = {
+    **{path: entry for path, entry in LINUX_ENTRIES.items()
+       if path not in {"usr/local", "usr/local/bin", "usr/local/bin/syswarden", "usr/local/bin/syswarden-tui"}},
+    APK_RECOVERY_PATH: ExpectedEntry("file", mode=0o755, nonempty=True),
+}
+
+APK_LEGACY_LINUX_ENTRIES = {
+    **{path: entry for path, entry in APK_LINUX_ENTRIES.items() if path != APK_RECOVERY_PATH},
+    "etc": DIRECTORY,
+    "etc/apk": DIRECTORY,
+    "etc/apk/commit_hooks.d": DIRECTORY,
+    APK_LEGACY_RECOVERY_PATH: ExpectedEntry("file", mode=0o755, nonempty=True),
+}
+
 
 def entry_kind(metadata: os.stat_result) -> str:
     if stat.S_ISDIR(metadata.st_mode):
@@ -239,6 +270,7 @@ def validate(
     project_license_contract: ContentContract | None = None,
     systemd_ordering_contract: ContentContract | None = None,
     systemd_socket_contract: ContentContract | None = None,
+    apk_recovery_contract: ContentContract | None = None,
 ) -> None:
     actual = inventory(root)
     actual_paths = set(actual)
@@ -285,6 +317,13 @@ def validate(
                     )
     if violations:
         raise PackageStageError("staging contract violation: " + "; ".join(violations))
+    try:
+        native_activation_descriptor.validate(root)
+    except (OSError, ValueError) as exc:
+        raise PackageStageError(f"native activation descriptor: {exc}") from exc
+    validate_exact_content(root / CRON_WRITER_PATH,
+                           ContentContract(hashlib.sha256(CRON_WRITER_CONTENT).hexdigest(),
+                                           len(CRON_WRITER_CONTENT)))
     if completion_contract is not None:
         validate_exact_content(
             root / "usr/share/bash-completion/completions/syswarden",
@@ -309,6 +348,10 @@ def validate(
     if systemd_socket_contract is not None:
         validate_exact_content(root / SYSTEMD_SOCKET_PATH, systemd_socket_contract)
 
+    if apk_recovery_contract is not None:
+        member = APK_LEGACY_RECOVERY_PATH if APK_LEGACY_RECOVERY_PATH in expected else APK_RECOVERY_PATH
+        validate_exact_content(root / member, apk_recovery_contract)
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -326,6 +369,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--systemd-ordering-source", type=Path)
     parser.add_argument("--systemd-socket-contract", type=Path)
     parser.add_argument("--systemd-socket-source", type=Path)
+    parser.add_argument("--apk-recovery-member", choices=(APK_RECOVERY_PATH, APK_LEGACY_RECOVERY_PATH), default=APK_RECOVERY_PATH)
+    parser.add_argument("--apk-recovery-contract", type=Path)
+    parser.add_argument("--apk-recovery-source", type=Path)
     return parser
 
 
@@ -343,10 +389,13 @@ def main() -> int:
             args.geoip_data_license_source, geoip_data_license_contract
         )
         validate_exact_content(args.project_license_source, project_license_contract)
-        expected = LINUX_ENTRIES
+        expected = APK_LEGACY_LINUX_ENTRIES if args.apk_recovery_member == APK_LEGACY_RECOVERY_PATH else APK_LINUX_ENTRIES
+        apk_recovery_contract = None
         systemd_ordering_contract = None
         systemd_socket_contract = None
         if args.service_manager == "systemd":
+            if args.apk_recovery_contract is not None or args.apk_recovery_source is not None:
+                raise PackageStageError("systemd staging must not carry an APK hook")
             if args.systemd_ordering_contract is None or args.systemd_ordering_source is None:
                 raise PackageStageError(
                     "systemd staging requires an ordering content contract and source"
@@ -369,6 +418,11 @@ def main() -> int:
             raise PackageStageError(
                 "OpenRC staging must not carry the systemd ordering contract"
             )
+        if args.service_manager == "openrc":
+            if args.apk_recovery_contract is None or args.apk_recovery_source is None:
+                raise PackageStageError("APK staging requires a recovery content contract and source")
+            apk_recovery_contract = load_content_contract(args.apk_recovery_contract)
+            validate_exact_content(args.apk_recovery_source, apk_recovery_contract)
         validate(
             args.root,
             expected,
@@ -377,6 +431,7 @@ def main() -> int:
             project_license_contract,
             systemd_ordering_contract,
             systemd_socket_contract,
+            apk_recovery_contract,
         )
     except PackageStageError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

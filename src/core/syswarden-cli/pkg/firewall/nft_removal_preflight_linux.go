@@ -144,7 +144,7 @@ func preflightUnpreservedLiveOperatorPolicyRemoval(document nftJSONDocument) err
 
 // Run before compatibility-wrapper changes and again immediately before the
 // native table cleanup. Neither a configured nor a live administrator policy
-// may be discarded merely because it uses a SysWarden container.
+// may be discarded merely because it uses a SYSwarden container.
 func preflightNFTablesForUninstall(ctx context.Context, runner nftCommandRunner) error {
 	if err := preflightConfiguredOperatorPolicyRemoval(); err != nil {
 		return err

@@ -4,9 +4,9 @@
 # leave the package marked broken. Fresh installs therefore defer activation
 # with a successful hook when their Cronie dependency is not ready yet. The
 # post-install hook repeats the read-only check later in the fresh transaction,
-# when dependencies can already be visible, and exits before any SysWarden
+# when dependencies can already be visible, and exits before any SYSwarden
 # configuration when activation still is not safe. Upgrade hooks fail before
-# SysWarden configuration, but apk-tools 3.0 can still commit their payload and
+# SYSwarden configuration, but apk-tools 3.0 can still commit their payload and
 # mark the package broken; fail-closed activation does not reverse that package
 # transaction.
 syswarden_validate_alpine_cronie_runlevels() {
@@ -49,8 +49,8 @@ syswarden_alpine_apk_phase() {
 
 syswarden_print_alpine_cronie_activation() {
     cat >&2 <<'EOF'
-SysWarden activation is deferred until the current apk transaction is committed.
-After apk completes successfully, prepare the single Cronie provider and activate SysWarden:
+SYSwarden activation is deferred until the current apk transaction is committed.
+After apk completes successfully, prepare the single Cronie provider and activate SYSwarden:
 /bin/sh -eu <<'SYSWARDEN_ACTIVATE'
 syswarden_parse_openrc_runlevels() {
     awk -F '|' '
@@ -172,7 +172,8 @@ syswarden_defer_or_reject_alpine_cronie() {
         # Exit the maintainer script, rather than returning to its caller, so
         # no install barrier, migration, symlink, configuration, or service
         # mutation can run in this hook. apk still commits the package-owned
-        # payload, which already includes both global launcher symlinks.
+        # payload. Shared launcher paths remain outside APK ownership and
+        # require the separate exact post-commit fresh intent consumer.
         exit 0
     fi
     printf '%s\n' "${syswarden_alpine_reason}" >&2
@@ -207,17 +208,17 @@ syswarden_preflight_alpine_cronie() {
     for syswarden_alpine_package in cronie cronie-openrc; do
         apk info --installed "${syswarden_alpine_package}" >/dev/null 2>&1 || {
             syswarden_defer_or_reject_alpine_cronie \
-                "Alpine installation requires ${syswarden_alpine_package} from a completed apk transaction before SysWarden activation."
+                "Alpine installation requires ${syswarden_alpine_package} from a completed apk transaction before SYSwarden activation."
         }
     done
     if ! rc-service --exists cronie >/dev/null 2>&1 || \
        ! rc-service cronie status >/dev/null 2>&1; then
         syswarden_defer_or_reject_alpine_cronie \
-            'Alpine installation requires the Cronie OpenRC service to be active before SysWarden activation.'
+            'Alpine installation requires the Cronie OpenRC service to be active before SYSwarden activation.'
     fi
 
     syswarden_alpine_runlevels="$(rc-update show -v 2>/dev/null)" || {
-        printf '%s\n' 'Unable to inspect Alpine OpenRC runlevels before SysWarden installation.' >&2
+        printf '%s\n' 'Unable to inspect Alpine OpenRC runlevels before SYSwarden installation.' >&2
         return 1
     }
     printf '%s\n' "${syswarden_alpine_runlevels}" | \
@@ -228,6 +229,6 @@ syswarden_preflight_alpine_cronie() {
     if rc-service --exists crond >/dev/null 2>&1 && \
        rc-service crond status >/dev/null 2>&1; then
         syswarden_defer_or_reject_alpine_cronie \
-            'Alpine installation requires the BusyBox crond service to be inactive before SysWarden activation.'
+            'Alpine installation requires the BusyBox crond service to be inactive before SYSwarden activation.'
     fi
 }

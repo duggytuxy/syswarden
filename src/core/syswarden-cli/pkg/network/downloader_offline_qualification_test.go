@@ -11,6 +11,10 @@ import (
 	"testing"
 )
 
+func retiredOSINTFixtureSources() []string {
+	return []string{"https://cinsscore.com/list/ci-badguys.txt", "https://lists.blocklist.de/lists/all.txt"}
+}
+
 func offlineQualificationSources(rawURLs []string) (string, string) {
 	type sourcePair struct {
 		origin   string
@@ -45,7 +49,7 @@ func offlineQualificationStatus(path string, content []byte) offlineQualificatio
 			State:         "current",
 		},
 	}
-	sources := osintThreatIntelSources()
+	sources := retiredOSINTFixtureSources()
 	quality := feedEvidenceIntersection
 	if strings.HasSuffix(path, ".ipv4") {
 		mirrors := system.ThreatIntelMirrors("1")
@@ -138,9 +142,13 @@ func TestOfflineQualificationFeedsFailClosedOnMissingOrInvalidRequiredSnapshot(t
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := attestOfflineQualificationFeedsWith(
-				"https://codeberg.org/", "", "", "", "1", "", "", false, test.reader,
-			)
+			reader := func(path string) ([]byte, offlineQualificationFeedEvidence, error) {
+				if strings.HasSuffix(path, ".ipv6") {
+					return nil, offlineQualificationFeedEvidence{}, fs.ErrNotExist
+				}
+				return test.reader(path)
+			}
+			err := attestOfflineQualificationFeedsWith("", "", "", "", "1", "", "", false, reader)
 			if err == nil {
 				t.Fatal("offline qualification accepted an invalid required feed")
 			}
@@ -157,7 +165,7 @@ func TestOfflineQualificationFeedsRequireAbsenceInExplicitNoFeedModes(t *testing
 		listChoice string
 		lanMode    bool
 	}{
-		{name: "disabled", listChoice: "4"},
+		{name: "disabled", listChoice: "3"},
 		{name: "lan", listChoice: "1", lanMode: true},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
@@ -183,7 +191,7 @@ func TestOfflineQualificationFeedsRejectActiveSnapshotInNoFeedMode(t *testing.T)
 		listChoice string
 		lanMode    bool
 	}{
-		{name: "disabled", listChoice: "4"},
+		{name: "disabled", listChoice: "3"},
 		{name: "lan", listChoice: "1", lanMode: true},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
@@ -197,40 +205,6 @@ func TestOfflineQualificationFeedsRejectActiveSnapshotInNoFeedMode(t *testing.T)
 	}
 }
 
-func TestOfflineQualificationFeedLifecycleRemovesUnselectedSnapshotsBeforeAttestation(t *testing.T) {
-	content := []byte("1.1.1.1/32\n")
-	reads := 0
-	active := map[string]bool{
-		"syswarden_threatintel.ipv4": true,
-		"syswarden_threatintel.ipv6": true,
-	}
-	reader := func(path string) ([]byte, offlineQualificationFeedEvidence, error) {
-		reads++
-		if !active[filepath.Base(path)] {
-			return nil, offlineQualificationFeedEvidence{}, fs.ErrNotExist
-		}
-		return content, offlineQualificationStatus(path, content), nil
-	}
-	remover := func(targets ...feedFileTarget) error {
-		for _, target := range targets {
-			delete(active, target.name)
-		}
-		return nil
-	}
-
-	if err := attestOfflineQualificationFeedsLifecycleWith(
-		"https://codeberg.org/", "", "", "", "1", "", "", true, reader, remover,
-	); err != nil {
-		t.Fatalf("LAN cleanup and attestation failed: %v", err)
-	}
-	if len(active) != 0 {
-		t.Fatalf("LAN cleanup left active snapshots: %#v", active)
-	}
-	if reads != 2 {
-		t.Fatalf("injected feed reader calls = %d, want 2", reads)
-	}
-}
-
 func TestUnselectedThreatIntelTargetsCoverSelectionTransitions(t *testing.T) {
 	tests := []struct {
 		name, ipv4URL, ipv6URL, choice string
@@ -238,11 +212,11 @@ func TestUnselectedThreatIntelTargetsCoverSelectionTransitions(t *testing.T) {
 		want                           []string
 	}{
 		{name: "lan", choice: "1", lan: true, want: []string{"syswarden_threatintel.ipv4", "syswarden_threatintel.ipv6"}},
-		{name: "none", choice: "4", want: []string{"syswarden_threatintel.ipv4", "syswarden_threatintel.ipv6"}},
-		{name: "custom v4 only", choice: "3", ipv4URL: "https://feeds.example/v4", want: []string{"syswarden_threatintel.ipv6"}},
-		{name: "custom v6 only", choice: "3", ipv6URL: "https://feeds.example/v6", want: []string{"syswarden_threatintel.ipv4"}},
-		{name: "custom dual stack", choice: "3", ipv4URL: "https://feeds.example/v4", ipv6URL: "https://feeds.example/v6"},
-		{name: "managed", choice: "1"},
+		{name: "none", choice: "3", want: []string{"syswarden_threatintel.ipv4", "syswarden_threatintel.ipv6"}},
+		{name: "custom v4 only", choice: "2", ipv4URL: "https://feeds.example/v4", want: []string{"syswarden_threatintel.ipv6"}},
+		{name: "custom v6 only", choice: "2", ipv6URL: "https://feeds.example/v6", want: []string{"syswarden_threatintel.ipv4"}},
+		{name: "custom dual stack", choice: "2", ipv4URL: "https://feeds.example/v4", ipv6URL: "https://feeds.example/v6"},
+		{name: "managed", choice: "1", want: []string{"syswarden_threatintel.ipv6"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -271,7 +245,7 @@ func TestOfflineQualificationCustomFeedsBindConfiguredSourceAndDigest(t *testing
 		return content, evidence, nil
 	}
 	if err := attestOfflineQualificationFeedsWith(
-		configuredURL, "", digestText, "", "3", "", "", false, baseReader,
+		configuredURL, "", digestText, "", "2", "", "", false, baseReader,
 	); err != nil {
 		t.Fatalf("matching custom feed rejected: %v", err)
 	}
@@ -311,7 +285,7 @@ func TestOfflineQualificationCustomFeedsBindConfiguredSourceAndDigest(t *testing
 				}
 			}
 			err := attestOfflineQualificationFeedsWith(
-				test.url, "", test.digest, "", "3", "", "", false, reader,
+				test.url, "", test.digest, "", "2", "", "", false, reader,
 			)
 			if err == nil || !strings.Contains(err.Error(), "does not match its configured source and pinned digest") {
 				t.Fatalf("mismatched custom feed error = %v", err)
@@ -335,144 +309,24 @@ func TestOfflineQualificationCustomFeedAcceptsRawAuthorityHashSeparateFromCanoni
 		return canonical, evidence, nil
 	}
 	if err := attestOfflineQualificationFeedsWith(
-		configuredURL, "", rawDigestText, "", "3", "", "", false, reader,
+		configuredURL, "", rawDigestText, "", "2", "", "", false, reader,
 	); err != nil {
 		t.Fatalf("raw authority digest separate from canonical snapshot was rejected: %v", err)
 	}
 }
 
-func TestManagedSelectionRetiresCustomIPv6BeforeZeroOrFreshOSINTPublication(t *testing.T) {
-	customURL := "https://feeds.example.test/custom.ipv6"
-	customContent := []byte("2606:4700:4700::1111/128\n")
-	customDigest := sha256.Sum256(customContent)
-	customDigestText := hex.EncodeToString(customDigest[:])
-	ipv4Content := []byte("1.1.1.1/32\n")
-	for _, test := range []struct {
-		name         string
-		publishFresh bool
-	}{
-		{name: "zero OSINT IPv6 intersection"},
-		{name: "nonzero OSINT IPv6 intersection", publishFresh: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			active := map[string]offlineQualificationFeedEvidence{
-				"syswarden_threatintel.ipv4": offlineQualificationStatus("syswarden_threatintel.ipv4", ipv4Content),
-				"syswarden_threatintel.ipv6": customOfflineQualificationStatus(
-					"syswarden_threatintel.ipv6", customContent, customURL, customDigestText,
-				),
+func TestOfflineStandardRefusesIncompatibleSnapshotWithoutRetirement(t *testing.T) {
+	content := []byte("8.8.8.8/32\n")
+	for _, family := range []string{".ipv4", ".ipv6"} {
+		reader := func(path string) ([]byte, offlineQualificationFeedEvidence, error) {
+			if !strings.HasSuffix(path, family) {
+				return nil, offlineQualificationFeedEvidence{}, fs.ErrNotExist
 			}
-			reader := func(path string) ([]byte, offlineQualificationFeedEvidence, error) {
-				evidence, ok := active[filepath.Base(path)]
-				if !ok {
-					return nil, offlineQualificationFeedEvidence{}, fs.ErrNotExist
-				}
-				if strings.HasSuffix(path, ".ipv6") {
-					return customContent, evidence, nil
-				}
-				return ipv4Content, evidence, nil
-			}
-			var removed []string
-			remover := func(targets ...feedFileTarget) error {
-				for _, target := range targets {
-					removed = append(removed, target.name)
-					delete(active, target.name)
-				}
-				return nil
-			}
-			retired, err := reconcileThreatIntelSelectionWith(
-				"https://codeberg.org/", "", "", "", "1", false, reader, remover,
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Join(retired, ",") != "syswarden_threatintel.ipv6" {
-				t.Fatalf("retired feeds = %#v", retired)
-			}
-			if _, exists := active["syswarden_threatintel.ipv6"]; exists {
-				t.Fatal("custom IPv6 snapshot survived the switch to managed feeds")
-			}
-			if !strings.Contains(strings.Join(removed, ","), "syswarden_threatintel.ipv6") {
-				t.Fatalf("removed targets = %#v", removed)
-			}
-			if test.publishFresh {
-				fresh := offlineQualificationStatus("syswarden_threatintel.ipv6", customContent)
-				if err := validateManagedThreatIntelEvidence(fresh, "1", 6); err != nil {
-					t.Fatalf("fresh OSINT IPv6 evidence rejected: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func TestManagedSelectionRetiresCustomOrWrongDataShieldIPv4(t *testing.T) {
-	content := []byte("1.1.1.1/32\n")
-	digest := sha256.Sum256(content)
-	custom := customOfflineQualificationStatus(
-		"syswarden_threatintel.ipv4", content, "https://feeds.example.test/custom.ipv4", hex.EncodeToString(digest[:]),
-	)
-	standard := dataShieldOfflineQualificationStatus("syswarden_threatintel.ipv4", content, "1")
-	for _, test := range []struct {
-		name       string
-		selection  string
-		evidence   offlineQualificationFeedEvidence
-		wantRetire bool
-	}{
-		{name: "custom to standard", selection: "1", evidence: custom, wantRetire: true},
-		{name: "standard to critical", selection: "2", evidence: standard, wantRetire: true},
-		{name: "matching standard", selection: "1", evidence: standard},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			removed := false
-			reader := func(path string) ([]byte, offlineQualificationFeedEvidence, error) {
-				if strings.HasSuffix(path, ".ipv6") {
-					return nil, offlineQualificationFeedEvidence{}, fs.ErrNotExist
-				}
-				return content, test.evidence, nil
-			}
-			remover := func(targets ...feedFileTarget) error {
-				for _, target := range targets {
-					if target.name == "syswarden_threatintel.ipv4" {
-						removed = true
-					}
-				}
-				return nil
-			}
-			retired, err := reconcileThreatIntelSelectionWith(
-				"https://codeberg.org/", "", "", "", test.selection, false, reader, remover,
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if removed != test.wantRetire || (len(retired) != 0) != test.wantRetire {
-				t.Fatalf("removed=%t retired=%#v wantRetire=%t", removed, retired, test.wantRetire)
-			}
-		})
-	}
-}
-
-func TestManagedSelectionKeepsTwoCompatibleFeedsWithoutRemoval(t *testing.T) {
-	ipv4Content := []byte("1.1.1.1/32\n")
-	ipv6Content := []byte("2606:4700:4700::1111/128\n")
-	reader := func(path string) ([]byte, offlineQualificationFeedEvidence, error) {
-		if strings.HasSuffix(path, ".ipv6") {
-			return ipv6Content, offlineQualificationStatus(path, ipv6Content), nil
+			return content, customOfflineQualificationStatus(path, content, "https://operator.example/feed", strings.Repeat("a", 64)), nil
 		}
-		return ipv4Content, offlineQualificationStatus(path, ipv4Content), nil
-	}
-	removeCalls := 0
-	retired, err := reconcileThreatIntelSelectionWith(
-		"https://codeberg.org/", "", "", "", "1", false,
-		reader,
-		func(...feedFileTarget) error {
-			removeCalls++
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(retired) != 0 || removeCalls != 0 {
-		t.Fatalf("compatible feeds retired=%#v removeCalls=%d", retired, removeCalls)
+		if err := attestOfflineQualificationFeedsWith("", "", "", "", "1", "", "", false, reader); err == nil {
+			t.Fatal("offline migration accepted incompatible snapshot", family)
+		}
 	}
 }
 
@@ -506,7 +360,7 @@ func TestManagedIPv4RequiresSelectedDataShieldContribution(t *testing.T) {
 		evidence.sourceIdentity = identities
 		return evidence
 	}
-	osint := osintThreatIntelSources()
+	osint := retiredOSINTFixtureSources()
 	standardMirrors := system.ThreatIntelMirrors("1")
 	if len(standardMirrors) < 2 {
 		t.Fatal("standard Data-Shield source inventory is incomplete")
@@ -522,11 +376,11 @@ func TestManagedIPv4RequiresSelectedDataShieldContribution(t *testing.T) {
 			selection: "1", evidence: makeEvidence(feedEvidenceIntersection, osint), wantReject: true,
 		},
 		{
-			name:      "OSINT-only union under critical",
+			name:      "OSINT-only union under Custom",
 			selection: "2", evidence: makeEvidence(feedEvidenceAuthenticatedUnion, osint), wantReject: true,
 		},
 		{
-			name:      "standard Data-Shield and OSINT union under critical",
+			name:      "standard Data-Shield and OSINT union under Custom",
 			selection: "2",
 			evidence: makeEvidence(
 				feedEvidenceAuthenticatedUnion,
@@ -539,8 +393,9 @@ func TestManagedIPv4RequiresSelectedDataShieldContribution(t *testing.T) {
 			selection: "1", evidence: makeEvidence(feedEvidenceOriginQuorum, standardMirrors[:2]),
 		},
 		{
-			name:      "standard Data-Shield and OSINT union",
-			selection: "1",
+			name:       "standard Data-Shield and OSINT union",
+			wantReject: true,
+			selection:  "1",
 			evidence: makeEvidence(
 				feedEvidenceAuthenticatedUnion,
 				append(append([]string(nil), standardMirrors[:2]...), osint...),

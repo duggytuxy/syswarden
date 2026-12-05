@@ -39,9 +39,10 @@ const haPeerCABundleFile = "/etc/syswarden/ha-ca.pem"
 const haModularConfigDirectory = "/etc/syswarden/config"
 const maxTUIHAResponseBytes = 1024 * 1024
 const tuiRemovalTombstonePath = "/var/lib/syswarden/removal-in-progress-v1"
+const tuiRemovalFinalizingPath = "/var/lib/.syswarden-removal-finalizing-v1"
 const tuiRemovalTombstoneRecord = "SYSWARDEN_REMOVAL_V1\nstate=in-progress\n"
 const (
-	dashboardSnapshotTitle         = "SYSWARDEN LOCAL DASHBOARD (SNAPSHOT)"
+	dashboardSnapshotTitle         = "SYSwarden LOCAL DASHBOARD (SNAPSHOT)"
 	emptyRegistryMessage           = "Registry is empty. No active entries."
 	dashboardPollInterval          = 5 * time.Second
 	dashboardSnapshotMaxAge        = 6 * dashboardPollInterval
@@ -96,8 +97,20 @@ func (selection *tuiNodeSelection) ifCurrent(ip string, generation uint64, publi
 	return true
 }
 
+// The package finalizer atomically renames the original marker to its external
+// location before removing the state directory. Read the source first so a
+// concurrent rename cannot make both observations report an absent marker.
+func inspectTUIStartupRemoval(inspect func(string, uint32, uint32) (bool, error)) (bool, error) {
+	present, err := inspect(tuiRemovalTombstonePath, 0, 0)
+	if err != nil || present {
+		return true, err
+	}
+	return inspect(tuiRemovalFinalizingPath, 0, 0)
+}
+
 func inspectTUIRemovalTombstone(path string, expectedUID, expectedGID uint32) (bool, error) {
-	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) != "removal-in-progress-v1" {
+	name := filepath.Base(path)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || (name != "removal-in-progress-v1" && name != ".syswarden-removal-finalizing-v1") {
 		return true, fmt.Errorf("removal tombstone path is not fixed, clean, and absolute")
 	}
 	parentPath := filepath.Dir(path)
@@ -128,7 +141,7 @@ func inspectTUIRemovalTombstone(path string, expectedUID, expectedGID uint32) (b
 	if parentStatErr != nil || afterParentErr != nil || !os.SameFile(parent, openedParent) || !os.SameFile(openedParent, afterParent) {
 		return true, errors.Join(fmt.Errorf("removal state directory changed while pinning"), parentStatErr, afterParentErr)
 	}
-	fileFD, err := unix.Openat(parentFD, filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fileFD, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return false, nil
 	}
@@ -142,11 +155,14 @@ func inspectTUIRemovalTombstone(path string, expectedUID, expectedGID uint32) (b
 	}
 	defer file.Close()
 	opened, statErr := file.Stat()
+	if statErr != nil {
+		return true, fmt.Errorf("inspect pinned removal tombstone: %w", statErr)
+	}
 	fileStat, fileOK := opened.Sys().(*syscall.Stat_t)
-	if statErr != nil || !fileOK || opened.Mode()&os.ModeSymlink != 0 || !opened.Mode().IsRegular() ||
+	if !fileOK || opened.Mode()&os.ModeSymlink != 0 || !opened.Mode().IsRegular() ||
 		opened.Mode().Perm() != 0600 || fileStat.Uid != expectedUID || fileStat.Gid != expectedGID ||
 		fileStat.Nlink != 1 || opened.Size() != int64(len(tuiRemovalTombstoneRecord)) {
-		return true, errors.Join(fmt.Errorf("refusing unsafe or modified removal tombstone"), statErr)
+		return true, fmt.Errorf("refusing unsafe or modified removal tombstone")
 	}
 	content, readErr := io.ReadAll(io.LimitReader(file, int64(len(tuiRemovalTombstoneRecord)+1)))
 	var after unix.Stat_t
@@ -1461,18 +1477,23 @@ var (
 )
 
 func main() {
-	removalInProgress, err := inspectTUIRemovalTombstone(tuiRemovalTombstonePath, 0, 0)
+	removalInProgress, err := inspectTUIStartupRemoval(inspectTUIRemovalTombstone)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[SYSWARDEN-TUI] Refusing startup while removal state is unsafe: %v\n", err)
 		os.Exit(1)
 	}
 	if removalInProgress {
-		fmt.Fprintf(os.Stderr, "[SYSWARDEN-TUI] Refusing startup while %s is present\n", tuiRemovalTombstonePath)
+		fmt.Fprintln(os.Stderr, "[SYSWARDEN-TUI] Refusing startup while the removal barrier is present")
 		os.Exit(1)
 	}
 	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		printDashboardText()
 		return
+	}
+
+	if err := refuseTUIPreparationDebt(); err != nil {
+		fmt.Fprintf(os.Stderr, "[SYSWARDEN-TUI] Refusing interactive startup: %v\n", err)
+		os.Exit(1)
 	}
 
 	app = tview.NewApplication()
@@ -1483,7 +1504,7 @@ func main() {
 		SetRegions(true).
 		SetWrap(true)
 	headerText.SetBorder(true).
-		SetTitle(fmt.Sprintf(" [white::b]SYSWARDEN %s[-:-:-] ", SysWardenVersion)).
+		SetTitle(fmt.Sprintf(" [white::b]SYSwarden %s[-:-:-] ", SysWardenVersion)).
 		SetTitleColor(tcell.ColorAqua).
 		SetBorderColor(tcell.ColorBlue)
 
@@ -1766,7 +1787,7 @@ func escapeTUIDynamicValue(value string) string {
 func showTUIActionError(app *tview.Application, mainFlex *tview.Flex, action, target string, err error) {
 	app.QueueUpdateDraw(func() {
 		modal := tview.NewModal().
-			SetText(fmt.Sprintf("[red]SysWarden %s failed for %s: %s[-]",
+			SetText(fmt.Sprintf("[red]SYSwarden %s failed for %s: %s[-]",
 				escapeTUIDynamicValue(action), escapeTUIDynamicValue(target), escapeTUIDynamicValue(err.Error()))).
 			AddButtons([]string{"ok"}).
 			SetDoneFunc(func(int, string) { app.SetRoot(mainFlex, true) })
@@ -1798,10 +1819,22 @@ func getHAPeers() []string {
 }
 
 func loadTUIHAConfig(modularDirectory, legacyFile string) (tuiHAConfig, error) {
+	return loadTUIHAConfigWithRead(modularDirectory, legacyFile, readTUIConfigFile)
+}
+
+func loadTUIHAConfigWithRead(modularDirectory, legacyFile string, readFile func(string) ([]byte, error)) (tuiHAConfig, error) {
 	info, err := os.Lstat(modularDirectory)
 	if err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return tuiHAConfig{}, fmt.Errorf("modular HA config must be a real directory")
+		}
+		root, openErr := os.OpenRoot(modularDirectory)
+		if openErr != nil {
+			return tuiHAConfig{}, fmt.Errorf("open modular HA configuration: %w", openErr)
+		}
+		defer root.Close()
+		if err := verifyTUIConfigurationReadBarrier(root, modularDirectory, info); err != nil {
+			return tuiHAConfig{}, err
 		}
 		cfg := tuiHAConfig{PeerPort: "62026"}
 		files := make([]string, 0)
@@ -1832,7 +1865,7 @@ func loadTUIHAConfig(modularDirectory, legacyFile string) (tuiHAConfig, error) {
 			return tuiHAConfig{}, fmt.Errorf("inspect modular HA modules: %w", statErr)
 		}
 		for _, file := range files {
-			wire, readErr := readTUIConfigFile(file)
+			wire, readErr := readFile(file)
 			if readErr != nil {
 				return tuiHAConfig{}, readErr
 			}
@@ -1840,18 +1873,24 @@ func loadTUIHAConfig(modularDirectory, legacyFile string) (tuiHAConfig, error) {
 				return tuiHAConfig{}, fmt.Errorf("parse modular HA configuration: %w", err)
 			}
 		}
+		if err := verifyTUIConfigurationReadBarrier(root, modularDirectory, info); err != nil {
+			return tuiHAConfig{}, err
+		}
 		return validateTUIHAConfig(cfg)
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return tuiHAConfig{}, fmt.Errorf("inspect modular HA configuration: %w", err)
 	}
-	wire, err := readTUIConfigFile(legacyFile)
+	wire, err := readFile(legacyFile)
 	if err != nil {
 		return tuiHAConfig{}, fmt.Errorf("read legacy HA configuration: %w", err)
 	}
 	cfg, err := parseTUILegacyHAConfig(wire)
 	if err != nil {
 		return tuiHAConfig{}, err
+	}
+	if _, err := os.Lstat(modularDirectory); !errors.Is(err, fs.ErrNotExist) {
+		return tuiHAConfig{}, errors.New("modular configuration appeared or became inaccessible during legacy HA reading")
 	}
 	return validateTUIHAConfig(cfg)
 }
@@ -2108,7 +2147,7 @@ func showP2PMenu(mainFlex *tview.Flex) {
 		AddItem("HOTKEYS", "Show functional hotkeys", '3', func() {
 			showHotkeysMenu(mainFlex)
 		}).
-		AddItem("EXIT", "Quit SysWarden TUI", '4', func() {
+		AddItem("EXIT", "Quit SYSwarden TUI", '4', func() {
 			app.EnableMouse(false)
 			time.Sleep(50 * time.Millisecond)
 			app.Stop()

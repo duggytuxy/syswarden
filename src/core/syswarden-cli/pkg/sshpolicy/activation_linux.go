@@ -18,10 +18,12 @@ const sshActivationIntentName = "activation-intent.json"
 // activation adapter. No CLI or installer entry is enabled here.
 // Returned status is not proof of policy consumption or authenticated access.
 type sshActivationResult struct {
-	Transaction      string
-	IntentDurable    bool
-	RequestReturned  bool
-	RecoveryRequired bool
+	Transaction        string
+	IntentDurable      bool
+	RequestReturned    bool
+	RecoveryRequired   bool
+	ObservationSHA256  string
+	ObservationDurable bool
 }
 
 type sshActivationIntent struct {
@@ -118,7 +120,7 @@ func attemptSSHActivation(ctx context.Context, journal *sshJournal, approved, pa
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	var owned *sshOwnedPublication
-	_, err = withSSHOwnedObservation(ctx, journal, approved, parser, run, parserCheck,
+	_, err = withSSHOwnedObservation(ctx, journal, approved, parser, run, parserCheck, false,
 		func(_ context.Context, publication *sshOwnedPublication, _ func() error) error {
 			owned = publication
 			return nil
@@ -163,7 +165,11 @@ func attemptSSHActivation(ctx context.Context, journal *sshJournal, approved, pa
 		return result, err
 	}
 	result.IntentDurable = true
-	policyGuard := func() error { return errors.Join(ctx.Err(), parserCheck(), recheckSSHActivation(owned, intent)) }
+	var observationImage *sshFileImage
+	policyGuard := func() error {
+		assessment := &sshActivationAssessment{owned: owned, intent: intent, target: target, observation: observationImage}
+		return errors.Join(ctx.Err(), parserCheck(), assessment.recheck())
+	}
 	if err := errors.Join(lease.check(), policyGuard()); err != nil || lease.identity() != target {
 		return result, errors.Join(ErrInventoryChanged, err)
 	}
@@ -172,5 +178,18 @@ func attemptSSHActivation(ctx context.Context, journal *sshJournal, approved, pa
 		return result, err
 	}
 	result.RequestReturned = true
+	if production, ok := lease.(*sshActivationTarget); ok {
+		observation, observeErr := production.restoringReloadObservation(ctx, policyGuard)
+		if observeErr != nil {
+			return result, observeErr
+		}
+		if observation != nil {
+			image, publishErr := publishSSHActivationObservation(ctx, owned, intent, observation, &observationImage, policyGuard)
+			if publishErr != nil {
+				return result, publishErr
+			}
+			result.ObservationSHA256, result.ObservationDurable = digestBytes(image.data), true
+		}
+	}
 	return result, nil
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,7 +26,7 @@ import (
 	"github.com/spf13/viper"
 )
 
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 // supportedGeoIPCountryCodeText mirrors the release-bound ISO 3166 alpha-2
 // contract validated by the CLI's embedded GeoIP snapshot.
@@ -84,6 +85,7 @@ type runtimeConfig struct {
 }
 
 type coreConfig struct {
+	InstallProfile  string `mapstructure:"install_profile"`
 	ConfigDir       string `mapstructure:"config_dir"`
 	EnterpriseMode  bool   `mapstructure:"enterprise_mode"`
 	LogLevel        string `mapstructure:"log_level"`
@@ -95,6 +97,7 @@ type coreConfig struct {
 }
 
 type networkConfig struct {
+	PolicyMode     string           `mapstructure:"policy_mode"`
 	WhitelistInfra bool             `mapstructure:"whitelist_infra"`
 	LanSubnets     []string         `mapstructure:"lan_subnets"`
 	WhitelistIPs   []string         `mapstructure:"whitelist_ips"`
@@ -129,18 +132,21 @@ type wireGuardConfig struct {
 }
 
 type blocklistsConfig struct {
-	ListChoice  string `mapstructure:"list_choice"`
-	CustomURL   string `mapstructure:"custom_url"`
-	CustomURL6  string `mapstructure:"custom_url_ipv6"`
-	CustomHash  string `mapstructure:"custom_hash"`
-	CustomHash6 string `mapstructure:"custom_hash_ipv6"`
-	UseSpamhaus bool   `mapstructure:"use_spamhaus"`
+	SelectorVersion int    `mapstructure:"selector_version"`
+	OSINTEnabled    bool   `mapstructure:"osint_enabled"`
+	ListChoice      string `mapstructure:"list_choice"`
+	CustomURL       string `mapstructure:"custom_url"`
+	CustomURL6      string `mapstructure:"custom_url_ipv6"`
+	CustomHash      string `mapstructure:"custom_hash"`
+	CustomHash6     string `mapstructure:"custom_hash_ipv6"`
+	UseSpamhaus     bool   `mapstructure:"use_spamhaus"`
 }
 
 type securityConfig struct {
-	Honeyports []string         `mapstructure:"honeyports"`
-	L2         l2Config         `mapstructure:"l2"`
-	Compliance complianceConfig `mapstructure:"compliance"`
+	DetectionEnabled bool             `mapstructure:"detection_enabled"`
+	Honeyports       []string         `mapstructure:"honeyports"`
+	L2               l2Config         `mapstructure:"l2"`
+	Compliance       complianceConfig `mapstructure:"compliance"`
 }
 
 type l2Config struct {
@@ -155,6 +161,9 @@ type complianceConfig struct {
 }
 
 type waapConfig struct {
+	Enabled                 bool   `mapstructure:"enabled"`
+	LogBridgeEnabled        bool   `mapstructure:"log_bridge_enabled"`
+	TrustedSyslogProducers  string `mapstructure:"trusted_syslog_producers"`
 	TrustedLogProducers     string `mapstructure:"trusted_log_producers"`
 	EnforcementMode         string `mapstructure:"enforcement_mode"`
 	BruteforceLogs          string `mapstructure:"bruteforce_logs"`
@@ -241,7 +250,7 @@ var deprecatedKeys = map[string]string{ // #nosec G101 -- keys name retired cred
 }
 
 func LoadConfig() error {
-	diagnostics, err := LoadConfigDirectory("/etc/syswarden/config")
+	diagnostics, err := loadApprovedConfigDirectory(context.Background(), "/etc/syswarden/config", activationStateDirectory, 0)
 	if err != nil {
 		return err
 	}
@@ -271,12 +280,17 @@ func FirewallBackendForMutation() (string, error) {
 	}
 }
 
-// LoadConfigDirectory validates an isolated candidate and publishes it only
-// after every file and policy value succeeds.
+// LoadConfigDirectory is the configuration inspection/test loader. Production
+// core startup uses LoadConfig and its independently verified approval boundary.
 func LoadConfigDirectory(configPath string) (Diagnostics, error) {
+	return loadConfigDirectory(configPath, readSecureRegularFile)
+}
+
+func loadConfigDirectory(configPath string, readFile func(*os.Root, string, string) ([]byte, error)) (Diagnostics, error) {
 	loadMu.Lock()
 	defer loadMu.Unlock()
-	candidate, diagnostics, err := loadCandidate(configPath)
+	loadedActivation = nil
+	candidate, diagnostics, err := loadCandidate(configPath, readFile)
 	if err != nil {
 		return diagnostics, err
 	}
@@ -291,11 +305,26 @@ func LoadConfigDirectory(configPath string) (Diagnostics, error) {
 	// environment changes after the preflight check.
 	target.Set("operator_policy", candidate.Get("operator_policy"))
 	target.Set("network.whitelist_ips", candidate.Get("network.whitelist_ips"))
+	target.Set("network.blocklists.list_choice", candidate.Get("network.blocklists.list_choice"))
+	target.Set("network.blocklists.selector_version", candidate.Get("network.blocklists.selector_version"))
+	for _, key := range customThreatListKeys {
+		name := "network.blocklists." + key
+		target.Set(name, candidate.Get(name))
+	}
 	return diagnostics, nil
 }
 
-func loadCandidate(configPath string) (*viper.Viper, Diagnostics, error) {
+func loadCandidate(configPath string, readFile func(*os.Root, string, string) ([]byte, error)) (*viper.Viper, Diagnostics, error) {
+	return loadCandidateWithEnvironment(configPath, readFile, true)
+}
+
+func loadCandidateWithEnvironment(configPath string, readFile func(*os.Root, string, string) ([]byte, error), environment bool) (*viper.Viper, Diagnostics, error) {
 	diagnostics := Diagnostics{}
+	if !environment {
+		if err := rejectActivationContractEnvironment(); err != nil {
+			return nil, diagnostics, err
+		}
+	}
 	if err := rejectOperatorPolicyEnvironment(); err != nil {
 		return nil, diagnostics, err
 	}
@@ -304,16 +333,23 @@ func loadCandidate(configPath string) (*viper.Viper, Diagnostics, error) {
 		return nil, diagnostics, fmt.Errorf("open configuration root: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyConfigurationReadBarrier(root, configPath); err != nil {
+		return nil, diagnostics, err
+	}
 	candidate := viper.New()
 	candidate.SetConfigType("toml")
-	configureEnvironment(candidate)
+	if environment {
+		configureEnvironment(candidate)
+	}
 	setDefaults(candidate, configPath)
 	observed := make(map[string]struct{})
+	var profileInventory unconfiguredProfileInventory
 	merge := func(relative string, content []byte) error {
 		document, err := parseDocument(content, relative)
 		if err != nil {
 			return err
 		}
+		profileInventory.record(relative, document, content)
 		flattenKeys("", document, observed)
 		if err := candidate.MergeConfig(bytes.NewReader(content)); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
@@ -321,7 +357,7 @@ func loadCandidate(configPath string) (*viper.Viper, Diagnostics, error) {
 		return nil
 	}
 	if _, err := root.Lstat("config.toml"); err == nil {
-		content, readErr := readSecureRegularFile(root, "config.toml", filepath.Join(configPath, "config.toml"))
+		content, readErr := readFile(root, "config.toml", filepath.Join(configPath, "config.toml"))
 		if readErr != nil {
 			return nil, diagnostics, readErr
 		}
@@ -355,7 +391,7 @@ func loadCandidate(configPath string) (*viper.Viper, Diagnostics, error) {
 			if filepath.Ext(entry.Name()) != ".toml" {
 				continue
 			}
-			content, readErr := readSecureRegularFile(modules, entry.Name(), filepath.Join(modulesPath, entry.Name()))
+			content, readErr := readFile(modules, entry.Name(), filepath.Join(modulesPath, entry.Name()))
 			if readErr != nil {
 				return nil, diagnostics, readErr
 			}
@@ -381,7 +417,20 @@ func loadCandidate(configPath string) (*viper.Viper, Diagnostics, error) {
 	sort.Strings(diagnostics.UnknownKeys)
 	sort.Strings(diagnostics.DeprecatedKeys)
 
-	resolveSaaSAlias(candidate, observed)
+	if err := profileInventory.validate(); err != nil {
+		return nil, diagnostics, err
+	}
+	if environment {
+		resolveSaaSAlias(candidate, observed)
+	} else {
+		resolveSaaSAliasFromTOML(candidate, observed)
+	}
+	if err := profileInventory.selector.resolve(candidate); err != nil {
+		return nil, diagnostics, err
+	}
+	if err := resolveOptionalModules(candidate); err != nil {
+		return nil, diagnostics, err
+	}
 	var typed runtimeConfig
 	if err := candidate.Unmarshal(&typed); err != nil {
 		return nil, diagnostics, fmt.Errorf("decode runtime configuration: %w", err)
@@ -412,6 +461,9 @@ func loadCandidate(configPath string) (*viper.Viper, Diagnostics, error) {
 	// later environment lookup performed by Viper.
 	candidate.Set("operator_policy", typed.OperatorPolicy)
 	candidate.Set("network.whitelist_ips", typed.Network.WhitelistIPs)
+	if err := verifyConfigurationReadBarrier(root, configPath); err != nil {
+		return nil, diagnostics, err
+	}
 	return candidate, diagnostics, nil
 }
 
@@ -436,7 +488,7 @@ func setDefaults(v *viper.Viper, configPath string) {
 	v.SetDefault("core.log_level", "INFO")
 	v.SetDefault("core.firewall_backend", "keep")
 	v.SetDefault("network.whitelist_infra", true)
-	v.SetDefault("network.blocklists.list_choice", "4")
+	v.SetDefault("network.blocklists.list_choice", ThreatListNone)
 	v.SetDefault("network.geo.enabled", true)
 	v.SetDefault("network.asn.enabled", true)
 	v.SetDefault("network.wireguard.port", "51820")
@@ -459,11 +511,21 @@ func resolveSaaSAlias(v *viper.Viper, observed map[string]struct{}) {
 	_, legacyFile := observed["integrations.saas.enabled"]
 	_, canonicalEnv := os.LookupEnv("SYSWARDEN_NETWORK_SAAS_ALLOW_MONITORS")
 	_, legacyEnv := os.LookupEnv("SYSWARDEN_INTEGRATIONS_SAAS_ENABLED")
-	if canonicalFile || canonicalEnv {
+	resolveSaaSAliasPresence(v, canonicalFile || canonicalEnv, legacyFile || legacyEnv)
+}
+
+func resolveSaaSAliasFromTOML(v *viper.Viper, observed map[string]struct{}) {
+	_, canonical := observed["network.saas.allow_monitors"]
+	_, legacy := observed["integrations.saas.enabled"]
+	resolveSaaSAliasPresence(v, canonical, legacy)
+}
+
+func resolveSaaSAliasPresence(v *viper.Viper, canonical, legacy bool) {
+	if canonical {
 		v.Set("integrations.saas.enabled", v.GetBool("network.saas.allow_monitors"))
 		return
 	}
-	if legacyFile || legacyEnv {
+	if legacy {
 		value := v.GetBool("integrations.saas.enabled")
 		v.Set("network.saas.allow_monitors", value)
 		v.Set("integrations.saas.enabled", value)
@@ -484,6 +546,9 @@ func parseDocument(content []byte, relative string) (map[string]any, error) {
 			return nil, fmt.Errorf("%s has unsupported schema_version %d", relative, version)
 		}
 	}
+	if err := validateOptionalModuleDocument(relative, document); err != nil {
+		return nil, err
+	}
 	if err := validateOperatorPolicyDocument(relative, document); err != nil {
 		return nil, err
 	}
@@ -491,7 +556,7 @@ func parseDocument(content []byte, relative string) (map[string]any, error) {
 }
 
 func openSecureDirectory(path string) (*os.Root, error) {
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(path) // #nosec G703 -- Read the selected directory entry without following its final link, then compare it to the opened root.
 	if err != nil {
 		return nil, err
 	}
@@ -572,6 +637,9 @@ func readSecureRegularFile(root *os.Root, name, display string) ([]byte, error) 
 }
 
 func validateRuntimeConfig(value *runtimeConfig) error {
+	if value != nil && value.Network.PolicyMode == "lists" && (value.Network.WireGuard.Enabled || value.Security.L2.EnableL2 || value.Security.L2.ARPProtect || value.Network.Geo.Enabled || value.Network.ASN.Enabled || len(value.Security.Honeyports) != 0 || len(value.OperatorPolicy.Rules) != 0) {
+		return fmt.Errorf("selected host firewall modules require explicit network.policy_mode = host")
+	}
 	if value.SchemaVersion < 0 || value.SchemaVersion > CurrentSchemaVersion {
 		return fmt.Errorf("unsupported schema_version %d", value.SchemaVersion)
 	}
@@ -622,8 +690,11 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 	if value.Network.WireGuard.Enabled && value.Core.FirewallBackend != "nftables" {
 		return fmt.Errorf("network.wireguard.enabled requires core.firewall_backend=nftables")
 	}
+	if err := validateSelectedThreatSource(value.Network.Blocklists.ListChoice, value.Network.Blocklists.CustomURL, value.Network.Blocklists.CustomURL6); err != nil {
+		return err
+	}
 	switch value.Network.Blocklists.ListChoice {
-	case "", "1", "2", "3", "4":
+	case "", ThreatListStandard, ThreatListCustom, ThreatListNone:
 	default:
 		return fmt.Errorf("invalid blocklist choice")
 	}
@@ -637,8 +708,8 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 			return fmt.Errorf("invalid custom blocklist SHA-256")
 		}
 	}
-	if value.Network.Blocklists.ListChoice == "3" && value.Network.Blocklists.CustomURL == "" && value.Network.Blocklists.CustomURL6 == "" {
-		return fmt.Errorf("network.blocklists.list_choice=3 requires at least one custom HTTPS URL")
+	if value.Network.Blocklists.ListChoice == ThreatListCustom && value.Network.Blocklists.CustomURL == "" && value.Network.Blocklists.CustomURL6 == "" {
+		return fmt.Errorf("network.blocklists.list_choice=2 requires at least one custom HTTPS URL")
 	}
 	if (value.Network.Blocklists.CustomURL == "") != (value.Network.Blocklists.CustomHash == "") ||
 		(value.Network.Blocklists.CustomURL6 == "") != (value.Network.Blocklists.CustomHash6 == "") {
@@ -667,6 +738,9 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 	}
 	if !validLogSetting(value.WAAP.BruteforceLogs, true) || !validLogSetting(value.WAAP.ModsecLogs, false) {
 		return fmt.Errorf("invalid WAAP log path")
+	}
+	if _, err := ParseTrustedSyslogProducers(value.WAAP.TrustedSyslogProducers); err != nil {
+		return fmt.Errorf("invalid waap.trusted_syslog_producers: %w", err)
 	}
 	if _, err := ParseTrustedLogProducers(value.WAAP.TrustedLogProducers); err != nil {
 		return fmt.Errorf("invalid waap.trusted_log_producers: %w", err)

@@ -149,6 +149,48 @@ func TestClassifyServiceManagerRuntime(t *testing.T) {
 	}
 }
 
+// Fixture operations resolve descendants beneath the selected test directory.
+// Each call releases its directory descriptor before the next custody check.
+func openSystemTestFileAt(directory, name string, flags int, mode os.FileMode) (*os.File, error) {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.OpenFile(name, flags, mode)
+}
+
+func changeSystemTestRoot(directory string, change func(*os.Root) error) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return change(root)
+}
+
+func writeSystemTestFileAt(directory, name string, data []byte, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.WriteFile(name, data, mode) })
+}
+func chmodSystemTestPathAt(directory, name string, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.Chmod(name, mode) })
+}
+func mkdirSystemTestAt(directory, name string, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.Mkdir(name, mode) })
+}
+func mkdirAllSystemTestAt(directory, name string, mode os.FileMode) error {
+	return changeSystemTestRoot(directory, func(root *os.Root) error { return root.MkdirAll(name, mode) })
+}
+
+func systemFixtureRelative(t *testing.T, directory, path string) string {
+	t.Helper()
+	relative, err := filepath.Rel(directory, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		t.Fatalf("fixture path %q outside %q: %v", path, directory, err)
+	}
+	return relative
+}
+
 func mustMkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0700); err != nil {
@@ -427,7 +469,7 @@ func TestCoreServiceRequiresSuccessfulFirewallLoaderAtBoot_SW2_FWBACKEND_001(t *
 			t.Fatalf("systemd core unit lacks %q", required)
 		}
 	}
-	if !strings.Contains(openRCCoreService, "need net rsyslog syswarden-firewall\n") {
+	if !strings.Contains(openRCCoreService, "need net syswarden-firewall\n") {
 		t.Fatal("OpenRC core unit does not require the firewall loader")
 	}
 }
@@ -460,7 +502,7 @@ func TestSystemdFirewallServiceWaitsForInstalledCronProviderAtBoot(t *testing.T)
 }
 
 func TestOpenRCFirewallServiceRequiresExactRuntimeProvidersAtBoot(t *testing.T) {
-	const dependencies = "\tneed net rsyslog cronie\n"
+	const dependencies = "\tneed net cronie\n"
 	if strings.Count(openRCFirewallService, dependencies) != 1 {
 		t.Fatalf("OpenRC firewall service lacks exact runtime provider dependencies %q", dependencies)
 	}
@@ -494,7 +536,7 @@ func TestFirewallBootOrderingGraphIsAcyclicAndDoesNotPullWireGuard(t *testing.T)
 		t.Fatal("systemd service graph contains a reverse edge")
 	}
 	if !strings.Contains(openRCFirewallService, "\tbefore syswarden-core\n") ||
-		!strings.Contains(openRCCoreService, "need net rsyslog syswarden-firewall\n") {
+		!strings.Contains(openRCCoreService, "need net syswarden-firewall\n") {
 		t.Fatal("OpenRC service graph does not preserve firewall to core ordering")
 	}
 }
@@ -544,7 +586,7 @@ func TestHistoricalV4028ServiceAnchors(t *testing.T) {
 	}
 }
 
-func TestCurrentFirewallUnitsRemainByteCompatibleWithV4042(t *testing.T) {
+func TestHistoricalFirewallUnitsRemainByteCompatibleWithV4042(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		content    string
@@ -559,7 +601,7 @@ func TestCurrentFirewallUnitsRemainByteCompatibleWithV4042(t *testing.T) {
 		},
 		{
 			name:       "openrc",
-			content:    openRCFirewallService,
+			content:    historicalV4104OpenRCFirewallService,
 			wantLength: 294,
 			wantSHA256: "d8c57c59dae9493523275026acb2a5c599bd4949ff8993add6760e725f89a5ba",
 		},
@@ -1259,7 +1301,7 @@ func TestPublishMigratableServiceFileNeverRepublishesMutatedQuarantine(t *testin
 		err := unix.Renameat2(oldDirectory, oldName, newDirectory, newName, flags)
 		if err == nil && flags == unix.RENAME_EXCHANGE && !mutatedQuarantine {
 			mutatedQuarantine = true
-			if writeErr := os.WriteFile(filepath.Join(directory, oldName), mutated, 0600); writeErr != nil {
+			if writeErr := writeSystemTestFileAt(directory, oldName, mutated, 0600); writeErr != nil {
 				t.Fatal(writeErr)
 			}
 		}
@@ -1463,6 +1505,72 @@ func TestRemoveCreatedServiceFileRestoresConcurrentSubstitution(t *testing.T) {
 	}
 }
 
+func TestServiceArtifactRollbackPreservesOccupiedActivePath(t *testing.T) {
+	for _, kind := range []string{"unit", "enablement"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			pinned, err := openExistingPinnedServiceDirectory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pinned.close()
+			name := "syswarden-core.service"
+			active := filepath.Join(dir, name)
+			staged := filepath.Join(dir, "operator.new")
+			if kind == "enablement" {
+				if err := os.Symlink("../syswarden-core.service", active); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../operator.service", staged); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustWriteFile(t, active, systemdCoreService)
+				mustWriteFile(t, staged, "operator unit\n")
+			}
+			original, err := os.Lstat(active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			operator, err := os.Lstat(staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			injected := errors.New("interrupted service cleanup")
+			var quarantine string
+			err = quarantineAndRemoveServiceArtifactWithFinalCheck(pinned, name, false,
+				func(directory *pinnedServiceDirectory, candidate string) (os.FileInfo, error) {
+					if candidate != name {
+						quarantine = filepath.Join(dir, candidate)
+					}
+					return inspectServiceArtifactIdentity(directory, candidate, original)
+				}, unix.Renameat2, pinned.sync, func() error {
+					if err := os.Rename(staged, active); err != nil {
+						t.Fatal(err)
+					}
+					return injected
+				})
+			if !errors.Is(err, injected) || !errors.Is(err, os.ErrExist) || quarantine == "" ||
+				!strings.Contains(err.Error(), active) || !strings.Contains(err.Error(), quarantine) {
+				t.Fatalf("rollback did not report both paths and failures: %v", err)
+			}
+			for path, want := range map[string]os.FileInfo{active: operator, quarantine: original} {
+				got, err := os.Lstat(path)
+				if err != nil || !sameServiceArtifactIdentity(want, got) {
+					t.Fatalf("entry changed at %s: %v", path, err)
+				}
+			}
+			if kind == "enablement" {
+				assertServiceEnablementTarget(t, active, "../operator.service")
+				assertServiceEnablementTarget(t, quarantine, "../syswarden-core.service")
+			} else if string(mustReadTestFile(t, active)) != "operator unit\n" ||
+				string(mustReadTestFile(t, quarantine)) != systemdCoreService {
+				t.Fatal("unit contents changed during rollback")
+			}
+		})
+	}
+}
+
 func TestRemoveCreatedServiceArtifactNeverDeletesQuarantinedOperatorOnRestoreFailure(t *testing.T) {
 	root := t.TempDir()
 	enablement := filepath.Join(root, "syswarden-core.service")
@@ -1608,5 +1716,51 @@ func TestActivateSystemdServicePreservesNonRestartingService(t *testing.T) {
 	}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("unexpected calls: got %v, want %v", *calls, want)
+	}
+}
+
+func TestHistoricalOpenRCLoggingDependencySurvivesPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, previous, digest string
+	}{
+		{"syswarden-core", openRCCoreService, historicalV4104OpenRCCoreService, historicalV4104OpenRCCoreServiceSHA256},
+		{"syswarden-firewall", openRCFirewallService, historicalV4104OpenRCFirewallService, historicalV4104OpenRCFirewallServiceSHA256},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tc.name)
+			mustWriteFile(t, path, tc.previous)
+			mustChmodTestPath(t, path, 0755)
+			original, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := serviceArtifact{path: path, content: tc.current, mode: 0755,
+				historicalContent: tc.previous, historicalContentLength: len(tc.previous),
+				historicalContentSHA256: tc.digest, preserveHistoricalSHA256: tc.digest}
+			for range 2 {
+				change, err := publishMigratableServiceFile(a)
+				if err != nil || change.created || change.migration != nil {
+					t.Fatalf("historical definition publication changed state: %v", err)
+				}
+			}
+			current, err := os.Lstat(path)
+			if err != nil || !os.SameFile(original, current) {
+				t.Fatalf("original definition was replaced: %v", err)
+			}
+			if string(mustReadTestFile(t, path)) != tc.previous {
+				t.Fatal("historical dependency changed")
+			}
+			mustWriteFile(t, path, tc.previous+"#")
+			if _, err := publishMigratableServiceFile(a); err == nil {
+				t.Fatal("changed service definition accepted")
+			}
+		})
+	}
+	if requireOpenRCServiceRemovalOrigin(historicalV4104OpenRCCoreService, openRCFirewallService) == nil ||
+		requireOpenRCServiceRemovalOrigin(openRCCoreService, historicalV4104OpenRCFirewallService) == nil {
+		t.Fatal("historical definition was treated as product-owned")
+	}
+	if err := requireOpenRCServiceRemovalOrigin(openRCCoreService, openRCFirewallService); err != nil {
+		t.Fatal(err)
 	}
 }

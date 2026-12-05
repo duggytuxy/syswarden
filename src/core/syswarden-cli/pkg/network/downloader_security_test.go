@@ -3,6 +3,7 @@ package network
 import (
 	"errors"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,6 +271,9 @@ func TestFeedFileAtomicRewriteFailurePreservesOldContentAndRemovesStagingFile(t 
 	if err := root.WriteFile(target.name, []byte("old-content\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
+	if err := root.Chmod(target.name, 0640); err != nil {
+		t.Fatal(err)
+	}
 	before, err := root.Lstat(target.name)
 	if err != nil {
 		t.Fatal(err)
@@ -407,13 +411,30 @@ func TestFeedRewriteRejectsSameBytesFromReplacementInode(t *testing.T) {
 
 func TestRemoveFeedTargetsIsLockedValidatedAndIdempotent(t *testing.T) {
 	directory := t.TempDir()
-	ipv4 := feedFileTarget{directory: directory, name: "feed.ipv4"}
-	ipv6 := feedFileTarget{directory: directory, name: "feed.ipv6"}
+	ipv4 := feedFileTarget{directory: directory, name: "syswarden_threatintel.ipv4"}
+	ipv6 := feedFileTarget{directory: directory, name: "syswarden_threatintel.ipv6"}
 	if err := writeFeedFileAt(ipv4, ".ipv4", []byte("8.8.8.8/32\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeFeedFileAt(ipv6, ".ipv6", []byte("2606:4700:4700::44/128\n")); err != nil {
 		t.Fatal(err)
+	}
+	if err := removeFeedTargets(ipv4, ipv6); err == nil {
+		t.Fatal("unattested compatibility files were removed")
+	}
+	for _, target := range []feedFileTarget{ipv4, ipv6} {
+		suffix := filepath.Ext(target.name)
+		content, err := readFeedFileAt(target, suffix)
+		if err != nil {
+			t.Fatalf("ambiguous local file was lost: %v", err)
+		}
+		evidence, err := newCurrentFeedProvenance(target, "https://operator.example/feed", "", canonicalCIDRFeed{content: content, prefixes: []netip.Prefix{netip.MustParsePrefix(strings.TrimSpace(string(content)))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := publishFeedProvenance(target, suffix, evidence); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for range 2 {
 		if err := removeFeedTargets(ipv4, ipv6); err != nil {

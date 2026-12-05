@@ -43,6 +43,7 @@ type preparedSystemdServiceArtifactHost struct {
 	processScan       func() error
 	attestPackageDrop func(firewallManagerExecutor, string) (string, error)
 	afterFirstCapture func()
+	pins              *removalInventoryPins
 }
 
 func productionPreparedSystemdServiceArtifactHost() (preparedSystemdServiceArtifactHost, error) {
@@ -190,6 +191,7 @@ func capturePreparedSystemdServiceDirectory(
 	trustedRoot string,
 	expectedUID uint32,
 	expectedGID uint32,
+	pins *removalInventoryPins,
 ) (removalArtifactIdentity, error) {
 	probePath := filepath.Join(path, ".syswarden-removal-parent-attestation")
 	if err := attestApprovedSystemdServiceDropInParents(
@@ -213,14 +215,16 @@ func capturePreparedSystemdServiceDirectory(
 		return removalArtifactIdentity{}, err
 	}
 	opened, openedErr := directory.root.Stat(".")
+	pinErr := pins.hold(directory.root, ".", beforeIdentity)
 	directory.close()
 	openedIdentity, identityErr := exactRemovalArtifactIdentity(opened)
 	after, afterErr := os.Lstat(path)
 	afterIdentity, afterIdentityErr := exactRemovalArtifactIdentity(after)
-	if openedErr != nil || identityErr != nil || afterErr != nil || afterIdentityErr != nil ||
+	if pinErr != nil || openedErr != nil || identityErr != nil || afterErr != nil || afterIdentityErr != nil ||
 		beforeIdentity != openedIdentity || openedIdentity != afterIdentity {
 		return removalArtifactIdentity{}, errors.Join(
 			fmt.Errorf("systemd service artifact directory %s changed while pinning", path),
+			pinErr,
 			openedErr,
 			identityErr,
 			afterErr,
@@ -238,7 +242,7 @@ func (host preparedSystemdServiceArtifactHost) captureMissingOptionalParent(
 		path: artifact.path, parentPath: parentPath, anchorPath: filepath.Dir(parentPath),
 	}
 	firstAnchor, err := capturePreparedSystemdServiceDirectory(
-		snapshot.anchorPath, host.trustedRoot, host.expectedUID, host.expectedGID,
+		snapshot.anchorPath, host.trustedRoot, host.expectedUID, host.expectedGID, host.pins,
 	)
 	if err != nil {
 		return snapshot, fmt.Errorf("attest optional systemd artifact anchor %s: %w", snapshot.anchorPath, err)
@@ -250,7 +254,7 @@ func (host preparedSystemdServiceArtifactHost) captureMissingOptionalParent(
 		return snapshot, errors.Join(fmt.Errorf("systemd artifact %s is not absent with its parent", artifact.path), err)
 	}
 	secondAnchor, err := capturePreparedSystemdServiceDirectory(
-		snapshot.anchorPath, host.trustedRoot, host.expectedUID, host.expectedGID,
+		snapshot.anchorPath, host.trustedRoot, host.expectedUID, host.expectedGID, nil,
 	)
 	if err != nil || firstAnchor != secondAnchor {
 		return snapshot, errors.Join(
@@ -279,7 +283,7 @@ func (host preparedSystemdServiceArtifactHost) captureArtifact(
 		path: artifact.path, parentPath: parentPath, anchorPath: parentPath,
 	}
 	parentIdentity, err := capturePreparedSystemdServiceDirectory(
-		parentPath, host.trustedRoot, host.expectedUID, host.expectedGID,
+		parentPath, host.trustedRoot, host.expectedUID, host.expectedGID, host.pins,
 	)
 	if errors.Is(err, os.ErrNotExist) && artifact.optionalParent {
 		return host.captureMissingOptionalParent(artifact, parentPath)
@@ -290,7 +294,8 @@ func (host preparedSystemdServiceArtifactHost) captureArtifact(
 	snapshot.parentPresent = true
 	snapshot.parentIdentity = parentIdentity
 	snapshot.anchorIdentity = parentIdentity
-	if _, err := os.Lstat(artifact.path); errors.Is(err, os.ErrNotExist) {
+	original, err := os.Lstat(artifact.path)
+	if errors.Is(err, os.ErrNotExist) {
 		return snapshot, nil
 	} else if err != nil {
 		return snapshot, fmt.Errorf("inspect systemd service artifact %s: %w", artifact.path, err)
@@ -301,6 +306,13 @@ func (host preparedSystemdServiceArtifactHost) captureArtifact(
 	}
 	defer directory.close()
 	name := filepath.Base(artifact.path)
+	firstIdentity, err := exactRemovalArtifactIdentity(original)
+	if err != nil {
+		return snapshot, err
+	}
+	if err := host.pins.hold(directory.root, name, firstIdentity); err != nil {
+		return snapshot, err
+	}
 	var info os.FileInfo
 	if len(artifact.allowedTargets) != 0 {
 		enablement, inspectErr := inspectAttestedServiceEnablement(directory, name)
@@ -347,6 +359,9 @@ func (host preparedSystemdServiceArtifactHost) captureArtifact(
 	}
 	if identity.uid != host.expectedUID || identity.gid != host.expectedGID {
 		return snapshot, fmt.Errorf("refusing unexpected systemd service artifact owner for %s", artifact.path)
+	}
+	if identity != firstIdentity {
+		return snapshot, fmt.Errorf("systemd service artifact inventory changed during recovery attestation: %s", artifact.path)
 	}
 	snapshot.present = true
 	snapshot.identity = identity
@@ -397,7 +412,12 @@ func samePreparedSystemdServiceArtifactSnapshots(
 	return true
 }
 
-func (host preparedSystemdServiceArtifactHost) captureStable() ([]preparedSystemdServiceArtifactSnapshot, int, error) {
+func (host preparedSystemdServiceArtifactHost) captureStable() (_ []preparedSystemdServiceArtifactSnapshot, _ int, result error) {
+	if host.pins == nil {
+		var pins removalInventoryPins
+		host.pins = &pins
+		defer func() { result = errors.Join(result, pins.close()) }()
+	}
 	first, err := host.capture()
 	if err != nil {
 		return nil, 0, err
@@ -405,6 +425,7 @@ func (host preparedSystemdServiceArtifactHost) captureStable() ([]preparedSystem
 	if host.afterFirstCapture != nil {
 		host.afterFirstCapture()
 	}
+	host.pins = nil
 	second, err := host.capture()
 	if err != nil {
 		return nil, 0, err
@@ -421,12 +442,12 @@ func (host preparedSystemdServiceArtifactHost) captureStable() ([]preparedSystem
 	return second, absent, nil
 }
 
-func (host preparedSystemdServiceArtifactHost) recoverInterruptedRemoval() error {
+func (host preparedSystemdServiceArtifactHost) recoverInterruptedRemoval() (result error) {
 	if err := host.validate(); err != nil {
 		return err
 	}
 	if err := host.processScan(); err != nil {
-		return fmt.Errorf("scan concurrent SysWarden CLI mutators before systemd removal recovery: %w", err)
+		return fmt.Errorf("scan concurrent SYSwarden CLI mutators before systemd removal recovery: %w", err)
 	}
 	managerState, err := host.classifyRuntime(false)
 	if err != nil {
@@ -442,6 +463,9 @@ func (host preparedSystemdServiceArtifactHost) recoverInterruptedRemoval() error
 	if err != nil {
 		return err
 	}
+	var originals removalInventoryPins
+	host.pins = &originals
+	defer func() { result = errors.Join(result, originals.close()) }()
 	before, absent, err := host.captureStable()
 	if err != nil {
 		return err
@@ -578,7 +602,7 @@ func removePreparedServiceEnablementModes(
 }
 
 // RemovePreparedServiceArtifactsForRemoval deletes only exact attributable
-// SysWarden service definitions after the durable barrier is present and all
+// SYSwarden service definitions after the durable barrier is present and all
 // mutators have been verified inactive and disabled.
 func RemovePreparedServiceArtifactsForRemoval() error {
 	if err := RequireRemovalTombstone(); err != nil {
@@ -612,24 +636,35 @@ func RemovePreparedServiceArtifactsForRemoval() error {
 		}
 	}
 	if IsAlpine() {
+		coreContent, err := selectedOpenRCRemovalContent("/etc/init.d/syswarden-core", 0, 0)
+		if err != nil {
+			return err
+		}
+		firewallContent, err := selectedOpenRCRemovalContent("/etc/init.d/syswarden-firewall", 0, 0)
+		if err != nil {
+			return err
+		}
+		if err := requireOpenRCServiceRemovalOrigin(coreContent, firewallContent); err != nil {
+			return err
+		}
 		if err := removePreparedServiceEnablement(
 			"/etc/runlevels/default/syswarden-core",
-			"/etc/init.d/syswarden-core", openRCCoreService, 0755,
+			"/etc/init.d/syswarden-core", coreContent, 0755,
 			"/etc/init.d/syswarden-core",
 		); err != nil {
 			return err
 		}
 		if err := removePreparedServiceEnablement(
 			"/etc/runlevels/default/syswarden-firewall",
-			"/etc/init.d/syswarden-firewall", openRCFirewallService, 0755,
+			"/etc/init.d/syswarden-firewall", firewallContent, 0755,
 			"/etc/init.d/syswarden-firewall",
 		); err != nil {
 			return err
 		}
-		if err := removeExactFirewallRemovalFile("/etc/init.d/syswarden-core", openRCCoreService, 0755); err != nil {
+		if err := removeExactFirewallRemovalFile("/etc/init.d/syswarden-core", coreContent, 0755); err != nil {
 			return err
 		}
-		if err := removeExactFirewallRemovalFile("/etc/init.d/syswarden-firewall", openRCFirewallService, 0755); err != nil {
+		if err := removeExactFirewallRemovalFile("/etc/init.d/syswarden-firewall", firewallContent, 0755); err != nil {
 			return err
 		}
 	} else if rhelPackageOwned {

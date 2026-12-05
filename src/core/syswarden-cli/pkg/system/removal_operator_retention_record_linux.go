@@ -19,7 +19,7 @@ const operatorRetentionAuthority = "explicit-operator-retention-at-original-path
 // post-removal script after the CLI no longer exists. Never evaluate this text
 // as shell commands. Its only authority is preserving the listed paths.
 func encodeOperatorConfigurationRetention(plan OperatorConfigurationRetentionPlan) ([]byte, error) {
-	if plan.Schema != operatorRetentionSchema || plan.Authority != operatorRetentionAuthority || len(plan.Files) == 0 || len(plan.Files) > 128 {
+	if plan.RetainedFreshTemplate != nil || plan.Schema != operatorRetentionSchema || plan.Authority != operatorRetentionAuthority || len(plan.Files) == 0 || len(plan.Files) > 128 {
 		return nil, fmt.Errorf("invalid operator configuration retention inventory")
 	}
 	var wire strings.Builder
@@ -46,11 +46,18 @@ func encodeOperatorConfigurationRetention(plan OperatorConfigurationRetentionPla
 }
 
 func OperatorConfigurationRetentionPlanSHA256(plan OperatorConfigurationRetentionPlan) (string, error) {
-	wire, err := encodeOperatorConfigurationRetention(plan)
+	wire, err := operatorRetentionDecisionWire(plan)
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(wire)), nil
+}
+
+func operatorRetentionDecisionWire(plan OperatorConfigurationRetentionPlan) ([]byte, error) {
+	if plan.Schema == freshTemplateRetentionSchema {
+		return encodeRetainedFreshTemplatePlan(plan)
+	}
+	return encodeOperatorConfigurationRetention(plan)
 }
 
 func decodeOperatorConfigurationRetention(content []byte) (OperatorConfigurationRetentionPlan, error) {

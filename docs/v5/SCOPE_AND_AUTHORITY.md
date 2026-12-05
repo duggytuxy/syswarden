@@ -1,7 +1,7 @@
 # v5 scope and authority contract
 
 Status: proposed WP01 foundation for review. Linked work: #222, #223, #224,
-#230, #233, #234, #255 and #315. Issue references here refer to the SysWarden
+#230, #233, #234, #255 and #315. Issue references here refer to the SYSwarden
 repository. Acceptance is recorded through reviewed PRs and evidence.
 
 ## Baseline and release boundary
@@ -75,7 +75,7 @@ renaming their fields or requiring a simultaneous partner upgrade.
 
 - TUI: operational overview and primary L4/L7 triage, with the shared all-layer
   viewer. `syswarden alerts`: standalone real-time supported L2-L7 events.
-- Dashboard: optional, internal, self-hosted, official SysWarden logo/fonts/
+- Dashboard: optional, internal, self-hosted, official SYSwarden logo/fonts/
   themes. Same-origin browser sessions, explicit enrollment and scoped roles.
 - Fleet navigation: `External` groups exposed servers and hosts the 2D world
   map. `Internal` groups internal-only servers, including on-premise and private
@@ -121,7 +121,7 @@ changing the existing execution path.
    negative tests at each trust boundary.
 5. Integrate fleet reads and the optional console after identity/scope rules
    are tested. Add writes only through accepted response contracts.
-6. Run native lifecycle, migration, partner integration and full Upgrade IVVQ
+6. Run native lifecycle, migration, partner integration and release IVV
    on the exact reviewed signed candidate before release acceptance.
 
 Before freezing WP01, review the exact supported matrix, numeric journal and

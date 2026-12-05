@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="assets/syswarden_hero.svg" alt="Official SysWarden logo" width="100%">
+  <img src="assets/syswarden_hero.svg" alt="Official SYSwarden logo" width="100%">
 </div>
 
 <br>
 
 <div align="center">
   <a href="https://github.com/duggytuxy/syswarden/actions/workflows/package.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/duggytuxy/syswarden/package.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=Package" alt="SysWarden package workflow">
+    <img src="https://img.shields.io/github/actions/workflow/status/duggytuxy/syswarden/package.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=Package" alt="SYSwarden package workflow">
   </a>
   <a href="https://github.com/duggytuxy/syswarden/actions/workflows/security-audit.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/duggytuxy/syswarden/security-audit.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=Security%20Audit" alt="SysWarden security audit">
+    <img src="https://img.shields.io/github/actions/workflow/status/duggytuxy/syswarden/security-audit.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=Security%20Audit" alt="SYSwarden security audit">
   </a>
   <a href="https://github.com/duggytuxy/syswarden/actions/workflows/compliance.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/duggytuxy/syswarden/compliance.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=Plumber%20Compliance" alt="Plumber compliance">
@@ -24,11 +24,11 @@
     <img src="https://img.shields.io/github/license/duggytuxy/syswarden?style=flat-square&amp;logo=opensourceinitiative&amp;logoColor=white" alt="GitHub license">
   </a>
   <a href="https://discord.gg/M7RzNFp9vm">
-    <img src="https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Join the official SysWarden Discord">
+    <img src="https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Join the official SYSwarden Discord">
   </a>
 </div>
 
-# SysWarden
+# SYSwarden
 
 **Linux defense. Your host. Your rules.**
 
@@ -39,13 +39,13 @@ Host-local Linux defense with auditable, fail-closed enforcement.
 [Build from source](https://syswarden.io/docs/build-from-source/) |
 [Roadmap](https://github.com/duggytuxy/syswarden/issues/222)
 
-SysWarden is an open-source Linux security orchestrator that combines an
+SYSwarden is an open-source Linux security orchestrator that combines an
 authoritative nftables policy, host telemetry, threat-intelligence lists,
 out-of-band WAAP log analysis, authenticated high availability and a native
 terminal dashboard. It is designed for operators who want one reviewable host
 defense layer without placing another proxy in the application data path.
 
-SysWarden is not an inline HTTP proxy, a traffic sanitizer or a regulatory
+SYSwarden is not an inline HTTP proxy, a traffic sanitizer or a regulatory
 certification product.
 
 Current source version: **v4.10.4**.
@@ -56,8 +56,9 @@ under IVV (Integration, Verification and Validation).
 
 Use the [installation guide](https://syswarden.io/docs/getting-started/),
 [historical recovery and removal guide](https://syswarden.io/docs/historical-recovery/)
-and [release verification record](docs/releases/v4.10.4/README.md).
-Intermediate releases follow IVV; `Upgrade` generations require full IVVQ.
+and [release verification record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.4/README.md).
+All release types, including v5 generation changes, follow the
+[IVV release policy](docs/maintainers/RELEASE_VALIDATION_POLICY.md).
 Later source builds do not inherit a published release verdict.
 
 ## Observe, decide, enforce
@@ -66,7 +67,7 @@ Later source builds do not inherit a published release verdict.
   <img src="assets/syswarden-defense-flow.png" alt="Conceptual defense flow: host signals feed policy decisions, nftables enforces validated actions, and evidence records the outcome." width="720">
 </div>
 
-SysWarden observes host signals, evaluates operator policy and applies validated
+SYSwarden observes host signals, evaluates operator policy and applies validated
 actions through nftables. Logs and release evidence help operators review what
 was observed and exercised. This illustration summarizes the defense model;
 individual capabilities remain subject to their documented version and scope.
@@ -89,7 +90,7 @@ individual capabilities remain subject to their documented version and scope.
 
 ## Capabilities
 
-| Area | What SysWarden provides |
+| Area | What SYSwarden provides |
 | --- | --- |
 | HIDS | Host-local telemetry, security-log analysis and alert visibility |
 | HIPS | Validated policy decisions enforced through authoritative nftables rules |
@@ -102,7 +103,7 @@ individual capabilities remain subject to their documented version and scope.
 ## BunkerWeb integration plugin
 
 Use the optional BunkerWeb integration plugin to connect supported BunkerWeb
-security events to SysWarden host enforcement through the authenticated HTTPS
+security events to SYSwarden host enforcement through the authenticated HTTPS
 API. The [integration guide](https://syswarden.io/docs/bunkerweb-integration/)
 covers configuration and compatibility. Follow the version-specific prerequisites
 before enabling synchronization or HA v2.
@@ -122,16 +123,18 @@ between package authentication and the SBOM inventory.
 
 ## Intelligence Sources
 
+The v5 candidate offers Standard Data-Shield, Custom feeds and No lists. See the
+[development source contract](docs/v5/FEED_SOURCES.md) for migration boundaries.
+
 | Source | Use and trust boundary |
 | --- | --- |
-| [Data-Shield](https://github.com/duggytuxy/Data-Shield_IPv4_Blocklist) | Official maintainer-curated IPv4 feed for the standard and critical profiles; SysWarden accepts it locally only after canonical validation and quorum controls |
+| [Data-Shield](https://github.com/duggytuxy/Data-Shield_IPv4_Blocklist) | Standard (choice 1) uses the maintainer-curated IPv4 feed with canonical address validation and mirror quorum |
 | [IPverse country IP blocks](https://github.com/ipverse/country-ip-blocks) | Pinned CC0-1.0 RIR allocation snapshot embedded in the release-bound CLI; allocation country is not physical or current operational geolocation |
 | [WiredAlter IP Service](https://ip.wiredalter.com/) ([source](https://github.com/buildplan/ip-service)) | Best-effort cached country, ASN, organization and threat labels for Top Attackers / OSINT History display only; responses never influence severity or firewall decisions |
-| [CINS Score](https://cinsscore.com/list/ci-badguys.txt) and [blocklist.de](https://lists.blocklist.de/lists/all.txt) | Only exact entries found at both independent origins are published |
 | [Spamhaus](https://www.spamhaus.org/) and [RADB](https://www.radb.net/) | Signals may be operator-provisioned; neither source is accepted as firewall authority by itself |
-| Custom HTTPS feed | Choice 3 requires an HTTPS URL and its exact SHA-256 digest for each configured address family |
+| Custom HTTPS feed | Choice 2 requires an HTTPS URL and its exact SHA-256 digest for each configured address family |
 
-## Why Choose SysWarden
+## Why Choose SYSwarden
 
 - **Host-local by design.** Security decisions stay close to the protected
   Linux host, without an inline proxy or remote terminal listener.
@@ -147,7 +150,7 @@ between package authentication and the SBOM inventory.
 ## Documentation
 
 Operational procedures are centralized in the
-[SysWarden documentation](https://syswarden.io/docs/).
+[SYSwarden documentation](https://syswarden.io/docs/).
 The former wiki pages are preserved there with search, copyable commands and
 explicit version badges. Historical v4.04.3 procedures retain their original
 scope; use the current getting-started page for the v4.10.4 release.
@@ -160,14 +163,13 @@ scope; use the current getting-started page for the v4.10.4 release.
 | Configure BunkerWeb log inputs | [BunkerWeb log configuration](examples/bunkerweb/README.md) |
 | Upgrade from historical v4.02.8 to v4.03.2 | [Migration procedure](https://syswarden.io/docs/migration-v4-02-8-to-v4-03-2/) |
 | Review the historical configuration layout | [Configuration guide](https://syswarden.io/docs/deployment-reference/#7-configuration-layout) |
-| Integrate SysWarden into RHEL 9+ images | [RHEL 9+ image integration](https://syswarden.io/docs/rhel-image-extensions/) |
 | Review the historical command and lifecycle contract | [Command and lifecycle reference](https://syswarden.io/docs/deployment-reference/#11-command-inventory) |
 | Review bounded deployment scenarios | [Use cases](https://syswarden.io/docs/use-cases/) |
 | Configure the BunkerWeb integration | [BunkerWeb integration](https://syswarden.io/docs/bunkerweb-integration/) |
 
 ## Community
 
-[Join the official SysWarden Discord](https://discord.gg/M7RzNFp9vm) for practical
+[Join the official SYSwarden Discord](https://discord.gg/M7RzNFp9vm) for practical
 exchanges, project updates and community support in French and English.
 The official invitation does not expire.
 
@@ -185,7 +187,7 @@ data. Report vulnerabilities privately through the [security policy](SECURITY.md
 [Security policy](SECURITY.md) | [Contributing](CONTRIBUTING.md) |
 [Releases](https://github.com/duggytuxy/syswarden/releases) | [License](LICENSE)
 
-Developing and maintaining SysWarden requires infrastructure, testing and
+Developing and maintaining SYSwarden requires infrastructure, testing and
 ongoing security work. Community support helps sustain the project.
 
 [![Support on Ko-Fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/laurentmduggytuxy)

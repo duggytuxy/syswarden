@@ -10,12 +10,11 @@ import (
 
 const absentWireGuardSystemdProperties = "Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,DropInPaths,MainPID,ControlPID,Job"
 
-// This fallback is restricted to orphan retirement after absent ownership and
-// prepared services have been attested. A native package manager can remove
-// wireguard-tools even when another package's erase scriptlet refuses removal.
-// Prove the missing unit and kernel interface independently instead of treating
-// a failed wg or systemctl command as absence.
-func attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(
+// This read-only proof requires an exactly missing systemd unit and independent
+// kernel evidence. Callers must separately establish absent product ownership
+// and enforce their operation-specific firewall and prepared-service checks.
+// A failed optional wg or systemctl command alone never establishes absence.
+func attestAbsentSystemdWireGuardRuntime(
 	output wireGuardServiceOutputRunner,
 	interfaces func() ([]net.Interface, error),
 ) error {
@@ -50,6 +49,9 @@ func attestAbsentSystemdWireGuardRuntimeForOrphanRemoval(
 		current, err := interfaces()
 		if err != nil {
 			return fmt.Errorf("inspect kernel interfaces without WireGuard tools: %w", err)
+		}
+		if len(current) == 0 {
+			return fmt.Errorf("kernel interface inventory is empty during WireGuard absence inspection")
 		}
 		for _, device := range current {
 			if device.Name == "wg-syswarden" {

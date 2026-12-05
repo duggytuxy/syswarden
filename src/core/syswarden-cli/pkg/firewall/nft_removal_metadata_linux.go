@@ -30,7 +30,7 @@ func (session *nftRemovalSession) retireMetadata(ctx context.Context, runner nft
 		return err
 	}
 	canonical, err := encodeNFTRemovalProgress(plan, origin.record)
-	if err != nil || !bytes.Equal(snapshot.content, canonical) {
+	if err != nil || session.progress == nil || !sameLegacyFail2banSource(*session.progress, snapshot) || !bytes.Equal(snapshot.content, canonical) {
 		return fmt.Errorf("firewall progress changed during final retirement preparation")
 	}
 	progress, err := bindNFTPersistenceGraphSource(nftRemovalProgressPath, snapshot, attrs, canonical)

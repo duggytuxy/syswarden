@@ -212,12 +212,29 @@ func renderLegacyV4032WAFRsyslogConfig(rawPatterns string) (string, int, error) 
 
 // SetupWAFLogForwarder configures Rsyslog to bridge local Web/Docker logs into the Go WAF Socket
 func SetupWAFLogForwarder() error {
+	if config.GlobalConfig == nil {
+		return fmt.Errorf("WAF bridge selection is unavailable")
+	}
+	if !config.GlobalConfig.LogBridgeEnabled {
+		// A disabled choice is not evidence that an existing persistent bridge
+		// was removed. Preserve it and require bounded ownership recovery.
+		path := filepath.Join(wafRsyslogParentDirectory, wafRsyslogDirectoryName, wafRsyslogConfigName)
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return fmt.Errorf("WAF bridge is disabled but its configuration absence is not established; recover the retained bridge before retrying")
+		}
+		fmt.Println("[INFO] WAF log bridge is disabled by configuration.")
+		return nil
+	}
+	if !config.GlobalConfig.WAAPEnabled {
+		return fmt.Errorf("WAF bridge requires waap.enabled = true")
+	}
 	fmt.Println("[INFO] Configuring WAF Multi-Tenant Log Bridge (Rsyslog -> UDS)...")
 
-	rsyslogConf, activePatterns, err := renderWAFRsyslogWithProducers(
+	rsyslogConf, activePatterns, err := renderOriginalProducerBridge(
 		config.GlobalConfig.ModsecLogs,
 		config.GlobalConfig.SiemEnabled,
 		config.GlobalConfig.TrustedLogProducers,
+		config.GlobalConfig.TrustedSyslogProducers,
 	)
 	if err != nil {
 		return fmt.Errorf("render WAF bridge config: %w", err)
@@ -225,10 +242,11 @@ func SetupWAFLogForwarder() error {
 	if config.GlobalConfig.ModsecLogs != "" && activePatterns == 0 {
 		fmt.Println("[WARN] Configured ModSecurity log patterns have no real regular-file match; custom log input was omitted.")
 	}
+	fmt.Println("[INFO] Detection effects require an explicit original-producer grant. Raw aggregate logs and syslog tags are not trusted source identities.")
 	if config.GlobalConfig.TrustedLogProducers != "" {
 		fmt.Println("[INFO] Explicit producer policy enabled: WAF file inputs use the secure core follower, with ownership checked again after rotation.")
 	}
-	if err := withRsyslogAppArmorSocketPolicy(func() error {
+	if err := configureRsyslogAccessPolicies(withRsyslogAppArmorSocketPolicy, func() (error, error) {
 		return setupWAFLogForwarderWithSELinux(rsyslogConf)
 	}); err != nil {
 		return fmt.Errorf("configure WAF log bridge and mandatory access policy: %w", err)
@@ -237,7 +255,19 @@ func SetupWAFLogForwarder() error {
 	return nil
 }
 
-func setupWAFLogForwarderWithSELinux(rsyslogConf string) error {
+// Only a policy or bridge failure requests AppArmor rollback. A workspace
+// cleanup failure is reported to the installer after that transaction ends.
+func configureRsyslogAccessPolicies(withAppArmor func(func() error) error, configure func() (error, error)) error {
+	var cleanupErr error
+	policyErr := withAppArmor(func() error {
+		operationErr, workspaceErr := configure()
+		cleanupErr = workspaceErr
+		return operationErr
+	})
+	return errors.Join(policyErr, cleanupErr)
+}
+
+func setupWAFLogForwarderWithSELinux(rsyslogConf string) (error, error) {
 	selinuxState, selinuxStateErr := detectSELinuxRuntime()
 	configureSELinuxPolicy, err := shouldConfigureRsyslogSELinuxPolicy(
 		selinuxState,
@@ -245,7 +275,7 @@ func setupWAFLogForwarderWithSELinux(rsyslogConf string) error {
 		validateTrustedExecutable,
 	)
 	if err != nil {
-		return fmt.Errorf("prepare Rsyslog SELinux policy before writing WAF bridge config: %w", err)
+		return fmt.Errorf("prepare Rsyslog SELinux policy before writing WAF bridge config: %w", err), nil
 	}
 	if selinuxState == selinuxRuntimeIndeterminate {
 		fmt.Println("[WARN] SELinux runtime state is indeterminate; applying the Rsyslog policy defensively.")
@@ -270,7 +300,7 @@ func setupWAFLogForwarderWithSELinux(rsyslogConf string) error {
 	// succeeds, so a later validation or activation failure can be rolled back.
 	if configureSELinuxPolicy {
 		fmt.Println("[INFO] Compiling and injecting SELinux policy for Rsyslog UDS bridge...")
-		if err := withPrivateSELinuxPolicyWorkspace("", func(workspace string) error {
+		operationErr, cleanupErr := withPrivateSELinuxPolicyWorkspace("", func(workspace *selinuxPolicyWorkspace) error {
 			transaction, err := installRsyslogSELinuxPolicyWithProvenance(workspace)
 			if err != nil {
 				return err
@@ -295,14 +325,13 @@ func setupWAFLogForwarderWithSELinux(rsyslogConf string) error {
 				return errors.Join(err, bridgeBaseline.Rollback(reconcileWAFRsyslogService))
 			}
 			return nil
-		}); err != nil {
-			return fmt.Errorf("install Rsyslog SELinux policy before writing WAF bridge config: %w", err)
+		})
+		if operationErr != nil {
+			operationErr = fmt.Errorf("install Rsyslog SELinux policy before writing WAF bridge config: %w", operationErr)
 		}
-	} else if err := reconcileBridge(); err != nil {
-		return err
+		return operationErr, cleanupErr
 	}
-
-	return nil
+	return reconcileBridge(), nil
 }
 
 func requireRsyslogMutationWithoutRemovalBarrier() error {
@@ -402,6 +431,14 @@ func openWAFRsyslogDirectoryAt(
 	parentPath string,
 	expectedUID, expectedGID uint32,
 ) (*os.File, error) {
+	return openWAFRsyslogDirectory(parentPath, expectedUID, expectedGID, true)
+}
+
+// A lookup without creation returns nil only for an absent child of the
+// validated parent. A missing, symlinked or untrusted parent still fails.
+func openWAFRsyslogDirectory(
+	parentPath string, expectedUID, expectedGID uint32, create bool,
+) (*os.File, error) {
 	parentFD, err := unix.Open(
 		parentPath,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC,
@@ -426,12 +463,12 @@ func openWAFRsyslogDirectoryAt(
 	}
 
 	created := false
-	if err := unix.Mkdirat(parentFD, wafRsyslogDirectoryName, 0750); err != nil {
-		if !errors.Is(err, unix.EEXIST) {
+	if create {
+		err := unix.Mkdirat(parentFD, wafRsyslogDirectoryName, 0750)
+		if err != nil && !errors.Is(err, unix.EEXIST) {
 			return nil, fmt.Errorf("create anchored rsyslog directory: %w", err)
 		}
-	} else {
-		created = true
+		created = err == nil
 	}
 
 	directoryFD, err := unix.Openat(
@@ -440,6 +477,9 @@ func openWAFRsyslogDirectoryAt(
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC,
 		0,
 	)
+	if !create && errors.Is(err, unix.ENOENT) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open anchored rsyslog directory without following symlinks: %w", err)
 	}
@@ -1403,18 +1443,4 @@ func boundedDiagnosticText(value string, limit int, marker string) string {
 		return marker[:limit]
 	}
 	return value[:limit-len(marker)] + marker
-}
-
-func withPrivateSELinuxPolicyWorkspace(parent string, action func(workspace string) error) error {
-	workspace, err := os.MkdirTemp(parent, "syswarden-rsyslog-")
-	if err != nil {
-		return fmt.Errorf("create private SELinux policy workspace: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(workspace) }()
-
-	tePath := filepath.Join(workspace, "syswarden_rsyslog.te")
-	if err := os.WriteFile(tePath, []byte(rsyslogSELinuxPolicy), 0600); err != nil {
-		return fmt.Errorf("write SELinux policy source: %w", err)
-	}
-	return action(workspace)
 }

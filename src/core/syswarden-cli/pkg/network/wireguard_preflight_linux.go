@@ -6,11 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"syswarden-cli/config"
 	"syswarden-cli/pkg/wireguardstate"
 )
 
 var wireGuardTokenizedNFTReadOnlyPreflight = attestRepairableTokenizedWireGuardNFTTable
+
+var wireGuardAbsentSystemdRuntimeInspector = func() error {
+	return attestAbsentSystemdWireGuardRuntime(runWireGuardServiceOutput, net.Interfaces)
+}
 
 func attestRepairableTokenizedWireGuardNFTTableWithRunner(
 	runner wireGuardNFTCommandRunner,
@@ -114,6 +119,19 @@ func preflightDisabledWireGuard() error {
 	}
 	alpine := wireGuardIsAlpine()
 	baseline, err := inspectDisabledWireGuardServiceState(manifest, alpine)
+	if err != nil && !owned && !alpine {
+		// Fresh minimal packages do not install optional WireGuard tools. Only
+		// independent absent-unit and kernel evidence can replace the failed
+		// ordinary inspection, and only while generated ownership stays absent.
+		ordinaryErr := err
+		if absenceErr := wireGuardAbsentSystemdRuntimeInspector(); absenceErr != nil {
+			err = errors.Join(ordinaryErr, fmt.Errorf("independent WireGuard absence inspection: %w", absenceErr))
+		} else if _, _, nowOwned, identityErr := readDisabledWireGuardIdentity(); identityErr != nil || nowOwned {
+			err = errors.Join(ordinaryErr, fmt.Errorf("WireGuard ownership changed during absence inspection"), identityErr)
+		} else {
+			baseline, err = wireGuardServiceState{}, nil
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("inspect exact WireGuard service state before firewall mutation: %w", err)
 	}

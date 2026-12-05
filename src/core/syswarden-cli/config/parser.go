@@ -13,7 +13,11 @@ import (
 
 // loadOldConfig reads syswarden-auto.conf into an isolated candidate. The
 // active configuration is replaced only after the complete file was read.
-func loadOldConfig(path string) (loadErr error) {
+func loadOldConfig(path string) error {
+	return loadOldConfigWithPersistence(path, true)
+}
+
+func loadOldConfigWithPersistence(path string, persistCompatibility bool) (loadErr error) {
 	configLoadMu.Lock()
 	defer configLoadMu.Unlock()
 	defer func() {
@@ -28,6 +32,14 @@ func loadOldConfig(path string) (loadErr error) {
 	}
 
 	candidate := NewFailSafeConfig()
+	// These subsystems were unconditional in the historical configuration.
+	// Preserve that behavior when reading an actual legacy installation.
+	candidate.FirewallPolicyMode = "host"
+	candidate.OSINTEnabled = true
+	candidate.WAAPEnabled = true
+	candidate.LogBridgeEnabled = true
+	candidate.DetectionEnabled = true
+	selector := make(map[string]string)
 	scanner := bufio.NewScanner(bytes.NewReader(content))
 
 	for scanner.Scan() {
@@ -81,8 +93,15 @@ func loadOldConfig(path string) (loadErr error) {
 			candidate.Hardening = parseBool(val)
 		case "APPLY_CIS_L2_HARDENING", "SYSWARDEN_CIS_L2":
 			candidate.CISL2Hardening = parseBool(val)
-		case "SYSWARDEN_LIST_CHOICE":
-			candidate.ListChoice = val
+		case "SYSWARDEN_LIST_CHOICE", "SYSWARDEN_LIST_SELECTOR_VERSION":
+			value, parseErr := parseLegacyValue(parts[1])
+			if parseErr != nil {
+				return parseErr
+			}
+			if _, duplicate := selector[key]; duplicate {
+				return fmt.Errorf("duplicate legacy selector key %s", key)
+			}
+			selector[key] = value
 		case "SYSWARDEN_CUSTOM_URL":
 			candidate.CustomURL = val
 		case "SYSWARDEN_CUSTOM_URL_IPV6":
@@ -176,6 +195,10 @@ func loadOldConfig(path string) (loadErr error) {
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("error reading config file: %w", err)
 	}
+	candidate.ListChoice, err = flatThreatListChoice(selector)
+	if err != nil {
+		return err
+	}
 	normalizedWhitelistIPs, retiredWhitelistEntries := neutralizeRetiredUnspecifiedWhitelistText(candidate.WhitelistIPs)
 	candidate.WhitelistIPs = normalizedWhitelistIPs
 	normalized, err := normalizeHistoricalLegacyHA(candidate)
@@ -185,7 +208,7 @@ func loadOldConfig(path string) (loadErr error) {
 	if err := validateLegacyConfig(candidate); err != nil {
 		return err
 	}
-	if normalized {
+	if normalized && persistCompatibility {
 		rewritten, rewriteErr := persistHistoricalLegacyHA(content)
 		if rewriteErr != nil {
 			return rewriteErr
@@ -402,4 +425,32 @@ func validExactIPOrCanonicalCIDR(value string) bool {
 func parseBool(val string) bool {
 	v := strings.ToLower(val)
 	return v == "y" || v == "yes" || v == "true" || v == "1"
+}
+
+// Unmarked syswarden-auto.conf files predate the new selector. An explicit
+// pair lets an administrator replace a retired choice before TOML migration.
+func flatThreatListChoice(values map[string]string) (string, error) {
+	choice, chosen := values["SYSWARDEN_LIST_CHOICE"]
+	version, marked := values["SYSWARDEN_LIST_SELECTOR_VERSION"]
+	if marked {
+		if !chosen || version != "1" && version != "2" {
+			return "", fmt.Errorf("invalid SYSWARDEN_LIST_SELECTOR_VERSION or missing SYSWARDEN_LIST_CHOICE")
+		}
+		if version == "2" {
+			switch choice {
+			case ThreatListStandard, ThreatListCustom, ThreatListNone:
+				return choice, nil
+			default:
+				return "", fmt.Errorf("invalid SYSWARDEN_LIST_CHOICE under SYSWARDEN_LIST_SELECTOR_VERSION=2")
+			}
+		}
+	}
+	if !chosen {
+		return ThreatListNone, nil
+	}
+	resolved, err := legacyThreatListChoice(choice)
+	if err != nil {
+		return "", fmt.Errorf("%w; in the legacy flat file set SYSWARDEN_LIST_SELECTOR_VERSION=2 together with the replacement SYSWARDEN_LIST_CHOICE before migration", err)
+	}
+	return resolved, nil
 }

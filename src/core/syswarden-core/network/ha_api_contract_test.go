@@ -1672,7 +1672,7 @@ const (
 	bunkerWebSchedulerTestHTTPTimeout = 2 * time.Minute
 )
 
-// This is the SysWarden side of the BunkerWeb scheduler contract: a real
+// This is the SYSwarden side of the BunkerWeb scheduler contract: a real
 // verified TLS client is recreated with a new container IP inside the same
 // configured peer CIDR, while logical ownership remains bound to that scope.
 func TestBunkerWebSchedulerEndToEndContract_SW_HA_004(t *testing.T) {
@@ -2004,7 +2004,7 @@ func TestBunkerWebElevenScenarioQualificationOwnershipMatrix_SW_HA_004(t *testin
 		{5, "downloaded blocklist causes a Layer 7 refusal", localPass, "TestBunkerWebSchedulerEndToEndContract_SW_HA_004 validates bounded authenticated reads", external, "BunkerWeb cache load and HTTP/preread decision"},
 		{6, "whitelist takes priority over blocklist", localNotApplied, "", external, "BunkerWeb Lua decision order"},
 		{7, "peer outage remains fail-open with last-known-good cache", localNotApplied, "", external, "BunkerWeb outage and recovery stack"},
-		{8, "SysWarden state appears in the BunkerWeb UI", localPass, "TestBunkerWebSchedulerEndToEndContract_SW_HA_004 validates authenticated status and telemetry", external, "BunkerWeb scheduler cache and UI rendering"},
+		{8, "SYSwarden state appears in the BunkerWeb UI", localPass, "TestBunkerWebSchedulerEndToEndContract_SW_HA_004 validates authenticated status and telemetry", external, "BunkerWeb scheduler cache and UI rendering"},
 		{9, "optional real-time push meets its latency target", localNotApplied, "", external, "BunkerWeb real-time path and timing assertion"},
 		{10, "TLS works in CA, fingerprint, and explicit-unsafe modes", localPass, "TestBunkerWebSchedulerEndToEndContract_SW_HA_004 validates verified TLS 1.3 CA mode only", external, "BunkerWeb CA, fingerprint, and explicitly unsafe client modes"},
 		{11, "push-only cycles do not reload Nginx", localNotApplied, "", external, "BunkerWeb scheduler and process-state assertion"},

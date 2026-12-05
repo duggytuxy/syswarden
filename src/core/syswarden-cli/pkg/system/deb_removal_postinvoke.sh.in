@@ -1,0 +1,24 @@
+# dpkg retains this command after unlinking its package-owned configuration.
+# The builder folds the command lines and replaces the one digest token.
+# Only the authenticated Go entry point can finalize a removal.
+case ${DPKG_HOOK_ACTION-} in remove|purge)
+cd /var/backups/syswarden-deb-removal-v1 2>/dev/null || exit 0;
+read -r boot </proc/sys/kernel/random/boot_id || exit 1;
+ticks=$(/usr/bin/awk '{sub(/^.*\) /,""); print $20}' /proc/$PPID/stat) || exit 1;
+test -f "native-$PPID-$boot-$ticks" || exit 0;
+exec /usr/bin/env -i DPKG_HOOK_ACTION="$DPKG_HOOK_ACTION" /usr/bin/perl -Tf -e '
+use Fcntl qw(:DEFAULT F_SETLEASE F_GETLEASE F_RDLCK);
+$ENV{PATH}="/usr/bin:/bin";
+alarm 20;
+$SIG{IO}="DEFAULT";
+sysopen(STDIN,"finisher",O_RDONLY|O_NONBLOCK|O_NOFOLLOW) or die;
+my @s=stat STDIN;
+die unless @s && $s[2]==0100500 && $s[3]==1 && !$s[4] && !$s[5] && $s[7]<=134217728;
+fcntl(STDIN,F_SETLEASE,F_RDLCK) or die;
+die unless qx(/usr/bin/sha256sum) eq "@CLI_SHA256@  -\n" && $?==0;
+my $lease=fcntl(STDIN,F_GETLEASE,0);
+die unless defined $lease && $lease==F_RDLCK;
+alarm 0;
+exec {"/proc/self/fd/0"} "syswarden-cli","internal-native-removal-finish";
+die;
+';; esac

@@ -24,7 +24,7 @@ func observeSSHOwnedEndpoints(ctx context.Context, journal *sshJournal, approved
 		return OwnedEndpointSummary{}, ErrInventoryUnsafe
 	}
 	var endpoints EndpointSummary
-	publication, err := withSSHOwnedObservation(ctx, journal, approved, parser, run, parserCheck,
+	publication, err := withSSHOwnedObservation(ctx, journal, approved, parser, run, parserCheck, true,
 		func(ctx context.Context, owned *sshOwnedPublication, guard func() error) error {
 			// Collect only the active SSH graph for the parser. The owned guard
 			// additionally binds intent, explicit TOML choice, recovery inodes,

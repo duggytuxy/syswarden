@@ -294,13 +294,21 @@ def publish_noreplace(source: Path, destination: Path) -> None:
         fail(f"atomic no-replace publication failed: {os.strerror(error_number)}")
 
 
+def profile_source_path(repository: Path, source: PurePosixPath) -> Path:
+    # Preserve the inventory and the reviewed non-payload bytes of v4.10.4.
+    if source in (PurePosixPath("src/init/openrc/syswarden-core"),
+                  PurePosixPath("src/init/openrc/syswarden-firewall")):
+        return repository / "extensions/rhel-package-owned/reviewed-sources/v4.10.4/openrc" / source.name
+    return repository.joinpath(*source.parts)
+
+
 def prepare_sources(entries: list[dict[str, Any]]) -> dict[str, bytes]:
     prepared: dict[str, bytes] = {}
     for entry in entries:
         if entry["type"] != "regular":
             continue
         source_rel = checked_relative(entry["source"], "inventory source")
-        source = REPOSITORY_ROOT.joinpath(*source_rel.parts)
+        source = profile_source_path(REPOSITORY_ROOT, source_rel)
         data = read_regular(source, MAX_SOURCE_BYTES, f"source {source_rel}")
         if hashlib.sha256(data).hexdigest() != entry["sha256"]:
             fail(f"source digest mismatch: {source_rel}")

@@ -3,7 +3,7 @@
 Status: inactive shared read-model composition for #224 and #315. Stable remains
 v4.10.4. This component joins the [exposure inventory](NODE_EXPOSURE_INVENTORY.md)
 and [BunkerWeb inventory](BUNKERWEB_INVENTORY.md). It does not implement a console,
-enrollment, authenticated ingestion or final v5.00.0 IVVQ acceptance.
+enrollment, authenticated ingestion or final v5.00.0 IVV acceptance.
 
 The [fleet state composition](FLEET_STATE.md) joins this context with complete
 node-state membership while preserving all three independent assessments. This
@@ -87,4 +87,4 @@ Existing source schema golden vectors remain byte-identical.
 
 The independent BunkerWeb API, authentication, temporary source ownership, TTL,
 retries and HA are unchanged. Production admission, registry persistence, field
-RBAC, UI, exports, native lifecycle and final v5.00.0 IVVQ remain open.
+RBAC, UI, exports, native lifecycle and final v5.00.0 IVV remain open.

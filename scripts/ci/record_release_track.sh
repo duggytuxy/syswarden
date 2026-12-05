@@ -30,9 +30,8 @@ jq -e --arg sha "${candidate_sha}" --arg tag "${release_tag}" '
   (.transition_parent | test("^[0-9a-f]{40}$")) and
   (.followup_commits | type == "number" and . >= 0 and floor == .) and
   .qualification_passed == false and .publication_authorized == false and
-  ((.prefix == "Upgrade" and .track == "full-qualification") or
-   ((.prefix == "Patch" or .prefix == "Minor" or .prefix == "Major") and
-    .track == "intermediate-validation"))
+  (.prefix == "Patch" or .prefix == "Minor" or .prefix == "Major" or .prefix == "Upgrade") and
+  .track == "intermediate-validation"
 ' "${temporary}" >/dev/null
 mv -- "${temporary}" "${output}"
 echo "Release validation track: $(jq -r '.track' "${output}")"

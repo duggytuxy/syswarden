@@ -23,9 +23,11 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"syswarden-cli/config"
 	"syswarden-cli/pkg/cronstate"
 	"syswarden-cli/pkg/geoip"
 	"syswarden-cli/pkg/system"
+	"syswarden-cli/pkg/threatsource"
 	"time"
 	"unicode"
 )
@@ -81,6 +83,7 @@ var (
 		netip.MustParsePrefix("2001:db8::/32"),
 		netip.MustParsePrefix("2002::/16"),
 		netip.MustParsePrefix("2620:4f:8000::/48"),
+		netip.MustParsePrefix("3ffe::/16"), // Retired 6bone allocation, RFC 3701.
 		netip.MustParsePrefix("3fff::/20"),
 		netip.MustParsePrefix("5f00::/16"),
 		netip.MustParsePrefix("fc00::/7"),
@@ -101,6 +104,9 @@ type cidrFeedPolicy struct {
 }
 
 type feedPublicationPolicy struct {
+	// A new approved source starts its own size/overlap history. Publication
+	// still verifies the previous commit and retains its immutable generation.
+	sameAuthority               func(feedProvenance) bool
 	verified                    bool
 	allowList                   bool
 	mergePrevious               bool
@@ -464,6 +470,20 @@ func writeFeedFileInDirectoryFromIdentity(directory *os.Root, target feedFileTar
 	return writeFeedFileInDirectoryExpected(directory, target, content, &expected, nil)
 }
 
+func feedArtifactOrigin(directory *os.Root, target feedFileTarget, identity feedFileIdentity) (bool, error) {
+	source, err := directory.OpenFile(target.name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false, err
+	}
+	opened, statErr := source.Stat()
+	generated, originErr := system.HasGeneratedFeedArtifactOrigin(source, target.name, identity.digest)
+	closeErr := source.Close()
+	if statErr != nil || originErr != nil || closeErr != nil || !sameFeedFileState(identity, opened, identity.digest) {
+		return false, errors.Join(fmt.Errorf("feed origin changed during inspection"), statErr, originErr, closeErr)
+	}
+	return generated, nil
+}
+
 func writeFeedFileInDirectoryExpected(directory *os.Root, target feedFileTarget, content []byte, expectedIdentity *feedFileIdentity, beforeRename func() error) error {
 	identity, existed, err := inspectFeedDestination(directory, target)
 	if err != nil {
@@ -474,15 +494,9 @@ func writeFeedFileInDirectoryExpected(directory *os.Root, target feedFileTarget,
 	}
 	generated := system.IsGeneratedFeedArtifactName(target.name) && !existed
 	if system.IsGeneratedFeedArtifactName(target.name) && existed {
-		source, err := directory.OpenFile(target.name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		generated, err = feedArtifactOrigin(directory, target, identity)
 		if err != nil {
 			return err
-		}
-		opened, statErr := source.Stat()
-		generated, err = system.HasGeneratedFeedArtifactOrigin(source, target.name, identity.digest)
-		closeErr := source.Close()
-		if statErr != nil || err != nil || closeErr != nil || !sameFeedFileState(identity, opened, identity.digest) {
-			return errors.Join(fmt.Errorf("feed origin changed before publication"), statErr, err, closeErr)
 		}
 	}
 	file, stagingName, err := createFeedStagingFile(directory, target)
@@ -618,37 +632,52 @@ func removeFeedTargets(targets ...feedFileTarget) error {
 		return err
 	}
 	defer unlockFeedDirectory(lockFile)
-	// The provenance commit is the active-generation pointer. Remove and sync it
-	// first so an interrupted disable operation cannot leave a snapshot active.
+	// Only a verified commit authorizes retirement of its matching compatibility
+	// file. Remove the compatibility file first so a retry can still establish
+	// its provenance after interruption. Readers consume immutable snapshots.
 	for _, target := range targets {
-		metadataTarget := provenanceTarget(target)
-		identity, exists, inspectErr := inspectFeedDestination(directory, metadataTarget)
-		if inspectErr != nil {
-			return fmt.Errorf("inspect feed provenance before removal %s: %w", target.name, inspectErr)
+		content, _, readErr := readAttestedFeedInDirectory(directory, target)
+		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+			return fmt.Errorf("verify deselected feed before retirement: %w", readErr)
 		}
-		if !exists {
-			continue
+		pointer := provenanceTarget(target)
+		if readErr == nil {
+			identity, exists, err := inspectFeedDestination(directory, pointer)
+			if err != nil || !exists {
+				return fmt.Errorf("deselected feed provenance changed during retirement")
+			}
+			if owned, err := feedArtifactOrigin(directory, pointer, identity); err != nil || !owned {
+				return errors.Join(fmt.Errorf("deselected feed provenance %s has no verified writer origin and was retained", pointer.name), err)
+			}
 		}
-		if err := trustedOwnerOnlyFeed(identity, "feed provenance file"); err != nil {
+		identity, exists, err := inspectFeedDestination(directory, target)
+		if err != nil {
 			return err
 		}
-		if err := directory.Remove(metadataTarget.name); err != nil {
-			return fmt.Errorf("remove feed provenance %s: %w", target.name, err)
+		if exists {
+			if readErr != nil || identity.digest != sha256.Sum256(content) {
+				return fmt.Errorf("deselected feed %s has unproven local content and was retained", target.name)
+			}
+			if err := trustedOwnerOnlyFeed(identity, "feed compatibility file"); err != nil {
+				return err
+			}
+			if owned, err := feedArtifactOrigin(directory, target, identity); err != nil || !owned {
+				return errors.Join(fmt.Errorf("deselected feed %s has no verified writer origin and was retained", target.name), err)
+			}
+			if err := directory.Remove(target.name); err != nil {
+				return fmt.Errorf("remove deselected feed compatibility file: %w", err)
+			}
+			if err := syncFeedDirectory(directory); err != nil {
+				return err
+			}
 		}
-	}
-	if err := syncFeedDirectory(directory); err != nil {
-		return err
-	}
-	for _, target := range targets {
-		if identity, exists, err := inspectFeedDestination(directory, target); err != nil {
-			return fmt.Errorf("inspect feed target before removal %s: %w", target.name, err)
-		} else if !exists {
-			// Snapshot cleanup below still applies when the compatibility file is
-			// already absent.
-		} else if err := trustedOwnerOnlyFeed(identity, "feed compatibility file"); err != nil {
-			return err
-		} else if err := directory.Remove(target.name); err != nil {
-			return fmt.Errorf("remove feed target %s: %w", target.name, err)
+		if readErr == nil {
+			if err := directory.Remove(pointer.name); err != nil {
+				return fmt.Errorf("remove deselected feed provenance: %w", err)
+			}
+			if err := syncFeedDirectory(directory); err != nil {
+				return err
+			}
 		}
 		if err := cleanupFeedSnapshotsInDirectory(directory, target); err != nil {
 			return fmt.Errorf("remove feed snapshots for %s: %w", target.name, err)
@@ -673,12 +702,16 @@ func canonicalSHA256Digest(digest string) (string, error) {
 	return strings.ToLower(digest), nil
 }
 
-func validateCustomFeedContract(listChoice, customURL, customURLIPv6, customHash, customHashIPv6 string) error {
-	if listChoice != "3" {
+func validateThreatListSelection(listChoice, customURL, customURLIPv6, customHash, customHashIPv6 string) error {
+	switch listChoice {
+	case config.ThreatListStandard, config.ThreatListNone:
 		return nil
+	case config.ThreatListCustom:
+	default:
+		return errors.New("a validated threat-list selection is required")
 	}
 	if customURL == "" && customURLIPv6 == "" {
-		return fmt.Errorf("custom blocklist choice 3 requires at least one HTTPS URL with a matching SHA-256 digest")
+		return fmt.Errorf("custom blocklist choice 2 requires at least one HTTPS URL with a matching SHA-256 digest")
 	}
 	for _, feed := range []struct {
 		family string
@@ -725,6 +758,9 @@ func validateHTTPSFeedURL(rawURL string) (*url.URL, error) {
 	}
 	if parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Opaque != "" || parsed.Fragment != "" {
 		return nil, fmt.Errorf("feed URL must be an absolute HTTPS URL without credentials or a fragment")
+	}
+	if threatsource.RetiredCritical(parsed) {
+		return nil, errors.New("the Critical Data-Shield feed is retired")
 	}
 	return parsed, nil
 }
@@ -879,6 +915,11 @@ func parseCanonicalFeedPrefix(line string, policy cidrFeedPolicy) (netip.Prefix,
 		return netip.Prefix{}, fmt.Errorf("ambiguous or zoned address")
 	}
 	prefix = prefix.Masked()
+	// Universal routes are never feed entries, even when a caller relaxes its
+	// prefix floor or special-use filtering. Mask before testing host-bit forms.
+	if prefix.Bits() == 0 {
+		return netip.Prefix{}, fmt.Errorf("universal prefixes are not accepted in CIDR feeds")
+	}
 	family := 6
 	minimumBits := policy.minimumIPv6PrefixBits
 	if prefix.Addr().Is4() {
@@ -1059,7 +1100,7 @@ func prepareCanonicalFeedPublicationInDirectory(
 		if activeMetadata.LastKnownGoodSHA256 != activeMetadata.SHA256 {
 			return canonicalCIDRFeed{}, feedFileIdentity{}, false, fmt.Errorf("active feed is not a last-known-good snapshot")
 		}
-		previousExists = true
+		previousExists = policy.sameAuthority == nil || policy.sameAuthority(activeMetadata)
 	} else {
 		legacyContent, legacyIdentity, readErr := readFeedFileSnapshotInDirectory(directory, target)
 		if readErr == nil {
@@ -1067,7 +1108,7 @@ func prepareCanonicalFeedPublicationInDirectory(
 				return canonicalCIDRFeed{}, feedFileIdentity{}, false, err
 			}
 			previousContent = legacyContent
-			previousExists = true
+			previousExists = policy.sameAuthority == nil
 		} else if !errors.Is(readErr, fs.ErrNotExist) {
 			return canonicalCIDRFeed{}, feedFileIdentity{}, false, fmt.Errorf("read legacy feed: %w", readErr)
 		}
@@ -1260,6 +1301,16 @@ func secureDownloadWithClient(ctx context.Context, client *http.Client, rawURL s
 		requirePublicAddresses: true,
 	}
 	verified := strings.TrimSpace(expectedHash) != ""
+	var sameAuthority func(feedProvenance) bool
+	if verified && (target.name == "syswarden_threatintel.ipv4" || target.name == "syswarden_threatintel.ipv6") {
+		origin, identity, err := sanitizedFeedSource(rawURL)
+		if err != nil {
+			return err
+		}
+		sameAuthority = func(previous feedProvenance) bool {
+			return previous.SourceURL == origin && previous.SourceIdentity == identity && previous.EvidenceQuality == feedEvidencePinnedDigest
+		}
+	}
 	candidate, err := downloadCanonicalCIDRFeed(ctx, client, rawURL, expectedHash, validation)
 	if err != nil {
 		state := feedStateRejected
@@ -1268,19 +1319,20 @@ func secureDownloadWithClient(ctx context.Context, client *http.Client, rawURL s
 			state = feedStateUnavailable
 			rejectedCount = 0
 		}
-		if stateErr := markFeedProvenanceState(target, suffix, state, rejectedCount); stateErr != nil && !errors.Is(stateErr, fs.ErrNotExist) {
+		if stateErr := markFeedProvenanceState(target, suffix, state, rejectedCount, sameAuthority); stateErr != nil && !errors.Is(stateErr, fs.ErrNotExist) {
 			return fmt.Errorf("%w; record feed provenance failure: %v", err, stateErr)
 		}
 		return err
 	}
 	allowList := strings.HasPrefix(strings.ToLower(target.name), "allowed_")
 	if !verified && !allowList {
-		if stateErr := markFeedProvenanceState(target, suffix, feedStateRejected, 1); stateErr != nil && !errors.Is(stateErr, fs.ErrNotExist) {
+		if stateErr := markFeedProvenanceState(target, suffix, feedStateRejected, 1, sameAuthority); stateErr != nil && !errors.Is(stateErr, fs.ErrNotExist) {
 			return fmt.Errorf("unsigned single-origin feed is non-authoritative and provenance rejection could not be recorded: %w", stateErr)
 		}
 		return fmt.Errorf("unsigned single-origin feed is non-authoritative; last-known-good content was preserved")
 	}
 	publication := feedPublicationPolicy{
+		sameAuthority:               sameAuthority,
 		verified:                    verified,
 		allowList:                   allowList,
 		minimumRetentionPercent:     20,
@@ -1291,7 +1343,7 @@ func secureDownloadWithClient(ctx context.Context, client *http.Client, rawURL s
 	if err := publishCanonicalFeedWithAuthorityAt(
 		target, suffix, candidate, validation, publication, []string{rawURL}, "", expectedHash,
 	); err != nil {
-		if stateErr := markFeedProvenanceState(target, suffix, feedStateRejected, 1); stateErr != nil && !errors.Is(stateErr, fs.ErrNotExist) {
+		if stateErr := markFeedProvenanceState(target, suffix, feedStateRejected, 1, sameAuthority); stateErr != nil && !errors.Is(stateErr, fs.ErrNotExist) {
 			return fmt.Errorf("%w; record feed provenance rejection: %v", err, stateErr)
 		}
 		return err
@@ -1512,52 +1564,43 @@ func attestDataShieldLastKnownGood(target feedFileTarget, suffix string, validat
 
 	lastKnownGoodValidation := validation
 	lastKnownGoodValidation.minimumEntries = 1
-	_, provenanceExists, err := inspectFeedDestination(directory, provenanceTarget(target))
-	if err != nil {
-		return false, fmt.Errorf("inspect last-known-good feed provenance: %w", err)
-	}
-	if provenanceExists {
-		content, metadata, readErr := readAttestedFeedInDirectory(directory, target)
-		if readErr != nil {
-			return false, readErr
-		}
-		if metadata.LastKnownGoodSHA256 != metadata.SHA256 {
-			return false, fmt.Errorf("last-known-good feed %s has an inconsistent provenance digest", target.name)
-		}
-		if _, validateErr := canonicalizeCIDRFeed(content, lastKnownGoodValidation); validateErr != nil {
-			return false, fmt.Errorf("validate last-known-good feed %s: %w", target.name, validateErr)
-		}
-		return true, nil
-	}
-
-	content, identity, err := readFeedFileSnapshotInDirectory(directory, target)
+	content, metadata, err := readAttestedFeedInDirectory(directory, target)
 	if errors.Is(err, fs.ErrNotExist) {
+		_, exists, inspectErr := inspectFeedDestination(directory, target)
+		if inspectErr != nil {
+			return false, inspectErr
+		}
+		if exists {
+			return false, errors.New("existing feed has no authenticated source and was retained")
+		}
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if err := trustedOwnerOnlyFeed(identity, "legacy last-known-good feed"); err != nil {
-		return false, err
-	}
-	candidate, err := canonicalizeCIDRFeed(content, lastKnownGoodValidation)
-	if err != nil {
+	if _, err := canonicalizeCIDRFeed(content, lastKnownGoodValidation); err != nil {
 		return false, fmt.Errorf("validate last-known-good feed %s: %w", target.name, err)
 	}
-	metadata, err := newCurrentFeedProvenanceFromSources(target, sources, "", candidate)
-	if err != nil {
-		return false, fmt.Errorf("build migrated last-known-good provenance: %w", err)
-	}
-	metadata.State = feedStateStale
-	metadata.RetrievedAt = ""
-	metadata.EvidenceQuality = feedEvidenceLegacyLocal
-	if err := publishAttestedFeedInDirectory(directory, target, candidate.content, metadata, identity, true); err != nil {
-		return false, fmt.Errorf("attest legacy last-known-good feed: %w", err)
+	if err := validateDataShieldSnapshotSource(metadata, sources); err != nil {
+		return false, fmt.Errorf("existing feed does not match the selected Data-Shield quorum and was retained: %w", err)
 	}
 	return true, nil
 }
 
+func validateDataShieldSnapshotSource(metadata feedProvenance, sources []string) error {
+	status, err := publicFeedProvenanceStatus(metadata)
+	if err != nil {
+		return err
+	}
+	return validateDataShieldQuorumEvidence(offlineQualificationFeedEvidence{
+		status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256,
+	}, sources)
+}
+
 func downloadDataShieldForLifecycleWithClient(ctx context.Context, client *http.Client, mirrors []string, target feedFileTarget, suffix string, quorum int, validation cidrFeedPolicy, publication feedPublicationPolicy, tolerateQuorumUnavailable bool) (dataShieldFeedOutcome, error) {
+	publication.sameAuthority = func(previous feedProvenance) bool {
+		return validateDataShieldSnapshotSource(previous, mirrors) == nil
+	}
 	err := downloadMirrorQuorumWithClient(ctx, client, mirrors, target, suffix, quorum, validation, publication)
 	if err == nil {
 		return dataShieldFeedUpdated, nil
@@ -1570,7 +1613,7 @@ func downloadDataShieldForLifecycleWithClient(ctx context.Context, client *http.
 		return dataShieldFeedOmitted, fmt.Errorf("Data-Shield quorum unavailable and last-known-good attestation failed: %w", attestErr)
 	}
 	if preserved {
-		if provenanceErr := markFeedProvenanceState(target, suffix, feedStateStale, 0); provenanceErr != nil && !errors.Is(provenanceErr, fs.ErrNotExist) {
+		if provenanceErr := markFeedProvenanceState(target, suffix, feedStateStale, 0, publication.sameAuthority); provenanceErr != nil && !errors.Is(provenanceErr, fs.ErrNotExist) {
 			return dataShieldFeedOmitted, fmt.Errorf("mark preserved Data-Shield provenance stale: %w", provenanceErr)
 		}
 		if tolerateQuorumUnavailable {
@@ -1585,6 +1628,9 @@ func downloadDataShieldForLifecycleWithClient(ctx context.Context, client *http.
 }
 
 func downloadDataShieldQuorum(ctx context.Context, listChoice string, tolerateQuorumUnavailable bool) (dataShieldFeedOutcome, error) {
+	if listChoice != config.ThreatListStandard {
+		return dataShieldFeedOmitted, errors.New("Data-Shield refresh requires the Standard selection")
+	}
 	target, err := approvedFeedFileForPath("/etc/syswarden/lists/syswarden_threatintel.ipv4", ".ipv4")
 	if err != nil {
 		return dataShieldFeedOmitted, err
@@ -1786,13 +1832,13 @@ const (
 )
 
 // DownloadFeeds manages an explicit update of GeoIP, ASN, and OSINT feeds.
-func DownloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed string, lanMode, useSpamhaus bool) error {
-	return downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed, lanMode, useSpamhaus, feedDownloadExplicitUpdate)
+func DownloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed string, lanMode, useSpamhaus, osintEnabled bool) error {
+	return downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed, lanMode, useSpamhaus, feedDownloadExplicitUpdate, osintEnabled)
 }
 
 // DownloadFeedsForInstall keeps optional Data-Shield quorum unavailability from breaking package configuration.
-func DownloadFeedsForInstall(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed string, lanMode, useSpamhaus bool) error {
-	return downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed, lanMode, useSpamhaus, feedDownloadPackageInstall)
+func DownloadFeedsForInstall(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed string, lanMode, useSpamhaus, osintEnabled bool) error {
+	return downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed, lanMode, useSpamhaus, feedDownloadPackageInstall, osintEnabled)
 }
 
 type offlineQualificationFeedEvidence struct {
@@ -1802,24 +1848,15 @@ type offlineQualificationFeedEvidence struct {
 }
 
 type offlineQualificationFeedReader func(string) ([]byte, offlineQualificationFeedEvidence, error)
-type offlineQualificationFeedRemover func(...feedFileTarget) error
 
 type selectedThreatIntelFeed struct {
-	target   feedFileTarget
-	path     string
-	family   int
-	required bool
+	target feedFileTarget
+	path   string
+	family int
 }
 
-func osintThreatIntelSources() []string {
-	return []string{
-		"https://cinsscore.com/list/ci-badguys.txt",
-		"https://lists.blocklist.de/lists/all.txt",
-	}
-}
-
-func selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice string, lanMode bool) []selectedThreatIntelFeed {
-	if lanMode || listChoice == "4" {
+func selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice string, lanMode bool, osintSelection ...bool) []selectedThreatIntelFeed {
+	if lanMode || (listChoice != config.ThreatListStandard && listChoice != config.ThreatListCustom) {
 		return nil
 	}
 	ipv4 := selectedThreatIntelFeed{
@@ -1832,34 +1869,35 @@ func selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice string, lanMo
 		path:   "/etc/syswarden/lists/syswarden_threatintel.ipv6",
 		family: 6,
 	}
-	if listChoice == "3" {
+	if listChoice == config.ThreatListCustom {
 		selected := make([]selectedThreatIntelFeed, 0, 2)
 		if strings.TrimSpace(mirrorURL) != "" {
-			ipv4.required = true
 			selected = append(selected, ipv4)
 		}
 		if strings.TrimSpace(customURLIPv6) != "" {
-			ipv6.required = true
 			selected = append(selected, ipv6)
 		}
 		return selected
 	}
-	ipv4.required = true
-	return []selectedThreatIntelFeed{ipv4, ipv6}
+	return []selectedThreatIntelFeed{ipv4}
 }
 
 func unselectedThreatIntelTargets(
 	mirrorURL, customURLIPv6, listChoice string,
-	lanMode bool,
+	lanMode bool, osintSelection ...bool,
 ) []feedFileTarget {
 	ipv4 := feedFileTarget{directory: approvedFeedDirectory, name: "syswarden_threatintel.ipv4"}
 	ipv6 := feedFileTarget{directory: approvedFeedDirectory, name: "syswarden_threatintel.ipv6"}
-	if lanMode || listChoice == "4" {
-		return []feedFileTarget{ipv4, ipv6}
-	}
-	if listChoice != "3" {
+	if listChoice != config.ThreatListStandard && listChoice != config.ThreatListCustom && listChoice != config.ThreatListNone {
 		return nil
 	}
+	if lanMode || listChoice == config.ThreatListNone {
+		return []feedFileTarget{ipv4, ipv6}
+	}
+	if listChoice != config.ThreatListCustom {
+		return []feedFileTarget{ipv6}
+	}
+
 	targets := make([]feedFileTarget, 0, 2)
 	if strings.TrimSpace(mirrorURL) == "" {
 		targets = append(targets, ipv4)
@@ -1882,6 +1920,13 @@ func readOfflineQualificationFeed(path string) ([]byte, offlineQualificationFeed
 	}
 	defer func() { _ = directory.Close() }()
 	content, metadata, err := readAttestedFeedInDirectory(directory, target)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, exists, inspectErr := inspectFeedDestination(directory, target); inspectErr != nil {
+			return nil, offlineQualificationFeedEvidence{}, inspectErr
+		} else if exists {
+			return nil, offlineQualificationFeedEvidence{}, errors.New("existing feed has no authenticated source and was retained")
+		}
+	}
 	if err != nil {
 		return nil, offlineQualificationFeedEvidence{}, err
 	}
@@ -1935,7 +1980,17 @@ func attestedFeedSourcePairs(evidence offlineQualificationFeedEvidence) ([]strin
 	return origins, identities, nil
 }
 
-func validateManagedThreatIntelEvidence(evidence offlineQualificationFeedEvidence, listChoice string, family int) error {
+func validateManagedThreatIntelEvidence(evidence offlineQualificationFeedEvidence, listChoice string, family int, osintSelection ...bool) error {
+	if listChoice != config.ThreatListStandard {
+		return errors.New("managed feed provenance requires the Standard selection")
+	}
+	if family != 4 {
+		return errors.New("Data-Shield requires the selected IPv4 quorum")
+	}
+	return validateDataShieldQuorumEvidence(evidence, system.ThreatIntelMirrors(listChoice))
+}
+
+func validateDataShieldQuorumEvidence(evidence offlineQualificationFeedEvidence, sources []string) error {
 	if evidence.authoritySHA256 != "" {
 		return errors.New("managed feed provenance unexpectedly contains an operator authority digest")
 	}
@@ -1943,48 +1998,26 @@ func validateManagedThreatIntelEvidence(evidence offlineQualificationFeedEvidenc
 	if err != nil {
 		return err
 	}
-	osintSources, err := expectedFeedSources(osintThreatIntelSources())
+	// Standard consumes only the selected Data-Shield IPv4 list.
+	// A historical union cannot identify which entries came from a retired
+	// supplement, so it must be rebuilt rather than relabeled or subtracted.
+	if evidence.status.EvidenceQuality != feedEvidenceOriginQuorum {
+		return errors.New("managed feeds require the selected Data-Shield IPv4 quorum")
+	}
+	dataShieldSources, err := expectedFeedSources(sources)
 	if err != nil {
-		return fmt.Errorf("derive managed OSINT source inventory: %w", err)
+		return fmt.Errorf("derive managed Data-Shield source inventory: %w", err)
 	}
-	dataShieldSources := map[string]expectedFeedSource{}
-	if family == 4 {
-		dataShieldSources, err = expectedFeedSources(system.ThreatIntelMirrors(listChoice))
-		if err != nil {
-			return fmt.Errorf("derive managed Data-Shield source inventory: %w", err)
-		}
-	}
-	foundOSINT := make(map[string]struct{}, len(osintSources))
-	foundDataShieldOrigins := make(map[string]struct{})
+	foundOrigins := make(map[string]struct{})
 	for index, identity := range identities {
-		if source, ok := osintSources[identity]; ok && source.origin == origins[index] {
-			foundOSINT[identity] = struct{}{}
-			continue
+		source, ok := dataShieldSources[identity]
+		if !ok || source.origin != origins[index] {
+			return errors.New("managed feed provenance contains a source outside the selected Data-Shield list")
 		}
-		if source, ok := dataShieldSources[identity]; ok && source.origin == origins[index] {
-			foundDataShieldOrigins[source.logicalOrigin] = struct{}{}
-			continue
-		}
-		return errors.New("managed feed provenance contains a source outside the selected mode")
+		foundOrigins[source.logicalOrigin] = struct{}{}
 	}
-	allOSINT := len(foundOSINT) == len(osintSources)
-	switch evidence.status.EvidenceQuality {
-	case feedEvidenceOriginQuorum:
-		if family != 4 || len(foundOSINT) != 0 || len(foundDataShieldOrigins) < 2 {
-			return errors.New("managed feed quorum provenance does not prove the selected Data-Shield mode")
-		}
-	case feedEvidenceIntersection:
-		if family != 6 || !allOSINT || len(foundDataShieldOrigins) != 0 || len(identities) != len(osintSources) {
-			return errors.New("managed feed intersection provenance does not prove the configured OSINT origins")
-		}
-	case feedEvidenceAuthenticatedUnion:
-		if !allOSINT ||
-			(family == 4 && len(foundDataShieldOrigins) < 2) ||
-			(family == 6 && (len(foundDataShieldOrigins) != 0 || len(identities) != len(osintSources))) {
-			return errors.New("managed feed union provenance does not prove all contributing source authorities")
-		}
-	default:
-		return fmt.Errorf("managed feed evidence quality %q is incompatible with the selected mode", evidence.status.EvidenceQuality)
+	if len(foundOrigins) < 2 {
+		return errors.New("managed feed quorum requires two independent Data-Shield mirror origins")
 	}
 	return nil
 }
@@ -2014,9 +2047,10 @@ func validateThreatIntelEvidenceForSelection(
 	listChoice string,
 	family int,
 	customURL, customURLIPv6, customHash, customHashIPv6 string,
+	osintSelection ...bool,
 ) error {
-	if listChoice != "3" {
-		return validateManagedThreatIntelEvidence(evidence, listChoice, family)
+	if listChoice != config.ThreatListCustom {
+		return validateManagedThreatIntelEvidence(evidence, listChoice, family, osintSelection...)
 	}
 	configuredURL := customURL
 	configuredHash := customHash
@@ -2027,49 +2061,14 @@ func validateThreatIntelEvidenceForSelection(
 	return validateCustomThreatIntelEvidence(evidence, configuredURL, configuredHash)
 }
 
-func reconcileThreatIntelSelectionWith(
-	mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice string,
-	lanMode bool,
-	read offlineQualificationFeedReader,
-	remove offlineQualificationFeedRemover,
-) ([]string, error) {
-	if read == nil || remove == nil {
-		return nil, errors.New("threat intelligence selection reconciliation is unavailable")
+// RetireUnselectedFeeds removes deselected families only after the caller has
+// committed and verified the new firewall policy. A rejected configuration or
+// a failed kernel transaction leaves the previous snapshots available.
+func (s ThreatIntelSelection) RetireUnselectedFeeds() error {
+	if err := s.validate(); err != nil {
+		return err
 	}
-	targets := unselectedThreatIntelTargets(mirrorURL, customURLIPv6, listChoice, lanMode)
-	retired := make([]string, 0, 2)
-	for _, selected := range selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice, lanMode) {
-		_, evidence, err := read(selected.path)
-		if err == nil {
-			if validationErr := validateThreatIntelEvidenceForSelection(
-				evidence, listChoice, selected.family,
-				mirrorURL, customURLIPv6, customHash, customHashIPv6,
-			); validationErr == nil {
-				continue
-			}
-			retired = append(retired, selected.target.name)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			retired = append(retired, selected.target.name)
-		}
-		// Removal is intentionally idempotent for a missing provenance pointer. It
-		// also clears any legacy compatibility file that cannot be selected safely.
-		targets = append(targets, selected.target)
-	}
-	unique := make([]feedFileTarget, 0, len(targets))
-	seen := make(map[string]struct{}, len(targets))
-	for _, target := range targets {
-		if _, exists := seen[target.name]; exists {
-			continue
-		}
-		seen[target.name] = struct{}{}
-		unique = append(unique, target)
-	}
-	if len(unique) != 0 {
-		if err := remove(unique...); err != nil {
-			return nil, err
-		}
-	}
-	return retired, nil
+	return removeFeedTargets(unselectedThreatIntelTargets(s.CustomURL, s.CustomURLIPv6, s.ListChoice, s.LANMode)...)
 }
 
 // AttestOfflineQualificationFeeds reuses only the active last-known-good feed
@@ -2079,54 +2078,11 @@ func reconcileThreatIntelSelectionWith(
 // implicit feed download.
 func AttestOfflineQualificationFeeds(
 	mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, geoAllowed string,
-	lanMode bool,
+	lanMode, osintEnabled bool,
 ) error {
-	return attestOfflineQualificationFeedsLifecycleWith(
-		mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, geoAllowed,
-		lanMode, readOfflineQualificationFeed, removeFeedTargets,
-	)
-}
-
-func attestOfflineQualificationFeedsLifecycleWith(
-	mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, geoAllowed string,
-	lanMode bool,
-	read offlineQualificationFeedReader,
-	remove offlineQualificationFeedRemover,
-) error {
-	if remove == nil {
-		return errors.New("offline qualification feed cleanup is unavailable")
-	}
-	if err := validateCustomFeedContract(listChoice, mirrorURL, customURLIPv6, customHash, customHashIPv6); err != nil {
-		return err
-	}
-	if _, err := selectEmbeddedGeoIPPolicy(io.Discard, "deny", geoCodes); err != nil {
-		return err
-	}
-	if _, err := selectEmbeddedGeoIPPolicy(io.Discard, "allow", geoAllowed); err != nil {
-		return err
-	}
-	retired, err := reconcileThreatIntelSelectionWith(
-		mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, lanMode, read, remove,
-	)
-	if err != nil {
-		return fmt.Errorf("reconcile offline threat intelligence selection: %w", err)
-	}
-	if len(retired) != 0 {
-		return fmt.Errorf(
-			"retired threat intelligence snapshots incompatible with the selected mode: %s; retry qualification with a matching attested snapshot",
-			strings.Join(retired, ","),
-		)
-	}
 	return attestOfflineQualificationFeedsWith(
-		mirrorURL,
-		customURLIPv6,
-		customHash,
-		customHashIPv6,
-		listChoice,
-		geoCodes,
-		geoAllowed,
-		lanMode,
-		read,
+		mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, geoAllowed,
+		lanMode, readOfflineQualificationFeed, osintEnabled,
 	)
 }
 
@@ -2134,11 +2090,12 @@ func attestOfflineQualificationFeedsWith(
 	mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, geoAllowed string,
 	lanMode bool,
 	read offlineQualificationFeedReader,
+	osintSelection ...bool,
 ) error {
 	if read == nil {
 		return errors.New("offline qualification feed reader is unavailable")
 	}
-	if err := validateCustomFeedContract(listChoice, mirrorURL, customURLIPv6, customHash, customHashIPv6); err != nil {
+	if err := validateThreatListSelection(listChoice, mirrorURL, customURLIPv6, customHash, customHashIPv6); err != nil {
 		return err
 	}
 	if _, err := selectEmbeddedGeoIPPolicy(io.Discard, "deny", geoCodes); err != nil {
@@ -2147,35 +2104,17 @@ func attestOfflineQualificationFeedsWith(
 	if _, err := selectEmbeddedGeoIPPolicy(io.Discard, "allow", geoAllowed); err != nil {
 		return err
 	}
-	if lanMode || listChoice == "4" {
-		for _, path := range []string{
-			"/etc/syswarden/lists/syswarden_threatintel.ipv4",
-			"/etc/syswarden/lists/syswarden_threatintel.ipv6",
-		} {
-			if _, _, err := read(path); err == nil {
-				return fmt.Errorf("offline no-feed mode refuses active threat intelligence snapshot %s", filepath.Base(path))
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("attest absence of offline threat intelligence snapshot %s: %w", filepath.Base(path), err)
-			}
+	// Offline qualification cannot obtain a replacement. Refuse an incompatible
+	// installation without altering any committed feed or compatibility file.
+	for _, target := range unselectedThreatIntelTargets(mirrorURL, customURLIPv6, listChoice, lanMode) {
+		if _, _, err := read(filepath.Join(target.directory, target.name)); err == nil {
+			return fmt.Errorf("offline selection refuses active threat intelligence snapshot %s", target.name)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("attest absence of offline threat intelligence snapshot %s: %w", target.name, err)
 		}
-		return nil
 	}
-
-	type requiredFeed struct {
-		path     string
-		family   int
-		required bool
-	}
-	requiredIPv4 := listChoice != "3" || mirrorURL != ""
-	requiredIPv6 := listChoice == "3" && customURLIPv6 != ""
-	for _, selected := range []requiredFeed{
-		{path: "/etc/syswarden/lists/syswarden_threatintel.ipv4", family: 4, required: requiredIPv4},
-		{path: "/etc/syswarden/lists/syswarden_threatintel.ipv6", family: 6, required: requiredIPv6},
-	} {
+	for _, selected := range selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice, lanMode, osintSelection...) {
 		content, evidence, err := read(selected.path)
-		if errors.Is(err, fs.ErrNotExist) && !selected.required {
-			continue
-		}
 		if err != nil {
 			return fmt.Errorf("attest offline last-known-good feed %s: %w", filepath.Base(selected.path), err)
 		}
@@ -2198,7 +2137,7 @@ func attestOfflineQualificationFeedsWith(
 		}
 		if err := validateThreatIntelEvidenceForSelection(
 			evidence, listChoice, selected.family,
-			mirrorURL, customURLIPv6, customHash, customHashIPv6,
+			mirrorURL, customURLIPv6, customHash, customHashIPv6, osintSelection...,
 		); err != nil {
 			return fmt.Errorf("offline feed %s does not match the selected source mode: %w", filepath.Base(selected.path), err)
 		}
@@ -2207,9 +2146,9 @@ func attestOfflineQualificationFeedsWith(
 	return nil
 }
 
-func downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed string, lanMode, useSpamhaus bool, purpose feedDownloadPurpose) error {
+func downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, asnList, geoAllowed, asnAllowed string, lanMode, useSpamhaus bool, purpose feedDownloadPurpose, osintEnabled bool) error {
 	fmt.Println("[INFO] Initializing Network Intelligence Feeds...")
-	if err := validateCustomFeedContract(listChoice, mirrorURL, customURLIPv6, customHash, customHashIPv6); err != nil {
+	if err := validateThreatListSelection(listChoice, mirrorURL, customURLIPv6, customHash, customHashIPv6); err != nil {
 		return err
 	}
 	if _, err := selectEmbeddedGeoIPPolicy(os.Stdout, "deny", geoCodes); err != nil {
@@ -2218,13 +2157,6 @@ func downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listCho
 	if _, err := selectEmbeddedGeoIPPolicy(os.Stdout, "allow", geoAllowed); err != nil {
 		return err
 	}
-	if _, err := reconcileThreatIntelSelectionWith(
-		mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, lanMode,
-		readOfflineQualificationFeed, removeFeedTargets,
-	); err != nil {
-		return fmt.Errorf("reconcile threat intelligence snapshots with selected mode: %w", err)
-	}
-
 	if lanMode {
 		fmt.Println("[INFO] LAN Mode is ENABLED. Skipping public Data-Shield, ASN, and OSINT feed refreshes; embedded GeoIP selections require no network access.")
 		return nil
@@ -2282,7 +2214,7 @@ func downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listCho
 	}
 
 	// Download IPv6 Custom Blocklist if configured
-	if listChoice == "3" && customURLIPv6 != "" {
+	if listChoice == config.ThreatListCustom && customURLIPv6 != "" {
 		fmt.Printf("Downloading Custom IPv6 Blocklist... ")
 		err := validateSHA256Digest(customHashIPv6)
 		if err == nil {
@@ -2298,23 +2230,16 @@ func downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listCho
 
 	// Download Threat Intel Blocklist
 	switch listChoice {
-	case "4":
-		fmt.Println("Downloading Threat Intel IPv4 Blocklist... SKIPPED (Option 4 'none')")
-		if err := removeFeedTargets(
-			feedFileTarget{directory: approvedFeedDirectory, name: "syswarden_threatintel.ipv4"},
-			feedFileTarget{directory: approvedFeedDirectory, name: "syswarden_threatintel.ipv6"},
-		); err != nil {
-			feedErrors = append(feedErrors, fmt.Errorf("remove disabled threat intelligence files: %w", err))
-		}
-	case "3":
+	case config.ThreatListNone:
+		fmt.Println("[INFO] No threat lists selected.")
+	case config.ThreatListCustom:
 		if strings.TrimSpace(mirrorURL) == "" {
 			fmt.Println("Downloading Custom Threat Intel IPv4 Blocklist... SKIPPED (not configured)")
 		} else {
 			fmt.Printf("Downloading Custom Threat Intel IPv4 Blocklist... ")
-			customURL := strings.TrimRight(mirrorURL, "/")
 			err := validateSHA256Digest(customHash)
 			if err == nil {
-				err = SecureDownloader(ctx, customURL, "/etc/syswarden/lists/syswarden_threatintel.ipv4", customHash)
+				err = SecureDownloader(ctx, mirrorURL, "/etc/syswarden/lists/syswarden_threatintel.ipv4", customHash)
 			}
 			if err != nil {
 				fmt.Printf("FAILED (%v)\n", err)
@@ -2323,7 +2248,7 @@ func downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listCho
 				fmt.Println("OK")
 			}
 		}
-	default:
+	case config.ThreatListStandard:
 		fmt.Printf("Downloading Threat Intel IPv4 Blocklist... ")
 		outcome, err := downloadDataShieldQuorum(ctx, listChoice, purpose == feedDownloadPackageInstall)
 		if err != nil {
@@ -2346,44 +2271,18 @@ func downloadFeeds(mirrorURL, customURLIPv6, customHash, customHashIPv6, listCho
 		}
 	}
 
-	// Download OSINT Feeds (CINS Army & Blocklist.de)
-	switch listChoice {
-	case "4", "3":
-		fmt.Println("Downloading Free OSINT Feeds (CINS & Blocklist.de)... SKIPPED")
-	default:
-		fmt.Printf("Downloading Free OSINT Feeds (CINS & Blocklist.de)... ")
-		published, err := downloadOSINTForLifecycle(ctx, "/etc/syswarden/lists/syswarden_threatintel", purpose)
-		if err != nil {
-			fmt.Printf("FAILED (%v)\n", err)
-			feedErrors = append(feedErrors, fmt.Errorf("OSINT feeds: %w", err))
-		} else if !published {
-			fmt.Println("SKIPPED (validated sources have fewer than 4 common entries; no OSINT entries published)")
-			_, _ = fmt.Fprintln(os.Stderr, "[WARNING] The optional OSINT supplement is unavailable. Existing feed snapshots were left unchanged by this step; the hourly updater will retry.")
-		} else {
-			fmt.Println("OK")
-		}
+	if osintEnabled && listChoice == config.ThreatListStandard {
+		fmt.Println("[INFO] The legacy OSINT supplement is retired; managed lists use only verified Data-Shield feeds.")
 	}
 
 	return errors.Join(feedErrors...)
 }
 
-// DownloadOSINT publishes only entries independently present at every configured OSINT origin.
+// DownloadOSINT refuses the retired supplement without reading or publishing
+// feeds and without contacting its former providers. Existing callers must use
+// the managed Data-Shield update path or an explicit pinned custom feed.
 func DownloadOSINT(ctx context.Context, destBase string) error {
-	_, err := downloadOSINTForLifecycle(ctx, destBase, feedDownloadExplicitUpdate)
-	return err
-}
-
-func downloadOSINTForLifecycle(ctx context.Context, destBase string, purpose feedDownloadPurpose) (bool, error) {
-	v4Target, err := approvedFeedFileForPath(destBase+".ipv4", ".ipv4")
-	if err != nil {
-		return false, err
-	}
-	v6Target, err := approvedFeedFileForPath(destBase+".ipv6", ".ipv6")
-	if err != nil {
-		return false, err
-	}
-	urls := osintThreatIntelSources()
-	return downloadOSINTForLifecycleWithClient(ctx, &http.Client{Timeout: feedHTTPTimeout}, urls, v4Target, v6Target, 4, purpose)
+	return errors.New("the legacy OSINT supplement is retired; use the selected Data-Shield feed")
 }
 
 // Only a validated, insufficient intersection is optional during installation.
@@ -2519,9 +2418,20 @@ func downloadOSINTWithClient(ctx context.Context, client *http.Client, urls []st
 
 // SetupFeedsCron configures the owned system cron file to update feeds hourly.
 func SetupFeedsCron() error {
-	fmt.Println("[INFO] Setting up automatic hourly updates for Threat Intelligence...")
+	if _, err := ConfiguredThreatIntelSelection(); err != nil {
+		return err
+	}
 	options := cronstate.DefaultOptions(system.ReadOnlyRootCrontabEvidence)
+	options.RevalidateLifecycle = system.VerifyCronWriterLifecycle
 	options.AttestCronDProvider = system.AttestRuntimeCronDProvider
+	if !config.FeedRefreshSelected(config.GlobalConfig) {
+		if err := cronstate.DisableFeed(options); err != nil {
+			return fmt.Errorf("reconcile unselected feed schedule: %w", err)
+		}
+		fmt.Println("[INFO] Remote threat-list refresh is not enabled; no feed refresh is scheduled. Unrelated schedules are preserved.")
+		return nil
+	}
+	fmt.Println("[INFO] Setting up automatic hourly updates for Threat Intelligence...")
 	options.RandomMinute = func() (int, error) {
 		return rand.Intn(59) + 1, nil // #nosec G404 -- scheduling jitter is non-security-sensitive
 	}

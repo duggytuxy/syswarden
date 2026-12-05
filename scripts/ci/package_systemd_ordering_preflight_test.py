@@ -194,7 +194,7 @@ class SystemdOrderingPreflightTests(unittest.TestCase):
         self.directory.chmod(0o775)
         result = self._run(dpkg_owner=True)
         self.assertNotEqual(result.returncode, 0, result)
-        self.assertIn("unsafe SysWarden systemd drop-in directory", result.stderr)
+        self.assertIn("unsafe SYSwarden systemd drop-in directory", result.stderr)
 
     def test_hardlinked_artifact_is_rejected(self) -> None:
         self._write_exact_artifact()

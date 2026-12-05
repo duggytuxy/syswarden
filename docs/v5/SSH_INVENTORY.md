@@ -3,7 +3,7 @@
 Status: inactive SSH-02 inventory component for v5.00.0. Refs #235 and #337.
 This is a read-only prerequisite for the [SSH policy preparer](SSH_DROPIN.md).
 It does not change the installer, authorize a policy, migrate legacy edits or
-establish native lifecycle or final IVVQ acceptance.
+establish native lifecycle or final IVV acceptance.
 
 ## Read boundary
 
@@ -52,9 +52,12 @@ Relative links, other paths, directory links and chained links are refused.
 
 The alias must be root-owned and singly linked. Linux symlink permission bits
 are not write authorization; the protected parent and link owner are checked.
-The reader opens the link itself with `O_PATH|O_NOFOLLOW`, reads its text through
-that descriptor and compares descriptor/named identity before and after reading
-the target. All target ancestors independently pass the existing no-follow
+The reader opens the link itself with `O_PATH|O_NOFOLLOW` before recording
+its identity. It reads the link text through that descriptor and retains the
+original link for the lifetime of the inventory. A replacement with identical
+text still has a distinct inode while the original is held. The reader checks
+descriptor and named identity before and after reading the target.
+All target ancestors independently pass the existing no-follow
 directory checks; the target must be an existing trusted regular file.
 
 Exact link text, alias and target metadata, and both logical input paths are

@@ -369,7 +369,11 @@ func TestListFileAtomicRewriteFailurePreservesOldContentAndRemovesStagingFile(t 
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(target.name, []byte("old-content\n"), 0640); err != nil {
+	if err := root.WriteFile(target.name, []byte("old-content\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Preserve a known non-default mode, independent of the runner umask.
+	if err := root.Chmod(target.name, 0640); err != nil {
 		t.Fatal(err)
 	}
 	before, err := root.Lstat(target.name)
@@ -617,7 +621,11 @@ func TestPersistentBlocklistPairInitializationRejectsUnsafeIdentityAndCreateRace
 		directory := t.TempDir()
 		targets := persistentBlocklistTargetsForTest(directory)
 		path := filepath.Join(directory, targets[0].name)
-		if err := os.WriteFile(path, []byte("192.0.2.10\n"), 0644); err != nil { // #nosec G306 -- this adversarial fixture deliberately uses an unsafe mode
+		if err := os.WriteFile(path, []byte("192.0.2.10\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Creation permissions are masked by umask; this fixture requires 0644.
+		if err := os.Chmod(path, 0644); err != nil { // #nosec G302 -- Deliberately unsafe metadata for a synthetic file inside a private test root.
 			t.Fatal(err)
 		}
 		if err := ensurePersistentBlocklistPairAt(targets, nil); err == nil || !strings.Contains(err.Error(), "regular 0600 file") {

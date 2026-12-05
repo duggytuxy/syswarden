@@ -22,15 +22,30 @@ import (
 	"syswarden-core/telemetry"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/spf13/viper"
 )
 
 const (
 	coreRemovalTombstonePath   = "/var/lib/syswarden/removal-in-progress-v1"
+	coreRemovalFinalizingPath  = "/var/lib/.syswarden-removal-finalizing-v1"
 	coreRemovalTombstoneRecord = "SYSWARDEN_REMOVAL_V1\nstate=in-progress\n"
 )
 
+// The package finalizer atomically renames the original marker to its external
+// location before removing the state directory. Read the source first so a
+// concurrent rename cannot make both observations report an absent marker.
+func inspectCoreStartupRemoval(inspect func(string, uint32, uint32) (bool, error)) (bool, error) {
+	present, err := inspect(coreRemovalTombstonePath, 0, 0)
+	if err != nil || present {
+		return true, err
+	}
+	return inspect(coreRemovalFinalizingPath, 0, 0)
+}
+
 func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (bool, error) {
-	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) != "removal-in-progress-v1" {
+	name := filepath.Base(path)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || (name != "removal-in-progress-v1" && name != ".syswarden-removal-finalizing-v1") {
 		return true, fmt.Errorf("removal tombstone path is not fixed, clean, and absolute")
 	}
 	parentPath := filepath.Dir(path)
@@ -61,7 +76,7 @@ func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (
 	if parentStatErr != nil || afterParentErr != nil || !os.SameFile(parent, openedParent) || !os.SameFile(openedParent, afterParent) {
 		return true, errors.Join(fmt.Errorf("removal state directory changed while pinning"), parentStatErr, afterParentErr)
 	}
-	fileFD, err := unix.Openat(parentFD, filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fileFD, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return false, nil
 	}
@@ -75,11 +90,14 @@ func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (
 	}
 	defer file.Close()
 	opened, statErr := file.Stat()
+	if statErr != nil {
+		return true, fmt.Errorf("inspect pinned removal tombstone: %w", statErr)
+	}
 	fileStat, fileOK := opened.Sys().(*syscall.Stat_t)
-	if statErr != nil || !fileOK || opened.Mode()&os.ModeSymlink != 0 || !opened.Mode().IsRegular() ||
+	if !fileOK || opened.Mode()&os.ModeSymlink != 0 || !opened.Mode().IsRegular() ||
 		opened.Mode().Perm() != 0600 || fileStat.Uid != expectedUID || fileStat.Gid != expectedGID ||
 		fileStat.Nlink != 1 || opened.Size() != int64(len(coreRemovalTombstoneRecord)) {
-		return true, errors.Join(fmt.Errorf("refusing unsafe or modified removal tombstone"), statErr)
+		return true, fmt.Errorf("refusing unsafe or modified removal tombstone")
 	}
 	content, readErr := io.ReadAll(io.LimitReader(file, int64(len(coreRemovalTombstoneRecord)+1)))
 	var after unix.Stat_t
@@ -101,16 +119,22 @@ func inspectCoreRemovalTombstone(path string, expectedUID, expectedGID uint32) (
 }
 
 func main() {
-	removalInProgress, err := inspectCoreRemovalTombstone(coreRemovalTombstonePath, 0, 0)
+	removalInProgress, err := inspectCoreStartupRemoval(inspectCoreRemovalTombstone)
 	if err != nil {
 		log.Fatalf("[SYSWARDEN-Core] Refusing startup while removal state is unsafe: %v", err)
 	}
 	if removalInProgress {
-		log.Fatalf("[SYSWARDEN-Core] Refusing startup while %s is present", coreRemovalTombstonePath)
+		log.Fatal("[SYSWARDEN-Core] Refusing startup while the removal barrier is present")
 	}
 
-	if err := config.LoadConfig(); err != nil {
+	if err := config.VerifyNativeUpdateDebt(context.Background()); err != nil {
+		log.Fatalf("[SYSWARDEN-Core] Refusing unresolved native update state: %v", err)
+	}
+	if err := config.LoadRuntimeConfig(); err != nil {
 		log.Fatalf("[SYSWARDEN-Core] Refusing invalid modular config: %v", err)
+	}
+	if err := config.RequireExecutableBoundActivation(); err != nil {
+		log.Fatalf("[SYSWARDEN-Core] Refusing unapproved executable activation: %v", err)
 	}
 	firewallBackend, err := config.FirewallBackendForMutation()
 	if err != nil {
@@ -139,7 +163,7 @@ func main() {
 	// Ensure the native package root exists for runtime assets.
 	_ = os.MkdirAll(runtimepaths.InstallRoot(), 0750)
 	telemetryLogger := logger.NewLogger("/var/log/syswarden/waf.json")
-	telemetryLogger.Info("SYSWARDEN Core Daemon initialized")
+	telemetryLogger.Info("SYSwarden Core Daemon initialized")
 
 	// Initialize Firewall Manager
 	fwManager, err := firewall.NewManager(firewallBackend)
@@ -157,16 +181,20 @@ func main() {
 	}
 	defer closeRuntimeHistory()
 
-	// Load WAAP Config to get global threshold defaults
-	waapConfig := network.LoadWAAPConfig()
-
-	// Initialize Threat Engine
-	threatEngine, err := engine.NewEngine(runtimepaths.Signatures(), waapConfig.Threshold, int(waapConfig.Window.Seconds()))
-	if err != nil {
-		haStartupLease.Close()
-		log.Fatalf("[SYSWARDEN-Core] Failed to initialize threat engine: %v", err)
+	// The maintenance runtime keeps expiry, HA and control ownership alive even
+	// when optional detection and log ingestion have not been selected.
+	waapEnabled := viper.GetBool("waap.enabled")
+	bridgeEnabled := viper.GetBool("waap.log_bridge_enabled")
+	var threatEngine *engine.Engine
+	if waapEnabled {
+		waapConfig := network.LoadWAAPConfig()
+		threatEngine, err = engine.NewEngine(runtimepaths.Signatures(), waapConfig.Threshold, int(waapConfig.Window.Seconds()))
+		if err != nil {
+			haStartupLease.Close()
+			log.Fatalf("[SYSWARDEN-Core] Failed to initialize threat engine: %v", err)
+		}
+		log.Printf("[SYSWARDEN-Core] Loaded %d threat signatures", threatEngine.RuleCount())
 	}
-	log.Printf("[SYSWARDEN-Core] Loaded %d threat signatures", threatEngine.RuleCount())
 
 	// Start HA before exposing any daemon-originated firewall writer. In HA v2
 	// mode this returns the fail-closed replicated manager used by every worker.
@@ -181,10 +209,13 @@ func main() {
 	}
 	defer controlServer.Stop()
 
-	// Initialize Unix Domain Socket
-	udsServer := network.NewUDSServer(ctx, "/var/run/syswarden.sock", threatEngine, fwManager, telemetryLogger)
-	if err := udsServer.Start(); err != nil {
-		log.Fatalf("[SYSWARDEN-Core] Failed to start UDS server: %v", err)
+	var udsServer *network.UDSServer
+	if waapEnabled && bridgeEnabled {
+		udsServer = network.NewUDSServer(ctx, "/run/syswarden.sock", threatEngine, fwManager, telemetryLogger)
+		if err := udsServer.Start(); err != nil {
+			controlServer.Stop()
+			log.Fatalf("[SYSWARDEN-Core] Failed to start UDS server: %v", err)
+		}
 	}
 
 	// Start Native Telemetry Worker
@@ -205,33 +236,37 @@ func main() {
 			ObservationDisposition:  evidence.ObservationDisposition,
 		}
 	}
-	telemetry.StartWorker(
-		ctx,
-		&wg,
-		fwManager,
-		telemetryLogger.LogAllowed,
-		func(ip, jail, payload string, evidence telemetry.RuleEvidence) {
-			telemetryLogger.LogBanWithRule(ip, jail, payload, toLoggerRuleContext(evidence))
-		},
-		func(ip, jail, payload string, evidence telemetry.RuleEvidence) {
-			telemetryLogger.LogShadowAlertWithRule(ip, jail, payload, toLoggerRuleContext(evidence))
-		},
-		func(ip, jail, payload string, evidence telemetry.RuleEvidence) {
-			telemetryLogger.LogDetectedWithRule(ip, jail, payload, toLoggerRuleContext(evidence))
-		},
-	)
+	if viper.GetBool("security.detection_enabled") {
+		telemetry.StartWorker(
+			ctx,
+			&wg,
+			fwManager,
+			telemetryLogger.LogAllowed,
+			func(ip, jail, payload string, evidence telemetry.RuleEvidence) {
+				telemetryLogger.LogShadowAlertWithRule(ip, jail, payload, toLoggerRuleContext(evidence))
+			},
+			func(ip, jail, payload string, evidence telemetry.RuleEvidence) {
+				telemetryLogger.LogDetectedWithRule(ip, jail, payload, toLoggerRuleContext(evidence))
+			},
+		)
+
+	}
 
 	// Start SaaS Monitors Downloader
 	saasDownloader := network.NewSaasMonitorDownloader(telemetryLogger)
 	saasDownloader.Start()
 
 	// Start L7 WAAP Analytics Engine (Log Forwarder)
-	waapEngine := network.NewWAAPEngine(fwManager, telemetryLogger, threatEngine)
-	waapEngine.StartContext(ctx)
+	var waapEngine *network.WAAPEngine
+	if waapEnabled {
+		waapEngine = network.NewWAAPEngine(fwManager, telemetryLogger, threatEngine)
+		waapEngine.StartContext(ctx)
+	}
 
 	// Start the selected local hardening checks. These checks are not a
 	// compliance assessment.
 	security.StartComplianceWatchdog(ctx, &wg, telemetryLogger)
+	controlServer.MarkInitialized()
 
 	// Handle Graceful Shutdown
 	sigChan := make(chan os.Signal, 1)
@@ -241,8 +276,12 @@ func main() {
 	log.Println("[SYSWARDEN-Core] Shutting down gracefully...")
 	cancel()
 	controlServer.Stop()
-	udsServer.Stop()
+	if udsServer != nil {
+		udsServer.Stop()
+	}
 	wg.Wait()
-	waapEngine.Wait()
+	if waapEngine != nil {
+		waapEngine.Wait()
+	}
 	telemetryLogger.Close()
 }

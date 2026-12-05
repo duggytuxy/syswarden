@@ -46,7 +46,7 @@ var (
 func parseVersion(raw string) (Version, error) {
 	match := versionPattern.FindStringSubmatch(raw)
 	if match == nil {
-		return Version{}, fmt.Errorf("invalid SysWarden version %q (expected vMAJOR.MINOR.PATCH with a two-digit minor)", raw)
+		return Version{}, fmt.Errorf("invalid SYSwarden version %q (expected vMAJOR.MINOR.PATCH with a two-digit minor)", raw)
 	}
 
 	parts := [3]int{}
@@ -60,7 +60,7 @@ func parseVersion(raw string) (Version, error) {
 
 	version := Version{Major: parts[0], Minor: parts[1], Patch: parts[2]}
 	if version.String() != raw {
-		return Version{}, fmt.Errorf("non-canonical SysWarden version %q (expected %s)", raw, version)
+		return Version{}, fmt.Errorf("non-canonical SYSwarden version %q (expected %s)", raw, version)
 	}
 	return version, nil
 }

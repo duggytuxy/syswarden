@@ -2,7 +2,7 @@
 
 Applies to: current development builds and active CI/release workflows.
 The published v4.10.4 release remains bound to its original Go 1.26.9 compiler
-and [publication record](../releases/v4.10.4/README.md). This policy update does
+and [publication record](https://github.com/duggytuxy/syswarden/blob/1ac30f02b8ace476488cf122bd3010d370ea7106/docs/releases/v4.10.4/README.md). This policy update does
 not republish that release or establish v5.00.0 acceptance.
 
 Current builds and active release workflows require Go 1.26.11. The November
@@ -30,8 +30,7 @@ The security update changes the compiled product even when application source
 is unchanged. Rebuild all native package variants, repeat the local pre-push
 gate, require successful checks on the reviewed merge, and regenerate native
 signatures and the candidate updater manifest when preparing a release.
-Release acceptance requires IVV with the exact signed artifacts and the
-protected acceptance workflow, including for v5.00.0.
+The [release validation policy](../maintainers/RELEASE_VALIDATION_POLICY.md) requires protected IVV on the exact signed artifacts for every release, including v5.00.0.
 
 Keep original failed logs and earlier artifact digests. Do not relabel old
 packages as corrected, replace a published asset, suppress the vulnerability

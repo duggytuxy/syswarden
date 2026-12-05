@@ -188,6 +188,18 @@ func collectSSHListeners(ctx context.Context, list func(context.Context) (map[in
 	return collectSSHListenerState(ctx, list, probe, false)
 }
 
+// Both enumerations and all socket probes succeeded. In between them, all
+// socket descriptors disappeared. Only the post-request waiting loop can
+// compare these listeners with its original baseline and discard this sample.
+type sshListenerSetRetired struct {
+	listeners []sshListenerSocket
+}
+
+func (*sshListenerSetRetired) Error() string {
+	return "SSH socket set became empty during listener collection"
+}
+func (*sshListenerSetRetired) Unwrap() error { return ErrInventoryChanged }
+
 // Only the bounded reload observer permits a stable empty interval. An empty
 // sample is pending, never listener readiness or successful activation.
 func collectSSHListenerState(ctx context.Context, list func(context.Context) (map[int]uint64, error),
@@ -202,7 +214,7 @@ func collectSSHListenerState(ctx context.Context, list func(context.Context) (ma
 	}
 	before, err := list(ctx)
 	if err != nil || (!allowEmpty && len(before) == 0) || len(before) > maxSSHProcessSockets {
-		return nil, errors.Join(ErrInventoryBounds, err)
+		return nil, fmt.Errorf("SSH listener enumeration at start of sample: %w", errors.Join(ErrInventoryBounds, err))
 	}
 	var descriptors []int
 	for fd, inode := range before {
@@ -219,7 +231,7 @@ func collectSSHListenerState(ctx context.Context, list func(context.Context) (ma
 		}
 		value, listening, err := probe(fd, before[fd])
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("SSH socket identity or listener probe: %w", err)
 		}
 		if listening {
 			if value.FD != fd || value.Inode != before[fd] || !validSSHListenerSocket(value) {
@@ -229,8 +241,17 @@ func collectSSHListenerState(ctx context.Context, list func(context.Context) (ma
 		}
 	}
 	after, err := list(ctx)
-	if err = errors.Join(err, ctx.Err()); err != nil || !reflect.DeepEqual(before, after) || (!allowEmpty && len(result) == 0) {
-		return nil, errors.Join(ErrInventoryChanged, err)
+	if err = errors.Join(err, ctx.Err()); err != nil {
+		return nil, fmt.Errorf("SSH listener enumeration at end of sample: %w", errors.Join(ErrInventoryChanged, err))
+	}
+	if !reflect.DeepEqual(before, after) {
+		if allowEmpty && after != nil && len(after) == 0 && len(before) > 0 && len(result) == len(before) {
+			return nil, &sshListenerSetRetired{listeners: result}
+		}
+		return nil, fmt.Errorf("SSH socket descriptor set changed during listener collection: %w", ErrInventoryChanged)
+	}
+	if !allowEmpty && len(result) == 0 {
+		return nil, ErrInventoryChanged
 	}
 	return result, nil
 }

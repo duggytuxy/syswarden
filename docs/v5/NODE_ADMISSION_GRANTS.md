@@ -3,7 +3,7 @@
 Status: first executable FA-01 slice of the
 [fleet admission ADR](FLEET_ADMISSION_ADR.md). Refs #224, #233 and #315.
 These are offline contract checks. They do not enroll nodes, open a listener,
-issue certificates, authenticate a TLS peer or establish v5.00.0 IVVQ acceptance.
+issue certificates, authenticate a TLS peer or establish v5.00.0 IVV acceptance.
 The published baseline remains v4.10.4.
 
 ## Separate authority records

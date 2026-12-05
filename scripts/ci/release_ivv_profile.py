@@ -1,14 +1,14 @@
-"""Select only separately reviewed intermediate plans; never infer eligibility."""
+"""Select only separately reviewed release plans; never infer eligibility."""
 from dataclasses import dataclass
 from importlib import import_module
 
 try:
-    from scripts.ci import release_ivv_plan as frozen
+    from scripts.ci import release_ivv_common as frozen
 except ModuleNotFoundError:
-    import release_ivv_plan as frozen
+    import release_ivv_common as frozen
 
-# Explicit identities prevent an unknown release from inheriting a prior verdict.
-REVIEWED = {
+# A registration requires a separately reviewed plan, exact product and updater.
+HISTORICAL_IVV = {
     'v4.10.0': ('release_ivv_current', 'current_candidate_update_verify',
                '.github/workflows/release-ivv.yml',
                '8c3405758a9b369924f466d12652e99d3a84dc56'),
@@ -25,6 +25,7 @@ REVIEWED = {
                '.github/workflows/release-ivv-v4104.yml',
                '0e966d409b6b9d19116597edee1feafad0c83688'),
 }
+REVIEWED = dict(HISTORICAL_IVV)
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ class Profile:
 
 def load(release: str) -> Profile:
     frozen.require(type(release) is str and release in REVIEWED,
-                   'no reviewed intermediate product plan for this release')
+                   'no reviewed IVV product plan for this release')
     current_name, updater_name, workflow, product = REVIEWED[release]
     prefix = __package__ + '.' if __package__ else ''
     current = import_module(prefix + current_name)
@@ -45,5 +46,5 @@ def load(release: str) -> Profile:
     plan = current.load_plan()
     frozen.require(plan['release'] == release and plan['required_assurance'] == 'IVV'
                    and current.PRODUCT == product and plan['product_candidate'] == product,
-                   'reviewed intermediate profile identity differs')
+                   'reviewed IVV profile identity differs')
     return Profile(current, updater, workflow, product)

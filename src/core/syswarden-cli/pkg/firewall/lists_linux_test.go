@@ -18,12 +18,12 @@ import (
 )
 
 func TestPopulateSetRequiresAttestedReaderForThreatFeeds_SW_FEED_010(t *testing.T) {
-	previous := readAttestedNFTFeed
-	defer func() { readAttestedNFTFeed = previous }()
+	previous := readSelectedNFTFeed
+	defer func() { readSelectedNFTFeed = previous }()
 	calls := 0
-	readAttestedNFTFeed = func(path string) ([]byte, network.FeedProvenanceStatus, error) {
+	readSelectedNFTFeed = func(path string, selection network.ThreatIntelSelection) ([]byte, network.FeedProvenanceStatus, error) {
 		calls++
-		if path != "/etc/syswarden/lists/syswarden_threatintel.ipv4" {
+		if selection.ListChoice != "1" || path != "/etc/syswarden/lists/syswarden_threatintel.ipv4" {
 			t.Fatalf("attested path = %q", path)
 		}
 		return []byte("8.8.8.8/32\n"), network.FeedProvenanceStatus{State: "current"}, nil
@@ -32,7 +32,7 @@ func TestPopulateSetRequiresAttestedReaderForThreatFeeds_SW_FEED_010(t *testing.
 		context.Background(),
 		[]nftListSource{{
 			path:     "/etc/syswarden/lists/syswarden_threatintel.ipv4",
-			attested: true,
+			attested: true, feedSelection: &network.ThreatIntelSelection{ListChoice: "1"},
 		}},
 		"syswarden_blacklist",
 	)
@@ -44,15 +44,18 @@ func TestPopulateSetRequiresAttestedReaderForThreatFeeds_SW_FEED_010(t *testing.
 	}
 
 	rejected := errors.New("missing matching provenance")
-	readAttestedNFTFeed = func(string) ([]byte, network.FeedProvenanceStatus, error) {
+	readSelectedNFTFeed = func(string, network.ThreatIntelSelection) ([]byte, network.FeedProvenanceStatus, error) {
 		return nil, network.FeedProvenanceStatus{}, rejected
 	}
 	if _, err := populateSet(
 		context.Background(),
-		[]nftListSource{{path: "/etc/syswarden/lists/syswarden_threatintel.ipv4", attested: true}},
+		[]nftListSource{{path: "/etc/syswarden/lists/syswarden_threatintel.ipv4", attested: true, feedSelection: &network.ThreatIntelSelection{ListChoice: "1"}}},
 		"syswarden_blacklist",
 	); !errors.Is(err, rejected) {
 		t.Fatalf("unattested source error = %v", err)
+	}
+	if _, err := readNFTListSource(nftListSource{path: "/etc/syswarden/lists/syswarden_threatintel.ipv4", attested: true}); err == nil || errors.Is(err, rejected) {
+		t.Fatalf("unselected runtime reader reached a feed: %v", err)
 	}
 }
 
@@ -572,7 +575,12 @@ func TestAdoptLegacySaaSListRejectsUnsafeOrNonCanonicalState_SW_SAAS_001(t *test
 			name: "unsafe mode",
 			setup: func(t *testing.T, directory string) {
 				t.Helper()
-				if err := os.WriteFile(filepath.Join(directory, "syswarden_saas_monitors.ipv4"), []byte("8.8.8.8"), 0644); err != nil { // #nosec G306 -- deliberately permissive fixture verifies fail-closed legacy adoption
+				path := filepath.Join(directory, "syswarden_saas_monitors.ipv4")
+				if err := os.WriteFile(path, []byte("8.8.8.8"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				// Keep the unsafe fixture mode exact even under a private runner umask.
+				if err := os.Chmod(path, 0644); err != nil { // #nosec G302 -- Deliberately permissive fixture verifies fail-closed legacy adoption.
 					t.Fatal(err)
 				}
 			},
