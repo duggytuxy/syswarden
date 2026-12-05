@@ -170,7 +170,7 @@ func testAuthorityLaunchProtectedFile(t *testing.T) {
 			case "mode":
 				err = os.Chmod(path, 0600)
 			case "special-mode":
-				err = os.Chmod(path, 0400|os.ModeSetuid)
+				err = os.Chmod(path, 0400|os.ModeSetuid) // #nosec G302 -- the private, non-executable launch fixture must carry setuid to test rejection
 			case "hardlink":
 				err = os.Link(path, filepath.Join(dir, "alias"))
 			case "acl":
@@ -200,6 +200,15 @@ func testAuthorityLaunchProtectedFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = f.Close() }()
+			if kind == "special-mode" {
+				info, err := f.Stat()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode() != 0400|os.ModeSetuid {
+					t.Fatalf("launch fixture mode = %v, want read-only with setuid", info.Mode())
+				}
+			}
 			input := f
 			expected := digest
 			if kind == "nil" {

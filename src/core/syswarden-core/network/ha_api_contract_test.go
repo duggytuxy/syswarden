@@ -2099,21 +2099,14 @@ func TestHAServerHelperProcess(t *testing.T) {
 	viper.Set("integrations.ha.peer_port", os.Getenv("SYSWARDEN_HA_TEST_PORT"))
 	viper.Set("integrations.ha.token", os.Getenv("SYSWARDEN_HA_TEST_TOKEN"))
 	viper.Set("integrations.bunkerweb.enabled", true)
-	if tlsDirectory := os.Getenv("SYSWARDEN_HA_TEST_TLS_DIR"); tlsDirectory != "" {
-		haTLSDir = filepath.Clean(tlsDirectory)
-	}
-	if dataDirectory := os.Getenv("SYSWARDEN_HA_TEST_DATA_DIR"); dataDirectory != "" {
-		dataDirectory = filepath.Clean(dataDirectory)
-		if err := os.MkdirAll(dataDirectory, 0700); err != nil {
-			panic(err)
-		}
-		haRuntimeBlacklistIPv4 = filepath.Join(dataDirectory, "blacklist.ipv4")
-		haRuntimeBlacklistIPv6 = filepath.Join(dataDirectory, "blacklist.ipv6")
-		haRuntimeTelemetryFile = filepath.Join(dataDirectory, "telemetry.json")
-		haRuntimeBanLedgerFile = filepath.Join(dataDirectory, "bans.json")
-		if err := os.WriteFile(haRuntimeTelemetryFile, []byte("{}"), 0600); err != nil {
-			panic(err)
-		}
+	haTLSDir = filepath.Join(t.TempDir(), "ha-tls")
+	dataDirectory := t.TempDir()
+	haRuntimeBlacklistIPv4 = filepath.Join(dataDirectory, "blacklist.ipv4")
+	haRuntimeBlacklistIPv6 = filepath.Join(dataDirectory, "blacklist.ipv6")
+	haRuntimeTelemetryFile = filepath.Join(dataDirectory, "telemetry.json")
+	haRuntimeBanLedgerFile = filepath.Join(dataDirectory, "bans.json")
+	if err := os.WriteFile(haRuntimeTelemetryFile, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	StartHAServer(noOpFirewallManager{})
 	select {}
@@ -2156,8 +2149,8 @@ func startHAServerProcess(t *testing.T, peer, token string) haTestServer {
 		haServerHelperEnvironment+"=1",
 		"SYSWARDEN_HA_TEST_PEER="+peer,
 		"SYSWARDEN_HA_TEST_PORT="+stringPort(port),
-		"SYSWARDEN_HA_TEST_TLS_DIR="+filepath.Join(t.TempDir(), "ha-tls"),
-		"SYSWARDEN_HA_TEST_DATA_DIR="+t.TempDir(),
+		// The helper is killed during cleanup. The parent owns its temporary tree.
+		"TMPDIR="+t.TempDir(),
 		"PATH="+toolDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)
 	command.Env = append(command.Env, "SYSWARDEN_HA_TEST_TOKEN="+token)

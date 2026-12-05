@@ -537,6 +537,34 @@ func TestValidateTag(t *testing.T) {
 	}
 }
 
+func TestCleanRepoPathAcceptsSelectedDirectories(t *testing.T) {
+	parent := t.TempDir()
+	t.Chdir(parent)
+	if err := os.Mkdir("repo", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(parent, "repo"), "alias"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{".", "repo", filepath.Join(parent, "repo"), "alias"} {
+		want, err := filepath.Abs(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := cleanRepoPath(path); err != nil || got != want {
+			t.Errorf("cleanRepoPath(%q) = %q, %v; want %q", path, got, err, want)
+		}
+	}
+	if err := os.WriteFile("plain-file", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"plain-file", "missing"} {
+		if _, err := cleanRepoPath(path); err == nil {
+			t.Errorf("accepted non-directory repository %q", path)
+		}
+	}
+}
+
 func TestCommandUsageErrors(t *testing.T) {
 	t.Parallel()
 	app := application{git: &fakeGit{}, out: &bytes.Buffer{}}

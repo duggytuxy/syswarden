@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/securego/gosec/v2/report/sarif"
 )
 
 func fixture(t *testing.T, files map[string]string) string {
@@ -177,6 +180,11 @@ func TestSuppressionScopeAndGeneratedSources(t *testing.T) {
 func TestReportsPreserveFindingsAndExclusiveOutput(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	root := fixture(t, map[string]string{"value.go": "package fixture\nfunc narrow(v int64) int32 {return int32(v)}\n"})
+	version, err := exec.Command("go", "list", "-mod=readonly", "-m", "-f", "{{.Version}}", "github.com/securego/gosec/v2").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantVersion := strings.TrimSpace(string(version))
 	for _, format := range []string{"json", "sarif"} {
 		t.Run(format, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "report."+format)
@@ -206,6 +214,9 @@ func TestReportsPreserveFindingsAndExclusiveOutput(t *testing.T) {
 				t.Fatal("security finding missing from report")
 			}
 			if format == "json" {
+				if document["GosecVersion"] != wantVersion {
+					t.Fatalf("JSON gosec version = %v, want %s", document["GosecVersion"], wantVersion)
+				}
 				issues, ok := document["Issues"].([]any)
 				if !ok || len(issues) == 0 {
 					t.Fatal("invalid JSON issue inventory")
@@ -214,8 +225,16 @@ func TestReportsPreserveFindingsAndExclusiveOutput(t *testing.T) {
 				if !ok || stats["found"] != float64(len(issues)) {
 					t.Fatal("report metric mismatch")
 				}
-			} else if document["version"] != "2.1.0" {
-				t.Fatal("unexpected SARIF version")
+			} else {
+				var report sarif.Report
+				if err := json.Unmarshal(raw, &report); err != nil {
+					t.Fatal(err)
+				}
+				if report.Version != "2.1.0" || len(report.Runs) != 1 || report.Runs[0] == nil ||
+					report.Runs[0].Tool == nil || report.Runs[0].Tool.Driver == nil ||
+					report.Runs[0].Tool.Driver.Version != wantVersion {
+					t.Fatalf("expected a SARIF 2.1.0 report from gosec %s", wantVersion)
+				}
 			}
 			if err := run([]string{"-dir", root, "-fmt", format, "-out", output}, io.Discard); err == nil {
 				t.Fatal("existing report overwritten")

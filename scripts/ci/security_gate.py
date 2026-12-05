@@ -23,8 +23,8 @@ FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 GOSEC_MODULE_LINE = re.compile(
     r"^\s*mod\s+github\.com/securego/gosec/v2\s+(v[^\s]+)\s+", re.MULTILINE
 )
-GOSEC_ADAPTER_VERSION = "v2.28.0"
-GOSEC_ADAPTER_SUM = "h1:ZsSdiDb0AtTpLFVol5z91gbMei9ZiLEPG/pZjZujp7c="
+GOSEC_ADAPTER_VERSION = "v2.30.0"
+GOSEC_ADAPTER_SUM = "h1:67aF6LHa7SAL6QEc4es857GrXTT50gUqmrl0XPhtDx0="
 GOSEC_ADAPTER_MODULE = "scripts/gosecscan"
 GOSEC_FATAL_LOG = re.compile(
     r"(?i)(error building the ssa representation|error running analyzer|error waiting for analyzers|panic when running ssa analyzer|rule error:|package has type errors|failed to build package|panic:)"
@@ -386,7 +386,17 @@ def issue_counter(scan: dict[str, Any]) -> collections.Counter[tuple[str, str, s
 def validate_gosec_evolution(current: dict[str, Any], previous: dict[str, Any] | None) -> None:
     if previous is None:
         return
-    for field in ("schema_version", "baseline_commit", "gosec_version"):
+    if current.get("gosec_version") != previous.get("gosec_version"):
+        if previous.get("gosec_version") != "v2.28.0" or current.get("gosec_version") != "v2.30.0":
+            raise ValueError("unreviewed gosec version transition")
+        if current != {**previous, "gosec_version": "v2.30.0"}:
+            raise ValueError("only the gosec version may change during the v2.30.0 transition")
+        scans = current.get("scans")
+        if not isinstance(scans, dict) or not scans or any(
+            not isinstance(scan, dict) or scan.get("issues") != [] for scan in scans.values()
+        ):
+            raise ValueError("the gosec v2.30.0 transition requires an empty findings list in each scan")
+    for field in ("schema_version", "baseline_commit"):
         if current.get(field) != previous.get(field):
             raise ValueError(f"gosec baseline field {field!r} cannot change")
     current_scans = current.get("scans")

@@ -14,24 +14,24 @@ import security_gate
 class ScannerBuildIdentityTests(unittest.TestCase):
     def metadata(self) -> str:
         return (
-            "scanner: go1.26.10\n"
+            "scanner: go1.26.11\n"
             "\tpath\tsyswarden-gosecscan\n"
             "\tmod\tsyswarden-gosecscan\t(devel)\t\n"
-            "\tdep\tgithub.com/securego/gosec/v2\tv2.28.0\t"
-            "h1:ZsSdiDb0AtTpLFVol5z91gbMei9ZiLEPG/pZjZujp7c=\n"
+            "\tdep\tgithub.com/securego/gosec/v2\tv2.30.0\t"
+            "h1:67aF6LHa7SAL6QEc4es857GrXTT50gUqmrl0XPhtDx0=\n"
         )
 
     def test_original_cli_and_exact_adapter_are_recognized(self) -> None:
-        self.assertEqual(security_gate.gosec_build_version(self.metadata()), "v2.28.0")
-        upstream = "\tmod\tgithub.com/securego/gosec/v2\tv2.28.0\th1:upstream\n"
-        self.assertEqual(security_gate.gosec_build_version(upstream), "v2.28.0")
+        self.assertEqual(security_gate.gosec_build_version(self.metadata()), "v2.30.0")
+        upstream = "\tmod\tgithub.com/securego/gosec/v2\tv2.30.0\th1:upstream\n"
+        self.assertEqual(security_gate.gosec_build_version(upstream), "v2.30.0")
 
     def test_replacement_or_ambiguous_adapter_cannot_claim_pinned_rules(self) -> None:
         valid = self.metadata()
         variants = {
             "foreign main": valid.replace("mod\tsyswarden-gosecscan", "mod\tforeign"),
             "foreign command": valid.replace("path\tsyswarden-gosecscan", "path\tforeign"),
-            "different version": valid.replace("v2.28.0", "v2.27.0"),
+            "different version": valid.replace("v2.30.0", "v2.28.0"),
             "missing checksum": valid.replace(security_gate.GOSEC_ADAPTER_SUM, ""),
             "different checksum": valid.replace(security_gate.GOSEC_ADAPTER_SUM, "h1:other"),
             "missing dependency": "\n".join(valid.splitlines()[:-1]),
@@ -47,7 +47,7 @@ class ScannerBuildIdentityTests(unittest.TestCase):
     def test_original_scanner_replacement_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "replacement"):
             security_gate.gosec_build_version(
-                "\tmod\tgithub.com/securego/gosec/v2\tv2.28.0\th1:upstream\n"
+                "\tmod\tgithub.com/securego/gosec/v2\tv2.30.0\th1:upstream\n"
                 "\t=>\t/tmp/modified-rules\t(devel)\n"
             )
 
@@ -70,7 +70,7 @@ class ScannerSelfCoverageTests(unittest.TestCase):
 
     def check(self) -> int:
         self.report.write_text(json.dumps(self.document), encoding="utf-8")
-        with mock.patch.object(security_gate, "gosec_binary_version", return_value="v2.28.0"), \
+        with mock.patch.object(security_gate, "gosec_binary_version", return_value="v2.30.0"), \
              mock.patch.object(security_gate, "expected_gosec_inventory", return_value=self.inventory):
             return security_gate.check_gosec_self(
                 self.report, self.root, self.root / "scanner", self.log

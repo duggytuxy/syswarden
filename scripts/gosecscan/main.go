@@ -21,7 +21,7 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-const scannerVersion = "v2.28.0"
+const scannerVersion = "v2.30.0"
 
 // gosec reports some rule and SSA errors through its logger instead of returning
 // them. Keep the raw log and refuse a successful scan when any such error occurs.

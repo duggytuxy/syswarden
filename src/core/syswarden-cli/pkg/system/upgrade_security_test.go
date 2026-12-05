@@ -18,6 +18,25 @@ import (
 	"time"
 )
 
+func TestReleaseAssetURLPreservesLiteralAssetNames(t *testing.T) {
+	t.Parallel()
+	const base = "https://example.invalid/release%20files"
+	for name, suffix := range map[string]string{
+		"syswarden_4.10.4_amd64.deb": "syswarden_4.10.4_amd64.deb",
+		"release%20notes #1.txt":     "release%2520notes%20%231.txt",
+	} {
+		got, err := releaseAssetURL(base, "v4.10.4", name)
+		if want := base + "/v4.10.4/" + suffix; err != nil || got != want {
+			t.Errorf("releaseAssetURL(%q) = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	for _, name := range []string{".", "..", "docs/notes"} {
+		if _, err := releaseAssetURL(base, "v4.10.4", name); err == nil {
+			t.Errorf("accepted invalid release asset name %q", name)
+		}
+	}
+}
+
 func TestSecureExclusiveFileRejectsTempCollisionsAndSymlinks(t *testing.T) {
 	t.Parallel()
 

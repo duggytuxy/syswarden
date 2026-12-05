@@ -269,7 +269,7 @@ reproducibility flags used by `build.ps1` and the Package workflow.
 
 Reproduce the Security Audit workflow with its pinned versions:
 
-- gosec v2.28.0, including tests, for CLI, Core, TUI and versionctl;
+- gosec v2.30.0, including tests, for CLI, Core, TUI and versionctl;
 - the reviewed nosec contract and empty gosec-baseline policy;
 - Gitleaks history and candidate scans;
 - Trivy and source SBOM validation;
