@@ -456,6 +456,8 @@ func (r *apkRemovalHostRestorer) observe(ctx context.Context, allowed []string) 
 				return nil, errors.Join(errors.New("APK restoration stage and target are ambiguous"), err)
 			}
 			e.Identity = got.Identity
+		} else if accepted[e.Path] {
+			return nil, errors.New("APK restoration found a planned entry without its preparation receipt")
 		}
 		if e.Kind == "directory" {
 			continue
