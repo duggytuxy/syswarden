@@ -489,6 +489,40 @@ three active names, the unchanged retained configuration and independent
 services and firewall protection. Identify the three archived empty
 directories as private recovery backups.
 
+### Assess a replacement disk for an already erased historical APK
+
+If the system image was populated from a staging directory after APK ran,
+the package transcript describes the staging filesystem. It cannot identify
+who created the directory on the deployed ext4 volume. Preserve the original
+disk offline. A file-level copy can preserve contents, ownership, access
+controls and hard links while assigning new filesystem handles. Keep the
+original disk with the signed records for any later check that depends on
+those handles. The [restored-disk migration for an active v4.10.4
+installation](../v5/OPENRC_NFTABLES_OBSERVATION.md#preserving-the-historical-openrc-logging-dependency)
+requires a verified pre-install backup from that machine.
+
+Use the following checks to assess a replacement after APK has already erased the package.
+
+1. Preserve the source and its backing chain. Attach it read-only to an
+   independent rescue system with ext4 journal replay disabled. Review the
+   native script results, marker closure, private archives, administrator
+   files and directories. Stop if recovery of the source is still in progress.
+2. Inventory the entire source. Record every proposed omission by exact path,
+   type and contents. On the new volume compare every retained entry by type,
+   content, link target or group, owner, permissions, extended attributes and
+   modification time. Include private archives, shared configuration and
+   special files. An archive utility can silently omit Unix sockets.
+3. Boot the replacement with the source detached and the network isolated
+   from the original machine. Check SSH with the expected host key, actual
+   execution of an administrator cron job, and both permitted and denied
+   traffic after reloading the firewall. Recheck package registrations,
+   installation reasons, operator configuration and absence of active product
+   components. Repeat after a cold boot and account for all persistent changes.
+
+Record service recovery on the replacement and the original native purge
+result separately. A working replacement cannot change a failed script's
+recorded exit status or prove ownership of directories on the original disk.
+
 ### Administrator Bash completion at the historical Debian path
 
 A site can own `/etc/bash_completion.d/syswarden` through an existing local

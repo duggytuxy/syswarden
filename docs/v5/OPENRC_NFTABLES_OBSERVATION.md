@@ -87,11 +87,11 @@ depend on the stricter behavior.
 
 For an active v4.10.4 host whose original removal preparation stopped during
 OpenRC maintenance, preserve its full disk and collect its package and host
-receipts. A verified pre-install backup from that same machine can provide
-a separate root for restoration. Isolate the replacement while it shares
-the source's SSH keys or network identity. Keep the historical disk offline
-and reconcile later changes using a read-only mount. Compare file ownership,
-modes, links, contents and extended attributes. The inventory includes
+receipts. The supported recovery for this case uses a separate disk restored
+from a verified pre-install backup of the same machine. Isolate the replacement
+while it shares the source's SSH keys or network identity. Keep the historical
+disk offline and reconcile later changes using a read-only mount. Compare file
+ownership, modes, links, contents and extended attributes. The inventory includes
 SSH host identity, login accounts, authorization files, independent filtering,
 schedules, logging, service definitions, runlevels and all effective product
 configuration inputs. Reconcile package registrations and selection reasons
