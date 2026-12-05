@@ -195,7 +195,7 @@ func TestApprovedSystemdServiceDropInRejectsEveryUnprovenSurface(t *testing.T) {
 		}},
 		{name: "special mode", mutate: func(t *testing.T, path string) {
 			t.Helper()
-			if err := os.Chmod(path, 0644|os.ModeSetgid); err != nil {
+			if err := os.Chmod(path, 0644|os.ModeSetgid); err != nil { // #nosec G302 -- Attestation must reject a setgid, non-executable vendor drop-in inside the private test directory.
 				t.Fatal(err)
 			}
 		}},

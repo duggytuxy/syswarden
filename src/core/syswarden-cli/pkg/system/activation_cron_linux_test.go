@@ -99,7 +99,7 @@ func TestActivationCronProvidersExactBytesAbsenceAndNoWrites(t *testing.T) {
 			provider := activationCronTestProvider(name)
 			root, file := activationCronTestRoot(t, provider)
 			if name == "debian" {
-				if err := os.Chmod(filepath.Dir(file), os.ModeSticky|0730); err != nil {
+				if err := os.Chmod(filepath.Dir(file), os.ModeSticky|0730); err != nil { // #nosec G302 -- The private Debian cron spool fixture needs sticky mode 01730 to test access to the root crontab.
 					t.Fatal(err)
 				}
 			}

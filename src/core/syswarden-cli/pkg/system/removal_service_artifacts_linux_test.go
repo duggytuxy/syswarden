@@ -538,7 +538,7 @@ func TestHistoricalSystemdServiceArtifactRemovalRejectsUnsafeLookalikes_SW2_PKG_
 		{name: "unsupported mode", mode: 0640},
 		{name: "modified content", mode: historicalSourceSystemdUnitMode, mutate: func(t *testing.T, path string) {
 			t.Helper()
-			if err := os.WriteFile(path, []byte("operator service\n"), historicalSourceSystemdUnitMode); err != nil {
+			if err := os.WriteFile(path, []byte("operator service\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}},

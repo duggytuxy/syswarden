@@ -637,7 +637,7 @@ func TestHistoricalSourceSystemdUnitAttestationAcceptsOnlyExactModesAndBytes(t *
 	}
 
 	path := filepath.Join(t.TempDir(), "syswarden-core.service")
-	if err := os.WriteFile(path, []byte(systemdCoreService), historicalSourceSystemdUnitMode); err != nil {
+	if err := os.WriteFile(path, []byte(systemdCoreService), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(path, historicalSourceSystemdUnitMode); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
@@ -655,7 +655,7 @@ func TestHistoricalSourceSystemdUnitAttestationRejectsSpecialBits(t *testing.T) 
 	for _, special := range []os.FileMode{os.ModeSetuid, os.ModeSetgid, os.ModeSticky} {
 		t.Run(fmt.Sprintf("special-%v", special), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "syswarden-firewall.service")
-			if err := os.WriteFile(path, []byte(systemdFirewallService), historicalSourceSystemdUnitMode); err != nil {
+			if err := os.WriteFile(path, []byte(systemdFirewallService), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(path, historicalSourceSystemdUnitMode|special); err != nil {

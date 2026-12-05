@@ -310,12 +310,13 @@ func cleanRepoPath(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve repository path: %w", err)
 	}
-	info, err := os.Stat(abs)
+	// Require a directory during path resolution, before opening the selected root.
+	root, err := openRepositoryRoot(abs + string(filepath.Separator))
 	if err != nil {
-		return "", fmt.Errorf("inspect repository path: %w", err)
+		return "", err
 	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("repository path %s is not a directory", abs)
+	if err := root.Close(); err != nil {
+		return "", fmt.Errorf("close repository root: %w", err)
 	}
 	return abs, nil
 }

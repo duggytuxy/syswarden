@@ -12,8 +12,8 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPOSITORY / ".github" / "workflows"
 PLUMBER_ACTION = (
-    "getplumber/plumber@ec8cb3a7edd6a324b33e85109b627b2df6023d94"
-    " # v0.7.23"
+    "getplumber/plumber@a8e7aed044e37c1ec5c7e30b2bcb2bf9a4746fc3"
+    " # v0.7.24"
 )
 OFFICIAL_LOGO_SHA256 = (
     "34a8363b4d4c2f0c5afaee64b379a7a0a39a4a6179ee9277ae8f71f1258f4db4"

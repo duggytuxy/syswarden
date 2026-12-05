@@ -653,16 +653,23 @@ func openHAReplicationStoreDirectory(path string, expectedOwnerUID int) (*os.Roo
 	if !filepath.IsAbs(clean) || clean != path {
 		return nil, "", fmt.Errorf("HA replication state path must be absolute and canonical")
 	}
-	directoryPath, name := filepath.Dir(clean), filepath.Base(clean)
-	info, err := os.Lstat(directoryPath)
+	parentPath, directoryName := filepath.Split(filepath.Dir(clean))
+	parent, err := os.OpenRoot(parentPath)
 	if err != nil {
 		return nil, "", err
 	}
-	owner, ownerErr := haFenceOwnerUID(info)
-	if ownerErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || owner != expectedOwnerUID {
-		return nil, "", fmt.Errorf("HA replication directory must be real and owner-only")
+	defer parent.Close()
+	if directoryName == "" {
+		directoryName = "."
 	}
-	root, err := os.OpenRoot(directoryPath)
+	info, err := parent.Lstat(directoryName)
+	if err != nil {
+		return nil, "", err
+	}
+	if !info.IsDir() {
+		return nil, "", fmt.Errorf("HA replication directory must be a real directory")
+	}
+	root, err := parent.OpenRoot(directoryName)
 	if err != nil {
 		return nil, "", err
 	}
@@ -671,7 +678,12 @@ func openHAReplicationStoreDirectory(path string, expectedOwnerUID int) (*os.Roo
 		_ = root.Close()
 		return nil, "", fmt.Errorf("HA replication directory changed while opening")
 	}
-	return root, name, nil
+	owner, err := haFenceOwnerUID(opened)
+	if err != nil || opened.Mode().Perm()&0077 != 0 || owner != expectedOwnerUID {
+		_ = root.Close()
+		return nil, "", fmt.Errorf("HA replication directory must be real and owner-only")
+	}
+	return root, filepath.Base(clean), nil
 }
 
 func saveHAReplicationModel(path string, expectedOwnerUID int, model *haReplicationModel) error {

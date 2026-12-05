@@ -23,7 +23,7 @@ class GosecGateTests(unittest.TestCase):
         self.report = self.root / "report.json"
         self.baseline = self.root / "baseline.json"
         self.scan_name = "linux-example"
-        self.tool_version = "v2.28.0"
+        self.tool_version = "v2.30.0"
         self.tool_binary = self.root / "gosec"
         self.base_ref = ""
         self.log = self.root / "gosec.log"
@@ -402,6 +402,33 @@ class GosecGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             security_gate.validate_gosec_evolution(current, previous)
 
+    def test_scanner_upgrade_preserves_the_entire_empty_baseline(self) -> None:
+        self.write_baseline([])
+        current = json.loads(self.baseline.read_text(encoding="utf-8"))
+        previous = {**current, "gosec_version": "v2.28.0"}
+        security_gate.validate_gosec_evolution(current, previous)
+        security_gate.validate_gosec_evolution(current, current)
+
+        self.write_baseline([self.issue()])
+        with_findings = json.loads(self.baseline.read_text(encoding="utf-8"))
+        previous_with_findings = {**with_findings, "gosec_version": "v2.28.0"}
+        changed_scan = {**current["scans"][self.scan_name], "goarch": "386"}
+        mutations = (
+            ("downgrade", current, previous),
+            ("unreviewed source", {**previous, "gosec_version": "v2.29.0"}, current),
+            ("unreviewed target", previous, {**current, "gosec_version": "v2.31.0"}),
+            ("changed anchor", previous, {**current, "baseline_commit": "f" * 40}),
+            ("changed policy", previous, {**current, "policy": "changed"}),
+            ("removed scan", previous, {**current, "scans": {}}),
+            ("changed scan", previous, {**current, "scans": {self.scan_name: changed_scan}}),
+            ("added findings", previous, with_findings),
+            ("removed findings", previous_with_findings, current),
+            ("carried findings", previous_with_findings, with_findings),
+        )
+        for name, old, candidate in mutations:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                security_gate.validate_gosec_evolution(candidate, old)
+
     def retirement_baselines(self) -> tuple[dict[str, object], dict[str, object]]:
         retained_issue = security_gate.issue_record(self.issue(), self.root)
         previous: dict[str, object] = {
@@ -707,7 +734,7 @@ class ActFixtureTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         plumber = (self.repository / ".plumber.yaml").read_text(encoding="utf-8")
         self.assertIn(
-            "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0",
+            "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0",
             workflow,
         )
         self.assertIn("node-version: '24.19.0'", workflow)

@@ -346,6 +346,13 @@ func TestHAReplicationPersistenceRejectsCorruptionAndUnsafePaths(t *testing.T) {
 	if _, err := loadHAReplicationModel(link, os.Geteuid(), "cluster-a"); err == nil {
 		t.Fatal("symlink state accepted")
 	}
+	directoryLink := filepath.Join(t.TempDir(), "linked-directory")
+	if err := os.Symlink(directory, directoryLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadHAReplicationModel(filepath.Join(directoryLink, "state.json"), os.Geteuid(), "cluster-a"); err == nil {
+		t.Fatal("symlink to the state directory accepted")
+	}
 }
 
 func TestHAReplicationInterruptedPublicationPreservesLastSnapshot(t *testing.T) {

@@ -1023,7 +1023,7 @@ func TestPublishMigratableServiceFileRefusesNonExactHistoricalState(t *testing.T
 			prepare: func(t *testing.T, path string) string {
 				t.Helper()
 				mustWriteFile(t, path, historicalV4028SystemdCoreService)
-				if err := os.Chmod(path, historicalSourceSystemdUnitMode|os.ModeSetuid); err != nil {
+				if err := os.Chmod(path, historicalSourceSystemdUnitMode|os.ModeSetuid); err != nil { // #nosec G302 -- Migration must reject a setuid, non-executable copy of the historical unit inside the private test directory.
 					t.Fatal(err)
 				}
 				return historicalV4028SystemdCoreService

@@ -133,7 +133,7 @@ func TestNFTPersistenceFilesystemRefusesLinksAndUnsafeMetadata(t *testing.T) {
 			case "wrong_owner":
 				host.expectedUID++
 			case "special_mode":
-				err = os.Chmod(path, 0600|os.ModeSetuid)
+				err = os.Chmod(path, 0600|os.ModeSetuid) // #nosec G302 -- The reader must reject a setuid, non-executable nftables fragment under the private test root.
 			}
 			if err != nil {
 				t.Fatal(err)

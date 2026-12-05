@@ -586,7 +586,7 @@ func releaseAssetURL(baseURL, version, assetName string) (string, error) {
 	if !safeAssetName(assetName) {
 		return "", fmt.Errorf("invalid release asset name %q", assetName)
 	}
-	joined, err := url.JoinPath(baseURL, version, assetName)
+	joined, err := url.JoinPath(baseURL, url.PathEscape(version), url.PathEscape(assetName))
 	if err != nil {
 		return "", fmt.Errorf("build release asset URL: %w", err)
 	}
