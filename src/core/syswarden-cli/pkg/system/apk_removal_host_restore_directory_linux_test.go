@@ -84,6 +84,33 @@ func TestAPKHostRestorationRecoversNestedDirectoriesBeforeFiles(t *testing.T) {
 	apkAssertRestoredDirectoryTree(t, f, r)
 }
 
+func TestAPKHostRestorationReviewRefusesIndependentlyReturnedDirectory(t *testing.T) {
+	const directory = "etc/syswarden/empty"
+	f := apkHostRestoreTestFixture(t, func(host string) {
+		if err := mkdirSystemTestAt(host, directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	target := filepath.Join(f.host, directory)
+	retained := filepath.Join(f.host, "retained-directory")
+	if err := os.Rename(target, retained); err != nil {
+		t.Fatal(err)
+	}
+	r := f.open(t, nil)
+	if !reflect.DeepEqual(r.plan.Directories, []string{directory}) {
+		t.Fatalf("unexpected directory plan: %v", r.plan.Directories)
+	}
+	if _, err := r.reviewCurrent(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(retained, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reviewCurrent(t.Context()); err == nil {
+		t.Fatal("review accepted a directory returned independently of restoration")
+	}
+}
+
 func TestAPKHostRestorationDirectoryCollisionPreservesAdministratorEntry(t *testing.T) {
 	for _, kind := range []string{"directory", "regular-file", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
