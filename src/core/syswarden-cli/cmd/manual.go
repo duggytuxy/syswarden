@@ -88,6 +88,8 @@ var manualCmd = &cobra.Command{
 		fmt.Println(threatListSelectionHelp)
 		fmt.Println("A sidecar checks byte integrity, not publisher identity. Prefer a trusted pin when available.")
 		fmt.Println("Custom feeds require custom_url and exactly one of custom_hash (pin) or custom_sha256_sidecar (auto or HTTPS URL). Append _ipv6 to each key for IPv6.")
+		fmt.Println("To add Standard Data-Shield IPv4 to Custom feeds, set selector_version = 2, list_choice = \"2\" and include_standard = true in the same [network.blocklists] table.")
+		fmt.Println("Combined updates require mirror quorum and verification of every custom feed. LAN mode suppresses remote downloads and scheduled refresh.")
 		fmt.Printf("%s[network.saas]%s allow_monitors (official key; default false)\n", ansiCyan, ansiReset)
 		fmt.Printf("%s[network.wireguard]%s enabled, port, subnet\n", ansiCyan, ansiReset)
 		fmt.Printf("%s[security]%s honeyports; %s[security.l2]%s enable_l2, arp_protect, lan_mode\n", ansiCyan, ansiReset, ansiCyan, ansiReset)

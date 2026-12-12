@@ -41,6 +41,9 @@ func legacyThreatListChoice(raw string) (string, error) {
 
 func validateBlocklistSources(blocklists BlocklistsConfig) error {
 	selected := blocklists.ListChoice == ThreatListCustom
+	if blocklists.IncludeStandard && (!selected || blocklists.SelectorVersion != ThreatListSelectorVersion) {
+		return errors.New("network.blocklists.include_standard requires selector_version = 2 and list_choice = \"2\"")
+	}
 	if selected && blocklists.CustomURL == "" && blocklists.CustomURL6 == "" {
 		return fmt.Errorf("network.blocklists.list_choice=2 requires at least one custom HTTPS URL")
 	}
@@ -87,13 +90,14 @@ var customThreatListKeys = [...]string{
 	"custom_sha256_sidecar", "custom_sha256_sidecar_ipv6",
 }
 
-var threatListKeys = append([]string{"list_choice", "selector_version"}, customThreatListKeys[:]...)
+var threatListKeys = append([]string{"list_choice", "selector_version", "include_standard"}, customThreatListKeys[:]...)
 
 // Each selector declaration owns its version. An override cannot borrow a
 // different file's version to reinterpret an overlapping number.
 type threatListSelection struct {
 	custom           [len(customThreatListKeys)]string
 	source           string
+	standardSource   string
 	raw              string
 	version          int64
 	historicalMaster bool
@@ -114,6 +118,14 @@ func (selection *threatListSelection) record(relative string, document map[strin
 	for index, key := range customThreatListKeys {
 		if value, present := table[key].(string); present {
 			selection.custom[index] = value
+		}
+	}
+	// A later explicit false withdraws consent. An omitted setting must
+	// never transfer an earlier opt-in to a different selector declaration.
+	if enabled, present := table["include_standard"].(bool); present {
+		selection.standardSource = ""
+		if enabled {
+			selection.standardSource = relative
 		}
 	}
 	if raw, ok := table["list_choice"].(string); ok {
@@ -139,6 +151,15 @@ func validateThreatListDocument(relative string, document map[string]any) error 
 	}
 	raw, chosen := table["list_choice"]
 	value, versioned := table["selector_version"]
+	if option, present := table["include_standard"]; present {
+		enabled, ok := option.(bool)
+		if !ok {
+			return fmt.Errorf("%s network.blocklists.include_standard must be a TOML boolean", relative)
+		}
+		if enabled && (value != int64(ThreatListSelectorVersion) || raw != ThreatListCustom) {
+			return fmt.Errorf("%s include_standard = true requires selector_version = 2 and list_choice = \"2\" in the same [network.blocklists] table", relative)
+		}
+	}
 	if !chosen && !versioned {
 		return nil
 	}
@@ -178,6 +199,10 @@ func (selection threatListSelection) resolve(v *viper.Viper) error {
 			return fmt.Errorf("%s: %w", selection.source, err)
 		}
 	}
+	if selection.standardSource != "" && selection.standardSource != selection.source {
+		return fmt.Errorf("%s cannot inherit include_standard = true from another selector. Explicitly set include_standard in the overriding table", selection.source)
+	}
+	v.Set("network.blocklists.include_standard", selection.standardSource != "")
 	for index, key := range customThreatListKeys {
 		v.Set("network.blocklists."+key, selection.custom[index])
 	}

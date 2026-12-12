@@ -93,7 +93,15 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 		add("Threat lists", "Standard Data-Shield is selected. Activation or refresh can download the IPv4 list, verify mirror quorum and update product block sets.")
 	case ThreatListCustom:
 		lists := c.Network.Blocklists
-		if lists.CustomSHA256Sidecar == "" && lists.CustomSHA256Sidecar6 == "" {
+		if lists.IncludeStandard {
+			detail := fmt.Sprintf("Custom feeds and Standard Data-Shield IPv4 are selected. Each update requires Standard mirror quorum and verification of every selected custom feed. Custom IPv4 uses %s. Custom IPv6 uses %s.",
+				feedVerificationDescription(lists.CustomURL, lists.CustomSHA256Sidecar),
+				feedVerificationDescription(lists.CustomURL6, lists.CustomSHA256Sidecar6))
+			if c.Security.L2.LanMode {
+				detail += " LAN mode suppresses downloads and scheduled refresh for both sources."
+			}
+			add("Threat lists", detail)
+		} else if lists.CustomSHA256Sidecar == "" && lists.CustomSHA256Sidecar6 == "" {
 			add("Threat lists", "Custom feeds are selected. Each selected address family uses its configured HTTPS source and expected SHA-256 digest.")
 		} else {
 			add("Threat lists", fmt.Sprintf("Custom feeds are selected. IPv4 uses %s. IPv6 uses %s.",

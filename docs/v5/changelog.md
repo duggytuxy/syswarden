@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Custom feeds can now require the Standard Data-Shield IPv4 quorum with
+  `include_standard = true`. The updater records each contribution, verifies
+  the deduplicated union and preserves the previous selection on input
+  failure. Audit reports freshness per source. Existing choices and pins
+  remain unchanged. See [combined feeds](FEED_SOURCES.md#use-standard-ipv4-with-custom-feeds).
+  Refs #237.
 - Custom IPv4 and IPv6 feeds can opt into bounded HTTPS SHA-256 sidecars.
   Existing pins remain explicit. A dual-family refresh commits both verified
   snapshots together and preserves the previous pair on validation failure.

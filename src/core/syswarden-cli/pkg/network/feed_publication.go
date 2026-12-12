@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"syswarden-cli/pkg/system"
 	"time"
 )
@@ -109,31 +108,44 @@ func readAttestedFeedInDirectory(directory *os.Root, target feedFileTarget) ([]b
 	if err != nil {
 		return nil, feedProvenance{}, err
 	}
-	snapshotTarget, err := feedSnapshotTarget(target, metadata.SHA256)
+	content, err := readBoundFeedSnapshot(directory, target, metadata)
 	if err != nil {
 		return nil, feedProvenance{}, err
+	}
+	if metadata.CombinedIPv4 != nil {
+		if err := verifyCombinedContent(directory, target, metadata, content); err != nil {
+			return nil, feedProvenance{}, err
+		}
+	}
+	if err := verifyFeedDestination(directory, provenanceTarget(pointer), metadataIdentity, true); err != nil {
+		return nil, feedProvenance{}, fmt.Errorf("feed provenance changed while reading: %w", err)
+	}
+	return content, metadata, nil
+}
+
+func readBoundFeedSnapshot(directory *os.Root, target feedFileTarget, metadata feedProvenance) ([]byte, error) {
+	snapshotTarget, err := feedSnapshotTarget(target, metadata.SHA256)
+	if err != nil {
+		return nil, err
 	}
 	content, snapshotIdentity, err := readFeedFileSnapshotInDirectory(directory, snapshotTarget)
 	if err != nil {
 		// A missing provenance file means the optional feed was never committed.
 		// A provenance commit whose selected generation is missing is corruption,
 		// not an optional absence, and must remain visible to consumers.
-		return nil, feedProvenance{}, fmt.Errorf("read active feed snapshot: %v", err)
+		return nil, fmt.Errorf("read active feed snapshot: %v", err)
 	}
 	if err := trustedOwnerOnlyFeed(snapshotIdentity, "active feed snapshot"); err != nil {
-		return nil, feedProvenance{}, err
+		return nil, err
 	}
 	digest := sha256.Sum256(content)
 	if metadata.ByteSize != int64(len(content)) || metadata.SHA256 != hex.EncodeToString(digest[:]) {
-		return nil, feedProvenance{}, fmt.Errorf("feed provenance does not bind the active snapshot")
-	}
-	if err := verifyFeedDestination(directory, provenanceTarget(pointer), metadataIdentity, true); err != nil {
-		return nil, feedProvenance{}, fmt.Errorf("feed provenance changed while reading: %w", err)
+		return nil, fmt.Errorf("feed provenance does not bind the active snapshot")
 	}
 	if err := verifyFeedDestination(directory, snapshotTarget, snapshotIdentity, true); err != nil {
-		return nil, feedProvenance{}, fmt.Errorf("active feed snapshot changed while reading: %w", err)
+		return nil, fmt.Errorf("active feed snapshot changed while reading: %w", err)
 	}
-	return content, metadata, nil
+	return content, nil
 }
 
 func verifyCompatibilityFeedInDirectory(directory *os.Root, target feedFileTarget, content []byte) error {
@@ -191,6 +203,11 @@ func ensureFeedSnapshotInDirectory(directory *os.Root, target feedFileTarget, co
 		}
 		if identity.digest != digest || identity.info.Size() != int64(len(content)) {
 			return feedFileTarget{}, fmt.Errorf("existing feed snapshot content mismatch")
+		}
+		if system.IsGeneratedFeedArtifactName(snapshotTarget.name) {
+			if _, err := feedArtifactOrigin(directory, snapshotTarget, identity); err != nil {
+				return feedFileTarget{}, err
+			}
 		}
 		return snapshotTarget, nil
 	}
@@ -259,6 +276,7 @@ func cleanupFeedSnapshotsInDirectory(directory *os.Root, target feedFileTarget, 
 	}
 	prefix := feedSnapshotPrefix(target)
 	matched := 0
+	reserved := len(keepSet)
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), prefix) {
 			continue
@@ -278,25 +296,24 @@ func cleanupFeedSnapshotsInDirectory(directory *os.Root, target feedFileTarget, 
 		if err := trustedOwnerOnlyFeed(identity, "historical feed snapshot"); err != nil {
 			return err
 		}
-		if _, retained := keepSet[entry.Name()]; retained {
-			continue
-		}
+		_, retained := keepSet[entry.Name()]
 		if !system.IsGeneratedFeedArtifactName(entry.Name()) {
+			if !retained {
+				reserved++
+			}
 			continue
 		}
 		// A digest-shaped name alone does not authorize deletion. Older
 		// unmarked generations remain available for explicit private retention.
-		file, err := directory.OpenFile(entry.Name(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		owned, err := feedArtifactOrigin(directory, feedFileTarget{directory: target.directory, name: entry.Name()}, identity)
 		if err != nil {
-			return err
+			return fmt.Errorf("inspect historical feed origin: %w", err)
 		}
-		opened, statErr := file.Stat()
-		owned, originErr := system.HasGeneratedFeedArtifactOrigin(file, entry.Name(), identity.digest)
-		closeErr := file.Close()
-		if statErr != nil || originErr != nil || closeErr != nil || !sameFeedFileState(identity, opened, identity.digest) {
-			return errors.Join(fmt.Errorf("historical feed origin changed during inspection"), statErr, originErr, closeErr)
+		if retained {
+			continue
 		}
 		if !owned {
+			reserved++
 			continue
 		}
 		if err := verifyFeedDestination(directory, feedFileTarget{directory: target.directory, name: entry.Name()}, identity, true); err != nil {
@@ -305,6 +322,9 @@ func cleanupFeedSnapshotsInDirectory(directory *os.Root, target feedFileTarget, 
 		if err := directory.Remove(entry.Name()); err != nil {
 			return fmt.Errorf("remove historical feed snapshot: %w", err)
 		}
+	}
+	if reserved > maximumFeedSnapshotEntries {
+		return errors.New("retained feed snapshots leave insufficient space for this generation")
 	}
 	return syncFeedDirectory(directory)
 }
@@ -359,6 +379,7 @@ func stageAttestedFeedInDirectory(
 	metadata feedProvenance,
 	visibleIdentity feedFileIdentity,
 	visibleExists bool,
+	contributions ...[]byte,
 ) error {
 	if int64(len(content)) != metadata.ByteSize {
 		return fmt.Errorf("feed provenance byte count does not match candidate")
@@ -367,16 +388,42 @@ func stageAttestedFeedInDirectory(
 	if hex.EncodeToString(digest[:]) != metadata.SHA256 {
 		return fmt.Errorf("feed provenance digest does not match candidate")
 	}
-	currentDigest := ""
+	keep := metadata.snapshotDigests()
 	if _, current, err := readAttestedFeedInDirectory(directory, target); err == nil {
-		currentDigest = current.SHA256
+		keep = append(keep, current.snapshotDigests()...)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("validate active feed snapshot before publication: %w", err)
 	}
-	if _, err := ensureFeedSnapshotInDirectory(directory, target, content); err != nil {
+	// A previous attempt can leave a staged compatibility copy. Its matching
+	// snapshot proves ownership if this attempt also stops before commit.
+	if visibleExists {
+		keep = append(keep, hex.EncodeToString(visibleIdentity.digest[:]))
+	}
+	// Reserve all distinct names before writing. Otherwise a third refresh
+	// with three new digests could exceed the native inventory limit of eight.
+	if err := cleanupFeedSnapshotsInDirectory(directory, target, keep...); err != nil {
 		return err
 	}
-	if err := cleanupFeedSnapshotsInDirectory(directory, target, currentDigest, metadata.SHA256); err != nil {
+	if pair := metadata.CombinedIPv4; pair != nil {
+		if len(contributions) != 2 {
+			return errors.New("missing combined feed snapshots")
+		}
+		for i, part := range []feedProvenance{pair.Standard, pair.Custom} {
+			data := contributions[i]
+			if int64(len(data)) != part.ByteSize || fmt.Sprintf("%x", sha256.Sum256(data)) != part.SHA256 {
+				return errors.New("unbound source snapshot")
+			}
+			if _, err := ensureFeedSnapshotInDirectory(directory, target, data); err != nil {
+				return err
+			}
+		}
+		if err := verifyCombinedContent(directory, target, metadata, content); err != nil {
+			return err
+		}
+	} else if len(contributions) != 0 {
+		return errors.New("unexpected source snapshots")
+	}
+	if _, err := ensureFeedSnapshotInDirectory(directory, target, content); err != nil {
 		return err
 	}
 	if err := feedPublicationHook("snapshot-durable"); err != nil {
@@ -411,6 +458,23 @@ func lockFeedPublication(directory *os.Root, target feedFileTarget) (*os.File, e
 	return lock, nil
 }
 
+// A paired publication can replace both pointers, including during recovery.
+// Verify the old standalone IPv6 file even while the IPv4 anchor shadows it.
+func checkPairDestination(directory *os.Root, target feedFileTarget) error {
+	pointer := provenanceTarget(target)
+	id, exists, err := inspectFeedDestination(directory, pointer)
+	if err != nil || !exists {
+		return err
+	}
+	if err := trustedOwnerOnlyFeed(id, "paired provenance"); err != nil {
+		return err
+	}
+	if owned, err := feedArtifactOrigin(directory, pointer, id); err != nil || !owned {
+		return errors.Join(fmt.Errorf("unverified paired provenance %s was retained", pointer.name), err)
+	}
+	return nil
+}
+
 func finishPairedFeedCommit(directory *os.Root, base string) error {
 	v4 := feedFileTarget{directory: base, name: "syswarden_threatintel.ipv4"}
 	current, _, err := readProvenanceDocumentInDirectory(directory, v4)
@@ -425,6 +489,9 @@ func finishPairedFeedCommit(directory *os.Root, base string) error {
 	}
 	v6 := feedFileTarget{directory: base, name: "syswarden_threatintel.ipv6"}
 	for _, target := range []feedFileTarget{v4, v6} {
+		if err := checkPairDestination(directory, target); err != nil {
+			return err
+		}
 		if _, _, err := readAttestedFeedInDirectory(directory, target); err != nil {
 			return fmt.Errorf("verify committed feed pair: %w", err)
 		}
@@ -501,10 +568,13 @@ func publicFeedProvenanceStatus(metadata feedProvenance) (FeedProvenanceStatus, 
 	}, nil
 }
 
-// WriteFeedProvenanceAudit emits one bounded observation per managed threat
-// feed. It reports durable metadata only and never claims that kernel policy was
-// reloaded from the snapshot.
+// WriteFeedProvenanceAudit reports committed snapshots and their sources.
+// It cannot establish which generation is active in the kernel.
 func WriteFeedProvenanceAudit(writer io.Writer) {
+	writeFeedAudit(writer, readOfflineQualificationFeed)
+}
+
+func writeFeedAudit(writer io.Writer, read offlineQualificationFeedReader) {
 	if writer == nil {
 		return
 	}
@@ -512,7 +582,8 @@ func WriteFeedProvenanceAudit(writer io.Writer) {
 		"/etc/syswarden/lists/syswarden_threatintel.ipv4",
 		"/etc/syswarden/lists/syswarden_threatintel.ipv6",
 	} {
-		_, status, err := ReadAttestedFeedFile(path)
+		_, evidence, err := read(path)
+		status := evidence.status
 		if errors.Is(err, fs.ErrNotExist) {
 			_, _ = fmt.Fprintf(writer, "  [INFO] Threat feed %s has no active attested snapshot.\n", filepath.Base(path))
 			continue
@@ -541,5 +612,22 @@ func WriteFeedProvenanceAudit(writer io.Writer) {
 			status.RejectedCount,
 			status.LicenseIdentifier,
 		)
+		if pair := evidence.combinedIPv4; pair != nil {
+			writeContributorAudit(writer, "Standard", pair.Standard)
+			writeContributorAudit(writer, "Custom", pair.Custom)
+		}
 	}
+}
+
+// Use the same verified read for both sources. Endpoint paths, verification
+// tokens, checksum locations and individual digests remain private.
+func writeContributorAudit(writer io.Writer, role string, metadata feedProvenance) {
+	status, err := publicFeedProvenanceStatus(metadata)
+	if err != nil || status.AgeSeconds == nil {
+		_, _ = fmt.Fprintf(writer, "    [FAIL] %s IPv4 source freshness is unavailable.\n", role)
+		return
+	}
+	_, _ = fmt.Fprintf(writer,
+		"    [OBSERVED] %s IPv4 freshness=%s age_seconds=%d evidence=%s source_origin=%s retrieved_at=%s accepted=%d.\n",
+		role, status.Freshness, *status.AgeSeconds, status.EvidenceQuality, status.SourceOrigin, status.RetrievedAt, status.AcceptedCount)
 }

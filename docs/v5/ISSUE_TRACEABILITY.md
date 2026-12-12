@@ -25,7 +25,7 @@ issue. Final release IVV is tracked in
 | [#234](https://github.com/duggytuxy/syswarden/issues/234) | [V5 WP12] Deliver an accessible and responsive multi-node TUI | Open, acceptance pending |
 | [#235](https://github.com/duggytuxy/syswarden/issues/235) | [V5 WP13] Prepare reversible migration, release supply chain and operator docs | Open, acceptance pending |
 | [#236](https://github.com/duggytuxy/syswarden/issues/236) | [V5 WP14] Validate the exact candidate under IVV and publish the signed release | Open, acceptance pending |
-| [#237](https://github.com/duggytuxy/syswarden/issues/237) | [V5] Add custom IPv4 and IPv6 feeds alongside Data-Shield | Open, acceptance pending |
+| [#237](https://github.com/duggytuxy/syswarden/issues/237) | [V5] Add custom IPv4 and IPv6 feeds alongside Data-Shield | [Combined feeds](FEED_SOURCES.md#use-standard-ipv4-with-custom-feeds), implementation in review, IVV pending |
 | [#242](https://github.com/duggytuxy/syswarden/issues/242) | [V5 WP15] Expand attack detection and blocking coverage with PayloadsAllTheThings | Open, acceptance pending |
 | [#252](https://github.com/duggytuxy/syswarden/issues/252) | [V5 WP16] Completely remove AbuseIPDB reporting and integration | Open, acceptance pending |
 | [#255](https://github.com/duggytuxy/syswarden/issues/255) | [V5 WP17] Redesign real-time L2-L7 alerts and align them with the new TUI | Open, acceptance pending |

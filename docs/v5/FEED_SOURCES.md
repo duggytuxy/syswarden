@@ -12,7 +12,7 @@ existing schema during a reviewed module edit.
 | `list_choice` | Selection | Source |
 | --- | --- | --- |
 | `"1"` | Standard Data-Shield | Maintainer-curated IPv4 list, verified through independent mirror quorum and canonical address validation. |
-| `"2"` | Custom feeds | Choose an HTTPS feed and a SHA-256 pin or sidecar for IPv4, IPv6, or both. |
+| `"2"` | Custom feeds | Choose one verified HTTPS feed per family and optionally include Standard IPv4. |
 | `"3"` | No lists | Selects zero remote threat lists. Existing owned feed state can require reconciliation on activation. |
 
 The following TOML selects Standard Data-Shield.
@@ -76,9 +76,67 @@ Run `sudo syswarden config validate` and `sudo syswarden config preview`.
 The preview describes the modes without displaying URLs or digests. Review
 `sudo syswarden config activate` and follow the printed approval command.
 
+## Use Standard IPv4 with Custom feeds
+
+The three choices keep their existing numbers. Custom alone remains the
+default behavior for choice `"2"`. To **require both** Standard Data-Shield
+IPv4 and your own feeds, use the following table in a v5 module. Replace
+the example URLs with your reviewed endpoints.
+
+```toml
+[network.blocklists]
+selector_version = 2
+list_choice = "2"
+include_standard = true
+custom_url = "https://feeds.example/deny4.txt"
+custom_sha256_sidecar = "auto"
+custom_url_ipv6 = "https://feeds.example/deny6.txt"
+custom_sha256_sidecar_ipv6 = "auto"
+```
+
+- Keep the selector version, choice and opt-in in the same table. A later
+  selector declaration must explicitly renew the opt-in or set
+  `include_standard = false`. Use the validation and activation steps above.
+  The preview should show Custom and the required Standard IPv4 quorum.
+- Either Custom family can be omitted. For Custom IPv6 alone, remove the
+  Custom IPv4 URL and verification setting. Clear inherited fields with
+  empty strings. Standard still supplies IPv4. For Custom IPv4 alone, no
+  IPv6 list is inferred. An opt-in without any Custom source is invalid.
+- When migrating, keep historical numbers and pins until v5 has migrated
+  the configuration. Validate the migrated Custom selection first. Enable
+  combined mode only in modular TOML after retiring older readers. Flat
+  configuration cannot express this opt-in. The retired Critical list and
+  historical OSINT supplements remain unavailable.
+
+Standard requires at least two independent mirror origins to agree on the
+canonical IPv4 list. A CDN alias and its upstream count once. Each source
+must pass its own size and replacement checks before the publisher combines
+the current entries. Exact duplicate prefixes appear once in the effective
+list. For example, if both sources contain one address and Custom withdraws
+it, Standard still contributes that address. An independent manual entry or
+a broader matching prefix can also continue to block it.
+
+## Changing or disabling a source
+
+To keep only Custom, set `include_standard = false`. To keep only Standard,
+select `"1"` and explicitly turn the opt-in off. To stop using both, select
+`"3"` and turn the opt-in off. For each change, keep `selector_version = 2`,
+review the preview and activate the intended configuration. A change of
+source requires a matching verified publication. An old union cannot stand
+in for either source, even if its contents happen to match.
+
+The updater rebuilds each list from the accepted inputs. It never subtracts
+one input from another. A removed URL or a deleted file on the publisher's
+server is a refresh failure, not a request to disable protection. Configure
+withdrawal on the host. A firewall update retires only verified, owned
+artifacts of deselected families after applying the policy. Manually edited
+files or ambiguous ownership can require operator review. On HA systems,
+configure and check each peer separately. `ha-sync` exchanges local blocklist
+entries. It does not replicate managed snapshots or their source evidence.
+
 ## Refresh, consistency and recovery
 
-The scheduled job runs `syswarden update-feeds` only after a completed
+The hourly job runs `syswarden update-feeds` only after a completed
 activation of the approved configuration. It checks each sidecar once before
 the downloads and once more after validating all selected feeds. The feed
 request has at most three attempts and a 16 MiB response limit. Requests have
@@ -102,9 +160,23 @@ requires existing attested snapshots bound to the selected sources and
 verification method. It never fetches a sidecar. A previous pin or a
 different checksum endpoint cannot authorize a replacement.
 
-Standard and Custom remain separate selections. Selecting a different family
-or No lists retires only verified, owned feed data after the firewall policy
-is applied. Locally modified files require review.
+For a manual check, run the following commands separately and check the
+exit status of the first command even if the previous policy still works.
+
+```sh
+sudo syswarden update-feeds
+sudo syswarden audit
+```
+
+For a combined IPv4 publication, look for `standard-plus-custom` and the
+separate Standard and Custom observations. Compare their retrieval times,
+accepted counts and verification methods. The aggregate uses the older
+retrieval time. After two hours a current observation reports `expired`.
+Age is a warning, not a per-address deletion timer. An unavailable source,
+lost quorum or failed checksum cannot silently publish a reduced selection.
+The update reports failure and may reapply the previous verified data for
+the same selection. Investigate the publisher and retry. The audit describes
+the committed files. Check the actual firewall separately after any error.
 
 ## Existing configurations
 
