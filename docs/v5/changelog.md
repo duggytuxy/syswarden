@@ -245,9 +245,11 @@ the published stable version or grant migration or merge approval.
 - Offer Standard Data-Shield, pinned Custom feeds and No lists. Fresh
   installations select No lists. Retire the paid Critical list and require
   an explicit replacement for its historical selection before refresh.
-- Build and validate the local candidate with Go 1.26.11 and the dependencies
-  merged in [#476](https://github.com/duggytuxy/syswarden/pull/476). The
-  file-origin tests from [#477](https://github.com/duggytuxy/syswarden/pull/477)
+- Build the local candidate with [Go 1.26.12](../technical/GO_RELEASE_TOOLCHAIN.md),
+  replacing Go 1.26.11 from [#476](https://github.com/duggytuxy/syswarden/pull/476).
+  Update the CLI to `golang.org/x/crypto` v0.60.0 and Core's indirect
+  `golang.org/x/net` dependency to v0.64.0. Refs #494.
+- The file-origin tests from [#477](https://github.com/duggytuxy/syswarden/pull/477)
   cover refusal of unsafe snapshot directories.
 - Check an interrupted removal marker against its expected content before
   repairing restrictive file permissions. Preserve changed files for review.

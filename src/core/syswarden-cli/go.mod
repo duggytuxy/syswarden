@@ -1,6 +1,6 @@
 module syswarden-cli
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/gdamore/tcell/v2 v2.13.10
@@ -10,7 +10,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 )

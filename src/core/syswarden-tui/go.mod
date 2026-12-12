@@ -1,6 +1,6 @@
 module syswarden-tui
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/gdamore/tcell/v2 v2.13.10

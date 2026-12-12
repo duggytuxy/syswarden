@@ -1,6 +1,6 @@
 module syswarden-gosecscan
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/securego/gosec/v2 v2.30.0

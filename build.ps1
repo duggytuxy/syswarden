@@ -478,8 +478,8 @@ try {
     $env:GOTMPDIR = $GoTemporaryDirectory
 
     $GoVersion = (& go env GOVERSION 2>&1 | Out-String).Trim()
-    if (($LASTEXITCODE -ne 0) -or ($GoVersion -ne 'go1.26.11')) {
-        throw 'Native release builds require exactly Go 1.26.11.'
+    if (($LASTEXITCODE -ne 0) -or ($GoVersion -ne 'go1.26.12')) {
+        throw 'Native release builds require exactly Go 1.26.12.'
     }
 
     foreach ($Component in $Components) {
