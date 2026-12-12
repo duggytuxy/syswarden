@@ -387,17 +387,7 @@ func prepareNetworkIntelligenceForInstall() error {
 	}
 	if system.OfflineQualificationOperation() {
 		fmt.Println("[SYSwarden] Attesting existing Network Intelligence feeds without network access...")
-		if err := attestOfflineQualificationFeedsForInstall(
-			selection.CustomURL,
-			selection.CustomURLIPv6,
-			selection.CustomHash,
-			selection.CustomHashIPv6,
-			selection.ListChoice,
-			config.GlobalConfig.GeoCodes,
-			config.GlobalConfig.GeoAllowed,
-			config.GlobalConfig.LANMode,
-			config.GlobalConfig.OSINTEnabled,
-		); err != nil {
+		if err := attestOfflineQualificationFeedsForInstall(selection, config.GlobalConfig.GeoCodes, config.GlobalConfig.GeoAllowed); err != nil {
 			return installStageError("offline last-known-good feed attestation failed", err)
 		}
 		return nil
@@ -406,20 +396,8 @@ func prepareNetworkIntelligenceForInstall() error {
 	// A provider homepage HEAD probe does not attest an actual feed.
 	// Phase 2: Network Intelligence
 	fmt.Println("[SYSwarden] Starting Network Intelligence Downloader...")
-	if err := downloadFeedsForInstall(
-		selection.CustomURL,
-		selection.CustomURLIPv6,
-		selection.CustomHash,
-		selection.CustomHashIPv6,
-		selection.ListChoice,
-		config.GlobalConfig.GeoCodes,
-		config.GlobalConfig.ASNList,
-		config.GlobalConfig.GeoAllowed,
-		config.GlobalConfig.ASNAllowed,
-		config.GlobalConfig.LANMode,
-		config.GlobalConfig.UseSpamhaus,
-		config.GlobalConfig.OSINTEnabled,
-	); err != nil {
+	if err := downloadFeedsForInstall(selection, config.GlobalConfig.GeoCodes, config.GlobalConfig.ASNList,
+		config.GlobalConfig.GeoAllowed, config.GlobalConfig.ASNAllowed, config.GlobalConfig.UseSpamhaus); err != nil {
 		return installStageError("failed to download threat intelligence feeds", err)
 	}
 	return nil

@@ -132,14 +132,16 @@ type wireGuardConfig struct {
 }
 
 type blocklistsConfig struct {
-	SelectorVersion int    `mapstructure:"selector_version"`
-	OSINTEnabled    bool   `mapstructure:"osint_enabled"`
-	ListChoice      string `mapstructure:"list_choice"`
-	CustomURL       string `mapstructure:"custom_url"`
-	CustomURL6      string `mapstructure:"custom_url_ipv6"`
-	CustomHash      string `mapstructure:"custom_hash"`
-	CustomHash6     string `mapstructure:"custom_hash_ipv6"`
-	UseSpamhaus     bool   `mapstructure:"use_spamhaus"`
+	SelectorVersion      int    `mapstructure:"selector_version"`
+	OSINTEnabled         bool   `mapstructure:"osint_enabled"`
+	ListChoice           string `mapstructure:"list_choice"`
+	CustomURL            string `mapstructure:"custom_url"`
+	CustomURL6           string `mapstructure:"custom_url_ipv6"`
+	CustomHash           string `mapstructure:"custom_hash"`
+	CustomHash6          string `mapstructure:"custom_hash_ipv6"`
+	CustomSHA256Sidecar  string `mapstructure:"custom_sha256_sidecar"`
+	CustomSHA256Sidecar6 string `mapstructure:"custom_sha256_sidecar_ipv6"`
+	UseSpamhaus          bool   `mapstructure:"use_spamhaus"`
 }
 
 type securityConfig struct {
@@ -690,9 +692,6 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 	if value.Network.WireGuard.Enabled && value.Core.FirewallBackend != "nftables" {
 		return fmt.Errorf("network.wireguard.enabled requires core.firewall_backend=nftables")
 	}
-	if err := validateSelectedThreatSource(value.Network.Blocklists.ListChoice, value.Network.Blocklists.CustomURL, value.Network.Blocklists.CustomURL6); err != nil {
-		return err
-	}
 	switch value.Network.Blocklists.ListChoice {
 	case "", ThreatListStandard, ThreatListCustom, ThreatListNone:
 	default:
@@ -708,12 +707,8 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 			return fmt.Errorf("invalid custom blocklist SHA-256")
 		}
 	}
-	if value.Network.Blocklists.ListChoice == ThreatListCustom && value.Network.Blocklists.CustomURL == "" && value.Network.Blocklists.CustomURL6 == "" {
-		return fmt.Errorf("network.blocklists.list_choice=2 requires at least one custom HTTPS URL")
-	}
-	if (value.Network.Blocklists.CustomURL == "") != (value.Network.Blocklists.CustomHash == "") ||
-		(value.Network.Blocklists.CustomURL6 == "") != (value.Network.Blocklists.CustomHash6 == "") {
-		return fmt.Errorf("network.blocklists custom HTTPS URLs and SHA-256 values must be configured in matching pairs")
+	if err := validateBlocklistSources(value.Network.Blocklists); err != nil {
+		return err
 	}
 	seenPorts := make(map[string]struct{}, len(value.Security.Honeyports))
 	for _, port := range value.Security.Honeyports {

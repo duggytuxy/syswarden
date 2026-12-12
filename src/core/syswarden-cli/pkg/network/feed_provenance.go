@@ -11,11 +11,14 @@ import (
 	"io/fs"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
 )
+
+var canonicalProvenanceKey = regexp.MustCompile("^[a-z0-9_]+$")
 
 const (
 	feedProvenanceSchemaVersion    = "syswarden.feed-provenance.v1"
@@ -26,6 +29,7 @@ const (
 	maximumFeedClockSkew           = 5 * time.Minute
 	feedLicenseNotAttested         = "not-attested"
 	feedEvidenceSourceValidated    = "source-validated"
+	feedEvidenceSidecar            = "https-sha256-sidecar"
 	feedEvidencePinnedDigest       = "operator-pinned-sha256"
 	feedEvidenceOriginQuorum       = "https-origin-quorum"
 	feedEvidenceIntersection       = "https-origin-intersection"
@@ -44,6 +48,7 @@ const (
 )
 
 type feedProvenance struct {
+	PairedIPv6          *feedProvenance    `json:"paired_ipv6,omitempty"`
 	SchemaVersion       string             `json:"schema_version"`
 	FeedName            string             `json:"feed_name"`
 	SourceURL           string             `json:"source_url"`
@@ -233,7 +238,7 @@ func validateFeedProvenance(metadata feedProvenance, target feedFileTarget) erro
 		seenIdentities[identities[index]] = struct{}{}
 	}
 	switch metadata.EvidenceQuality {
-	case feedEvidenceSourceValidated, feedEvidencePinnedDigest, feedEvidenceOriginQuorum, feedEvidenceIntersection,
+	case feedEvidenceSourceValidated, feedEvidencePinnedDigest, feedEvidenceSidecar, feedEvidenceOriginQuorum, feedEvidenceIntersection,
 		feedEvidenceAuthenticatedUnion, feedEvidenceRestrictedHTTPS:
 		retrievedAt, err := time.Parse(time.RFC3339, metadata.RetrievedAt)
 		if err != nil {
@@ -277,10 +282,21 @@ func validateFeedProvenance(metadata feedProvenance, target feedFileTarget) erro
 	if metadata.SHA256 != metadata.LastKnownGoodSHA256 {
 		return fmt.Errorf("feed provenance is not bound to its last-known-good digest")
 	}
+	if peer := metadata.PairedIPv6; peer != nil {
+		if target.name != "syswarden_threatintel.ipv4" || peer.PairedIPv6 != nil {
+			return errors.New("invalid paired feed provenance")
+		}
+		if err := validateFeedProvenance(*peer, feedFileTarget{directory: target.directory, name: "syswarden_threatintel.ipv6"}); err != nil {
+			return fmt.Errorf("invalid paired IPv6 provenance: %w", err)
+		}
+	}
+	if metadata.EvidenceQuality == feedEvidenceSidecar && metadata.AuthoritySHA256 == "" {
+		return errors.New("sidecar provenance requires a raw SHA-256 digest")
+	}
 	if metadata.AuthoritySHA256 != "" {
 		if metadata.AuthoritySHA256 != strings.ToLower(metadata.AuthoritySHA256) ||
 			!approvedSHA256.MatchString(metadata.AuthoritySHA256) ||
-			metadata.EvidenceQuality != feedEvidencePinnedDigest || len(sources) != 1 {
+			(metadata.EvidenceQuality != feedEvidencePinnedDigest && metadata.EvidenceQuality != feedEvidenceSidecar) || len(sources) != 1 {
 			return fmt.Errorf("feed provenance authority digest is invalid")
 		}
 	}
@@ -349,12 +365,38 @@ func rejectDuplicateJSONNames(decoder *json.Decoder) error {
 	return nil
 }
 
+// DisallowUnknownFields alone accepts case aliases and null values, either
+// of which can silently erase the IPv6 half of a committed pair.
+func validateProvenanceKeys(content []byte, allowPeer bool) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(content, &fields); err != nil {
+		return err
+	}
+	for key, value := range fields {
+		if !canonicalProvenanceKey.MatchString(key) || bytes.Equal(value, []byte("null")) {
+			return errors.New("feed provenance field is not canonical")
+		}
+		if key == "paired_ipv6" {
+			if !allowPeer {
+				return errors.New("unexpected paired feed provenance")
+			}
+			if err := validateProvenanceKeys(value, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func decodeFeedProvenance(content []byte, target feedFileTarget) (feedProvenance, error) {
 	if len(content) == 0 || len(content) > maximumFeedProvenanceBytes {
 		return feedProvenance{}, fmt.Errorf("feed provenance size is invalid")
 	}
 	duplicateDecoder := json.NewDecoder(bytes.NewReader(content))
 	if err := rejectDuplicateJSONNames(duplicateDecoder); err != nil {
+		return feedProvenance{}, err
+	}
+	if err := validateProvenanceKeys(content, target.name == "syswarden_threatintel.ipv4"); err != nil {
 		return feedProvenance{}, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(content))
@@ -384,7 +426,7 @@ func publishFeedProvenance(target feedFileTarget, suffix string, metadata feedPr
 		return err
 	}
 	defer func() { _ = directory.Close() }()
-	lockFile, err := lockFeedDirectory(directory)
+	lockFile, err := lockFeedPublication(directory, target)
 	if err != nil {
 		return err
 	}
@@ -452,7 +494,7 @@ func markFeedProvenanceState(target feedFileTarget, suffix string, state feedFre
 		return err
 	}
 	defer func() { _ = directory.Close() }()
-	lockFile, err := lockFeedDirectory(directory)
+	lockFile, err := lockFeedPublication(directory, target)
 	if err != nil {
 		return err
 	}

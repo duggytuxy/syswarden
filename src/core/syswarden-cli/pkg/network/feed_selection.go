@@ -11,11 +11,13 @@ import (
 // ThreatIntelSelection binds runtime consumption to the configured authorities,
 // independently of whether the hourly updater has run since a TOML change.
 type ThreatIntelSelection struct {
-	ListChoice     string
-	CustomURL      string
-	CustomURLIPv6  string
-	CustomHash     string
-	CustomHashIPv6 string
+	ListChoice              string
+	CustomURL               string
+	CustomURLIPv6           string
+	CustomHash              string
+	CustomHashIPv6          string
+	CustomSHA256Sidecar     string
+	CustomSHA256SidecarIPv6 string
 	// OSINTEnabled is decoded for historical configuration compatibility only.
 	// It cannot authorize a retired source for managed lists.
 	OSINTEnabled bool
@@ -34,13 +36,29 @@ func ConfiguredThreatIntelSelection() (ThreatIntelSelection, error) {
 	}
 	selection := ThreatIntelSelection{
 		ListChoice: c.ListChoice, CustomURL: c.CustomURL, CustomURLIPv6: c.CustomURLIPv6,
+		CustomSHA256Sidecar: c.CustomSHA256Sidecar, CustomSHA256SidecarIPv6: c.CustomSHA256SidecarIPv6,
 		CustomHash: c.CustomHash, CustomHashIPv6: c.CustomHashIPv6, LANMode: c.LANMode, OSINTEnabled: c.OSINTEnabled,
 	}
 	return selection, selection.validate()
 }
 
 func (s ThreatIntelSelection) validate() error {
-	return validateThreatListSelection(s.ListChoice, s.CustomURL, s.CustomURLIPv6, s.CustomHash, s.CustomHashIPv6)
+	switch s.ListChoice {
+	case config.ThreatListStandard, config.ThreatListNone:
+		return nil
+	case config.ThreatListCustom:
+	default:
+		return errors.New("a validated threat-list selection is required")
+	}
+	if s.CustomURL == "" && s.CustomURLIPv6 == "" {
+		return errors.New("custom blocklists require an HTTPS URL and SHA-256 verification")
+	}
+	for _, family := range []int{4, 6} {
+		if err := s.customSource(family).validate(); err != nil {
+			return fmt.Errorf("custom IPv%d blocklist: %w", family, err)
+		}
+	}
+	return nil
 }
 
 // ReadSelectedThreatIntelFeed validates the bytes and their source identity in
@@ -76,7 +94,7 @@ func readSelectedThreatIntelFeedWith(path string, selection ThreatIntelSelection
 	if err != nil {
 		return nil, evidence.status, err
 	}
-	if err := validateThreatIntelEvidenceForSelection(evidence, selection.ListChoice, family, selection.CustomURL, selection.CustomURLIPv6, selection.CustomHash, selection.CustomHashIPv6, selection.OSINTEnabled); err != nil {
+	if err := selection.validateEvidence(evidence, family); err != nil {
 		return nil, evidence.status, err
 	}
 	return content, evidence.status, nil

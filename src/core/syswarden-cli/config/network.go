@@ -21,7 +21,10 @@ type BlocklistsConfig struct {
 	CustomURL6      string `mapstructure:"custom_url_ipv6" validate:"https_url_optional"`
 	CustomHash      string `mapstructure:"custom_hash" validate:"sha256_optional"`
 	CustomHash6     string `mapstructure:"custom_hash_ipv6" validate:"sha256_optional"`
-	UseSpamhaus     bool   `mapstructure:"use_spamhaus"`
+	// Keep the activation digest of existing pin-only policies stable.
+	CustomSHA256Sidecar  string `mapstructure:"custom_sha256_sidecar" json:",omitempty"`
+	CustomSHA256Sidecar6 string `mapstructure:"custom_sha256_sidecar_ipv6" json:",omitempty"`
+	UseSpamhaus          bool   `mapstructure:"use_spamhaus"`
 }
 
 type GeoConfig struct {

@@ -86,8 +86,26 @@ func readProvenanceDocumentInDirectory(directory *os.Root, target feedFileTarget
 	return metadata, identity, nil
 }
 
+// A single rename of the IPv4 provenance file commits both generations.
+// The paired record remains authoritative until the standalone IPv6 pointer
+// is durable. A restart can therefore observe only the old or the new pair.
+func activeFeedProvenance(directory *os.Root, target feedFileTarget) (feedProvenance, feedFileIdentity, feedFileTarget, error) {
+	if target.name == "syswarden_threatintel.ipv6" {
+		anchor := feedFileTarget{directory: target.directory, name: "syswarden_threatintel.ipv4"}
+		pair, identity, err := readProvenanceDocumentInDirectory(directory, anchor)
+		if err == nil && pair.PairedIPv6 != nil {
+			return *pair.PairedIPv6, identity, anchor, nil
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return feedProvenance{}, feedFileIdentity{}, target, fmt.Errorf("read paired publication: %w", err)
+		}
+	}
+	metadata, identity, err := readProvenanceDocumentInDirectory(directory, target)
+	return metadata, identity, target, err
+}
+
 func readAttestedFeedInDirectory(directory *os.Root, target feedFileTarget) ([]byte, feedProvenance, error) {
-	metadata, metadataIdentity, err := readProvenanceDocumentInDirectory(directory, target)
+	metadata, metadataIdentity, pointer, err := activeFeedProvenance(directory, target)
 	if err != nil {
 		return nil, feedProvenance{}, err
 	}
@@ -109,7 +127,7 @@ func readAttestedFeedInDirectory(directory *os.Root, target feedFileTarget) ([]b
 	if metadata.ByteSize != int64(len(content)) || metadata.SHA256 != hex.EncodeToString(digest[:]) {
 		return nil, feedProvenance{}, fmt.Errorf("feed provenance does not bind the active snapshot")
 	}
-	if err := verifyFeedDestination(directory, provenanceTarget(target), metadataIdentity, true); err != nil {
+	if err := verifyFeedDestination(directory, provenanceTarget(pointer), metadataIdentity, true); err != nil {
 		return nil, feedProvenance{}, fmt.Errorf("feed provenance changed while reading: %w", err)
 	}
 	if err := verifyFeedDestination(directory, snapshotTarget, snapshotIdentity, true); err != nil {
@@ -190,6 +208,29 @@ func ensureFeedSnapshotInDirectory(directory *os.Root, target feedFileTarget, co
 		return feedFileTarget{}, fmt.Errorf("published feed snapshot content mismatch")
 	}
 	return snapshotTarget, nil
+}
+
+// A generated compatibility file may have reached disk just before the
+// paired commit. Neither its name nor a digest match grants removal rights.
+func verifyStagedFeedSnapshot(directory *os.Root, target feedFileTarget, visible feedFileIdentity) error {
+	snapshot, err := feedSnapshotTarget(target, hex.EncodeToString(visible.digest[:]))
+	if err != nil {
+		return err
+	}
+	id, exists, err := inspectFeedDestination(directory, snapshot)
+	if err != nil {
+		return err
+	}
+	if !exists || id.digest != visible.digest || id.info.Size() != visible.info.Size() {
+		return errors.New("no matching staged snapshot")
+	}
+	if err := trustedOwnerOnlyFeed(id, "staged feed snapshot"); err != nil {
+		return err
+	}
+	if owned, err := feedArtifactOrigin(directory, snapshot, id); err != nil || !owned {
+		return errors.Join(errors.New("staged snapshot lacks verified writer origin"), err)
+	}
+	return verifyFeedDestination(directory, snapshot, id, true)
 }
 
 func cleanupFeedSnapshotsInDirectory(directory *os.Root, target feedFileTarget, keep ...string) error {
@@ -302,6 +343,23 @@ func publishAttestedFeedInDirectory(
 	visibleIdentity feedFileIdentity,
 	visibleExists bool,
 ) error {
+	if err := stageAttestedFeedInDirectory(directory, target, content, metadata, visibleIdentity, visibleExists); err != nil {
+		return err
+	}
+	if err := writeProvenanceCommitInDirectory(directory, target, metadata); err != nil {
+		return fmt.Errorf("commit feed provenance: %w", err)
+	}
+	return nil
+}
+
+func stageAttestedFeedInDirectory(
+	directory *os.Root,
+	target feedFileTarget,
+	content []byte,
+	metadata feedProvenance,
+	visibleIdentity feedFileIdentity,
+	visibleExists bool,
+) error {
 	if int64(len(content)) != metadata.ByteSize {
 		return fmt.Errorf("feed provenance byte count does not match candidate")
 	}
@@ -334,10 +392,51 @@ func publishAttestedFeedInDirectory(
 	if err := feedPublicationHook("compatibility-durable"); err != nil {
 		return err
 	}
-	if err := writeProvenanceCommitInDirectory(directory, target, metadata); err != nil {
-		return fmt.Errorf("commit feed provenance: %w", err)
-	}
 	return nil
+}
+
+// Before a later writer replaces either pointer or retires a family, finish
+// any interrupted paired commit while holding the same exclusive lock.
+func lockFeedPublication(directory *os.Root, target feedFileTarget) (*os.File, error) {
+	lock, err := lockFeedDirectory(directory)
+	if err != nil {
+		return nil, err
+	}
+	if target.name == "syswarden_threatintel.ipv4" || target.name == "syswarden_threatintel.ipv6" {
+		if err := finishPairedFeedCommit(directory, target.directory); err != nil {
+			unlockFeedDirectory(lock)
+			return nil, err
+		}
+	}
+	return lock, nil
+}
+
+func finishPairedFeedCommit(directory *os.Root, base string) error {
+	v4 := feedFileTarget{directory: base, name: "syswarden_threatintel.ipv4"}
+	current, _, err := readProvenanceDocumentInDirectory(directory, v4)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.PairedIPv6 == nil {
+		return nil
+	}
+	v6 := feedFileTarget{directory: base, name: "syswarden_threatintel.ipv6"}
+	for _, target := range []feedFileTarget{v4, v6} {
+		if _, _, err := readAttestedFeedInDirectory(directory, target); err != nil {
+			return fmt.Errorf("verify committed feed pair: %w", err)
+		}
+	}
+	if err := writeProvenanceCommitInDirectory(directory, v6, *current.PairedIPv6); err != nil {
+		return err
+	}
+	if err := feedPublicationHook("pair-ipv6-durable"); err != nil {
+		return err
+	}
+	current.PairedIPv6 = nil
+	return writeProvenanceCommitInDirectory(directory, v4, current)
 }
 
 // ReadAttestedFeedFile returns only bytes selected by an owner-only, strict

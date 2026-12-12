@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"syswarden-cli/config"
+	"syswarden-cli/pkg/network"
 )
 
 type unexpectedInstallProbe struct{ t *testing.T }
@@ -145,18 +146,14 @@ func TestOfflineQualificationInstallAttestsFeedsWithoutNetworkCalls(t *testing.T
 	t.Setenv("SYSWARDEN_PKG_INSTALL", "1")
 	loadNoListsInstallFixture(t)
 	config.GlobalConfig.GeoCodes, config.GlobalConfig.GeoAllowed = "be", "fr"
-	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error {
+	downloadFeedsForInstall = func(network.ThreatIntelSelection, string, string, string, string, bool) error {
 		t.Fatal("offline qualification invoked the feed downloader")
 		return nil
 	}
 	attestCalls := 0
-	attestOfflineQualificationFeedsForInstall = func(
-		mirrorURL, customURLIPv6, customHash, customHashIPv6, listChoice, geoCodes, geoAllowed string,
-		lanMode, osintEnabled bool,
-	) error {
+	attestOfflineQualificationFeedsForInstall = func(selection network.ThreatIntelSelection, geoCodes, geoAllowed string) error {
 		attestCalls++
-		if mirrorURL != "" || customURLIPv6 != "" || customHash != "" ||
-			customHashIPv6 != "" || listChoice != "3" || geoCodes != "be" || geoAllowed != "fr" || lanMode {
+		if selection != (network.ThreatIntelSelection{ListChoice: "3", OSINTEnabled: config.GlobalConfig.OSINTEnabled}) || geoCodes != "be" || geoAllowed != "fr" {
 			return fmt.Errorf("unexpected offline feed selection")
 		}
 		return nil
@@ -184,14 +181,14 @@ func TestOrdinaryPackageInstallDownloadsFeedsWithoutHomepageProbe(t *testing.T) 
 	t.Setenv("SYSWARDEN_PKG_INSTALL", "1")
 	loadNoListsInstallFixture(t)
 	downloadCalls := 0
-	downloadFeedsForInstall = func(mirror string, _ string, _ string, _ string, choice string, _ string, _ string, _ string, _ string, _ bool, _ bool, _ bool) error {
+	downloadFeedsForInstall = func(selection network.ThreatIntelSelection, _, _, _, _ string, _ bool) error {
 		downloadCalls++
-		if mirror != "" || choice != "3" {
-			t.Fatalf("feed selection changed: mirror=%q choice=%q", mirror, choice)
+		if selection.CustomURL != "" || selection.ListChoice != "3" {
+			t.Fatal("feed selection changed")
 		}
 		return nil
 	}
-	attestOfflineQualificationFeedsForInstall = func(string, string, string, string, string, string, string, bool, bool) error {
+	attestOfflineQualificationFeedsForInstall = func(network.ThreatIntelSelection, string, string) error {
 		t.Fatal("ordinary package install entered the offline qualification path")
 		return nil
 	}
@@ -202,7 +199,7 @@ func TestOrdinaryPackageInstallDownloadsFeedsWithoutHomepageProbe(t *testing.T) 
 	if downloadCalls != 1 {
 		t.Fatalf("ordinary path downloads=%d, want 1", downloadCalls)
 	}
-	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error {
+	downloadFeedsForInstall = func(network.ThreatIntelSelection, string, string, string, string, bool) error {
 		return errors.New("feed mirror quorum unavailable")
 	}
 	if err := prepareNetworkIntelligenceForInstall(); err == nil || !strings.Contains(err.Error(), "feed mirror quorum unavailable") {
@@ -286,11 +283,11 @@ func TestRetiredCriticalLoadStopsInstallAndRefreshBeforeFeedMutation(t *testing.
 	t.Cleanup(func() {
 		downloadFeedsForInstall, attestOfflineQualificationFeedsForInstall = previousDownload, previousAttest
 	})
-	downloadFeedsForInstall = func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error {
+	downloadFeedsForInstall = func(network.ThreatIntelSelection, string, string, string, string, bool) error {
 		t.Fatal("invalid load reached the online downloader")
 		return nil
 	}
-	attestOfflineQualificationFeedsForInstall = func(string, string, string, string, string, string, string, bool, bool) error {
+	attestOfflineQualificationFeedsForInstall = func(network.ThreatIntelSelection, string, string) error {
 		t.Fatal("invalid load reached offline cache handling")
 		return nil
 	}

@@ -34,6 +34,8 @@ type Config struct {
 	CustomURLIPv6              string
 	CustomHash                 string
 	CustomHashIPv6             string
+	CustomSHA256Sidecar        string
+	CustomSHA256SidecarIPv6    string
 	EnableGeo                  bool
 	GeoCodes                   string
 	GeoAllowed                 string

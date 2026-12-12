@@ -659,17 +659,3 @@ func hasDuplicateStrings(values []string) bool {
 	}
 	return false
 }
-
-func validateBlocklistSources(blocklists BlocklistsConfig) error {
-	if err := validateSelectedThreatSource(blocklists.ListChoice, blocklists.CustomURL, blocklists.CustomURL6); err != nil {
-		return err
-	}
-	if blocklists.ListChoice == ThreatListCustom && blocklists.CustomURL == "" && blocklists.CustomURL6 == "" {
-		return fmt.Errorf("network.blocklists.list_choice=2 requires at least one custom HTTPS URL")
-	}
-	if (blocklists.CustomURL == "") != (blocklists.CustomHash == "") ||
-		(blocklists.CustomURL6 == "") != (blocklists.CustomHash6 == "") {
-		return fmt.Errorf("network.blocklists custom HTTPS URLs and SHA-256 values must be configured in matching pairs")
-	}
-	return nil
-}

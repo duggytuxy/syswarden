@@ -12,7 +12,7 @@ existing schema during a reviewed module edit.
 | `list_choice` | Selection | Source |
 | --- | --- | --- |
 | `"1"` | Standard Data-Shield | Maintainer-curated IPv4 list, verified through independent mirror quorum and canonical address validation. |
-| `"2"` | Custom feeds | Supply an HTTPS URL and its expected SHA-256 digest for IPv4, IPv6, or both. |
+| `"2"` | Custom feeds | Choose an HTTPS feed and a SHA-256 pin or sidecar for IPv4, IPv6, or both. |
 | `"3"` | No lists | Selects zero remote threat lists. Existing owned feed state can require reconciliation on activation. |
 
 The following TOML selects Standard Data-Shield.
@@ -23,17 +23,88 @@ selector_version = 2
 list_choice = "1"
 ```
 
-For Custom feeds, use `custom_url` and `custom_hash` for IPv4, or
-`custom_url_ipv6` and `custom_hash_ipv6` for IPv6. At least one complete pair
-is required. Review the expected digest before each content change.
-`sudo syswarden config preview` shows the effective choice and its effects
-without printing feed endpoints or digests. Review the separate activation
-plan before applying the change.
+## Custom feeds and SHA-256 verification
 
-The scheduled job runs `syswarden update-feeds`. It checks that the current
-approved TOML has a completed activation record before downloading or applying
-feed data. If activation was interrupted, inspect its result and finish the
-reviewed activation before attempting a refresh.
+Select at least one family. Each HTTPS feed requires exactly one verification
+method. The two families can use different methods.
+
+| Family | Feed | Operator pin | Downloaded checksum |
+| --- | --- | --- | --- |
+| IPv4 | `custom_url` | `custom_hash` | `custom_sha256_sidecar` |
+| IPv6 | `custom_url_ipv6` | `custom_hash_ipv6` | `custom_sha256_sidecar_ipv6` |
+
+Keep a trusted pin when you can verify changes independently. Existing pins
+continue to work unchanged. A pin authenticates the expected bytes you chose.
+A checksum on the feed server only shows that the two responses agree. A
+compromised server could replace both. Even a separate HTTPS endpoint does
+not sign the list or establish that its entries are safe.
+
+The example below opts into automatic updates for both families. Replace the
+example URLs with reviewed sources. IPv4 uses `deny4.txt.sha256` next to the
+feed. IPv6 uses an independently configured checksum URL.
+
+```toml
+[network.blocklists]
+selector_version = 2
+list_choice = "2"
+custom_url = "https://feeds.example/deny4.txt"
+custom_sha256_sidecar = "auto"
+custom_url_ipv6 = "https://feeds.example/deny6.txt"
+custom_sha256_sidecar_ipv6 = "https://checks.example/deny6.sha256"
+```
+
+- In a later override, explicitly clear an inherited pin with `custom_hash = ""`
+  or `custom_hash_ipv6 = ""` when switching to a sidecar. To switch back,
+  clear the corresponding sidecar and supply the reviewed pin. Both values
+  together cause a validation error. Do not opt in while a v4.10.4 reader
+  can still run. Migrate with pins first and enable sidecars in v5 TOML.
+- Use `"auto"` only for a URL ending in a simple filename without a query.
+  The name starts with an ASCII letter or digit and may also contain dots,
+  underscores and hyphens. Use an explicit HTTPS URL for a feed with a query.
+  Configure any required query separately on each endpoint. The client
+  rejects redirects, user information, fragments and ambiguous paths,
+  including percent-encoded paths. It does not copy feed cookies or queries.
+- Publish one checksum record of at most 4 KiB, with an optional LF or CRLF.
+  Use 64 hexadecimal characters, optionally followed by two spaces or a
+  space and an asterisk, then the exact feed basename. For example, run
+  `sha256sum deny4.txt > deny4.txt.sha256` in the publisher's feed directory.
+  Paths, additional lines, comments and mixed manifests are rejected.
+  Verification always computes SHA-256 over the feed bytes before parsing,
+  sorting and deduplication. No external checksum tool is needed on the host.
+
+Run `sudo syswarden config validate` and `sudo syswarden config preview`.
+The preview describes the modes without displaying URLs or digests. Review
+`sudo syswarden config activate` and follow the printed approval command.
+
+## Refresh, consistency and recovery
+
+The scheduled job runs `syswarden update-feeds` only after a completed
+activation of the approved configuration. It checks each sidecar once before
+the downloads and once more after validating all selected feeds. The feed
+request has at most three attempts and a 16 MiB response limit. Requests have
+a 30-second timeout within the overall refresh deadline. Invalid addresses,
+the wrong address family, unsafe prefixes and implausible replacements still
+block publication. Separate publishers cannot guarantee a common release
+number. Matching checksums across these reads establish observed consistency.
+
+When both families are selected, the updater prepares both snapshots under
+one directory lock. One atomic provenance replacement selects both snapshots.
+If interrupted, readers use the previous pair or the complete new pair. The
+next writer finishes the individual records. Compatibility copies may lag
+during recovery. Do not edit them or use them as a recovery source.
+
+If a checksum is missing, malformed, mismatched or changes during refresh,
+the refresh fails and preserves the previous committed snapshots. Check the
+publisher's files and retry `sudo syswarden update-feeds` after they agree.
+Never disable verification to bypass a failed update. If activation was
+interrupted, finish the reviewed activation first. Offline qualification
+requires existing attested snapshots bound to the selected sources and
+verification method. It never fetches a sidecar. A previous pin or a
+different checksum endpoint cannot authorize a replacement.
+
+Standard and Custom remain separate selections. Selecting a different family
+or No lists retires only verified, owned feed data after the firewall policy
+is applied. Locally modified files require review.
 
 ## Existing configurations
 

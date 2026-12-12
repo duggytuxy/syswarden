@@ -102,9 +102,7 @@ func TestOfflineQualificationFeedsReuseAttestedLastKnownGoodWithoutFetcher(t *te
 		content := []byte("1.1.1.1/32\n")
 		return content, offlineQualificationStatus(path, content), nil
 	}
-	if err := attestOfflineQualificationFeedsWith(
-		"https://codeberg.org/", "", "", "", "1", "be", "fr", false, reader,
-	); err != nil {
+	if err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{CustomURL: "https://codeberg.org/", ListChoice: "1"}, "be", "fr", reader); err != nil {
 		t.Fatalf("offline last-known-good attestation failed: %v", err)
 	}
 	if reads != 2 {
@@ -148,7 +146,7 @@ func TestOfflineQualificationFeedsFailClosedOnMissingOrInvalidRequiredSnapshot(t
 				}
 				return test.reader(path)
 			}
-			err := attestOfflineQualificationFeedsWith("", "", "", "", "1", "", "", false, reader)
+			err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{ListChoice: "1"}, "", "", reader)
 			if err == nil {
 				t.Fatal("offline qualification accepted an invalid required feed")
 			}
@@ -169,9 +167,7 @@ func TestOfflineQualificationFeedsRequireAbsenceInExplicitNoFeedModes(t *testing
 		{name: "lan", listChoice: "1", lanMode: true},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
-			if err := attestOfflineQualificationFeedsWith(
-				"https://codeberg.org/", "", "", "", selection.listChoice, "", "", selection.lanMode, reader,
-			); err != nil {
+			if err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{CustomURL: "https://codeberg.org/", ListChoice: selection.listChoice, LANMode: selection.lanMode}, "", "", reader); err != nil {
 				t.Fatalf("explicit no-feed selection failed: %v", err)
 			}
 		})
@@ -195,9 +191,7 @@ func TestOfflineQualificationFeedsRejectActiveSnapshotInNoFeedMode(t *testing.T)
 		{name: "lan", listChoice: "1", lanMode: true},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
-			err := attestOfflineQualificationFeedsWith(
-				"https://codeberg.org/", "", "", "", selection.listChoice, "", "", selection.lanMode, reader,
-			)
+			err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{CustomURL: "https://codeberg.org/", ListChoice: selection.listChoice, LANMode: selection.lanMode}, "", "", reader)
 			if err == nil || !strings.Contains(err.Error(), "refuses active threat intelligence snapshot") {
 				t.Fatalf("active no-feed snapshot error = %v", err)
 			}
@@ -244,9 +238,7 @@ func TestOfflineQualificationCustomFeedsBindConfiguredSourceAndDigest(t *testing
 		evidence := customOfflineQualificationStatus(path, content, configuredURL, digestText)
 		return content, evidence, nil
 	}
-	if err := attestOfflineQualificationFeedsWith(
-		configuredURL, "", digestText, "", "2", "", "", false, baseReader,
-	); err != nil {
+	if err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{CustomURL: configuredURL, CustomHash: digestText, ListChoice: "2"}, "", "", baseReader); err != nil {
 		t.Fatalf("matching custom feed rejected: %v", err)
 	}
 
@@ -284,9 +276,7 @@ func TestOfflineQualificationCustomFeedsBindConfiguredSourceAndDigest(t *testing
 					return body, evidence, readErr
 				}
 			}
-			err := attestOfflineQualificationFeedsWith(
-				test.url, "", test.digest, "", "2", "", "", false, reader,
-			)
+			err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{CustomURL: test.url, CustomHash: test.digest, ListChoice: "2"}, "", "", reader)
 			if err == nil || !strings.Contains(err.Error(), "does not match its configured source and pinned digest") {
 				t.Fatalf("mismatched custom feed error = %v", err)
 			}
@@ -308,9 +298,7 @@ func TestOfflineQualificationCustomFeedAcceptsRawAuthorityHashSeparateFromCanoni
 		evidence.status.AcceptedCount = 2
 		return canonical, evidence, nil
 	}
-	if err := attestOfflineQualificationFeedsWith(
-		configuredURL, "", rawDigestText, "", "2", "", "", false, reader,
-	); err != nil {
+	if err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{CustomURL: configuredURL, CustomHash: rawDigestText, ListChoice: "2"}, "", "", reader); err != nil {
 		t.Fatalf("raw authority digest separate from canonical snapshot was rejected: %v", err)
 	}
 }
@@ -324,7 +312,7 @@ func TestOfflineStandardRefusesIncompatibleSnapshotWithoutRetirement(t *testing.
 			}
 			return content, customOfflineQualificationStatus(path, content, "https://operator.example/feed", strings.Repeat("a", 64)), nil
 		}
-		if err := attestOfflineQualificationFeedsWith("", "", "", "", "1", "", "", false, reader); err == nil {
+		if err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{ListChoice: "1"}, "", "", reader); err == nil {
 			t.Fatal("offline migration accepted incompatible snapshot", family)
 		}
 	}
