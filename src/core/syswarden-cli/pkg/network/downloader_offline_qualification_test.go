@@ -214,7 +214,7 @@ func TestUnselectedThreatIntelTargetsCoverSelectionTransitions(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			targets := unselectedThreatIntelTargets(test.ipv4URL, test.ipv6URL, test.choice, test.lan)
+			targets := (ThreatIntelSelection{CustomURL: test.ipv4URL, CustomURLIPv6: test.ipv6URL, ListChoice: test.choice, LANMode: test.lan}).unselectedTargets()
 			got := make([]string, 0, len(targets))
 			for _, target := range targets {
 				got = append(got, target.name)

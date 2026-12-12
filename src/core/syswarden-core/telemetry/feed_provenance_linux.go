@@ -46,20 +46,21 @@ var threatFeedNow = time.Now
 // Source identities are deliberately excluded because they may correlate a
 // private configured URL.
 type ThreatFeedStatus struct {
-	FeedName          string   `json:"feed_name"`
-	AddressFamily     string   `json:"address_family"`
-	State             string   `json:"state"`
-	Freshness         string   `json:"freshness"`
-	Attestation       string   `json:"attestation"`
-	SourceOrigins     []string `json:"source_origins"`
-	RetrievedAt       string   `json:"retrieved_at,omitempty"`
-	AgeSeconds        *int64   `json:"age_seconds,omitempty"`
-	LicenseIdentifier string   `json:"license_identifier,omitempty"`
-	EvidenceQuality   string   `json:"evidence_quality,omitempty"`
-	SHA256            string   `json:"sha256,omitempty"`
-	AcceptedCount     int      `json:"accepted_count"`
-	SkippedCount      int      `json:"skipped_count"`
-	RejectedCount     int      `json:"rejected_count"`
+	FeedName          string              `json:"feed_name"`
+	AddressFamily     string              `json:"address_family"`
+	State             string              `json:"state"`
+	Freshness         string              `json:"freshness"`
+	Attestation       string              `json:"attestation"`
+	SourceOrigins     []string            `json:"source_origins"`
+	RetrievedAt       string              `json:"retrieved_at,omitempty"`
+	AgeSeconds        *int64              `json:"age_seconds,omitempty"`
+	LicenseIdentifier string              `json:"license_identifier,omitempty"`
+	EvidenceQuality   string              `json:"evidence_quality,omitempty"`
+	SHA256            string              `json:"sha256,omitempty"`
+	AcceptedCount     int                 `json:"accepted_count"`
+	SkippedCount      int                 `json:"skipped_count"`
+	RejectedCount     int                 `json:"rejected_count"`
+	CombinedIPv4      *CombinedIPv4Status `json:"combined_ipv4,omitempty"`
 }
 
 type feedProvenanceProjection struct {
@@ -79,6 +80,8 @@ type feedProvenanceProjection struct {
 	State               string          `json:"state"`
 	LastKnownGoodSHA256 string          `json:"last_known_good_sha256"`
 	PairedIPv6          json.RawMessage `json:"paired_ipv6,omitempty"`
+	CombinedIPv4        json.RawMessage `json:"combined_ipv4,omitempty"`
+	combined            *combinedIPv4Projection
 }
 
 type feedProjectionIdentity struct {
@@ -183,38 +186,25 @@ func readThreatFeedSnapshot(directory *os.Root, family string, now time.Time) (T
 			return ThreatFeedStatus{}, nil, err
 		}
 	}
-	snapshotName := "." + feedName + feedSnapshotGenerationMarker + metadata.SHA256
-	snapshot, snapshotIdentity, err := readOwnedFeedProjectionFile(directory, snapshotName, maximumFeedSnapshotBytes)
+	snapshot, snapshotIdentity, err := readProjectionSnapshot(directory, metadata)
 	if err != nil {
-		return ThreatFeedStatus{}, nil, fmt.Errorf("active feed snapshot: %v", err)
+		return ThreatFeedStatus{}, nil, err
 	}
-	digest := sha256.Sum256(snapshot)
-	if metadata.ByteSize != int64(len(snapshot)) || metadata.SHA256 != hex.EncodeToString(digest[:]) {
-		return ThreatFeedStatus{}, nil, fmt.Errorf("feed provenance does not bind the active snapshot")
-	}
-	if bytes.Count(snapshot, []byte{'\n'}) != metadata.AcceptedCount || len(snapshot) == 0 || snapshot[len(snapshot)-1] != '\n' {
-		return ThreatFeedStatus{}, nil, fmt.Errorf("active feed snapshot count is inconsistent")
+	var combined *CombinedIPv4Status
+	if metadata.combined != nil {
+		combined, err = metadata.combined.verify(directory, snapshot)
+		if err != nil {
+			return ThreatFeedStatus{}, nil, err
+		}
 	}
 	if err := reattestFeedProjectionFile(directory, provenanceName, provenanceIdentity); err != nil {
 		return ThreatFeedStatus{}, nil, fmt.Errorf("feed provenance changed while reading: %w", err)
 	}
-	if err := reattestFeedProjectionFile(directory, snapshotName, snapshotIdentity); err != nil {
+	if err := reattestFeedProjectionFile(directory, metadata.snapshotName(), snapshotIdentity); err != nil {
 		return ThreatFeedStatus{}, nil, fmt.Errorf("active feed snapshot changed while reading: %w", err)
 	}
 
-	freshness := metadata.State
-	var ageSeconds *int64
-	if !retrievedAt.IsZero() {
-		age := now.UTC().Sub(retrievedAt)
-		if age < 0 {
-			age = 0
-		}
-		seconds := int64(age / time.Second)
-		ageSeconds = &seconds
-		if metadata.State == "current" && age > maximumCurrentFeedAge {
-			freshness = "expired"
-		}
-	}
+	freshness, ageSeconds := metadata.freshness(retrievedAt, now)
 	return ThreatFeedStatus{
 		FeedName:          metadata.FeedName,
 		AddressFamily:     family,
@@ -230,7 +220,44 @@ func readThreatFeedSnapshot(directory *os.Root, family string, now time.Time) (T
 		AcceptedCount:     metadata.AcceptedCount,
 		SkippedCount:      metadata.SkippedCount,
 		RejectedCount:     metadata.RejectedCount,
+		CombinedIPv4:      combined,
 	}, snapshot, nil
+}
+
+func (metadata feedProvenanceProjection) freshness(retrievedAt, now time.Time) (string, *int64) {
+	freshness := metadata.State
+	var ageSeconds *int64
+	if !retrievedAt.IsZero() {
+		age := now.UTC().Sub(retrievedAt)
+		if age < 0 {
+			age = 0
+		}
+		seconds := int64(age / time.Second)
+		ageSeconds = &seconds
+		if metadata.State == "current" && age > maximumCurrentFeedAge {
+			freshness = "expired"
+		}
+	}
+	return freshness, ageSeconds
+}
+
+func (metadata feedProvenanceProjection) snapshotName() string {
+	return "." + metadata.FeedName + feedSnapshotGenerationMarker + metadata.SHA256
+}
+
+func readProjectionSnapshot(directory *os.Root, metadata feedProvenanceProjection) ([]byte, feedProjectionIdentity, error) {
+	snapshot, snapshotIdentity, err := readOwnedFeedProjectionFile(directory, metadata.snapshotName(), metadata.ByteSize)
+	if err != nil {
+		return nil, feedProjectionIdentity{}, fmt.Errorf("active feed snapshot: %v", err)
+	}
+	digest := sha256.Sum256(snapshot)
+	if metadata.ByteSize != int64(len(snapshot)) || metadata.SHA256 != hex.EncodeToString(digest[:]) {
+		return nil, feedProjectionIdentity{}, fmt.Errorf("feed provenance does not bind the active snapshot")
+	}
+	if bytes.Count(snapshot, []byte{'\n'}) != metadata.AcceptedCount || len(snapshot) == 0 || snapshot[len(snapshot)-1] != '\n' {
+		return nil, feedProjectionIdentity{}, fmt.Errorf("active feed snapshot count is inconsistent")
+	}
+	return snapshot, snapshotIdentity, nil
 }
 
 func openThreatFeedProjectionDirectory(path string) (*os.Root, error) {
@@ -336,6 +363,10 @@ func reattestFeedProjectionFile(directory *os.Root, name string, expected feedPr
 }
 
 func decodeFeedProvenanceProjection(wire []byte, feedName string, now time.Time) (feedProvenanceProjection, []string, time.Time, error) {
+	return decodeFeedProjectionRecord(wire, feedName, now, false)
+}
+
+func decodeFeedProjectionRecord(wire []byte, feedName string, now time.Time, child bool) (feedProvenanceProjection, []string, time.Time, error) {
 	if len(wire) == 0 || int64(len(wire)) > maximumFeedProvenanceBytes {
 		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance size is invalid")
 	}
@@ -364,6 +395,25 @@ func decodeFeedProvenanceProjection(wire []byte, feedName string, now time.Time)
 	}
 	if metadata.SchemaVersion != feedProvenanceSchemaV1 || metadata.FeedName != feedName {
 		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance identity mismatch")
+	}
+	if (child || metadata.CombinedIPv4 != nil) && (fields["skipped_count"] == nil || fields["rejected_count"] == nil) {
+		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("combined IPv4 provenance lacks source counters")
+	}
+	if child && (metadata.PairedIPv6 != nil || metadata.CombinedIPv4 != nil) {
+		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("a combined source must be a flat feed record")
+	}
+	if (metadata.CombinedIPv4 != nil) != (metadata.EvidenceQuality == combinedIPv4Evidence) {
+		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("combined feed evidence is inconsistent")
+	}
+	if metadata.CombinedIPv4 != nil {
+		if feedName != threatFeedIPv4 || fields["authority_sha256"] != nil {
+			return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("invalid combined IPv4 authority")
+		}
+		combined, err := decodeCombinedIPv4Projection(metadata, now)
+		if err != nil {
+			return feedProvenanceProjection{}, nil, time.Time{}, err
+		}
+		metadata.combined = combined
 	}
 	if metadata.PairedIPv6 != nil {
 		if feedName != threatFeedIPv4 {
@@ -402,7 +452,7 @@ func decodeFeedProvenanceProjection(wire []byte, feedName string, now time.Time)
 	}
 	var retrievedAt time.Time
 	switch metadata.EvidenceQuality {
-	case "source-validated", "operator-pinned-sha256", sidecarEvidence, "https-origin-quorum", "https-origin-intersection", "authenticated-source-union", "https-unverified-narrowing":
+	case "source-validated", "operator-pinned-sha256", sidecarEvidence, combinedIPv4Evidence, "https-origin-quorum", "https-origin-intersection", "authenticated-source-union", "https-unverified-narrowing":
 		parsed, err := time.Parse(time.RFC3339, metadata.RetrievedAt)
 		if err != nil || parsed.UTC().Format(time.RFC3339) != metadata.RetrievedAt || parsed.After(now.UTC().Add(maximumFeedClockSkew)) {
 			return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance retrieval time is invalid")

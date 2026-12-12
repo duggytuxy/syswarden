@@ -139,7 +139,7 @@ func TestThreatListFlatMigrationPreservesCriticalUntilExplicitReplacement(t *tes
 	if err := ParseConfig(target); err != nil {
 		t.Fatal(err)
 	}
-	if GlobalConfig.ListChoice != ThreatListCustom || GlobalConfig.CustomHash != "sha256:"+strings.Repeat("a", 64) || GlobalConfig.CustomHashIPv6 != "sha256:"+strings.Repeat("b", 64) {
+	if GlobalConfig.ListChoice != ThreatListCustom || GlobalConfig.IncludeStandard || GlobalConfig.CustomHash != "sha256:"+strings.Repeat("a", 64) || GlobalConfig.CustomHashIPv6 != "sha256:"+strings.Repeat("b", 64) {
 		t.Fatal("migrated selection or pins differ")
 	}
 }

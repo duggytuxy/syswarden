@@ -11,6 +11,7 @@ import (
 // ThreatIntelSelection binds runtime consumption to the configured authorities,
 // independently of whether the hourly updater has run since a TOML change.
 type ThreatIntelSelection struct {
+	IncludeStandard         bool
 	ListChoice              string
 	CustomURL               string
 	CustomURLIPv6           string
@@ -35,7 +36,7 @@ func ConfiguredThreatIntelSelection() (ThreatIntelSelection, error) {
 		return ThreatIntelSelection{}, fmt.Errorf("threat-list configuration is unavailable")
 	}
 	selection := ThreatIntelSelection{
-		ListChoice: c.ListChoice, CustomURL: c.CustomURL, CustomURLIPv6: c.CustomURLIPv6,
+		IncludeStandard: c.IncludeStandard, ListChoice: c.ListChoice, CustomURL: c.CustomURL, CustomURLIPv6: c.CustomURLIPv6,
 		CustomSHA256Sidecar: c.CustomSHA256Sidecar, CustomSHA256SidecarIPv6: c.CustomSHA256SidecarIPv6,
 		CustomHash: c.CustomHash, CustomHashIPv6: c.CustomHashIPv6, LANMode: c.LANMode, OSINTEnabled: c.OSINTEnabled,
 	}
@@ -43,6 +44,9 @@ func ConfiguredThreatIntelSelection() (ThreatIntelSelection, error) {
 }
 
 func (s ThreatIntelSelection) validate() error {
+	if s.IncludeStandard && s.ListChoice != config.ThreatListCustom {
+		return errors.New("including Standard requires the Custom selection")
+	}
 	switch s.ListChoice {
 	case config.ThreatListStandard, config.ThreatListNone:
 		return nil
@@ -72,7 +76,7 @@ func ReadSelectedThreatIntelFeed(path string, selection ThreatIntelSelection) ([
 
 func readSelectedThreatIntelFeedWith(path string, selection ThreatIntelSelection, read offlineQualificationFeedReader) ([]byte, FeedProvenanceStatus, error) {
 	family := 0
-	for _, selected := range selectedThreatIntelFeeds(selection.CustomURL, selection.CustomURLIPv6, selection.ListChoice, selection.LANMode, selection.OSINTEnabled) {
+	for _, selected := range selection.selectedFeeds() {
 		if selected.path == path {
 			family = selected.family
 			break
@@ -85,7 +89,7 @@ func readSelectedThreatIntelFeedWith(path string, selection ThreatIntelSelection
 	// Standard is optional on a fresh host. Do not treat it as an empty
 	// replacement for a previous IPv6 feed when a quorum was unavailable.
 	if errors.Is(err, fs.ErrNotExist) && selection.ListChoice == config.ThreatListStandard {
-		for _, target := range unselectedThreatIntelTargets("", "", config.ThreatListStandard, false) {
+		for _, target := range selection.unselectedTargets() {
 			if _, _, otherErr := read(filepath.Join(target.directory, target.name)); !errors.Is(otherErr, fs.ErrNotExist) {
 				return nil, evidence.status, errors.New("Standard requires a verified replacement before retiring an existing threat feed")
 			}
@@ -102,7 +106,7 @@ func readSelectedThreatIntelFeedWith(path string, selection ThreatIntelSelection
 
 // IncludesFamily does not infer an IPv6 authority from the IPv4 standard list.
 func (s ThreatIntelSelection) IncludesFamily(family int) bool {
-	for _, selected := range selectedThreatIntelFeeds(s.CustomURL, s.CustomURLIPv6, s.ListChoice, s.LANMode, s.OSINTEnabled) {
+	for _, selected := range s.selectedFeeds() {
 		if selected.family == family {
 			return true
 		}

@@ -329,6 +329,7 @@ func mapModularToLegacy(m *ModularConfig) *Config {
 	candidate.Hardening = m.Core.Hardening
 	candidate.CISL2Hardening = m.Core.CISL2Hardening
 	candidate.ListChoice = m.Network.Blocklists.ListChoice
+	candidate.IncludeStandard = m.Network.Blocklists.IncludeStandard
 	candidate.CustomURL = m.Network.Blocklists.CustomURL
 	candidate.CustomURLIPv6 = m.Network.Blocklists.CustomURL6
 	candidate.CustomHash = m.Network.Blocklists.CustomHash

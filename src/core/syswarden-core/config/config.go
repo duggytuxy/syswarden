@@ -135,6 +135,7 @@ type blocklistsConfig struct {
 	SelectorVersion      int    `mapstructure:"selector_version"`
 	OSINTEnabled         bool   `mapstructure:"osint_enabled"`
 	ListChoice           string `mapstructure:"list_choice"`
+	IncludeStandard      bool   `mapstructure:"include_standard" json:",omitempty"`
 	CustomURL            string `mapstructure:"custom_url"`
 	CustomURL6           string `mapstructure:"custom_url_ipv6"`
 	CustomHash           string `mapstructure:"custom_hash"`
@@ -309,6 +310,7 @@ func loadConfigDirectory(configPath string, readFile func(*os.Root, string, stri
 	target.Set("network.whitelist_ips", candidate.Get("network.whitelist_ips"))
 	target.Set("network.blocklists.list_choice", candidate.Get("network.blocklists.list_choice"))
 	target.Set("network.blocklists.selector_version", candidate.Get("network.blocklists.selector_version"))
+	target.Set("network.blocklists.include_standard", candidate.Get("network.blocklists.include_standard"))
 	for _, key := range customThreatListKeys {
 		name := "network.blocklists." + key
 		target.Set(name, candidate.Get(name))

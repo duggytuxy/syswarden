@@ -153,7 +153,7 @@ func TestCustomPartialRefreshKeepsMismatchedFamilyOutOfPolicy(t *testing.T) {
 		content := []byte("2606:4700::/32\n")
 		return content, customOfflineQualificationStatus(path, content, selection.CustomURLIPv6, strings.Repeat("0", 64)), nil
 	}
-	for _, family := range selectedThreatIntelFeeds(selection.CustomURL, selection.CustomURLIPv6, selection.ListChoice, false) {
+	for _, family := range selection.selectedFeeds() {
 		_, _, err := readSelectedThreatIntelFeedWith(family.path, selection, reader)
 		if (err == nil) != (family.family == 4) {
 			t.Fatalf("IPv%d partial refresh consumption: %v", family.family, err)

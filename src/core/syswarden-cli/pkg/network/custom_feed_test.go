@@ -77,7 +77,7 @@ func testCustomReader(t *testing.T, base string) offlineQualificationFeedReader 
 			return nil, offlineQualificationFeedEvidence{}, err
 		}
 		status, err := publicFeedProvenanceStatus(metadata)
-		return content, offlineQualificationFeedEvidence{status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256}, err
+		return content, offlineQualificationFeedEvidence{status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256, combinedIPv4: metadata.CombinedIPv4}, err
 	}
 }
 

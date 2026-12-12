@@ -18,6 +18,12 @@ func ModulePlan(c *Config) []string {
 		lines = append(lines, "Threat list choice: 1 (Standard Data-Shield)")
 	case ThreatListCustom:
 		lines = append(lines, "Threat list choice: 2 (Custom feeds)")
+		if c.IncludeStandard {
+			lines = append(lines, "Standard Data-Shield IPv4 mirror quorum is also required.")
+			if c.LANMode {
+				lines = append(lines, "LAN mode suppresses downloads and scheduled refresh for both sources.")
+			}
+		}
 	case ThreatListNone:
 		lines = append(lines, "Threat list choice: 3 (No lists)")
 	}

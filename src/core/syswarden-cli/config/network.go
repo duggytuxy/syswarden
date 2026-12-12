@@ -17,6 +17,7 @@ type BlocklistsConfig struct {
 	SelectorVersion int    `mapstructure:"selector_version"`
 	OSINTEnabled    bool   `mapstructure:"osint_enabled"`
 	ListChoice      string `mapstructure:"list_choice" validate:"omitempty,oneof=1 2 3"`
+	IncludeStandard bool   `mapstructure:"include_standard" json:",omitempty"`
 	CustomURL       string `mapstructure:"custom_url" validate:"https_url_optional"`
 	CustomURL6      string `mapstructure:"custom_url_ipv6" validate:"https_url_optional"`
 	CustomHash      string `mapstructure:"custom_hash" validate:"sha256_optional"`

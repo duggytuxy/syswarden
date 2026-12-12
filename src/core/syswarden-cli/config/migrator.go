@@ -500,6 +500,9 @@ func parseLegacyConfigKeys(reader io.Reader, include func(string) bool) (map[str
 			continue
 		}
 		key := strings.TrimSpace(parts[0])
+		if err := rejectFlatCombinedFeeds(key); err != nil {
+			return nil, err
+		}
 		if include != nil && !include(key) {
 			continue
 		}
