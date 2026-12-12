@@ -48,22 +48,23 @@ const (
 )
 
 type feedProvenance struct {
-	PairedIPv6          *feedProvenance    `json:"paired_ipv6,omitempty"`
-	SchemaVersion       string             `json:"schema_version"`
-	FeedName            string             `json:"feed_name"`
-	SourceURL           string             `json:"source_url"`
-	SourceIdentity      string             `json:"source_identity"`
-	AuthoritySHA256     string             `json:"authority_sha256,omitempty"`
-	RetrievedAt         string             `json:"retrieved_at"`
-	LicenseIdentifier   string             `json:"license_identifier"`
-	EvidenceQuality     string             `json:"evidence_quality"`
-	ByteSize            int64              `json:"byte_size"`
-	SHA256              string             `json:"sha256"`
-	AcceptedCount       int                `json:"accepted_count"`
-	SkippedCount        int                `json:"skipped_count"`
-	RejectedCount       int                `json:"rejected_count"`
-	State               feedFreshnessState `json:"state"`
-	LastKnownGoodSHA256 string             `json:"last_known_good_sha256"`
+	CombinedIPv4        *combinedFeedSources `json:"combined_ipv4,omitempty"`
+	PairedIPv6          *feedProvenance      `json:"paired_ipv6,omitempty"`
+	SchemaVersion       string               `json:"schema_version"`
+	FeedName            string               `json:"feed_name"`
+	SourceURL           string               `json:"source_url"`
+	SourceIdentity      string               `json:"source_identity"`
+	AuthoritySHA256     string               `json:"authority_sha256,omitempty"`
+	RetrievedAt         string               `json:"retrieved_at"`
+	LicenseIdentifier   string               `json:"license_identifier"`
+	EvidenceQuality     string               `json:"evidence_quality"`
+	ByteSize            int64                `json:"byte_size"`
+	SHA256              string               `json:"sha256"`
+	AcceptedCount       int                  `json:"accepted_count"`
+	SkippedCount        int                  `json:"skipped_count"`
+	RejectedCount       int                  `json:"rejected_count"`
+	State               feedFreshnessState   `json:"state"`
+	LastKnownGoodSHA256 string               `json:"last_known_good_sha256"`
 }
 
 var feedProvenanceNow = time.Now
@@ -238,7 +239,7 @@ func validateFeedProvenance(metadata feedProvenance, target feedFileTarget) erro
 		seenIdentities[identities[index]] = struct{}{}
 	}
 	switch metadata.EvidenceQuality {
-	case feedEvidenceSourceValidated, feedEvidencePinnedDigest, feedEvidenceSidecar, feedEvidenceOriginQuorum, feedEvidenceIntersection,
+	case feedEvidenceCombined, feedEvidenceSourceValidated, feedEvidencePinnedDigest, feedEvidenceSidecar, feedEvidenceOriginQuorum, feedEvidenceIntersection,
 		feedEvidenceAuthenticatedUnion, feedEvidenceRestrictedHTTPS:
 		retrievedAt, err := time.Parse(time.RFC3339, metadata.RetrievedAt)
 		if err != nil {
@@ -281,6 +282,11 @@ func validateFeedProvenance(metadata feedProvenance, target feedFileTarget) erro
 	}
 	if metadata.SHA256 != metadata.LastKnownGoodSHA256 {
 		return fmt.Errorf("feed provenance is not bound to its last-known-good digest")
+	}
+	if metadata.CombinedIPv4 != nil || metadata.EvidenceQuality == feedEvidenceCombined {
+		if err := validateCombinedProvenance(metadata, target); err != nil {
+			return err
+		}
 	}
 	if peer := metadata.PairedIPv6; peer != nil {
 		if target.name != "syswarden_threatintel.ipv4" || peer.PairedIPv6 != nil {
@@ -367,20 +373,43 @@ func rejectDuplicateJSONNames(decoder *json.Decoder) error {
 
 // DisallowUnknownFields alone accepts case aliases and null values, either
 // of which can silently erase the IPv6 half of a committed pair.
-func validateProvenanceKeys(content []byte, allowPeer bool) error {
+func validateProvenanceKeys(content []byte, allowPeer, contributor bool) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(content, &fields); err != nil {
 		return err
+	}
+	if (contributor || fields["combined_ipv4"] != nil) && (fields["skipped_count"] == nil || fields["rejected_count"] == nil) {
+		return errors.New("combined IPv4 provenance lacks source counters")
+	}
+	if fields["combined_ipv4"] != nil && fields["authority_sha256"] != nil {
+		return errors.New("combined IPv4 provenance cannot claim a single verification digest")
 	}
 	for key, value := range fields {
 		if !canonicalProvenanceKey.MatchString(key) || bytes.Equal(value, []byte("null")) {
 			return errors.New("feed provenance field is not canonical")
 		}
-		if key == "paired_ipv6" {
+		switch key {
+		case "combined_ipv4":
+			if !allowPeer {
+				return errors.New("unexpected nested source inventory")
+			}
+			var sources map[string]json.RawMessage
+			if err := json.Unmarshal(value, &sources); err != nil {
+				return err
+			}
+			if len(sources) != 2 {
+				return errors.New("incomplete source inventory")
+			}
+			for _, role := range []string{"standard", "custom"} {
+				if err := validateProvenanceKeys(sources[role], false, true); err != nil {
+					return err
+				}
+			}
+		case "paired_ipv6":
 			if !allowPeer {
 				return errors.New("unexpected paired feed provenance")
 			}
-			if err := validateProvenanceKeys(value, false); err != nil {
+			if err := validateProvenanceKeys(value, false, false); err != nil {
 				return err
 			}
 		}
@@ -396,7 +425,7 @@ func decodeFeedProvenance(content []byte, target feedFileTarget) (feedProvenance
 	if err := rejectDuplicateJSONNames(duplicateDecoder); err != nil {
 		return feedProvenance{}, err
 	}
-	if err := validateProvenanceKeys(content, target.name == "syswarden_threatintel.ipv4"); err != nil {
+	if err := validateProvenanceKeys(content, target.name == "syswarden_threatintel.ipv4", false); err != nil {
 		return feedProvenance{}, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(content))
@@ -442,16 +471,21 @@ func publishFeedProvenance(target feedFileTarget, suffix string, metadata feedPr
 	if metadata.ByteSize != int64(len(feedContent)) || metadata.SHA256 != hex.EncodeToString(digest[:]) {
 		return fmt.Errorf("feed provenance does not bind the compatibility file")
 	}
-	if _, err := ensureFeedSnapshotInDirectory(directory, target, feedContent); err != nil {
-		return err
+	if metadata.CombinedIPv4 != nil {
+		if err := verifyCombinedContent(directory, target, metadata, feedContent); err != nil {
+			return err
+		}
 	}
-	currentDigest := ""
+	keep := metadata.snapshotDigests()
 	if _, current, activeErr := readAttestedFeedInDirectory(directory, target); activeErr == nil {
-		currentDigest = current.SHA256
+		keep = append(keep, current.snapshotDigests()...)
 	} else if !errors.Is(activeErr, fs.ErrNotExist) {
 		return fmt.Errorf("validate active feed snapshot before provenance publication: %w", activeErr)
 	}
-	if err := cleanupFeedSnapshotsInDirectory(directory, target, currentDigest, metadata.SHA256); err != nil {
+	if err := cleanupFeedSnapshotsInDirectory(directory, target, keep...); err != nil {
+		return err
+	}
+	if _, err := ensureFeedSnapshotInDirectory(directory, target, feedContent); err != nil {
 		return err
 	}
 	if err := feedPublicationHook("snapshot-durable"); err != nil {

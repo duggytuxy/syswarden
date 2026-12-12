@@ -30,6 +30,7 @@ type Config struct {
 	Hardening                  bool
 	CISL2Hardening             bool
 	ListChoice                 string
+	IncludeStandard            bool `json:",omitempty"`
 	CustomURL                  string
 	CustomURLIPv6              string
 	CustomHash                 string

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syswarden-cli/config"
+	"syswarden-cli/pkg/system"
+	"time"
 )
 
 type customFeedSource struct {
@@ -79,14 +81,17 @@ func (f customFeedSource) validateEvidence(e offlineQualificationFeedEvidence) e
 }
 
 type customFeedCandidate struct {
+	retrievedAt string
 	selectedThreatIntelFeed
-	source     customFeedSource
-	digest     string
-	validation cidrFeedPolicy
-	feed       canonicalCIDRFeed
-	metadata   feedProvenance
-	visible    feedFileIdentity
-	exists     bool
+	standard      *mirrorConsensusGroup
+	contributions [][]byte
+	source        customFeedSource
+	digest        string
+	validation    cidrFeedPolicy
+	feed          canonicalCIDRFeed
+	metadata      feedProvenance
+	visible       feedFileIdentity
+	exists        bool
 }
 
 // Check all sidecars on both sides of the downloads. Any observed rotation
@@ -99,13 +104,13 @@ func refreshCustomFeeds(ctx context.Context, client *http.Client, s ThreatIntelS
 		return errors.New("custom feed refresh is not selected")
 	}
 	var batch []customFeedCandidate
-	for _, selected := range selectedThreatIntelFeeds(s.CustomURL, s.CustomURLIPv6, s.ListChoice, s.LANMode) {
+	for _, selected := range s.selectedFeeds() {
 		source := s.customSource(selected.family)
 		var digest string
 		var err error
 		if source.sidecar != "" {
 			digest, err = fetchSidecarDigest(ctx, client, source.url, source.sidecar)
-		} else {
+		} else if source.pin != "" {
 			digest, err = canonicalSHA256Digest(source.pin)
 		}
 		if err != nil {
@@ -123,11 +128,22 @@ func refreshCustomFeeds(ctx context.Context, client *http.Client, s ThreatIntelS
 	}
 	for i := range batch {
 		c := &batch[i]
+		if s.IncludeStandard && c.family == 4 {
+			standard, err := selectMirrorQuorum(ctx, client, system.ThreatIntelMirrors(config.ThreatListStandard), 2, standardValidation())
+			if err != nil {
+				return fmt.Errorf("required Standard IPv4: %w", err)
+			}
+			c.standard = standard
+			if c.source.url == "" {
+				continue
+			}
+		}
 		feed, err := downloadCanonicalCIDRFeed(ctx, client, c.source.url, c.digest, c.validation)
 		if err != nil {
 			return fmt.Errorf("IPv%d feed: %w", c.family, publicCustomFeedError(err))
 		}
 		c.feed = feed
+		c.retrievedAt = feedProvenanceNow().UTC().Format(time.RFC3339)
 	}
 	for i := range batch {
 		c := &batch[i]
@@ -155,7 +171,7 @@ func publicCustomFeedError(err error) error {
 	return errors.New("download or address validation failed")
 }
 
-func (c *customFeedCandidate) prepare(directory *os.Root) error {
+func (c *customFeedCandidate) prepareCustom(directory *os.Root) error {
 	origin, identity, quality, err := c.source.authority()
 	if err != nil {
 		return err
@@ -175,6 +191,7 @@ func (c *customFeedCandidate) prepare(directory *os.Root) error {
 	if err != nil {
 		return err
 	}
+	c.metadata.RetrievedAt = c.retrievedAt
 	c.metadata.SourceIdentity = identity
 	c.metadata.EvidenceQuality = quality
 	c.metadata.AuthoritySHA256 = c.digest
@@ -207,6 +224,11 @@ func publishCustomFeeds(ctx context.Context, batch []customFeedCandidate) error 
 	// The compatibility files are never firewall inputs. For a pair,
 	// one pointer selects both immutable generations after staging.
 	if len(batch) == 2 {
+		for _, c := range batch {
+			if err := checkPairDestination(directory, c.target); err != nil {
+				return err
+			}
+		}
 		first.metadata.PairedIPv6 = &batch[1].metadata
 		if _, err := marshalFeedProvenance(first.metadata, first.target); err != nil {
 			return err
@@ -214,7 +236,7 @@ func publishCustomFeeds(ctx context.Context, batch []customFeedCandidate) error 
 	}
 	for i := range batch {
 		c := &batch[i]
-		if err := stageAttestedFeedInDirectory(directory, c.target, c.feed.content, c.metadata, c.visible, c.exists); err != nil {
+		if err := stageAttestedFeedInDirectory(directory, c.target, c.feed.content, c.metadata, c.visible, c.exists, c.contributions...); err != nil {
 			return err
 		}
 	}

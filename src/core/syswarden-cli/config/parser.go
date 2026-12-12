@@ -54,6 +54,9 @@ func loadOldConfigWithPersistence(path string, persistCompatibility bool) (loadE
 		}
 
 		key := strings.TrimSpace(parts[0])
+		if err := rejectFlatCombinedFeeds(key); err != nil {
+			return err
+		}
 		val := strings.Trim(strings.TrimSpace(parts[1]), "\"'")
 
 		switch key {
@@ -350,6 +353,7 @@ func legacyConfigForPolicyValidation(candidate *Config) (*ModularConfig, error) 
 			Wireguard:      WGConfig{Enabled: candidate.EnableWG, Port: candidate.WGPort, Subnet: candidate.WGSubnet},
 			Interfaces:     candidate.Interfaces,
 			Blocklists: BlocklistsConfig{
+				SelectorVersion: ThreatListSelectorVersion, IncludeStandard: candidate.IncludeStandard,
 				ListChoice: candidate.ListChoice, CustomURL: candidate.CustomURL, CustomURL6: candidate.CustomURLIPv6,
 				CustomHash: candidate.CustomHash, CustomHash6: candidate.CustomHashIPv6, UseSpamhaus: candidate.UseSpamhaus,
 				CustomSHA256Sidecar: candidate.CustomSHA256Sidecar, CustomSHA256Sidecar6: candidate.CustomSHA256SidecarIPv6,
@@ -426,6 +430,15 @@ func validExactIPOrCanonicalCIDR(value string) bool {
 func parseBool(val string) bool {
 	v := strings.ToLower(val)
 	return v == "y" || v == "yes" || v == "true" || v == "1"
+}
+
+// The historical flat format has no combined selection. Refuse an attempted
+// opt-in instead of silently dropping a required source when migrating.
+func rejectFlatCombinedFeeds(key string) error {
+	if key == "SYSWARDEN_INCLUDE_STANDARD" || key == "SYSWARDEN_NETWORK_BLOCKLISTS_INCLUDE_STANDARD" {
+		return fmt.Errorf("include_standard is supported only in modular TOML after migration")
+	}
+	return nil
 }
 
 // Unmarked syswarden-auto.conf files predate the new selector. An explicit

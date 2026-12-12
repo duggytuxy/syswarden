@@ -1072,6 +1072,20 @@ func prepareCanonicalFeedPublicationInDirectory(
 			return canonicalCIDRFeed{}, feedFileIdentity{}, false, fmt.Errorf("active feed is not a last-known-good snapshot")
 		}
 		previousExists = policy.sameAuthority == nil || policy.sameAuthority(activeMetadata)
+		// Size and overlap checks follow each authority through mode changes.
+		// The combined set would hide a collapsed or unrelated contribution.
+		if sources := activeMetadata.CombinedIPv4; sources != nil && policy.sameAuthority != nil {
+			for _, prior := range []feedProvenance{sources.Standard, sources.Custom} {
+				if policy.sameAuthority(prior) {
+					previousContent, readErr = readBoundFeedSnapshot(directory, target, prior)
+					if readErr != nil {
+						return canonicalCIDRFeed{}, feedFileIdentity{}, false, readErr
+					}
+					previousExists = true
+					break
+				}
+			}
+		}
 	} else {
 		legacyContent, legacyIdentity, readErr := readFeedFileSnapshotInDirectory(directory, target)
 		if readErr == nil {
@@ -1345,9 +1359,10 @@ func SecureDownloader(ctx context.Context, rawURL string, destPath string, expec
 }
 
 type mirrorConsensusGroup struct {
-	feed       canonicalCIDRFeed
-	origins    map[string]struct{}
-	sourceURLs map[string]struct{}
+	retrievedAt string
+	feed        canonicalCIDRFeed
+	origins     map[string]struct{}
+	sourceURLs  map[string]struct{}
 }
 
 type dataShieldFeedOutcome uint8
@@ -1434,25 +1449,27 @@ func reportIgnoredOSINTEntries(writer io.Writer, origin string, count int) {
 	_, _ = fmt.Fprintf(writer, "[WARNING] OSINT source %s ignored %d non-public or special-use CIDR %s.\n", origin, count, entryLabel)
 }
 
-func downloadMirrorQuorumWithClient(ctx context.Context, client *http.Client, mirrors []string, target feedFileTarget, suffix string, quorum int, validation cidrFeedPolicy, publication feedPublicationPolicy) error {
+// Select the agreement before publishing so a supplemental failure cannot
+// expose an intermediate Standard-only policy.
+func selectMirrorQuorum(ctx context.Context, client *http.Client, mirrors []string, quorum int, validation cidrFeedPolicy) (*mirrorConsensusGroup, error) {
 	if quorum < 2 {
-		return fmt.Errorf("mirror quorum must require at least two independent origins")
+		return nil, fmt.Errorf("mirror quorum must require at least two independent origins")
 	}
 	origins := make([]string, len(mirrors))
 	distinctOrigins := make(map[string]struct{}, len(mirrors))
 	for index, mirror := range mirrors {
 		origin, err := feedOrigin(mirror)
 		if err != nil {
-			return fmt.Errorf("validate mirror URL at index %d: %w", index, err)
+			return nil, fmt.Errorf("validate mirror URL at index %d: %w", index, err)
 		}
 		origins[index] = origin
 		distinctOrigins[origin] = struct{}{}
 	}
 	if len(distinctOrigins) < quorum {
-		return fmt.Errorf("mirror configuration provides %d distinct HTTPS origins, quorum requires %d", len(distinctOrigins), quorum)
+		return nil, fmt.Errorf("mirror configuration provides %d distinct HTTPS origins, quorum requires %d", len(distinctOrigins), quorum)
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("mirror quorum caller context ended before download: %w", err)
+		return nil, fmt.Errorf("mirror quorum caller context ended before download: %w", err)
 	}
 	groups := make(map[[sha256.Size]byte]*mirrorConsensusGroup)
 	failures := 0
@@ -1461,11 +1478,12 @@ func downloadMirrorQuorumWithClient(ctx context.Context, client *http.Client, mi
 		candidate, err := downloadCanonicalCIDRFeed(ctx, client, mirror, "", validation)
 		if err != nil {
 			if contextErr := ctx.Err(); contextErr != nil {
-				return fmt.Errorf("mirror quorum caller context ended during download: %w", contextErr)
+				return nil, fmt.Errorf("mirror quorum caller context ended during download: %w", contextErr)
 			}
 			failures++
 			continue
 		}
+		observed := feedProvenanceNow().UTC().Format(time.RFC3339)
 		digest := sha256.Sum256(candidate.content)
 		group := groups[digest]
 		if group == nil {
@@ -1476,11 +1494,14 @@ func downloadMirrorQuorumWithClient(ctx context.Context, client *http.Client, mi
 			}
 			groups[digest] = group
 		}
+		if group.retrievedAt == "" || observed < group.retrievedAt {
+			group.retrievedAt = observed
+		}
 		group.origins[origin] = struct{}{}
 		group.sourceURLs[mirror] = struct{}{}
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("mirror quorum caller context ended after download: %w", err)
+		return nil, fmt.Errorf("mirror quorum caller context ended after download: %w", err)
 	}
 
 	var selected *mirrorConsensusGroup
@@ -1497,23 +1518,35 @@ func downloadMirrorQuorumWithClient(ctx context.Context, client *http.Client, mi
 		}
 	}
 	if selected == nil || selectedCount < quorum {
-		return fmt.Errorf("%w: best agreement %d/%d across %d responses and %d failures", errFeedMirrorQuorum, selectedCount, quorum, len(mirrors)-failures, failures)
+		return nil, fmt.Errorf("%w: best agreement %d/%d across %d responses and %d failures", errFeedMirrorQuorum, selectedCount, quorum, len(mirrors)-failures, failures)
 	}
 	if tied {
-		return fmt.Errorf("%w: ambiguous between equally supported canonical results", errFeedMirrorQuorum)
+		return nil, fmt.Errorf("%w: ambiguous between equally supported canonical results", errFeedMirrorQuorum)
 	}
-	publication.verified = true
+	return selected, nil
+}
+
+func (selected *mirrorConsensusGroup) sources() []string {
 	selectedSources := make([]string, 0, len(selected.sourceURLs))
 	for source := range selected.sourceURLs {
 		selectedSources = append(selectedSources, source)
 	}
-	if err := publishCanonicalFeedWithProvenanceAt(target, suffix, selected.feed, validation, publication, selectedSources, ""); err != nil {
+	return selectedSources
+}
+
+func downloadMirrorQuorumWithClient(ctx context.Context, client *http.Client, mirrors []string, target feedFileTarget, suffix string, quorum int, validation cidrFeedPolicy, publication feedPublicationPolicy) error {
+	selected, err := selectMirrorQuorum(ctx, client, mirrors, quorum, validation)
+	if err != nil {
+		return err
+	}
+	publication.verified = true
+	if err := publishCanonicalFeedWithProvenanceAt(target, suffix, selected.feed, validation, publication, selected.sources(), ""); err != nil {
 		return fmt.Errorf("publish quorum-verified feed: %w", err)
 	}
 	if _, status, statusErr := ReadAttestedFeedFile(filepath.Join(target.directory, target.name)); statusErr == nil {
-		fmt.Printf("[INFO] Feed quorum verified by %d independent HTTPS origins; provenance is %s at SHA-256 %s.\n", selectedCount, status.State, status.SHA256)
+		fmt.Printf("[INFO] Feed quorum verified by %d independent HTTPS origins; provenance is %s at SHA-256 %s.\n", len(selected.origins), status.State, status.SHA256)
 	} else {
-		fmt.Printf("[INFO] Feed quorum verified by %d independent HTTPS origins.\n", selectedCount)
+		fmt.Printf("[INFO] Feed quorum verified by %d independent HTTPS origins.\n", len(selected.origins))
 	}
 	return nil
 }
@@ -1564,7 +1597,7 @@ func validateDataShieldSnapshotSource(metadata feedProvenance, sources []string)
 		return err
 	}
 	return validateDataShieldQuorumEvidence(offlineQualificationFeedEvidence{
-		status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256,
+		status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256, combinedIPv4: metadata.CombinedIPv4,
 	}, sources)
 }
 
@@ -1598,6 +1631,24 @@ func downloadDataShieldForLifecycleWithClient(ctx context.Context, client *http.
 	return dataShieldFeedOmitted, err
 }
 
+func standardValidation() cidrFeedPolicy {
+	return cidrFeedPolicy{
+		expectedFamily:         4,
+		minimumEntries:         16,
+		minimumIPv4PrefixBits:  24,
+		minimumIPv6PrefixBits:  64,
+		requirePublicAddresses: true,
+	}
+}
+
+func standardPublication() feedPublicationPolicy {
+	return feedPublicationPolicy{
+		minimumRetentionPercent:     20,
+		maximumGrowthPercent:        500,
+		plausibilityBaselineEntries: 16,
+	}
+}
+
 func downloadDataShieldQuorum(ctx context.Context, listChoice string, tolerateQuorumUnavailable bool) (dataShieldFeedOutcome, error) {
 	if listChoice != config.ThreatListStandard {
 		return dataShieldFeedOmitted, errors.New("Data-Shield refresh requires the Standard selection")
@@ -1606,18 +1657,8 @@ func downloadDataShieldQuorum(ctx context.Context, listChoice string, tolerateQu
 	if err != nil {
 		return dataShieldFeedOmitted, err
 	}
-	validation := cidrFeedPolicy{
-		expectedFamily:         4,
-		minimumEntries:         16,
-		minimumIPv4PrefixBits:  24,
-		minimumIPv6PrefixBits:  64,
-		requirePublicAddresses: true,
-	}
-	publication := feedPublicationPolicy{
-		minimumRetentionPercent:     20,
-		maximumGrowthPercent:        500,
-		plausibilityBaselineEntries: 16,
-	}
+	validation := standardValidation()
+	publication := standardPublication()
 	return downloadDataShieldForLifecycleWithClient(
 		ctx,
 		&http.Client{Timeout: feedHTTPTimeout},
@@ -1813,6 +1854,7 @@ func DownloadFeedsForInstall(selection ThreatIntelSelection, geoCodes, asnList, 
 }
 
 type offlineQualificationFeedEvidence struct {
+	combinedIPv4    *combinedFeedSources
 	status          FeedProvenanceStatus
 	sourceIdentity  string
 	authoritySHA256 string
@@ -1826,7 +1868,8 @@ type selectedThreatIntelFeed struct {
 	family int
 }
 
-func selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice string, lanMode bool, osintSelection ...bool) []selectedThreatIntelFeed {
+func (s ThreatIntelSelection) selectedFeeds() []selectedThreatIntelFeed {
+	listChoice, lanMode := s.ListChoice, s.LANMode
 	if lanMode || (listChoice != config.ThreatListStandard && listChoice != config.ThreatListCustom) {
 		return nil
 	}
@@ -1842,10 +1885,10 @@ func selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice string, lanMo
 	}
 	if listChoice == config.ThreatListCustom {
 		selected := make([]selectedThreatIntelFeed, 0, 2)
-		if strings.TrimSpace(mirrorURL) != "" {
+		if s.IncludeStandard || strings.TrimSpace(s.CustomURL) != "" {
 			selected = append(selected, ipv4)
 		}
-		if strings.TrimSpace(customURLIPv6) != "" {
+		if strings.TrimSpace(s.CustomURLIPv6) != "" {
 			selected = append(selected, ipv6)
 		}
 		return selected
@@ -1853,10 +1896,8 @@ func selectedThreatIntelFeeds(mirrorURL, customURLIPv6, listChoice string, lanMo
 	return []selectedThreatIntelFeed{ipv4}
 }
 
-func unselectedThreatIntelTargets(
-	mirrorURL, customURLIPv6, listChoice string,
-	lanMode bool, osintSelection ...bool,
-) []feedFileTarget {
+func (s ThreatIntelSelection) unselectedTargets() []feedFileTarget {
+	listChoice, lanMode := s.ListChoice, s.LANMode
 	ipv4 := feedFileTarget{directory: approvedFeedDirectory, name: "syswarden_threatintel.ipv4"}
 	ipv6 := feedFileTarget{directory: approvedFeedDirectory, name: "syswarden_threatintel.ipv6"}
 	if listChoice != config.ThreatListStandard && listChoice != config.ThreatListCustom && listChoice != config.ThreatListNone {
@@ -1870,10 +1911,10 @@ func unselectedThreatIntelTargets(
 	}
 
 	targets := make([]feedFileTarget, 0, 2)
-	if strings.TrimSpace(mirrorURL) == "" {
+	if !s.IncludeStandard && strings.TrimSpace(s.CustomURL) == "" {
 		targets = append(targets, ipv4)
 	}
-	if strings.TrimSpace(customURLIPv6) == "" {
+	if strings.TrimSpace(s.CustomURLIPv6) == "" {
 		targets = append(targets, ipv6)
 	}
 	return targets
@@ -1906,7 +1947,7 @@ func readOfflineQualificationFeed(path string) ([]byte, offlineQualificationFeed
 		return nil, offlineQualificationFeedEvidence{}, err
 	}
 	return content, offlineQualificationFeedEvidence{
-		status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256,
+		status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256, combinedIPv4: metadata.CombinedIPv4,
 	}, nil
 }
 
@@ -1994,6 +2035,12 @@ func validateDataShieldQuorumEvidence(evidence offlineQualificationFeedEvidence,
 }
 
 func (s ThreatIntelSelection) validateEvidence(evidence offlineQualificationFeedEvidence, family int) error {
+	if s.IncludeStandard && family == 4 {
+		if s.CustomURL == "" {
+			return validateManagedThreatIntelEvidence(evidence, config.ThreatListStandard, 4)
+		}
+		return validateCombinedSelection(evidence, s.customSource(4))
+	}
 	if s.ListChoice != config.ThreatListCustom {
 		return validateManagedThreatIntelEvidence(evidence, s.ListChoice, family, s.OSINTEnabled)
 	}
@@ -2007,7 +2054,7 @@ func (s ThreatIntelSelection) RetireUnselectedFeeds() error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	return removeFeedTargets(unselectedThreatIntelTargets(s.CustomURL, s.CustomURLIPv6, s.ListChoice, s.LANMode)...)
+	return removeFeedTargets(s.unselectedTargets()...)
 }
 
 // AttestOfflineQualificationFeeds reuses only the active last-known-good feed
@@ -2054,14 +2101,14 @@ func attestOfflineQualificationFeedsWith(s ThreatIntelSelection, geoCodes, geoAl
 	}
 	// Offline qualification cannot obtain a replacement. Refuse an incompatible
 	// installation without altering any committed feed or compatibility file.
-	for _, target := range unselectedThreatIntelTargets(s.CustomURL, s.CustomURLIPv6, s.ListChoice, s.LANMode) {
+	for _, target := range s.unselectedTargets() {
 		if _, _, err := read(filepath.Join(target.directory, target.name)); err == nil {
 			return fmt.Errorf("offline selection refuses active threat intelligence snapshot %s", target.name)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("attest absence of offline threat intelligence snapshot %s: %w", target.name, err)
 		}
 	}
-	for _, selected := range selectedThreatIntelFeeds(s.CustomURL, s.CustomURLIPv6, s.ListChoice, s.LANMode, s.OSINTEnabled) {
+	for _, selected := range s.selectedFeeds() {
 		content, evidence, err := read(selected.path)
 		if err != nil {
 			return fmt.Errorf("attest offline last-known-good feed %s: %w", filepath.Base(selected.path), err)
