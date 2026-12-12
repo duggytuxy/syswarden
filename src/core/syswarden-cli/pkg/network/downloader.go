@@ -30,6 +30,8 @@ import (
 	"syswarden-cli/pkg/threatsource"
 	"time"
 	"unicode"
+
+	"golang.org/x/sys/unix"
 )
 
 const approvedFeedDirectory = "/etc/syswarden/lists"
@@ -485,13 +487,22 @@ func feedArtifactOrigin(directory *os.Root, target feedFileTarget, identity feed
 	return generated, nil
 }
 
+// A new snapshot, pointer or compatibility file must still be absent when
+// the writer starts. Never rediscover a late arrival as a replacement target.
+func writeNewFeedFileInDirectory(directory *os.Root, target feedFileTarget, content []byte) error {
+	return writeFeedFileInDirectoryExpected(directory, target, content, &feedFileIdentity{}, nil)
+}
+
 func writeFeedFileInDirectoryExpected(directory *os.Root, target feedFileTarget, content []byte, expectedIdentity *feedFileIdentity, beforeRename func() error) error {
 	identity, existed, err := inspectFeedDestination(directory, target)
 	if err != nil {
 		return fmt.Errorf("inspect feed target %s: %w", target.name, err)
 	}
-	if expectedIdentity != nil && (!existed || !sameFeedFileState(*expectedIdentity, identity.info, identity.digest)) {
-		return fmt.Errorf("feed target changed after it was read: %s", target.name)
+	if expectedIdentity != nil {
+		expectedExists := expectedIdentity.info != nil
+		if existed != expectedExists || (existed && !sameFeedFileState(*expectedIdentity, identity.info, identity.digest)) {
+			return fmt.Errorf("feed target changed after it was read: %s", target.name)
+		}
 	}
 	generated := system.IsGeneratedFeedArtifactName(target.name) && !existed
 	if system.IsGeneratedFeedArtifactName(target.name) && existed {
@@ -545,7 +556,20 @@ func writeFeedFileInDirectoryExpected(directory *os.Root, target feedFileTarget,
 	if err := verifyFeedDestination(directory, target, identity, existed); err != nil {
 		return err
 	}
-	if err := directory.Rename(stagingName, target.name); err != nil {
+	if !existed && generated {
+		// Generated names are fixed basenames. Publish without replacing a
+		// file that appeared after the final check, even outside the lock.
+		parent, openErr := directory.Open(".")
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { _ = parent.Close() }()
+		fd := int(parent.Fd())
+		err = unix.Renameat2(fd, stagingName, fd, target.name, unix.RENAME_NOREPLACE)
+	} else {
+		err = directory.Rename(stagingName, target.name)
+	}
+	if err != nil {
 		return fmt.Errorf("publish feed target %s: %w", target.name, err)
 	}
 	stagingName = ""

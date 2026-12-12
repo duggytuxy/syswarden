@@ -151,6 +151,12 @@ If interrupted, readers use the previous pair or the complete new pair. The
 next writer finishes the individual records. Compatibility copies may lag
 during recovery. Do not edit them or use them as a recovery source.
 
+Before a combined refresh writes either family, it checks that existing
+compatibility files and provenance records belong to SYSwarden. If the
+check fails, leave the files in place and review their origin. A matching
+filename or identical content does not establish ownership. Preserve any
+administrator data separately before retrying with a reviewed configuration.
+
 If a checksum is missing, malformed, mismatched or changes during refresh,
 the refresh fails and preserves the previous committed snapshots. Check the
 publisher's files and retry `sudo syswarden update-feeds` after they agree.

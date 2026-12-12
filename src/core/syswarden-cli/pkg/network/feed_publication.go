@@ -211,7 +211,7 @@ func ensureFeedSnapshotInDirectory(directory *os.Root, target feedFileTarget, co
 		}
 		return snapshotTarget, nil
 	}
-	if err := writeFeedFileInDirectoryBeforeRename(directory, snapshotTarget, content, nil); err != nil {
+	if err := writeNewFeedFileInDirectory(directory, snapshotTarget, content); err != nil {
 		return feedFileTarget{}, fmt.Errorf("publish feed snapshot: %w", err)
 	}
 	identity, exists, err = inspectFeedDestination(directory, snapshotTarget)
@@ -343,6 +343,13 @@ func writeProvenanceCommitInDirectory(directory *os.Root, target feedFileTarget,
 		if err := trustedOwnerOnlyFeed(existing, "existing feed provenance"); err != nil {
 			return err
 		}
+		// Staging can outlive the initial ownership check. An unmarked
+		// replacement must never become the commit point for this selection.
+		if metadata.CombinedIPv4 != nil || metadata.PairedIPv6 != nil {
+			if err := requireFeedWriterOrigin(directory, metadataTarget, existing); err != nil {
+				return err
+			}
+		}
 		existingContent, _, readErr := readFeedFileSnapshotInDirectory(directory, metadataTarget)
 		if readErr != nil {
 			return fmt.Errorf("read existing feed provenance: %w", readErr)
@@ -352,7 +359,7 @@ func writeProvenanceCommitInDirectory(directory *os.Root, target feedFileTarget,
 		}
 		return writeFeedFileInDirectoryExpected(directory, metadataTarget, content, &existing, nil)
 	}
-	return writeFeedFileInDirectoryBeforeRename(directory, metadataTarget, content, nil)
+	return writeNewFeedFileInDirectory(directory, metadataTarget, content)
 }
 
 func publishAttestedFeedInDirectory(
@@ -433,7 +440,7 @@ func stageAttestedFeedInDirectory(
 		if err := writeFeedFileInDirectoryExpected(directory, target, content, &visibleIdentity, nil); err != nil {
 			return fmt.Errorf("publish feed compatibility file: %w", err)
 		}
-	} else if err := writeFeedFileInDirectoryBeforeRename(directory, target, content, nil); err != nil {
+	} else if err := writeNewFeedFileInDirectory(directory, target, content); err != nil {
 		return fmt.Errorf("publish feed compatibility file: %w", err)
 	}
 	if err := feedPublicationHook("compatibility-durable"); err != nil {
@@ -460,7 +467,7 @@ func lockFeedPublication(directory *os.Root, target feedFileTarget) (*os.File, e
 
 // A paired publication can replace both pointers, including during recovery.
 // Verify the old standalone IPv6 file even while the IPv4 anchor shadows it.
-func checkPairDestination(directory *os.Root, target feedFileTarget) error {
+func checkProvenanceDestination(directory *os.Root, target feedFileTarget) error {
 	pointer := provenanceTarget(target)
 	id, exists, err := inspectFeedDestination(directory, pointer)
 	if err != nil || !exists {
@@ -469,8 +476,12 @@ func checkPairDestination(directory *os.Root, target feedFileTarget) error {
 	if err := trustedOwnerOnlyFeed(id, "paired provenance"); err != nil {
 		return err
 	}
-	if owned, err := feedArtifactOrigin(directory, pointer, id); err != nil || !owned {
-		return errors.Join(fmt.Errorf("unverified paired provenance %s was retained", pointer.name), err)
+	return requireFeedWriterOrigin(directory, pointer, id)
+}
+
+func requireFeedWriterOrigin(directory *os.Root, target feedFileTarget, id feedFileIdentity) error {
+	if owned, err := feedArtifactOrigin(directory, target, id); err != nil || !owned {
+		return errors.Join(fmt.Errorf("unverified feed destination %s was retained", target.name), err)
 	}
 	return nil
 }
@@ -489,7 +500,7 @@ func finishPairedFeedCommit(directory *os.Root, base string) error {
 	}
 	v6 := feedFileTarget{directory: base, name: "syswarden_threatintel.ipv6"}
 	for _, target := range []feedFileTarget{v4, v6} {
-		if err := checkPairDestination(directory, target); err != nil {
+		if err := checkProvenanceDestination(directory, target); err != nil {
 			return err
 		}
 		if _, _, err := readAttestedFeedInDirectory(directory, target); err != nil {

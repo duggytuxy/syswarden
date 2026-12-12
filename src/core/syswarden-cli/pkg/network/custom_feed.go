@@ -221,14 +221,23 @@ func publishCustomFeeds(ctx context.Context, batch []customFeedCandidate) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// The compatibility files are never firewall inputs. For a pair,
-	// one pointer selects both immutable generations after staging.
-	if len(batch) == 2 {
-		for _, c := range batch {
-			if err := checkPairDestination(directory, c.target); err != nil {
+	// Check the entire selection before staging either family. An operator
+	// can already have an IPv4 file when adding Standard to Custom IPv6.
+	for _, c := range batch {
+		if first.standard != nil && c.exists {
+			if err := requireFeedWriterOrigin(directory, c.target, c.visible); err != nil {
 				return err
 			}
 		}
+		if len(batch) == 2 || first.standard != nil {
+			if err := checkProvenanceDestination(directory, c.target); err != nil {
+				return err
+			}
+		}
+	}
+	// The compatibility files are never firewall inputs. For a pair,
+	// one pointer selects both immutable generations after staging.
+	if len(batch) == 2 {
 		first.metadata.PairedIPv6 = &batch[1].metadata
 		if _, err := marshalFeedProvenance(first.metadata, first.target); err != nil {
 			return err
