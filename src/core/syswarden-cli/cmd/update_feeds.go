@@ -25,7 +25,8 @@ var updateFeedsCmd = &cobra.Command{
 			cmd,
 			firewall.PreflightConfiguredBackendMutation,
 			func() error {
-				return network.DownloadFeeds(selection.CustomURL, selection.CustomURLIPv6, selection.CustomHash, selection.CustomHashIPv6, selection.ListChoice, config.GlobalConfig.GeoCodes, config.GlobalConfig.ASNList, config.GlobalConfig.GeoAllowed, config.GlobalConfig.ASNAllowed, config.GlobalConfig.LANMode, config.GlobalConfig.UseSpamhaus, config.GlobalConfig.OSINTEnabled)
+				return network.DownloadFeeds(selection, config.GlobalConfig.GeoCodes, config.GlobalConfig.ASNList,
+					config.GlobalConfig.GeoAllowed, config.GlobalConfig.ASNAllowed, config.GlobalConfig.UseSpamhaus)
 			},
 			firewall.ApplyPoliciesAndRetireUnselectedFeeds,
 		)

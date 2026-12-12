@@ -13,6 +13,19 @@ import (
 	"time"
 )
 
+func readThreatFeedStatus(listDirectory, feedName, family string, now time.Time) (ThreatFeedStatus, error) {
+	var status ThreatFeedStatus
+	err := withThreatFeedDirectory(listDirectory, func(directory *os.Root) error {
+		var err error
+		status, _, err = readThreatFeedSnapshot(directory, family, now)
+		return err
+	})
+	if err == nil && status.FeedName != feedName {
+		return ThreatFeedStatus{}, os.ErrInvalid
+	}
+	return status, err
+}
+
 func writeThreatFeedProjectionFixture(t *testing.T, directory, feedName, source, state string, retrievedAt time.Time) feedProvenanceProjection {
 	t.Helper()
 	digest := sha256.Sum256([]byte(source))
@@ -342,6 +355,105 @@ func TestThreatFeedProjectionPreservesExplicitDegradedStates_SW_FEED_014(t *test
 			}
 			if status.State != state || status.Freshness != state || status.Attestation != "verified" || status.AcceptedCount != 1 {
 				t.Fatalf("degraded feed status = %#v", status)
+			}
+		})
+	}
+}
+
+func TestPairedThreatFeedProjectionUsesTheCommittedIPv6Snapshot(t *testing.T) {
+	directory := t.TempDir()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	const currentIP = "2606:4700:4700::1111"
+	const oldIP = "2606:4700:4700::1001"
+	v6 := writeThreatFeedProjectionFixture(t, directory, threatFeedIPv6, currentIP+"/128\n", "current", now)
+	v6.EvidenceQuality = "https-sha256-sidecar"
+	v6.AuthoritySHA256 = strings.Repeat("a", 64)
+	writeThreatFeedProvenanceFixture(t, directory, v6)
+	if !knownThreatFeedIP(directory, currentIP, now) {
+		t.Fatal("standalone IPv6 snapshot was not recognized")
+	}
+
+	// An interrupted publication can leave both compatibility files and
+	// the standalone IPv6 pointer behind the committed generation.
+	previous := writeThreatFeedProjectionFixture(t, directory, threatFeedIPv6, oldIP+"/128\n", "current", now)
+	v4 := writeThreatFeedProjectionFixture(t, directory, threatFeedIPv4, "1.1.1.1/32\n", "current", now)
+	v4.EvidenceQuality = "operator-pinned-sha256"
+	v4.AuthoritySHA256 = strings.Repeat("c", 64)
+	var err error
+	v4.PairedIPv6, err = json.Marshal(v6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeThreatFeedProvenanceFixture(t, directory, v4)
+	for name, line := range map[string]string{threatFeedIPv4: "8.8.8.8", threatFeedIPv6: oldIP} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(line+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	statuses := collectThreatFeedStatuses(directory, now)
+	for i, record := range []feedProvenanceProjection{v4, v6} {
+		status := statuses[i]
+		if status.Attestation != "verified" || status.FeedName != record.FeedName ||
+			status.EvidenceQuality != record.EvidenceQuality || status.SHA256 != record.SHA256 {
+			t.Fatalf("unexpected paired status: %#v", status)
+		}
+	}
+	display, err := json.Marshal(statuses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{v4.AuthoritySHA256, v6.AuthoritySHA256, v6.SourceIdentity, previous.SHA256, "paired_ipv6"} {
+		if strings.Contains(string(display), private) {
+			t.Fatal("status disclosed private or superseded evidence")
+		}
+	}
+	for ip, known := range map[string]bool{"1.1.1.1": true, currentIP: true, "8.8.8.8": false, oldIP: false} {
+		if knownThreatFeedIP(directory, ip, now) != known {
+			t.Fatalf("unexpected committed feed membership for %s", ip)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(directory, "."+threatFeedIPv6+feedSnapshotGenerationMarker+v6.SHA256)); err != nil {
+		t.Fatal(err)
+	}
+	if statuses := collectThreatFeedStatuses(directory, now); statuses[1].Attestation != "rejected" || knownThreatFeedIP(directory, oldIP, now) {
+		t.Fatal("missing paired snapshot fell back to the standalone IPv6 pointer")
+	}
+}
+
+func TestThreatFeedProjectionRejectsInvalidPairedProvenance(t *testing.T) {
+	directory := t.TempDir()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	v4 := writeThreatFeedProjectionFixture(t, directory, threatFeedIPv4, "1.1.1.1/32\n", "current", now)
+	v6 := writeThreatFeedProjectionFixture(t, directory, threatFeedIPv6, "2606:4700:4700::1111/128\n", "current", now)
+	v6.EvidenceQuality = "https-sha256-sidecar"
+	v6.AuthoritySHA256 = strings.Repeat("a", 64)
+	raw, err := json.Marshal(v6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mutation := range map[string]string{
+		"null":             "null",
+		"wrong family":     strings.Replace(string(raw), threatFeedIPv6, threatFeedIPv4, 1),
+		"unknown field":    strings.Replace(string(raw), "{", `{"unexpected":true,`, 1),
+		"case alias":       strings.Replace(string(raw), "authority_sha256", "Authority_sha256", 1),
+		"duplicate field":  strings.Replace(string(raw), "{", `{"feed_name":"syswarden_threatintel.ipv6",`, 1),
+		"nested pair":      strings.Replace(string(raw), "{", `{"paired_ipv6":`+string(raw)+`,`, 1),
+		"missing digest":   strings.Replace(string(raw), `"authority_sha256":"`+v6.AuthoritySHA256+`",`, "", 1),
+		"uppercase digest": strings.Replace(string(raw), v6.AuthoritySHA256, strings.Repeat("A", 64), 1),
+		"short digest":     strings.Replace(string(raw), v6.AuthoritySHA256, "a", 1),
+		"multiple origins": strings.NewReplacer(v6.SourceURL, v6.SourceURL+",https://second.example.test",
+			v6.SourceIdentity, v6.SourceIdentity+",sha256:"+strings.Repeat("d", 64)).Replace(string(raw)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			record := v4
+			record.PairedIPv6 = json.RawMessage(mutation)
+			writeThreatFeedProvenanceFixture(t, directory, record)
+			for _, status := range collectThreatFeedStatuses(directory, now) {
+				if status.Attestation != "rejected" || status.AcceptedCount != 0 {
+					t.Fatalf("invalid pair accepted: %#v", status)
+				}
 			}
 		})
 	}

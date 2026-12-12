@@ -92,7 +92,14 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 	case ThreatListStandard:
 		add("Threat lists", "Standard Data-Shield is selected. Activation or refresh can download the IPv4 list, verify mirror quorum and update product block sets.")
 	case ThreatListCustom:
-		add("Threat lists", "Custom feeds are selected. Each selected address family uses its configured HTTPS source and expected SHA-256 digest.")
+		lists := c.Network.Blocklists
+		if lists.CustomSHA256Sidecar == "" && lists.CustomSHA256Sidecar6 == "" {
+			add("Threat lists", "Custom feeds are selected. Each selected address family uses its configured HTTPS source and expected SHA-256 digest.")
+		} else {
+			add("Threat lists", fmt.Sprintf("Custom feeds are selected. IPv4 uses %s. IPv6 uses %s.",
+				feedVerificationDescription(lists.CustomURL, lists.CustomSHA256Sidecar),
+				feedVerificationDescription(lists.CustomURL6, lists.CustomSHA256Sidecar6)))
+		}
 	case ThreatListNone:
 		add("Threat lists", "No managed threat list is selected. Activation can reconcile previously owned feed state. Persistent administrator entries have a separate policy.")
 	}
@@ -163,4 +170,18 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 	add("SSH and system hardening", "Install/reload preserve SSH, CIS and OS policy. TOML selection is not approval for migration or hardening. Dedicated SSH activation requires its protected review, authenticated access and recovery workflow.")
 	add("Installation prerequisites", "Manual activation can require selected module dependencies and native service preparation. This preview does not install packages, attest prerequisites or determine whether existing service choices permit activation.")
 	return effects
+}
+
+// Only describe the selected trust mode. Feed URLs and digests stay private.
+func feedVerificationDescription(address, sidecar string) string {
+	switch {
+	case address == "":
+		return "no custom feed"
+	case sidecar == "auto":
+		return "an automatic HTTPS SHA-256 sidecar"
+	case sidecar != "":
+		return "an explicit HTTPS SHA-256 sidecar"
+	default:
+		return "a pinned SHA-256 digest"
+	}
 }

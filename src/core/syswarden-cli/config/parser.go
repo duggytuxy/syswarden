@@ -352,6 +352,7 @@ func legacyConfigForPolicyValidation(candidate *Config) (*ModularConfig, error) 
 			Blocklists: BlocklistsConfig{
 				ListChoice: candidate.ListChoice, CustomURL: candidate.CustomURL, CustomURL6: candidate.CustomURLIPv6,
 				CustomHash: candidate.CustomHash, CustomHash6: candidate.CustomHashIPv6, UseSpamhaus: candidate.UseSpamhaus,
+				CustomSHA256Sidecar: candidate.CustomSHA256Sidecar, CustomSHA256Sidecar6: candidate.CustomSHA256SidecarIPv6,
 			},
 		},
 		Security: SecurityConfig{

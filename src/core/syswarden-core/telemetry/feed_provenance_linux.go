@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -21,7 +22,12 @@ import (
 	"unicode"
 )
 
+var canonicalProvenanceKey = regexp.MustCompile("^[a-z0-9_]+$")
+
 const (
+	threatFeedIPv4               = "syswarden_threatintel.ipv4"
+	threatFeedIPv6               = "syswarden_threatintel.ipv6"
+	sidecarEvidence              = "https-sha256-sidecar"
 	feedProvenanceSchemaV1       = "syswarden.feed-provenance.v1"
 	maximumFeedProvenanceBytes   = int64(64 * 1024)
 	maximumFeedSnapshotBytes     = int64(32 * 1024 * 1024)
@@ -57,21 +63,22 @@ type ThreatFeedStatus struct {
 }
 
 type feedProvenanceProjection struct {
-	SchemaVersion       string `json:"schema_version"`
-	FeedName            string `json:"feed_name"`
-	SourceURL           string `json:"source_url"`
-	SourceIdentity      string `json:"source_identity"`
-	AuthoritySHA256     string `json:"authority_sha256,omitempty"`
-	RetrievedAt         string `json:"retrieved_at"`
-	LicenseIdentifier   string `json:"license_identifier"`
-	EvidenceQuality     string `json:"evidence_quality"`
-	ByteSize            int64  `json:"byte_size"`
-	SHA256              string `json:"sha256"`
-	AcceptedCount       int    `json:"accepted_count"`
-	SkippedCount        int    `json:"skipped_count"`
-	RejectedCount       int    `json:"rejected_count"`
-	State               string `json:"state"`
-	LastKnownGoodSHA256 string `json:"last_known_good_sha256"`
+	SchemaVersion       string          `json:"schema_version"`
+	FeedName            string          `json:"feed_name"`
+	SourceURL           string          `json:"source_url"`
+	SourceIdentity      string          `json:"source_identity"`
+	AuthoritySHA256     string          `json:"authority_sha256,omitempty"`
+	RetrievedAt         string          `json:"retrieved_at"`
+	LicenseIdentifier   string          `json:"license_identifier"`
+	EvidenceQuality     string          `json:"evidence_quality"`
+	ByteSize            int64           `json:"byte_size"`
+	SHA256              string          `json:"sha256"`
+	AcceptedCount       int             `json:"accepted_count"`
+	SkippedCount        int             `json:"skipped_count"`
+	RejectedCount       int             `json:"rejected_count"`
+	State               string          `json:"state"`
+	LastKnownGoodSHA256 string          `json:"last_known_good_sha256"`
+	PairedIPv6          json.RawMessage `json:"paired_ipv6,omitempty"`
 }
 
 type feedProjectionIdentity struct {
@@ -96,76 +103,103 @@ func unavailableThreatFeedStatus(feedName, family, attestation string) ThreatFee
 }
 
 func collectThreatFeedStatuses(listDirectory string, now time.Time) []ThreatFeedStatus {
-	feeds := []struct {
-		name   string
-		family string
-	}{
-		{name: "syswarden_threatintel.ipv4", family: "ipv4"},
-		{name: "syswarden_threatintel.ipv6", family: "ipv6"},
-	}
-	statuses := make([]ThreatFeedStatus, 0, len(feeds))
-	for _, feed := range feeds {
-		status, err := readThreatFeedStatus(listDirectory, feed.name, feed.family, now)
-		if err != nil {
-			attestation := "rejected"
-			if errors.Is(err, fs.ErrNotExist) {
-				attestation = "missing"
+	statuses := make([]ThreatFeedStatus, 2)
+	// Keep the same shared lock across both families, including a paired commit.
+	dirErr := withThreatFeedDirectory(listDirectory, func(directory *os.Root) error {
+		for index, family := range []string{"ipv4", "ipv6"} {
+			status, _, err := readThreatFeedSnapshot(directory, family, now)
+			if err != nil {
+				status = failedThreatFeedStatus(family, err)
 			}
-			status = unavailableThreatFeedStatus(feed.name, feed.family, attestation)
+			statuses[index] = status
 		}
-		statuses = append(statuses, status)
+		return nil
+	})
+	if dirErr != nil {
+		statuses[0] = failedThreatFeedStatus("ipv4", dirErr)
+		statuses[1] = failedThreatFeedStatus("ipv6", dirErr)
 	}
 	return statuses
 }
 
-func readThreatFeedStatus(listDirectory, feedName, family string, now time.Time) (ThreatFeedStatus, error) {
-	if filepath.Clean(listDirectory) != listDirectory || !filepath.IsAbs(listDirectory) {
-		return ThreatFeedStatus{}, fmt.Errorf("feed directory is not absolute and canonical")
+func failedThreatFeedStatus(family string, err error) ThreatFeedStatus {
+	attestation := "rejected"
+	if errors.Is(err, fs.ErrNotExist) {
+		attestation = "missing"
 	}
-	if (family != "ipv4" && family != "ipv6") || feedName != "syswarden_threatintel."+family {
-		return ThreatFeedStatus{}, fmt.Errorf("feed identity is not approved")
+	return unavailableThreatFeedStatus("syswarden_threatintel."+family, family, attestation)
+}
+
+func withThreatFeedDirectory(listDirectory string, read func(*os.Root) error) error {
+	if filepath.Clean(listDirectory) != listDirectory || !filepath.IsAbs(listDirectory) {
+		return fmt.Errorf("feed directory is not absolute and canonical")
 	}
 	directory, err := openThreatFeedProjectionDirectory(listDirectory)
 	if err != nil {
-		return ThreatFeedStatus{}, err
+		return err
 	}
 	defer directory.Close()
 	lock, err := directory.Open(".")
 	if err != nil {
-		return ThreatFeedStatus{}, err
+		return err
 	}
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); err != nil {
-		return ThreatFeedStatus{}, err
+		return err
 	}
 	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	return read(directory)
+}
 
-	provenanceName := feedName + ".provenance.json"
-	provenanceWire, provenanceIdentity, err := readOwnedFeedProjectionFile(directory, provenanceName, maximumFeedProvenanceBytes)
-	if err != nil {
-		return ThreatFeedStatus{}, err
+// IPv4 is the commit point for a paired update. Never fall back to a
+// standalone IPv6 pointer when that commit is present but unreadable.
+func readThreatFeedSnapshot(directory *os.Root, family string, now time.Time) (ThreatFeedStatus, []byte, error) {
+	if family != "ipv4" && family != "ipv6" {
+		return ThreatFeedStatus{}, nil, fmt.Errorf("feed identity is not approved")
 	}
-	metadata, origins, retrievedAt, err := decodeFeedProvenanceProjection(provenanceWire, feedName, now)
-	if err != nil {
-		return ThreatFeedStatus{}, err
+	feedName := "syswarden_threatintel." + family
+	provenanceName := threatFeedIPv4 + ".provenance.json"
+	wire, provenanceIdentity, err := readOwnedFeedProjectionFile(directory, provenanceName, maximumFeedProvenanceBytes)
+	var metadata feedProvenanceProjection
+	var origins []string
+	var retrievedAt time.Time
+	if err == nil {
+		metadata, origins, retrievedAt, err = decodeFeedProvenanceProjection(wire, threatFeedIPv4, now)
+	}
+	if err != nil && !(family == "ipv6" && errors.Is(err, fs.ErrNotExist)) {
+		return ThreatFeedStatus{}, nil, err
+	}
+	if family == "ipv6" {
+		wire = metadata.PairedIPv6
+		if wire == nil {
+			provenanceName = threatFeedIPv6 + ".provenance.json"
+			wire, provenanceIdentity, err = readOwnedFeedProjectionFile(directory, provenanceName, maximumFeedProvenanceBytes)
+			if err != nil {
+				return ThreatFeedStatus{}, nil, err
+			}
+		}
+		metadata, origins, retrievedAt, err = decodeFeedProvenanceProjection(wire, feedName, now)
+		if err != nil {
+			return ThreatFeedStatus{}, nil, err
+		}
 	}
 	snapshotName := "." + feedName + feedSnapshotGenerationMarker + metadata.SHA256
 	snapshot, snapshotIdentity, err := readOwnedFeedProjectionFile(directory, snapshotName, maximumFeedSnapshotBytes)
 	if err != nil {
-		return ThreatFeedStatus{}, fmt.Errorf("active feed snapshot: %v", err)
+		return ThreatFeedStatus{}, nil, fmt.Errorf("active feed snapshot: %v", err)
 	}
 	digest := sha256.Sum256(snapshot)
 	if metadata.ByteSize != int64(len(snapshot)) || metadata.SHA256 != hex.EncodeToString(digest[:]) {
-		return ThreatFeedStatus{}, fmt.Errorf("feed provenance does not bind the active snapshot")
+		return ThreatFeedStatus{}, nil, fmt.Errorf("feed provenance does not bind the active snapshot")
 	}
 	if bytes.Count(snapshot, []byte{'\n'}) != metadata.AcceptedCount || len(snapshot) == 0 || snapshot[len(snapshot)-1] != '\n' {
-		return ThreatFeedStatus{}, fmt.Errorf("active feed snapshot count is inconsistent")
+		return ThreatFeedStatus{}, nil, fmt.Errorf("active feed snapshot count is inconsistent")
 	}
 	if err := reattestFeedProjectionFile(directory, provenanceName, provenanceIdentity); err != nil {
-		return ThreatFeedStatus{}, fmt.Errorf("feed provenance changed while reading: %w", err)
+		return ThreatFeedStatus{}, nil, fmt.Errorf("feed provenance changed while reading: %w", err)
 	}
 	if err := reattestFeedProjectionFile(directory, snapshotName, snapshotIdentity); err != nil {
-		return ThreatFeedStatus{}, fmt.Errorf("active feed snapshot changed while reading: %w", err)
+		return ThreatFeedStatus{}, nil, fmt.Errorf("active feed snapshot changed while reading: %w", err)
 	}
 
 	freshness := metadata.State
@@ -196,7 +230,7 @@ func readThreatFeedStatus(listDirectory, feedName, family string, now time.Time)
 		AcceptedCount:     metadata.AcceptedCount,
 		SkippedCount:      metadata.SkippedCount,
 		RejectedCount:     metadata.RejectedCount,
-	}, nil
+	}, snapshot, nil
 }
 
 func openThreatFeedProjectionDirectory(path string) (*os.Root, error) {
@@ -308,6 +342,17 @@ func decodeFeedProvenanceProjection(wire []byte, feedName string, now time.Time)
 	if err := rejectDuplicateJSONKeys(wire); err != nil {
 		return feedProvenanceProjection{}, nil, time.Time{}, err
 	}
+	// encoding/json also accepts case-insensitive aliases for struct tags.
+	// They must not overwrite an authority or a paired commit during decoding.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &fields); err != nil {
+		return feedProvenanceProjection{}, nil, time.Time{}, err
+	}
+	for key, value := range fields {
+		if !canonicalProvenanceKey.MatchString(key) || bytes.Equal(value, []byte("null")) {
+			return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance field is not canonical")
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(wire))
 	decoder.DisallowUnknownFields()
 	var metadata feedProvenanceProjection
@@ -319,6 +364,14 @@ func decodeFeedProvenanceProjection(wire []byte, feedName string, now time.Time)
 	}
 	if metadata.SchemaVersion != feedProvenanceSchemaV1 || metadata.FeedName != feedName {
 		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance identity mismatch")
+	}
+	if metadata.PairedIPv6 != nil {
+		if feedName != threatFeedIPv4 {
+			return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("only IPv4 can commit paired IPv6 provenance")
+		}
+		if _, _, _, err := decodeFeedProvenanceProjection(metadata.PairedIPv6, threatFeedIPv6, now); err != nil {
+			return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("invalid paired IPv6 provenance: %w", err)
+		}
 	}
 	origins := strings.Split(metadata.SourceURL, ",")
 	identities := strings.Split(metadata.SourceIdentity, ",")
@@ -349,7 +402,7 @@ func decodeFeedProvenanceProjection(wire []byte, feedName string, now time.Time)
 	}
 	var retrievedAt time.Time
 	switch metadata.EvidenceQuality {
-	case "source-validated", "operator-pinned-sha256", "https-origin-quorum", "https-origin-intersection", "authenticated-source-union", "https-unverified-narrowing":
+	case "source-validated", "operator-pinned-sha256", sidecarEvidence, "https-origin-quorum", "https-origin-intersection", "authenticated-source-union", "https-unverified-narrowing":
 		parsed, err := time.Parse(time.RFC3339, metadata.RetrievedAt)
 		if err != nil || parsed.UTC().Format(time.RFC3339) != metadata.RetrievedAt || parsed.After(now.UTC().Add(maximumFeedClockSkew)) {
 			return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance retrieval time is invalid")
@@ -374,8 +427,12 @@ func decodeFeedProvenanceProjection(wire []byte, feedName string, now time.Time)
 		!isLowerSHA256(metadata.LastKnownGoodSHA256) || metadata.SHA256 != metadata.LastKnownGoodSHA256 {
 		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance bounds or digest are invalid")
 	}
+	sidecar := metadata.EvidenceQuality == sidecarEvidence
+	if sidecar && metadata.AuthoritySHA256 == "" {
+		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("sidecar provenance requires a digest")
+	}
 	if metadata.AuthoritySHA256 != "" &&
-		(!isLowerSHA256(metadata.AuthoritySHA256) || metadata.EvidenceQuality != "operator-pinned-sha256" || len(origins) != 1) {
+		(!isLowerSHA256(metadata.AuthoritySHA256) || len(origins) != 1 || (!sidecar && metadata.EvidenceQuality != "operator-pinned-sha256")) {
 		return feedProvenanceProjection{}, nil, time.Time{}, fmt.Errorf("feed provenance authority digest is invalid")
 	}
 	switch metadata.State {

@@ -333,6 +333,8 @@ func mapModularToLegacy(m *ModularConfig) *Config {
 	candidate.CustomURLIPv6 = m.Network.Blocklists.CustomURL6
 	candidate.CustomHash = m.Network.Blocklists.CustomHash
 	candidate.CustomHashIPv6 = m.Network.Blocklists.CustomHash6
+	candidate.CustomSHA256Sidecar = m.Network.Blocklists.CustomSHA256Sidecar
+	candidate.CustomSHA256SidecarIPv6 = m.Network.Blocklists.CustomSHA256Sidecar6
 	candidate.UseSpamhaus = m.Network.Blocklists.UseSpamhaus
 	candidate.AllowSaaSMonitors = m.Network.Saas.AllowMonitors
 	candidate.EnableGeo = m.Network.Geo.Enabled

@@ -143,6 +143,9 @@ func validateHistoricalNativeSources(currentSelector bool, blocklists Blocklists
 			return fmt.Errorf("version 2 choice 3 selects No lists in the candidate and Custom in the running 4.10.4. %s", historicalActiveSelectorGuidance)
 		}
 	}
+	if blocklists.CustomSHA256Sidecar != "" || blocklists.CustomSHA256Sidecar6 != "" {
+		return errors.New("the running 4.10.4 cannot verify SHA-256 sidecars. Keep explicit pins until the native update is complete")
+	}
 	if err := validate.Struct(blocklists); err != nil {
 		return err
 	}

@@ -37,7 +37,7 @@ func TestRetiredCriticalRequestsNeverReachTransport(t *testing.T) {
 				} else {
 					h6 = strings.Repeat("a", 64)
 				}
-				if err := validateThreatListSelection("2", copies[0], copies[1], h4, h6); err == nil {
+				if err := (ThreatIntelSelection{ListChoice: "2", CustomURL: copies[0], CustomURLIPv6: copies[1], CustomHash: h4, CustomHashIPv6: h6}).validate(); err == nil {
 					t.Fatal("retired provider file became a custom authority")
 				}
 			}
@@ -61,8 +61,8 @@ func TestUnknownChoiceAndUnpinnedCustomRefuseBeforeFeedEffects(t *testing.T) {
 			if err := s.RetireUnselectedFeeds(); err == nil {
 				t.Fatal("invalid selection allowed cache retirement")
 			}
-			for _, download := range []func(string, string, string, string, string, string, string, string, string, bool, bool, bool) error{DownloadFeeds, DownloadFeedsForInstall} {
-				if err := download("", "", "", "", choice, "", "", "", "", lan, false, false); err == nil {
+			for _, download := range []func(ThreatIntelSelection, string, string, string, string, bool) error{DownloadFeeds, DownloadFeedsForInstall} {
+				if err := download(s, "", "", "", "", false); err == nil {
 					t.Fatal("invalid selection reached download")
 				}
 			}
@@ -70,7 +70,7 @@ func TestUnknownChoiceAndUnpinnedCustomRefuseBeforeFeedEffects(t *testing.T) {
 				t.Fatal("invalid selection touched a local snapshot")
 				return nil, offlineQualificationFeedEvidence{}, fs.ErrNotExist
 			}
-			if err := attestOfflineQualificationFeedsWith("", "", "", "", choice, "", "", lan, reader); err == nil {
+			if err := attestOfflineQualificationFeedsWith(ThreatIntelSelection{ListChoice: choice, LANMode: lan}, "", "", reader); err == nil {
 				t.Fatal("invalid selection accepted offline")
 			}
 		}

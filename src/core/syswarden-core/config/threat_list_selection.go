@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"syswarden-core/pkg/threatsource"
 
@@ -38,14 +39,39 @@ func legacyThreatListChoice(raw string) (string, error) {
 	}
 }
 
-func validateSelectedThreatSource(choice, ipv4, ipv6 string) error {
-	if choice == ThreatListCustom {
-		for _, address := range []string{ipv4, ipv6} {
-			u, err := url.Parse(address)
-			if err == nil && threatsource.RetiredCritical(u) {
-				return fmt.Errorf("custom threat-list selection points to the retired Critical Data-Shield resource; select an independent source")
-			}
-		}
+func validateBlocklistSources(blocklists blocklistsConfig) error {
+	selected := blocklists.ListChoice == ThreatListCustom
+	if selected && blocklists.CustomURL == "" && blocklists.CustomURL6 == "" {
+		return fmt.Errorf("network.blocklists.list_choice=2 requires at least one custom HTTPS URL")
+	}
+	// Check the final merged values. Setting a sidecar in a later module must
+	// never silently replace a pin inherited from an earlier module.
+	if err := validateCustomFeed(selected, blocklists.CustomURL, blocklists.CustomHash, blocklists.CustomSHA256Sidecar); err != nil {
+		return fmt.Errorf("network.blocklists IPv4: %w", err)
+	}
+	if err := validateCustomFeed(selected, blocklists.CustomURL6, blocklists.CustomHash6, blocklists.CustomSHA256Sidecar6); err != nil {
+		return fmt.Errorf("network.blocklists IPv6: %w", err)
+	}
+	return nil
+}
+
+func validateCustomFeed(selected bool, address, pin, sidecar string) error {
+	if address == "" && pin == "" && sidecar == "" {
+		return nil
+	}
+	if address == "" || (pin == "") == (sidecar == "") {
+		return errors.New("custom HTTPS URLs and SHA-256 verification settings must be configured in matching pairs with exactly one pin or sidecar per feed")
+	}
+	if sidecar != "" {
+		_, err := threatsource.ResolveSidecarURL(address, sidecar)
+		return err
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.Contains(address, "#") {
+		return errors.New("invalid custom blocklist URL")
+	}
+	if selected && threatsource.RetiredCritical(u) {
+		return errors.New("custom threat-list selection points to the retired Critical Data-Shield resource; select an independent source")
 	}
 	return nil
 }
@@ -56,7 +82,12 @@ func threatListTable(document map[string]any) map[string]any {
 	return table
 }
 
-var customThreatListKeys = [...]string{"custom_url", "custom_url_ipv6", "custom_hash", "custom_hash_ipv6"}
+var customThreatListKeys = [...]string{
+	"custom_url", "custom_url_ipv6", "custom_hash", "custom_hash_ipv6",
+	"custom_sha256_sidecar", "custom_sha256_sidecar_ipv6",
+}
+
+var threatListKeys = append([]string{"list_choice", "selector_version"}, customThreatListKeys[:]...)
 
 // Each selector declaration owns its version. An override cannot borrow a
 // different file's version to reinterpret an overlapping number.
@@ -95,11 +126,8 @@ func (selection *threatListSelection) record(relative string, document map[strin
 func validateThreatListDocument(relative string, document map[string]any) error {
 	table := threatListTable(document)
 	for key := range table {
-		switch strings.ToLower(key) {
-		case "list_choice", "selector_version", "custom_url", "custom_url_ipv6", "custom_hash", "custom_hash_ipv6":
-			if key != strings.ToLower(key) {
-				return fmt.Errorf("%s threat-list selection keys must use canonical lower case", relative)
-			}
+		if canonical := strings.ToLower(key); key != canonical && slices.Contains(threatListKeys, canonical) {
+			return fmt.Errorf("%s threat-list selection keys must use canonical lower case", relative)
 		}
 	}
 	for _, key := range customThreatListKeys {
@@ -126,7 +154,8 @@ func validateThreatListDocument(relative string, document map[string]any) error 
 }
 
 func (selection threatListSelection) resolve(v *viper.Viper) error {
-	for _, key := range []string{"LIST_CHOICE", "SELECTOR_VERSION", "CUSTOM_URL", "CUSTOM_URL_IPV6", "CUSTOM_HASH", "CUSTOM_HASH_IPV6"} {
+	for _, name := range threatListKeys {
+		key := strings.ToUpper(name)
 		if _, exists := os.LookupEnv("SYSWARDEN_NETWORK_BLOCKLISTS_" + key); exists {
 			return fmt.Errorf("SYSWARDEN_NETWORK_BLOCKLISTS_%s is unsupported; configure threat-list selection in TOML", key)
 		}

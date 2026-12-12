@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Custom IPv4 and IPv6 feeds can opt into bounded HTTPS SHA-256 sidecars.
+  Existing pins remain explicit. A dual-family refresh commits both verified
+  snapshots together and preserves the previous pair on validation failure.
+  See [feed verification and recovery](FEED_SOURCES.md). Refs #220.
 - The Debian repair diagnostic recognizes the dispatcher left by an interrupted
   first pre-remove callback. Two matching file observations identify the
   signed origin to review when restoring a healthy checkpoint. Refs #422.
