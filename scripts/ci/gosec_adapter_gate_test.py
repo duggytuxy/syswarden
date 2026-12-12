@@ -14,7 +14,7 @@ import security_gate
 class ScannerBuildIdentityTests(unittest.TestCase):
     def metadata(self) -> str:
         return (
-            "scanner: go1.26.11\n"
+            "scanner: go1.26.12\n"
             "\tpath\tsyswarden-gosecscan\n"
             "\tmod\tsyswarden-gosecscan\t(devel)\t\n"
             "\tdep\tgithub.com/securego/gosec/v2\tv2.30.0\t"

@@ -87,7 +87,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: |
             go.work.sum
             src/core/syswarden-cli/go.sum
@@ -98,7 +98,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$(go env GOVERSION)" == "go1.26.11" ]]
+          [[ "$(go env GOVERSION)" == "go1.26.12" ]]
           [[ "${GOWORK}" == "off" ]]
           [[ "${GOENV}" == "off" ]]
           [[ "${GOAMD64}" == "v1" ]]
@@ -326,7 +326,7 @@ jobs:
           dist/bin/syswarden-cli --help >/dev/null
 
       - name: Set up Ruby for FPM
-        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: '3.2'
 
