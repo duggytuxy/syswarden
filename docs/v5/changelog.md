@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Proposed the [v5 acceptance contract](VALIDATION_PLAN.md#wp01-acceptance-map)
+  for native platforms, authorization, external data, resource limits,
+  recovery and the internal dashboard. Added an offline check of the tables
+  and performance arithmetic. Runtime and release gates remain unchanged.
+  Refs #223.
 - Custom feeds can now require the Standard Data-Shield IPv4 quorum with
   `include_standard = true`. The updater records each contribution, verifies
   the deduplicated union and preserves the previous selection on input

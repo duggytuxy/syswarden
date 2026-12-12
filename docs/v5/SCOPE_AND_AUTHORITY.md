@@ -16,19 +16,61 @@ historical changelog section or enable unfinished features on existing hosts.
 The initial implementation must retain local operation without a console,
 identity provider or multi-node enrollment.
 
-## Initial support boundary
+## Native support matrix
 
-Retain Linux AMD64/x86_64 and the DEB, RPM and APK package families as the
-starting boundary. The reviewed v5 matrix must explicitly address Debian 13,
-Ubuntu 24.04/26.04, Fedora 44, AlmaLinux 9/10 and Alpine 3.22/3.24, based on the
-existing native profile inventory. A listed review target is not a v5 support
-or passing-test claim. Do not silently remove an existing profile to make a
-candidate pass. The optional console has its own explicit delivery matrix.
+Proposed WP01 targets for the standard standalone product. Use Linux AMD64,
+an x86_64 kernel, DEB `amd64` and RPM/APK `x86_64`. Exercise each profile
+separately with `syswarden-base` (fresh default) and `syswarden` (full,
+retained for existing installations). This yields 16 cells. See
+[native package identities](NATIVE_PACKAGE_IDENTITIES.md) for the exact
+entry points, supported transitions, refusal cases and recovery procedures.
 
-Preserve systemd/OpenRC behavior, SELinux enforcement, administrator access,
-IPv4/IPv6 control-plane reachability, firewall ownership and independent
-uninstall/remove/purge contracts. Register a deliberate compatibility change
-with migration, rollback and targeted native evidence before accepting it.
+| Profile | Distribution | Version | Family | Service manager |
+| --- | --- | --- | --- | --- |
+| DEB-13 | debian | 13 | deb | systemd |
+| DEB-U2404 | ubuntu | 24.04 | deb | systemd |
+| DEB-U2604 | ubuntu | 26.04 | deb | systemd |
+| RPM-F44 | fedora | 44 | rpm | systemd |
+| RPM-A9 | almalinux | 9 | rpm | systemd |
+| RPM-A10 | almalinux | 10 | rpm | systemd |
+| APK-322 | alpine | 3.22 | apk | OpenRC |
+| APK-324 | alpine | 3.24 | apk | OpenRC |
+
+Keep standard RHEL-family RPM support and SELinux enforcing on RPM targets.
+State exactly which distributions were tested. A result on AlmaLinux cannot
+establish a result on a different distribution. The optional console has a
+[separate service profile](FLEET_WORKLOAD.md). No console installation or
+enrollment is a prerequisite for independent protection.
+
+For each applicable cell bind signed artifact, package metadata, dependency
+roots, image, kernel, frontend and service manager to the test record. Cover
+fresh install, activation, same-identity upgrade, reinstall, refusal of an
+implicit variant switch, interruption and recovery. Compare the full package
+to the signed v4.10.4 migration source. Never invent a historical base package.
+Only use supported maintenance paths, including the stopped-target RPM path.
+A refused unsafe operation proves refusal alone.
+
+Branch independently from a verified active snapshot for `syswarden
+uninstall` and each native entry point. On Debian separate APT remove, dpkg
+remove, APT purge and dpkg purge. On Alpine separate `apk del` and `apk del
+--purge`. On RPM record the frontend and erase semantics. There is no distinct
+native RPM purge verdict. Verify absence of owned files, units, entries and
+rules, preservation of administrator choices, SSH, cron, unrelated protections,
+shared resources and IPv4/IPv6 reachability immediately, after reload and after
+reboot. List private recovery backups separately. Ambiguous ownership is an
+incomplete result. Include enabled integrations and legacy retirement cases
+without deleting other owners' claims. Record impact-based selections, gaps
+and unsupported transitions explicitly in the [IVV plan](VALIDATION_PLAN.md).
+
+## Exclusions
+
+Keep eBPF observation-only and machine assistance advisory. Deny arbitrary
+shell playbooks, raw firewall expressions, implicit peer discovery, public
+Internet browser administration, native mobile administration, unbounded
+fleet orchestration, ARM64, Pulp integration and unapproved post-quantum
+activation. Optional integrations require explicit configuration and
+validation. Neither a dashboard outage nor a disabled external source may
+weaken unrelated local enforcement.
 
 ## Components and authority
 
@@ -97,6 +139,53 @@ renaming their fields or requiring a simultaneous partner upgrade.
   real-agent IVV on existing machines. No additional spending. Simulation is
   not evidence of 500 real deployed hosts.
 
+## Roles and approved operations
+
+Bind the principal across credentials, sessions and roles. Check explicit
+operation, node, group and field grants at every endpoint and again at the
+executor. Deny unlisted grants. New or changed membership cannot expand a
+signed plan. The four roles in #315 are fixed.
+
+| Role | Scoped grants | Prohibited shortcuts |
+| --- | --- | --- |
+| `admin` | Read, prepare and validate drafts, administer approved accounts, grants and enrollment, execute approved changes and recovery. | No self-escalation, self-approval, bypass of MFA, validation or ownership. |
+| `supervisor` | Monitor, acknowledge alerts, inspect drift and propose changes. | No execution, approvals, enrollment, trust or account administration. |
+| `read-only` | Read permitted inventory, masked configuration, alerts and indicators. Reports and exports require separate grants. | No triage writes, drafts, credentials or changes. |
+| `approver` | Read the exact plan, validation and recovery evidence. Approve or reject with fresh strong authentication. | No edits, execution, identity administration or approval of own requests. |
+
+Proposed closed catalog for human requests through the console. This does
+not enable remote actions. Ordinary reads follow the [fleet privacy and
+session profile](FLEET_WORKLOAD.md). Acknowledgement by a supervisor changes
+one alert's workflow metadata only. Record actor, revision and outcome.
+Validate drafts without installing them. Treat every operation below as
+critical. An eligible administrator executes only after a different principal
+from both initiator and executor approves the exact immutable plan. Reject
+conflicts across multiple roles or credentials. Require fresh MFA at approval
+and execution. Maintain independent, audited local recovery access.
+
+| Operation | Target and maximum authority | Required verification and recovery |
+| --- | --- | --- |
+| Apply configuration | Typed TOML diff against an exact revision on up to five nodes. | Validate schema and effective policy on each node. Retain local administrator choices and restore the prior owned revision on failure. |
+| Change an identity or grant | One account, scope binding, enrollment, credential rotation or revocation per request. | Require independent enrollment evidence or recovery proof. Invalidate stale sessions and work. Never roll back to a revoked key or epoch. Emergency denial remains local and immediate. |
+| Temporary network block | One exact address on one node for at most 60 minutes. | Check current ownership, exclusions, management routes and HA. Expire only this claim, including across restart. |
+| Temporary outbound isolation | One node for at most 15 minutes. | Prove retained SSH, console recovery and HA before and after. Arm and test a local expiry independent of the console. |
+| Quarantine | One modified artifact on one node with proven identity, owner, original metadata and recovery copy. | Recheck evidence and object at commit. Refuse a replacement. Preserve evidence and require a separately approved restore to an unoccupied destination. |
+| Recover or roll back | One exact prior operation on one node within its recorded ownership. | Reconcile the durable journal first. Recheck preconditions, access and current state. Refuse blind replay or overwriting a replacement. |
+
+Proposed blast-radius limits for #230 and #231. Bind version, incident or
+change identity, current policy and registry generations, exact target list,
+preconditions, diff, expiry, verification and compensation to a signed plan.
+Allow five minutes from approval to start each mutation. Effect lifetimes are
+separate and cannot be extended by retry. For configuration, allow one active
+fleet rollout, one first node, then at most two concurrent nodes after verified
+success. Serialize other critical operations. Enforce the limits across
+sessions and retries. Never include both HA peers or the last recovery route.
+Stop the wave on expiry, stale scope, revocation, ambiguous commit or failed
+verification. Reconcile each target against its durable operation identifier
+and report partial results. Permit only the exact pre-authorized compensation
+without a new plan. If compensation fails, preserve evidence and require
+independent recovery. No queued action resumes on reconnect.
+
 ## Response compatibility
 
 New human-initiated fleet actions use WP08/WP10 preview, approval, exact target
@@ -124,12 +213,11 @@ changing the existing execution path.
 6. Run native lifecycle, migration, partner integration and release IVV
    on the exact reviewed signed candidate before release acceptance.
 
-Before freezing WP01, review the exact supported matrix, numeric journal and
-agent budgets, signature/canonicalization choices, key lifecycle, role/action
-catalog, console recovery objectives and full acceptance evidence map.
+Review the [acceptance map](VALIDATION_PLAN.md#wp01-acceptance-map)
+and [standalone budgets](PERFORMANCE_BUDGETS.md) together. Numerical proposals
+require review and measurements before making a support or capacity claim.
 
-The [fleet admission ADR](FLEET_ADMISSION_ADR.md) proposes the next WP11/WP18
-decision: outbound node mTLS, independent enrollment approval, per-request
-membership checks, bounded credential/replay lifecycle and source admission
-before KPI evaluation. Its numeric profile needs review and measured evidence;
-it does not freeze the remaining WP01 budgets or activate a fleet service.
+The [fleet admission ADR](FLEET_ADMISSION_ADR.md) proposes outbound node mTLS,
+independent enrollment approval, per-request membership checks, bounded
+credential and replay lifecycles and source admission before KPI evaluation.
+Its numeric profile remains subject to evidence on the declared workload.

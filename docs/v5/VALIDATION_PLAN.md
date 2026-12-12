@@ -43,23 +43,27 @@ resource costs. If a test cannot fit existing resources, document the limitation
 and revise the test design without silently weakening its assertion. A listed
 2-vCPU/2-GiB reference VM is an allocation, not a purchase requirement.
 
-## Initial budgets for review
+## WP01 acceptance map
 
-| Area | Proposed or inherited boundary | Evidence to freeze before implementation |
+Review these six decisions for #223 on a single revision. The support,
+workload and numeric proposals are review inputs. Record the decision for
+each row, reviewer, reviewed revision and unresolved gaps in the issue.
+A scope decision establishes what to test. A product claim additionally
+requires the corresponding measured evidence on the delivered configuration.
+
+| Decision | Contract and owner | Required evidence and current boundary |
 | --- | --- | --- |
-| Development checks | Shared Go build/module caches, two CPU workers, heavy jobs sequentially; reuse generated inputs where valid. | Toolchain identity, elapsed time, peak resources and actual free-space changes when cleaning. |
-| Core/agent regression | Retain the WP01 10 percent regression decision boundary against the accepted standalone baseline. | Define each metric, workload, absolute ceiling, repetitions and measurement uncertainty; zero/near-zero baselines require an absolute rule. No automatic waiver. |
-| TUI input | p95 cached local input-to-frame <= 50 ms, with an eight-hour bounded-resource soak. | Separate cached rendering from ingestion and remote delay; include resizing, floods and partial-source failure. |
-| Dashboard capacity | 500 logical agents on existing resources; no real 500-server requirement. | Freeze concurrent viewers, health cadence, event rate/bursts, payload size, retained history, map density, replay and exports. |
-| Dashboard service | Proposed 2 vCPU/2 GiB profile, steady RSS <= 512 MiB, burst RSS <= 1 GiB. | Measure generator separately; freeze CPU/disk/network limits and retention under the declared workload. |
-| Dashboard interaction | Proposed p95 cached read API <= 250 ms and receipt-to-visible alert <= 2 seconds; initial compressed JavaScript <= 200 KiB. | Separate polling cadence/network delay; measure deferred map loading, slow consumers and export contention. |
-| Journal and recovery | Bounded disk/queue/work with visible loss and no silent mandatory-evidence discard. | WP03 must freeze byte ceilings, reserve policy, retention, durable commit, recovery times and loss markers. |
-| BunkerWeb | Preserve protocol bounds, TTL/ownership and existing runtime behavior; no console dependency. | Run the compatibility anchors and real partner matrix on exact pinned versions. Record any latency or resource regression. |
+| Supported product, exclusions and ownership | WP01 and native maintainers. [Eight profiles and two identities](SCOPE_AND_AUTHORITY.md#native-support-matrix), [exclusions](SCOPE_AND_AUTHORITY.md#exclusions), V5-T08, T11, T13 to T16. | Compare the proposed rows to the historic matrix. Verify signed builds and dependency roots per selected cell. Record lifecycle, migration, preservation, removal, reboot and recovery outcomes separately. No v5 release inferred. |
+| Resource budgets | WP01, WP03 and local viewer owners. [Standalone limits](PERFORMANCE_BUDGETS.md) and V5-T07, T10, T17, T19. | [Synthetic arithmetic tests](../../scripts/ci/v5_acceptance_test.py) exercise thresholds. Require independent paired observations, peak and loss accounting, full storage, interrupted rotation and timed recovery for actual claims. |
+| Privileged actions and external data | Local policy, signing and integration owners. [Authority map](THREAT_MODEL.md#decision-and-evidence-map), [trust lifecycle](THREAT_MODEL.md#identity-and-key-separation), [operation grants](SCOPE_AND_AUTHORITY.md#roles-and-approved-operations). | For every V5-T01 through V5-T24 path record positive, denied, stale and interrupted cases. Check offline verification, egress, opt-in, revocation, denial and independent recovery against actual binaries. Track gaps before claiming isolation. |
+| Dashboard | WP08, WP11 and WP18. [Fleet workload](FLEET_WORKLOAD.md), V5-T03, T04, T06, T07, T09, T10 and T12. | Record 500-identity soak, separate bursts, map and export disclosure, rate population, cross-scope denials, revoked sessions, rollout limits, outage and stale restore tests. Preserve real-agent results separately. No measured capacity claim. |
+| Partner interoperability | BunkerWeb integration owners. [Compatibility](BUNKERWEB_COMPATIBILITY.md) and [acceptance chain](THREAT_MODEL.md#bunkerweb-acceptance-chain), V5-T01, T05 and T06. | Distinguish local fixtures, pinned partner exchanges and real serving workers. Require migration, configuration retention, log ingestion, automatic synchronization and HA during dashboard failure. |
+| Ordinary-user isolation | WP19 and native maintainers. [Identity matrix](THREAT_MODEL.md#wp19-identity-and-coverage-matrix) across the delivered inventory. | Map every writable input and privileged consumer per profile and package. Verify real identities, positive controls, independent before and after evidence and continued authorized operation. Component tests have limited scope. |
 
-These proposals are review inputs, not benchmark results. Do not label WP01
-fully frozen while workload definitions, absolute agent/journal limits or
-recovery objectives remain undecided. Resource budgets describe consumption,
-not a financial allocation.
+Keep development checks sequential for heavy jobs, with shared Go caches
+and two CPU workers by default. Record toolchain, duration, peak use and
+actual free-space change when cleaning. Neither an arithmetic preview nor a
+planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATION_POLICY.md).
 
 ## Non-regression gates by work slice
 

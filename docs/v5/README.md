@@ -212,9 +212,13 @@ runtime implementation, local tests, native IVV and release IVV
 acceptance distinct. Preserve the published v4 tags, evidence and change
 records. Version transitions follow the existing reviewed release process.
 
-This first slice leaves #223 open: numeric budgets, the final supported matrix
-and the complete acceptance-to-evidence map still require review. It leaves
-issue #224 open: the first executable event envelope and frozen v4 projection were
+The [WP01 acceptance map](VALIDATION_PLAN.md#wp01-acceptance-map) links
+the [native matrix and grants](SCOPE_AND_AUTHORITY.md), [threat model](THREAT_MODEL.md),
+[standalone budgets](PERFORMANCE_BUDGETS.md) and [fleet workload](FLEET_WORKLOAD.md).
+Keep #223 open for review of the proposed contract. Track measured results
+separately from decisions on scope.
+
+Issue #224 remains open. The first executable event envelope and frozen v4 projection were
 reviewed in PR #317; node identity and read snapshots were reviewed in PR #318.
 Historical policy decisions and exact input binding were reviewed in PR #319.
 Historical action outcomes and scoped control reports were reviewed in PR #320.
