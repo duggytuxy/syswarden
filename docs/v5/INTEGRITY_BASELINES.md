@@ -1,0 +1,164 @@
+# Operator-approved file integrity baselines
+
+[WP04](https://github.com/duggytuxy/syswarden/issues/226) introduces an inactive
+Linux AMD64 [core component](../../src/core/syswarden-core/integrity).
+It compares an approved selection twice, before and after operator review.
+Only the exact signed statement can become an accepted local baseline.
+There is no installed collector, signing service, CLI command or policy change.
+The component writes no monitored content or permissions. Reading can update
+access times depending on the mount. Package activity never grants trust.
+
+## Example decision
+
+An operator reviews a configuration file and signs its proposed baseline.
+An update then replaces that file with another inode containing identical
+bytes. The second observation differs. The component refuses the proposal,
+records `baseline_changed` and keeps the previous head. Review the replacement
+and sign a fresh challenge if it is intended. An installer receipt alone cannot
+approve it.
+
+## What must be trusted separately
+
+- Establish one trusted local directory descriptor and a stable root identifier
+  through provisioning. Validate the mount, ancestors, filesystem and reader
+  privileges separately. `InspectRoot` describes an already trusted descriptor.
+  Do not enroll a root just because it is present.
+- Bind the root identity, sorted relative paths and exact cluster, node and
+  membership epoch to an independently protected scope. Changing the selection
+  or root requires explicit enrollment. Retain the old history.
+- Resolve a dedicated operator identity, key ID, validated Ed25519 public key,
+  permitted generation interval and validity window from a trusted registry.
+  Require the applicable operator authentication and revocation checks before
+  proposing and approving. Use a separate key for journal checkpoints.
+- Protect the previous baseline head and journal position independently.
+  Serialize updates across processes. `InitialHead` is only for a separately
+  authorized empty history. Missing, rolled-back or unreadable storage must
+  stop the operation.
+- Supply a trustworthy wall clock and a bounded local filesystem with a trusted
+  procfs. The caller owns descriptor lifetime, access control, signing UI,
+  protected persistence and recovery. Do not change input slices during a call.
+
+## Create or replace a baseline
+
+1. Bind [`NewSession`](../../src/core/syswarden-core/integrity/session_linux_amd64.go)
+   to the approved scope, expected head and exclusive cursor of an open
+   [journal segment](JOURNAL_STORAGE.md). A copied session shares the lock
+   and challenge with the original.
+2. Resolve authority again and call `Propose`. Inspect the complete private
+   statement with `DecodeStatement`. Check the operation, operator, root,
+   file list, content and attribute digests, permissions, ownership, previous
+   record and expiry. Compare to the independently verified predecessor for
+   replacements. Keep the exact original bytes.
+3. After explicit operator consent, sign the exact output of `SigningMessage`
+   with the enrolled external operator key. Keep the original document and
+   detached signature in protected storage. Neither the private key nor any
+   package manager receives automatic approval authority here.
+4. Call `Approve` with the original document, signature, root descriptor and
+   fresh authority. The session verifies the single pending challenge and
+   compares a new observation to every reviewed field. A changed selection,
+   changed authority, bad signature, cancellation or expiry stops approval.
+   An ambiguous second proposal invalidates the first.
+5. On success, use `Current` to obtain the accepted head and acknowledged
+   journal position. Checkpoint the journal and commit the exact signed
+   record, head and journal continuity under the caller's independent
+   compare-and-commit policy. Reconcile any uncertain outcome before reuse.
+   A session accepts at most one transition. A replacement needs a new session.
+6. On restart, verify the retained record with `VerifyBaseline` using both
+   protected heads and the independently resolved authority for that record.
+   A historical verification does not observe the live filesystem or renew an
+   approval. A lost session cannot resume an outstanding challenge.
+
+The maximum review window is five minutes, shortened by authority expiry.
+The session checks the signed UTC window and a local elapsed-time deadline.
+The end instant is exclusive. The decision uses the time recorded for the
+audit append. Synchronization may finish later. An audit failure releases no
+head and disables that session.
+
+## Capture boundaries
+
+[The reader](../../src/core/syswarden-core/integrity/capture_linux_amd64.go)
+checks the approved root on the same held descriptor used for path resolution.
+It pins all files before reading content. It uses `openat2` beneath the root
+with no symlinks, magic links or mount crossings. A readable open targets the
+held regular file through procfs. A second pass recomputes the observations
+and checks every path binding. Unsupported operations and incomplete reads
+fail the whole selection.
+
+| Input | Bound or rule |
+| --- | --- |
+| Root | One pre-opened directory per scope, with device, inode, UID, GID and mode |
+| Selection | 1 to 32 sorted paths, no duplicates or file-as-parent ambiguity |
+| Relative path | At most 512 bytes, 16 components and 255 bytes per component |
+| Component | ASCII letters, digits, dot, underscore and hyphen. No leading hyphen, trailing dot, empty component or traversal |
+| Regular file | A single link and unique inode on the root device. At most 1 MiB per file and 8 MiB total per pass |
+| Visible extended attributes | At most 64 names, 8 KiB name list and 64 KiB of values per file. At most 256 KiB combined per pass |
+| Statement | Up to 48 KiB of canonical JSON |
+
+The statement binds each relative path, device, inode, UID, GID, low 12 mode
+bits, size, SHA-256 of exact file bytes and a digest of visible extended
+attributes. Permission bits use decimal strings. For example, octal `0600`
+is encoded as `"384"`. The reader also compares modification and change times
+within a capture. It cannot provide an atomic filesystem snapshot or detect
+a change after its final check. Treat missing privileges, hidden attribute
+namespaces, remote filesystems, root reprovisioning and unsupported kernels
+as separate deployment decisions. Do not claim complete ACL or capability
+coverage without verifying the actual reader's view.
+
+## Wire format and verification
+
+[The v1 contract](../../src/core/syswarden-core/integrity/baseline_linux_amd64.go)
+uses compact Go struct-order JSON with no trailing newline. Numbers use
+canonical unsigned decimal strings. UTC timestamps use RFC3339Nano. Digests
+and the 32-byte random challenge use lowercase hexadecimal. Verification
+rejects alternate encodings, additional fields and unknown versions.
+
+For each row below, concatenate the ASCII domain, one zero byte and the listed
+inputs. Hash with SHA-256 except for the operator message, which is signed
+directly with Ed25519. The signature has 64 raw bytes.
+
+| Domain | Inputs in order |
+| --- | --- |
+| `syswarden/integrity/scope/v1` | Canonical scope JSON |
+| `syswarden/integrity/initial/v1` | ASCII scope digest |
+| `syswarden/integrity/xattrs/v1` | Raw names sorted by byte order, each followed by its value. Prefix each name and each value with its own four-byte unsigned big-endian length |
+| `syswarden/integrity/approval/v1` | Exact canonical statement |
+| `syswarden/integrity/record/v1` | Detached signature followed by the exact canonical statement |
+
+The `signer_sha256` fingerprint is SHA-256 of the public key bytes. Generation one uses
+`create` and the scoped initial head. Every later `replace` names the preceding
+signed record and increments its generation exactly once.
+
+## Audit and recovery
+
+The [audit adapter](../../src/core/syswarden-core/integrity/audit_linux_amd64.go)
+records a bounded v5 event. It gives no network address, severity, package
+attribution or enforcement verdict. Proposals refer to the document digest.
+Acceptance refers to the signed record digest. Refusals refer to the pending
+proposal or an opaque reference to the current head. Keep this journal private.
+Use the [redacted export](JOURNAL_EXPORT.md) for a separately authorized receipt.
+
+For `baseline_rejected` or `baseline_expired`, check operator authority, key
+selection and time. For `baseline_changed`, `baseline_unavailable` or
+`baseline_ambiguous`, investigate the selection and previous state. No
+refusal authorizes a retry with an earlier signature. On `ErrAudit`, retain
+the journal and private originals and follow [reviewed recovery](JOURNAL_RECOVERY.md).
+Do not infer acceptance from the presence of a signed document or an
+incomplete journal append.
+
+## Reproduce the component tests
+
+Run from the repository root on Linux AMD64 with the pinned Go toolchain.
+
+```sh
+go test -p=1 -count=1 -v ./src/core/syswarden-core/integrity
+go test -p=1 -count=1 -race ./src/core/syswarden-core/integrity
+go test -p=1 -count=1 -run '^TestIntegrityRetainedApprovalAndAudit$' ./src/core/syswarden-core/integrity
+```
+
+The [synthetic vector](../../src/core/syswarden-core/integrity/testdata/approval-v1.json)
+has a fixture-only final line feed outside the signed bytes. Tests verify an
+independently generated signature. The live group-change fixture requires a
+second mapped group. Record any skip explicitly. Separate installed tests must
+exercise UID changes, mount boundaries, visibility of privileged attributes,
+service isolation, trusted enrollment, recovery and release IVV. Continuous
+drift observation and package attribution belong to [WP05](https://github.com/duggytuxy/syswarden/issues/227).

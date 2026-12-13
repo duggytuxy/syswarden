@@ -143,6 +143,13 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   read-only reopen. See [Journal storage](JOURNAL_STORAGE.md). Temporary-file
   and process-interruption tests do not establish physical power-loss durability
   or native reboot acceptance. Persistent anchor coordination remains separate.
+- [File integrity baselines](INTEGRITY_BASELINES.md) require an independently
+  enrolled root, exact path selection, authenticated creation and replacement,
+  a fresh comparison and recording of refusals. Run the linked tests for
+  ambiguous paths, metadata drift, timing, audit failure and recovery.
+  Record UID and GID changes, mount boundaries, visibility of extended
+  attributes, revocation and restart custody on each claimed installed profile.
+  A component result grants no approval for unattended monitoring.
 - [Journal receipts and rotation](JOURNAL_EXPORT.md) require byte-exact
   reproduction, independently selected anchors, no raw identifiers, visible
   capacity and uncertainty, and preservation of acknowledged history on

@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added the inactive [file integrity baseline](INTEGRITY_BASELINES.md)
+  component. Each creation or replacement requires a scoped operator
+  signature, a second observation and a journal acknowledgement. File
+  changes and package activity cannot approve a baseline. Refs #226.
 - Added [journal receipts and rotation checks](JOURNAL_EXPORT.md) for the
   inactive v5 evidence store. They bind a digest-only receipt to a signed
   segment, distinguish refusals from uncertain writes and preserve retained
