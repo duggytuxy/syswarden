@@ -9,6 +9,9 @@ the published stable version or grant migration or merge approval.
   recovery and the internal dashboard. Added an offline check of the tables
   and performance arithmetic. Runtime and release gates remain unchanged.
   Refs #223.
+- Bound retries of interrupted [APK keeper observations](APK_REMOVAL_PREPARATION.md#interrupted-keeper-observations)
+  to the original process descriptor. Keep exit and reaping distinct and
+  preserve terminal errors. Refs #500.
 - Custom feeds can now require the Standard Data-Shield IPv4 quorum with
   `include_standard = true`. The updater records each contribution, verifies
   the deduplicated union and preserves the previous selection on input

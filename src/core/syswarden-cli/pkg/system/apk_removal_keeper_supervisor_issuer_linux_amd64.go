@@ -287,7 +287,7 @@ func (l *apkRemovalKeeperSupervisorLaunch) CloseAfterReaping(ctx context.Context
 		}
 	}
 	if l.supervisorHandle != nil {
-		reaped, err := apkRemovalOriginalProcessReaped(l.supervisorHandle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, l.supervisorHandle)
 		if err != nil || !reaped {
 			return errors.Join(result, errors.New("APK keeper lacks original supervisor reaping"), err)
 		}

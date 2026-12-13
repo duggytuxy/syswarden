@@ -190,7 +190,7 @@ func (c *apkRemovalPretransactionKeeper) CloseAfterReaping(ctx context.Context) 
 		return err
 	}
 	for _, handle := range c.handles {
-		reaped, err := apkRemovalOriginalProcessReaped(handle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, handle)
 		if err != nil || !reaped {
 			return errors.Join(errors.New("APK pretransaction cannot release custody before original-role reaping"), err)
 		}

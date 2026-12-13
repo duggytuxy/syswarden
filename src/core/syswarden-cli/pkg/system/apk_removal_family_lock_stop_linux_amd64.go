@@ -203,7 +203,7 @@ func (s *apkRemovalFamilyLockStop) CloseAfterReaping(ctx context.Context) error 
 	if !s.family.final.Record.CleanupComplete {
 		return errors.New("APK native lock stop retains incomplete family cleanup")
 	}
-	reaped, err := apkRemovalOriginalProcessReaped(s.handle)
+	reaped, err := apkRemovalOriginalProcessReaped(ctx, s.handle)
 	if err != nil || !reaped {
 		return errors.Join(errors.New("APK native lock stop original process remains unreaped"), err)
 	}

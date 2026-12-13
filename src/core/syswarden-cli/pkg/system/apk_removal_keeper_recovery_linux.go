@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -145,7 +146,7 @@ func (c *apkRemovalKeeperRecovery) Observe(ctx context.Context) (lease *apkRemov
 	}
 	exited := func() error {
 		for _, f := range c.handles {
-			dead, e := apkRemovalOriginalProcessReaped(f)
+			dead, e := apkRemovalOriginalProcessReaped(ctx, f)
 			if e != nil || !dead {
 				return errors.Join(errors.New("APK keeper recovery still has a live, unreaped or unproven original process"), e)
 			}
@@ -228,11 +229,21 @@ func observeAPKRemovalKeeperBoot() (value string, result error) {
 	return boot, nil
 }
 
+// Keep each nonblocking observation finite even under repeated signal delivery.
+// This is a syscall attempt limit, independent of the outer cleanup deadline.
+const apkKeeperObservationAttempts = 8
+
 // A readable pidfd alone also describes an unreaped zombie. Require POLLHUP on
 // the retained original process handle, so a former parent's completed reap is
 // accepted without inventing a wait status or reopening a numeric PID.
 // Linux documents this distinction in pidfd_open(2).
-func apkRemovalOriginalProcessReaped(handle *os.File) (bool, error) {
+func apkRemovalOriginalProcessReaped(ctx context.Context, handle *os.File) (bool, error) {
+	if ctx == nil {
+		return false, errors.New("APK reaping observation requires its caller context")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if handle == nil {
 		return false, errors.New("APK original reaping handle is absent")
 	}
@@ -240,17 +251,51 @@ func apkRemovalOriginalProcessReaped(handle *os.File) (bool, error) {
 	if fd > 1<<31-1 {
 		return false, errors.New("APK original reaping handle is absent or closed")
 	}
-	ready := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(ready, 0)
-	if err != nil {
+	reaped, err := pollAPKKeeperReaped(ctx, int32(fd), unix.Poll)
+	runtime.KeepAlive(handle)
+	return reaped, err
+}
+
+func pollAPKKeeperReaped(ctx context.Context, fd int32, poll func([]unix.PollFd, int) (int, error)) (bool, error) {
+	events, err := pollAPKKeeperExit(ctx, fd, poll)
+	if err != nil || events == 0 {
 		return false, err
 	}
-	events := ready[0].Revents
-	if n == 0 && events == 0 {
-		return false, nil
-	}
-	if n != 1 || events & ^int16(unix.POLLIN|unix.POLLHUP) != 0 || events&unix.POLLIN == 0 {
-		return false, errors.New("APK original reaping handle is invalid or ambiguous")
+	if events&unix.POLLIN == 0 {
+		return false, errors.New("APK reaping observation lacks process exit readiness")
 	}
 	return events&unix.POLLHUP != 0, nil
+}
+
+// Lock custody needs proof of exit only. The reaping check separately requires
+// both readiness and hangup. Neither consumer can accept stale output.
+func pollAPKKeeperExit(ctx context.Context, fd int32, poll func([]unix.PollFd, int) (int, error)) (int16, error) {
+	if ctx == nil {
+		return 0, errors.New("APK exit observation requires its caller context")
+	}
+	ready := make([]unix.PollFd, 1)
+	for range apkKeeperObservationAttempts {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		// Failed calls do not supply valid event bits. Restore the exact
+		// descriptor and request even when the previous result looked final.
+		ready[0] = unix.PollFd{Fd: fd, Events: unix.POLLIN}
+		n, err := poll(ready, 0)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		events := ready[0].Revents
+		if n == 0 && events == 0 {
+			return 0, nil
+		}
+		if n != 1 || events & ^int16(unix.POLLIN|unix.POLLHUP) != 0 || events == 0 {
+			return 0, errors.New("APK process descriptor observation is invalid or ambiguous")
+		}
+		return events, nil
+	}
+	return 0, unix.EINTR
 }

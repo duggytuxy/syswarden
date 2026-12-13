@@ -30,7 +30,7 @@ func (c *apkRemovalKeeperStoppedLock) checkStoppedNative(ctx context.Context) (r
 		if err != nil || pid != c.offer.Native.PID {
 			return errors.Join(errors.New("APK stopped native pidfd target differs"), err)
 		}
-		exited, err := apkRemovalLockOwnerExited(c.nativeHandle)
+		exited, err := apkRemovalLockOwnerExited(ctx, c.nativeHandle)
 		if err != nil || exited {
 			return errors.Join(errors.New("APK stopped native original process has exited"), err)
 		}
@@ -292,7 +292,7 @@ func (c *apkRemovalKeeperStoppedLock) duplicateStoppedNativeHandle(ctx context.C
 		if err != nil || flags != unix.FD_CLOEXEC {
 			return errors.Join(errors.New("APK stopped native duplicate is not close-on-exec"), err)
 		}
-		exited, err := apkRemovalLockOwnerExited(duplicate)
+		exited, err := apkRemovalLockOwnerExited(ctx, duplicate)
 		if err != nil || exited {
 			return errors.Join(errors.New("APK stopped native duplicate is no longer original live custody"), err)
 		}

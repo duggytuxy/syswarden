@@ -274,7 +274,7 @@ func (o *apkRemovalPretransactionManager) CloseAfterReaping(ctx context.Context)
 		return err
 	}
 	for _, handle := range o.preparation.roles.handles {
-		done, err := apkRemovalOriginalProcessReaped(handle)
+		done, err := apkRemovalOriginalProcessReaped(ctx, handle)
 		if err != nil || !done {
 			return errors.Join(errors.New("APK manager custody cannot close before original-role reaping"), err)
 		}

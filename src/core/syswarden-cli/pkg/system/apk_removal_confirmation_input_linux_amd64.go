@@ -381,7 +381,7 @@ func (c *apkRemovalConfirmationInput) CloseAfterReaping(ctx context.Context) err
 		}
 	}
 	if c.native != nil {
-		reaped, err := apkRemovalOriginalProcessReaped(c.native.handle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, c.native.handle)
 		if err != nil || !reaped {
 			return errors.Join(errors.New("APK confirmation writer retains an unreaped original native"), err)
 		}

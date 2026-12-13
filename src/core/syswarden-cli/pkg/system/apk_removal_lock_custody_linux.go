@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"strconv"
 	"syscall"
 
@@ -85,7 +86,7 @@ func holdAPKRemovalNativeLock(ctx context.Context, host string, native apkNative
 	return c, nil
 }
 
-func apkRemovalLockOwnerExited(pidfd *os.File) (bool, error) {
+func apkRemovalLockOwnerExited(ctx context.Context, pidfd *os.File) (bool, error) {
 	if pidfd == nil {
 		return false, errors.New("APK native lock lacks its original process handle")
 	}
@@ -93,19 +94,9 @@ func apkRemovalLockOwnerExited(pidfd *os.File) (bool, error) {
 	if fd > 1<<31-1 {
 		return false, errors.New("APK native lock process descriptor is closed or out of range")
 	}
-	ready := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(ready, 0)
-	if err != nil {
-		return false, err
-	}
-	events := ready[0].Revents
-	if n == 0 && events == 0 {
-		return false, nil
-	}
-	if n != 1 || events == 0 || events & ^int16(unix.POLLIN|unix.POLLHUP) != 0 {
-		return false, errors.New("APK native lock process handle is invalid or ambiguous")
-	}
-	return true, nil
+	events, err := pollAPKKeeperExit(ctx, int32(fd), unix.Poll)
+	runtime.KeepAlive(pidfd)
+	return events != 0, err
 }
 
 // terminated=false requires the original process to remain alive. A terminated
@@ -128,7 +119,7 @@ func (c *apkRemovalNativeLockCustody) Observe(ctx context.Context, terminated bo
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	exited, err := apkRemovalLockOwnerExited(c.pidfd)
+	exited, err := apkRemovalLockOwnerExited(ctx, c.pidfd)
 	if err != nil || exited != terminated {
 		return empty, errors.Join(errors.New("APK held native lock owner is in a different lifecycle phase"), err)
 	}
@@ -191,7 +182,7 @@ func (c *apkRemovalNativeLockCustody) Observe(ctx context.Context, terminated bo
 	if err = c.named.Revalidate(ctx); err != nil {
 		return empty, err
 	}
-	exited, err = apkRemovalLockOwnerExited(c.pidfd)
+	exited, err = apkRemovalLockOwnerExited(ctx, c.pidfd)
 	if err != nil || exited != terminated {
 		return empty, errors.Join(errors.New("APK held native lock owner changed lifecycle phase"), err)
 	}

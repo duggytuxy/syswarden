@@ -434,7 +434,7 @@ func apkFirstHookTraceTestKeeper(t *testing.T) {
 	if closeErr != nil || !launch.state.childrenReaped || launch.waitErr != nil {
 		t.Fatal("actual keeper close did not discharge its original topology", closeErr, launch.waitErr, launch.state.childrenReaped)
 	}
-	dead, err := apkRemovalOriginalProcessReaped(launch.supervisorHandle)
+	dead, err := apkRemovalOriginalProcessReaped(t.Context(), launch.supervisorHandle)
 	if err != nil || !dead {
 		t.Fatal("keeper lost original supervisor reaping proof", dead, err)
 	}

@@ -126,7 +126,9 @@ func RunAPKRemovalFirstHook(parent context.Context, gate, phase string) (result 
 	// Kill only the exact bound parent; its retained pidfd and original tracer
 	// prevent a numeric-PID substitute and hold process exit before APK proceeds.
 	defer func() {
-		exited, e := apkRemovalLockOwnerExited(nativeHandle)
+		// The mandatory final check must still observe the original handle
+		// after work cancellation. It has only the nonblocking syscall cap.
+		exited, e := apkRemovalLockOwnerExited(context.WithoutCancel(ctx), nativeHandle)
 		if e != nil || !exited {
 			result = errors.Join(result, unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0), e)
 		}

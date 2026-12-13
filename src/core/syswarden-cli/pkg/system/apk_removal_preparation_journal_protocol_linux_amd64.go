@@ -357,7 +357,7 @@ func (w *apkRemovalPreparationStore) CloseAfterReaping(ctx context.Context) erro
 	if !final.Record.CleanupComplete || !final.Record.OriginalGroupsReaped || !final.Record.WaitChildrenExhausted {
 		return errors.New("APK preparation store retains incomplete actual family cleanup")
 	}
-	reaped, err := apkRemovalOriginalProcessReaped(w.stop.handle)
+	reaped, err := apkRemovalOriginalProcessReaped(ctx, w.stop.handle)
 	if err != nil || !reaped {
 		return errors.Join(errors.New("APK preparation store retains original native handle"), err)
 	}

@@ -51,6 +51,7 @@ type apkRemovalKeeperStoppedLock struct {
 	sent              bool
 	failed            bool
 	closed            bool
+	closeErr          error
 }
 
 // After the original launch claim is consumed, every partial failure returns
@@ -269,7 +270,7 @@ func (c *apkRemovalKeeperStoppedLock) CloseAfterReaping(ctx context.Context) err
 		return errors.New("APK stopped-lock copy cannot close original keeper custody")
 	}
 	if c.closed {
-		return nil
+		return c.closeErr
 	}
 	if ctx == nil || ctx.Err() != nil {
 		return errors.New("APK stopped-lock closure requires a fresh live cleanup context")
@@ -280,12 +281,12 @@ func (c *apkRemovalKeeperStoppedLock) CloseAfterReaping(ctx context.Context) err
 	if supervisor == nil {
 		supervisor = c.launch.supervisorHandle
 	}
-	reaped, err := apkRemovalOriginalProcessReaped(supervisor)
+	reaped, err := apkRemovalOriginalProcessReaped(ctx, supervisor)
 	if err != nil || !reaped {
 		return errors.Join(errors.New("APK stopped-lock closure precedes original supervisor reaping"), err)
 	}
 	if c.nativeBound || c.pendingLockFD != nil || c.lock != nil && c.lock.file != nil {
-		reaped, err := apkRemovalOriginalProcessReaped(c.nativeHandle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, c.nativeHandle)
 		if err != nil || !reaped {
 			return errors.Join(errors.New("APK stopped-lock closure precedes original native reaping"), err)
 		}
@@ -308,6 +309,9 @@ func (c *apkRemovalKeeperStoppedLock) CloseAfterReaping(ctx context.Context) err
 			result = errors.Join(result, file.Close())
 		}
 	}
+	// A later supervisor observation can be interrupted after these handles
+	// are already closed. Return the terminal outcome on every retry.
+	c.closeErr = result
 	return result
 }
 

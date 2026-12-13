@@ -52,7 +52,7 @@ func (c *apkRemovalKeeperStoppedLock) ObserveAfterReaping(ctx context.Context) (
 		return empty, err
 	}
 	for _, handle := range []*os.File{l.supervisorHandle, c.supervisorHandle, c.nativeHandle} {
-		reaped, err := apkRemovalOriginalProcessReaped(handle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, handle)
 		if err != nil || !reaped {
 			return empty, errors.Join(errors.New("APK reaped-lock observation lacks original process reaping"), err)
 		}

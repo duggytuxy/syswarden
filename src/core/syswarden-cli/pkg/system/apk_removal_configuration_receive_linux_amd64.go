@@ -283,7 +283,7 @@ func (r *apkRemovalConfigurationReference) closeAfterKeeperReaping(ctx context.C
 	l.state.mu.Lock()
 	closedReceipt := l.state.closedReceipt
 	l.state.mu.Unlock()
-	reaped, err := apkRemovalOriginalProcessReaped(l.handle)
+	reaped, err := apkRemovalOriginalProcessReaped(ctx, l.handle)
 	if err != nil || !reaped || !closedReceipt {
 		return errors.Join(errors.New("APK configuration reference closure precedes original keeper reaping"), err)
 	}

@@ -264,7 +264,7 @@ func (l *apkRemovalOutsideKeeperLaunch) AbortAndClose(ctx context.Context) (resu
 		}
 	}
 	if l.handle != nil {
-		reaped, err := apkRemovalOriginalProcessReaped(l.handle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, l.handle)
 		if err != nil || !reaped {
 			return errors.Join(result, errors.New("APK outside lacks original keeper reaping"), err)
 		}
