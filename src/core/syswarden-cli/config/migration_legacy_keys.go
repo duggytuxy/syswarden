@@ -64,8 +64,6 @@ var migrationLegacyFields = map[string]string{
 	"SYSWARDEN_SIEM_PORT":               "integrations.siem.port",
 	"SYSWARDEN_SIEM_PROTO":              "integrations.siem.protocol",
 	"SYSWARDEN_SIEM_TLS_CA":             "integrations.siem.tls_ca",
-	"SYSWARDEN_ENABLE_ABUSE":            "integrations.abuseipdb.enabled",
-	"SYSWARDEN_ABUSE_API_KEY":           "integrations.abuseipdb.api_key",
 	"SYSWARDEN_ENABLE_WEBHOOK":          "integrations.webhooks.enabled",
 	"SYSWARDEN_WEBHOOK_URL_DISCORD":     "integrations.webhooks.discord_url",
 	"SYSWARDEN_WEBHOOK_URL_TEAMS":       "integrations.webhooks.teams_url",

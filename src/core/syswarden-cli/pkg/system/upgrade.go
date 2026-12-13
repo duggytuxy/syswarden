@@ -68,6 +68,7 @@ type updater struct {
 	packageTimeout          time.Duration
 	installTimeout          time.Duration
 	attestTimeout           time.Duration
+	retireReporting         func() error
 	retireWebTUI            func() error
 	attestRPM               installedRPMReleaseAttestor
 	preflightNativeIdentity func(context.Context) (nativeUpdateIdentity, error)
@@ -286,6 +287,7 @@ func newProductionUpdater() (*updater, error) {
 		attestInstalled:         attestInstalledQualificationVersion,
 		attestCandidateCLI:      attestQualificationPackageCLI,
 		attestPackageIdentity:   attestNativePackageHeader,
+		retireReporting:         retireInstalledReportingSettings,
 		retireWebTUI: func() error {
 			return config.RemoveRetiredWebTUIConfiguration("/etc/syswarden/config")
 		},
@@ -506,7 +508,7 @@ func (u *updater) run(ctx context.Context) (returnErr error) {
 }
 
 func (u *updater) validateConfiguration() error {
-	if u.client == nil || u.lookPath == nil || u.installPackage == nil || u.stdout == nil || u.preflightNativeIdentity == nil || u.attestPackageIdentity == nil || u.attestInstalled == nil || u.attestCandidateCLI == nil || u.guardNativeActivation == nil {
+	if u.client == nil || u.lookPath == nil || u.installPackage == nil || u.stdout == nil || u.preflightNativeIdentity == nil || u.attestPackageIdentity == nil || u.attestInstalled == nil || u.attestCandidateCLI == nil || u.guardNativeActivation == nil || u.retireReporting == nil {
 		return errors.New("updater dependencies are incomplete")
 	}
 	if u.metadataTimeout <= 0 || u.packageTimeout <= 0 || u.installTimeout <= 0 || u.attestTimeout <= 0 {
@@ -597,12 +599,34 @@ func releaseAssetURL(baseURL, version, assetName string) (string, error) {
 	return parsed.String(), nil
 }
 
+func retireInstalledReportingSettings() error {
+	return config.RemoveRetiredReportingConfiguration("/etc/syswarden/config")
+}
+
+// Call only after the installed payload and CLI have been independently
+// attested. Leave the policy inactive until its new bytes have been reviewed.
+func (u *updater) retireReportingAfterAttestation(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if u.retireReporting == nil {
+		return errors.New("reporting retirement is unavailable")
+	}
+	if err := u.retireReporting(); err != nil {
+		return fmt.Errorf("retire legacy reporting settings: %w", err)
+	}
+	return ctx.Err()
+}
+
 func (u *updater) finishUpgrade(ctx context.Context, target packageTarget) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if target.os != "linux" {
 		return errors.New("package target operating system is not supported")
+	}
+	if err := u.retireReportingAfterAttestation(ctx); err != nil {
+		return err
 	}
 	// Native hooks own activation and may deliberately stage a package while
 	// preserving stopped, disabled or masked services. Never override that

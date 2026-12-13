@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Removed the external abuse reporter, its configuration and IP lookup links.
+  Use [the retirement procedure](CONFIGURATION_LIFECYCLE.md#retiring-historical-reporting-settings)
+  to clean up older settings and revoke previously issued keys. Local blocking
+  and independently selected integrations remain separate. Refs #252.
 - Proposed the [v5 acceptance contract](VALIDATION_PLAN.md#wp01-acceptance-map)
   for native platforms, authorization, external data, resource limits,
   recovery and the internal dashboard. Added an offline check of the tables

@@ -396,7 +396,7 @@
     "path": "syswarden config migrate",
     "use": "migrate",
     "short": "Migrate the historical configuration to modular TOML",
-    "long": "Migrate the historical configuration to modular TOML. With --dry-run, neither the source nor destination filesystem is modified.",
+    "long": "Migrate the historical configuration to modular TOML. Use --retire-reporting separately to remove retired reporting settings from installed TOML before activation review. With --dry-run, neither the source nor destination filesystem is modified.",
     "flags": [
       {
         "name": "config",
@@ -426,6 +426,13 @@
         "type": "string",
         "default": "",
         "usage": "Output directory"
+      },
+      {
+        "name": "retire-reporting",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "Remove retired reporting settings from installed TOML without activation"
       },
       {
         "name": "source",

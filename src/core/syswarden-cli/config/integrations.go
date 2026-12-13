@@ -3,7 +3,6 @@ package config
 type IntegrationsConfig struct {
 	HA        HAConfig        `mapstructure:"ha"`
 	SIEM      SIEMConfig      `mapstructure:"siem"`
-	AbuseIPDB AbuseIPDBConfig `mapstructure:"abuseipdb"`
 	Webhooks  WebhooksConfig  `mapstructure:"webhooks"`
 	BunkerWeb BunkerWebConfig `mapstructure:"bunkerweb"`
 	Wazuh     WazuhConfig     `mapstructure:"wazuh"`
@@ -40,11 +39,6 @@ type SIEMConfig struct {
 	Port     string `mapstructure:"port" validate:"port"`
 	Protocol string `mapstructure:"protocol" validate:"omitempty,oneof=tls tcp udp"`
 	TLSCA    string `mapstructure:"tls_ca" validate:"absolute_path_optional"`
-}
-
-type AbuseIPDBConfig struct {
-	Enabled bool   `mapstructure:"enabled"`
-	APIKey  string `mapstructure:"api_key"`
 }
 
 type WebhooksConfig struct {

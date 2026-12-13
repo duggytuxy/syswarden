@@ -212,6 +212,20 @@ class FreshHookDispatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 snapshot.recheck()
 
+    def test_fresh_export_rejects_retired_settings_without_echoing_values(self):
+        for retired in (
+            b"[integrations.abuseipdb]\n",
+            b"integrations.abuseipdb.enabled = false\n",
+            b'["Integrations"."AbuseIPDB"]\napi_key = "synthetic-never-print"\n',
+            b'"integrations.abuseipdb.api_key" = "synthetic-never-print"\n',
+        ):
+            def reintroduce(members):
+                entry = next(item for item in members if item[0].name == "config/modules/40-integrations.toml")
+                entry[1] += retired
+
+            with self.assertRaisesRegex(ValueError, "^fresh configuration contains a retired integration$"):
+                probe.parse_configuration_export(configuration_export(reintroduce))
+
     def test_independent_toml_export_refuses_inventory_links_permissions_and_active_policy(self):
         result = probe.parse_configuration_export(configuration_export())
         self.assertEqual(set(result["configuration_sha256"]), set(probe.CONFIG_FILES))

@@ -260,7 +260,7 @@ func (w *WAAPEngine) tailFile(ctx context.Context, path string) {
 		}
 
 		// Unattributed input cannot poison thresholds or deduplication, mutate
-		// firewall state, or reach webhook/AbuseIPDB reporting.
+		// firewall state, or reach webhook delivery.
 		if !follower.lastRecordTrusted {
 			continue
 		}

@@ -81,7 +81,7 @@ func CheckHistoricalNativeThreatList(ctx context.Context, modularRoot, legacyPat
 	if err := snapshot.visitSources(modularRoot, func(relative string, raw []byte) error {
 		var document map[string]any
 		if err := toml.Unmarshal(raw, &document); err != nil {
-			return fmt.Errorf("parse %s as TOML: %w", relative, err)
+			return configSyntaxError(relative, err)
 		}
 		if _, _, err := canonicalModuleSelection(relative, document, "network.blocklists.list_choice"); err != nil {
 			return err

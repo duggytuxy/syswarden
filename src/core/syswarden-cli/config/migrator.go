@@ -506,6 +506,14 @@ func parseLegacyConfigKeys(reader io.Reader, include func(string) bool) (map[str
 		if include != nil && !include(key) {
 			continue
 		}
+		// Validate the old assignment boundary, then discard both fields.
+		// Never expose a retired credential in the import map or diagnostics.
+		if retiredReportingLookup(key) {
+			if _, err := parseLegacyValue(parts[1]); err != nil {
+				return nil, errAmbiguousReporting
+			}
+			continue
+		}
 		value, err := parseLegacyValue(parts[1])
 		if err != nil {
 			return nil, fmt.Errorf("parse legacy key %s: %w", key, err)
@@ -613,17 +621,19 @@ func (m *Migrator) validateRenderedMigration(master string, modules []renderedMo
 	v := viper.New()
 	v.SetConfigType("toml")
 	setDefaults(v, m.OutputDir)
-	if _, err := parseTOMLDocument([]byte(master), "config.toml"); err != nil {
+	masterDocument, err := parseTOMLDocument([]byte(master), "config.toml")
+	if err != nil {
 		return err
 	}
-	if err := v.MergeConfig(strings.NewReader(master)); err != nil {
+	if err := v.MergeConfigMap(masterDocument); err != nil {
 		return fmt.Errorf("parse rendered master configuration: %w", err)
 	}
 	for _, module := range modules {
-		if _, err := parseTOMLDocument([]byte(module.content), filepath.ToSlash(filepath.Join("modules", module.name))); err != nil {
+		document, err := parseTOMLDocument([]byte(module.content), filepath.ToSlash(filepath.Join("modules", module.name)))
+		if err != nil {
 			return err
 		}
-		if err := v.MergeConfig(strings.NewReader(module.content)); err != nil {
+		if err := v.MergeConfigMap(document); err != nil {
 			return fmt.Errorf("parse rendered module %s: %w", module.name, err)
 		}
 	}
@@ -1286,10 +1296,6 @@ func (m *Migrator) generateIntegrations(oldConfig map[string]string) (string, er
 	if err != nil {
 		return "", err
 	}
-	abuseEnabled, err := legacyBoolText(oldConfig, "SYSWARDEN_ENABLE_ABUSE", false)
-	if err != nil {
-		return "", err
-	}
 	webhookEnabled, err := legacyBoolText(oldConfig, "SYSWARDEN_ENABLE_WEBHOOK", false)
 	if err != nil {
 		return "", err
@@ -1356,10 +1362,6 @@ ip = ` + quoteTOML(legacyValue(oldConfig, "SYSWARDEN_SIEM_IP", "")) + `
 port = ` + quoteTOML(siemPort) + `
 protocol = ` + quoteTOML(legacyValue(oldConfig, "SYSWARDEN_SIEM_PROTO", "tls")) + `
 tls_ca = ` + quoteTOML(legacyValue(oldConfig, "SYSWARDEN_SIEM_TLS_CA", "/etc/ssl/certs/ca-certificates.crt")) + `
-
-[integrations.abuseipdb]
-enabled = ` + abuseEnabled + `
-api_key = ` + quoteTOML(legacyValue(oldConfig, "SYSWARDEN_ABUSE_API_KEY", "")) + `
 
 [integrations.webhooks]
 enabled = ` + webhookEnabled + `

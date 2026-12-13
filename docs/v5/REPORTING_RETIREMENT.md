@@ -1,0 +1,102 @@
+# Retirement of external abuse reporting
+
+This is the v5 implementation record for [#252](https://github.com/duggytuxy/syswarden/issues/252).
+The affected destination is AbuseIPDB. Reporting has no supported activation
+path in this candidate. Removal covers the client, asynchronous delivery,
+report-specific cache, retry and rate controls, calls from detection and ban
+logging, CLI setup and reload, effect previews and terminal lookup links.
+Local events and independently configured webhook notifications remain.
+See the [operator procedure](CONFIGURATION_LIFECYCLE.md#retiring-historical-reporting-settings)
+for dry run, migration, key revocation, stored originals and rollback.
+
+## Input ownership
+
+- A historical flat import recognizes and discards the two former settings.
+  A retained original can still contain the old credential. Keep it private
+  and inactive. Never include it in a new report or support bundle.
+- Modular cleanup accepts the original integration table with the typed
+  selection and credential fields. It validates all files before publication,
+  removes only the recognized entries and compares the decoded remaining
+  policy. Unrelated keys with the same leaf name belong to their owners.
+- The core discards the retired table before exposing runtime settings.
+  Historical templates with an empty key and disabled selection remain
+  recognizable for comparison. Neither a template, environment variable,
+  configuration query nor an editor import can enable reporting.
+- The new CLI implements explicit migration on the installed modular root.
+  A v4 updater cannot acquire this capability retroactively. An updater
+  calling the new finalization logic verifies the installed candidate before
+  cleanup. Keep native approval, lifecycle checks and operator activation
+  separate. A successful finalizer test does not authorize an online upgrade.
+
+## Refusals and recovery
+
+Use the same trusted tool and paths to finish an interrupted older conversion
+before changing binaries. Preserve the original transaction and its pinned
+digests. Resolve pending native, firewall, WireGuard, removal or configuration
+work through its owning workflow. Do not delete recovery markers, approvals,
+creation receipts or extended attributes to force migration.
+
+A dedicated SSH module cannot be repaired by the reporting migration.
+An ambiguous key, unsupported document, file replacement, unverified
+ownership or a protected migration receipt requires separate review.
+Preserve the source and use the corresponding owner or recovery procedure.
+A refusal leaves removal incomplete.
+
+Each replacement is atomic for one file. An interruption can leave a mix
+of cleaned and historical modules. Recheck the current policy and rerun
+the dry run and explicit migration. Clean files are left in place.
+If a private exchange stage remains, treat it as potentially sensitive.
+Compare its identity and contents against the independently retained original
+and the active file. Keep any ambiguous pair private for recovery. A file
+name does not establish ownership or authorize deletion.
+Resolve any remaining protected inputs before reviewing activation.
+Keep rollback originals and operator archives outside active configuration.
+
+## Inventory and verification
+
+| Location | Why a match may remain |
+| --- | --- |
+| CLI and core configuration retirement readers | Exact historical field recognition for discarding, rejecting or removing former inputs. The runtime has no reporting client. |
+| v4.02.8 fixtures, embedded v4.02.8 and v4.10.4 defaults, compatibility tests | Input provenance, migration and comparison against the original byte sequences. |
+| v4.10.1 through v4.10.4 IVV impact records | Historical paths from the original release inventory. Preserve their bytes. |
+| Retirement tests, native fresh-configuration probe and inventory checker | Negative controls for disabled settings, obsolete names, alias handling and disallowed clients or links. |
+| These notes and the migration guide | Identify the affected provider so the administrator can revoke the old credential. |
+
+The generic abuse risk category, rate counters and legacy filter fixtures are
+unrelated to the removed provider. No reporting-only Go module is required.
+For a clean source checkout and a separately verified, unpacked package run
+the following checks. Set `PAYLOAD` to the inspected package root.
+
+```sh
+python3 -B scripts/ci/retired_reporting_inventory.py
+python3 -B scripts/ci/retired_reporting_inventory.py --bin-dir "${PAYLOAD:?}/opt/syswarden/bin"
+python3 -B -m unittest discover -s scripts/ci -p 'retired_reporting_inventory_test.py'
+go test -count=1 -run 'TestRetiredReporting|TestReportingRetirement|TestConfigMenuRefusesImported' ./src/core/syswarden-cli/config ./src/core/syswarden-cli/cmd
+go test -count=1 -run 'TestRetiredReporting|TestHistoricalReportingSelection' ./src/core/syswarden-core/config ./src/core/syswarden-core/logger
+```
+
+The inventory reports file names, counts and digests. A recognition string in
+a core or CLI binary needs comparison with the source and verified build.
+The lexical check cannot establish call reachability or inspect compressed
+archives. For both identities inspect the DEB control and data members,
+RPM headers, scriptlets and payload, and APK control and data members.
+Compare the three executable digests in every package to the build from the
+reviewed revision. Check hooks, defaults, generated configuration, completion
+and assets independently. Record unsigned laboratory artifacts separately
+from protected release artifacts.
+
+## Outbound traffic and acceptance
+
+Use an isolated network namespace with synthetic v4 credentials. Prove
+the observer sees local DNS and HTTP port traffic before and after the test.
+Exercise startup, installation, reload, update, detection, ban logging,
+shutdown and a second start after migration. Require retained local events,
+no former destination or credential in output and no reporting request.
+Exercise disabled and enabled legacy input, protected files, retries and
+unchanged unrelated configuration. The logger regression additionally
+intercepts the Go resolver and HTTP transport with positive controls.
+
+Record the tested paths explicitly. A component test with controlled
+dependencies does not demonstrate a full installed lifecycle. The signed
+artifact inventory, installed upgrade and rollback, persistence of effective
+unrelated protection and release IVV remain separate acceptance evidence.

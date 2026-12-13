@@ -23,7 +23,7 @@ func TestFreshNativeProfileIsUnconfigured(t *testing.T) {
 	if c.InstallProfile != UnconfiguredInstallProfile || c.ListChoice != ThreatListNone || c.FirewallBackend != "keep" {
 		t.Fatalf("wrong unconfigured profile: %s/%s/%s", c.InstallProfile, c.ListChoice, c.FirewallBackend)
 	}
-	for name, enabled := range map[string]bool{"OS": c.Hardening, "CIS": c.CISL2Hardening, "OSINT": c.OSINTEnabled, "WAAP": c.WAAPEnabled, "bridge": c.LogBridgeEnabled, "detection": c.DetectionEnabled, "Geo": c.EnableGeo, "ASN": c.EnableASN, "L2": c.EnableL2, "ARP": c.ArpProtect, "WG": c.EnableWG, "HA": c.HAEnabled, "BunkerWeb": c.BunkerWebEnabled, "SaaS": c.AllowSaaSMonitors, "SIEM": c.SiemEnabled, "Wazuh": c.EnableWazuh, "Abuse": c.EnableAbuse, "webhook": c.EnableWebhook} {
+	for name, enabled := range map[string]bool{"OS": c.Hardening, "CIS": c.CISL2Hardening, "OSINT": c.OSINTEnabled, "WAAP": c.WAAPEnabled, "bridge": c.LogBridgeEnabled, "detection": c.DetectionEnabled, "Geo": c.EnableGeo, "ASN": c.EnableASN, "L2": c.EnableL2, "ARP": c.ArpProtect, "WG": c.EnableWG, "HA": c.HAEnabled, "BunkerWeb": c.BunkerWebEnabled, "SaaS": c.AllowSaaSMonitors, "SIEM": c.SiemEnabled, "Wazuh": c.EnableWazuh, "webhook": c.EnableWebhook} {
 		if enabled {
 			t.Errorf("fresh installation enabled %s", name)
 		}

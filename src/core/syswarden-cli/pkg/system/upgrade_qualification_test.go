@@ -153,6 +153,7 @@ func qualificationTestUpdater(
 			return strings.Repeat("a", sha256.Size*2), nil
 		},
 		activateCandidate: func(context.Context, installedQualificationEvidence) error { return nil },
+		retireReporting:   func() error { return nil },
 	}
 	return u, output, tempBase
 }
@@ -1141,7 +1142,18 @@ func TestQualificationActivationStartsOnlyAfterExactCandidateAttestation(t *test
 			version: version, cliSHA256: strings.Repeat("a", sha256.Size*2),
 		}, nil
 	}
+	retired := false
+	u.retireReporting = func() error {
+		if retired || attestationCalls.Load() != 3 || activationCalls.Load() != 0 {
+			t.Fatal("reporting cleanup must run once between candidate attestation and activation")
+		}
+		retired = true
+		return nil
+	}
 	u.activateCandidate = func(_ context.Context, evidence installedQualificationEvidence) error {
+		if !retired {
+			t.Fatal("activation preceded reporting cleanup")
+		}
 		if attestationCalls.Load() != 3 {
 			t.Fatalf("activation began after %d attestations, want 3", attestationCalls.Load())
 		}
@@ -1160,6 +1172,24 @@ func TestQualificationActivationStartsOnlyAfterExactCandidateAttestation(t *test
 			"install=%d activation=%d network=%d, want 1, 1, 0",
 			installCalls.Load(), activationCalls.Load(), networkCalls.Load(),
 		)
+	}
+	assertEmptyDirectory(t, tempBase)
+}
+
+func TestQualificationReportingRetirementFailureStopsActivation(t *testing.T) {
+	fixture := newQualificationFixture(t)
+	var networkCalls, installCalls atomic.Int32
+	u, output, tempBase := qualificationTestUpdater(t, fixture, "v4.04.2", &networkCalls, &installCalls)
+	refused := errors.New("ambiguous reporting configuration")
+	u.retireReporting = func() error { return refused }
+	u.activateCandidate = func(context.Context, installedQualificationEvidence) error {
+		t.Fatal("activation followed a refused reporting cleanup")
+		return nil
+	}
+	err := u.runQualificationBundle(t.Context(), fixture.bundle, testQualificationCandidate)
+	if !errors.Is(err, refused) || installCalls.Load() != 1 || networkCalls.Load() != 0 ||
+		strings.Contains(output.String(), "completed successfully") {
+		t.Fatalf("unexpected reporting retirement result: %v", err)
 	}
 	assertEmptyDirectory(t, tempBase)
 }
@@ -1184,6 +1214,10 @@ func TestQualificationRefusesCandidateDriftImmediatelyBeforeActivation(t *testin
 		return evidence, nil
 	}
 	activationCalls := 0
+	u.retireReporting = func() error {
+		t.Fatal("candidate drift allowed reporting settings to change")
+		return nil
+	}
 	u.activateCandidate = func(context.Context, installedQualificationEvidence) error {
 		activationCalls++
 		return nil

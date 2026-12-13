@@ -198,9 +198,6 @@ var installCmd = &cobra.Command{
 		if err := integration.SetupWazuh(); err != nil {
 			return installStageError("Wazuh configuration failed", err)
 		}
-		if err := integration.SetupAbuseIPDB(); err != nil {
-			return installStageError("AbuseIPDB configuration failed", err)
-		}
 
 		// Phase 2.5: Private Network & HA (Wave 2 of Grand Purge)
 		fmt.Println("[SYSwarden] Starting Private Network & HA Cluster...")

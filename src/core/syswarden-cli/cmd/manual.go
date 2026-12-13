@@ -71,7 +71,8 @@ var manualCmd = &cobra.Command{
 		fmt.Printf("syswarden config activate reviews the live activation plan; repeat with its exact --approve-plan digest only after review.\n")
 		fmt.Printf("New reload policy also requires --approve-plan. --no-restart only consumes existing approval and cannot create it.\n")
 		fmt.Printf("syswarden config migrate --dry-run performs zero source or destination writes.\n")
-		fmt.Printf("syswarden migrate-config is the compatibility alias with the same migration contract.\n")
+		fmt.Printf("syswarden config migrate --retire-reporting --dry-run reviews retired settings. Remove --dry-run to clean installed TOML without activation.\n")
+		fmt.Printf("syswarden migrate-config remains the compatibility alias for flat-file conversion.\n")
 		fmt.Printf("The CLI validator and core loader share the choice/URL/hash, Wazuh, interval, SHA-256 prefix and HA-peer validation matrix.\n\n")
 
 		fmt.Printf("%s[core]%s firewall_backend, hardening_enabled, cis_l2_hardening, secure_wipe_conf, ssh_port\n", ansiCyan, ansiReset)

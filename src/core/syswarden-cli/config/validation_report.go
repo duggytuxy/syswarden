@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +59,7 @@ func ValidateModularConfig(configDir string) (ValidationReport, error) {
 		}
 		profileInventory.record(relative, document, content)
 		flattenTOMLKeys("", document, observed)
-		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
+		if err := v.MergeConfigMap(document); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
 		}
 		return nil
@@ -207,7 +206,7 @@ func GetValidatedModularValue(configDir, key string) (string, bool, error) {
 		}
 		profileInventory.record(relative, document, content)
 		flattenTOMLKeys("", document, observed)
-		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
+		if err := v.MergeConfigMap(document); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
 		}
 		return nil
@@ -286,7 +285,9 @@ func GetValidatedModularValue(configDir, key string) (string, bool, error) {
 	if err := validateConfig(&candidate); err != nil {
 		return "", false, err
 	}
-	if !v.IsSet(key) {
+	// An arbitrary lookup through AutomaticEnv could otherwise recover an
+	// obsolete credential even when the key is absent from every document.
+	if retiredReportingLookup(key) || !v.IsSet(key) {
 		return "", false, nil
 	}
 	value := v.Get(key)
@@ -300,6 +301,8 @@ func GetValidatedModularValue(configDir, key string) (string, bool, error) {
 	return string(encoded), true, nil
 }
 
+// All consumers must merge the validated map. Reparsing the original
+// bytes can reintroduce removed fields through parent or subtree lookups.
 func parseTOMLDocument(content []byte, relative string) (map[string]any, error) {
 	if relative == sshselection.ModulePath {
 		if _, err := sshselection.ParseModule(content); err != nil {
@@ -308,7 +311,10 @@ func parseTOMLDocument(content []byte, relative string) (map[string]any, error) 
 	}
 	var document map[string]any
 	if err := toml.Unmarshal(content, &document); err != nil {
-		return nil, fmt.Errorf("parse %s as TOML: %w", relative, err)
+		return nil, configSyntaxError(relative, err)
+	}
+	if err := requireInertReporting(document); err != nil {
+		return nil, err
 	}
 	if raw, present := document["schema_version"]; present {
 		version, ok := raw.(int64)
@@ -369,4 +375,15 @@ func collectMapstructureKeys(value reflect.Type, prefix string, keys map[string]
 		}
 		keys[strings.ToLower(key)] = struct{}{}
 	}
+}
+
+func configSyntaxError(relative string, err error) error {
+	// A malformed document may still contain a credential. Preserve the
+	// diagnostic position without printing a value or a source excerpt.
+	var syntax *toml.DecodeError
+	if errors.As(err, &syntax) {
+		line, column := syntax.Position()
+		return fmt.Errorf("parse %s as TOML: invalid syntax at line %d, column %d", relative, line, column)
+	}
+	return fmt.Errorf("parse %s as TOML: invalid syntax", relative)
 }
