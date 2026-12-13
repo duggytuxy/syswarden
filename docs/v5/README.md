@@ -194,7 +194,9 @@ public record. Final publication remains subject to the v5.00.0 IVV contract.
 
 For the first WP04 component, review [operator-approved file integrity
 baselines](INTEGRITY_BASELINES.md) after the journal contracts. The component
-has no installed collector or automatic enrollment path.
+has no installed collector or automatic enrollment path. The inactive
+[WP05 monitor](INTEGRITY_RECONCILIATION.md) compares that selection after
+notification loss and records drift without changing trust.
 
 The [v5 roadmap](https://github.com/duggytuxy/syswarden/issues/222) remains the
 work-package index. The accepted presentation work spans the

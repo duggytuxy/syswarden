@@ -1,0 +1,138 @@
+# Reconciling file integrity changes
+
+[WP05](https://github.com/duggytuxy/syswarden/issues/227) adds an inactive
+Linux AMD64 [monitor](../../src/core/syswarden-core/integrity/monitor_linux_amd64.go).
+It compares a bounded selection to an [operator-approved baseline](INTEGRITY_BASELINES.md).
+It grants no authority to approve files, alter policy or change firewall rules.
+There is no installed collector, scheduler, CLI or native transaction witness yet.
+
+## Example
+
+An operator approves a configuration file. A package update replaces it with
+an identical copy. Even if the notification is lost, the next full comparison
+reports a different inode at the approved path. A separately authenticated
+transaction can explain the change. Every later comparison still reports
+drift until the operator explicitly approves a replacement or restores the
+approved state. A package name or an installation timestamp cannot explain it.
+
+## Monitor contract
+
+1. Recover both protected baseline heads, the signed record and its independent
+   historical authority. Obtain a trusted root descriptor and exclusive use of
+   a recovered [journal](JOURNAL_STORAGE.md) and its next cursor. Keep the
+   journal outside the observed selection. Verify current enrollment, privileges,
+   revocation and filesystem assumptions independently.
+2. Call `NewMonitor` with those inputs. It verifies the record and holds its
+   own root descriptor. Serialize policy and head changes with observation.
+   Resolve the current protected head separately for each `Poll`. Close the
+   monitor on every exit. Copies share its state. The caller retains the journal.
+3. Poll immediately on startup, regularly for notifications and no later than
+   `NextScan`. Supply a cancellable context and optional independent package
+   evidence. Each call drains at most one batch and performs at most one scan.
+   An idle result has `Scanned=false` and `Complete=false`. It confers no
+   freshness. Apply a bounded polling rate and reserve journal capacity.
+4. Only use a complete, acknowledged comparison. Store the returned cursor
+   under the caller's protected checkpoint policy, including after an
+   acknowledged incomplete scan. An empty deadline requests a retry after
+   addressing the error. A changed protected head, backward clock or failed
+   monitor requires reopening with verified inputs. On `ErrAudit` stop,
+   preserve the private history and [reconcile the journal](JOURNAL_RECOVERY.md).
+   A partial append may have persisted earlier signals. Never infer coverage
+   or retry a write from an uncertain position.
+
+### Coverage budget
+
+The first poll always scans and reports a stale checkpoint. Restarts do not
+reuse pre-restart coverage. Every completed comparison schedules another
+scan 60 seconds from its **start**. Earlier hints trigger a fresh comparison.
+Either monotonic time or UTC can force the deadline. A late start records
+a gap even if the new scan succeeds. A scan consuming its whole interval
+is incomplete. Failed scans do not advance coverage. The next poll retries
+even without another hint.
+
+The budget governs scan starts. Completion and journal synchronization
+also cost time. The caller must supervise scheduling delays, blocked I/O,
+clock quality and suspend or restart gaps. A missing poll produces no event
+until observation resumes. A change that appears and disappears between
+comparisons can be missed. These checks do not provide an atomic snapshot.
+
+The [inotify reader](../../src/core/syswarden-core/integrity/notify_linux_amd64.go)
+watches the approved root, parents and files. Up to 513 watches share a
+private nonblocking queue. Installation temporarily pins all selected
+components and can require 517 additional descriptors. Each drain makes at
+most eight reads of 4 KiB. Queue overflow or an exhausted drain budget forces
+a scan and replacement of the watch set. Watch setup failure leaves scheduled
+scans active. Reinstallation is attempted on the next scan. Kernel queue
+limits, procfs trust and operating system resource budgets still apply.
+
+## Interpret the private journal
+
+| Observation | Meaning and response |
+| --- | --- |
+| `fim_stale` | No prior coverage, missed deadline, clock anomaly or changed protected head. Investigate the gap. |
+| `fim_overflow` | Kernel loss or local drain budget exhausted. Notification history may be incomplete. |
+| `fim_invalidated` | Detached or unreliable watch set. Inspect the next scan and notification availability. |
+| `fim_scan_only` | No complete watch set. Only scheduled comparisons remain available. |
+| `fim_incomplete` | No usable comparison. Investigate scope, access, resource limits, cancellation and timing. |
+| `fim_match` | All selected entries matched at comparison time. Any preceding gap remains recorded. |
+| `fim_drift` | At least one approved entry differed. Review the indexed changes and independent evidence. |
+
+The result uses zero-based selection indexes. A repeatedly absent path
+(`ENOENT`) can represent deletion, a missing parent or a rename. Unsafe
+links, mount crossings, unstable reads and unsupported objects invalidate
+the entire comparison. An absent path can never enter a baseline.
+Replacement compares device and inode. Content compares size and SHA-256.
+Metadata covers UID, GID, mode and visible extended attributes. Retain the
+[capture limits and assumptions](INTEGRITY_BASELINES.md), including possible
+access time updates. Inode reuse can hide a byte-identical replacement.
+
+Gap and incomplete events reference the approved record digest. Completed
+events reference the observation digest. No path, package name, raw message,
+operator identity, severity or enforcement verdict enters these fields.
+The common event still carries the node identity. Keep it private.
+
+## Authenticated package evidence
+
+An independently authorized witness must verify the native transaction and
+its exact relationship to the observed selection. Resolve its trusted scope,
+manager (`deb`, `rpm` or `apk`), key and validity window separately. Pin the
+authenticated transaction digest independently. Never derive either trust
+input from the submitted statement. Use distinct validated keys for the
+operator, package witness and journal. Preserve the native evidence privately.
+
+- Hash the ASCII domain `syswarden/integrity/observation/v1`, one zero byte,
+  the 64 lowercase ASCII hex characters of the approved record digest and
+  the compact Go JSON array of all current `File` records in approved order.
+  Use SHA-256. An absent record keeps its path with every other field empty.
+- Set `change_sha256` to that digest. The canonical
+  [package statement](../../src/core/syswarden-core/integrity/attribution_linux_amd64.go)
+  also binds node membership, scope, generation, signed record, transaction,
+  manager, key ID and SHA-256 of the signer public key. Use compact struct-order
+  JSON, at most 4096 bytes, canonical decimal generation and UTC RFC3339Nano
+  timestamps. The interval includes issue time and excludes expiry. It must
+  fit the authority window and last at most five minutes.
+- After verification, the witness signs `PackageSigningMessage` with Ed25519.
+  It covers `syswarden/integrity/package/v1`, one zero byte and the exact
+  statement. Supply that evidence on a subsequent comparison of the same
+  selection. The monitor evaluates freshness at scan completion.
+- Only a matching drift can carry `manager.transaction_digest` in
+  `context.attribution`. All other cases remain unavailable. A verified
+  association cannot prove exclusive causation or distinguish a replay of
+  identical bytes within the window. Require independent transaction freshness
+  and retain the original observations.
+
+## Verification
+
+Run the component tests with the pinned Go toolchain on Linux AMD64.
+
+```sh
+go test -p=1 -count=1 -v -run '^Test(Monitor|Notifications|IntegrityPackage)' ./src/core/syswarden-core/integrity
+go test -p=1 -count=1 -race ./src/core/syswarden-core/integrity
+```
+
+Tests use temporary files, a private journal, actual inotify pressure,
+simulated loss and time, and synthetic transaction signatures. Installed
+validation still needs real package witnesses, service scheduling and restart,
+protected checkpoint recovery, resource measurements, kernel loss under
+load and native package activity on every claimed platform. No release IVV
+or unattended activation follows from these component tests.
