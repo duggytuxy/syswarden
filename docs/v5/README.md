@@ -66,7 +66,8 @@ public record. Final publication remains subject to the v5.00.0 IVV contract.
 7. [Policy decision records and exact input binding](POLICY_DECISION.md).
 8. [Action history and scoped control reports](ACTION_AND_CONTROL.md).
 9. [Evidence objects and explicit transformation lineage](EVIDENCE_DESCRIPTOR.md).
-10. [Incident relationships without invented causality](INCIDENT_RELATION.md).
+10. [Incident relationships without invented causality](INCIDENT_RELATION.md)
+    and [bounded replay over an authenticated journal](INCIDENT_REPLAY.md).
 11. [Shared percentage catalog and bound rate reports](RATE_SNAPSHOT.md).
 12. [Bounded event journal frames and recovery inspection](EVENT_JOURNAL.md).
 13. [Authenticated journal segment checkpoints](JOURNAL_CHECKPOINT.md).
