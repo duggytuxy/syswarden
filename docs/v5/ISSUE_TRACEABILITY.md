@@ -11,7 +11,7 @@ issue. Final release IVV is tracked in
 | [#220](https://github.com/duggytuxy/syswarden/issues/220) | [V5] Support SHA-256 sidecars for custom IPv4 and IPv6 feeds | [Verification and recovery](FEED_SOURCES.md) covered by component tests, IVV pending |
 | [#221](https://github.com/duggytuxy/syswarden/issues/221) | [V5] Adopt single-branch LTS releases and IVV for every release | Open, acceptance pending |
 | [#222](https://github.com/duggytuxy/syswarden/issues/222) | [V5] Product roadmap, funding work packages and LTS release acceptance | Open, acceptance pending |
-| [#223](https://github.com/duggytuxy/syswarden/issues/223) | [V5 WP01] Freeze scope, threat model and sovereign operation boundaries | Open, acceptance pending |
+| [#223](https://github.com/duggytuxy/syswarden/issues/223) | [V5 WP01] Freeze scope, threat model and sovereign operation boundaries | [Contract proposed for review](VALIDATION_PLAN.md#wp01-acceptance-map) |
 | [#224](https://github.com/duggytuxy/syswarden/issues/224) | [V5 WP02] Define shared versioned schemas and authoritative verdicts | Open, acceptance pending |
 | [#225](https://github.com/duggytuxy/syswarden/issues/225) | [V5 WP03] Build a bounded durable evidence journal | Open, acceptance pending |
 | [#226](https://github.com/duggytuxy/syswarden/issues/226) | [V5 WP04] Establish operator-approved file integrity baselines | Open, acceptance pending |
