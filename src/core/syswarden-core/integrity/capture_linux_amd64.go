@@ -160,10 +160,13 @@ func sameCaptureMetadata(got, want unix.Stat_t) bool {
 
 func (p capturePin) bound(dir int) bool {
 	fd, err := openCapturePath(dir, p.name)
+	if p.fd < 0 && err == unix.ENOENT {
+		return true
+	}
 	if err != nil {
 		return false
 	}
-	ok := sameCapture(fd, p.st) && sameCapture(p.fd, p.st)
+	ok := p.fd >= 0 && sameCapture(fd, p.st) && sameCapture(p.fd, p.st)
 	return unix.Close(fd) == nil && ok
 }
 
@@ -176,7 +179,14 @@ func capture(ctx context.Context, root *os.File, paths []string, expected Root) 
 
 type captureReader func(context.Context, int, capturePin, *int) (File, error)
 
-func captureFiles(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader) (identity Root, files []File, err error) {
+func captureFiles(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader) (Root, []File, error) {
+	return captureSelection(ctx, root, paths, expected, read, false)
+}
+
+// Only reconciliation can report an absent path, encoded as a path-only
+// File. Repeated ENOENT is required at every binding check. All other
+// resolution errors invalidate the observation, including symlinks.
+func captureSelection(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader, allowMissing bool) (identity Root, files []File, err error) {
 	if ctx == nil || !validatePaths(paths) {
 		return Root{}, nil, ErrCaptureScope
 	}
@@ -221,6 +231,10 @@ func captureFiles(ctx context.Context, root *os.File, paths []string, expected R
 			return Root{}, nil, e
 		}
 		fd, openErr := openCapturePath(dir, name)
+		if allowMissing && openErr == unix.ENOENT {
+			pins[i] = capturePin{name: name, fd: -1}
+			continue
+		}
 		if openErr != nil {
 			return Root{}, nil, ErrCaptureUnavailable
 		}
@@ -246,6 +260,10 @@ func captureFiles(ctx context.Context, root *os.File, paths []string, expected R
 			}
 			if !p.bound(dir) {
 				return Root{}, nil, ErrCaptureChanged
+			}
+			if p.fd < 0 {
+				files[i] = File{Path: p.name}
+				continue
 			}
 			got, readErr := read(ctx, proc, p, &budget)
 			if readErr != nil {

@@ -36,6 +36,10 @@ func appendAudit(s *journal.Segment, expected contracts.JournalCursor, when time
 	default:
 		return contracts.JournalCursor{}, contracts.ErrInvalidJournalEvent
 	}
+	return appendIntegrityEvent(s, expected, when, decision, hex.EncodeToString(reference[:]), contracts.Field{State: contracts.Unavailable})
+}
+
+func appendIntegrityEvent(s *journal.Segment, expected contracts.JournalCursor, when time.Time, decision, reference string, attribution contracts.Field) (contracts.JournalCursor, error) {
 	// Bound and validate the event ID inputs with the journal's own rules.
 	if _, err := contracts.ScanEventJournal(nil, contracts.JournalReadContext{Start: expected, MaxBytes: 1, MaxFrames: 1}); err != nil {
 		return contracts.JournalCursor{}, err
@@ -54,8 +58,8 @@ func appendAudit(s *journal.Segment, expected contracts.JournalCursor, when time
 		Subject:         contracts.Subject{Kind: "unknown", Address: na},
 		ObservationCode: contracts.Field{State: contracts.Present, Value: decision},
 		Layer:           na, Severity: unknown, PolicyRef: unknown, ActionRef: unknown, ControlRef: unknown,
-		EvidenceRef: contracts.Field{State: contracts.Present, Value: hex.EncodeToString(reference[:])},
-		Context:     contracts.ContextReferences{Reputation: unknown, Trust: unknown, History: unknown, Attribution: unknown},
+		EvidenceRef: contracts.Field{State: contracts.Present, Value: reference},
+		Context:     contracts.ContextReferences{Reputation: unknown, Trust: unknown, History: unknown, Attribution: attribution},
 	})
 	if err != nil {
 		return contracts.JournalCursor{}, err

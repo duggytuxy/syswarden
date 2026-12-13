@@ -150,6 +150,12 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   Record UID and GID changes, mount boundaries, visibility of extended
   attributes, revocation and restart custody on each claimed installed profile.
   A component result grants no approval for unattended monitoring.
+- [File integrity reconciliation](INTEGRITY_RECONCILIATION.md) requires a
+  full startup comparison, independent deadlines, visible gaps, bounded
+  notification processing and explicit handling of absent or unreadable
+  files. Test signed package attribution separately from operator approval.
+  Measure real scheduling delays, overflow recovery and checkpoint continuity
+  across service restarts and native transactions on each installed profile.
 - [Journal receipts and rotation](JOURNAL_EXPORT.md) require byte-exact
   reproduction, independently selected anchors, no raw identifiers, visible
   capacity and uncertainty, and preservation of acknowledged history on

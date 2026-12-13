@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an inactive [file integrity monitor](INTEGRITY_RECONCILIATION.md).
+  It reconciles missed notifications by scan, records gaps and drift in the
+  journal and accepts scoped package evidence without approving changes.
+  Native integration and installed validation remain open. Refs #227.
 - Added the inactive [file integrity baseline](INTEGRITY_BASELINES.md)
   component. Each creation or replacement requires a scoped operator
   signature, a second observation and a journal acknowledgement. File
