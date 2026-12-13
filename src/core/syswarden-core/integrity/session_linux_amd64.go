@@ -1,0 +1,249 @@
+package integrity
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	contracts "syswarden-core/contracts/v5"
+	"syswarden-core/journal"
+)
+
+var (
+	ErrPending = errors.New("file integrity approval requires exactly one outstanding proposal")
+	ErrExpired = errors.New("file integrity approval outside its validity interval")
+	ErrChanged = errors.New("file integrity observations changed during review")
+	ErrAudit   = errors.New("file integrity audit unavailable, reconcile before retrying")
+)
+
+// Session serializes approval and journal progress. All copies share the same
+// state. Losing the session discards the challenge, never approves a proposal.
+type Session struct{ state *sessionState }
+
+type sessionState struct {
+	mu        sync.Mutex
+	authority Authority
+	head      Head
+	log       *journal.Segment
+	cursor    contracts.JournalCursor
+	pending   []byte
+	deadline  time.Time
+	approved  bool
+	failed    bool
+	now       func() time.Time
+}
+
+// NewSession requires independent protected state and exclusive use of the
+// append cursor. The caller retains the segment and owns durable recovery.
+// A successful approval consumes the session. Start the next one only after
+// committing and independently resolving the updated head and journal state.
+func NewSession(authority Authority, before Head, log *journal.Segment, cursor contracts.JournalCursor) (Session, error) {
+	if err := authority.check(before); err != nil {
+		return Session{}, err
+	}
+	if log == nil || cursor.Identity != authority.Scope.Identity {
+		return Session{}, ErrAudit
+	}
+	if _, err := contracts.ScanEventJournal(nil, contracts.JournalReadContext{Start: cursor, MaxBytes: 1, MaxFrames: 1}); err != nil {
+		return Session{}, errors.Join(ErrAudit, err)
+	}
+	authority.Scope.Paths = slices.Clone(authority.Scope.Paths)
+	authority.PublicKey = bytes.Clone(authority.PublicKey)
+	return Session{&sessionState{authority: authority, head: before, log: log, cursor: cursor, now: time.Now}}, nil
+}
+
+// Current reports the last accepted head and the most recently acknowledged
+// journal position. An uncertain append precludes further use of this session.
+func (s Session) Current() (Head, contracts.JournalCursor, error) {
+	if s.state == nil {
+		return Head{}, contracts.JournalCursor{}, ErrAudit
+	}
+	st := s.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.failed {
+		return Head{}, contracts.JournalCursor{}, ErrAudit
+	}
+	return st.head, st.cursor, nil
+}
+
+// This is the decision instant. Synchronization may finish later, but it
+// cannot change the timestamp evaluated against the approval window.
+func (st *sessionState) recordAt(at time.Time, code string, reference [32]byte) error {
+	cursor, err := appendAudit(st.log, st.cursor, at.UTC(), code, reference)
+	if err != nil {
+		st.failed = true
+		st.pending = nil
+		return errors.Join(ErrAudit, err)
+	}
+	st.cursor = cursor
+	return nil
+}
+
+// Only the fixed decision and an opaque reference to the original proposal
+// enter the journal. Never serialize attacker-supplied bytes or error messages.
+func (st *sessionState) refuse(code string, cause error) error {
+	ref := sha256.Sum256([]byte(st.head.RecordSHA256))
+	if st.pending != nil {
+		ref = sha256.Sum256(st.pending)
+	}
+	st.pending = nil
+	return errors.Join(cause, st.recordAt(st.now(), code, ref))
+}
+
+func (st *sessionState) observe(ctx context.Context, root *os.File) ([]File, error) {
+	if ctx == nil {
+		return nil, st.refuse("baseline_unavailable", ErrCaptureScope)
+	}
+	actual, files, err := capture(ctx, root, st.authority.Scope.Paths, st.authority.Scope.Root)
+	if err != nil {
+		if errors.Is(err, ErrCaptureScope) {
+			return nil, st.refuse("baseline_ambiguous", err)
+		}
+		if errors.Is(err, ErrCaptureChanged) {
+			return nil, st.refuse("baseline_changed", err)
+		}
+		return nil, st.refuse("baseline_unavailable", err)
+	}
+	if actual != st.authority.Scope.Root {
+		return nil, st.refuse("baseline_ambiguous", ErrCaptureScope)
+	}
+	return files, nil
+}
+
+// Propose captures an exact private review document without changing trust.
+// A second proposal invalidates the first. Starting again requires a new
+// observation and challenge. Resolve current authority before each proposal.
+// No package transaction can supply approval.
+func (s Session) Propose(ctx context.Context, root *os.File, current Authority) ([]byte, error) {
+	st := s.state
+	if st == nil {
+		return nil, ErrAudit
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.failed {
+		return nil, ErrAudit
+	}
+	if st.pending != nil || st.approved {
+		return nil, st.refuse("baseline_ambiguous", ErrPending)
+	}
+	a := st.authority
+	if err := current.check(st.head); err != nil {
+		return nil, st.refuse("baseline_rejected", err)
+	}
+	if current.OperatorID != a.OperatorID || current.KeyID != a.KeyID || !bytes.Equal(current.PublicKey, a.PublicKey) {
+		return nil, st.refuse("baseline_rejected", ErrApproval)
+	}
+	// Retain the monotonic deadline as well as the signed wall-clock interval.
+	issued := st.now()
+	start := issued.UTC()
+	if start.Before(current.From) || !start.Before(current.Until) {
+		return nil, st.refuse("baseline_expired", ErrExpired)
+	}
+	if start.Before(a.From) || !start.Before(a.Until) {
+		return nil, st.refuse("baseline_expired", ErrExpired)
+	}
+	files, err := st.observe(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	var challenge [32]byte
+	if _, err = rand.Read(challenge[:]); err != nil {
+		return nil, st.refuse("baseline_unavailable", err)
+	}
+	duration := min(ApprovalLifetime, a.Until.Sub(start), current.Until.Sub(start))
+	end := start.Add(duration)
+	deadline := issued.Add(duration)
+	action := "replace"
+	if st.head.Generation == 0 {
+		action = "create"
+	}
+	doc, err := json.Marshal(Statement{
+		Schema: BaselineSchema, Operation: action, Identity: a.Scope.Identity, RootID: a.Scope.RootID, Root: a.Scope.Root,
+		ScopeSHA256: st.head.ScopeSHA256, Generation: strconv.FormatUint(st.head.Generation+1, 10), PreviousSHA256: st.head.RecordSHA256,
+		OperatorID: a.OperatorID, KeyID: a.KeyID, SignerSHA256: fingerprint(a.PublicKey), Challenge: hex.EncodeToString(challenge[:]),
+		IssuedAt: start.Format(time.RFC3339Nano), ExpiresAt: end.UTC().Format(time.RFC3339Nano), Files: files,
+	})
+	if err != nil {
+		return nil, st.refuse("baseline_ambiguous", ErrInvalidBaseline)
+	}
+	if _, err = DecodeStatement(doc); err != nil {
+		return nil, st.refuse("baseline_ambiguous", err)
+	}
+	decision := st.now()
+	if decision.Before(start) || !decision.Before(end) || !decision.Before(deadline) {
+		return nil, st.refuse("baseline_expired", ErrExpired)
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, st.refuse("baseline_unavailable", err)
+	}
+	if err = st.recordAt(decision, "baseline_proposed", sha256.Sum256(doc)); err != nil {
+		return nil, err
+	}
+	st.deadline = deadline
+	st.pending = doc
+	return bytes.Clone(doc), nil
+}
+
+// Approve consumes the outstanding challenge even on refusal. Supply freshly
+// resolved authority, the exact reviewed document and a detached signature.
+// Retain these original bytes privately. Only advance external state after a
+// successful journal acknowledgement and an independent durable commit.
+func (s Session) Approve(ctx context.Context, root *os.File, document, signature []byte, current Authority) (Head, error) {
+	st := s.state
+	if st == nil {
+		return Head{}, ErrAudit
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.failed {
+		return Head{}, ErrAudit
+	}
+	if st.pending == nil || !bytes.Equal(st.pending, document) {
+		return Head{}, st.refuse("baseline_ambiguous", ErrPending)
+	}
+	if len(signature) != ed25519.SignatureSize {
+		return Head{}, st.refuse("baseline_rejected", ErrApproval)
+	}
+	sig := bytes.Clone(signature)
+	statement, next, err := authenticate(st.pending, sig, current, st.head)
+	if err != nil {
+		return Head{}, st.refuse("baseline_rejected", err)
+	}
+	from, until, _ := statement.times()
+	if now := st.now(); now.Before(from) || !now.Before(until) || !now.Before(st.deadline) {
+		return Head{}, st.refuse("baseline_expired", ErrExpired)
+	}
+	files, err := st.observe(ctx, root)
+	if err != nil {
+		return Head{}, err
+	}
+	if !slices.Equal(files, statement.Files) {
+		return Head{}, st.refuse("baseline_changed", ErrChanged)
+	}
+	if err = ctx.Err(); err != nil {
+		return Head{}, st.refuse("baseline_unavailable", err)
+	}
+	decision := st.now()
+	if decision.Before(from) || !decision.Before(until) || !decision.Before(st.deadline) {
+		return Head{}, st.refuse("baseline_expired", ErrExpired)
+	}
+	if err = st.recordAt(decision, "baseline_approved", recordDigest(st.pending, sig)); err != nil {
+		return Head{}, err
+	}
+	st.pending = nil
+	st.head = next
+	st.approved = true
+	return next, nil
+}
