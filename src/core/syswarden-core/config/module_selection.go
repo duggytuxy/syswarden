@@ -28,7 +28,7 @@ var freshModuleKeys = []string{
 	"network.blocklists.use_spamhaus", "network.saas.allow_monitors",
 	"security.l2.enable_l2", "security.l2.arp_protect", "security.l2.lan_mode",
 	"security.compliance.enable_watchdog", "integrations.ha.enabled", "integrations.ha.v2_enabled",
-	"integrations.siem.enabled", "integrations.abuseipdb.enabled", "integrations.webhooks.enabled",
+	"integrations.siem.enabled", "integrations.webhooks.enabled",
 	"integrations.bunkerweb.enabled", "integrations.wazuh.enabled", "integrations.saas.enabled",
 }
 

@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"syswarden-core/fileorigin"
-	"syswarden-core/telemetry"
 	"syswarden-core/utils"
 	"syswarden-core/webhook"
 )
@@ -1102,7 +1101,6 @@ func (l *Logger) LogBan(ip, jail, payload string) {
 // temporary runtime claim into independent permanent blocklist policy.
 func (l *Logger) LogBanWithRule(ip, jail, payload string, rule RuleContext) {
 	event := newTelemetryEvent("BANNED", ip, jail, payload, 10, &rule)
-	telemetry.ReportAbuseAsync(ip, jail, payload)
 	l.runAsyncWebhookContextKey(webhookDeduplicationKey("ban", ip, jail, payload), func(ctx context.Context) {
 		webhook.SendBanAlertContext(ctx, ip, jail, "WAF Drop (L7)")
 	}, ip, jail)

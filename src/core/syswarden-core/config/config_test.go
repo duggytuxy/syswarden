@@ -365,10 +365,6 @@ lan_mode = false
 enable_watchdog = false
 check_interval = "5m"
 
-[integrations.abuseipdb]
-enabled = false
-api_key = ""
-
 [integrations.wazuh]
 enabled = false
 name = "agent"

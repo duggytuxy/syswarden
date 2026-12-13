@@ -39,7 +39,7 @@ Globs, duplicate paths, noncanonical spacing, relative paths, UID zero, the
 unmapped UID 65534, and the invalid UID sentinel are rejected. Root-owned aggregate files may pass a file-readability check, but they do not
 authorize detection effects. The runtime never infers a producer grant from
 current file ownership. Unattributed input is rejected before threshold and
-deduplication state, firewall mutation, webhooks or external abuse reports.
+deduplication state, firewall mutation or webhook delivery.
 
 ## Collection and rotation
 

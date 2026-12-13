@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -220,7 +219,7 @@ func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*Modul
 		}
 		inventory.record(relative, document, raw)
 		flattenTOMLKeys("", document, observed)
-		return v.MergeConfig(bytes.NewReader(raw))
+		return v.MergeConfigMap(document)
 	})
 	if err != nil {
 		return nil, nil, err

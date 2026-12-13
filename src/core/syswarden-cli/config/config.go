@@ -72,8 +72,6 @@ type Config struct {
 	SiemPort                   string
 	SiemProto                  string
 	SiemTLSCA                  string
-	EnableAbuse                bool
-	AbuseAPIKey                string
 	EnableWebhook              bool
 	WebhookURLDiscord          string
 	WebhookURLTeams            string

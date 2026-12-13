@@ -392,7 +392,7 @@ func mergeHistoricalDefaultFirewallCandidate(
 	var selector threatListSelection
 	selector.record("config.toml", masterDocument, master)
 	flattenTOMLKeys("", masterDocument, observed)
-	if err := v.MergeConfig(bytes.NewReader(master)); err != nil {
+	if err := v.MergeConfigMap(masterDocument); err != nil {
 		return ModularConfig{}, err
 	}
 	for _, module := range modules {
@@ -407,7 +407,7 @@ func mergeHistoricalDefaultFirewallCandidate(
 		}
 		selector.record(relative, document, content)
 		flattenTOMLKeys("", document, observed)
-		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
+		if err := v.MergeConfigMap(document); err != nil {
 			return ModularConfig{}, err
 		}
 	}

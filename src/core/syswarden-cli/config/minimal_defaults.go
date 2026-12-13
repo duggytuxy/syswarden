@@ -122,6 +122,9 @@ func PrepareInstallationConfiguration(root string) (err error) {
 	if !complete {
 		return fmt.Errorf("activation requires complete existing modular configuration: restore the installation's retained policy or complete explicit legacy migration before retrying; fresh defaults cannot establish the previous protection")
 	}
+	if err := RemoveRetiredReportingConfiguration(root); err != nil {
+		return fmt.Errorf("remove retired reporting configuration: %w", err)
+	}
 	if err := RemoveRetiredWebTUIConfiguration(root); err != nil {
 		return fmt.Errorf("remove retired Web-TUI configuration: %w", err)
 	}

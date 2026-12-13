@@ -1,0 +1,437 @@
+package config
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syswarden-cli/pkg/sshselection"
+
+	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
+	"golang.org/x/sys/unix"
+)
+
+// The v4 names are recognized only to discard a legacy input, refuse a live
+// value or migrate an existing protected document. No secret enters Config.
+const retiredReporter = "abuseipdb"
+
+var (
+	reportingSeparators   = strings.NewReplacer(".", "_", "-", "_")
+	errRetiredReporting   = errors.New("retired reporting settings require explicit configuration migration")
+	errAmbiguousReporting = errors.New("retired reporting settings are ambiguous, preserve the original and review locally")
+)
+
+func retiredReportingLegacyKey(key string) bool {
+	return strings.EqualFold(key, "SYSWARDEN_ENABLE_ABUSE") || strings.EqualFold(key, "SYSWARDEN_ABUSE_API_KEY")
+}
+
+func retiredReportingLookup(key string) bool {
+	// Viper lowercases TOML keys before lookup. Apply that normalization
+	// before the environment fold, including non-ASCII case mappings.
+	key = reportingSeparators.Replace(strings.ToUpper(strings.ToLower(key)))
+	key = strings.TrimPrefix(key, "SYSWARDEN_")
+	return retiredReportingLegacyKey("SYSWARDEN_"+key) || key == "INTEGRATIONS_ABUSEIPDB" ||
+		strings.HasPrefix(key, "INTEGRATIONS_ABUSEIPDB_")
+}
+
+func requireInertLegacyReporting(key, raw string) error {
+	value, err := parseLegacyValue(raw)
+	if err != nil {
+		return errRetiredReporting
+	}
+	if strings.EqualFold(key, "SYSWARDEN_ENABLE_ABUSE") {
+		if enabled, err := parseLegacyBoolValue(key, value); err != nil || enabled {
+			return errRetiredReporting
+		}
+	} else if value != "" {
+		return errRetiredReporting
+	}
+	return nil
+}
+
+// Viper folds case and interprets dotted paths. Only the exact nested v4
+// table can authorize a rewrite. Reject lookalikes and unknown descendants
+// without echoing administrator-controlled names or values.
+func retiredReportingTable(doc map[string]any) (map[string]any, error) {
+	var result map[string]any
+	for section, raw := range doc {
+		if retiredReportingLookup(section) {
+			return nil, errAmbiguousReporting
+		}
+		if strings.ToLower(section) != "integrations" && !strings.EqualFold(section, "integrations") {
+			continue
+		}
+		integrations, ok := raw.(map[string]any)
+		if !ok || section != "integrations" {
+			return nil, errAmbiguousReporting
+		}
+		for name, field := range integrations {
+			if !retiredReportingLookup(section + "." + name) {
+				continue
+			}
+			table, ok := field.(map[string]any)
+			if !ok || name != retiredReporter {
+				return nil, errAmbiguousReporting
+			}
+			for key, value := range table {
+				switch key {
+				case "enabled":
+					_, ok = value.(bool)
+				case "api_key":
+					_, ok = value.(string)
+				default:
+					return nil, errAmbiguousReporting
+				}
+				if !ok {
+					return nil, errAmbiguousReporting
+				}
+			}
+			result = table
+		}
+	}
+	return result, nil
+}
+
+func requireInertReporting(doc map[string]any) error {
+	table, err := retiredReportingTable(doc)
+	if err != nil {
+		return err
+	}
+	if table == nil {
+		return nil
+	}
+	// Historical disabled templates must remain inspectable for compatibility.
+	// Do not expose them as supported keys or accept credentials while disabled.
+	if table["enabled"] == true || (table["api_key"] != nil && table["api_key"] != "") {
+		return errRetiredReporting
+	}
+	delete(doc["integrations"].(map[string]any), retiredReporter)
+	return nil
+}
+
+// ReviewRetiredReportingConfiguration checks every input without publishing
+// changes. Execution always acquires and validates its own fresh snapshot.
+func ReviewRetiredReportingConfiguration(configDir string) error {
+	return retireReportingConfiguration(context.Background(), configDir, false, nil)
+}
+
+// RemoveRetiredReportingConfiguration consumes explicit migration authority.
+// Each edit is an atomic replacement of an independently verified original.
+// Retrying after interruption plans only the remaining historical assignments.
+func RemoveRetiredReportingConfiguration(configDir string) error {
+	return retireReportingConfiguration(context.Background(), configDir, true, nil)
+}
+
+// RemoveRetiredReportingConfigurationWithPreflight rechecks the caller's
+// read-only lifecycle controls around each exchange under publication custody.
+func RemoveRetiredReportingConfigurationWithPreflight(ctx context.Context, configDir string, preflight func() error) error {
+	if ctx == nil || preflight == nil {
+		return errors.New("reporting migration requires context and an active lifecycle check")
+	}
+	return retireReportingConfiguration(ctx, configDir, true, preflight)
+}
+
+func retireReportingConfiguration(ctx context.Context, root string, publish bool, preflight func() error) (result error) {
+	userModuleWriteMu.Lock()
+	defer userModuleWriteMu.Unlock()
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return errors.New("configuration migration requires an absolute canonical directory")
+	}
+	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+
+	snapshot, _, err := captureModuleInputs(root, userTOMLTarget(), nil)
+	if err != nil {
+		return err
+	}
+	if err := snapshot.requireEditOwnership(os.Geteuid()); err != nil {
+		return err
+	}
+	if err := snapshot.requireEditRecoveryMetadata(); err != nil {
+		return err
+	}
+
+	type replacement struct {
+		target  tomlEditTarget
+		content []byte
+	}
+	var plan []replacement
+	if err := snapshot.visitSources(root, func(relative string, content []byte) error {
+		updated, changed, err := removeRetiredReportingAssignments(content)
+		if err != nil || !changed {
+			return err
+		}
+		if relative == sshselection.ModulePath {
+			return errors.New("reporting migration cannot modify the dedicated SSH selection")
+		}
+		if _, err := parseTOMLDocument(updated, relative); err != nil {
+			return errAmbiguousReporting
+		}
+		target := tomlEditTarget{relative: relative, name: filepath.Base(relative), master: relative == "config.toml"}
+		if err := checkReportingOrigin(root, target, snapshot.identity(target), content); err != nil {
+			return err
+		}
+		plan = append(plan, replacement{target, updated})
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := refuseRetainedReportingStages(root); err != nil {
+		return err
+	}
+	if len(plan) == 0 {
+		return snapshot.revalidate(root, false, nil)
+	}
+	guard := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if preflight != nil {
+			if err := preflight(); err != nil {
+				return err
+			}
+		}
+		if err := RefusePendingModuleEdit(root); err != nil {
+			return err
+		}
+		if err := VerifyNativeUpdateDebt(ctx); err != nil {
+			return err
+		}
+		// Do not invalidate an existing approval or its recovery transaction.
+		if root == "/etc/syswarden/config" {
+			store, err := productionActivationStore()
+			if err != nil {
+				return err
+			}
+			anchor, _, _, err := observeAbsentActivationStore(store)
+			if err != nil {
+				return err
+			}
+			return anchor.Close()
+		}
+		return nil
+	}
+	verify := func() error {
+		if err := guard(); err != nil {
+			return err
+		}
+		return snapshot.revalidate(root, false, nil)
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	if err := requireCompleteActivationPolicy(snapshot); err != nil {
+		return err
+	}
+	if !publish {
+		return nil
+	}
+	lease, err := holdConfigurationPublication(root, snapshot.configRootInfo)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, lease.Close()) }()
+	for _, edit := range plan {
+		target := edit.target
+		after := func() error {
+			if err := guard(); err != nil {
+				return err
+			}
+			return snapshot.revalidateTarget(root, target, edit.content)
+		}
+		if err := replaceSecureFileAtomicallyIfUnchangedValidated(target.directory(root), target.name,
+			edit.content, snapshot.identity(target), verify, nil, after); err != nil {
+			return err
+		}
+		next, content, err := captureModuleInputs(root, target, nil)
+		if err != nil {
+			return err
+		}
+		if !sameRecoveryOtherInputs(snapshot, next, target) || !bytes.Equal(content, edit.content) {
+			return errors.New("configuration changed during reporting migration")
+		}
+		if err := next.requireEditRecoveryMetadata(); err != nil {
+			return err
+		}
+		snapshot = next
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	return refuseRetainedReportingStages(root)
+}
+
+// An interrupted exchange can leave the original, potentially sensitive
+// input under a private staging name. A name alone cannot authorize removal.
+// Check both locations even when the active configuration is already clean.
+func refuseRetainedReportingStages(root string) error {
+	for _, parent := range []string{root, filepath.Join(root, "modules")} {
+		dir, err := openConfigDirectory(parent, false, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		file, err := dir.Open(".")
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		for {
+			names, readErr := file.Readdirnames(128)
+			for _, name := range names {
+				if len(name) <= 32 || !strings.HasPrefix(name, ".") {
+					continue
+				}
+				prefix, suffix := name[:len(name)-32], name[len(name)-32:]
+				if strings.HasSuffix(prefix, ".toml.tmp-") && isLowerHex(suffix, 32) {
+					return errors.New("preserve the pending configuration stage and review its origin before retirement")
+				}
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				return readErr
+			}
+		}
+	}
+	return nil
+}
+
+// Replacing a file cannot transfer an earlier creation receipt. A generated
+// migration default must retain its original recovery path, even on a
+// filesystem that cannot expose its generation. Historical v4 templates
+// without a receipt use the independently pinned exact variants.
+func checkReportingOrigin(root string, target tomlEditTarget, expected *secureFileIdentity, raw []byte) error {
+	if DeclaresMigrationDefaults(raw) {
+		return errors.New("preserve the generated migration default for original recovery")
+	}
+	parent, err := openConfigDirectory(target.directory(root), false, 0)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	file, err := parent.OpenFile(target.name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	current, err := file.Stat()
+	if err != nil || !sameSecureFileMetadata(expected.info, current) {
+		return errors.New("configuration origin changed before reporting retirement")
+	}
+	// Even an unrecognized role or malformed witness must survive. A verifier
+	// limited to known generated filenames cannot establish its absence.
+	_, err = unix.Fgetxattr(int(file.Fd()), migrationOriginAttribute, nil)
+	if !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return errors.New("preserve the original configuration creation evidence for recovery")
+	}
+	return nil
+}
+
+func removeRetiredReportingAssignments(content []byte) ([]byte, bool, error) {
+	var before map[string]any
+	if err := toml.Unmarshal(content, &before); err != nil {
+		return nil, false, errAmbiguousReporting
+	}
+	table, err := retiredReportingTable(before)
+	if err != nil || table == nil {
+		return content, false, err
+	}
+	spans, err := retiredReportingSpans(content)
+	if err != nil || len(spans) == 0 {
+		return nil, false, errAmbiguousReporting
+	}
+	next := make([]byte, 0, len(content))
+	offset := 0
+	for _, span := range spans {
+		if span.start < offset || span.end <= span.start || span.end > len(content) {
+			return nil, false, errAmbiguousReporting
+		}
+		next = append(next, content[offset:span.start]...)
+		offset = span.end
+	}
+	next = append(next, content[offset:]...)
+	delete(before["integrations"].(map[string]any), retiredReporter)
+	var after map[string]any
+	if err := toml.Unmarshal(next, &after); err != nil {
+		return nil, false, errAmbiguousReporting
+	}
+	for _, doc := range []map[string]any{before, after} {
+		if section, ok := doc["integrations"].(map[string]any); ok && len(section) == 0 {
+			delete(doc, "integrations")
+		}
+	}
+	if (len(before) != 0 || len(after) != 0) && !reflect.DeepEqual(before, after) {
+		return nil, false, errAmbiguousReporting
+	}
+	return next, true, nil
+}
+
+func retiredReportingSpans(content []byte) ([]retiredWebTUISpan, error) {
+	var parser unstable.Parser
+	parser.Reset(content)
+	var table []string
+	var spans []retiredWebTUISpan
+	for parser.NextExpression() {
+		node := parser.Expression()
+		first := int(firstTOMLKeyOffset(node))
+		last := first
+		switch node.Kind {
+		case unstable.Table, unstable.ArrayTable:
+			table = tomlNodeKey(node)
+			if !equalTOMLPath(table, "integrations", retiredReporter) {
+				continue
+			}
+		case unstable.KeyValue:
+			path := append(append([]string(nil), table...), tomlNodeKey(node)...)
+			value := node.Value()
+			if equalTOMLPath(path, "integrations") && value.Kind == unstable.InlineTable {
+				span, ok, err := locateRetiredInlineTableSpan(content, value, retiredReporter)
+				if err != nil || !ok {
+					return nil, errAmbiguousReporting
+				}
+				spans = append(spans, span)
+				continue
+			}
+			if !equalTOMLPath(path, "integrations", retiredReporter) &&
+				!equalTOMLPath(path, "integrations", retiredReporter, "enabled") &&
+				!equalTOMLPath(path, "integrations", retiredReporter, "api_key") {
+				continue
+			}
+			if value.Kind == unstable.InlineTable {
+				close, _, err := scanTOMLInlineTable(content, int(value.Raw.Offset))
+				if err != nil {
+					return nil, errAmbiguousReporting
+				}
+				last = close + 1
+			} else {
+				last = int(value.Raw.Offset) + int(value.Raw.Length)
+			}
+		default:
+			continue
+		}
+		if first < 0 || last < first || last > len(content) {
+			return nil, errAmbiguousReporting
+		}
+		start := bytes.LastIndexByte(content[:first], '\n') + 1
+		end := len(content)
+		if i := bytes.IndexByte(content[last:], '\n'); i >= 0 {
+			end = last + i + 1
+		}
+		spans = append(spans, retiredWebTUISpan{start, end})
+	}
+	return spans, parser.Error()
+}

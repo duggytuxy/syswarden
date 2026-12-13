@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"fmt"
 	"github.com/spf13/viper"
 	"path/filepath"
@@ -31,12 +30,13 @@ func InspectOperatorPolicyForRecovery(configDir string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := parseTOMLDocument(content, operatorPolicyModulePath); err != nil {
+	document, err := parseTOMLDocument(content, operatorPolicyModulePath)
+	if err != nil {
 		return nil, err
 	}
 	v := viper.New()
 	v.SetConfigType("toml")
-	if err := v.ReadConfig(bytes.NewReader(content)); err != nil {
+	if err := v.MergeConfigMap(document); err != nil {
 		return nil, err
 	}
 	var policy OperatorPolicyConfig

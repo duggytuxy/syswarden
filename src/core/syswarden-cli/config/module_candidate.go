@@ -98,11 +98,16 @@ func validateModuleCandidateWithIntent(configDir string, target tomlEditTarget, 
 		}
 		flattenTOMLKeys("", document, observed)
 		if relative == target.relative {
+			if !bytes.Equal(previous, raw) {
+				if _, changed, err := removeRetiredReportingAssignments(raw); err != nil || changed {
+					return errRetiredReporting
+				}
+			}
 			if err := rejectNewRetiredUnspecifiedWhitelistEntriesAt(relative, previous, document); err != nil {
 				return err
 			}
 		}
-		if err := v.MergeConfig(bytes.NewReader(raw)); err != nil {
+		if err := v.MergeConfigMap(document); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
 		}
 		return nil

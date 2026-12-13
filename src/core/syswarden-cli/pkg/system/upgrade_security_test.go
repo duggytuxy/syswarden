@@ -736,7 +736,7 @@ func TestFinishUpgradeNeverOverridesNativeActivationDisposition(t *testing.T) {
 	for _, format := range []string{packageFormatDEB, packageFormatRPM, packageFormatAPK} {
 		t.Run(string(format), func(t *testing.T) {
 			var output bytes.Buffer
-			cleanups := 0
+			reporting, web := 0, 0
 			u := &updater{
 				stdout:   &output,
 				lookPath: func(string) (string, error) { t.Fatal("unexpected service-manager lookup"); return "", nil },
@@ -744,13 +744,14 @@ func TestFinishUpgradeNeverOverridesNativeActivationDisposition(t *testing.T) {
 					t.Fatal("unexpected service-manager mutation")
 					return nil
 				}),
-				retireWebTUI: func() error { cleanups++; return nil },
+				retireReporting: func() error { reporting++; return nil },
+				retireWebTUI:    func() error { web++; return nil },
 			}
 			if err := u.finishUpgrade(t.Context(), packageTarget{os: "linux", format: format}); err != nil {
 				t.Fatal(err)
 			}
-			if cleanups != 1 || !strings.Contains(output.String(), "does not establish service or firewall health") {
-				t.Fatalf("cleanup or outcome reporting failed: %d, %q", cleanups, output.String())
+			if reporting != 1 || web != 1 || !strings.Contains(output.String(), "does not establish service or firewall health") {
+				t.Fatalf("cleanup or outcome reporting failed: %d, %d, %q", reporting, web, output.String())
 			}
 		})
 	}
@@ -768,7 +769,8 @@ func TestFinishUpgradeReportsRetiredConfigurationCleanupFailure(t *testing.T) {
 			}
 			return "", os.ErrNotExist
 		},
-		installPackage: guardedTestNativeInstaller(false, func(context.Context, string, ...string) error { return nil }),
+		installPackage:  guardedTestNativeInstaller(false, func(context.Context, string, ...string) error { return nil }),
+		retireReporting: func() error { return nil },
 		retireWebTUI: func() error {
 			return errors.New("injected cleanup failure")
 		},
@@ -881,6 +883,7 @@ func testUpdaterForPlatform(
 			return "", os.ErrNotExist
 		},
 		installPackage:  guardedTestNativeInstaller(false, runner),
+		retireReporting: func() error { return nil },
 		effectiveUID:    os.Geteuid(),
 		stdout:          io.Discard,
 		metadataTimeout: time.Second,

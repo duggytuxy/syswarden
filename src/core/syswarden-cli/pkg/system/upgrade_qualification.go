@@ -158,6 +158,7 @@ func newQualificationUpdater() (*updater, error) {
 		attestCandidateCLI:      attestQualificationPackageCLI,
 		attestPackageIdentity:   attestNativePackageHeader,
 		activateCandidate:       runQualificationActivationCommand,
+		retireReporting:         retireInstalledReportingSettings,
 		retireWebTUI: func() error {
 			return config.RemoveRetiredWebTUIConfiguration("/etc/syswarden/config")
 		},
@@ -166,7 +167,7 @@ func newQualificationUpdater() (*updater, error) {
 
 func (u *updater) validateQualificationConfiguration() error {
 	if u.lookPath == nil || u.installPackage == nil || u.stdout == nil || u.attestInstalled == nil ||
-		u.attestDependencies == nil || u.attestCandidateCLI == nil || u.activateCandidate == nil || u.preflightNativeIdentity == nil || u.attestPackageIdentity == nil || u.guardNativeActivation == nil {
+		u.attestDependencies == nil || u.attestCandidateCLI == nil || u.activateCandidate == nil || u.preflightNativeIdentity == nil || u.attestPackageIdentity == nil || u.guardNativeActivation == nil || u.retireReporting == nil {
 		return errors.New("offline qualification updater dependencies are incomplete")
 	}
 	if u.installTimeout <= 0 {
@@ -432,6 +433,9 @@ func (u *updater) runQualificationBundle(ctx context.Context, bundlePath, candid
 	}
 	if preActivationCandidate != installedCandidate || preActivationCandidate.version != candidateVersion {
 		return errors.New("qualification candidate package or CLI identity changed before activation")
+	}
+	if err := u.retireReportingAfterAttestation(ctx); err != nil {
+		return err
 	}
 	fmt.Fprintf(u.stdout, "Installed Candidate Version    : %s\n", installedCandidate.version)
 	fmt.Fprintf(u.stdout, "Installed Candidate CLI SHA-256: %s\n", installedCandidate.cliSHA256)

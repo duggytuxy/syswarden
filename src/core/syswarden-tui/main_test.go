@@ -1257,6 +1257,26 @@ func TestTUIDashboardEscapesUntrustedDynamicColorMarkup_SW_RES_007(t *testing.T)
 	}
 }
 
+func TestAttackTranslationsKeepEventDetailsWithoutLookupLinks(t *testing.T) {
+	t.Parallel()
+	const stamp = "2026-08-13 08:00:00"
+	for _, ip := range []string{"192.0.2.10", "2001:db8::10"} {
+		for _, tc := range []struct{ jail, payload, description string }{
+			{"ssh-auth", "port 2222", "SSH brute-force on port 2222"},
+			{"scan", "", "network scan"},
+			{"scan", "PROTO=ICMPv6 LEN=80", "network sweep (Protocol: ICMPv6)"},
+			{"scan", "DPT=443 LEN=80", "port scan on port 443"},
+			{"sqli", "GET /sample HTTP/1.1", "Web exploit (SQLI) on URI '/sample'"},
+			{"other", "", "attack (OTHER)"},
+		} {
+			want := "[" + stamp + "] Attempted " + tc.description + " by IP " + ip
+			if got := TranslatePayload(tc.jail, tc.payload, ip, stamp); got != want {
+				t.Errorf("translated %s payload = %q, want %q", tc.jail, got, want)
+			}
+		}
+	}
+}
+
 func TestPayloadTranslationsCompatibility(t *testing.T) {
 	t.Parallel()
 

@@ -237,7 +237,7 @@ func locateRetiredWebTUISpans(content []byte) ([]retiredWebTUISpan, error) {
 				continue
 			}
 			if len(table) == 0 && equalTOMLPath(key, "user") && expression.Value().Kind == unstable.InlineTable {
-				span, found, err := locateRetiredInlineTableSpan(content, expression.Value())
+				span, found, err := locateRetiredInlineTableSpan(content, expression.Value(), "webtui_password")
 				if err != nil {
 					return nil, err
 				}
@@ -274,7 +274,7 @@ func equalTOMLPath(actual []string, expected ...string) bool {
 	return reflect.DeepEqual(actual, expected)
 }
 
-func locateRetiredInlineTableSpan(content []byte, table *unstable.Node) (retiredWebTUISpan, bool, error) {
+func locateRetiredInlineTableSpan(content []byte, table *unstable.Node, key string) (retiredWebTUISpan, bool, error) {
 	open := int(table.Raw.Offset)
 	close, commas, err := scanTOMLInlineTable(content, open)
 	if err != nil {
@@ -294,7 +294,7 @@ func locateRetiredInlineTableSpan(content []byte, table *unstable.Node) (retired
 		entries = append(entries, entry{start: int(firstTOMLKeyOffset(child)), key: tomlNodeKey(child)})
 	}
 	for index, current := range entries {
-		if !equalTOMLPath(current.key, "webtui_password") {
+		if !equalTOMLPath(current.key, key) {
 			continue
 		}
 		if len(entries) == 1 {
