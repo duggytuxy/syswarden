@@ -142,7 +142,9 @@ func (s *Segment) publishCheckpoint(checkpoint, signature []byte, context contra
 	if !s.created || !s.sealed {
 		return Publication{}, ErrCheckpointState
 	}
-	if context.Anchor.Cursor != s.receipt.Start {
+	// A cursor alone cannot distinguish two signed statements for the
+	// same bytes. Keep the approved predecessor through publication.
+	if context.Anchor.Cursor != s.receipt.Start || (s.rotationAnchor != nil && context.Anchor != *s.rotationAnchor) {
 		return Publication{}, contracts.ErrCheckpointNotAuthorized
 	}
 	if _, _, err := contracts.VerifyJournalCheckpoint(checkpoint, signature, context); err != nil {

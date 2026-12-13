@@ -143,6 +143,11 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   read-only reopen. See [Journal storage](JOURNAL_STORAGE.md). Temporary-file
   and process-interruption tests do not establish physical power-loss durability
   or native reboot acceptance. Persistent anchor coordination remains separate.
+- [Journal receipts and rotation](JOURNAL_EXPORT.md) require byte-exact
+  reproduction, independently selected anchors, no raw identifiers, visible
+  capacity and uncertainty, and preservation of acknowledged history on
+  interruption. Run the linked negative and storage tests. Record upstream
+  losses, pressure, recovery time and retention separately in deployment IVV.
 - Checkpoint publication: serialized freeze, exact authenticated byte binding,
   bounded candidate/signature files, no-replace publication, phase-by-phase
   storage failures, preserved interruption evidence and authenticated read-only
