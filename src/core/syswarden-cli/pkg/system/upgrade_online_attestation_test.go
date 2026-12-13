@@ -181,6 +181,14 @@ func TestOnlineUpdateAttestationRequiresExactInstalledCandidate(t *testing.T) {
 					}
 					return evidence, nil
 				}
+				reportingCleanups := 0
+				u.retireReporting = func() error {
+					if installed != 1 || finalizations != 0 {
+						t.Fatal("reporting cleanup did not follow exact installation attestation")
+					}
+					reportingCleanups++
+					return nil
+				}
 				u.retireWebTUI = func() error {
 					finalizations++
 					if installed != 1 {
@@ -209,6 +217,9 @@ func TestOnlineUpdateAttestationRequiresExactInstalledCandidate(t *testing.T) {
 				}
 				if outcome.cause != nil && !errors.Is(err, outcome.cause) {
 					t.Fatalf("attestation lost failure cause: %v, want %v", err, outcome.cause)
+				}
+				if reportingCleanups != wantFinalizations {
+					t.Fatalf("reporting cleanup count = %d, want %d", reportingCleanups, wantFinalizations)
 				}
 				if installs != wantInstalls || finalizations != wantFinalizations || activations != 0 || payloads != 1 {
 					t.Fatalf("installs=%d finalizations=%d activations=%d payloads=%d", installs, finalizations, activations, payloads)

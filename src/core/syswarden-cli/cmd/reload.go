@@ -21,7 +21,7 @@ var preflightWireGuardForReload = network.PreflightWireguard
 var setupWireGuardForReload = network.SetupWireguard
 var setupWAFForReload = integration.SetupWAFLogForwarder
 var setupSIEMForReload = integration.SetupSIEM
-var setupAbuseForReload = integration.SetupAbuseIPDB
+var setupFeedsCronForReload = network.SetupFeedsCron
 
 var reloadCmd = &cobra.Command{
 	Use:   "reload",
@@ -93,15 +93,9 @@ var reloadCmd = &cobra.Command{
 			return fmt.Errorf("explicit log producer policy cannot activate before verified rsyslog reconciliation: %w", errors.Join(failures...))
 		}
 
-		// Re-apply AbuseIPDB / Telemetry configuration
-		if err := setupAbuseForReload(); err != nil {
-			fmt.Printf("[ERROR] AbuseIPDB reload failed: %v\n", err)
-			failures = append(failures, fmt.Errorf("AbuseIPDB reload: %w", err))
-		}
-
 		// Re-apply Background Cron Orchestration (Repairs missing jobs)
 		fmt.Println("[*] Verifying background orchestration...")
-		if err := network.SetupFeedsCron(); err != nil {
+		if err := setupFeedsCronForReload(); err != nil {
 			fmt.Printf("[WARN] Threat feeds cron repair failed: %v\n", err)
 			failures = append(failures, fmt.Errorf("threat feeds cron repair: %w", err))
 		}

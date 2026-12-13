@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -113,7 +112,7 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 		}
 		profileInventory.record("config.toml", document, content)
 		flattenTOMLKeys("", document, observed)
-		if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
+		if err := v.MergeConfigMap(document); err != nil {
 			return fmt.Errorf("failed to load master config: %w", err)
 		}
 		sources = append(sources, modularConfigSource{relative: "config.toml", path: masterConfig, content: content, identity: identity})
@@ -159,7 +158,7 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 			}
 			profileInventory.record(filepath.ToSlash(filepath.Join("modules", entry.Name())), document, content)
 			flattenTOMLKeys("", document, observed)
-			if err := v.MergeConfig(bytes.NewReader(content)); err != nil {
+			if err := v.MergeConfigMap(document); err != nil {
 				return fmt.Errorf("failed to load module %s: %w", file, err)
 			}
 			sources = append(sources, modularConfigSource{
@@ -374,9 +373,6 @@ func mapModularToLegacy(m *ModularConfig) *Config {
 	candidate.SiemPort = m.Integrations.SIEM.Port
 	candidate.SiemProto = m.Integrations.SIEM.Protocol
 	candidate.SiemTLSCA = m.Integrations.SIEM.TLSCA
-
-	candidate.EnableAbuse = m.Integrations.AbuseIPDB.Enabled
-	candidate.AbuseAPIKey = m.Integrations.AbuseIPDB.APIKey
 
 	candidate.EnableWebhook = m.Integrations.Webhooks.Enabled
 	candidate.WebhookURLDiscord = m.Integrations.Webhooks.DiscordURL

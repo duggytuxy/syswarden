@@ -3,6 +3,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,32 @@ import (
 	"testing"
 	"time"
 )
+
+// Inspect the verified snapshot in feed publication tests. Runtime event
+// logging has no reason to look up individual addresses in these files.
+func knownThreatFeedIP(directory, ip string, now time.Time) bool {
+	family, hostPrefix := "ipv4", ip+"/32"
+	if strings.Contains(ip, ":") {
+		family, hostPrefix = "ipv6", ip+"/128"
+	}
+	var snapshot []byte
+	err := withThreatFeedDirectory(directory, func(dir *os.Root) error {
+		var err error
+		_, snapshot, err = readThreatFeedSnapshot(dir, family, now)
+		return err
+	})
+	if err != nil {
+		return false
+	}
+	// Canonical feeds represent individual addresses as host prefixes.
+	for line := range bytes.Lines(snapshot) {
+		value := bytes.TrimSpace(line)
+		if bytes.Equal(value, []byte(ip)) || bytes.Equal(value, []byte(hostPrefix)) {
+			return true
+		}
+	}
+	return false
+}
 
 func readThreatFeedStatus(listDirectory, feedName, family string, now time.Time) (ThreatFeedStatus, error) {
 	var status ThreatFeedStatus

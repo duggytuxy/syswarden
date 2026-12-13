@@ -144,14 +144,14 @@ func TestReloadRefusesProducerActivationAfterBridgeFailure(t *testing.T) {
 	previousForwarding, previousRecovery := recoverPendingWireGuardForwardingForReload, recoverPendingWireGuardForReload
 	previousPreflight, previousApply := preflightWireGuardForReload, applyPoliciesForReload
 	previousBlocklists, previousWhitelist := ensurePersistentBlocklistPairForReload, ensurePersistentWhitelistPairForReload
-	previousWG, previousSIEM, previousWAF, previousAbuse := setupWireGuardForReload, setupSIEMForReload, setupWAFForReload, setupAbuseForReload
+	previousWG, previousSIEM, previousWAF, previousCronSetup := setupWireGuardForReload, setupSIEMForReload, setupWAFForReload, setupFeedsCronForReload
 	t.Cleanup(func() {
 		config.GlobalConfig = previousConfig
 		hostCronSchedulingPreflight, hostFirewallBackendPreflight = previousCron, previousBackend
 		recoverPendingWireGuardForwardingForReload, recoverPendingWireGuardForReload = previousForwarding, previousRecovery
 		preflightWireGuardForReload, applyPoliciesForReload = previousPreflight, previousApply
 		ensurePersistentBlocklistPairForReload, ensurePersistentWhitelistPairForReload = previousBlocklists, previousWhitelist
-		setupWireGuardForReload, setupSIEMForReload, setupWAFForReload, setupAbuseForReload = previousWG, previousSIEM, previousWAF, previousAbuse
+		setupWireGuardForReload, setupSIEMForReload, setupWAFForReload, setupFeedsCronForReload = previousWG, previousSIEM, previousWAF, previousCronSetup
 	})
 	config.GlobalConfig = &config.Config{FirewallBackend: "keep", TrustedLogProducers: "/var/log/waf/audit.log=999"}
 	hostCronSchedulingPreflight = func(bool) error { return nil }
@@ -166,7 +166,7 @@ func TestReloadRefusesProducerActivationAfterBridgeFailure(t *testing.T) {
 	setupSIEMForReload = func() error { return nil }
 	failure := errors.New("bridge replacement not verified")
 	setupWAFForReload = func() error { return failure }
-	setupAbuseForReload = func() error { t.Fatal("reload continued toward core restart after bridge failure"); return nil }
+	setupFeedsCronForReload = func() error { t.Fatal("reload reached scheduling after bridge failure"); return nil }
 	if err := reloadCmd.RunE(reloadCmd, nil); !errors.Is(err, failure) || !strings.Contains(err.Error(), "producer policy cannot activate") {
 		t.Fatalf("activation failure=%v", err)
 	}

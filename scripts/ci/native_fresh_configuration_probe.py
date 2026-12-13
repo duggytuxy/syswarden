@@ -46,7 +46,7 @@ INACTIVE_KEYS = (
     "network.wireguard.enabled", "network.blocklists.use_spamhaus", "network.blocklists.osint_enabled",
     "network.saas.allow_monitors", "security.l2.enable_l2", "security.l2.arp_protect", "security.l2.lan_mode",
     "security.compliance.enable_watchdog", "security.detection_enabled", "waap.enabled", "waap.log_bridge_enabled",
-    "integrations.ha.enabled", "integrations.ha.v2_enabled", "integrations.siem.enabled", "integrations.abuseipdb.enabled",
+    "integrations.ha.enabled", "integrations.ha.v2_enabled", "integrations.siem.enabled",
     "integrations.webhooks.enabled", "integrations.bunkerweb.enabled", "integrations.wazuh.enabled",
 )
 EMPTY_CONFIG_KEYS = ("core.ssh_port", "waap.bruteforce_logs", "waap.modsec_logs")
@@ -265,6 +265,10 @@ def parse_configuration_export(data: bytes) -> dict:
     # override cannot hide an unexpectedly active generated default.
     selections = {}
     def flatten(prefix, value):
+        # A fresh installation cannot carry a retired table, even disabled,
+        # empty, in an earlier module or written as a quoted dotted key.
+        if prefix.casefold().split(".")[:2] == ["integrations", "abuseipdb"]:
+            raise ValueError("fresh configuration contains a retired integration")
         if isinstance(value, dict):
             for key, child in value.items():
                 flatten(prefix + "." + key if prefix else key, child)

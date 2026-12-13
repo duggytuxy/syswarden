@@ -114,5 +114,16 @@ func DefaultModularFileVariants(outputDir string) (map[string][]string, error) {
 	}
 	integration = append(integration, []byte("\n[integrations.bunkerweb]\nenabled = false\n")...)
 	variants[integrationPath] = append(variants[integrationPath], string(integration))
+	// A supported cleanup of a pinned default changes its exact bytes. Derive
+	// the additional recognized variants only from these immutable models.
+	for _, prior := range variants[integrationPath] {
+		clean, changed, err := removeRetiredReportingAssignments([]byte(prior))
+		if err != nil {
+			return nil, fmt.Errorf("historical integration default cannot be retired exactly: %w", err)
+		}
+		if changed {
+			variants[integrationPath] = append(variants[integrationPath], string(clean))
+		}
+	}
 	return variants, nil
 }

@@ -813,8 +813,8 @@ func monitorKernelDrops(ctx context.Context, logShadowAlert, logDetected ruleEvi
 
 // processKernelDropLine observes packet-log signals without enforcement authority.
 // Neither a trusted kernel record nor a syslog-shaped line authenticates the
-// packet source address. Thresholds classify observations only; runtime bans,
-// static persistence and external abuse reports belong to other boundaries.
+// packet source address. Thresholds classify observations only. Runtime bans
+// and static persistence belong to other boundaries.
 func processKernelDropLine(
 	line string,
 	observedAt time.Time,

@@ -181,17 +181,16 @@ func TestConfigurationEffectsDescribeSelectedAndDisabledHostEffects(t *testing.T
 	c.Integrations.SIEM.Enabled = true
 	c.Integrations.Wazuh.Enabled = true
 	c.Integrations.Webhooks.Enabled = true
-	c.Integrations.AbuseIPDB.Enabled = true
 	c.Integrations.HA.Enabled = true
 	c.Integrations.BunkerWeb.Enabled = true
 	c.Core.Hardening = true
 	c.Core.CISL2Hardening = true
 	c.SSH.Hardening = "cis"
 	c.Network.Blocklists.CustomURL = "https://private.invalid/secret"
-	c.Integrations.AbuseIPDB.APIKey = "PRIVATE-KEY"
+	c.Integrations.HA.Token = "PRIVATE-KEY"
 	c.Integrations.SIEM.IP = "192.0.2.11"
 	text := effectText(configurationEffects(c))
-	for _, part := range []string{"restrict inbound", "nftables", "Custom feeds", "Spamhaus", "IPv4 and IPv6", "1 configured whitelist", "forwarding", "WAAP audit", "rsyslog", "receiver authentication", "independently installed Wazuh", "connectivity notification", "core reads its API key from TOML", "transfer policy data", "independent from native HA", "CIS profile", "OS hardening selected: true"} {
+	for _, part := range []string{"restrict inbound", "nftables", "Custom feeds", "Spamhaus", "IPv4 and IPv6", "1 configured whitelist", "forwarding", "WAAP audit", "rsyslog", "receiver authentication", "independently installed Wazuh", "connectivity notification", "transfer policy data", "independent from native HA", "CIS profile", "OS hardening selected: true"} {
 		if !strings.Contains(text, part) {
 			t.Errorf("missing effect %q", part)
 		}
@@ -200,10 +199,6 @@ func TestConfigurationEffectsDescribeSelectedAndDisabledHostEffects(t *testing.T
 		if strings.Contains(text, private) {
 			t.Fatal("private value in effects", private)
 		}
-	}
-	c.Core.EnterpriseMode = true
-	if text := effectText(configurationEffects(c)); !strings.Contains(text, "Reporting is disabled by selection or enterprise mode") || strings.Contains(text, "core reads its API key from TOML") {
-		t.Fatal("enterprise reporting override omitted")
 	}
 }
 

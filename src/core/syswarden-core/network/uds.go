@@ -150,7 +150,7 @@ func (s *UDSServer) readLoop() {
 		}
 
 		// Refusal stays local and carries no attacker-controlled log payload.
-		// Unattributed records never reach correlation or external reporting.
+		// Unattributed records never reach correlation or webhook delivery.
 		if err := s.processAuthenticatedDatagram(buf[:n], control[:controlBytes], flags); s.shouldReportRelayFailure(err, time.Now()) {
 			log.Print("[UDS] Original syslog attribution unavailable: managed relay inspection failed; input is refused. Check relay service state and process-inspection permissions without weakening service isolation.")
 		}

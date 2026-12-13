@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -178,7 +177,6 @@ type waapConfig struct {
 type integrationsConfig struct {
 	HA        haConfig        `mapstructure:"ha"`
 	SIEM      siemConfig      `mapstructure:"siem"`
-	AbuseIPDB abuseIPDBConfig `mapstructure:"abuseipdb"`
 	Webhooks  webhooksConfig  `mapstructure:"webhooks"`
 	BunkerWeb bunkerWebConfig `mapstructure:"bunkerweb"`
 	Wazuh     wazuhConfig     `mapstructure:"wazuh"`
@@ -215,11 +213,6 @@ type siemConfig struct {
 	Port     string `mapstructure:"port"`
 	Protocol string `mapstructure:"protocol"`
 	TLSCA    string `mapstructure:"tls_ca"`
-}
-
-type abuseIPDBConfig struct {
-	Enabled bool   `mapstructure:"enabled"`
-	APIKey  string `mapstructure:"api_key"`
 }
 
 type webhooksConfig struct {
@@ -303,9 +296,8 @@ func loadConfigDirectory(configPath string, readFile func(*os.Root, string, stri
 	if err := target.MergeConfigMap(candidate.AllSettings()); err != nil {
 		return diagnostics, fmt.Errorf("publish validated runtime configuration: %w", err)
 	}
-	// An explicit Viper value has higher precedence than AutomaticEnv. Keep the
-	// validated security-sensitive policy authoritative even if the process
-	// environment changes after the preflight check.
+	// Pin validated policy above environment bindings so later changes to
+	// the process environment cannot override the preflight result.
 	target.Set("operator_policy", candidate.Get("operator_policy"))
 	target.Set("network.whitelist_ips", candidate.Get("network.whitelist_ips"))
 	target.Set("network.blocklists.list_choice", candidate.Get("network.blocklists.list_choice"))
@@ -355,7 +347,9 @@ func loadCandidateWithEnvironment(configPath string, readFile func(*os.Root, str
 		}
 		profileInventory.record(relative, document, content)
 		flattenKeys("", document, observed)
-		if err := candidate.MergeConfig(bytes.NewReader(content)); err != nil {
+		// Merge only the checked representation. Reading the input bytes again
+		// here would restore settings discarded during migration.
+		if err := candidate.MergeConfigMap(document); err != nil {
 			return fmt.Errorf("merge %s: %w", relative, err)
 		}
 		return nil
@@ -472,7 +466,8 @@ func loadCandidateWithEnvironment(configPath string, readFile func(*os.Root, str
 }
 
 func configureEnvironment(v *viper.Viper) {
-	v.AutomaticEnv()
+	// Bind just the supported inspection schema. Wildcard lookup exposes
+	// retired environment values even when no TOML field was published.
 	v.SetEnvPrefix("SYSWARDEN")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
 	known := make(map[string]struct{})
@@ -539,7 +534,16 @@ func resolveSaaSAliasPresence(v *viper.Viper, canonical, legacy bool) {
 func parseDocument(content []byte, relative string) (map[string]any, error) {
 	var document map[string]any
 	if err := toml.Unmarshal(content, &document); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", relative, err)
+		// Input syntax errors can contain credentials or untrusted key names.
+		var syntax *toml.DecodeError
+		if errors.As(err, &syntax) {
+			line, column := syntax.Position()
+			return nil, fmt.Errorf("parse %s: invalid syntax at line %d, column %d", relative, line, column)
+		}
+		return nil, fmt.Errorf("parse %s: invalid syntax", relative)
+	}
+	if err := discardRetiredReporting(document); err != nil {
+		return nil, err
 	}
 	if raw, present := document["schema_version"]; present {
 		version, ok := raw.(int64)

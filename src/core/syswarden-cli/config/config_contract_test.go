@@ -148,10 +148,6 @@ port = "6514"
 protocol = "tls"
 tls_ca = "/etc/ssl/example-ca.pem"
 
-[integrations.abuseipdb]
-enabled = true
-api_key = "fixture-api-key"
-
 [integrations.webhooks]
 enabled = true
 discord_url = "https://example.invalid/discord"

@@ -54,6 +54,12 @@ func loadOldConfigWithPersistence(path string, persistCompatibility bool) (loadE
 		}
 
 		key := strings.TrimSpace(parts[0])
+		if retiredReportingLookup(key) {
+			if err := requireInertLegacyReporting(key, parts[1]); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := rejectFlatCombinedFeeds(key); err != nil {
 			return err
 		}
@@ -152,10 +158,6 @@ func loadOldConfigWithPersistence(path string, persistCompatibility bool) (loadE
 			candidate.SiemProto = val
 		case "SYSWARDEN_SIEM_TLS_CA":
 			candidate.SiemTLSCA = val
-		case "SYSWARDEN_ENABLE_ABUSE":
-			candidate.EnableAbuse = parseBool(val)
-		case "SYSWARDEN_ABUSE_API_KEY":
-			candidate.AbuseAPIKey = val
 		case "SYSWARDEN_ENABLE_WEBHOOK":
 			candidate.EnableWebhook = parseBool(val)
 		case "SYSWARDEN_WEBHOOK_URL_DISCORD":
@@ -382,7 +384,6 @@ func legacyConfigForPolicyValidation(candidate *Config) (*ModularConfig, error) 
 				RequestTimeoutSeconds: candidate.HARequestTimeoutSeconds,
 			},
 			SIEM:      SIEMConfig{Enabled: candidate.SiemEnabled, IP: candidate.SiemIP, Port: candidate.SiemPort, Protocol: candidate.SiemProto, TLSCA: candidate.SiemTLSCA},
-			AbuseIPDB: AbuseIPDBConfig{Enabled: candidate.EnableAbuse, APIKey: candidate.AbuseAPIKey},
 			Webhooks:  WebhooksConfig{Enabled: candidate.EnableWebhook, DiscordURL: candidate.WebhookURLDiscord, TeamsURL: candidate.WebhookURLTeams, SlackURL: candidate.WebhookURLSlack},
 			BunkerWeb: BunkerWebConfig{Enabled: candidate.BunkerWebEnabled},
 			Wazuh: WazuhConfig{

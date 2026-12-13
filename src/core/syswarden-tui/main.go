@@ -2410,7 +2410,6 @@ func TranslatePayload(jail, payload, ip, timestamp string) string {
 		ts = time.Now().Format("2006-01-02 15:04:05")
 	}
 	j := strings.ToLower(jail)
-	url := fmt.Sprintf("(https://www.abuseipdb.com/check/%s)", ip)
 
 	if strings.Contains(j, "ssh") || strings.Contains(j, "bruteforce") || strings.Contains(j, "auth") {
 		port := "22"
@@ -2425,7 +2424,7 @@ func TranslatePayload(jail, payload, ip, timestamp string) string {
 				port = pStr[:spaceIdx]
 			}
 		}
-		return fmt.Sprintf("[%s] Attempted SSH brute-force on port %s by IP %s %s", ts, port, ip, url)
+		return fmt.Sprintf("[%s] Attempted SSH brute-force on port %s by IP %s", ts, port, ip)
 	}
 
 	if strings.Contains(j, "scan") || strings.Contains(j, "zero-trust") || strings.Contains(j, "catch-all") {
@@ -2443,14 +2442,14 @@ func TranslatePayload(jail, payload, ip, timestamp string) string {
 		}
 
 		if port == "" {
-			return fmt.Sprintf("[%s] Attempted network scan by IP %s %s", ts, ip, url)
+			return fmt.Sprintf("[%s] Attempted network scan by IP %s", ts, ip)
 		}
 
 		if port == "ICMP" || port == "ICMPv6" || port == "IGMP" || port == "GRE" || port == "IPSEC" || port == "IPIP" {
-			return fmt.Sprintf("[%s] Attempted network sweep (Protocol: %s) by IP %s %s", ts, port, ip, url)
+			return fmt.Sprintf("[%s] Attempted network sweep (Protocol: %s) by IP %s", ts, port, ip)
 		}
 
-		return fmt.Sprintf("[%s] Attempted port scan on port %s by IP %s %s", ts, port, ip, url)
+		return fmt.Sprintf("[%s] Attempted port scan on port %s by IP %s", ts, port, ip)
 	}
 
 	if strings.Contains(j, "sqli") || strings.Contains(j, "xss") || strings.Contains(j, "lfi") || strings.Contains(j, "rce") {
@@ -2466,10 +2465,10 @@ func TranslatePayload(jail, payload, ip, timestamp string) string {
 				uri = parts[0]
 			}
 		}
-		return fmt.Sprintf("[%s] Attempted Web exploit (%s) on URI '%s' by IP %s %s", ts, strings.ToUpper(jail), uri, ip, url)
+		return fmt.Sprintf("[%s] Attempted Web exploit (%s) on URI '%s' by IP %s", ts, strings.ToUpper(jail), uri, ip)
 	}
 
-	return fmt.Sprintf("[%s] Attempted attack (%s) by IP %s %s", ts, strings.ToUpper(jail), ip, url)
+	return fmt.Sprintf("[%s] Attempted attack (%s) by IP %s", ts, strings.ToUpper(jail), ip)
 }
 
 func refreshUI() {

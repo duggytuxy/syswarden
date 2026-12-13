@@ -27,7 +27,7 @@ issue. Final release IVV is tracked in
 | [#236](https://github.com/duggytuxy/syswarden/issues/236) | [V5 WP14] Validate the exact candidate under IVV and publish the signed release | Open, acceptance pending |
 | [#237](https://github.com/duggytuxy/syswarden/issues/237) | [V5] Add custom IPv4 and IPv6 feeds alongside Data-Shield | [Combined feeds](FEED_SOURCES.md#use-standard-ipv4-with-custom-feeds), implementation in review, IVV pending |
 | [#242](https://github.com/duggytuxy/syswarden/issues/242) | [V5 WP15] Expand attack detection and blocking coverage with PayloadsAllTheThings | Open, acceptance pending |
-| [#252](https://github.com/duggytuxy/syswarden/issues/252) | [V5 WP16] Completely remove AbuseIPDB reporting and integration | Open, acceptance pending |
+| [#252](https://github.com/duggytuxy/syswarden/issues/252) | [V5 WP16] Retire external abuse reporting and reputation links | [Migration and inventory](REPORTING_RETIREMENT.md), native IVV pending |
 | [#255](https://github.com/duggytuxy/syswarden/issues/255) | [V5 WP17] Redesign real-time L2-L7 alerts and align them with the new TUI | Open, acceptance pending |
 | [#264](https://github.com/duggytuxy/syswarden/issues/264) | [V5] Qualify and adopt Go 1.27.x (initial evaluation: 1.27.1) | Open, acceptance pending |
 | [#265](https://github.com/duggytuxy/syswarden/issues/265) | [V5] Qualify hardened Debian 13 | Open, acceptance pending |

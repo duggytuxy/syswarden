@@ -20,7 +20,7 @@ const DefaultConfig = `# =======================================================
 SYSWARDEN_ENFORCEMENT_MODE="enforcing"
 
 # --- Optional Telemetry Isolation Mode ---
-# y = Disables third-party telemetry and reporting (for example, AbuseIPDB) for local data-handling policy.
+# Retained for compatibility. Review outbound integrations individually.
 SYSWARDEN_ENTERPRISE_MODE="n"
 
 # --- Host Firewall Backend Contract ---
@@ -182,11 +182,6 @@ SYSWARDEN_SIEM_PORT="6514"
 SYSWARDEN_SIEM_PROTO="tls"
 # Path to the CA certificate for mutual TLS (mTLS) or server validation
 SYSWARDEN_SIEM_TLS_CA="/etc/ssl/certs/ca-certificates.crt"
-
-# --- AbuseIPDB Reporting ---
-# y = Enable, n = Disable
-SYSWARDEN_ENABLE_ABUSE="n"
-SYSWARDEN_ABUSE_API_KEY=""
 
 # --- WebHook Notifications (Discord / Teams / Slack) ---
 # y = Enable, n = Disable (Sends L7/WAF ban events to a Webhook)

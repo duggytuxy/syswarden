@@ -29,7 +29,7 @@ requires explicit replacement. See [managed feed sources](FEED_SOURCES.md).
 | `modules/10-network.toml` | Lists, address policies, WireGuard and network choices. |
 | `modules/20-security.toml` | Detection, Layer 2 and compliance settings. |
 | `modules/30-waap.toml` | WAAP and its optional log bridge. |
-| `modules/40-integrations.toml` | HA, SIEM, Wazuh, reporting and BunkerWeb integration. |
+| `modules/40-integrations.toml` | HA, SIEM, Wazuh, webhooks and BunkerWeb integration. |
 | `modules/99-user.toml` | Deliberate administrator overrides permitted by each setting's contract. |
 
 The loader reads the master first, then all `.toml` modules in lexical filename
@@ -80,8 +80,9 @@ before retiring the generated master. A missing creation record or an
 unexpected replacement can require operator recovery.
 
 Resume an interrupted flat-file migration with the original source and output
-paths. A transaction started by the earlier CLI completes against its original
-file digests. If an existing destination differs from the recorded result,
+paths. Finish a pending migration with its original trusted CLI before
+changing binaries. Earlier transactions pin the output file digests from
+that version. Keep old reporting disabled and the key revoked. If an existing destination differs from the recorded result,
 review and preserve the conflicting file before retrying. Newly started
 transactions record the separated configuration.
 
@@ -96,6 +97,7 @@ transactions record the separated configuration.
 | `syswarden config-get KEY` | Reads one validated effective modular value. Some legacy-compatible settings can still reflect environment overrides, unlike file-only validation. |
 | `syswarden config migrate --dry-run` | Validates historical flat-file migration without source or destination writes. `--source` and `--output` select its paths. |
 | `syswarden config migrate` | Converts the configuration and preserves its original backup. Both this command and its `syswarden migrate-config` alias refuse pending firewall recovery before writing either configuration. Activation requires separate review. |
+| `syswarden config migrate --retire-reporting` | [Remove retired reporting settings](#retiring-historical-reporting-settings) from the standard modular installation. Review with `--dry-run` first. |
 | `syswarden reload` | Requires exact approved TOML or an explicit current `--approve-plan` digest before reapplying policy, integrations and scheduling and normally restarting the core. |
 | `syswarden config activate` / `syswarden install` | Reviews the complete TOML and live service, scheduling and interface observations; an exact `--approve-plan` digest is required for an explicit install. Native fresh staging remains inactive. |
 
@@ -208,7 +210,7 @@ comparison with installed services or active kernel policy.
 
 The review distinguishes host/list firewall policy, feed selection and refresh,
 strict GeoIP/ASN allow requirements, access exceptions, VPN forwarding/NAT,
-detection, log forwarding, external reports, independently installed Wazuh,
+detection, log forwarding, webhooks, independently installed Wazuh,
 HA/BunkerWeb and separate SSH/system hardening. Disabled selections may still
 cause owned-artifact or scheduling reconciliation during install/reload; they do
 not mean that those commands are read-only or automatically undo prior policy.
@@ -423,35 +425,54 @@ kernel-rule diff or an authenticated access proof. Native upgrade integration,
 recovery and separate removal qualification remain open; in particular, a package
 hook cannot mint new authority after replacing an unapproved older runtime.
 
-## Optional external reporting
+## Retiring historical reporting settings
 
-AbuseIPDB requires its explicit integration selection, a usable API key and
-enterprise mode disabled. The core enforces enterprise mode itself before
-retaining a reporting key. Missing or invalid selections and unusable keys
-cannot enable reports. This selection is captured when the reporting component
-initializes; changing TOML alone does not attest a running process or hot reload.
+The v5 candidate removes the former AbuseIPDB client and reputation links
+under [issue #252](https://github.com/duggytuxy/syswarden/issues/252).
+There is no replacement endpoint or switch to enable reporting. Other
+features such as selected threat feeds, IP enrichment, log forwarding and
+webhooks have independent network policies. Review the
+[disclosure inventory](THREAT_MODEL.md#connectivity-and-data-disclosure).
 
-Install/reload validate the selected key without creating, replacing or deleting
-`/etc/syswarden/secrets.env`. The core reads the TOML configuration directly;
-it does not consume that historical duplicate. Existing copies remain unchanged
-because their ownership and possible external consumers require separate review.
-Their presence is not reporting authority, and this preservation is not a claim
-of complete native removal or historical credential rotation. No credential is
-printed by selection validation or the configured-effect preview.
+Revoke the old key at the provider before migration. Verify revocation there.
+Stop any old instance that could still use a credential using the supported
+maintenance procedure. Keep independent administrative access and a private
+recovery copy. Do not paste a key into the command line or a support report.
 
-Optional reports are best effort. The reporter keeps at most eight workers and
-4,096 recent addresses, retaining the existing 15-minute per-address cooldown.
-Saturation drops a report without queuing work or evicting an unexpired cooldown.
-Expired entries are periodically pruned. Invalid addresses and private, loopback,
-link-local, multicast or unspecified addresses are refused; accepted addresses
-are canonicalized before suppression and export. Bounded ASCII rule identifiers select categories locally but are not
-copied into public comments. Event text longer than 4 KiB is ignored for port
-extraction. Raw event data is not retained by a reporting worker. Response bodies,
-response headers and transport errors never enter reporting diagnostics; only a
-fixed outcome and numeric HTTP status do.
-Responses are drained by at most 4 KiB and closed under the existing ten-second
-HTTP timeout. These bounds do not authenticate the original event producer or
-prove that every report was delivered.
+For an existing modular installation, use the new CLI on the intended host
+with administrative privileges. Inspect the dry run before authorizing the
+write. The fixed installation root prevents selecting another configuration.
+
+```sh
+syswarden config migrate --retire-reporting --dry-run
+```
+
+After review, remove the retired settings and check the remaining configuration.
+Use this option on `config migrate` only. Do not combine it with `--source`,
+`--output` or `--config`. The flat-file alias does not expose this option.
+
+```sh
+syswarden config migrate --retire-reporting
+syswarden config validate
+syswarden config preview
+```
+
+For legacy flat files use the existing `config migrate` procedure. Conversion
+discards the retired selection and key. Historical defaults remain available
+solely for migration and ownership comparisons. No new key is consumed.
+Resolve a refused or ambiguous migration before activation. See [refusals and recovery](REPORTING_RETIREMENT.md#refusals-and-recovery)
+for protected modules, creation receipts and pending approvals. Never force a
+write through an unrelated pending recovery. Confirm intended policy and
+obtain a new approval for changed inputs. Verify independent access, local
+enforcement, selected integrations and effective configuration after restart.
+
+The former duplicate `/etc/syswarden/secrets.env` may belong to another
+consumer. Review its ownership and retire only the proven obsolete entry.
+The product does not use this file for reporting. Inventory retained originals,
+rollback copies and backups separately. Restrict access to those copies.
+Restoring a v4 binary and configuration can restore old behavior. Keep the
+key revoked and reporting disabled during rollback. Preserve historical
+evidence and unrelated operator files.
 
 ## General configuration and dedicated SSH approval
 
