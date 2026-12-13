@@ -1,0 +1,138 @@
+# Verifying a journal export and rotating a segment
+
+This guide covers the inactive WP03 component in [issue #225](https://github.com/duggytuxy/syswarden/issues/225).
+An authorized reader can compare a small receipt with a private original.
+An authorized writer can open a successor while retaining every existing
+publication. The running service does not collect, rotate or send these
+receipts. There is no new network endpoint or installed command.
+
+## What a receipt proves
+
+A receipt covers one complete historical segment. It proves nothing about
+events lost before submission. For example, an authenticated segment with
+zero frames cannot distinguish a quiet sensor from an interrupted collector.
+Every receipt therefore reports `upstream_coverage` as `unknown`.
+
+1. Obtain the prior journal anchor, the authorized signer and the committed
+   next anchor from independently protected state. Apply the current key
+   policy and authorize access for this exact historical interval. A proposed
+   next anchor returned by publication has not yet been committed.
+2. Supply those inputs and explicit byte and frame ceilings in
+   `contracts.JournalExportContext`. Pass a trusted private directory handle
+   and segment basename to [`journal.ExportPublishedSegment`](../../src/core/syswarden-core/journal/export_linux.go).
+   A missing checkpoint, pending publication, invalid signature, different
+   signed fork, partial tail or late read or close failure yields no receipt.
+3. Keep the segment, checkpoint, signature and trust inputs private. To
+   check a receipt offline, [`contracts.VerifyJournalExport`](../../src/core/syswarden-core/contracts/v5/journal_export.go)
+   takes its exact bytes, those three original byte sequences and the
+   independent context. It authenticates the originals again and compares
+   every byte of the rebuilt receipt. No key or identity from the receipt
+   selects the source.
+4. A recipient without the originals needs a separately authenticated result
+   from the custodian. The receipt alone carries no signature or authority.
+   Allow disclosure only after review. Repeated digests, byte sizes and counts
+   can reveal correlations or confirm guesses about known inputs.
+
+The [synthetic example](../../src/core/syswarden-core/contracts/v5/testdata/journal-export-two-events.json)
+uses schema `syswarden.journal-export.v1`. Its compact JSON uses the exact
+field order below, no trailing newline and at most 512 bytes. The fixture
+file's final line feed is outside the wire representation. The verifier
+rejects unknown versions, reordered or duplicate fields, alternate whitespace
+and added fields. Never normalize a submitted receipt before verification.
+
+| Field | Source |
+| --- | --- |
+| `schema` | Fixed version identifier |
+| `integrity` | `authenticated_segment` after full verification |
+| `upstream_coverage` | `unknown` |
+| `checkpoint_sha256` | SHA-256 of the exact canonical checkpoint |
+| `origin_sha256` | SHA-256 of the origin binding defined below |
+| `segment_sha256` | SHA-256 of the exact binary segment, including framing |
+| `segment_bytes` | Verified byte count as a decimal string |
+| `frames` | Number of verified frames as a decimal string |
+
+For the origin binding, concatenate ASCII `syswarden/journal-export/origin/v1`,
+one zero byte, the 32-byte authorized Ed25519 public key, the 64-byte detached
+signature and the checkpoint bytes. Digests use lowercase hexadecimal.
+The receipt exposes no raw keys, signatures, source identifiers, event fields,
+timestamps, paths or caller-provided digest strings. The binding does not
+preserve an old authorization decision. A verifier must check the signer
+against independently supplied scope and validity limits again.
+
+## Account for each attempt
+
+[`Segment.AppendAccounting`](../../src/core/syswarden-core/journal/append_accounting_linux.go)
+returns one consistent snapshot even after close. Each completed call counts
+once. Until saturation, `Attempts` equals the sum of the following outcomes.
+
+| Outcome | Meaning and response |
+| --- | --- |
+| `Acknowledged` | The write, synchronization and readback succeeded. Retain the returned cursor. |
+| `Full` | A byte or frame limit prevented the write. Stop accepting dependent work until there is capacity. |
+| `Conflicts` | The expected cursor differed. Reconcile ownership before submitting new work. |
+| `Invalid` | The observation failed encoding. Correct the input without inserting fictional events. |
+| `Unavailable` | No write was attempted. Check for closure, freezing, an exhausted sequence or an earlier failure. |
+| `Uncertain` | A write was attempted without a verified acknowledgement. Preserve the bytes for reviewed recovery. |
+
+A retry against a poisoned handle counts as unavailable. It never writes a
+second copy. Counters saturate visibly instead of wrapping. Reopening starts
+new counters. They count attempts on one handle and cannot reconstruct losses
+across a process exit, the upstream queue or a service restart. Never treat a
+failed append as proof that no bytes reached storage.
+
+## Rotate without evicting evidence
+
+Use [`InspectRotationCapacity`](../../src/core/syswarden-core/journal/retention_linux.go)
+for a read-only estimate. A failed inspection returns no usable subtotal.
+Check `Pressure` and `RecoveryRequired` independently. A pending checkpoint
+can require recovery even with ample space. A clean layout cannot authenticate
+a signature or grant permission to retire a file.
+
+[`CreateNextSegment`](../../src/core/syswarden-core/journal/rotation_linux.go)
+requires a complete ordered list of retained publications with their own
+independent trust inputs. It checks each segment and the chain between them,
+rechecks directory capacity and creates the successor exclusively under one
+cooperating-writer lock. It checks cancellation between segments and before
+creation. Once creation begins, synchronization must finish. The next
+publication must match the complete predecessor anchor even when another
+valid checkpoint names the same event cursor.
+
+Use a separately trusted [continuity store](JOURNAL_CONTINUITY.md) and obtain
+fresh authority before each operation. The initial `CreateSegment` primitive
+does not check retained history. Never use it to bypass a refused rotation.
+On interruption, preserve every uncheckpointed file and follow the
+[reviewed recovery procedure](JOURNAL_RECOVERY.md). A previously verified
+segment remains readable even when its successor is incomplete.
+
+The [proposed profile](PERFORMANCE_BUDGETS.md) allows up to 60 segments,
+including the active writer. The estimate counts allocated blocks in the
+private directory and budgets 480 MiB for segments, 24 MiB for metadata
+and 8 MiB for recovery. It considers temporary checkpoint files, free blocks,
+inodes and read-only mounts. Btrfs can report both inode counts as zero
+because it [allocates inodes dynamically](https://btrfs.readthedocs.io/en/stable/Administration.html).
+A zero available count in a fixed pool still prevents rotation. Unknown files,
+links, unsafe ownership or an oversized inventory prevent a usable estimate.
+
+The lock coordinates cooperating local clients. It cannot reserve disk space,
+control unrelated writers, account for other directories or enforce filesystem
+quotas. Rotation can reread up to 59 retained segments under this lock, one at
+a time, with an additional digest pass. No automatic archival, time-based
+eviction or deletion policy is enabled. Stop dependent mutations when
+mandatory evidence cannot be retained.
+
+## Reproduce the component checks
+
+Run from the repository root on Linux AMD64 with the pinned Go toolchain.
+
+```sh
+go test -p=1 -count=1 -run '^TestJournalExport' ./src/core/syswarden-core/contracts/v5
+go test -p=1 -count=1 -run '^Test(SegmentAppendAccounting|ExportPublishedSegment|RotationCapacity|JournalRotation)' ./src/core/syswarden-core/journal
+go test -p=1 -count=1 -race ./src/core/syswarden-core/contracts/v5 ./src/core/syswarden-core/journal
+```
+
+The tests use synthetic observations, a public test key and private temporary
+directories. They exercise ambiguous signed history, an interrupted writer,
+late failures, a full inventory and concurrent submissions. The separate
+cross-UID and authority executable gates require their dedicated fixtures.
+The component tests do not establish device power-loss durability, a timed
+reboot recovery, sustained production throughput or release IVV.

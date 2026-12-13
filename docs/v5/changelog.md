@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [journal receipts and rotation checks](JOURNAL_EXPORT.md) for the
+  inactive v5 evidence store. They bind a digest-only receipt to a signed
+  segment, distinguish refusals from uncertain writes and preserve retained
+  history when capacity is exhausted. Refs #225.
 - Removed the external abuse reporter, its configuration and IP lookup links.
   Use [the retirement procedure](CONFIGURATION_LIFECYCLE.md#retiring-historical-reporting-settings)
   to clean up older settings and revoke previously issued keys. Local blocking

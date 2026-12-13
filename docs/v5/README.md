@@ -70,7 +70,8 @@ public record. Final publication remains subject to the v5.00.0 IVV contract.
 11. [Shared percentage catalog and bound rate reports](RATE_SNAPSHOT.md).
 12. [Bounded event journal frames and recovery inspection](EVENT_JOURNAL.md).
 13. [Authenticated journal segment checkpoints](JOURNAL_CHECKPOINT.md).
-14. [Bounded Linux journal segment storage](JOURNAL_STORAGE.md).
+14. [Bounded Linux journal segment storage](JOURNAL_STORAGE.md), with
+    [verified exports, append accounting and rotation](JOURNAL_EXPORT.md).
 15. [Frozen journal checkpoints and durable publication](JOURNAL_PUBLICATION.md).
 16. [Protected local journal continuity](JOURNAL_CONTINUITY.md).
 17. [Reviewed recovery of a complete journal anchor](JOURNAL_RECOVERY.md).

@@ -43,9 +43,11 @@ against an uncooperative process with the same UID or root. See Linux
 Every constructor requires explicit byte and frame ceilings, bounded by 8 MiB
 and 1,024 frames. Existing file size is checked before allocation. Each append
 checks remaining capacity before writing. A full segment returns `ErrFull`;
-there is no implicit eviction, rotation, retry queue or silent event drop.
-The caller must make upstream loss and backpressure observable. These caps do
-not bound the number of directories/files a caller creates or its input queue.
+the writer never silently evicts a record, rotates or retries a write.
+[Append accounting and explicit rotation](JOURNAL_EXPORT.md) track the outcomes
+of submitted calls and check the retained directory before a new segment.
+The caller still owns queue bounds, upstream loss reporting and provisioning
+across directories. `CreateSegment` alone does not enforce a directory budget.
 
 `CreateSegment` synchronizes the new empty file and then its parent directory
 before returning a writable handle. Linux file `fsync` alone does not establish
@@ -143,8 +145,9 @@ cache behavior, filesystem support, retention, deployment permissions or
 native crash/reboot acceptance. Volatile filesystems are not durable storage
 merely because their sync call succeeds. WP03 must qualify the actual storage
 profile and complete signing/key lifecycle, protected authority integration,
-rotation/retention, interrupted-tail recovery, visible acquisition loss,
-redaction and measured disk-pressure/flood behavior before integration.
+retirement policy, interrupted-tail recovery, upstream loss accounting,
+disclosure authorization and measured disk-pressure and flood behavior
+before integration.
 
 BunkerWeb API authentication, source-owned temporary claims, expiry, retries,
 HA rules and dashboard independence remain unchanged. No agent, browser or

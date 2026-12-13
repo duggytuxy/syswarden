@@ -73,6 +73,8 @@ type Segment struct {
 	name             string
 	limits           Limits
 	receipt          Receipt
+	appends          AppendAccounting
+	rotationAnchor   *contracts.JournalCheckpointAnchor
 	stamp            unix.Stat_t
 	prefixSHA256     [sha256.Size]byte
 	sealed, poisoned bool
@@ -188,23 +190,34 @@ func acquire(directory *os.File, name string, start contracts.JournalCursor, lim
 	if err != nil {
 		return nil, err
 	}
+	s, err := openSegmentLocked(dir, name, start, limits, create)
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	return s, nil
+}
+
+// The caller holds the private directory lock and has validated the options.
+// The caller retains the directory on error. For a temporary historical read
+// under a shared rotation lock, close only the returned file before moving on.
+func openSegmentLocked(dir *os.File, name string, start contracts.JournalCursor, limits Limits, create bool) (*Segment, error) {
 	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
 	if create {
 		flags = unix.O_CREAT | unix.O_EXCL | unix.O_RDWR | unix.O_APPEND | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
 	} else {
 		var st unix.Stat_t
-		if err = unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || !privateFile(st) || st.Size > int64(limits.MaxBytes) {
-			return nil, errors.Join(ErrUnsafeStorage, err, dir.Close())
+		if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || !privateFile(st) || st.Size > int64(limits.MaxBytes) {
+			return nil, errors.Join(ErrUnsafeStorage, err)
 		}
 	}
 	fd, err := unix.Openat(int(dir.Fd()), name, flags, 0600)
 	if err != nil {
-		return nil, errors.Join(err, dir.Close())
+		return nil, err
 	}
 	s := &Segment{directory: dir, file: diskFile{os.NewFile(uintptr(fd), "journal-segment")}, name: name, limits: limits, receipt: Receipt{Start: start, End: start}, sealed: !create, created: create}
 	st, err := s.attest()
 	if err != nil || st.Size > int64(limits.MaxBytes) || (create && st.Size != 0) {
-		return nil, errors.Join(ErrUnsafeStorage, err, s.Close())
+		return nil, errors.Join(ErrUnsafeStorage, err, s.file.Close())
 	}
 	s.stamp = st
 	s.prefixSHA256 = sha256.Sum256(nil)
@@ -220,7 +233,11 @@ func CreateSegment(directory *os.File, name string, start contracts.JournalCurso
 	if err != nil {
 		return nil, err
 	}
-	if err = s.syncCreation(s.directory.Sync); err != nil {
+	return finishCreation(s)
+}
+
+func finishCreation(s *Segment) (*Segment, error) {
+	if err := s.syncCreation(s.directory.Sync); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil
@@ -301,6 +318,10 @@ func (s *Segment) prefixHash(size int) (hash.Hash, error) {
 func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Receipt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Classify by stage. A poisoned handle can return ErrCommitUncertain
+	// without attempting another write.
+	outcome := &s.appends.Unavailable
+	defer func() { s.appends.record(outcome) }()
 	if err := s.usable(); err != nil {
 		return Receipt{}, err
 	}
@@ -308,6 +329,7 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 		return Receipt{}, ErrSealed
 	}
 	if expected != s.receipt.End {
+		outcome = &s.appends.Conflicts
 		return Receipt{}, ErrConflict
 	}
 	if err := s.unchanged(); err != nil {
@@ -315,9 +337,13 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 	}
 	frame, next, err := contracts.EncodeEventJournalFrame(payload, expected)
 	if err != nil {
+		if errors.Is(err, contracts.ErrInvalidJournalEvent) {
+			outcome = &s.appends.Invalid
+		}
 		return Receipt{}, err
 	}
 	if s.receipt.Frames >= s.limits.MaxFrames || len(frame) > s.limits.MaxBytes-s.receipt.Bytes {
+		outcome = &s.appends.Full
 		return Receipt{}, ErrFull
 	}
 	prefix, err := s.prefixHash(s.receipt.Bytes)
@@ -328,6 +354,7 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 	if err = s.unchanged(); err != nil {
 		return Receipt{}, err
 	}
+	outcome = &s.appends.Uncertain
 	n, err := s.file.Write(frame)
 	if err == nil && n != len(frame) {
 		err = io.ErrShortWrite
@@ -358,6 +385,7 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 	s.receipt.Bytes += len(frame)
 	s.receipt.Frames++
 	s.stamp = st
+	outcome = &s.appends.Acknowledged
 	return s.receipt, nil
 }
 
