@@ -313,7 +313,7 @@ func (r *apkRemovalSupervisorOriginal) CloseAfterReaping(ctx context.Context) er
 	if !family.final.Record.CleanupComplete || !family.final.Record.OriginalGroupsReaped || !family.final.Record.WaitChildrenExhausted {
 		return errors.New("APK sealed original reference retains incomplete family cleanup")
 	}
-	reaped, err := apkRemovalOriginalProcessReaped(r.stop.handle)
+	reaped, err := apkRemovalOriginalProcessReaped(ctx, r.stop.handle)
 	if err != nil || !reaped {
 		return errors.Join(errors.New("APK sealed original native is not actually reaped"), err)
 	}

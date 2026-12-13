@@ -115,7 +115,7 @@ func TestAPKRemovalFirstHookStoppedHandlesProcessHelper(t *testing.T) {
 			t.Error("inert stopped-handle family cleanup incomplete", final.Err)
 		}
 		if stop != nil {
-			reaped, err := apkRemovalOriginalProcessReaped(stop.handle)
+			reaped, err := apkRemovalOriginalProcessReaped(t.Context(), stop.handle)
 			if err != nil || !reaped {
 				t.Error("original native was not actually reaped", err)
 			}
@@ -247,7 +247,7 @@ func TestAPKRemovalFirstHookStoppedHandlesProcessHelper(t *testing.T) {
 			}
 			pid, _, targetErr := apkRemovalFamilyPidfdTarget(int(pair.handle.Fd()))
 			flags, flagErr := unix.FcntlInt(pair.handle.Fd(), unix.F_GETFD, 0)
-			exited, liveErr := apkRemovalLockOwnerExited(pair.handle)
+			exited, liveErr := apkRemovalLockOwnerExited(t.Context(), pair.handle)
 			if targetErr != nil || pid != pair.pid || flagErr != nil || flags != unix.FD_CLOEXEC || liveErr != nil || exited {
 				t.Fatal("duplicated original handle lost target, flags or liveness", pid, flags, exited, targetErr, flagErr, liveErr)
 			}

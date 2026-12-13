@@ -105,7 +105,7 @@ func validateAPKRemovalProcessHandle(ctx context.Context, handle *os.File, expec
 		if e != nil || pid != expected.PID {
 			return errors.Join(errors.New("APK original process handle target differs"), e)
 		}
-		exited, e := apkRemovalLockOwnerExited(handle)
+		exited, e := apkRemovalLockOwnerExited(ctx, handle)
 		if e != nil || exited {
 			return errors.Join(errors.New("APK original process handle is no longer live"), e)
 		}

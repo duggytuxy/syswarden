@@ -91,6 +91,25 @@ restoration time. These are bounded scheduling reserves, not a guarantee against
 arbitrary I/O stalls or lost owners. A scheduling refusal does not cancel live
 custody or convert a failed operation into success.
 
+## Interrupted keeper observations
+
+While the keeper closes its original supervisor, Linux can interrupt an
+immediate process-descriptor poll or the nonblocking exit wait for an
+already verified adopted child. Retry only a direct `EINTR` on that same
+descriptor, with fresh output and at most eight attempts per call. Check
+the existing cleanup context before retrying. This adds no wait interval,
+deadline extension, new process lookup or repeated control message.
+
+The mandatory final hook check runs even after work cancellation, using
+only bounded nonblocking probes. It cannot extend the operation. Lock custody
+requires exit only. A readable descriptor can still describe an unreaped
+child. Accept completed reaping only after observing both `POLLIN` and
+`POLLHUP` without conflicting flags. Never repeat a successful wait or close. Cancellation, exhausted
+interruptions and ambiguous state remain explicit errors. Once the stopped
+owner has closed its descriptors, subsequent calls return the original result,
+including any terminal error. An observation
+does not change file ownership, clear a journal or authorize another removal.
+
 ## Inspect an interrupted preparation
 
 Keep the active journal, retirement catalog and private signed-source backup in

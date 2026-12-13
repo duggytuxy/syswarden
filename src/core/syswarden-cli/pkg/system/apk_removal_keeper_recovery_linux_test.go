@@ -388,7 +388,7 @@ func TestAPKRemovalKeeperRecoveryRequiresReapingBeyondExit(t *testing.T) {
 	}
 	handle := os.NewFile(uintptr(fd), "original-reap-test")
 	defer handle.Close()
-	if done, err := apkRemovalOriginalProcessReaped(handle); err != nil || done {
+	if done, err := apkRemovalOriginalProcessReaped(t.Context(), handle); err != nil || done {
 		t.Fatal("live child admitted", err)
 	}
 	if err = input.Close(); err != nil {
@@ -396,7 +396,7 @@ func TestAPKRemovalKeeperRecoveryRequiresReapingBeyondExit(t *testing.T) {
 	}
 	until := time.Now().Add(5 * time.Second)
 	for {
-		dead, e := apkRemovalLockOwnerExited(handle)
+		dead, e := apkRemovalLockOwnerExited(t.Context(), handle)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -408,19 +408,36 @@ func TestAPKRemovalKeeperRecoveryRequiresReapingBeyondExit(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if done, err := apkRemovalOriginalProcessReaped(handle); err != nil || done {
+	if done, err := apkRemovalOriginalProcessReaped(t.Context(), handle); err != nil || done {
 		t.Fatal("unreaped zombie admitted", err)
 	}
 	if err = child.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := apkRemovalOriginalProcessReaped(handle); err != nil || !done {
+	if done, err := apkRemovalOriginalProcessReaped(t.Context(), handle); err != nil || !done {
 		t.Fatal("retained reaped identity refused", err)
 	}
+	t.Run("preserve-terminal-closure-error", func(t *testing.T) {
+		launch := &apkRemovalKeeperSupervisorLaunch{supervisorHandle: handle}
+		launch.state = &apkRemovalKeeperSupervisorLaunchState{owner: launch, nativeLockAttempted: true}
+		owner := &apkRemovalKeeperStoppedLock{launch: launch}
+		owner.owner = owner
+		launch.state.nativeLockOwner = owner
+		// The original snapshot has a different owner. After reaping,
+		// the failed closure is terminal and must survive another attempt.
+		owner.original = &apkRemovalStoppedOriginal{}
+		first := owner.CloseAfterReaping(t.Context())
+		if first == nil || !owner.closed {
+			t.Fatal("terminal snapshot refusal did not close the stopped owner")
+		}
+		if again := owner.CloseAfterReaping(t.Context()); again != first {
+			t.Fatal("second close erased the terminal refusal")
+		}
+	})
 	if err = handle.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := apkRemovalOriginalProcessReaped(handle); err == nil || done {
+	if done, err := apkRemovalOriginalProcessReaped(t.Context(), handle); err == nil || done {
 		t.Fatal("closed handle admitted")
 	}
 }

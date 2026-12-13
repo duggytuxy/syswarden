@@ -45,15 +45,16 @@ func drainAPKRemovalKeeperAdopted(ctx context.Context, supervisorPID int, superv
 	if err := unix.Prctl(unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&subreaper)), 0, 0, 0); err != nil || subreaper != 1 { // #nosec G103 -- PR_GET_CHILD_SUBREAPER synchronously writes one Linux int to this live int32.
 		return nil, errors.Join(errors.New("APK adopted-child drain requires its actual disposable subreaper"), err)
 	}
-	if dead, err := apkRemovalOriginalProcessReaped(supervisorHandle); err != nil || dead {
+	if dead, err := apkRemovalOriginalProcessReaped(ctx, supervisorHandle); err != nil || dead {
 		return nil, err
 	}
 	actual, _, err := apkRemovalFamilyPidfdTarget(int(supervisorHandle.Fd()))
 	if err != nil || actual != supervisorPID {
-		if dead, reapErr := apkRemovalOriginalProcessReaped(supervisorHandle); reapErr == nil && dead {
+		dead, reapErr := apkRemovalOriginalProcessReaped(ctx, supervisorHandle)
+		if reapErr == nil && dead {
 			return nil, nil
 		}
-		return nil, errors.Join(errors.New("APK adopted-child drain supervisor handle differs"), err)
+		return nil, errors.Join(errors.New("APK adopted-child drain supervisor handle differs"), err, reapErr)
 	}
 	proc, err := openAPKRemovalFamilyProc()
 	if err != nil {
@@ -145,13 +146,8 @@ func reapAPKRemovalAdoptedZombie(ctx context.Context, excluded int, original apk
 	if err != nil || current.TID != original.TID || current.TGID != original.TGID || current.Start != original.Start || current.Parent != original.Parent || current.State != "Z" || current.Tracer != 0 {
 		return empty, errors.Join(errors.New("APK adopted-child identity changed before exact exit wait"), err)
 	}
-	var info unix.Siginfo
-	// P_PIDFD removes numeric-PID reuse from the consuming operation. WEXITED
-	// cannot consume a tracer stop, and WNOHANG cannot wait for a live child.
-	if err := ctx.Err(); err != nil {
-		return empty, err
-	}
-	if err := unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG, nil); err != nil {
+	info, err := waitAPKKeeperAdoptedExit(ctx, fd, unix.Waitid)
+	if err != nil {
 		return empty, err
 	}
 	if info.Signo == 0 {
@@ -160,10 +156,30 @@ func reapAPKRemovalAdoptedZombie(ctx context.Context, excluded int, original apk
 	if info.Signo != int32(unix.SIGCHLD) || info.Code != apkRemovalChildExited && info.Code != apkRemovalChildKilled && info.Code != apkRemovalChildDumped {
 		return empty, errors.New("APK adopted-child exact wait returned an unexpected signal class")
 	}
-	poll := []unix.PollFd{entry}
-	n, err := unix.Poll(poll, 0)
-	if err != nil || n != 1 || poll[0].Revents&(unix.POLLIN|unix.POLLHUP) != (unix.POLLIN|unix.POLLHUP) || poll[0].Revents&(unix.POLLERR|unix.POLLNVAL) != 0 {
+	// The wait has already consumed this exit. Only repeat the observation.
+	reaped, err := pollAPKKeeperReaped(ctx, entry.Fd, unix.Poll)
+	if err != nil || !reaped {
 		return empty, errors.Join(errors.New("APK adopted-child exact exit wait did not prove original reaping"), err)
 	}
 	return apkRemovalAdoptedChildReceipt{PID: original.TID, Start: original.Start, WaitCode: info.Code, Reaped: true}, nil
+}
+
+// Wait only for the bound, verified zombie. Do not retry an empty successful
+// wait, an ambiguous result, or an error other than a direct interruption.
+func waitAPKKeeperAdoptedExit(ctx context.Context, fd int, wait func(int, int, *unix.Siginfo, int, *unix.Rusage) error) (unix.Siginfo, error) {
+	for range apkKeeperObservationAttempts {
+		if err := ctx.Err(); err != nil {
+			return unix.Siginfo{}, err
+		}
+		var info unix.Siginfo
+		err := wait(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG, nil)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return unix.Siginfo{}, err
+		}
+		return info, nil
+	}
+	return unix.Siginfo{}, unix.EINTR
 }

@@ -447,7 +447,7 @@ func (f *apkRemovalFirstHookKeeper) closeAfterReaping(ctx context.Context, c *ap
 	}
 	for _, handle := range handles {
 		if handle != nil {
-			dead, err := apkRemovalOriginalProcessReaped(handle)
+			dead, err := apkRemovalOriginalProcessReaped(ctx, handle)
 			if err != nil || !dead {
 				return errors.Join(errors.New("APK first-hook cleanup retains an unreaped original handle"), err)
 			}

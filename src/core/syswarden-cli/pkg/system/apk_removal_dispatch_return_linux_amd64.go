@@ -81,7 +81,7 @@ func (r *apkRemovalSupervisorReturn) checkRoles(ctx context.Context, terminal bo
 		handle  *os.File
 	}{{r.native, r.nativeHandle}, {r.helper, r.helperHandle}} {
 		if terminal {
-			reaped, err := apkRemovalOriginalProcessReaped(role.handle)
+			reaped, err := apkRemovalOriginalProcessReaped(ctx, role.handle)
 			if err != nil || !reaped {
 				return errors.Join(errors.New("APK supervisor terminal return precedes original-role reaping"), err)
 			}
@@ -289,7 +289,7 @@ func (r *apkRemovalSupervisorReturn) CloseAfterReaping(ctx context.Context) erro
 		return err
 	}
 	for _, handle := range []*os.File{r.keeperHandle, r.supervisorHandle, r.nativeHandle, r.helperHandle} {
-		reaped, err := apkRemovalOriginalProcessReaped(handle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, handle)
 		if err != nil || !reaped {
 			return errors.Join(errors.New("APK supervisor return cannot close before original-role reaping"), err)
 		}

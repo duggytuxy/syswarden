@@ -147,7 +147,7 @@ func (s *apkRemovalSupervisorSession) revalidateWitnessTerminalPeer(ctx context.
 		return errors.New("APK supervisor terminal witness lacks complete original-family cleanup")
 	}
 	for _, handle := range []*os.File{s.nativeHandle, s.helperHandle} {
-		reaped, err := apkRemovalOriginalProcessReaped(handle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, handle)
 		if err != nil || !reaped {
 			return errors.Join(errors.New("APK supervisor terminal witness lacks original-role reaping"), err)
 		}

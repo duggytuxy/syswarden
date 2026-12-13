@@ -110,7 +110,7 @@ func (s *apkRemovalKeeperHostRecovery) checkCustody(ctx context.Context) error {
 		return err
 	}
 	for _, handle := range b.recovery.handles {
-		reaped, err := apkRemovalOriginalProcessReaped(handle)
+		reaped, err := apkRemovalOriginalProcessReaped(ctx, handle)
 		if err != nil || !reaped {
 			return errors.Join(errors.New("APK original role is not proven reaped during recovery"), err)
 		}

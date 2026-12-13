@@ -150,7 +150,7 @@ func TestAPKRemovalHeldLockRefusesMissingAuthority(t *testing.T) {
 	if _, err := empty.Observe(t.Context(), false); err == nil {
 		t.Fatal("absent custody accepted")
 	}
-	if _, err := apkRemovalLockOwnerExited(nil); err == nil {
+	if _, err := apkRemovalLockOwnerExited(t.Context(), nil); err == nil {
 		t.Fatal("missing pidfd accepted")
 	}
 	// A closed descriptor must not be mistaken for a live owner after Poll
@@ -162,7 +162,7 @@ func TestAPKRemovalHeldLockRefusesMissingAuthority(t *testing.T) {
 	if err = f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = apkRemovalLockOwnerExited(f); err == nil {
+	if _, err = apkRemovalLockOwnerExited(t.Context(), f); err == nil {
 		t.Fatal("closed pidfd appeared alive")
 	}
 }
