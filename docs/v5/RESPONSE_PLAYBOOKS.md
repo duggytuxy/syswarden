@@ -1,0 +1,81 @@
+# Signed response playbook previews
+
+The [WP09 playbook validator](../../src/core/syswarden-core/response/playbook.go)
+is an inactive development component for [#231](https://github.com/duggytuxy/syswarden/issues/231).
+It previews one proposal and verifies the signed definition for the
+[WP08 transaction code](../../src/core/syswarden-core/response/transaction.go).
+It has no operator entry point, shell, script interpreter, firewall writer,
+file mover or restore function. Existing integrations retain their own
+[authority boundaries](SCOPE_AND_AUTHORITY.md#response-compatibility).
+
+## Reviewing a proposal
+
+`PreviewPlan` returns a copy of the exact plan, its SHA-256, the proposed
+change, preserved access, approval requirements and recovery instructions.
+Review the node and epoch, the control owner and target, the incident and
+revision, the initiator, the action and attempt, and both deadlines. Resolve
+the pinned ownership, preconditions, before and proposed after states,
+verification procedure and recovery plan from independent records. Stop on
+any missing, changed, stale or ambiguous input. A digest identifies bytes
+but cannot establish a successful check.
+
+| Kind | Exact change and required evidence | Recovery boundary |
+| --- | --- | --- |
+| `temporary_network_block` | One canonical IPv4 or IPv6 unicast address on one node for at most 60 minutes. Reject prefixes, lists, hostnames, zones, mapped IPv4 and noncanonical spellings. | Expire only this owner's exact claim. Preserve other rules and claims on the same address. |
+| `temporary_outbound_isolation` | One node for at most 15 minutes. Keep SSH, console recovery and HA available. No address selector is permitted. | Remove only the owned isolation claim and verify unrelated traffic policy and recovery access. |
+| `artifact_quarantine` | One object with an immutable identity and owner, a changed content digest relative to a pinned baseline, original metadata, evidence and a distinct recovery copy matching the modified bytes. | Preserve evidence. Require separate restore approval, a fresh identity and ownership check and an unoccupied destination. A quarantine plan cannot approve a restore. |
+
+Both network definitions require separate pins for SSH, console recovery,
+HA, exclusions and independent local expiry. The resolver must establish
+positive results for the current routes, ownership and target. Require
+evidence of an armed local deadline that survives restart and loss of the
+console. The fixed effect deadline runs from issuance. The plan must expire
+by that deadline. A retry cannot extend it. Quarantine has no timed restore.
+
+Require fresh MFA at approval and execution. A principal distinct from the
+initiator and executor must approve the exact digest. The transaction must
+start within five minutes of approval and before plan expiry. A playbook
+signature alone grants no permission. Recheck the incident revision, target
+and evidence under the operation lease immediately before any future change.
+If the object was replaced, stop and retain the evidence for review.
+
+## Signed bytes and trust
+
+The v1 definition uses compact JSON in `Plan` declaration order with the
+schema `syswarden.response-playbook.v1`, bounded to 8192 bytes. All members
+are present. Inapplicable strings are empty and the unused effect deadline
+is zero. Integers are canonical base-ten strings. Time values are Unix
+seconds. Pins are 64 lowercase hexadecimal SHA-256 digits with all-zero
+placeholders refused. The target digest covers the ordered
+`syswarden.response-target.v1` definition, including node identity, control,
+reference, owner, kind, address and the complete artifact record.
+
+Use only `EncodePlan` output for signing. `PlanSigningMessage` frames those
+bytes with the ASCII prefix `syswarden/response-playbook/v1` followed by
+one zero byte, the unsigned 64-bit big-endian document length, the exact
+document and its raw 32-byte SHA-256 digest. The detached signature uses
+a dedicated Ed25519 key. Keep it separate from the human approval key,
+evidence keys and fleet credentials.
+
+Provision `PlanTrust` independently. Supply the enabled, unrevoked signer
+and public key, its validity interval and trust generation, the expected
+plan resolved against current policy, catalog and registry records, and
+the separately held approved definition digest. Never derive these inputs
+from the received bytes. `VerifyPlan` requires the plan interval to fit
+inside the key interval and the trusted assessment time to be at or after
+issuance and strictly before expiry. It compares all submitted bytes to
+the canonical expected plan. Duplicates, alternate encodings, unknown
+members and trailing content fail even with a matching signature.
+Callers must establish clock and trust freshness and serialize revocation
+with admission.
+
+## Verification still required
+
+The [component tests](../../src/core/syswarden-core/response/playbook_test.go)
+cover preview and signing vectors, malformed and substituted definitions,
+key status, validity boundaries, access evidence and recovery constraints.
+Native postconditions remain open. Before activation, verify protected key
+provisioning and rotation, review independent implementation vectors, and
+exercise actual access, expiry across restart, rollback, artifact replacement,
+evidence retention and separately authorized recovery on applicable Linux
+AMD64 profiles. Keep issue acceptance and release IVV pending those results.

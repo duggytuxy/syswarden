@@ -1,0 +1,190 @@
+package response
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"runtime"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+const maxHistory = 16 << 10
+
+// One private file per node, epoch and action. Changing the attempt ID
+// does not create another slot for the same action.
+func slot(p Plan) string {
+	id := p.Identity
+	return "response-" + fingerprint([]byte(strings.Join([]string{id.ClusterID, id.NodeID, id.Epoch, p.ActionID}, "\x00")))
+}
+
+// Begin writes the reviewed intent exactly once. Provision and protect the
+// directory independently. The caller serializes critical operations across
+// nodes and supplies current grants, time, preconditions and exclusive custody.
+func Begin(directory *os.File, request Request, now int64) (Receipt, error) {
+	base, err := request.authorize(now)
+	if err != nil {
+		return Receipt{}, err
+	}
+	first := Observation{ApprovalUntil: base.deadline, Event: started, At: now, PlanSHA256: base.planHash, StateSHA256: base.plan.BeforeSHA256,
+		EvidenceSHA256: base.approvalHash, OwnershipSHA256: base.plan.OwnershipSHA256, AccessPreserved: true}
+	return accessLog(directory, base, &first, true)
+}
+
+// Record binds a new observation to the exact previously acknowledged head.
+// A lost acknowledgement must be reconciled, never retried as a host action.
+func Record(directory *os.File, previous Receipt, o Observation) (Receipt, error) {
+	if previous.head == "" || o.Event == started {
+		return Receipt{}, ErrTransition
+	}
+	return accessLog(directory, previous, &o, false)
+}
+
+// Recover checks the entire committed history against independent protected
+// anchors. The bytes on disk cannot select their own expected head or plan.
+func Recover(directory *os.File, plan Plan, approvalHash, expectedHead string) (Receipt, error) {
+	data, err := EncodePlan(plan)
+	if err != nil || !nonzeroPin(approvalHash) || !nonzeroPin(expectedHead) {
+		return Receipt{}, ErrHistory
+	}
+	return accessLog(directory, Receipt{plan: plan, planHash: fingerprint(data), approvalHash: approvalHash, head: expectedHead}, nil, false)
+}
+
+func trusted(st unix.Stat_t, mode uint32) bool {
+	return st.Mode == mode && int(st.Uid) == os.Geteuid() && int(st.Gid) == os.Getegid()
+}
+
+func currentFile(dir int, fd int, name string) (unix.Stat_t, error) {
+	var st, named unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || !trusted(st, unix.S_IFREG|0600) || st.Nlink != 1 ||
+		st.Size < 0 || st.Size > maxHistory || unix.Fstatat(dir, name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+		st.Ino != named.Ino || st.Dev != named.Dev {
+		return unix.Stat_t{}, ErrHistory
+	}
+	return st, nil
+}
+
+func accessLog(directory *os.File, expected Receipt, add *Observation, create bool) (result Receipt, err error) {
+	if directory == nil {
+		return Receipt{}, ErrHistory
+	}
+	// Open an independent file description so concurrent calls using the same
+	// directory handle cannot inadvertently share the advisory lock.
+	d, err := unix.Openat(int(directory.Fd()), ".", unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_RDONLY|unix.O_NOFOLLOW, 0)
+	runtime.KeepAlive(directory)
+	if err != nil {
+		return Receipt{}, errors.Join(ErrHistory, err)
+	}
+	defer func() {
+		if e := unix.Close(d); e != nil {
+			result, err = Receipt{}, errors.Join(err, ErrHistory, e)
+		}
+	}()
+	var ds unix.Stat_t
+	if unix.Fstat(d, &ds) != nil || !trusted(ds, unix.S_IFDIR|0700) || ds.Nlink == 0 ||
+		unix.Flock(d, unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return Receipt{}, ErrHistory
+	}
+	flags := unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_NOCTTY
+	if add == nil {
+		flags |= unix.O_RDONLY
+	} else {
+		flags |= unix.O_RDWR | unix.O_APPEND
+	}
+	if create {
+		flags |= unix.O_CREAT | unix.O_EXCL
+	}
+	name := slot(expected.plan)
+	// Refuse existing special files before opening them, then bind the descriptor.
+	if !create {
+		var st unix.Stat_t
+		if unix.Fstatat(d, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || !trusted(st, unix.S_IFREG|0600) || st.Nlink != 1 {
+			return Receipt{}, ErrHistory
+		}
+	}
+	fd, err := unix.Openat(d, name, flags, 0600)
+	if err != nil {
+		return Receipt{}, errors.Join(ErrHistory, err)
+	}
+	defer func() {
+		if e := unix.Close(fd); e != nil {
+			result, err = Receipt{}, errors.Join(err, ErrHistory, e)
+		}
+	}()
+	st, err := currentFile(d, fd, name)
+	if err != nil {
+		return Receipt{}, err
+	}
+	data := make([]byte, st.Size)
+	if n, e := unix.Pread(fd, data, 0); e != nil || n != len(data) {
+		return Receipt{}, ErrHistory
+	}
+	r, err := replay(expected, data)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if add != nil {
+		next, frame, e := advance(r, *add)
+		if e != nil {
+			return Receipt{}, e
+		}
+		if len(data)+len(frame) > maxHistory {
+			return Receipt{}, ErrHistory
+		}
+		if n, e := unix.Write(fd, frame); e != nil || n != len(frame) {
+			return Receipt{}, errors.Join(ErrHistory, io.ErrShortWrite, e)
+		}
+		if unix.Fsync(fd) != nil || unix.Fsync(d) != nil {
+			return Receipt{}, ErrHistory
+		}
+		data = append(data, frame...)
+		r = next
+	}
+	check := make([]byte, len(data)+1)
+	n, e := unix.Pread(fd, check, 0)
+	last, err := currentFile(d, fd, name)
+	if e != nil || n != len(data) || !bytes.Equal(check[:n], data) || err != nil || last.Size != int64(len(data)) {
+		return Receipt{}, ErrHistory
+	}
+	return r, nil
+}
+
+func advance(r Receipt, o Observation) (Receipt, []byte, error) {
+	if len(o.Event) > 32 || !nonzeroPin(o.OwnershipSHA256) {
+		return Receipt{}, nil, ErrTransition
+	}
+	next, err := r.step(o)
+	if err != nil {
+		return Receipt{}, nil, err
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		return Receipt{}, nil, err
+	}
+	next.head = fingerprint(append([]byte("syswarden.response-record.v1\x00"), data...))
+	return next, append(data, '\n'), nil
+}
+
+func replay(expected Receipt, data []byte) (Receipt, error) {
+	r := Receipt{plan: expected.plan, planHash: expected.planHash, approvalHash: expected.approvalHash}
+	for len(data) > 0 {
+		line, rest, found := bytes.Cut(data, []byte{'\n'})
+		var o Observation
+		if !found || len(line) > 2048 || json.Unmarshal(line, &o) != nil {
+			return Receipt{}, ErrHistory
+		}
+		next, canonical, err := advance(r, o)
+		if err != nil || !bytes.Equal(canonical, data[:len(line)+1]) {
+			return Receipt{}, ErrHistory
+		}
+		r = next
+		data = rest
+	}
+	if r.head != expected.head {
+		return Receipt{}, ErrHistory
+	}
+	return r, nil
+}

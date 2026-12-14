@@ -158,6 +158,12 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   Verify missing metadata, restricted and excess capabilities, independent
   native gaps, queue loss and closure. Record installed load, failure,
   removal, policy isolation and runtime costs separately before activation.
+- [Response and investigation](RESPONSE_INVESTIGATION.md) require exact plan
+  and approval binding, independent history anchors, verified expiry and
+  rollback observations, scoped capsule verification and stale peer handling.
+  Exercise process interruption separately from power loss, installed host
+  effects, independent recovery access, transport security and the full
+  terminal workload. A historical receipt cannot prove current enforcement.
 - [File integrity reconciliation](INTEGRITY_RECONCILIATION.md) requires a
   full startup comparison, independent deadlines, visible gaps, bounded
   notification processing and explicit handling of absent or unreadable

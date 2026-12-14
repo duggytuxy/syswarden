@@ -200,6 +200,9 @@ has no installed collector or automatic enrollment path. The inactive
 notification loss and records drift without changing trust.
 The [WP07 evaluation](OPTIONAL_OBSERVATION.md) records why optional eBPF
 observation remains deferred and how to interpret diagnostic results.
+The [WP08 to WP12 investigation path](RESPONSE_INVESTIGATION.md) connects
+signed previews, historical receipts, offline evidence, scoped peer reads
+and a read-only terminal model.
 
 The [v5 roadmap](https://github.com/duggytuxy/syswarden/issues/222) remains the
 work-package index. The accepted presentation work spans the

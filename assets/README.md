@@ -8,9 +8,9 @@ Keep content readable on both light and dark publication surfaces.
 - `syswarden_hero.svg` embeds the official vector geometry on the website's
   graphite background (`#080d13`). Its fixed high-contrast treatment works in
   both GitHub themes without a remote font or script.
-- `syswarden-defense-flow.png` is the maintainer-approved transparent illustration
-  also used by syswarden.io. It is a conceptual illustration, not a replacement
-  logo, packet-flow specification or claim of release qualification. The original
+- `host-defense-1280.webp` is the transparent 1280 by 853 image used in the
+  project README. It matches the [website artwork](https://syswarden.io/studio/host-defense-1280.webp).
+- `syswarden-defense-flow.png` is the earlier illustration. The original
   image was generated with OpenAI image generation and approved by the maintainer
   before integration. Preserve its transparency when preparing derivatives.
 - `syswarden-social.png` is a 1200x630 PNG composed from the website identity and
