@@ -16,7 +16,7 @@ var (
 	kernelModulePattern          = regexp.MustCompile(`\[(SYSWARDEN-[A-Za-z-]+|CATCH-ALL)\]`)
 )
 
-func runKernelSource(ctx context.Context, emit func(alertStreamPhase, string) bool, report func(alertSourceStatus)) {
+func runKernelSource(ctx context.Context, emit alertEmitter, report func(alertSourceStatus)) {
 	runLiveAlertSource(ctx, getKernelLogCommand, emit, report)
 }
 

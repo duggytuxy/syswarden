@@ -158,6 +158,13 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   Verify missing metadata, restricted and excess capabilities, independent
   native gaps, queue loss and closure. Record installed load, failure,
   removal, policy isolation and runtime costs separately before activation.
+- [Alert review](ALERT_REVIEW.md) requires stable keyboard selection and
+  visible overflow under pressure, explicit receipt time and withheld raw
+  fields. Verify peer scope, revocation and incomplete pages separately.
+  Preserve every interrupted staging prefix and orphaned checkpoint. Reject
+  catalog or candidate drift, invalid evidence references and incomplete
+  results. Keep installed recovery, independent removal paths and native
+  rule outcomes open until their actual records are verified.
 - [Response and investigation](RESPONSE_INVESTIGATION.md) require exact plan
   and approval binding, independent history anchors, verified expiry and
   rollback observations, scoped capsule verification and stale peer handling.

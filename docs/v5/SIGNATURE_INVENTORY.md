@@ -1,0 +1,79 @@
+# Bundled signature inventory
+
+This offline baseline tracks the bundled rules for
+[#242](https://github.com/duggytuxy/syswarden/issues/242).
+It records **78 rules with no linked behavioral evidence in this inventory**.
+Tests elsewhere may exercise individual rules. The inventory makes no claim
+about their results or about release acceptance under
+[#236](https://github.com/duggytuxy/syswarden/issues/236).
+
+## Reproduce the inventory
+
+Run these commands from the repository root with Python 3.
+
+```sh
+python3 -B scripts/ci/v5_signature_inventory.py
+python3 -B scripts/ci/v5_signature_inventory.py --report
+python3 -B scripts/ci/v5_signature_inventory_test.py
+```
+
+The [checker](../../scripts/ci/v5_signature_inventory.py) compares the original
+bytes of the [bundled catalog](../../src/core/syswarden-core/signatures.json)
+with SHA-256 `955687624840ba52b6f9d08b37971dfc69a784faa30ffeb7b4d7215d16f546b6`.
+It then compares the ordered rule metadata with the
+[reviewed inventory](../../scripts/ci/v5_signature_inventory.json). Each input
+must be a regular file of at most 64 KiB. No download, matcher execution,
+firewall access or installed product is required.
+
+A zero exit status means the inventory agrees with the pinned catalog.
+The JSON report lists the gaps for each rule and records `ivv` as
+`not_assessed`. An input failure or mismatch stops the check without a report.
+The regression suite runs this same comparison against the real catalog.
+
+## Read the rows
+
+Catalog `sw-signatures-v1` uses risk model `sw-risk-v1`. Every rule belongs
+to exactly one risk category. The metric exclusion for `ha-cluster` leaves
+that rule in the inventory and in the evidence count. The service, matcher
+type, scope and trusted host capture fields describe configuration. They
+cannot establish that a log source is authentic or a rule is reachable.
+
+| Expected action | Rules | Missing action evidence |
+| --- | ---: | --- |
+| `ban` | 37 | Policy authorization, native enforcement, kernel verification, expiry and removal |
+| `track` | 32 | Below threshold, crossing, window boundary and the applicable enforcing path |
+| `detect` | 9 | Detection with no firewall mutation |
+
+The [engine defaults](../../src/core/syswarden-core/engine/ahocorasick.go)
+supply `ban` when the action is omitted and `record` when the scope is omitted.
+All 37 `ban` rows have `default_action` set to true. Four tracking rules set an
+event count and a window measured in seconds. The other 28 use runtime
+settings. A null threshold or window means the catalog provides no override.
+Tracking limits are inapplicable to the other actions.
+
+## Evidence still needed
+
+Every row has `evidence` set to `unlinked`. The `gaps` list identifies checks
+that still need evidence for that row, including a positive fixture, a benign
+control, source attribution, observed detection, policy decisions, audit mode,
+protected targets and a GRC record. The inventory does not test pattern
+validity, normalization, precedence, reachability, duplicate notifications,
+IPv4 or IPv6 behavior, or native effects. A metric count cannot establish any
+of those outcomes.
+
+No external corpus, family denominator, performance measurement or
+false-positive rate is included. A separate review must pin the corpus
+revision, licensing, fixture hashes, observable signals, exclusions and targets
+before comparing results. Missing telemetry and application-specific
+authorization decisions require explicit limits. Report in-band BunkerWeb
+prevention separately from any later host containment.
+
+## Review a catalog change
+
+Review the original byte diff and the ordered metadata diff together. Account
+for added, removed and reordered IDs, risk assignments, exclusions and action
+changes. Update the digest, affected rows, counts and tests in the same review.
+The checker never rewrites the baseline. Preserve previous evidence and bind
+new observed results to the exact candidate and artifacts. Required checks
+remain incomplete until the reviewed IVV plan has the applicable evidence
+and protected acceptance succeeds.

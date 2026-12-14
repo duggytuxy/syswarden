@@ -1,0 +1,65 @@
+# Fleet alert view
+
+The inactive [Core projection](../../src/core/syswarden-core/alertview/projection.go)
+supports review of #315 with the historical event migration in #235. It reads a
+bounded page of [v5 events](EVENT_ENVELOPE.md) from one independently authorized
+[fleet selection](FLEET_STATE.md). It adds no service, endpoint or runtime change.
+
+## Read boundary
+
+Before each lookup, resolve current permission for the principal, group, fields
+and exact page. Supply `Project` with that decision, the selected
+`v5.FleetStateView`, its independent reference, the trusted read time and an
+exclusive access deadline. Obtain the ordered event pins from a trusted source
+separate from the observations under review. Never copy a submitted event's
+claims into its expected pin.
+
+- Only `authorized` allows reading. Disabled, revoked, stale and unknown access
+  return `ErrUnavailable` with only the corresponding state. An unrecognized
+  value maps to `unknown`. At the deadline an authorized read becomes stale.
+- Each pin binds cluster, node, epoch, event ID, source ID and SHA-256 of
+  `v5.EncodeEvent` bytes. The original sensor digest and a journal digest over
+  differently formatted JSON cannot substitute for this pin. The authenticated
+  ingestion route must match the selected member and the pin exactly. The event
+  must carry present, matching node, event and source IDs.
+- The limit is 1,024 pins and 1,024 inputs per call, including duplicates. The
+  envelope codec limits each canonical event to 16 KiB. Bound reads before
+  allocating inputs. The page carries no claim of complete fleet history.
+- Event IDs are scoped by cluster, node and epoch. Identical retries collapse
+  to the first authorized position. Every retry must match, even when only a
+  withheld field changed. Missing, foreign, conflicting or invalid inputs reject
+  the entire page with `ErrInvalidView`. A successful empty page requires both
+  an empty selection of events and zero inputs.
+
+## Reading the result
+
+The page carries the selected group, selection digest and UTC read time. A
+private row key derived from cluster, node, epoch and event ID keeps selection
+stable across reordering. Treat it as sensitive and linkable. It grants no
+permission to access a record.
+
+Receipt age becomes stale at the supplied maximum age, which must be positive
+and at most 24 hours. Future receipts fail. Source observation time and clock
+quality remain separate, even when source time conflicts with receipt time.
+Rows retain the reported L2 through L7 layer and severity, including missing,
+partial, stale or unavailable states. They also show the format, subject kind
+and availability of the address, observation code and evidence reference.
+
+No row includes an address, free text, raw identifier, observation code value,
+payload or evidence reference value. Historical v4 action labels cannot supply
+a layer, severity, policy verdict or enforcement outcome. No reference is
+resolved. Digest equality establishes byte identity only.
+
+## Verification and limits
+
+[Component tests](../../src/core/syswarden-core/alertview/projection_test.go)
+use the shared IP and MAC fixtures and an in-memory migration plan. They exercise
+scope changes, epoch substitution, revocation after a successful read, retry
+conflicts, receipt expiry, missing fields and redaction.
+
+Callers must discard old results on denial or error and reauthorize before
+delivery, replay or export. This function cannot recall previously delivered
+bytes. Authentication, durable replay protection, live revocation, browser and
+stream handling, field permissions, filters, operator workflows and the
+[fleet workload](FLEET_WORKLOAD.md) remain integration work. These component
+checks do not establish native or release IVV acceptance.

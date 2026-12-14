@@ -287,6 +287,7 @@ func TestConsumeAlertCommandExposesLifecycleErrors(t *testing.T) {
 func TestLiveSourcePublishesLifecycleAndNeverHistory(t *testing.T) {
 	var phases []alertStreamPhase
 	var statuses []alertSourceStatus
+	var received time.Time
 	calls := 0
 	runLiveAlertSource(
 		context.Background(),
@@ -294,7 +295,8 @@ func TestLiveSourcePublishesLifecycleAndNeverHistory(t *testing.T) {
 			calls++
 			return alertHelperCommand("line")
 		},
-		func(phase alertStreamPhase, line string) bool {
+		func(phase alertStreamPhase, line string, at time.Time) bool {
+			received = at
 			phases = append(phases, phase)
 			if line != "live-record" {
 				t.Errorf("record = %q", line)
@@ -311,6 +313,9 @@ func TestLiveSourcePublishesLifecycleAndNeverHistory(t *testing.T) {
 	}
 	if len(statuses) < 4 || statuses[0].Following || !statuses[1].Following || statuses[len(statuses)-1].TerminalError == "" {
 		t.Fatalf("source lifecycle statuses = %#v", statuses)
+	}
+	if received.IsZero() || !statuses[2].LastLiveEvent.Equal(received) {
+		t.Fatalf("status receipt %v differs from row receipt %v", statuses[2].LastLiveEvent, received)
 	}
 }
 
@@ -391,7 +396,7 @@ func TestTUIViewEventErrorReapsFollowers(t *testing.T) {
 		pid     int
 	}
 	started := make(chan follower, 2)
-	source := func(ctx context.Context, _ *alertUIQueue, _ *tview.Table, _ *tview.TextView) {
+	source := func(ctx context.Context, _ *alertUIQueue, _ *alertReview, _ *tview.TextView) {
 		command := alertHelperCommand("block")
 		_ = consumeAlertCommand(
 			ctx,
@@ -499,8 +504,8 @@ func TestKernelNonAlertDoesNotAdvanceLiveFreshness(t *testing.T) {
 	runLiveAlertSource(
 		context.Background(),
 		func(context.Context) *exec.Cmd { return alertHelperCommand("kernel-mixed") },
-		func(phase alertStreamPhase, line string) bool {
-			_, accepted := parseKernelAlertRow(line, phase, time.Now())
+		func(phase alertStreamPhase, line string, received time.Time) bool {
+			_, accepted := parseKernelAlertRow(line, phase, received)
 			return accepted
 		},
 		func(status alertSourceStatus) { statuses = append(statuses, status) },
