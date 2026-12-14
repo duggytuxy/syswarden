@@ -150,6 +150,10 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   Record UID and GID changes, mount boundaries, visibility of extended
   attributes, revocation and restart custody on each claimed installed profile.
   A component result grants no approval for unattended monitoring.
+- [Incident replay](INCIDENT_REPLAY.md) requires independent pins, authenticated
+  segment boundaries and stable membership across out-of-order claims.
+  Check missing inputs, contrary assessments, clock skew and resource limits.
+  Record cross-consumer agreement and end-to-end source coverage separately.
 - [File integrity reconciliation](INTEGRITY_RECONCILIATION.md) requires a
   full startup comparison, independent deadlines, visible gaps, bounded
   notification processing and explicit handling of absent or unreadable

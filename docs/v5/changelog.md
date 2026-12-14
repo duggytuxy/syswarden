@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an inactive [incident replay component](INCIDENT_REPLAY.md). It
+  binds policy inputs and pinned relationships to a signed journal window,
+  preserves contrary assessments and exposes missing inputs. Live correlation
+  and consumer adoption remain open. Refs #228.
 - Added an inactive [file integrity monitor](INTEGRITY_RECONCILIATION.md).
   It reconciles missed notifications by scan, records gaps and drift in the
   journal and accepts scoped package evidence without approving changes.
