@@ -1,0 +1,227 @@
+package peerread
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	v5 "syswarden-core/contracts/v5"
+)
+
+// Fetch reads only the selected peer from the collector. Adapters must bound
+// allocation before returning, honor cancellation and transfer ownership of
+// the result. Only ErrDisconnected and context.DeadlineExceeded qualify for
+// historical fallback. Other errors reject the report without disclosing data.
+type Fetch func(context.Context, v5.NodeIdentity) (Report, error)
+
+// Reader belongs to one viewer and registry lineage. Never copy a Reader.
+// Its continuity checks supplement independent durable replay protection.
+type Reader struct {
+	current func() (Authorization, error)
+	now     func() time.Time
+	fetch   Fetch
+	timeout time.Duration
+	busy    atomic.Bool
+	mu      sync.Mutex
+	running map[v5.NodeIdentity]bool
+
+	lastTime   time.Time
+	trust      Trust
+	checkpoint uint64
+	population []v5.NodeIdentity
+	seen       map[v5.NodeIdentity]Peer
+	cache      map[v5.NodeIdentity]v5.NodeStateInventoryEntry
+}
+
+// New requires fast local trust and clock lookups. Current must independently
+// authenticate and authorize full disclosure before acquisition and delivery.
+func New(current func() (Authorization, error), now func() time.Time, fetch Fetch, timeout time.Duration) (*Reader, error) {
+	if current == nil || now == nil || fetch == nil || timeout <= 0 || timeout > MaxRefresh {
+		return nil, ErrConfig
+	}
+	return &Reader{
+		current: current, now: now, fetch: fetch, timeout: timeout,
+		running: make(map[v5.NodeIdentity]bool),
+		seen:    make(map[v5.NodeIdentity]Peer),
+	}, nil
+}
+
+// A new authority revision invalidates every cached field. Never evict
+// sequence history to admit a different identity or a replacement epoch.
+func (r *Reader) bind(a Authorization) error {
+	t, old := a.Trust, r.trust
+	checkpoint, err := strconv.ParseUint(a.Snapshot.Checkpoint.Sequence, 10, 64)
+	if err != nil || t.Revision < old.Revision || checkpoint < r.checkpoint ||
+		(checkpoint == r.checkpoint && t.Expected.Checkpoint != old.Expected.Checkpoint) ||
+		(old.Revision != 0 && (t.Expected.AuthorityID != old.Expected.AuthorityID || t.Expected.LineageID != old.Expected.LineageID)) {
+		return ErrAuthority
+	}
+	ids := make([]v5.NodeIdentity, len(a.Peers))
+	needed := len(r.seen)
+	for i, p := range a.Peers {
+		ids[i] = p.Member.Identity
+		if _, ok := r.seen[ids[i]]; !ok {
+			needed++
+		}
+	}
+	if needed > v5.MaxNodeAdmissionMembers {
+		return ErrAuthority
+	}
+	if t.Revision == old.Revision {
+		if t != old || !slices.Equal(ids, r.population) {
+			return ErrAuthority
+		}
+	} else {
+		r.trust, r.population, r.checkpoint = t, ids, checkpoint
+		r.cache = nil
+	}
+	return nil
+}
+
+// Refresh returns a point-in-time authorized population in selection order.
+// Caller cancellation and authority loss disclose no rows. Individual faults
+// keep the affected identities visible without blocking successful results.
+func (r *Reader) Refresh(ctx context.Context) ([]Row, error) {
+	if r == nil || r.current == nil || ctx == nil {
+		return nil, ErrConfig
+	}
+	if !r.busy.CompareAndSwap(false, true) {
+		return nil, ErrBusy
+	}
+	defer r.busy.Store(false)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a, key, _, err := r.authorize()
+	if err != nil || r.bind(a) != nil {
+		r.cache = nil
+		return nil, ErrAuthority
+	}
+	results := r.acquire(ctx, a, key)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	latest, _, now, err := r.authorize()
+	if err != nil || r.bind(latest) != nil || a.Trust != latest.Trust {
+		r.cache = nil
+		return nil, ErrAuthority
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A concurrent receipt for one node must not suppress healthy neighbors.
+	// The ordered identities are pinned by bind, only selection can differ.
+	for i, p := range latest.Peers {
+		if p != a.Peers[i] {
+			results[i] = result{reason: "selection_changed"}
+		}
+	}
+	rows, err := r.project(a, results, now)
+	if ctx.Err() != nil {
+		r.cache = nil
+		return nil, ctx.Err()
+	}
+	return rows, err
+}
+
+type result struct {
+	document []byte
+	reason   string
+}
+
+func (r *Reader) acquire(parent context.Context, a Authorization, key *ecdsa.PublicKey) []result {
+	ctx, cancel := context.WithTimeout(parent, MaxRefresh)
+	defer cancel()
+	out := make([]result, len(a.Peers))
+	var next atomic.Uint32
+	var workers sync.WaitGroup
+	for range min(len(a.Peers), MaxParallel) {
+		workers.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(a.Peers) {
+					return
+				}
+				p := a.Peers[i]
+				switch {
+				case p.Sequence == 0:
+					out[i].reason = "missing_report"
+				case ctx.Err() != nil:
+					out[i].reason = "timeout"
+				default:
+					out[i] = r.read(ctx, a.Trust, p, key)
+				}
+			}
+		})
+	}
+	workers.Wait()
+	return out
+}
+
+func (r *Reader) read(parent context.Context, t Trust, p Peer, key *ecdsa.PublicKey) result {
+	id := p.Member.Identity
+	ctx, cancel := context.WithTimeout(parent, r.timeout)
+	defer cancel()
+	// A noncooperative adapter retains its slot until it really exits. Late
+	// returns can never update the cache or enqueue work behind a new read.
+	r.mu.Lock()
+	if len(r.running) >= MaxParallel || r.running[id] {
+		r.mu.Unlock()
+		return result{reason: "busy"}
+	}
+	r.running[id] = true
+	r.mu.Unlock()
+	done := make(chan result, 1)
+	go func() {
+		v := result{reason: "timeout"}
+		if ctx.Err() == nil {
+			reply, err := r.fetch(ctx, id)
+			switch {
+			case err == nil:
+				v = verify(t, p, key, reply)
+			case errors.Is(err, ErrDisconnected):
+				v.reason = "disconnected"
+			case !errors.Is(err, context.DeadlineExceeded):
+				v.reason = "report_rejected"
+			}
+		}
+		r.mu.Lock()
+		delete(r.running, id)
+		r.mu.Unlock()
+		done <- v
+	}()
+	select {
+	case v := <-done:
+		if ctx.Err() == nil {
+			return v
+		}
+	case <-ctx.Done():
+	}
+	return result{reason: "timeout"}
+}
+
+func verify(t Trust, p Peer, key *ecdsa.PublicKey, reply Report) result {
+	rejected := result{reason: "report_rejected"}
+	if len(reply.Document) == 0 || len(reply.Document) > v5.MaxDocumentBytes ||
+		len(reply.Signature) == 0 || len(reply.Signature) > maxSignature {
+		return rejected
+	}
+	// Check exact received bytes here. The inventory independently verifies
+	// canonical content, identity, collector, report ID and freshness.
+	sum := sha256.Sum256(reply.Document)
+	if hex.EncodeToString(sum[:]) != p.Member.Selection.SHA256 {
+		return rejected
+	}
+	digest, err := statementDigest(t, p)
+	if err != nil || !ecdsa.VerifyASN1(key, digest[:], reply.Signature) {
+		return rejected
+	}
+	return result{document: slices.Clone(reply.Document)}
+}

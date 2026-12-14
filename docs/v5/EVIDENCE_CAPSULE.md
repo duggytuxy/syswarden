@@ -1,0 +1,151 @@
+# Response evidence capsules and independent verification
+
+Development contract for [WP10](https://github.com/duggytuxy/syswarden/issues/232).
+The [component](../../src/core/syswarden-core/capsule) covers one historical
+response attempt. No production trust provisioning, export service, CLI or
+accepted release depends on it.
+
+## Dedicated evidence hierarchy
+
+The evidence custodian owns an offline Ed25519 trust root. The response
+evidence service owns a separate Ed25519 signing key for one node epoch and
+exact control scope. Both keys must be generated independently inside their
+respective protected stores with a cryptographic random source. Apply dual
+control to root use, restrict leaf signing to authorized evidence projections
+and keep private material out of exports, logs and verifier inputs. Never
+import release, updater, package, playbook, approval, transport, journal or
+custody keys into either role. Independent enrollment must establish key
+provenance and purpose. A key fingerprint alone cannot establish either.
+
+1. Authenticate the scope and the signer's public key out of band. The offline
+   custodian signs a snapshot binding that key, its scope, generation, validity
+   interval, status, assessment date and freshness deadline. Only an explicitly
+   active key can sign or verify. A revoked key loses trust even for earlier
+   statements. Use a new generation and fresh key for rotation. This profile
+   has one active key per scope and no overlap.
+2. Provision the root public key and exact current snapshot digest through a
+   protected channel independent of the capsule and snapshot delivery. Record
+   the latest generation and assessment date outside rollback-prone local
+   storage. Serialize snapshot replacement with signing and assessment.
+   Replace the pin on every status refresh, revocation or rotation. Reject
+   rollback and retain previous snapshots privately for investigation.
+3. Check trusted Unix time at signing and verification. Reject missing,
+   expired or future trust, unknown status, wrong scope and absent pins.
+   The signed freshness deadline bounds offline use. A disconnected reader
+   cannot discover a more recent revocation. Suspend assessment if the
+   current pin, trusted time or custody history is uncertain.
+4. On compromise stop signing, revoke affected grants, quarantine outputs
+   for the affected interval and distribute updated pins independently.
+   On root compromise replace the root through a separately authenticated
+   ceremony and re-enroll leaf keys. Preserve exact original bytes, compare
+   against independent records and document unresolved gaps. Do not silently
+   re-sign or rewrite history.
+
+## Prepare and assess an attempt
+
+1. Recover the exact authorized attempt against an independent journal head.
+   Verify the input history, incident timeline, policy, signature catalog,
+   signed plan, approval, effect deadline and compensation procedure before
+   projecting their digests. Check permitted objects and transformation edges
+   using the [descriptor rules](EVIDENCE_DESCRIPTOR.md). Preserve missing
+   ancestors and withheld records. A digest match cannot resolve them.
+2. Use [Receipt.Evidence](../../src/core/syswarden-core/response/evidence.go)
+   with the authorized disclosure choice. Recheck recipient and scope before
+   any transfer. The local input contains private identifiers and must stay
+   private. Deterministic commitments allow correlation and guesses about
+   low-entropy inputs. They provide no confidentiality guarantee.
+3. The root signs `SnapshotSigningMessage(snapshot)` with Ed25519. The
+   independently provisioned `Trust.SnapshotSHA256` is the lowercase SHA-256
+   of this message, excluding its detached signature. Supply that pin, the
+   root public key, the snapshot and its signature to both parties.
+   `Sign(evidence, trust, signedAt, signer)` accepts a dedicated in-memory
+   test key. Transfer only the signed capsule bytes through an independently
+   protected channel. Production integration with protected key storage
+   remains open.
+4. On an offline machine, reconstruct `expected` from separately trusted
+   local records and the exact permitted disclosure. Do not copy expected
+   fields, pins or assessment time from the sender. Enforce the 1 KiB limit
+   before reading the capsule. Call `Verify(data, expected, trust, now)`.
+   Any error returns a zero report. Treat missing independent evidence or
+   trust as inconclusive. The verifier performs no lookup, download or I/O.
+
+Read `Authentic`, `Complete`, both observation statuses, `SignedAt` and
+`SnapshotAsOf` separately. Authentication binds the signer's statement to
+the expected projection. Completeness covers only the declared observation
+pairs. It establishes neither full capture nor successful enforcement.
+A historical record can verify after approval or effect expiry. Inspect
+`ApprovalExpired` and `EffectExpired` separately. Never authorize execution,
+a retry or rollback from this result.
+
+| Marker | Meaning | Pair included |
+| --- | --- | --- |
+| 1, present | A state and evidence digest were recorded and selected for disclosure | Yes |
+| 2, missing | The observation or confirmed rollback result is absent | No |
+| 3, redacted | A recorded observation was deliberately withheld | No |
+| 4, not applicable | Rollback was never attempted | No |
+
+A present pair binds both digests. All other markers require both fields
+empty. Missing or redacted observations make the report incomplete.
+Only the rollback result allows marker 4. The journal commitment covers
+the attempt history, including failures.
+
+- `pending` requires a missing primary observation.
+- `applied` and `verified` require a redacted observation or a present pair
+  matching the planned postcondition.
+- `expired` requires a nonzero effect deadline reached by signing time.
+  Expiry alone supplies no observation.
+- `partial` and `failed` preserve uncertain effects. An attempted rollback
+  without a confirmed result stays incomplete.
+- `rolled_back` requires a redacted result or a present pair matching
+  the original precondition. Only plans with a separate effect deadline
+  support rollback in this profile.
+
+## Canonical v1 bytes
+
+Use unsigned 64-bit big-endian integers for lengths, generations and Unix
+seconds. Timestamps range from 1 to 253402300799. A zero effect deadline
+means the plan has no separate expiry for its effect. Use exact ASCII IDs
+under the v5 identifier rules and 64 lowercase hexadecimal characters for
+each nonzero digest input. A tuple commitment is SHA-256 of its fields in
+order, each prefixed by its byte length. Each output digest is 32 raw bytes.
+
+Each signed message contains its ASCII domain followed by one NUL byte,
+the payload byte length, the exact payload and SHA-256 of the payload.
+Ed25519 signs the entire message. The capsule appends the 64-byte signature
+directly. The snapshot uses a detached root signature. No trailing bytes,
+extra fields, alternate ordering or unsigned extensions are allowed.
+
+Both payloads use the same grant in this order.
+
+1. SHA-256 of the raw Ed25519 signer public key.
+2. Positive generation, `NotBefore` and `NotAfter`.
+3. One tuple commitment covering cluster ID, node ID, epoch, control ID,
+   target reference, target SHA-256 and owner ID.
+
+The `syswarden/evidence-key/v1` payload contains the grant, `AsOf`,
+`FreshUntil` and one status byte, 1 for active or 2 for revoked. Validity
+and freshness include the start and exclude the end. A refreshed snapshot
+can assess earlier signatures under the same unchanged grant. A change to
+the key, generation, scope or validity invalidates that binding.
+
+The `syswarden/response-evidence/v1` payload has this exact order.
+
+1. Signing time and grant.
+2. One tuple commitment covering incident ID, action ID, attempt ID and
+   action state.
+3. Approval deadline and effect deadline.
+4. Nine separate single-field commitments covering the incident timeline,
+   response journal head, policy, signature catalog, plan, approval,
+   planned before state, planned after state and rollback procedure digests.
+5. Primary observation followed by rollback result. Each begins with its
+   one-byte marker. Only a present marker adds a tuple commitment covering
+   the actual state digest and associated evidence digest.
+
+The verifier uses the fixed signing-time offset and reconstructs every
+other byte from the independent inputs. The
+[component tests](../../src/core/syswarden-core/capsule/capsule_test.go)
+include a deterministic vector, alternate construction of both frames,
+tampering, truncation, cross-context checks, status refresh, rotation,
+revocation and incomplete disclosure. Independent implementation review,
+real custody and provisioning, end-to-end lineage checks, export
+authorization and protected IVV remain outstanding.

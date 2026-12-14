@@ -1,0 +1,130 @@
+# Bounded reads of selected collector reports
+
+The [peer reader](../../src/core/syswarden-core/peerread/) is an inactive
+component for [#233](https://github.com/duggytuxy/syswarden/issues/233).
+It reads [collector snapshots](NODE_SNAPSHOT.md) downstream of admission.
+It opens no connection, discovers no peer, provisions no credential and has
+no mutation interface. Existing standalone protection, HA and BunkerWeb
+operations remain independent.
+
+## Authority at both ends of a refresh
+
+Create one `Reader` per viewer and registry lineage. Supply a trusted local
+clock, a current authorization lookup, a fixed collector read adapter and
+an explicit positive timeout. The clock and authorization lookups must be
+bounded local operations. The adapter receives only a context and the exact
+authorized cluster, node and epoch. Its result has two byte strings containing
+the collector document and its detached signature.
+
+The local authority authenticates the viewer, approves disclosure of **every
+field** to that viewer and selects the complete ordered population. A grant
+for fewer fields cannot use this projection. Its scope reference must bind
+the viewer, permissions and population. It independently supplies the
+expected [registry continuity](NODE_REGISTRY_CONTINUITY.md), the corresponding
+[registry snapshot](NODE_REGISTRY_STORAGE.md), a dedicated collector key and
+validity interval, the report age limit and a positive trust revision. It
+also pins the exact committed report ID, canonical SHA-256, collector ID,
+sequence and original challenge issuance time for each selected report.
+A member without a selected report has an empty selection, zero sequence
+and zero challenge time. The adapter never establishes these expectations.
+
+Before acquisition and again before projection, the reader checks the active
+checkpoint, active membership, exact epochs, unique authorized identities,
+key separation, grant interval and [inventory constraints](NODE_STATE_INVENTORY.md).
+It rejects a clock rollback, decreasing checkpoint or revision, changed
+checkpoint at the same sequence, or a switch of authority or lineage.
+Advance the trust revision when changing the grant, key, checkpoint or ordered
+membership. A valid revision change discards the cache. An invalid or changed
+authority during a read withholds the entire result and clears the cache.
+Keep the inventory visibly unavailable on such an error. When only a selected
+report changes during acquisition, that member gets `selection_changed` while
+the other authorized observations remain available.
+
+## Signed collector selection
+
+The component uses a separately provisioned ECDSA P-256 collector read key
+in canonical 91-byte SPKI DER. A key digest matching a registered node
+transport or producer key is refused. The local authority also owns
+purpose separation from other key stores, proof of possession, rotation,
+revocation and secure delivery of that public key.
+
+The development signing input is the ASCII string `syswarden.peer-read.v1`,
+one zero byte and compact Go JSON of the two fields `Trust`, then `Peer`, in
+the [declared struct order](../../src/core/syswarden-core/peerread/authorization.go).
+Use UTC times, duration in nanoseconds, the fixed key byte array and no final
+newline. Verify the ASN.1 DER signature over SHA-256 of that input. The
+selection in those bytes binds the exact document digest. The received bytes
+and the strict decoder's canonical re-encoding must both match that digest.
+The shared projector independently checks schema, collector, report ID,
+identity and timestamps. This component format needs independent vectors
+and review before any interoperability or network use.
+
+An authenticated statement establishes which collector selected the report.
+A compromised collector or producer can still assert false observations.
+This component presumes independently verified admission, challenges and
+durable receipts under the [fleet admission design](FLEET_ADMISSION_ADR.md).
+It provides no mTLS, enrollment, producer signature verification or durable
+sequence allocation. A viewer may skip intervening committed reports.
+Admission remains responsible for ensuring contiguous committed sequences.
+
+## What a row means
+
+`Row.Entry()` returns an independent point-in-time inventory entry and
+rejects an uninitialized row. Display the effective state alongside every
+reported value. Keep the original source qualifier available in details.
+The agent observation and clock quality never alter trusted collector time.
+The schema supplies no HA role. Show that role as unknown until separately
+authorized evidence exists. No row proves current protection or authorizes
+an operation.
+
+| Condition | Display |
+| --- | --- |
+| Newly selected current report | `present` with its exact collector reachability, including an explicit outage |
+| Authenticated expired report | `stale` with historical values and unknown current reachability |
+| Disconnect, timeout or busy adapter with an exactly matching cached selection | `stale` and `Cached()` true, including when the original document has time left |
+| Identical committed retry | Historical cache only, marked `replay`. Without that cache, reject the replay |
+| Missing selection or disconnected source without eligible cache | `unavailable` with unknown reachability |
+| Substitution, ambiguous adapter failure, invalid signature, malformed input or sequence conflict | `rejected` with no selection, timestamps or reported values |
+
+Freshness begins at the original challenge. Collection cannot precede it or
+be in the future. `CurrentUntil()` is the earliest of document expiry,
+challenge time plus the configured age limit, and authority expiry. The
+endpoint is exclusive. Noncurrent rows return a zero deadline. Never refresh
+collection time on delivery. Refresh the authorized projection for another
+read or export and discard withdrawn views. A returned value cannot detect
+later revocation by itself.
+
+The reader remembers the latest accepted sequence and selection per identity,
+including across trust changes. For that identity a new statement must advance
+the sequence and challenge time and change the snapshot ID. A changed selection
+at the same sequence is refused. An epoch replacement has its own identity.
+These checks last only for the reader lifetime. An independently current
+authorization source and durable replay history remain necessary on restart
+and after restoration.
+
+## Resource limits and evidence
+
+| Resource | Bound per reader |
+| --- | --- |
+| Selection | Up to 512 peers per complete read, reserving 16 KiB each under the shared 8 MiB document budget. Reject excess membership without truncation |
+| Registry and retained replay identities | Up to 4,096 identities. Refuse further history growth at the limit |
+| Payload | 16 KiB snapshot and 72 bytes of DER signature per peer. The adapter must enforce bounds before allocation |
+| Acquisition | One refresh, up to 32 simultaneous adapter calls, one per identity, ten seconds total for acquisition and an explicit per-call timeout of at most ten seconds |
+| Cache | One successful projection per currently selected peer, no background refresh or automatic retries |
+| Report age | Positive caller limit of at most 90 seconds from challenge issuance |
+
+Canceling the caller context withholds all rows. A slow adapter can time out
+without delaying other calls past the acquisition deadline. A callback that
+ignores cancellation keeps its slot until it exits. Late replies cannot
+populate the cache. At saturation, affected reads report busy or timeout.
+Adapters must cooperate with cancellation to restore capacity. The limits
+exclude time spent in trusted authorization and local projection. A deployed
+service still needs shared admission limits across viewers and readers.
+
+The [component tests](../../src/core/syswarden-core/peerread/reader_test.go)
+exercise signatures, changed content, malformed signed bytes, membership and
+key changes, rollback, disconnect, skew, expiry, cancellation, stale retries,
+selection races and a synthetic 500-member population with 250 disconnected
+sources. This simulation measures neither network capacity nor native lifecycle
+behavior. Real transport, protected administration, trustworthy source evidence,
+field authorization, HA role evidence and protected release IVV remain open.

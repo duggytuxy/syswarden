@@ -1,0 +1,133 @@
+# Reviewing a response and its evidence
+
+This development path connects five work packages. It has no installed
+listener, mutation service, terminal command or production trust source.
+The examples use a synthetic selection. No operator should enable a
+permission or change a host to run the component tests.
+
+| Issue | Input | Result |
+| --- | --- | --- |
+| [#230](https://github.com/duggytuxy/syswarden/issues/230) | Reviewed plan, distinct human approval, current inspection | [Durable intent and subsequent observations](../../src/core/syswarden-core/response/store_linux.go) |
+| [#231](https://github.com/duggytuxy/syswarden/issues/231) | One of three [signed playbooks](RESPONSE_PLAYBOOKS.md) | Exact preview with access, ownership, expiry and recovery requirements |
+| [#232](https://github.com/duggytuxy/syswarden/issues/232) | Independently recovered attempt and permitted observations | [Capsule](EVIDENCE_CAPSULE.md) with separate authenticity and completeness results |
+| [#233](https://github.com/duggytuxy/syswarden/issues/233) | Authorized collector selection and current registry | [Peer rows](PEER_READS.md) with current, stale or absent evidence |
+| [#234](https://github.com/duggytuxy/syswarden/issues/234) | Independently pinned private projection | [Read-only terminal model](../../src/core/syswarden-tui/pkg/investigation/view.go) |
+
+## Record one attempt
+
+The caller must hold an exclusive operation lease and supply trusted time
+in Unix seconds. Verify current membership, policy, incident, access, key
+enrollment and recovery evidence independently. Resolve aliases to actual
+principals. A hash, Boolean or signed plan alone cannot perform those checks.
+Keep the plan signer separate from the human approver and evidence signer.
+
+1. Review the exact preview. Verify the plan signature against the independent
+   selection. Check the target, owner, before state and exclusions again at
+   the time of recording. Network plans also require local expiry readiness.
+2. The human approver must differ from the initiator and executor. Sign the
+   bytes from `Approval.Message` with a separate Ed25519 key. Verify fresh
+   MFA at approval and execution. The exclusive deadline is the earliest of
+   plan expiry, grant expiry and five minutes after approval. Keep it separate
+   from the absolute effect deadline.
+3. Call `Begin` with a trusted, already opened directory. It records `pending`
+   exactly once per cluster, node, epoch and action. Changing the attempt ID
+   cannot open a second slot. There is no host operation in this code.
+4. Save the acknowledged head, preview and approval digest in independent
+   protected storage. Before any future operation, recheck authority and the
+   current head. After a response, use `Record` only with an authenticated
+   observation bound to that plan and previous head.
+5. On restart use `Recover` with the independent pins. Stop on any uncertainty.
+   A missing acknowledgement, empty slot, torn write or head mismatch needs
+   separate reconciliation. Do not retry an action from a file or receipt.
+
+The [state machine](../../src/core/syswarden-core/response/transaction.go)
+separates the following historical claims.
+
+| Transition | Required evidence |
+| --- | --- |
+| Pending to applied | Exact owned after state, preserved access and an unexpired window |
+| Applied to verified | Separate observation digest, matching after state, intact access and ownership before effect expiry |
+| Pending, applied or verified to expired | The effect deadline has elapsed. Preserve the observed state. Cleanup is unproven. |
+| Pending or applied to failed or partial | Preserve the observed outcome and uncertainty. Neither status establishes absence. |
+| Applied, verified, expired or partial to rollback intent | Reconcile the exact owned effect and preserved access. Only the preapproved network compensation is eligible. Show partial until verification. |
+| Rollback intent to rolled back or failed | Require a different observation of the original owned state and preserved access for success. Otherwise record failure or retain uncertainty. |
+
+A quarantine cannot authorize its own restore. A separate approval and an
+unoccupied, independently checked destination are required. No restoration
+is implemented here.
+
+## Storage and recovery boundary
+
+Use a private local directory with mode `0700`, owned by the effective user
+and group, with trusted ancestors and stable custody. Each action file is a
+regular single-link file with mode `0600` and the same owner. The implementation
+takes a nonblocking advisory directory lock, verifies the existing chain,
+appends one canonical record, synchronizes file and directory, and reads
+back the exact bytes before returning a receipt. The file limit is 16 KiB
+and each line is bounded to 2 KiB. No repair path truncates a damaged file.
+
+This private attempt history stores no raw object or credential. Keep it
+separate from the [event journal](EVENT_JOURNAL.md), whose frames represent
+observations under a different contract. The private file does not establish
+its own authenticity. Protect retained inputs, independent heads, recovery
+copies and deletion policy separately. Global serialization, quotas across
+attempts, protection against privileged rollback, signature custody and
+recovery of lost acknowledgements are external responsibilities.
+
+## Read the terminal view
+
+Authorize the complete selection and each disclosed field before constructing
+`ProjectInvestigation`. Use one cluster, an exact identity and epoch for
+each row, an independently authorized optional receipt, a viewer scope
+digest and an increasing revision. Authenticate the exact frame digest
+independently at delivery. Invalidate the view immediately on revocation,
+logout or session loss. A new scope requires a new authorized view.
+
+The terminal accepts up to 512 rows and 1 MiB. It rejects duplicate nodes,
+unknown fields, noncanonical data and control characters. Expiry is rounded
+down to whole seconds. A current link cannot establish enforcement. The HA
+role stays unknown. The detail screen separates collection time, clock and
+transport health from the incident, action, attempt, historical outcome,
+record digest and effect deadline.
+
+| Key | Read-only behavior |
+| --- | --- |
+| `j`, `k` or arrows | Move within the authorized selection |
+| Enter | Open details for the selected node |
+| Escape | Return to the same selection |
+| `p` | Pause or resume display. Collection continues. Resume needs a fresh update to show current data. |
+
+A failed refresh clears unauthorized data. During pause the model drops
+updates without queuing them and invalidates a changed selection. An
+ordinary refresh preserves focus by cluster, node and epoch. A different
+attempt closes the old detail view. No key authorizes a host change.
+
+## Reproduce the component checks
+
+Run from the workspace root on Linux AMD64 with the repository Go toolchain.
+
+```sh
+GOMAXPROCS=2 go test -count=1 -p=1 -race \
+  ./src/core/syswarden-core/response \
+  ./src/core/syswarden-core/capsule \
+  ./src/core/syswarden-core/peerread \
+  ./src/core/syswarden-tui/pkg/investigation
+GOMAXPROCS=2 go test -p=1 -run '^$' -bench '^BenchmarkInvestigationNavigation$' \
+  -benchmem ./src/core/syswarden-tui/pkg/investigation
+```
+
+The [shared synthetic frame](../../testdata/contracts/v5-investigation.json)
+checks the Core and terminal representations independently. One local
+500-row experiment measured 10,000 key-to-string operations per size.
+The 95th percentiles were below 0.1 ms at 80x24, 120x40 and 180x60. This
+excludes acquisition, transport, terminal I/O and compilation.
+
+A disposable Linux AMD64 VM exercised 15 abrupt process stops after
+acknowledged writes, six per network scenario and three for quarantine.
+Independent processes recovered the recorded heads, checked the expected
+states, verified offline capsules and rendered the corresponding read-only
+views including an unavailable peer. The fixture used memory-backed storage
+and synthetic host observations. No power-loss durability, real enforcement,
+native rollback, eight-hour soak, live enrollment, deployment or release
+acceptance is claimed. Track those results separately under the
+[validation plan](VALIDATION_PLAN.md).

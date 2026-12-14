@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an inactive [response investigation path](RESPONSE_INVESTIGATION.md)
+  for approved intent and recovery (#230), signed playbook previews (#231),
+  offline capsule verification (#232), scoped peer reads (#233) and a
+  read-only terminal model (#234). Native effects and installed validation
+  remain open.
 - Deferred [optional eBPF observation](OPTIONAL_OBSERVATION.md). Added an
   opt-in read-only diagnostic and tested bounded loss accounting with
   synthetic samples. No sensor is loaded or shipped. Refs #229.

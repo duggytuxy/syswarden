@@ -64,7 +64,7 @@ Later source builds do not inherit a published release verdict.
 ## Observe, decide, enforce
 
 <div align="center">
-  <img src="assets/syswarden-defense-flow.png" alt="Conceptual defense flow: host signals feed policy decisions, nftables enforces validated actions, and evidence records the outcome." width="720">
+  <img src="assets/host-defense-1280.webp" alt="A metal shield above three layers representing host observation, policy decisions and filtering." width="720">
 </div>
 
 SYSwarden observes host signals, evaluates operator policy and applies validated
