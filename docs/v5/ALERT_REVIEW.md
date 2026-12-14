@@ -1,0 +1,118 @@
+# Reviewing local alerts and historical evidence
+
+Use [local alert navigation](ALERT_NAVIGATION.md) to inspect live receipts
+without following a moving row. A historical review has a different source
+of truth. It starts with an authorized selection of original bytes. The
+[inactive fleet view](FLEET_ALERT_VIEW.md) can project the resulting events
+under an independent read decision. Neither a displayed label nor a signed
+copy establishes that the host enforced an action.
+
+Only the interactive CLI changes installed behavior in this development
+slice. There is no automatic conversion, dashboard, new listener, rule
+change or v5 release. The v4 baseline and its evidence remain unchanged.
+
+## Stage one historical selection
+
+The [migration API](../../src/core/syswarden-core/alertmigration/prepare.go)
+covers the frozen v4 event format in the [event contract](EVENT_ENVELOPE.md).
+It does not infer a parser version from a filename or accept arbitrary logs.
+
+1. Preserve the original source and its record boundaries. An independent
+   inventory supplies the ordered records, exact SHA-256 of each record,
+   event and source IDs, receipt times and the starting journal cursor for
+   one node and epoch. Check completeness against that inventory outside the
+   converter. An embedded timestamp cannot supply a trusted receipt time.
+2. Call `Prepare` before opening a destination. One invalid record rejects
+   the selection. Limits are 128 events, 16 KiB per original, 1 MiB of
+   originals and 2 MiB of framed output. Repeated event IDs fail. Equal
+   observations with distinct IDs retain their separate positions.
+3. Review `Plan.Review()` against the independent inventory and expected
+   projection. Check both cursors, counts, sizes and full segment digest.
+   A changed order changes the proposal. Missing layer, severity, policy
+   or control knowledge stays unavailable. `Plan.Events()` is a private
+   copy that can still contain addresses. Keep it out of display output.
+4. Provision a dedicated empty directory owned by the effective user with
+   mode `0700`. Independently approve the destination, the review, its
+   derived name, the current checkpoint authority and the expected successor.
+   Supply the pinned checkpoint and signature. Do not copy trust from the
+   candidate. The caller authenticates and holds the directory descriptor
+   throughout the operation and excludes uncooperative writers.
+5. [Stage](../../src/core/syswarden-core/alertmigration/stage_linux.go)
+   verifies the proposed publication before creating anything. The journal
+   checks emptiness under its writer lock, appends frames, compares the
+   frozen bytes and publishes the checkpoint. Reopening must reproduce
+   the expected redacted receipt. The active anchor never changes.
+
+### After an interruption
+
+Rebuild the plan from the preserved originals and the same trusted inputs.
+Use `Recover` on the original staging directory. A complete publication
+with the selected successor returns the same historical receipt. This does
+not prove a lost sync or authorize activation. A prefix, orphaned checkpoint,
+pending file, changed content or different signer requires reconciliation.
+Preserve the directory and all bytes. A repeated `Stage` cannot fill a gap
+or overwrite an existing destination. Use a newly reviewed empty directory
+for a fresh copy. The original installation remains the rollback source.
+
+[Tests](../../src/core/syswarden-core/alertmigration/stage_linux_test.go)
+cover the six frozen events, each unsigned prefix including the empty file,
+a valid signed reopen, an orphaned checkpoint and altered selections.
+These are filesystem and component checks. Native power loss, installed
+upgrade, policy and HA migration, rollback and old interface retirement
+remain open under #235.
+
+## Check the evidence inventory
+
+The [signature inventory](SIGNATURE_INVENTORY.md) pins 78 rules for #242.
+The [offline checker](../../scripts/ci/v5_alert_evidence.py) tracks 1,005
+rule checks plus 16 cross-component checks per selected Linux AMD64 package
+and profile. It uses the [existing matrix](SCOPE_AND_AUTHORITY.md#native-support-matrix).
+The empty template contains 1,021 missing results. This is a count of
+required positions in this index, not a count of observed product failures.
+
+Use a private working directory and a trusted checkout. Obtain `SOURCE`
+(the full Git commit), `ARTIFACT_SHA256`, `PROFILE` and `PACKAGE` from an
+independently reviewed candidate record. Provide `INDEX_SHA256` separately
+from the trusted review of the completed private index. The checker reads
+up to 512 KiB plus one byte from standard input. It never follows a record
+link or downloads anything.
+
+```sh
+python3 -B scripts/ci/v5_alert_evidence.py --template \
+  --source "$SOURCE" --artifact-sha256 "$ARTIFACT_SHA256" \
+  --profile "$PROFILE" --package "$PACKAGE"
+
+python3 -B scripts/ci/v5_alert_evidence.py --index-sha256 "$INDEX_SHA256" \
+  --source "$SOURCE" --artifact-sha256 "$ARTIFACT_SHA256" \
+  --profile "$PROFILE" --package "$PACKAGE" < "$PRIVATE_INDEX"
+```
+
+Keep the template order and field set. Each `passed`, `failed` or `skipped`
+entry requires the SHA-256 of a distinct check-specific record. Leave
+`missing` entries with a null reference. The checker rejects reused
+references and unexpected fields. It prints only counts and the IVV status.
+
+| Review exit | Meaning |
+| --- | --- |
+| 0 | All slots reference reported passes. The records still require verification. |
+| 1 | At least one result is missing, skipped or failed. |
+| 2 | Invalid input, mismatched pins or inventory drift. No summary is available. |
+
+A hash binds bytes. It does not authenticate a signer, verify the referenced
+records, select the release scope or establish native effects. Even a full
+index returns `ivv: not_assessed`. The [validation plan](VALIDATION_PLAN.md)
+still requires independent review, real installed evidence, the reviewed
+impact decision and protected acceptance under #236. Never publish a private
+index, its evidence or operational inputs as CI artifacts.
+
+## Reproduce the component checks
+
+From the repository root on Linux AMD64 with the project toolchain, run
+the following checks as an unprivileged user.
+
+```sh
+go test -p=1 -race ./src/core/syswarden-core/alertmigration ./src/core/syswarden-core/alertview
+go test -p=1 -race -run Alert ./src/core/syswarden-cli/cmd
+python3 -B scripts/ci/v5_signature_inventory_test.py
+python3 -B scripts/ci/v5_alert_evidence_test.py
+```

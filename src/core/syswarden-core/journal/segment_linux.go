@@ -236,6 +236,28 @@ func CreateSegment(directory *os.File, name string, start contracts.JournalCurso
 	return finishCreation(s)
 }
 
+// CreateStagedSegment starts a single, isolated import. Require an empty
+// private directory under the same cooperative lock used for creation. An
+// orphaned checkpoint must never become valid by recreating its missing file.
+func CreateStagedSegment(directory *os.File, name string, start contracts.JournalCursor, limits Limits) (*Segment, error) {
+	if err := validateOptions(name, start, limits); err != nil {
+		return nil, err
+	}
+	dir, err := openDirectory(directory)
+	if err != nil {
+		return nil, err
+	}
+	names, err := dir.Readdirnames(1)
+	if err != io.EOF || len(names) != 0 {
+		return nil, errors.Join(ErrConflict, err, dir.Close())
+	}
+	s, err := openSegmentLocked(dir, name, start, limits, true)
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	return finishCreation(s)
+}
+
 func finishCreation(s *Segment) (*Segment, error) {
 	if err := s.syncCreation(s.directory.Sync); err != nil {
 		return nil, errors.Join(err, s.Close())

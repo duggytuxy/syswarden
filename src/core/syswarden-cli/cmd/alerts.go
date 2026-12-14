@@ -71,10 +71,24 @@ func (queue *alertUIQueue) run() {
 			if queue.ctx.Err() != nil {
 				return
 			}
-			if update.redraw {
-				queue.app.QueueUpdateDraw(update.apply)
+			// Coalesce only updates already waiting. A burst cannot keep the
+			// event loop from handling input between bounded batches.
+			batch := make([]alertUIUpdate, 1+len(queue.updates))
+			batch[0] = update
+			redraw := update.redraw
+			for i := 1; i < len(batch); i++ {
+				batch[i] = <-queue.updates
+				redraw = redraw || batch[i].redraw
+			}
+			apply := func() {
+				for _, item := range batch {
+					item.apply()
+				}
+			}
+			if redraw {
+				queue.app.QueueUpdateDraw(apply)
 			} else {
-				queue.app.QueueUpdate(update.apply)
+				queue.app.QueueUpdate(apply)
 			}
 		}
 	}
@@ -96,7 +110,7 @@ func alertSignalContext(parent context.Context) (context.Context, context.Cancel
 	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 }
 
-type alertTUISource func(context.Context, *alertUIQueue, *tview.Table, *tview.TextView)
+type alertTUISource func(context.Context, *alertUIQueue, *alertReview, *tview.TextView)
 
 func runAlertsTUI(parent context.Context) error {
 	return runAlertsTUIWithSources(parent, tview.NewApplication(), StreamKernelLogs, streamWAF)
@@ -106,40 +120,25 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
-	table := tview.NewTable().
-		SetBorders(false).
-		SetSelectable(true, false).
-		SetFixed(1, 0) // Keep header fixed
-
-		// Add header row.
-	headers := []string{"TIMESTAMP", "MODULE", "ACTION", "SOURCE IP", "TARGET (PORT/JAIL/SERVICES)"}
-	for col, header := range headers {
-		table.SetCell(0, col, tview.NewTableCell(header).
-			SetTextColor(tcell.ColorGray).
-			SetSelectable(false).
-			SetAlign(tview.AlignCenter).
-			SetExpansion(1)) // Ensure even expansion
-	}
-
+	review := newAlertReview()
 	kernelStatus := tview.NewTextView().
-		SetTextAlign(tview.AlignCenter).
 		SetTextColor(tcell.ColorYellow).
-		SetText(formatAlertSourceStatus("KERNEL", alertSourceStatus{}))
+		SetText(alertTerminalStatus("KERNEL", alertSourceStatus{}))
 	wafStatus := tview.NewTextView().
-		SetTextAlign(tview.AlignCenter).
 		SetTextColor(tcell.ColorYellow).
-		SetText(formatAlertSourceStatus("WAF", alertSourceStatus{}))
+		SetText(alertTerminalStatus("WAF", alertSourceStatus{}))
 	content := tview.NewFlex().
 		SetDirection(tview.FlexRow).
 		AddItem(kernelStatus, 1, 0, false).
 		AddItem(wafStatus, 1, 0, false).
-		AddItem(table, 0, 1, true)
+		AddItem(review.status, 1, 0, false).
+		AddItem(review.pages, 0, 1, true)
 
-		// Frame wrapping the source status and table.
 	frame := tview.NewFrame(content).
 		SetBorders(0, 0, 0, 0, 0, 0).
-		AddText(" [ SYSwarden CLI DASHBOARD (Live Alerts) ] ", true, tview.AlignCenter, tcell.ColorGreen).
-		AddText(" Live-only sources start at the current boundary. Press Ctrl+C to stop. ", false, tview.AlignCenter, tcell.ColorYellow)
+		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorGreen).
+		AddText("j/k Move Enter View Esc Back p Pause ? Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
+		AddText("Reported observations do not verify enforcement.", false, tview.AlignLeft, tcell.ColorGray)
 
 	frame.SetBorder(true).
 		SetBorderColor(tcell.ColorBlue).
@@ -157,11 +156,11 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 			streams.Add(2)
 			go func() {
 				defer streams.Done()
-				kernelSource(ctx, uiQueue, table, kernelStatus)
+				kernelSource(ctx, uiQueue, review, kernelStatus)
 			}()
 			go func() {
 				defer streams.Done()
-				wafSource(ctx, uiQueue, table, wafStatus)
+				wafSource(ctx, uiQueue, review, wafStatus)
 			}()
 		})
 	}
@@ -204,7 +203,7 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 			cancel()
 			return nil
 		}
-		return event
+		return review.key(event)
 	})
 
 	err := app.SetRoot(frame, true).EnableMouse(true).Run()
@@ -214,54 +213,33 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 	return err
 }
 
-func addRow(queue *alertUIQueue, table *tview.Table, redraw bool, date, module, action, src, targetInfo string, modColor, actColor tcell.Color) bool {
-	update := func() {
-		row := table.GetRowCount()
-		table.SetCell(row, 0, tview.NewTableCell(date).SetTextColor(tcell.ColorGray).SetAlign(tview.AlignCenter))
-		table.SetCell(row, 1, tview.NewTableCell(module).SetTextColor(modColor).SetAlign(tview.AlignCenter))
-		table.SetCell(row, 2, tview.NewTableCell(action).SetTextColor(actColor).SetAlign(tview.AlignCenter))
-		table.SetCell(row, 3, tview.NewTableCell(src).SetTextColor(tcell.ColorYellow).SetAlign(tview.AlignCenter))
-		table.SetCell(row, 4, tview.NewTableCell(targetInfo).SetTextColor(tcell.ColorGray).SetAlign(tview.AlignCenter))
-
-		// Auto scroll to the end
-		table.ScrollToEnd()
-	}
-	return queue.enqueue(redraw, update)
-}
-
-func StreamKernelLogs(ctx context.Context, queue *alertUIQueue, table *tview.Table, statusView *tview.TextView) {
+func StreamKernelLogs(ctx context.Context, queue *alertUIQueue, review *alertReview, statusView *tview.TextView) {
 	runKernelSource(
 		ctx,
-		func(phase alertStreamPhase, line string) bool {
-			row, ok := parseKernelAlertRow(line, phase, time.Now())
+		func(phase alertStreamPhase, line string, received time.Time) bool {
+			display, ok := kernelTerminalRow(line, phase, received)
 			if !ok {
 				return false
 			}
-			return addRow(queue, table, false, row.Date, row.Module, string(row.Phase)+" "+row.Action, row.Source, row.Target, row.ModuleColor, row.ActionColor)
+			return queue.enqueue(false, func() { review.receive(display) })
 		},
 		func(status alertSourceStatus) {
-			queue.enqueue(true, func() {
-				statusView.SetText(formatAlertSourceStatus("KERNEL", status))
-			})
+			display := alertTerminalStatus("KERNEL", status)
+			queue.enqueue(true, func() { statusView.SetText(display) })
 		},
 	)
 }
 
-func streamWAF(ctx context.Context, queue *alertUIQueue, table *tview.Table, statusView *tview.TextView) {
+func streamWAF(ctx context.Context, queue *alertUIQueue, review *alertReview, statusView *tview.TextView) {
 	runWAFSource(
 		ctx,
-		func(phase alertStreamPhase, line string) bool {
-			row, err := parseWAFAlertRow(line, phase, time.Now())
-			if err != nil {
-				addRow(queue, table, true, time.Now().Format("2006-01-02 15:04:05"), "SYSwarden ERR", string(phase)+" JSON ERROR", err.Error(), boundedSingleLine(line), tcell.ColorRed, tcell.ColorRed)
-				return false
-			}
-			return addRow(queue, table, false, row.Date, row.Module, string(row.Phase)+" "+row.Action, row.Source, row.Target, row.ModuleColor, row.ActionColor)
+		func(phase alertStreamPhase, line string, received time.Time) bool {
+			display, ok := wafTerminalRow(line, phase, received)
+			return queue.enqueue(!ok, func() { review.receive(display) }) && ok
 		},
 		func(status alertSourceStatus) {
-			queue.enqueue(true, func() {
-				statusView.SetText(formatAlertSourceStatus("WAF", status))
-			})
+			display := alertTerminalStatus("WAF", status)
+			queue.enqueue(true, func() { statusView.SetText(display) })
 		},
 	)
 }
@@ -293,8 +271,8 @@ func StreamKernelLogsText(ctx context.Context) {
 	reportStatus := newAlertTextStatusReporter(os.Stdout, "KERNEL")
 	runKernelSource(
 		ctx,
-		func(phase alertStreamPhase, line string) bool {
-			row, ok := parseKernelAlertRow(line, phase, time.Now())
+		func(phase alertStreamPhase, line string, received time.Time) bool {
+			row, ok := parseKernelAlertRow(line, phase, received)
 			if ok {
 				fmt.Println(formatAlertTextRow(row))
 			}
@@ -308,8 +286,8 @@ func streamWAFText(ctx context.Context) {
 	reportStatus := newAlertTextStatusReporter(os.Stdout, "WAF")
 	runWAFSource(
 		ctx,
-		func(phase alertStreamPhase, line string) bool {
-			row, err := parseWAFAlertRow(line, phase, time.Now())
+		func(phase alertStreamPhase, line string, received time.Time) bool {
+			row, err := parseWAFAlertRow(line, phase, received)
 			if err != nil {
 				fmt.Printf("[%s] [%s] [SYSwarden ERR] [JSON ERROR] %s -> %s\n", time.Now().Format("2006-01-02 15:04:05"), phase, err.Error(), boundedSingleLine(line))
 				return false

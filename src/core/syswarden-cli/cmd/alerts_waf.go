@@ -36,15 +36,18 @@ type wafAlertEvent struct {
 }
 
 type alertRow struct {
-	Phase       alertStreamPhase
-	Date        string
-	Module      string
-	TextModule  string
-	Action      string
-	Source      string
-	Target      string
-	ModuleColor tcell.Color
-	ActionColor tcell.Color
+	reportedAt     time.Time
+	reportedAction string
+	service        string
+	Phase          alertStreamPhase
+	Date           string
+	Module         string
+	TextModule     string
+	Action         string
+	Source         string
+	Target         string
+	ModuleColor    tcell.Color
+	ActionColor    tcell.Color
 }
 
 type alertSourceStatus struct {
@@ -112,14 +115,16 @@ func (monitor *alertSourceMonitor) sourceFailed(err error) {
 	})
 }
 
-func runWAFSource(ctx context.Context, emit func(alertStreamPhase, string) bool, report func(alertSourceStatus)) {
+type alertEmitter func(phase alertStreamPhase, line string, received time.Time) bool
+
+func runWAFSource(ctx context.Context, emit alertEmitter, report func(alertSourceStatus)) {
 	runLiveAlertSource(ctx, newWAFTailCommand, emit, report)
 }
 
 func runLiveAlertSource(
 	ctx context.Context,
 	newCommand func(context.Context) *exec.Cmd,
-	emit func(alertStreamPhase, string) bool,
+	emit alertEmitter,
 	report func(alertSourceStatus),
 ) {
 	monitor := newAlertSourceMonitor(report)
@@ -129,8 +134,10 @@ func runLiveAlertSource(
 		newCommand(ctx),
 		monitor.followingLive,
 		func(line string) {
-			if emit(alertPhaseLive, line) {
-				monitor.recordLiveEvent(time.Now())
+			// Capture receipt once, before parsing or waiting for the UI queue.
+			received := time.Now()
+			if emit(alertPhaseLive, line, received) {
+				monitor.recordLiveEvent(received)
 			}
 		},
 		monitor.sourceNotice,
@@ -259,17 +266,20 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 	}
 
 	row := alertRow{
-		Phase:       phase,
-		Date:        now.Format("2006-01-02 15:04:05"),
-		Module:      "SYSwarden WAF",
-		TextModule:  "SYSwarden L7",
-		Action:      "BANNED",
-		Source:      event.IP,
-		Target:      "JAIL: " + event.Jail,
-		ModuleColor: tcell.ColorPurple,
-		ActionColor: tcell.ColorRed,
+		reportedAction: event.Action,
+		service:        event.Jail,
+		Phase:          phase,
+		Date:           now.Format("2006-01-02 15:04:05"),
+		Module:         "SYSwarden WAF",
+		TextModule:     "SYSwarden L7",
+		Action:         "BANNED",
+		Source:         event.IP,
+		Target:         "JAIL: " + event.Jail,
+		ModuleColor:    tcell.ColorPurple,
+		ActionColor:    tcell.ColorRed,
 	}
 	if timestamp, err := time.Parse(time.RFC3339, event.Timestamp); err == nil {
+		row.reportedAt = timestamp
 		row.Date = timestamp.Format("2006-01-02 15:04:05")
 	}
 

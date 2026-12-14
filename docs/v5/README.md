@@ -204,6 +204,11 @@ The [WP08 to WP12 investigation path](RESPONSE_INVESTIGATION.md) connects
 signed previews, historical receipts, offline evidence, scoped peer reads
 and a read-only terminal model.
 
+For the [alert review workflow](ALERT_REVIEW.md), start with
+[local navigation](ALERT_NAVIGATION.md) and the [fleet projection](FLEET_ALERT_VIEW.md).
+The [signature inventory](SIGNATURE_INVENTORY.md) identifies checks that
+still need evidence. The offline index cannot accept a release.
+
 The [v5 roadmap](https://github.com/duggytuxy/syswarden/issues/222) remains the
 work-package index. The accepted presentation work spans the
 [TUI](https://github.com/duggytuxy/syswarden/issues/234),

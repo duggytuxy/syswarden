@@ -114,6 +114,20 @@ disabled traffic including DNS, retry, startup, refresh, upgrade and removal.
 Record the actual data classes, destination and consent for every observed
 exchange. Unmapped traffic blocks a no-egress claim.
 
+## Historical and live alert reads
+
+Treat source strings as untrusted display input. The [interactive viewer](ALERT_NAVIGATION.md)
+limits retained rows and discloses local overflow. Its local fields are
+sensitive. A remote consumer must instead reauthorize every independently
+pinned [fleet page](FLEET_ALERT_VIEW.md), reject conflicts and discard a
+previous result on denial. A receipt timestamp does not authenticate origin.
+
+Keep [historical conversion](ALERT_REVIEW.md) isolated from the active
+journal. An empty staging directory, the original inventory and a separate
+trusted checkpoint successor prevent a partial copy from silently becoming
+current state. A compromised writer or substituted trust source is outside
+this storage boundary. Evidence counts cannot resolve either condition.
+
 ## BunkerWeb acceptance chain
 
 V5-T01, V5-T05 and V5-T06 remain independent of the dashboard, IdP, new journal

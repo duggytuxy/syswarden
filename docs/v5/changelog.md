@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [interactive alert review](ALERT_NAVIGATION.md) with bounded pause,
+  selection and loss counts (#255). Added an inactive [fleet projection](FLEET_ALERT_VIEW.md)
+  (#315), isolated [historical event staging and evidence checks](ALERT_REVIEW.md)
+  (#235, #236) and a pinned [signature inventory](SIGNATURE_INVENTORY.md)
+  (#242). Rule behavior, installed recovery and IVV still require evidence.
 - Added an inactive [response investigation path](RESPONSE_INVESTIGATION.md)
   for approved intent and recovery (#230), signed playbook previews (#231),
   offline capsule verification (#232), scoped peer reads (#233) and a
