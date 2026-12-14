@@ -1,0 +1,176 @@
+// Package observation evaluates optional audit prerequisites and bounded
+// synthetic metadata without loading a sensor or changing policy.
+package observation
+
+import (
+	"math"
+	"sync"
+)
+
+const (
+	// BufferCapacity limits the number of pending samples.
+	BufferCapacity = 256
+	// DrainLimit bounds the work and allocation of a single drain.
+	DrainLimit = 32
+)
+
+// Kind identifies a synthetic observation category.
+type Kind uint8
+
+const (
+	Process Kind = iota + 1
+	File
+	Authentication
+)
+
+// Sample carries only a stream position and a category.
+type Sample struct {
+	Sequence uint64
+	Kind     Kind
+}
+
+// BufferStatus describes one stream since creation. SequenceGaps counts missing
+// positions starting at 1. ProducerDrops is independently reported and can
+// explain the same gaps. The two signals must never be added together.
+type BufferStatus struct {
+	Pending          uint64
+	LastSequence     uint64 // Includes valid offers rejected for lack of space.
+	SequenceGaps     uint64
+	ProducerDrops    uint64
+	DroppedFull      uint64
+	Invalid          uint64
+	Consumed         uint64
+	DiscardedOnClose uint64
+	Saturated        bool // A counter or the sequence has reached its limit.
+	Closed           bool
+	Degraded         bool // Sticky for loss, invalid input or saturation.
+}
+
+func (s *BufferStatus) add(counter *uint64, n uint64) {
+	if n >= math.MaxUint64-*counter {
+		*counter = math.MaxUint64
+		s.Saturated = true
+		return
+	}
+	*counter += n
+}
+
+// Buffer is a concurrent FIFO. Copies share the same stream and lifetime.
+// A nil or zero-value Buffer behaves as a closed, degraded stream.
+type Buffer struct {
+	state *bufferState
+}
+
+type bufferState struct {
+	mu      sync.Mutex
+	samples [BufferCapacity]Sample
+	head    uint64
+	status  BufferStatus
+}
+
+// NewBuffer creates an empty stream expecting sequence 1.
+func NewBuffer() *Buffer {
+	return &Buffer{state: &bufferState{}}
+}
+
+// lockOpen returns a locked stream or nil if no mutation is possible.
+func (b *Buffer) lockOpen() *bufferState {
+	if b == nil || b.state == nil {
+		return nil
+	}
+	s := b.state
+	s.mu.Lock()
+	if s.status.Closed {
+		s.mu.Unlock()
+		return nil
+	}
+	return s
+}
+
+// Offer appends a valid sample if space permits. Invalid offers leave the
+// sequence unchanged. A full stream preserves queued samples and advances
+// its sequence so that the rejection cannot also become a sequence gap.
+func (b *Buffer) Offer(sample Sample) bool {
+	s := b.lockOpen()
+	if s == nil {
+		return false
+	}
+	defer s.mu.Unlock()
+
+	st := &s.status
+	if sample.Sequence <= st.LastSequence || sample.Kind < Process || sample.Kind > Authentication {
+		st.add(&st.Invalid, 1)
+		return false
+	}
+	st.add(&st.SequenceGaps, sample.Sequence-st.LastSequence-1)
+	st.LastSequence = sample.Sequence
+	if sample.Sequence == math.MaxUint64 {
+		st.Saturated = true
+	}
+	if st.Pending == BufferCapacity {
+		st.add(&st.DroppedFull, 1)
+		return false
+	}
+	s.samples[(s.head+st.Pending)%BufferCapacity] = sample
+	st.Pending++
+	return true
+}
+
+// ReportLoss records producer-reported drops without changing stream position.
+func (b *Buffer) ReportLoss(n uint64) {
+	s := b.lockOpen()
+	if s == nil {
+		return
+	}
+	defer s.mu.Unlock()
+	s.status.add(&s.status.ProducerDrops, n)
+}
+
+// Drain returns up to DrainLimit oldest samples in caller-owned storage.
+func (b *Buffer) Drain() []Sample {
+	s := b.lockOpen()
+	if s == nil {
+		return nil
+	}
+	defer s.mu.Unlock()
+	n := min(DrainLimit, s.status.Pending)
+	if n == 0 {
+		return nil
+	}
+	out := make([]Sample, n)
+	for i := range out {
+		out[i] = s.samples[s.head]
+		s.samples[s.head] = Sample{}
+		s.head = (s.head + 1) % BufferCapacity
+	}
+	s.status.Pending -= n
+	s.status.add(&s.status.Consumed, n)
+	return out
+}
+
+// Status returns a consistent snapshot, including after Close.
+func (b *Buffer) Status() BufferStatus {
+	if b == nil || b.state == nil {
+		return BufferStatus{Closed: true, Degraded: true}
+	}
+	s := b.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.status
+	st.Degraded = st.Saturated || st.SequenceGaps != 0 || st.ProducerDrops != 0 ||
+		st.DroppedFull != 0 || st.Invalid != 0 || st.DiscardedOnClose != 0
+	return st
+}
+
+// Close discards pending samples and freezes the counters. It is idempotent.
+func (b *Buffer) Close() {
+	s := b.lockOpen()
+	if s == nil {
+		return
+	}
+	defer s.mu.Unlock()
+	clear(s.samples[:])
+	s.status.add(&s.status.DiscardedOnClose, s.status.Pending)
+	s.status.Pending = 0
+	s.status.Closed = true
+}

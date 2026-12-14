@@ -4,6 +4,9 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Deferred [optional eBPF observation](OPTIONAL_OBSERVATION.md). Added an
+  opt-in read-only diagnostic and tested bounded loss accounting with
+  synthetic samples. No sensor is loaded or shipped. Refs #229.
 - Added an inactive [incident replay component](INCIDENT_REPLAY.md). It
   binds policy inputs and pinned relationships to a signed journal window,
   preserves contrary assessments and exposes missing inputs. Live correlation

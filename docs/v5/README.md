@@ -198,6 +198,8 @@ baselines](INTEGRITY_BASELINES.md) after the journal contracts. The component
 has no installed collector or automatic enrollment path. The inactive
 [WP05 monitor](INTEGRITY_RECONCILIATION.md) compares that selection after
 notification loss and records drift without changing trust.
+The [WP07 evaluation](OPTIONAL_OBSERVATION.md) records why optional eBPF
+observation remains deferred and how to interpret diagnostic results.
 
 The [v5 roadmap](https://github.com/duggytuxy/syswarden/issues/222) remains the
 work-package index. The accepted presentation work spans the

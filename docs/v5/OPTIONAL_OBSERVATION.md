@@ -1,0 +1,106 @@
+# Optional eBPF observation
+
+**Decision for [WP07](https://github.com/duggytuxy/syswarden/issues/229): defer activation.**
+No kernel and package combination is approved for an attached sensor.
+Keep native collection running. Do not grant capabilities or alter kernel
+settings to satisfy this diagnostic.
+
+The Linux AMD64 [observation package](../../src/core/syswarden-core/observation/assessment_linux_amd64.go)
+is a development component. It has no service, CLI switch, program loader,
+attachment, policy interface or runtime caller. A compatible artifact,
+independent review of its authority and installed measurements are missing.
+
+## Interpret an assessment
+
+`Assess` takes a request and five independent source states. With the default
+request it returns `not_requested` without probing the host. Setting `Inspect`
+requests a one-time read. Every outcome returns `deferred`, including an
+exact match on both checks. Both paths set `ReducedCoverage` because optional
+events are absent.
+
+| Check | What the result means |
+| --- | --- |
+| Calling thread | Compare the effective and permitted sets with exactly `CAP_BPF` and `CAP_PERFMON`. Require an empty inheritable set. Extra permissions take precedence over missing ones. A failed capability read stays unavailable. |
+| Kernel metadata | Read only `/sys/kernel/btf/vmlinux` through a verified sysfs descriptor. Reject link traversal and mount crossings below it. An inaccessible path or missing safe open support stays unavailable. |
+| Reference | Compare SHA-256 with an independently reviewed value for the intended build. A zero reference means unpinned. Never learn a trusted reference from the bytes being assessed. |
+
+The pair is a proposed tracing profile based on the
+[Linux capability definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/capability.h).
+A snapshot describes one thread at one instant. It cannot certify the
+eventual loader, namespace, system policy or verifier result.
+
+The [metadata reader](../../src/core/syswarden-core/observation/btf_linux_amd64.go)
+uses 32 KiB chunks and accepts at most 16 MiB, with one extra byte to
+detect overflow. It checks a narrow subset of the
+[BTF format](https://docs.kernel.org/bpf/btf.html) and
+[header definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/btf.h).
+It recognizes little-endian v1 headers of 24 or 32 bytes, contiguous sections
+and null delimiters around the string table. Unknown layouts, truncation,
+trailing bytes and read errors prevent a match. A match establishes byte
+equality to the supplied reference only. Type semantics, relocations and
+attach points still need verification against a specific program.
+
+## Keep native evidence independent
+
+The caller supplies separate states for logs, audit, filesystem notifications,
+[reconciliation](INTEGRITY_RECONCILIATION.md) and nftables evidence.
+`Native.Incomplete()` stays true if any source is unknown, degraded or
+unavailable. Unrecognized states become unknown. The diagnostic neither
+collects these inputs nor upgrades them on a match. Preserve each gap in
+downstream reports even if every other source is available.
+
+The [synthetic FIFO](../../src/core/syswarden-core/observation/buffer_linux_amd64.go)
+accepts a sequence number starting at one and a category only. It retains
+256 pending samples and drains at most 32 per call. Callers must bound the
+number of streams, retained batches and inspection frequency.
+
+- A full queue rejects the new sample and advances the valid sequence.
+  A duplicate, backward sequence or unknown category increments `Invalid`
+  without moving the sequence.
+- Report missing positions, producer-reported loss and local refusals
+  separately. A producer drop can explain a missing position. Adding
+  those counts would overstate loss.
+- Loss, invalid input and saturation keep `Degraded` set for that stream.
+  Closing clears pending samples, accounts for discards and freezes counters.
+  A closed stream cannot provide current coverage.
+
+## Measurements and limits
+
+One native Linux AMD64 development run used Go 1.26.12, two Go workers
+and ten 250 ms benchmark samples per mode. The table gives medians.
+The metadata run read the local kernel BTF without an enrolled reference.
+
+| Operation | Time per operation | Heap bytes per operation |
+| --- | ---: | ---: |
+| Default assessment | 24.2 ns | 0 |
+| Opt-in metadata assessment | 4.24 ms | 32,901 |
+| Offer 32 synthetic samples and drain once | 281 ns | 512 |
+
+Run from the repository root as an ordinary user. A skipped metadata
+benchmark means the measurement is unavailable.
+
+```sh
+pkg=./src/core/syswarden-core/observation
+GOMAXPROCS=2 go test -p=1 -count=1 -race "$pkg"
+GOMAXPROCS=2 go test -p=1 -run '^$' -bench '^Benchmark(DisabledAssessment|MetadataAssessment|SyntheticQueue)$' \
+  -count=10 -benchtime=250ms -benchmem "$pkg"
+```
+
+An isolated VM exercised an unprivileged process without sysfs, an
+unprivileged process with read-only sysfs and a process with excess
+capabilities. Check an independent file creation notification before and
+after each run and compare thread capabilities. With metadata accessible,
+exercise a lab comparison digest, a missing reference and a changed digest.
+Each run preserved the watch and capabilities. Of 10,000 sequential offers
+without draining, 256 arrived in order and 9,744 were refused. Three
+separately reported producer drops left the sequence gap count at zero.
+
+These measurements cover the diagnostic and a userspace model only.
+Before revisiting activation, bind a reviewed artifact to each claimed
+kernel and package profile in the [support matrix](SCOPE_AND_AUTHORITY.md).
+Verify restricted and unsupported hosts, denied loads, real event loss,
+detach, removal and reboot. Compare latency, CPU, memory and native source
+continuity with and without the sensor under the same workload. Verify that
+neither the program nor its loader can change policy. Record failures and
+excluded cells explicitly under the [validation plan](VALIDATION_PLAN.md).
+No installed performance or release acceptance follows from this evaluation.

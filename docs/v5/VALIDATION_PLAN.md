@@ -154,6 +154,10 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   segment boundaries and stable membership across out-of-order claims.
   Check missing inputs, contrary assessments, clock skew and resource limits.
   Record cross-consumer agreement and end-to-end source coverage separately.
+- [Optional observation](OPTIONAL_OBSERVATION.md) stays inactive by default.
+  Verify missing metadata, restricted and excess capabilities, independent
+  native gaps, queue loss and closure. Record installed load, failure,
+  removal, policy isolation and runtime costs separately before activation.
 - [File integrity reconciliation](INTEGRITY_RECONCILIATION.md) requires a
   full startup comparison, independent deadlines, visible gaps, bounded
   notification processing and explicit handling of absent or unreadable
