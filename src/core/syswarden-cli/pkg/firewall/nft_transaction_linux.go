@@ -55,8 +55,9 @@ type nftCommandRunner interface {
 }
 
 type execNFTCommandRunner struct {
-	path     string
-	identity nftExecutableIdentity
+	outputLimit int // Optional tighter cap for read-only observations.
+	path        string
+	identity    nftExecutableIdentity
 }
 
 type nftExecutableIdentity struct {
@@ -216,6 +217,10 @@ func (runner execNFTCommandRunner) Run(ctx context.Context, stdin []byte, args .
 		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-j", "list", "tables")
 	case len(args) == 3 && args[0] == "-j" && args[1] == "list" && args[2] == "ruleset":
 		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-j", "list", "ruleset")
+	case slices.Equal(args, []string{"-jt", "list", "table", "inet", "syswarden"}):
+		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-jt", "list", "table", "inet", "syswarden")
+	case slices.Equal(args, []string{"-jt", "list", "table", "netdev", "syswarden_hw_drop"}):
+		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-jt", "list", "table", "netdev", "syswarden_hw_drop")
 	case slices.Equal(args, []string{"-ta", "list", "table", "inet", "syswarden"}):
 		cmd = exec.CommandContext(ctx, "/proc/self/fd/3", "-ta", "list", "table", "inet", "syswarden")
 	case slices.Equal(args, []string{"-ta", "list", "table", "netdev", "syswarden_hw_drop"}):
@@ -271,7 +276,14 @@ func (runner execNFTCommandRunner) Run(ctx context.Context, stdin []byte, args .
 	}
 	cmd.Env = fixedLinuxWrapperCommandEnvironment()
 	cmd.WaitDelay = nftCommandProcessWait
-	output := &boundedNFTCommandOutput{limit: nftCommandOutputLimit}
+	limit := nftCommandOutputLimit
+	if runner.outputLimit < 0 {
+		return nil, fmt.Errorf("invalid nft reader limit")
+	}
+	if runner.outputLimit > 0 {
+		limit = min(limit, runner.outputLimit)
+	}
+	output := &boundedNFTCommandOutput{limit: limit}
 	cmd.Stdout = output
 	cmd.Stderr = output
 	executableFile, identity, identityErr := pinNFTExecutable(runner.path)
@@ -290,7 +302,7 @@ func (runner execNFTCommandRunner) Run(ctx context.Context, stdin []byte, args .
 	err := cmd.Run()
 	content := append([]byte(nil), output.content.Bytes()...)
 	if output.exceeded {
-		return content, fmt.Errorf("nft command output exceeds %d bytes", nftCommandOutputLimit)
+		return content, fmt.Errorf("nft command output exceeds %d bytes", limit)
 	}
 	if ctx.Err() != nil {
 		return content, fmt.Errorf("nft command context ended: %w", ctx.Err())

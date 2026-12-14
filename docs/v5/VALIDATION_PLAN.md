@@ -158,6 +158,13 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   Verify missing metadata, restricted and excess capabilities, independent
   native gaps, queue loss and closure. Record installed load, failure,
   removal, policy isolation and runtime costs separately before activation.
+- [Enforcement observations](ENFORCEMENT_HEALTH.md) require a fresh,
+  coherent read of both dynamic rule paths. Replay the common vectors
+  across the audit, terminal and fleet views. Check missing and changed
+  rules after success, unreadable state, unsupported output, clock skew,
+  membership changes, delayed reads and recovery. Independently validate
+  installed packet paths, unrelated rules, reload, reboot and reviewed
+  repair before making claims about effective protection.
 - [Alert review](ALERT_REVIEW.md) requires stable keyboard selection and
   visible overflow under pressure, explicit receipt time and withheld raw
   fields. Verify peer scope, revocation and incomplete pages separately.

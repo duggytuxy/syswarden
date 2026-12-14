@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [read-only firewall structure checks](ENFORCEMENT_HEALTH.md)
+  to local audit (#451) and interactive alerts (#255). A bounded receipt
+  (#224) keeps stale or unavailable readings distinct from structural
+  matches. The investigation view (#234) and fleet projection (#315)
+  check independent time and selection inputs. Remote delivery, packet
+  outcomes and automatic repair are outside this change.
 - Added [interactive alert review](ALERT_NAVIGATION.md) with bounded pause,
   selection and loss counts (#255). Added an inactive [fleet projection](FLEET_ALERT_VIEW.md)
   (#315), isolated [historical event staging and evidence checks](ALERT_REVIEW.md)

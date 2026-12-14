@@ -204,6 +204,10 @@ The [WP08 to WP12 investigation path](RESPONSE_INVESTIGATION.md) connects
 signed previews, historical receipts, offline evidence, scoped peer reads
 and a read-only terminal model.
 
+Use the [native structure diagnostic](ENFORCEMENT_HEALTH.md) to distinguish
+live nftables observations from service status, event history and the last
+backend operation.
+
 For the [alert review workflow](ALERT_REVIEW.md), start with
 [local navigation](ALERT_NAVIGATION.md) and the [fleet projection](FLEET_ALERT_VIEW.md).
 The [signature inventory](SIGNATURE_INVENTORY.md) identifies checks that

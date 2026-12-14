@@ -180,25 +180,18 @@ func RunAudit() {
 		info("Manual ASN Routing Defense (Skipped by user).")
 	}
 
-	out, err := exec.Command("nft", "list", "table", "netdev", "syswarden_hw_drop").Output() // #nosec
-	if err == nil && len(out) > 0 {
-		pass("Nftables Layer 2 Hardware Acceleration (netdev syswarden_hw_drop) is ACTIVE.")
-	} else {
-		fail("Nftables Layer 2 Hardware Acceleration is MISSING or failed to load.")
-	}
-
 	_, errDocker := exec.LookPath("docker")
 	if errDocker == nil && isServiceActive("docker") {
 		out, err := exec.Command("nft", "list", "chain", "inet", "syswarden", "docker_protect").Output() // #nosec
 		if err == nil {
-			pass("Docker Integration: Nftables 'docker_protect' chain is actively shielding containers.")
+			pass("Docker Integration: the docker_protect chain was readable. Forwarding behavior remains unverified.")
 			if strings.Contains(string(out), "established,related accept") {
-				pass("Docker Stateful Bypass VERIFIED: Return routing is prioritized.")
+				info("Docker: observed an established/related accept expression. Rule order and packet paths remain unverified.")
 			} else {
-				fail("Docker Stateful Bypass FAILED: Return routing is missing.")
+				warn("Docker: the expected established/related accept text was not observed.")
 			}
 		} else {
-			warn("Docker Integration: Nftables 'docker_protect' chain is missing.")
+			warn("Docker Integration: unable to read the docker_protect chain.")
 		}
 	} else {
 		info("Docker engine not detected or offline (Skipped container routing audit).")

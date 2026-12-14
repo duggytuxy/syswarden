@@ -114,6 +114,19 @@ disabled traffic including DNS, retry, startup, refresh, upgrade and removal.
 Record the actual data classes, destination and consent for every observed
 exchange. Unmapped traffic blocks a no-egress claim.
 
+## Time and authority of firewall observations
+
+[Native structure](ENFORCEMENT_HEALTH.md) has its own clock and evidence
+scope. A successful service check, order of log arrival or administrative
+file cannot renew a sample. Check the existing lock, kernel generation,
+namespace and boot around bounded reads. An incomplete read withholds both
+layers. Verified absence and unreadability have different meanings.
+
+Authenticate selection, origin, receipt bytes and the acquisition window
+before presenting remote state. Reassess on a new view or permission change.
+A fast remote clock cannot extend the independent acquisition limit. A
+structural match cannot authorize intervention or verify a packet outcome.
+
 ## Historical and live alert reads
 
 Treat source strings as untrusted display input. The [interactive viewer](ALERT_NAVIGATION.md)

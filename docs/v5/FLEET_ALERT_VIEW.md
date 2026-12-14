@@ -50,6 +50,15 @@ payload or evidence reference value. Historical v4 action labels cannot supply
 a layer, severity, policy verdict or enforcement outcome. No reference is
 resolved. Digest equality establishes byte identity only.
 
+## Current structure is a separate read
+
+Use [ProjectTopology](../../src/core/syswarden-core/alertview/topology.go)
+for a newly assessed selection. Bind every ordered slot to its authorized
+node identity, digest and independent acquisition window. Retain missing
+members as unknown. Do not copy current status to an earlier event or use
+event labels to reconstruct a lost observation. See the [clock and evidence
+contract](ENFORCEMENT_HEALTH.md#receipt-and-clock-contract).
+
 ## Verification and limits
 
 [Component tests](../../src/core/syswarden-core/alertview/projection_test.go)

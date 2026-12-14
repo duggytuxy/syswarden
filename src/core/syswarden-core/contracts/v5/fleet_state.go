@@ -76,6 +76,11 @@ func (v FleetStateView) Group() string              { return v.group }
 func (v FleetStateView) BunkerWebRelevance() string { return v.relevance }
 func (v FleetStateView) Entries() []FleetStateEntry { return slices.Clone(v.entries) }
 func (v FleetStateView) Manifest() []byte           { return slices.Clone(v.manifest) }
+
+// AssessedAt binds a consumer to the assessment clock used to construct all
+// three inventories. Rebuild the selection for a new assessment instant.
+func (v FleetStateView) AssessedAt() time.Time { return v.binding.NodeState.Now }
+
 func (v FleetStateView) Reference(ref string) (RateReference, error) {
 	return fleetStateReference(v.manifest, ref)
 }

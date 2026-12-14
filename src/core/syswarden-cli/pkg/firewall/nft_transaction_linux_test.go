@@ -1749,6 +1749,22 @@ func TestExecNFTRunnerReattestsExecutableAndBoundsOutput_SW2_FWBACKEND_001(t *te
 	if string(output) != "1234" {
 		t.Fatalf("bounded nft output = %q, want 1234", output)
 	}
+	for _, target := range [][]string{{"inet", "syswarden"}, {"netdev", "syswarden_hw_drop"}} {
+		runner := execNFTCommandRunner{path: path, identity: identity, outputLimit: 2}
+		output, err = runner.Run(t.Context(), nil, "-jt", "list", "table", target[0], target[1])
+		if err == nil || string(output) != "12" || !strings.Contains(err.Error(), "output exceeds 2 bytes") {
+			t.Fatal("reader did not enforce tighter limit", err)
+		}
+		runner.outputLimit = 12
+		output, err = runner.Run(t.Context(), nil, "-jt", "list", "table", target[0], target[1])
+		if err == nil || string(output) != "1234" || !strings.Contains(err.Error(), "output exceeds 4 bytes") {
+			t.Fatal("reader expanded global limit", err)
+		}
+		output, err = runner.Run(t.Context(), nil, "-jt", "list", "table", target[0], "other")
+		if err == nil || len(output) != 0 {
+			t.Fatal("unreviewed table reached executable")
+		}
+	}
 }
 
 func TestExecNFTRunnerRejectsExecutableSwapBeforeStart_SW2_FWBACKEND_001(t *testing.T) {
