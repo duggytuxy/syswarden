@@ -26,7 +26,7 @@ SYSWARDEN_REQUIRE_IPV6_KERNEL=1 SYSWARDEN_REQUIRE_FORWARD_KERNEL=1 \
   ./src/core/syswarden-cli/pkg/firewall
 
 GOMAXPROCS=2 go test -count=1 -p=1 -race \
-  -run 'Test(AuditForward|Enforcement|Topology)' \
+  -run 'Test(AuditForward|AuditCallerDeadline|Enforcement|Topology)' \
   ./src/core/syswarden-cli/pkg/firewall ./src/core/syswarden-cli/cmd
 ```
 
@@ -52,6 +52,12 @@ temporary lock. This does not exercise installed binary custody or service
 privileges. The [forwarding tests](../../src/core/syswarden-cli/pkg/firewall/strict_allow_forward_packets_linux_test.go)
 use a private route and synthetic traffic. They do not start a container
 runtime or firewalld.
+
+The [reader tests](../../src/core/syswarden-cli/pkg/firewall/enforcement_deadline_linux_test.go)
+and [audit tests](../../src/core/syswarden-cli/cmd/audit_deadline_linux_test.go)
+use a controlled clock. Check just before the deadline, at the exact
+boundary and after expiry. Delaying the cancellation signal must never
+extend the read budget. Keep the real timeout regression in the test set.
 
 ## Remaining acceptance work
 

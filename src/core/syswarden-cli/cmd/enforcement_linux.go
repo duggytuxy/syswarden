@@ -47,15 +47,22 @@ func observeTopology(parent context.Context, read topologyProbe, now func() time
 	// immediately replaces previous matches with an explicit unknown.
 	started := now()
 	r := unknownTopology(started)
-	if r.CapturedUnixMS == 0 || read == nil || parent.Err() != nil {
+	if r.CapturedUnixMS == 0 || read == nil || parent == nil || parent.Err() != nil {
 		return r
 	}
 	ctx, cancel := context.WithTimeout(parent, topologyTimeout)
 	defer cancel()
+	// The caller can set a shorter deadline than the display budget. Check
+	// the actual deadline separately from the injected receipt clock.
+	deadline, bounded := ctx.Deadline()
+	expired := func() bool { return !bounded || parent.Err() != nil || ctx.Err() != nil || time.Until(deadline) <= 0 }
+	if expired() {
+		return r
+	}
 	generation, input, ingress, err := read(ctx)
 	end := now()
 	if err != nil || generation == 0 || !topologyLayer(input) || !topologyLayer(ingress) ||
-		ctx.Err() != nil || end.UnixMilli() < r.CapturedUnixMS || end.Sub(started) >= topologyTimeout {
+		expired() || end.UnixMilli() < r.CapturedUnixMS || end.Sub(started) >= topologyTimeout {
 		return r
 	}
 	r.Generation, r.Input, r.Ingress = generation, input, ingress
