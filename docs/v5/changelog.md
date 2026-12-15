@@ -4,6 +4,9 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Reject [late firewall observations](NATIVE_ENFORCEMENT.md) even when
+  cancellation has not reached the reader. A timeout invalidates the
+  entire local result, including forwarding and the alert status.
 - Replaced a text search in the Docker audit with a separate
   [forward chain check](FORWARD_OBSERVATION.md) (#376). Added parent
   directory checks for the reader lock (#337), visible idle status changes

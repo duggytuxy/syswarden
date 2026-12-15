@@ -49,7 +49,13 @@ and reads terse JSON only for the two tables above when present. For nft 1.0.9
 a second terse text read corroborates omitted declarations, including ingress
 device bindings, against object handles. The reader caps each command's
 combined output at 1 MiB and sets a 2.5-second context deadline, subject to a
-shorter caller deadline. A command failure, unsupported or malformed inventory,
+shorter caller deadline. The reader and the CLI compare the effective
+deadline with the clock and check the caller directly. A result at or
+after the deadline is unknown even if delivery of cancellation to the
+reader is still pending. Input, ingress and forwarding lose their status
+together, and the portable receipt carries generation zero.
+
+A command failure, unsupported or malformed inventory,
 duplicate identity, overflow or timeout invalidates the entire sample.
 
 The boot, network namespace and nonzero kernel generation must agree before

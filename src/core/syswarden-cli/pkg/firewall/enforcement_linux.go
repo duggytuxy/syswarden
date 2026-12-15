@@ -50,23 +50,37 @@ func newEnforcementRunner(path string) (nftCommandRunner, error) {
 	return pinned, nil
 }
 
-func observeFirewallStructureWith(ctx context.Context, lockPath string, factory func(string) (nftCommandRunner, error), witness func(context.Context) (*nftListReadback, error)) (FirewallStructure, error) {
+// A deadline can pass before the timer delivers cancellation. The caller
+// can also be cancelled before the derived context observes that signal.
+func enforcementExpired(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return true
+	}
+	deadline, bounded := ctx.Deadline()
+	return bounded && time.Until(deadline) <= 0
+}
+
+func observeFirewallStructureWith(parent context.Context, lockPath string, factory func(string) (nftCommandRunner, error), witness func(context.Context) (*nftListReadback, error)) (FirewallStructure, error) {
 	unavailable := func() (FirewallStructure, error) {
 		return FirewallStructure{Input: enforcementUnknown, Ingress: enforcementUnknown, Forward: enforcementUnknown}, errEnforcementUnavailable
 	}
-	if ctx == nil || ctx.Err() != nil || factory == nil || witness == nil {
+	if enforcementExpired(parent) || factory == nil || witness == nil {
 		return unavailable()
 	}
-	ctx, cancel := context.WithTimeout(ctx, enforcementTimeout)
+	ctx, cancel := context.WithTimeout(parent, enforcementTimeout)
 	defer cancel()
+	expired := func() bool { return parent.Err() != nil || enforcementExpired(ctx) }
 
 	lock, err := openEnforcementLock(lockPath)
 	if err != nil {
 		return unavailable()
 	}
 	defer lock.close()
+	if expired() {
+		return unavailable()
+	}
 	runner, err := factory("/usr/sbin/nft")
-	if err != nil || runner == nil || ctx.Err() != nil {
+	if err != nil || runner == nil || expired() {
 		return unavailable()
 	}
 
@@ -74,35 +88,35 @@ func observeFirewallStructureWith(ctx context.Context, lockPath string, factory 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	before, err := witness(ctx)
-	if err != nil || before == nil || before.Generation == 0 || before.Epoch.BootID == "" || before.Epoch.Inode == 0 {
+	if err != nil || before == nil || before.Generation == 0 || before.Epoch.BootID == "" || before.Epoch.Inode == 0 || expired() {
 		return unavailable()
 	}
 	captured := *before
 	inventory, err := readEnforcementInventory(ctx, runner)
-	if err != nil {
+	if err != nil || expired() {
 		return unavailable()
 	}
 	input, err := inventory.layer(ctx, runner, nftTableTarget{"inet", "syswarden"}, "stateful_protect")
-	if err != nil {
+	if err != nil || expired() {
 		return unavailable()
 	}
 	ingress, err := inventory.layer(ctx, runner, nftTableTarget{"netdev", "syswarden_hw_drop"}, "ingress_frontline")
-	if err != nil {
+	if err != nil || expired() {
 		return unavailable()
 	}
 	after, err := witness(ctx)
-	if err != nil || after == nil || *after != captured || !lock.valid() || ctx.Err() != nil {
+	if err != nil || after == nil || *after != captured || !lock.valid() || expired() {
 		return unavailable()
 	}
 	return FirewallStructure{Generation: captured.Generation, Input: input.path, Ingress: ingress.path, Forward: input.forward}, nil
 }
 
 func readEnforcement(ctx context.Context, runner nftCommandRunner, args ...string) ([]byte, error) {
-	if ctx.Err() != nil {
+	if enforcementExpired(ctx) {
 		return nil, errEnforcementUnavailable
 	}
 	data, err := runner.Run(ctx, nil, args...)
-	if err != nil || ctx.Err() != nil || len(data) == 0 || len(data) > enforcementReadLimit || !utf8.Valid(data) {
+	if err != nil || enforcementExpired(ctx) || len(data) == 0 || len(data) > enforcementReadLimit || !utf8.Valid(data) {
 		return nil, errEnforcementUnavailable
 	}
 	return data, nil
