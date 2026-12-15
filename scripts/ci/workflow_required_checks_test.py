@@ -11,9 +11,10 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPOSITORY / ".github" / "workflows"
+PLUMBER_VERSION = "v0.7.38"
 PLUMBER_ACTION = (
-    "getplumber/plumber@f4a17c9125bcd3e401eb2400e025e53844c1e80f"
-    " # v0.7.28"
+    "getplumber/plumber@5af465042dd0f62daaecc670b7cae4c32100179e"
+    f" # {PLUMBER_VERSION}"
 )
 OFFICIAL_LOGO_SHA256 = (
     "34a8363b4d4c2f0c5afaee64b379a7a0a39a4a6179ee9277ae8f71f1258f4db4"
@@ -119,7 +120,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
         self.assertNotIn("id-token: write", analysis)
         self.assertNotIn("security-events: write", analysis)
         self.assertIn(f"        uses: {PLUMBER_ACTION}\n", analysis)
-        self.assertIn("          version: v0.7.9\n", analysis)
+        self.assertIn(f"          version: {PLUMBER_VERSION}\n", analysis)
         self.assertIn("          verify-attestation: true\n", analysis)
         self.assertIn("      actions: read\n", analysis)
         self.assertIn("          min-points: 100\n", analysis)
@@ -139,7 +140,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
         self.assertIn("      id-token: write\n", publication)
         self.assertIn("      security-events: write\n", publication)
         self.assertIn(f"        uses: {PLUMBER_ACTION}\n", publication)
-        self.assertIn("          version: v0.7.9\n", publication)
+        self.assertIn(f"          version: {PLUMBER_VERSION}\n", publication)
         self.assertIn("          verify-attestation: true\n", publication)
         self.assertIn("      actions: read\n", publication)
         self.assertIn("          min-points: 100\n", publication)
@@ -151,7 +152,7 @@ class RequiredCheckWorkflowTests(unittest.TestCase):
 
     def test_plumber_action_and_score_gate_have_no_weaker_path(self) -> None:
         self.assertEqual(self.compliance.count(f"uses: {PLUMBER_ACTION}"), 2)
-        self.assertEqual(self.compliance.count("          version: v0.7.9\n"), 2)
+        self.assertEqual(self.compliance.count(f"          version: {PLUMBER_VERSION}\n"), 2)
         self.assertEqual(self.compliance.count("          min-points: 100\n"), 2)
         self.assertEqual(self.compliance.count("          fail-warnings: true\n"), 2)
         self.assertEqual(self.compliance.count("          score-push: false\n"), 1)

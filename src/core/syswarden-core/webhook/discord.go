@@ -5,11 +5,11 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -163,11 +163,11 @@ var (
 		if upper <= 0 {
 			return 0
 		}
-		var random [8]byte
-		if _, err := cryptorand.Read(random[:]); err != nil {
+		jitter, err := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(upper)))
+		if err != nil {
 			return 0
 		}
-		return time.Duration(binary.LittleEndian.Uint64(random[:]) % uint64(upper))
+		return time.Duration(jitter.Int64())
 	}
 )
 

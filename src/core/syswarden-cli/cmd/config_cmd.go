@@ -13,6 +13,7 @@ import (
 	"syswarden-cli/config"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 var configCmd = &cobra.Command{
@@ -157,7 +158,43 @@ var configEditorRoot = "/etc/syswarden/config"
 const threatListSelectionHelp = `In [network.blocklists], set selector_version = 2 and list_choice in the same TOML file: "1" Standard Data-Shield, "2" Custom feeds, "3" No lists.`
 
 var launchConfigEditor = func(editor, targetPath string, stdin io.Reader, stdout, stderr io.Writer) error {
-	execCmd := exec.Command(editor, targetPath) // #nosec G204 -- editor is explicitly selected by the local operator
+	path, err := exec.LookPath(editor)
+	if err != nil {
+		return fmt.Errorf("resolve configuration editor: %w", err)
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("configuration editor requires an absolute executable path: %w", exec.ErrDot)
+	}
+	target, err := filepath.Abs(targetPath)
+	if err != nil {
+		return fmt.Errorf("resolve private working copy: %w", err)
+	}
+
+	// Follow editor alternatives once and execute the same file we checked.
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open configuration editor: %w", err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	if file == nil {
+		_ = unix.Close(fd)
+		return fmt.Errorf("cannot retain configuration editor descriptor")
+	}
+	defer file.Close()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return fmt.Errorf("inspect configuration editor: %w", err)
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0111 == 0 || stat.Mode&07022 != 0 ||
+		(stat.Uid != 0 && int64(stat.Uid) != int64(os.Geteuid())) {
+		return fmt.Errorf("configuration editor must be a regular executable owned by root or the operator without special bits or group or other write access")
+	}
+
+	// Keep argv[0] for multicall editors such as BusyBox vi. The private
+	// filename is a single absolute argument even with a relative TMPDIR.
+	execCmd := exec.Command("/proc/self/fd/3")
+	execCmd.ExtraFiles = []*os.File{file}
+	execCmd.Args = []string{editor, target}
 	execCmd.Stdin = stdin
 	execCmd.Stdout = stdout
 	execCmd.Stderr = stderr

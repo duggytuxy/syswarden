@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -283,6 +284,19 @@ func TestWebhookTransportFailureDoesNotLogCredential_SW_INT_001(t *testing.T) {
 	if !strings.Contains(logs.String(), "provider=discord state=degraded") ||
 		!strings.Contains(logs.String(), "reason=transport_ambiguous") {
 		t.Fatalf("transport failure was not logged: %q", logs.String())
+	}
+}
+
+func TestWebhookJitterBounds(t *testing.T) {
+	for _, upper := range []time.Duration{-time.Second, 0} {
+		if got := webhookJitter(upper); got != 0 {
+			t.Fatalf("webhookJitter(%v) = %v, want zero", upper, got)
+		}
+	}
+	for _, upper := range []time.Duration{time.Nanosecond, webhookBaseRetryDelay / webhookRetryJitterDivisor, math.MaxInt64} {
+		if got := webhookJitter(upper); got < 0 || got >= upper {
+			t.Fatalf("webhookJitter(%v) = %v, want a value in [0, %v)", upper, got, upper)
+		}
 	}
 }
 
