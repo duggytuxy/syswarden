@@ -15,6 +15,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Limit concurrent fixture trees even on large runners. Use only at the
+// start of independent top-level tests. Subtests stay ordered and the last
+// cleanup releases the slot after the journal, peers and temporary root.
+var sshFixtureSlots = make(chan struct{}, 2)
+
+func parallelSSHFixture(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	sshFixtureSlots <- struct{}{}
+	t.Cleanup(func() { <-sshFixtureSlots })
+}
+
 func transactionFixture(t *testing.T) (*inventoryFixture, migrationPlan, sshTransactionDependencies) {
 	t.Helper()
 	f := planFixture(t, includeDropIns+"PasswordAuthentication no\n")

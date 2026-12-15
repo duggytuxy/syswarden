@@ -67,6 +67,7 @@ func TestSSHRestoredAccessAdaptersRefuseUnapprovedRecoveryBeforeOpen(t *testing.
 }
 
 func TestSSHRestoredAccessAdaptersSuppressDeliveryAfterCloseFailure(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, operation := range []string{"prepare", "issue", "record", "inspect"} {
 		for _, failure := range []string{"error", "cancel"} {
 			t.Run(operation+"/"+failure, func(t *testing.T) {

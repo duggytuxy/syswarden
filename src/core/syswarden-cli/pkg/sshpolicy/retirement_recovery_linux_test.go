@@ -67,6 +67,7 @@ func retirementRecoveryInspectFixture(t *testing.T, x *restoredAccessFixtureStat
 }
 
 func TestSSHRetirementRecoveryPreservesHistoryAtEveryMove(t *testing.T) {
+	parallelSSHFixture(t)
 	for phase := 0; phase <= 2; phase++ {
 		t.Run(fmt.Sprint(phase), func(t *testing.T) {
 			x, accepted, selected := retirementRecoveryFixture(t, phase)
@@ -121,6 +122,7 @@ func TestSSHRetirementRecoveryPreservesHistoryAtEveryMove(t *testing.T) {
 }
 
 func TestSSHRetirementRecoveryRefusesChangedOrAmbiguousCustody(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"wrong-selector", "wrong-approval", "changed-build", "configuration", "intent-replaced", "unknown-entry", "record-replaced", "symlink", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			x, accepted, selected := retirementRecoveryFixture(t, 1)
@@ -193,6 +195,7 @@ func TestSSHRetirementRecoveryAbsenceAndOldSchema(t *testing.T) {
 }
 
 func TestSSHRetirementRecoveryInterruptedBoundaryRequiresCurrentReview(t *testing.T) {
+	parallelSSHFixture(t)
 	for failure := 1; failure <= 6; failure++ {
 		t.Run(fmt.Sprintf("sync-%d", failure), func(t *testing.T) {
 			x, accepted, selected := retirementRecoveryFixture(t, 0)
@@ -235,6 +238,7 @@ func TestSSHRetirementRecoveryInterruptedBoundaryRequiresCurrentReview(t *testin
 }
 
 func TestSSHRetirementRecoveryPinsObservedCompletionInode(t *testing.T) {
+	parallelSSHFixture(t)
 	x, accepted, selected := retirementRecoveryFixture(t, 2)
 	s, err := openSSHRetirementRecovery(x.f.root, os.Geteuid(), selected)
 	if err != nil {

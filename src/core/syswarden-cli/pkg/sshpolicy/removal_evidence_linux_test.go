@@ -53,6 +53,7 @@ func acceptedSSHRemovalFixture(t *testing.T) (*inventoryFixture, sshRestoredReti
 }
 
 func TestSSHRemovalRelocationPreservesAllOriginalInodesAndOperatorFiles(t *testing.T) {
+	parallelSSHFixture(t)
 	f, record := acceptedSSHRemovalFixture(t)
 	for _, name := range []string{IntentPath, sshAccessAuthorityPath, sshRestoredAccessAuthorityPath} {
 		f.write(name, "administrator provisioned public declaration\n")
@@ -113,6 +114,7 @@ func TestSSHRemovalRelocationPreservesAllOriginalInodesAndOperatorFiles(t *testi
 }
 
 func TestSSHRemovalRelocationResumesEveryRenameBoundary(t *testing.T) {
+	parallelSSHFixture(t)
 	for boundary := 1; boundary <= 6; boundary++ {
 		t.Run(strconv.Itoa(boundary), func(t *testing.T) {
 			f, record := acceptedSSHRemovalFixture(t)
@@ -148,6 +150,7 @@ func TestSSHRemovalRelocationResumesEveryRenameBoundary(t *testing.T) {
 }
 
 func TestSSHRemovalRefusesAmbiguityAndChangedEvidenceBeforeMoves(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"active-journal", "missing-completion", "changed-history", "extra-history", "include-backup", "capsule-collision", "orphan-candidate", "guard", "file-only"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, record := acceptedSSHRemovalFixture(t)
@@ -194,6 +197,7 @@ func TestSSHRemovalRefusesAmbiguityAndChangedEvidenceBeforeMoves(t *testing.T) {
 }
 
 func TestSSHRemovalCompletedCapsuleRejectsTamperingAndReplacement(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"changed-file", "same-bytes-new-inode", "extra-file", "lost-intent", "changed-completion", "capsule-inode"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, record := acceptedSSHRemovalFixture(t)
@@ -345,6 +349,7 @@ func TestSSHRemovalRecordBindsOwnerAndBothOriginalReceipts(t *testing.T) {
 }
 
 func TestSSHRemovalStopsIfAdministratorIncludeReachesPrivateEvidence(t *testing.T) {
+	parallelSSHFixture(t)
 	f, _ := acceptedSSHRemovalFixture(t)
 	original, err := os.ReadFile(f.path(MainPath))
 	if err != nil {

@@ -41,6 +41,7 @@ func TestSSHRestorationResynchronizationBoundsRuntimeInspection(t *testing.T) {
 }
 
 func TestSSHRestorationResynchronizationRefusesLateChanges(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"runtime", "configuration", "issuance", "authority", "build"} {
 		t.Run(scenario, func(t *testing.T) {
 			x, s, image, _ := restorationIssuedResumeFixture(t)

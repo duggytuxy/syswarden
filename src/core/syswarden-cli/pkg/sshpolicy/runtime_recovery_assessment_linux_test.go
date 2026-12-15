@@ -111,6 +111,7 @@ func TestSSHRecoveryAssessmentPreservesUncertaintyAndHistory(t *testing.T) {
 }
 
 func TestSSHRecoveryAssessmentRefusesIncompleteOrChangedHistory(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"missing-reload", "missing-intent", "missing-inverse", "extra", "original-replaced", "changed-main", "active-drop-in", "changed-retained", "selection", "wrong-plan", "wrong-recovery", "wrong-parser", "poisoned", "retained", "nil-journal", "reload-schema", "reload-target", "reload-restored", "reload-recovery", "reload-extra", "reload-duplicate", "reload-case", "reload-whitespace", "reload-null", "intent-extra", "intent-duplicate", "intent-null", "reload-symlink", "reload-directory", "reload-hard-link", "reload-fifo"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, plan, deps, journal, approved := recoveryAssessmentFixture(t, false)
@@ -234,6 +235,7 @@ func TestSSHRecoveryAssessmentRefusesIncompleteOrChangedHistory(t *testing.T) {
 }
 
 func TestSSHRecoveryAssessmentRejectsObservationDrift(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"same-byte-reload", "original-record", "phase", "main", "retained", "selection", "owner", "extra", "parser", "cancel", "observer-error", "false-proof", "manager-proof"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, plan, deps, journal, approved := recoveryAssessmentFixture(t, false)
@@ -297,6 +299,7 @@ func TestSSHRecoveryAssessmentRejectsObservationDrift(t *testing.T) {
 }
 
 func TestSSHRecoveryAssessmentSessionAndInputBoundaries(t *testing.T) {
+	parallelSSHFixture(t)
 	good := strings.Repeat("a", 64)
 	for _, scenario := range []string{"nil-context", "cancelled", "bad-plan", "bad-recovery", "nil-opener", "nil-observer"} {
 		t.Run(scenario, func(t *testing.T) {

@@ -61,6 +61,7 @@ func acceptedRuntimeRetirementFixture(t *testing.T) (*restoredAccessFixtureState
 }
 
 func TestSSHRuntimeAcceptedRetirementRequiresCompleteBoundHistory(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"valid", "wrong-signing-key", "changed-history", "changed-consumption", "wrong-purpose", "missing-acceptance", "extra-file-only-phase", "expired-acceptance"} {
 		t.Run(scenario, func(t *testing.T) {
 			x, terminal := acceptedRuntimeRetirementFixture(t)

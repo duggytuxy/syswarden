@@ -12,6 +12,7 @@ import (
 )
 
 func TestSSHRestorationGenerationRejectsMalformedHistoricalExchange(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"issuance-json", "issuance-domain", "issuance-plan", "request-observation", "receipt-image", "receipt-payload", "terminal-history", "terminal-key"} {
 		t.Run(scenario, func(t *testing.T) {
 			occupied := "issuance"

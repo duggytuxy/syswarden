@@ -157,6 +157,10 @@ func TestSSHControllerSeparateProcess(t *testing.T) {
 	// #nosec G204 -- executes this test binary with fixed helper flags and only synthetic input.
 	child := exec.CommandContext(ctx, executable, "-test.run=^TestSSHControllerProcessHelper$")
 	child.Env = []string{"SYSWARDEN_TEST_ACCESS_CONTROLLER_CHILD=1", "GOMAXPROCS=2"}
+	if testing.CoverMode() != "" {
+		// Keep Go coverage diagnostics out of the exact child stderr contract.
+		child.Env = append(child.Env, "GOCOVERDIR="+t.TempDir())
+	}
 	child.Stdin = bytes.NewReader(input)
 	var output, stderr bytes.Buffer
 	child.Stdout = &output
