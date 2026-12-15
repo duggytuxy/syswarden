@@ -37,12 +37,18 @@ A `mismatch` denotes a present table whose required structure differs.
 Optional VPN, detection, country, ASN and hardening modules are not prerequisites
 for these checks. A match does not attest optional layers, selected policy
 mode, exact device coverage, administrator rules or container forwarding.
+Read [NFT FORWARD](FORWARD_OBSERVATION.md) separately in the audit. It
+can report a missing or changed chain even when both local paths match.
+The portable JSON and the alert line still cover only input and ingress.
 
 The [alert viewer](ALERT_NAVIGATION.md) takes a separate observation on
 startup, then waits 15 seconds after each read before polling again. It runs
 one read at a time with a three-second caller budget and a 2.5-second reader
-deadline. The display suppresses duplicate text and retains only one status.
-A failed read replaces a previous match. Review pause freezes event navigation
+deadline. A watchdog hides the old result at timeout and discards late
+replies. The viewer shows the UTC start time, a session change count and,
+where space permits, the previous state. Repeated matches advance the
+timestamp without increasing the count. After 30 seconds the sample expires
+even on an idle stream. A failed read replaces a previous match. Review pause freezes event navigation
 only. A refresh never advances a source's last receipt or inserts a synthetic
 event. Redirected output and the incomplete-removal fallback keep their
 existing stream format. Use `audit` for a one-time report.
@@ -61,8 +67,8 @@ kernel state. This observer offers no repair command and performs no recovery.
 After a separately approved repair, inspect the native structure again. Check
 actual traffic, administrator access, unrelated services and expiration of
 temporary entries. Repeat after reload and reboot before treating recovery as
-complete. These steps describe outstanding validation, not a passed native
-campaign.
+complete. The [isolated replay checks](FILTER_RECOVERY.md) cover fixture
+loss and packet behavior. Installed validation remains open.
 
 ## Receipt and clock contract
 

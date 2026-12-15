@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "baseline_commit": "371d353e871fedb410b08f0618a1ae6aa2f7fedc",
-  "policy": "The 21 legacy annotations remain tracked debt. Deletions and fully qualified replacements are allowed. New, moved or reintroduced unqualified annotations fail.",
+  "policy": "The 20 legacy annotations remain tracked debt. Deletions and fully qualified replacements are allowed. New, moved or reintroduced unqualified annotations fail.",
   "legacy": [
     {
       "file": "src/core/syswarden-cli/pkg/firewall/firewall_linux.go",
@@ -47,10 +47,6 @@
     {
       "file": "src/core/syswarden-cli/pkg/system/audit_linux.go",
       "source_sha256": "36c90963c4b3c58b7a57596529125c588bf22f1f5e4d747e63b7e146bc56549b"
-    },
-    {
-      "file": "src/core/syswarden-cli/pkg/system/audit_linux.go",
-      "source_sha256": "a45bd30328140ae077f4e5157168743d428c7aedd7ec11446076b12e9af18193"
     },
     {
       "file": "src/core/syswarden-cli/pkg/system/audit_linux.go",

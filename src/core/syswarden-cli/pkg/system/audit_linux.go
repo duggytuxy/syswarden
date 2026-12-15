@@ -182,19 +182,9 @@ func RunAudit() {
 
 	_, errDocker := exec.LookPath("docker")
 	if errDocker == nil && isServiceActive("docker") {
-		out, err := exec.Command("nft", "list", "chain", "inet", "syswarden", "docker_protect").Output() // #nosec
-		if err == nil {
-			pass("Docker Integration: the docker_protect chain was readable. Forwarding behavior remains unverified.")
-			if strings.Contains(string(out), "established,related accept") {
-				info("Docker: observed an established/related accept expression. Rule order and packet paths remain unverified.")
-			} else {
-				warn("Docker: the expected established/related accept text was not observed.")
-			}
-		} else {
-			warn("Docker Integration: unable to read the docker_protect chain.")
-		}
+		info("Docker service is active. See the separate forwarding structure check.")
 	} else {
-		info("Docker engine not detected or offline (Skipped container routing audit).")
+		info("Docker engine not detected or offline. The forwarding check is independent of service state.")
 	}
 
 	// Phase 4

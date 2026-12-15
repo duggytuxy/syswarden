@@ -18,8 +18,25 @@ nor acquisition failure. A failed source can leave a gap even while the other
 one continues.
 
 The [NFT STRUCTURE line](ENFORCEMENT_HEALTH.md) reports a separate
-read-only check of the local kernel. It updates during pause and details.
-A new structural result does not move the selection, change the stream
+read-only check of the local kernel. It updates on a quiet stream, during
+pause and in details. For example, a failed check followed by a fresh match
+can leave this line on a narrow display.
+
+```text
+NFT STRUCTURE: matched 12:34:56Z #2 was unknown
+```
+
+The UTC time marks the start of the latest check. The count starts at
+`#0` and tracks changes to the status or either layer in this session.
+The example shows two changes even if the screen drew only once. Repeating
+the same result advances the time alone. The count stops at `#999+`.
+Wider displays show the layers in input/ingress order. `layers changed`
+means the layer results changed while the overall status stayed the same.
+
+A failed or timed-out check shows `unknown`. An observation becomes `stale`
+after 30 seconds even if a reader stalls. Both states hide the previous
+layers. A clock rollback clears the observation and shows `--:--:--Z`
+until a new check. These changes do not move the selection, advance stream
 counters or establish the outcome of an individual alert. The text stream
 keeps its existing format.
 

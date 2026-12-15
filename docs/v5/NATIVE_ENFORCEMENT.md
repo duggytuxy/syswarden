@@ -37,7 +37,9 @@ a match, including IPv6 references and similarly named operands.
 ## Read boundary
 
 The observer opens the existing private runtime lock read-only and attempts a
-nonblocking shared lock. It checks the file identity again before returning.
+nonblocking shared lock. It opens the parent without following symlinks,
+pins the directory and checks its identity, mode and ownership again with
+the file before returning. Unrelated entries may change during the read.
 A missing, unsafe, replaced or busy lock prevents a result. The reader never
 creates or repairs the lock. It never writes policy, reloads services or
 attempts recovery.
@@ -54,6 +56,11 @@ The boot, network namespace and nonzero kernel generation must agree before
 and after the reads. A concurrent change even in another table can invalidate
 the sample. The returned values exclude raw commands, tool diagnostics, object
 handles, addresses, device names and set contents.
+
+The audit checks [forwarding](FORWARD_OBSERVATION.md) from the same
+terse host table. It needs no additional command or Docker permission.
+A shared acquisition failure invalidates all results. A structural
+difference in one chain can leave a separate chain intact.
 
 ## Limits and verification
 

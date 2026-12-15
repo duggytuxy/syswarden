@@ -168,10 +168,7 @@ func TestIPv6ControlPlaneHistoricalCodeZeroRendering(t *testing.T) {
 func TestIPv6ControlPlaneKernel(t *testing.T) {
 	const helper = "SYSWARDEN_IPV6_KERNEL_HELPER"
 	if os.Getenv(helper) == "1" {
-		current, err := os.Readlink("/proc/self/ns/net")
-		if err != nil || current == os.Getenv("SYSWARDEN_IPV6_PARENT_NETNS") || os.Getenv("SYSWARDEN_IPV6_PARENT_NETNS") == "" || os.Geteuid() != 0 {
-			t.Fatal("refusing kernel test outside its isolated user and network namespaces")
-		}
+		requireKernelIsolation(t, os.Getenv("SYSWARDEN_IPV6_PARENT_NETNS"))
 		runIPv6ControlPlaneKernel(t)
 		return
 	}
@@ -202,11 +199,7 @@ func TestIPv6ControlPlaneKernel(t *testing.T) {
 	}
 	command := exec.CommandContext(ctx, "unshare", "--user", "--map-root-user", "--net", "--", executable, "-test.run=^TestIPv6ControlPlaneKernel$", "-test.v") // #nosec G204 -- the resolved current test executable runs only the fixed helper in new namespaces
 	command.Env = append(os.Environ(), helper+"=1", "SYSWARDEN_IPV6_PARENT_NETNS="+parent)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("isolated kernel regression: %v\n%s", err, output)
-	}
-	t.Log(string(output))
+	requireKernelChild(t, command, kernelRecoveryMark)
 }
 
 func runIPv6ControlPlaneKernel(t *testing.T) {
@@ -281,6 +274,7 @@ func runIPv6ControlPlaneKernel(t *testing.T) {
 			t.Fatalf("case %d retirement behavior changed: baseline=%v, candidate=%v", index, baselineErr, retirementErr)
 		}
 		runIPv6ControlPlaneReloads(t, fixture, source)
+		requireKernelStructure(t, "matched", "matched", "matched")
 		// A modified live extension must fail exact retirement, even if its
 		// private persistent bytes and ownership inputs are still intact.
 		nft("", "add", "rule", "inet", "syswarden", ipv6ControlPlaneChain, "accept")
@@ -291,6 +285,12 @@ func runIPv6ControlPlaneKernel(t *testing.T) {
 		if _, err := inspectNFTCurrentPersistenceRuntime([]byte(source), changed, observations["netdev"], arp, input); err == nil {
 			t.Fatal("modified live extension adopted")
 		}
+		if index == 0 {
+			if fixture.ARP {
+				t.Fatal("replay fixture must contain only input and ingress tables")
+			}
+			runEnforcementRecovery(t, nft, source)
+		}
 		if baselineErr != nil {
 			t.Logf("case %d: IPv6 kernel postcheck and unchanged topology passed; retirement correctly refuses nftables 1.0.9's incomplete ingress observation", index)
 		} else {
@@ -298,7 +298,7 @@ func runIPv6ControlPlaneKernel(t *testing.T) {
 		}
 	}
 	runIPv6ControlPlanePackets(t, nft)
-	fmt.Println("IPv6 control-plane kernel ownership regression passed")
+	t.Log("IPv6 control-plane kernel ownership regression passed")
 }
 
 type ipv6KernelCommandRunner struct{}

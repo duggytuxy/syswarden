@@ -6,10 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"runtime"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -26,7 +23,21 @@ var errEnforcementUnavailable = errors.New("current nftables enforcement could n
 // network namespace. A match is neither a packet verdict nor ownership proof.
 // No earlier sample is reused and no diagnostic output crosses this boundary.
 func ObserveEnforcement(ctx context.Context) (generation uint32, input, ingress string, err error) {
-	return observeEnforcementWith(ctx, nftRuntimeLockPath, newEnforcementRunner, readNFTListGeneration)
+	sample, err := ObserveFirewallStructure(ctx)
+	return sample.Generation, sample.Input, sample.Ingress, err
+}
+
+// FirewallStructure keeps forward routing separate from local dynamic bans.
+// A matched structure makes no assertion about packet outcomes or ownership.
+type FirewallStructure struct {
+	Generation              uint32
+	Input, Ingress, Forward string
+}
+
+// ObserveFirewallStructure examines all three chains from one bounded read.
+// A failed lock or generation check invalidates the entire observation.
+func ObserveFirewallStructure(ctx context.Context) (FirewallStructure, error) {
+	return observeFirewallStructureWith(ctx, nftRuntimeLockPath, newEnforcementRunner, readNFTListGeneration)
 }
 
 func newEnforcementRunner(path string) (nftCommandRunner, error) {
@@ -39,9 +50,9 @@ func newEnforcementRunner(path string) (nftCommandRunner, error) {
 	return pinned, nil
 }
 
-func observeEnforcementWith(ctx context.Context, lockPath string, factory func(string) (nftCommandRunner, error), witness func(context.Context) (*nftListReadback, error)) (uint32, string, string, error) {
-	unavailable := func() (uint32, string, string, error) {
-		return 0, enforcementUnknown, enforcementUnknown, errEnforcementUnavailable
+func observeFirewallStructureWith(ctx context.Context, lockPath string, factory func(string) (nftCommandRunner, error), witness func(context.Context) (*nftListReadback, error)) (FirewallStructure, error) {
+	unavailable := func() (FirewallStructure, error) {
+		return FirewallStructure{Input: enforcementUnknown, Ingress: enforcementUnknown, Forward: enforcementUnknown}, errEnforcementUnavailable
 	}
 	if ctx == nil || ctx.Err() != nil || factory == nil || witness == nil {
 		return unavailable()
@@ -53,7 +64,7 @@ func observeEnforcementWith(ctx context.Context, lockPath string, factory func(s
 	if err != nil {
 		return unavailable()
 	}
-	defer closeNFTReloadLock(lock)
+	defer lock.close()
 	runner, err := factory("/usr/sbin/nft")
 	if err != nil || runner == nil || ctx.Err() != nil {
 		return unavailable()
@@ -80,51 +91,10 @@ func observeEnforcementWith(ctx context.Context, lockPath string, factory func(s
 		return unavailable()
 	}
 	after, err := witness(ctx)
-	if err != nil || after == nil || *after != captured || !sameEnforcementLock(lock) || ctx.Err() != nil {
+	if err != nil || after == nil || *after != captured || !lock.valid() || ctx.Err() != nil {
 		return unavailable()
 	}
-	return captured.Generation, input, ingress, nil
-}
-
-// The writer's lock constructor creates and chmods its file. Readers require
-// the existing private single-link inode and never wait for an active writer.
-func openEnforcementLock(path string) (*os.File, error) {
-	parent, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !parent.IsDir() || parent.Mode().Perm()&0022 != 0 {
-		return nil, errEnforcementUnavailable
-	}
-	owner, ok := parent.Sys().(*syscall.Stat_t)
-	if !ok || int64(owner.Uid) != int64(os.Geteuid()) {
-		return nil, errEnforcementUnavailable
-	}
-	prior, err := os.Lstat(path)
-	if err != nil || prior.Mode() != 0600 {
-		return nil, errEnforcementUnavailable
-	}
-	lock, err := openRootedNFTFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, errEnforcementUnavailable
-	}
-	current, err := lock.Stat()
-	if err != nil || !os.SameFile(prior, current) || !current.Mode().IsRegular() ||
-		syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil || !sameEnforcementLock(lock) {
-		_ = lock.Close()
-		return nil, errEnforcementUnavailable
-	}
-	return lock, nil
-}
-
-func sameEnforcementLock(lock *os.File) bool {
-	info, err := lock.Stat()
-	if err != nil || info.Mode() != 0600 {
-		return false
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Nlink != 1 || int64(stat.Uid) != int64(os.Geteuid()) {
-		return false
-	}
-	path, err := os.Lstat(lock.Name())
-	return err == nil && os.SameFile(info, path)
+	return FirewallStructure{Generation: captured.Generation, Input: input.path, Ingress: ingress.path, Forward: input.forward}, nil
 }
 
 func readEnforcement(ctx context.Context, runner nftCommandRunner, args ...string) ([]byte, error) {
@@ -203,43 +173,54 @@ func readEnforcementInventory(ctx context.Context, runner nftCommandRunner) (enf
 	return result, nil
 }
 
-func (inventory enforcementInventory) layer(ctx context.Context, runner nftCommandRunner, target nftTableTarget, chain string) (string, error) {
+type enforcementLayer struct {
+	path, forward string
+}
+
+func (inventory enforcementInventory) layer(ctx context.Context, runner nftCommandRunner, target nftTableTarget, chain string) (enforcementLayer, error) {
 	listed, present := inventory.tables[target]
 	if !present {
-		return "missing", nil
+		return enforcementLayer{path: "missing", forward: "missing"}, nil
 	}
 	raw, err := readEnforcement(ctx, runner, "-jt", "list", "table", target.family, target.name)
 	if err != nil {
-		return enforcementUnknown, err
+		return enforcementLayer{}, err
 	}
 	if inventory.version == "1.0.9" {
 		raw, err = bindNFT109Table(raw, target, func() ([]byte, error) {
 			return readEnforcement(ctx, runner, "-ta", "list", "table", target.family, target.name)
 		})
 		if err != nil {
-			return enforcementUnknown, errEnforcementUnavailable
+			return enforcementLayer{}, errEnforcementUnavailable
 		}
 	}
 	version, entries, err := enforcementEntries(raw)
 	if err != nil || version != inventory.version || len(entries) == 0 {
-		return enforcementUnknown, errEnforcementUnavailable
+		return enforcementLayer{}, errEnforcementUnavailable
 	}
 	wrapper, _ := entries[0].(map[string]any)
 	table, _ := wrapper["table"].(map[string]any)
 	if len(wrapper) != 1 || table["family"] != target.family || table["name"] != target.name || table["handle"] != listed["handle"] {
-		return enforcementUnknown, errEnforcementUnavailable
+		return enforcementLayer{}, errEnforcementUnavailable
 	}
 	topology, err := parseEnforcementTopology(target, entries[1:])
 	if err != nil {
-		return enforcementUnknown, err
+		return enforcementLayer{}, err
 	}
 	// No unexamined table flags (in particular dormant) or chain attributes.
 	matched, err := topology.matches(target.family, chain, raw)
 	if err != nil {
-		return enforcementUnknown, err
+		return enforcementLayer{}, err
 	}
-	if len(listed) != 3 || len(table) != 3 || !matched {
-		return "mismatch", nil
+	if len(listed) != 3 || len(table) != 3 {
+		return enforcementLayer{path: "mismatch", forward: "mismatch"}, nil
 	}
-	return "matched", nil
+	layer := enforcementLayer{path: "mismatch"}
+	if matched {
+		layer.path = "matched"
+	}
+	if target.family == "inet" {
+		layer.forward = topology.forwardStatus()
+	}
+	return layer, nil
 }

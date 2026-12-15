@@ -101,7 +101,11 @@ func (f *enforcementFixture) check(ctx context.Context, generation uint32, input
 		}
 		return &f.after, nil
 	}
-	got, in, ing, err := observeEnforcementWith(ctx, f.lock, factory, witness)
+	sample, err := observeFirewallStructureWith(ctx, f.lock, factory, witness)
+	got, in, ing := sample.Generation, sample.Input, sample.Ingress
+	if generation == 0 && sample.Forward != "unknown" {
+		f.t.Fatal("failed observation exposed forward state")
+	}
 	if got != generation || in != input || ing != ingress ||
 		generation == 0 && err != errEnforcementUnavailable || generation != 0 && (err != nil || reads != 2) {
 		f.t.Fatalf("got (%d, %s, %s, %v) after %d generation reads, expected (%d, %s, %s)", got, in, ing, err, reads, generation, input, ingress)

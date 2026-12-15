@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -180,4 +181,138 @@ func TestTopologyCancelsActiveProbe(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("active read survived cancellation")
 	}
+}
+
+// Apply a whole pending batch before drawing, as the alert UI queue does.
+func drawTopologyBatch(t *testing.T, queue *alertUIQueue, p *topologyPanel, width int) string {
+	t.Helper()
+	synctest.Wait()
+	for len(queue.updates) != 0 {
+		update := <-queue.updates
+		if !update.redraw {
+			t.Fatal("status update did not request a redraw")
+		}
+		update.apply()
+	}
+	p.render(time.Now())
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	screen.SetSize(width, 1)
+	p.text.SetRect(1, 0, width-2, 1)
+	p.text.Draw(screen)
+	frame := strings.TrimSpace(alertScreenText(screen))
+	if frame != p.last {
+		t.Fatalf("%d-column display clipped %q to %q", width, p.last, frame)
+	}
+	return frame
+}
+
+func TestTopologyCoalescedTransitionsAndResize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := newAlertUIQueue(ctx, tview.NewApplication())
+		p := newTopologyPanel()
+		var calls uint32
+		probe := func(context.Context) (uint32, string, string, error) {
+			calls++
+			if calls == 2 {
+				return 0, "", "", errors.New("private output")
+			}
+			return calls, "matched", "matched", nil
+		}
+		go p.watch(ctx, q, probe, nil)
+		if got := drawTopologyBatch(t, q, p, 80); !strings.Contains(got, "#0 | input matched, ingress matched") {
+			t.Fatal("initial check counted as a change", got)
+		}
+		// In the fake clock, two polls can complete before the next frame.
+		time.Sleep(2 * topologyPoll)
+		for _, width := range []int{60, 80} {
+			got := drawTopologyBatch(t, q, p, width)
+			want := "NFT STRUCTURE: matched " + time.Now().UTC().Format("15:04:05Z") + " #2 was unknown"
+			if !strings.HasPrefix(got, want) || strings.Contains(got, "private") {
+				t.Fatal("lost failure and recovery in one frame", got)
+			}
+		}
+		time.Sleep(topologyPoll)
+		got := drawTopologyBatch(t, q, p, 60)
+		if !strings.Contains(got, time.Now().UTC().Format("15:04:05Z")+" #2 was unknown") {
+			t.Fatal("repeat failed to update time or changed the count", got)
+		}
+	})
+}
+
+func TestTopologyIdleTimeoutAndExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := newAlertUIQueue(ctx, tview.NewApplication())
+		p := newTopologyPanel()
+		release := make(chan struct{})
+		var calls int
+		probe := func(context.Context) (uint32, string, string, error) {
+			calls++
+			if calls == 2 {
+				// Simulate a reader delayed beyond its own deadline.
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return 5, "matched", "matched", nil
+		}
+		go p.follow(ctx, q, probe)
+		if got := drawTopologyBatch(t, q, p, 80); !strings.Contains(got, "matched") {
+			t.Fatal("initial match unavailable", got)
+		}
+		time.Sleep(topologyPoll + topologyTimeout)
+		if got := drawTopologyBatch(t, q, p, 60); !strings.Contains(got, "unknown") || strings.Contains(got, "matched") {
+			t.Fatal("blocked check retained previous layers", got)
+		}
+		time.Sleep(topologyAge - topologyTimeout - time.Millisecond)
+		if got := drawTopologyBatch(t, q, p, 80); !strings.Contains(got, "unknown") {
+			t.Fatal("early expiry", got)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if len(q.updates) == 0 || calls != 2 {
+			t.Fatal("idle expiry required an event or another probe")
+		}
+		if got := drawTopologyBatch(t, q, p, 60); !strings.Contains(got, "stale") || strings.Contains(got, "matched") {
+			t.Fatal("idle expiry failed", got)
+		}
+		close(release)
+		if got := drawTopologyBatch(t, q, p, 80); !strings.Contains(got, "stale") {
+			t.Fatal("late result restored a match", got)
+		}
+		time.Sleep(topologyPoll)
+		if got := drawTopologyBatch(t, q, p, 60); !strings.Contains(got, "#3 was stale") || calls != 3 {
+			t.Fatal("new check did not recover", got)
+		}
+	})
+}
+
+func TestTopologyTransitionLimitAndClockInvalidation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newTopologyPanel()
+		q := newAlertUIQueue(t.Context(), tview.NewApplication())
+		p.sample = topologyReceipt{Generation: 1, CapturedUnixMS: time.Now().UnixMilli(), Input: "matched", Ingress: "missing"}
+		p.render(time.Now())
+		for range 1001 {
+			p.sample.Input, p.sample.Ingress = p.sample.Ingress, p.sample.Input
+			p.render(time.Now())
+		}
+		for _, width := range []int{60, 80, 60} {
+			if got := drawTopologyBatch(t, q, p, width); !strings.Contains(got, "#999+ layers changed") {
+				t.Fatal("layer-only change or count limit lost", got)
+			}
+		}
+		p.render(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))
+		if got := drawTopologyBatch(t, q, p, 60); got != "NFT STRUCTURE: unknown --:--:--Z #999+ Blocking unverified" {
+			t.Fatal("invalid clock exposed a past check", got)
+		}
+	})
 }

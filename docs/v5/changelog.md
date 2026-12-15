@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Replaced a text search in the Docker audit with a separate
+  [forward chain check](FORWARD_OBSERVATION.md) (#376). Added parent
+  directory checks for the reader lock (#337), visible idle status changes
+  in [alerts](ALERT_NAVIGATION.md) (#255) and [isolated replay tests](FILTER_RECOVERY.md)
+  for lost rules, a rejected update and packet outcomes (#451, #236).
+  Installed recovery and release acceptance remain open.
 - Added [read-only firewall structure checks](ENFORCEMENT_HEALTH.md)
   to local audit (#451) and interactive alerts (#255). A bounded receipt
   (#224) keeps stale or unavailable readings distinct from structural
