@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"syswarden-cli/pkg/firewall"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -113,14 +114,23 @@ func alertSignalContext(parent context.Context) (context.Context, context.Cancel
 type alertTUISource func(context.Context, *alertUIQueue, *alertReview, *tview.TextView)
 
 func runAlertsTUI(parent context.Context) error {
-	return runAlertsTUIWithSources(parent, tview.NewApplication(), StreamKernelLogs, streamWAF)
+	return runAlertsScreen(parent, tview.NewApplication(), StreamKernelLogs, streamWAF, firewall.ObserveEnforcement)
 }
 
 func runAlertsTUIWithSources(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource) error {
+	return runAlertsScreen(parent, app, kernelSource, wafSource, nil)
+}
+
+func runAlertsScreen(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource, probe topologyProbe) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	review := newAlertReview()
+	panel := newTopologyPanel()
+	app.SetBeforeDrawFunc(func(tcell.Screen) bool {
+		panel.render(time.Now())
+		return false
+	})
 	kernelStatus := tview.NewTextView().
 		SetTextColor(tcell.ColorYellow).
 		SetText(alertTerminalStatus("KERNEL", alertSourceStatus{}))
@@ -131,6 +141,7 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 		SetDirection(tview.FlexRow).
 		AddItem(kernelStatus, 1, 0, false).
 		AddItem(wafStatus, 1, 0, false).
+		AddItem(panel.text, 1, 0, false).
 		AddItem(review.status, 1, 0, false).
 		AddItem(review.pages, 0, 1, true)
 
@@ -153,6 +164,13 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 		startStreams.Do(func() {
 			uiStarted = true
 			go uiQueue.run()
+			if probe != nil {
+				streams.Add(1)
+				go func() {
+					defer streams.Done()
+					panel.follow(ctx, uiQueue, probe)
+				}()
+			}
 			streams.Add(2)
 			go func() {
 				defer streams.Done()

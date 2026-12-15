@@ -17,6 +17,12 @@ Quiet periods alone establish neither host health
 nor acquisition failure. A failed source can leave a gap even while the other
 one continues.
 
+The [NFT STRUCTURE line](ENFORCEMENT_HEALTH.md) reports a separate
+read-only check of the local kernel. It updates during pause and details.
+A new structural result does not move the selection, change the stream
+counters or establish the outcome of an individual alert. The text stream
+keeps its existing format.
+
 The `>` marker selects a row. `RCVD UTC` is the local receipt time in UTC.
 Details show the full date and the separate WAF event time when available.
 The kernel view has no reported event time. The session row number follows

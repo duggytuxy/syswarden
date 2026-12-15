@@ -127,8 +127,8 @@ type HAReplicationStateReporter interface {
 	HAReplicationStateSnapshot(limit int) (HAReplicationSnapshot, error)
 }
 
-// HealthState describes whether a firewall manager can enforce all, some, or
-// none of its configured blocking layers.
+// HealthState records a backend assessment from initialization or operations.
+// It has no capture deadline. It cannot certify current kernel enforcement.
 type HealthState string
 
 const (
@@ -139,6 +139,9 @@ const (
 
 // HealthReporter is implemented by every built-in firewall manager without
 // widening the historical Manager interface used by integrations.
+// Health preserves diagnostic history, including failed writes. Current
+// structural checks require an independent fresh read and must never fall
+// back to this value when a read fails.
 type HealthReporter interface {
 	Health() HealthState
 }

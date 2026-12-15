@@ -1,0 +1,100 @@
+# Reviewing the selected node's firewall structure
+
+The [read-only terminal model](../../src/core/syswarden-tui/pkg/investigation/enforcement.go)
+adds one line below the [investigation](RESPONSE_INVESTIGATION.md) header.
+It follows the selected node in both the list and details at 80x24 or larger.
+For example, the following observation is four seconds old.
+
+```text
+Selected nftables structure: degraded | input matched, ingress missing | 4s
+```
+
+This line describes the input and ingress structures at capture time. A match
+cannot establish that a packet was blocked, a specific rule took effect or
+the node remains protected. Details keep the historical attempt outcome and
+the current enforcement warning separate. Reachability and action history
+cannot supply missing observations.
+
+| Status | Meaning |
+| --- | --- |
+| `matched` | Both observed layers matched the expected structure. |
+| `degraded` | At least one layer differed or only one was missing. Review both layer results. |
+| `unavailable` | Both layers were observed missing. |
+| `unknown` | No usable measurement is available. This includes a future capture and a paused display before expiry. |
+| `stale` | The observation reached its exclusive 30-second limit. |
+
+Only the first three states show layers and elapsed whole seconds. The age
+starts at the earlier of the node capture time and the independently trusted
+collector bound. Freshness uses Unix milliseconds. At 29,999 ms a known observation is still visible.
+At 30,000 ms the layer details disappear. A capture from the future cannot
+become current merely by waiting.
+
+## Deliver an authorized observation
+
+Use one zero-value `investigation.EnforcementView` per authorized viewer
+scope on a single event loop. This development component has no terminal
+command, host reader, transport or source of authority.
+
+1. Authorize the complete peer selection and each disclosed field. Call
+   `Replace` with the exact investigation bytes, independently authenticated
+   SHA-256 digest, viewer scope and trusted time.
+2. Independently authorize the receipt for the selected node. Bind the viewer
+   scope, frame revision, cluster, node, epoch, earliest possible capture time
+   and SHA-256 of the exact receipt together in `EnforcementSelection`.
+   The receipt contains no node identity.
+   Computing a digest from received bytes alone cannot authenticate that binding.
+3. Obtain `EarliestUnixMS` independently on the trusted collector clock.
+   For a verified fresh read this can be the time the request started.
+   Arrival time cannot establish when a cached result was first observed.
+   A missing, nonpositive or future bound invalidates the view.
+4. Call `ReplaceEnforcement` with those bytes, selection and trusted time. The
+   model accepts up to 512 bytes of canonical compact `syswarden.enforcement.v1`
+   JSON for `nft-input-ingress`. A nonzero generation requires two known layer
+   results. Generation zero requires two unknown layers.
+5. Recheck access on each delivery and draw. Pass trusted time to `Render`,
+   including during pause and resize. Call `Invalidate` immediately on denial,
+   logout or connection loss. A denied receipt can also be delivered as nil.
+   A failed update or a clock rollback clears both disclosures. Discard the
+   view if viewer scope changes.
+
+Changing the selected node discards its receipt, even when navigating back.
+A new displayed frame needs a new authorized observation. Opening details
+preserves the selection. Pause hides both layers and continues to check the
+displayed capture time for expiry. Updates cannot refresh that time. Resume
+requires a new receipt. If a newer frame arrived while paused, deliver a
+fresh frame before that receipt. No key changes the host.
+
+## Keep captures in order
+
+Within a viewer scope the model remembers the latest authorized capture
+time and byte digest for each cluster, node and epoch. Ordering uses the
+original capture time. The collector bound only limits age. A newer unknown or
+missing observation supersedes a match, including during pause. An older
+capture or different bytes at the same millisecond clears the display.
+Reauthorizing identical bytes cannot extend their original expiry. A future
+capture establishes an ordering limit even though its status is unknown.
+
+Navigation, refresh and `Invalidate` preserve this private ordering state.
+The view tracks up to 512 distinct node identities including epoch changes.
+It refuses another identity at capacity and keeps all previous pins.
+
+The receiver must authenticate the latest capture and its order before the
+first delivery on a new view, after restart and across changes of authority
+or scope. Reconcile any producer clock jump with that authority. A fresh
+view has no prior pins, so a valid digest and recent timestamp alone cannot
+exclude a delayed delivery. Discard old session data on logout or revocation.
+
+## Component verification
+
+Run from the repository root with the project Go toolchain on Linux AMD64.
+
+```sh
+GOMAXPROCS=2 go test -count=1 -p=1 ./src/core/syswarden-tui/pkg/investigation
+```
+
+The [shared vectors](../../testdata/contracts/v5-enforcement.json) exercise
+layer combinations and time boundaries. [Terminal tests](../../src/core/syswarden-tui/pkg/investigation/enforcement_test.go)
+cover selection binding, invalid encodings, late or conflicting delivery,
+pause, resize and clock rollback.
+These synthetic checks leave installed collection, production authorization,
+terminal I/O, native traffic checks and release acceptance open.

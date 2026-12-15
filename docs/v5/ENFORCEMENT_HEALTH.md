@@ -1,0 +1,126 @@
+# When a running service loses its firewall rules
+
+A running daemon can continue to report detections after a firewall change.
+Use the native structure observation to find out which of the two expected
+dynamic ban paths the kernel exposed at the last read. A match cannot tell
+you whether a particular packet was blocked.
+
+## Inspect the local machine
+
+These commands target a development build with this change. Use an existing
+authorized administrator session in the network namespace you want to check.
+
+```sh
+sudo syswarden audit
+sudo syswarden alerts
+```
+
+Read **Native firewall structure** in the audit. The interactive alert viewer
+shows the same status separately from kernel and WAF events. For example, the
+following sample warrants investigation even when both log sources are live.
+
+```text
+NFT STRUCTURE: degraded | input matched, ingress missing
+```
+
+| Status | What the observer established | Next step |
+| --- | --- | --- |
+| `matched` | Both required dynamic rule paths matched the structural checks during this read. | Verify the relevant policy, target membership and packet path separately. |
+| `degraded` | At least one present layer differed from the expected layout, or one table was missing. | Check both layer results and compare with the last reviewed deployment. |
+| `unavailable` | The reader established that both required tables were absent. | Preserve evidence and arrange a reviewed recovery. |
+| `unknown` | The read could not establish a coherent result. A busy or absent lock, changed generation, clock issue or unsupported output can cause this. | Confirm the context and retry after any ongoing transaction completes. |
+| `stale` | The observation reached its 30-second limit. | Obtain a new observation before relying on any layer detail. |
+
+The [native reader](NATIVE_ENFORCEMENT.md) checks both address families
+in the input and ingress chains. A `missing` layer denotes an absent table.
+A `mismatch` denotes a present table whose required structure differs.
+Optional VPN, detection, country, ASN and hardening modules are not prerequisites
+for these checks. A match does not attest optional layers, selected policy
+mode, exact device coverage, administrator rules or container forwarding.
+
+The [alert viewer](ALERT_NAVIGATION.md) takes a separate observation on
+startup, then waits 15 seconds after each read before polling again. It runs
+one read at a time with a three-second caller budget and a 2.5-second reader
+deadline. The display suppresses duplicate text and retains only one status.
+A failed read replaces a previous match. Review pause freezes event navigation
+only. A refresh never advances a source's last receipt or inserts a synthetic
+event. Redirected output and the incomplete-removal fallback keep their
+existing stream format. Use `audit` for a one-time report.
+
+## Preserve evidence before intervention
+
+Keep the observation, configuration revision, service history and any
+interrupted transaction records private. Compare a repeat read with the
+expected installation mode and the reviewed source of the active rules.
+Establish ownership, active peer claims, remaining lease times, current access
+and a tested independent recovery route before considering any change.
+Escalate conflicting ownership or incomplete evidence. Do not flush a shared
+ruleset, reassign another service's rules or trust a saved file as current
+kernel state. This observer offers no repair command and performs no recovery.
+
+After a separately approved repair, inspect the native structure again. Check
+actual traffic, administrator access, unrelated services and expiration of
+temporary entries. Repeat after reload and reboot before treating recovery as
+complete. These steps describe outstanding validation, not a passed native
+campaign.
+
+## Receipt and clock contract
+
+The audit writes one compact JSON record after the literal
+`SYSWARDEN_TOPOLOGY ` prefix when the capture clock is usable. Treat the
+prefix and line ending as framing. The [v1 codec](../../src/core/syswarden-core/contracts/v5/native_topology.go)
+accepts exact field order and spelling with a 512-byte limit. It rejects
+duplicate fields, unknown versions and trailing bytes. The sample below uses
+synthetic values.
+
+```json
+{"schema":"syswarden.enforcement.v1","scope":"nft-input-ingress","captured_unix_ms":1800000000000,"generation":42,"input":"matched","ingress":"missing"}
+```
+
+The local capture clock starts before the read. A nonzero generation binds
+both layers to one kernel generation in the observed boot and namespace.
+Zero is reserved for an unknown observation with both layers unknown. Neither
+a generation nor the digest of a receipt authenticates a machine. The JSON
+is a private local diagnostic. Never treat a line found in a log as an
+authorized remote response.
+
+- The [fleet projection](../../src/core/syswarden-core/alertview/topology.go)
+  requires the selected fleet assessment at the exact read time, a current
+  access decision and an ordered slot for every member. A zero digest with
+  no bytes and zero time records a missing observation as `unknown`.
+  Missing expected bytes, conflicts, substitutions and extra rows reject
+  the page. A changed assessment requires a rebuilt selection.
+- An authorized receiver must independently bind the original bytes, boot,
+  namespace, node identity and epoch to an acquisition time lower bound on
+  its trusted clock. For example, a collector can use the start of an
+  authenticated request that requires a fresh read. Use the earlier of
+  that bound and the reported capture for age. Arrival time cannot supply
+  the bound. A future timestamp or missing bound cannot produce a match.
+  A retry must retain the original bound.
+- The [investigation terminal model](TERMINAL_ENFORCEMENT.md) and fleet
+  projection are development components. There is no new web endpoint,
+  authentication protocol, installed remote reader or automatic distribution.
+  Reauthorize before delivery, discard previous data on denial and never
+  display an old page as current after the permission deadline.
+
+The Core firewall manager retains prior transaction outcomes for diagnosis.
+Its `Health()` methods cannot supply the live observation. A structural
+receipt cannot supply an action outcome, a current control verification or
+permission to mutate a host.
+
+## Reproduce the component checks
+
+Run these checks as an unprivileged user from the repository root with the
+project toolchain. They use the [shared synthetic vectors](../../testdata/contracts/v5-enforcement.json).
+
+```sh
+GOMAXPROCS=2 go test -count=1 -p=1 -race -run 'Topology|Enforcement' \
+  ./src/core/syswarden-cli/pkg/firewall ./src/core/syswarden-cli/cmd \
+  ./src/core/syswarden-core/contracts/v5 ./src/core/syswarden-core/alertview \
+  ./src/core/syswarden-tui/pkg/investigation
+```
+
+The 500-member fixture checks completeness and clock handling in memory.
+It establishes no deployed fleet capacity. Installed lifecycle, verified
+packet outcomes, idle-time service monitoring outside the interactive viewer,
+reboot recovery and release IVV remain open.

@@ -22,14 +22,19 @@ var (
 
 func fleetFixture(t *testing.T, ids ...v5.NodeIdentity) v5.FleetState {
 	t.Helper()
+	return fleetFixtureAt(t, instant, ids...)
+}
+
+func fleetFixtureAt(t *testing.T, at time.Time, ids ...v5.NodeIdentity) v5.FleetState {
+	t.Helper()
 	ref := func(id string) v5.RateReference { return v5.RateReference{Ref: id, SHA256: strings.Repeat("a", 64)} }
 	scope, membership, policy := ref("scope"), ref("membership"), ref("policy")
 	e := v5.NodeExposureInventoryContext{Scope: scope, Membership: membership, Policy: policy,
-		Now: instant, MaxReportAge: time.Minute, MaxClassificationAge: time.Minute}
+		Now: at, MaxReportAge: time.Minute, MaxClassificationAge: time.Minute}
 	b := v5.BunkerWebInventoryContext{Scope: scope, Membership: membership, Policy: policy,
-		Now: instant, MaxReportAge: time.Minute, MaxRegistrationAge: time.Minute, MaxModeAge: time.Minute}
+		Now: at, MaxReportAge: time.Minute, MaxRegistrationAge: time.Minute, MaxModeAge: time.Minute}
 	n := v5.NodeStateInventoryContext{Scope: scope, Membership: membership, Policy: policy,
-		Now: instant, MaxReportAge: time.Minute}
+		Now: at, MaxReportAge: time.Minute}
 	var em []v5.NodeExposureInventoryMember
 	var bm []v5.BunkerWebInventoryMember
 	var nm []v5.NodeStateInventoryMember
