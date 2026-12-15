@@ -43,6 +43,10 @@ resource costs. If a test cannot fit existing resources, document the limitation
 and revise the test design without silently weakening its assertion. A listed
 2-vCPU/2-GiB reference VM is an allocation, not a purchase requirement.
 
+The [Go CI schedule](../maintainers/CI_GO_CHECKS.md) keeps the full module
+and fuzz inventories on one runner. Measure elapsed time and aggregate
+job time separately. A scheduling change cannot replace native evidence.
+
 ## WP01 acceptance map
 
 Review these six decisions for #223 on a single revision. The support,

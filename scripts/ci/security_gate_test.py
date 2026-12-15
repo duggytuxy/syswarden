@@ -851,7 +851,10 @@ class ActFixtureTests(unittest.TestCase):
         self.assertEqual(workflow.count("-fuzztime="), 1)
         self.assertEqual(workflow.count("-fuzztime=100000x -parallel=2"), 1)
         self.assertNotIn("-fuzztime=5s", workflow)
-        for target in (
+        command = "python3 -B scripts/ci/fuzz_campaigns.py -fuzztime=100000x -parallel=2 <<'FUZZ_TARGETS'"
+        self.assertEqual(workflow.count(command), 1)
+        self.assertEqual(workflow.count("fuzz_target "), 41)
+        targets = (
             "FuzzMigratorParseFromMemory",
             "FuzzIPCIDRPortValidators",
             "FuzzIsValidIP",
@@ -884,8 +887,19 @@ class ActFixtureTests(unittest.TestCase):
             "FuzzEventJournalEncoding",
             "FuzzJournalCheckpointVerification",
             "FuzzJournalCheckpointSignedStatements",
+            "FuzzCheckpointPublicationBundle",
+            "FuzzAnchorLedger",
+            "FuzzAnchorRecoveryTail",
+            "FuzzLocalCustodyLedger",
+            "FuzzCustodyAccessPolicy",
+            "FuzzCustodyPolicyLedger",
+            "FuzzAuthorityRequest",
             "FuzzAuthorityResponse",
-        ):
+            "FuzzAuthorityLaunchDecode",
+        )
+        block = workflow.split(command + "\n", 1)[1].split("          FUZZ_TARGETS\n", 1)[0]
+        self.assertEqual(tuple(line.split()[-1] for line in block.splitlines()), targets)
+        for target in targets:
             self.assertEqual(workflow.count(target), 1)
 
     def test_baseline_candidate_cli_process_gate_is_mandatory(self) -> None:

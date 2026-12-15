@@ -215,9 +215,15 @@ jobs:
 
       - name: Compare frozen and candidate CLI process contracts
         shell: bash
+        env:
+          GOENV: 'off'
+          GOCACHEPROG: ''
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/cli_process_compatibility.py \
+          # Share only compilation artifacts. Keep both source trees and test runs separate.
+          go_cache="$(go env GOCACHE)"
+          [[ "${go_cache}" == /* ]]
+          GOCACHE="${go_cache}" PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/cli_process_compatibility.py \
             --repo-root "${GITHUB_WORKSPACE}" \
             --run \
             --report "${RUNNER_TEMP}/cli-process-compatibility.json"
@@ -262,26 +268,15 @@ jobs:
           SYSWARDEN_ACT_CONTAINER_ISOLATION: ${{ github.event.act == true && 'security-audit-v1' || '' }}
         run: |
           set -euo pipefail
-          modules=(
-            src/core/syswarden-cli
-            src/core/syswarden-core
-            src/core/syswarden-tui
-          )
-          for module in "${modules[@]}"; do
-            echo "Testing ${module}"
+          # Preserve both CLI modes and join all workers before the other modules.
+          python3 -B scripts/ci/cli_go_checks.py
+          for module in src/core/syswarden-core src/core/syswarden-tui; do
             (
               cd "${module}"
-              # Fresh results avoid expensive cache input logs for file-heavy tests.
-              # The shared Go compilation cache remains enabled.
               echo "Running fresh functional tests for ${module}"
               time go test -count=1 -timeout=20m -mod=readonly ./...
               echo "Running fresh race tests for ${module}"
-              race_timeout=20m
-              if [[ "${module}" == "src/core/syswarden-cli" ]]; then
-                # The complete CLI race suite includes long process-custody scenarios.
-                race_timeout=40m
-              fi
-              time go test -count=1 -timeout="${race_timeout}" -race -mod=readonly ./...
+              time go test -count=1 -timeout=20m -race -mod=readonly ./...
               echo "Running vet for ${module}"
               time go vet -mod=readonly ./...
             )
@@ -309,21 +304,12 @@ jobs:
 
       - name: Run bounded parser and network fuzz campaigns
         shell: bash
+        env:
+          SYSWARDEN_ACT_CONTAINER_ISOLATION: ${{ github.event.act == true && 'security-audit-v1' || '' }}
         run: |
           set -euo pipefail
-          fuzz_target() {
-            local module="$1"
-            local package="$2"
-            local target="$3"
-            echo "Fuzzing ${module}/${package}: ${target}"
-            (
-              cd "${module}"
-              # Avoid the Go 1.26 deadline race tracked by golang/go#75804.
-              # A fixed execution budget still fails on every crash or panic.
-              go test -mod=readonly -run '^$' \
-                -fuzz "^${target}$" -fuzztime=100000x -parallel=2 "${package}"
-            )
-          }
+          # Each named target must complete the full fixed iteration budget.
+          python3 -B scripts/ci/fuzz_campaigns.py -fuzztime=100000x -parallel=2 <<'FUZZ_TARGETS'
           fuzz_target src/core/syswarden-cli ./config FuzzMigratorParseFromMemory
           fuzz_target src/core/syswarden-cli ./config FuzzIPCIDRPortValidators
           fuzz_target src/core/syswarden-cli ./pkg/firewall FuzzIsValidIP
@@ -365,6 +351,7 @@ jobs:
           fuzz_target src/core/syswarden-core ./journal FuzzAuthorityRequest
           fuzz_target src/core/syswarden-core ./journal FuzzAuthorityResponse
           fuzz_target src/core/syswarden-core ./journal FuzzAuthorityLaunchDecode
+          FUZZ_TARGETS
 
       - name: Run golangci-lint
         shell: bash
