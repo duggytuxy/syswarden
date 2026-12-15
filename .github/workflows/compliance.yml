@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Plumber analysis
-        uses: getplumber/plumber@f4a17c9125bcd3e401eb2400e025e53844c1e80f # v0.7.28
+        uses: getplumber/plumber@35d38449efa72a2192dc82fb9ff1fff9b169fd17 # v0.7.37
         with:
           version: v0.7.9
           verify-attestation: true
@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
 
       - name: Run and publish Plumber analysis
-        uses: getplumber/plumber@f4a17c9125bcd3e401eb2400e025e53844c1e80f # v0.7.28
+        uses: getplumber/plumber@35d38449efa72a2192dc82fb9ff1fff9b169fd17 # v0.7.37
         with:
           version: v0.7.9
           verify-attestation: true
