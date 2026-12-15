@@ -165,6 +165,10 @@ planning review substitutes for [protected IVV](../maintainers/RELEASE_VALIDATIO
   membership changes, delayed reads and recovery. Independently validate
   installed packet paths, unrelated rules, reload, reboot and reviewed
   repair before making claims about effective protection.
+  Require both [isolated kernel replays](FILTER_RECOVERY.md) on the same
+  candidate, including the independent counters and a rejected set update.
+  Check the audit forwarding line separately from the input/ingress receipt.
+  Reject incomplete child runs and preserve the private evidence.
 - [Alert review](ALERT_REVIEW.md) requires stable keyboard selection and
   visible overflow under pressure, explicit receipt time and withheld raw
   fields. Verify peer scope, revocation and incomplete pages separately.

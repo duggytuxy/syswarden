@@ -120,7 +120,10 @@ exchange. Unmapped traffic blocks a no-egress claim.
 scope. A successful service check, order of log arrival or administrative
 file cannot renew a sample. Check the existing lock, kernel generation,
 namespace and boot around bounded reads. An incomplete read withholds both
-layers. Verified absence and unreadability have different meanings.
+layers and the local [forward observation](FORWARD_OBSERVATION.md).
+Check parent substitution even if the original lock inode survives.
+Verified absence and unreadability have different meanings. A replacement
+ruleset can preserve a chain name while changing the order of its verdicts.
 
 Authenticate selection, origin, receipt bytes and the acquisition window
 before presenting remote state. Reassess on a new view or permission change.

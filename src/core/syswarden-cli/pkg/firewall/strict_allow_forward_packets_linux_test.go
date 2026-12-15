@@ -5,6 +5,7 @@ package firewall
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -163,7 +164,7 @@ func runStrictAllowForwardPackets(t *testing.T, nft func(string, ...string) []by
 	if original == "" {
 		t.Fatal("strict forwarding fixture missing")
 	}
-	for _, corrected := range []bool{false, true, true} {
+	for pass, corrected := range []bool{false, true, true} {
 		source := original
 		if corrected {
 			source = scopedForwardFixture(t, source, []string{"swext"})
@@ -172,10 +173,11 @@ func runStrictAllowForwardPackets(t *testing.T, nft func(string, ...string) []by
 			"table inet sw_probe { chain forward { type filter hook forward priority 100; policy accept; udp dport 18080 counter; }\n}\n"
 		populations := "add element inet syswarden syswarden_zt_allowed { 198.51.100.0/24 }\nadd element inet syswarden syswarden_zt_allowed6 { 2001:db8:1::/64 }\n"
 		nft("flush ruleset\n"+source+monitor+populations, "-f", "-")
-		for _, flow := range []struct{ allowed, denied, private, destination, ban, list string }{
+		flows := []struct{ allowed, denied, private, destination, ban, list string }{
 			{"198.51.100.10", "203.0.113.10", "172.30.0.10", "192.0.2.200", "banned_ips", "syswarden_blacklist"},
 			{"2001:db8:1::10", "2001:db8:2::10", "fd00:30::10", "2001:db8:ff::200", "banned_ips6", "syswarden_blacklist6"},
-		} {
+		}
+		for _, flow := range flows {
 			probe("allowed visitor", "swext", flow.allowed, true)
 			probe("rejected visitor", "swext", flow.denied, false)
 			probe("private source on external ingress", "swext", flow.private, false)
@@ -191,6 +193,24 @@ func runStrictAllowForwardPackets(t *testing.T, nft func(string, ...string) []by
 				probe("banned allowed-country visitor", "swext", flow.allowed, false)
 				nft("", "delete", "element", "inet", "syswarden", set, "{", flow.allowed, "}")
 			}
+		}
+		if pass == 2 {
+			// Keep both independent counter chains loaded through loss and replay.
+			requireKernelStructure(t, "matched", "missing", "matched")
+			nft("", "delete", "table", "inet", "syswarden")
+			requireKernelStructure(t, "missing", "missing", "missing")
+			for _, flow := range flows {
+				probe("missing visitor filter", "swext", flow.denied, true)
+				probe("independent internal path", "swint", flow.private, true)
+			}
+			nft(source+populations, "-f", "-")
+			requireKernelStructure(t, "matched", "missing", "matched")
+			for _, flow := range flows {
+				probe("restored visitor filter", "swext", flow.denied, false)
+				probe("allowed after recovery", "swext", flow.allowed, true)
+				probe("internal after recovery", "swint", flow.private, true)
+			}
+			fmt.Println(kernelForwardMark)
 		}
 	}
 	t.Log("Actual forwarded IPv4/IPv6 frames reproduce the historical backend drop; scoped ingress preserves visitor filtering and bidirectional bans across policy replay. No host or real Docker daemon was changed.")

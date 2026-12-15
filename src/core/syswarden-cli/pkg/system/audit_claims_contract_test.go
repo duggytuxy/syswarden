@@ -13,7 +13,7 @@ func TestAuditLabelsDescribeBoundedObservations_SW_DOC_001(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(content)
-		for _, forbidden := range []string{"is actively shielding containers", "Hardware Acceleration (netdev syswarden_hw_drop) is ACTIVE", "Docker Stateful Bypass VERIFIED", "Enterprise Full Audit", "[PASS]", "compliance certification or a complete kernel-state assessment" + " guaranteed"} {
+		for _, forbidden := range []string{`exec.Command("nft", "list", "chain"`, "is actively shielding containers", "Hardware Acceleration (netdev syswarden_hw_drop) is ACTIVE", "Docker Stateful Bypass VERIFIED", "Enterprise Full Audit", "[PASS]", "compliance certification or a complete kernel-state assessment" + " guaranteed"} {
 			if strings.Contains(text, forbidden) {
 				t.Fatalf("%s retains unsupported audit claim %q", path, forbidden)
 			}

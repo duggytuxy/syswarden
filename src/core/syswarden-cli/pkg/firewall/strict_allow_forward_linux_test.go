@@ -166,10 +166,7 @@ func TestStrictAllowForwardPostcheck_SW_GEO_001(t *testing.T) {
 func TestStrictAllowForwardKernel_SW_GEO_001(t *testing.T) {
 	const helper = "SYSWARDEN_FORWARD_KERNEL_HELPER"
 	if os.Getenv(helper) == "1" {
-		current, err := os.Readlink("/proc/self/ns/net")
-		if err != nil || current == os.Getenv("SYSWARDEN_FORWARD_PARENT_NETNS") || os.Getenv("SYSWARDEN_FORWARD_PARENT_NETNS") == "" || os.Geteuid() != 0 {
-			t.Fatal("refusing kernel test outside isolated user and network namespaces")
-		}
+		requireKernelIsolation(t, os.Getenv("SYSWARDEN_FORWARD_PARENT_NETNS"))
 		runStrictAllowForwardKernel(t)
 		return
 	}
@@ -200,11 +197,7 @@ func TestStrictAllowForwardKernel_SW_GEO_001(t *testing.T) {
 	}
 	command := exec.CommandContext(ctx, "unshare", "--user", "--map-root-user", "--net", "--", executable, "-test.run=^TestStrictAllowForwardKernel_SW_GEO_001$", "-test.v") // #nosec G204 -- fixed helper in fresh namespaces using the current test executable
 	command.Env = append(os.Environ(), helper+"=1", "SYSWARDEN_FORWARD_PARENT_NETNS="+parent)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("isolated forward regression: %v\n%s", err, output)
-	}
-	t.Log(string(output))
+	requireKernelChild(t, command, kernelForwardMark)
 }
 
 func runStrictAllowForwardKernel(t *testing.T) {
@@ -233,6 +226,7 @@ func runStrictAllowForwardKernel(t *testing.T) {
 			}
 			end := start + strings.Index(source[start:], "\n}\n\n") + len("\n}\n")
 			nft("flush ruleset\n"+source[start:end], "-f", "-")
+			requireKernelStructure(t, "matched", "missing", "matched")
 			observed := nft("", "-j", "list", "table", "inet", "syswarden")
 			document, err := decodeNFTJSON(observed)
 			if err != nil || verifyStrictAllowForward(document, strictAllowForwardVersion, base) != nil {

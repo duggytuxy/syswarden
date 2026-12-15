@@ -206,7 +206,8 @@ and a read-only terminal model.
 
 Use the [native structure diagnostic](ENFORCEMENT_HEALTH.md) to distinguish
 live nftables observations from service status, event history and the last
-backend operation.
+backend operation. Compare [forwarding](FORWARD_OBSERVATION.md) separately
+and use the [isolated checks](FILTER_RECOVERY.md) to test loss and replay.
 
 For the [alert review workflow](ALERT_REVIEW.md), start with
 [local navigation](ALERT_NAVIGATION.md) and the [fleet projection](FLEET_ALERT_VIEW.md).

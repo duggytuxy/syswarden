@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
@@ -33,15 +34,20 @@ type topologyReceipt struct {
 
 func topologyLayer(s string) bool { return s == "matched" || s == "missing" || s == "mismatch" }
 
-func observeTopology(parent context.Context, read topologyProbe, now func() time.Time) topologyReceipt {
-	// Charge acquisition time to the freshness budget. A failed refresh
-	// immediately replaces previous matches with an explicit unknown.
-	started := now()
+func unknownTopology(started time.Time) topologyReceipt {
 	r := topologyReceipt{Schema: "syswarden.enforcement.v1", Scope: "nft-input-ingress", CapturedUnixMS: started.UnixMilli(), Input: "unknown", Ingress: "unknown"}
 	if started.UTC().Year() < 1970 || started.UTC().Year() > 9999 || r.CapturedUnixMS < 1 {
 		return topologyReceipt{}
 	}
-	if read == nil || parent.Err() != nil {
+	return r
+}
+
+func observeTopology(parent context.Context, read topologyProbe, now func() time.Time) topologyReceipt {
+	// Charge acquisition time to the freshness budget. A failed refresh
+	// immediately replaces previous matches with an explicit unknown.
+	started := now()
+	r := unknownTopology(started)
+	if r.CapturedUnixMS == 0 || read == nil || parent.Err() != nil {
 		return r
 	}
 	ctx, cancel := context.WithTimeout(parent, topologyTimeout)
@@ -74,7 +80,10 @@ func (r topologyReceipt) status(now time.Time) string {
 }
 
 func (r topologyReceipt) line(now time.Time) string {
-	state := r.status(now)
+	return r.summary(r.status(now))
+}
+
+func (r topologyReceipt) summary(state string) string {
 	if state == "unknown" || state == "stale" {
 		return "NFT STRUCTURE: " + state + " | Blocking unverified"
 	}
@@ -97,39 +106,170 @@ func writeTopologyAudit(w io.Writer, r topologyReceipt, now time.Time) {
 // backpressure while a previous draw is busy.
 type topologyPanel struct {
 	sample   topologyReceipt
+	started  time.Time
 	text     *tview.TextView
 	last     string
 	lastRead int64
+	width    int
+	state    string
+	summary  string
+	changes  int
+	change   string
 }
 
 func newTopologyPanel() *topologyPanel {
 	p := &topologyPanel{text: tview.NewTextView().SetWrap(false)}
+	p.text.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
+		if p.width != width {
+			p.width = width
+			p.updateText()
+		}
+		return x, y, width, height
+	})
 	p.render(time.Now())
 	return p
 }
 
+// Record each delivery even when the queue coalesces several into one draw.
+// Neither a new generation nor a different check time is a state change.
+func (p *topologyPanel) record(state string) {
+	summary := p.sample.summary(state)
+	if p.state != "" && p.summary != summary {
+		p.changes = min(p.changes+1, 1000)
+		p.change = "was " + p.state
+		if p.state == state {
+			p.change = "layers changed"
+		}
+	}
+	p.state, p.summary = state, summary
+}
+
 func (p *topologyPanel) render(now time.Time) {
-	if now.UnixMilli() < p.lastRead || p.sample.CapturedUnixMS > now.UnixMilli() {
+	if now.UTC().Year() < 1970 || now.UTC().Year() > 9999 ||
+		now.UnixMilli() < p.lastRead || p.sample.CapturedUnixMS > now.UnixMilli() {
 		p.sample = topologyReceipt{}
+		p.started = time.Time{}
 	}
 	p.lastRead = now.UnixMilli()
-	line := p.sample.line(now)
+	if p.state != "" || p.sample.CapturedUnixMS > 0 {
+		state := p.sample.status(now)
+		// A stalled wall clock must not extend the local freshness budget.
+		if !p.started.IsZero() && now.Sub(p.started) >= topologyAge {
+			state = "stale"
+		}
+		p.record(state)
+	}
+	p.updateText()
+}
+
+func (p *topologyPanel) updateText() {
+	line := p.summary
+	if p.state == "" {
+		line = p.sample.summary("unknown")
+	} else if p.width > 0 {
+		line = p.displayLine()
+	}
 	if line != p.last {
 		p.last = line
 		p.text.SetText(line)
 	}
 }
 
+func (p *topologyPanel) displayLine() string {
+	stamp := "--:--:--Z"
+	if p.sample.CapturedUnixMS > 0 {
+		stamp = time.UnixMilli(p.sample.CapturedUnixMS).UTC().Format("15:04:05Z")
+	}
+	count := fmt.Sprintf("#%d", p.changes)
+	if p.changes > 999 {
+		count = "#999+"
+	}
+	line := "NFT STRUCTURE: " + p.state + " " + stamp + " " + count
+	if p.state == "unknown" || p.state == "stale" {
+		return line + " Blocking unverified"
+	}
+	if p.change != "" {
+		line += " " + p.change
+	}
+	full := " | input " + p.sample.Input + ", ingress " + p.sample.Ingress
+	if len(line)+len(full) <= p.width {
+		return line + full
+	}
+	if pair := " | " + p.sample.Input + "/" + p.sample.Ingress; len(line)+len(pair) <= p.width {
+		return line + pair
+	}
+	return line
+}
+
 func (p *topologyPanel) follow(ctx context.Context, queue *alertUIQueue, read topologyProbe) {
-	for {
-		r := observeTopology(ctx, read, time.Now)
-		if !queue.enqueue(true, func() { p.sample = r }) {
-			return
-		}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	p.watch(ctx, queue, read, ticker.C)
+}
+
+func (p *topologyPanel) watch(ctx context.Context, queue *alertUIQueue, read topologyProbe, ticks <-chan time.Time) {
+	replies := make(chan topologyReceipt, 1)
+	next := time.After(0)
+	var deadline, expiry <-chan time.Time
+	var started time.Time
+	lastWall := time.Now().UnixMilli()
+	var expiresMS int64
+	for ctx.Err() == nil {
+		var r topologyReceipt
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(topologyPoll):
+		case <-ticks:
+			// Only wake the UI on a clock discontinuity. A rollback also
+			// invalidates an in-flight reply, even if the clock catches up.
+			previous := lastWall
+			lastWall = time.Now().UnixMilli()
+			if lastWall >= previous {
+				if expiry != nil && lastWall >= expiresMS {
+					expiry = time.After(0)
+				}
+				continue
+			}
+			started = time.Time{}
+		case <-expiry:
+			expiry = nil
+			if !queue.enqueue(true, func() { p.render(time.Now()) }) {
+				return
+			}
+			continue
+		case <-next:
+			next = nil
+			started = time.Now()
+			deadline = time.After(topologyTimeout)
+			go func() { replies <- observeTopology(ctx, read, time.Now) }()
+			continue
+		case <-deadline:
+			r = unknownTopology(started)
+		case r = <-replies:
+			// Never overlap probes or accept a late reply, even if a reader
+			// takes longer than its context deadline to return.
+			next = time.After(topologyPoll)
+			if deadline == nil {
+				continue
+			}
+		}
+		deadline, expiry = nil, nil
+		start, checked := started, time.Now()
+		if checked.UnixMilli() < lastWall || r.CapturedUnixMS > checked.UnixMilli() {
+			r, start = topologyReceipt{}, time.Time{}
+		} else if checked.Sub(start) >= topologyTimeout {
+			r = unknownTopology(start)
+		}
+		lastWall = checked.UnixMilli()
+		if r.CapturedUnixMS > 0 {
+			expiresMS = r.CapturedUnixMS + topologyAge.Milliseconds()
+			expiry = time.After(topologyAge - checked.Sub(start))
+		}
+		if !queue.enqueue(true, func() {
+			p.sample, p.started = r, start
+			p.record(r.status(checked))
+		}) {
+			return
 		}
 	}
 }
