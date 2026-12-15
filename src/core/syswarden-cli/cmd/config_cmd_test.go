@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +17,77 @@ import (
 func TestConfigEditorExposesBunkerWebIntegrationModule_SW_CFG_002(t *testing.T) {
 	if target := configEditorTarget(5); target != "40-integrations.toml" {
 		t.Fatalf("integration editor target = %q, want 40-integrations.toml", target)
+	}
+}
+
+func TestConfigEditorLaunchesOperatorExecutableWithOnePrivatePath(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const script = `#!/bin/sh
+[ "$#" -eq 1 ] || exit 2
+IFS= read -r value || exit 3
+printf '%s' "$value" > "$1" || exit 4
+printf '%s' "$1"
+printf 'edited' >&2
+`
+	if err := root.WriteFile("custom editor", []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink("custom editor", "vi"); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", dir)
+	const target = "-private copy; literal.toml"
+	for _, editor := range []string{"vi", filepath.Join(dir, "custom editor")} {
+		var stdout, stderr bytes.Buffer
+		if err := launchConfigEditor(editor, target, strings.NewReader("updated\n"), &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		content, err := root.ReadFile(target)
+		if err != nil || string(content) != "updated" || stdout.String() != filepath.Join(dir, target) || stderr.String() != "edited" {
+			t.Fatalf("editor argument or streams changed: %q, %q, %q, %v", content, stdout.String(), stderr.String(), err)
+		}
+	}
+}
+
+func TestConfigEditorRejectsRelativeAndUnsafeExecutables(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("editor", []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", ".")
+	for _, setting := range []string{"execerrdot=1", "execerrdot=0"} {
+		t.Setenv("GODEBUG", setting)
+		for _, editor := range []string{"editor", "./editor"} {
+			if err := launchConfigEditor(editor, "config.toml", nil, nil, nil); !errors.Is(err, exec.ErrDot) {
+				t.Fatalf("relative editor with %s returned %v", setting, err)
+			}
+		}
+	}
+	t.Setenv("PATH", dir)
+	for _, editor := range []string{dir, "editor --flag", "missing"} {
+		if err := launchConfigEditor(editor, "config.toml", nil, nil, nil); err == nil {
+			t.Fatal("invalid editor selection accepted")
+		}
+	}
+	for _, mode := range []os.FileMode{0600, 0720, 0702, os.ModeSticky | 0700} {
+		if err := root.Chmod("editor", mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := launchConfigEditor("editor", "config.toml", nil, nil, nil); err == nil {
+			t.Fatalf("accepted unsafe editor mode %v", mode)
+		}
 	}
 }
 

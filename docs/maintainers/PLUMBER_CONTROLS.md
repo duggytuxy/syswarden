@@ -1,9 +1,15 @@
 # Plumber control coverage
 
-The GitHub compliance workflow pins both the action and the scanner to Plumber
-v0.7.9. The action is pinned by commit, and the downloaded Linux AMD64 scanner
-must pass checksum and build-provenance verification. Checkout remains pinned
-to v7.0.1 with credential persistence disabled.
+Both GitHub jobs pin the Plumber action to the full v0.7.38 commit and
+explicitly request scanner v0.7.38. Keep the action commit, release tag
+and scanner input in sync. The Linux AMD64 scanner must pass checksum
+and build-provenance verification. Checkout remains pinned to v7.0.1
+with credential persistence disabled.
+
+The scanner checks protection for every tag. An active ruleset blocks
+tag updates and deletions without exceptions. A separate creation rule
+allows repository administrators to create tags. The release workflow
+requires an existing verified tag.
 
 ## Coverage and score
 
@@ -71,6 +77,6 @@ SYSwarden v5.00.0 IVV acceptance.
 
 References:
 
-- [Plumber v0.7.9 release](https://github.com/getplumber/plumber/releases/tag/v0.7.9)
-- [Pinned action and inputs](https://github.com/getplumber/plumber/blob/93ea968a173204b9a7f91df270a4e853845aefa3/action.yml)
-- [Pinned default policy](https://github.com/getplumber/plumber/blob/93ea968a173204b9a7f91df270a4e853845aefa3/defaultConfig/.plumber.yaml)
+- [Plumber v0.7.38 release](https://github.com/getplumber/plumber/releases/tag/v0.7.38)
+- [Pinned action and inputs](https://github.com/getplumber/plumber/blob/5af465042dd0f62daaecc670b7cae4c32100179e/action.yml)
+- [Pinned default policy](https://github.com/getplumber/plumber/blob/5af465042dd0f62daaecc670b7cae4c32100179e/defaultConfig/.plumber.yaml)

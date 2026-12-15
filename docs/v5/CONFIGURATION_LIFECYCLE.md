@@ -152,8 +152,19 @@ single-link TOML inputs with private mode 0600 or 0640. Foreign ownership,
 unsupported modes and shared inodes cause refusal, never automatic ownership
 or permission changes. Preserve those files for administrator review.
 
+Set `EDITOR` to an absolute executable path or a single program name that
+resolves to an absolute path through `PATH`. Without a selection the CLI
+looks for `nano`, then `vi`. Relative executable paths are refused. The CLI
+passes the absolute path of the private copy as one argument and does not
+parse shell commands or editor flags.
+
+The launcher follows editor symlinks, opens the executable once and checks
+the open file. It must be a regular executable owned by root or the effective
+user, with no special mode bits and no group or other write access. Linux
+procfs must expose `/proc/self/fd` to run the checked executable. Choose a
+trusted editor because it runs with the operator's privileges.
+
 The private editor directory and initial working file use modes 0700 and 0600.
-The selected editor retains the operator's privileges; this is not a sandbox.
 Only the fixed working file and an empty directory are cleaned up. Unexpected
 editor recovery files are retained for inspection, and publication is refused.
 Private editor working files left before publication still require inspection.
