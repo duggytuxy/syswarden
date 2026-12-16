@@ -2214,7 +2214,7 @@ class ReleaseQualificationWorkflowTests(unittest.TestCase):
         )
         self.assertLess(
             qualify.index(step_name),
-            qualify.index("Qualify Optional RHEL Image Extension Offline Contract"),
+            qualify.index("Bind Frozen Native Qualification to Its Reviewed Product"),
         )
         self.assertLess(
             qualify.index(step_name),
@@ -2364,27 +2364,39 @@ class ReleaseQualificationWorkflowTests(unittest.TestCase):
         self.assertIn("name: syswarden-release-qualification", hosted)
         self.assertIn('"${FINAL_UPLOAD_OUTCOME}" != "success"', hosted)
 
-    def test_optional_rhel_image_extension_has_a_protected_offline_gate(self) -> None:
+    def test_frozen_native_qualification_cannot_require_extensions_on_current_builds(self) -> None:
         x64 = workflow_job(self.workflow, "qualify-release")
-        step_name = "Qualify Optional RHEL Image Extension Offline Contract"
-        script = workflow_step_script(self.workflow, step_name)
-        self.assertIn(step_name, x64)
-        self.assertIn("command -v unshare", script)
-        self.assertIn(
-            "bash -n \\\n"
-            "  extensions/rhel-image/stage-syswarden-rhel-image.sh \\\n"
-            "  extensions/rhel-image/tests/test-stage.sh",
-            script,
-        )
-        self.assertIn("extensions/rhel-image/tests/test-stage.sh", script)
-        self.assertLess(
-            x64.index("Validate Manual Main Pre-Tag Context"),
-            x64.index(step_name),
-        )
-        self.assertLess(
-            x64.index(step_name),
-            x64.index("Create Isolated Qualification Workspace"),
-        )
+        for retired in ("extensions/", "package_rhel_image_rpm.sh", "--rhel-package-owned-profile"):
+            self.assertNotIn(retired, self.workflow)
+        step_name = "Bind Frozen Native Qualification to Its Reviewed Product"
+        step = workflow_step(x64, step_name)
+        self.assertIn("RELEASE_SHA: ${{ inputs.release_sha }}", step)
+        self.assertIn("RELEASE_TAG: ${{ inputs.release_tag }}", step)
+        self.assertNotIn("continue-on-error:", step)
+        self.assertNotIn("        if:", step)
+        self.assertLess(x64.index(step_name), x64.index("Create Isolated Qualification Workspace"))
+        self.assertLess(x64.index(step_name), x64.index("Resolve Unique Successful Main Package Artifact"))
+        self.assertLess(x64.index(step_name), x64.index("Verify and Bind Exact Native Signing Bundle"))
+
+        script = workflow_step_script(x64, step_name)
+        product = "8c3405758a9b369924f466d12652e99d3a84dc56"
+        for release, commit, valid in (
+            ("v4.10.0", product, True),
+            ("v4.10.0", "a" * 40, False),
+            ("v4.10.4", product, False),
+            ("v4.10.4", "a" * 40, False),
+            ("v5.00.0", "a" * 40, False),
+        ):
+            with self.subTest(release=release, commit=commit):
+                result = subprocess.run(
+                    ["/bin/bash", "-c", script],
+                    cwd=REPOSITORY,
+                    env={"PATH": os.environ["PATH"], "RELEASE_TAG": release, "RELEASE_SHA": commit},
+                    capture_output=True, text=True, timeout=15, check=False,
+                )
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                if not valid:
+                    self.assertIn("reviewed standard package evidence contract", result.stderr)
 
     def test_linux_only_contract_has_no_retired_platform_transport(self) -> None:
         lowered = self.workflow.lower()

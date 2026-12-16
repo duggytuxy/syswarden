@@ -1,9 +1,11 @@
-"""Check WP01 tables and preview budget decisions. Never accept release evidence."""
+"""Check WP01 tables, repository paths and budget previews. Never accept release evidence."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
+import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -49,6 +51,75 @@ def check_table(document, heading, header, rows):
     delimiter = "| " + "--- | " * (header.count("|") - 1)
     if not table or section[table[0]:table[-1] + 1] != [header, delimiter.rstrip(), *rows]:
         raise ValueError(f"table drift in {heading}")
+
+
+# Exact Git blob IDs for the v4 staging, verification, assembly and preset
+# files. Renaming a file should not make it part of a standard build.
+RETIRED_BLOBS = frozenset({
+    b"d637f2a1ac6e8acec7dd78abaa763dc9d269a636",  # image staging
+    b"dc167bb2ebe8c87e1a312cb11a3039623339882e",  # package staging
+    b"d72e3c6b950f707a24fd22c99300011c98d72e43",  # package verifier
+    b"e5d4d5acb293df8a9305b4cd3daa741b4f50c642",  # image RPM builder
+    b"4d97b1de8899566b4f2fa52ac9f2c2b169df46de",  # systemd preset
+})
+
+
+def check_source_commit(repository, commit):
+    """Check committed paths independently of the index and archive exclusions."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("expected an exact Git commit ID")
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
+            cwd=repository, check=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=30,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1",
+                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+        ).stdout
+
+    if git("cat-file", "-t", commit) != b"commit\n":
+        raise ValueError("expected a commit object")
+    # Include trees, symlinks and submodules. NUL separation preserves arbitrary
+    # path bytes. A deleted working copy cannot hide a committed extension.
+    listing = git("ls-tree", "--full-tree", "-r", "-t", "-z", commit)
+    if not listing.endswith(b"\x00"):
+        raise ValueError("missing or incomplete Git tree inventory")
+    required = {b"build_packages.sh", b"scripts/ci/package_variant_metadata.sh"}
+    for record in listing[:-1].split(b"\x00"):
+        attributes, path = record.split(b"\t", 1)
+        if attributes.startswith((b"100644 blob ", b"100755 blob ")):
+            required.discard(path)
+        name = path.lower()
+        if (attributes.rsplit(b" ", 1)[-1] in RETIRED_BLOBS
+                or name.split(b"/", 1)[0] == b"extensions"
+                or name.rsplit(b"/", 1)[-1] in {
+                    b"rhel-image", b"rhel-package-owned", b"package_rhel_image_rpm.sh",
+                    b"90-syswarden-rhel-image.preset", b"stage-syswarden-rhel-image.sh",
+                }):
+            raise ValueError("package source contains a retired extension path or blob")
+    if required:
+        raise ValueError("standard package sources are missing")
+
+
+def package_paths(release):
+    """Preview immutable Linux package URLs offline. No service is contacted."""
+    if __package__:
+        from . import native_package_identity_evidence as identity
+    else:
+        import native_package_identity_evidence as identity
+    try:
+        coordinates = identity.identity_coordinates(release)
+    except identity.IdentityEvidenceError as exc:
+        raise ValueError("expected a canonical v5 release") from exc
+    root = f"https://syswarden.io/prod/linux/releases/{release}/"
+    return {
+        "preview_only": True, "release_acceptance": False, "release": release,
+        "packages": [
+            {"package": c.package_name, "format": c.family, "url": root + c.filename}
+            for c in coordinates
+        ],
+    }
 
 
 def check_contract():
@@ -171,8 +242,26 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--samples", action="store_true", help="read three numeric pairs from stdin")
     mode.add_argument("--matrix", action="store_true", help="list proposed native cells as JSON")
+    mode.add_argument("--source-commit", metavar="SHA",
+                      help="check the standard package Git tree only, without accepting release evidence")
+    mode.add_argument("--package-paths", metavar="RELEASE",
+                      help="preview the six planned immutable v5 package URLs offline")
     args = parser.parse_args()
     try:
+        if args.source_commit is not None:
+            try:
+                check_source_commit(Path.cwd(), args.source_commit)
+            except ValueError as exc:
+                print(f"Invalid package repository scope ({exc})", file=sys.stderr)
+                return 1
+            except (subprocess.SubprocessError, OSError):
+                print("Cannot verify the exact package source commit", file=sys.stderr)
+                return 2
+            print(f"Checked standard package repository paths at {args.source_commit}. No release acceptance.")
+            return 0
+        if args.package_paths is not None:
+            print(json.dumps(package_paths(args.package_paths), indent=2))
+            return 0
         cells = check_contract()
         if args.matrix:
             print(json.dumps({"proposed_cells": cells}, indent=2))

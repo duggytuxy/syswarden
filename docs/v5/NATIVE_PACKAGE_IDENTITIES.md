@@ -39,6 +39,59 @@ prepared operation: native dependency retention must succeed before its
 requirements disappear. Keeping that package after a claimed complete product
 removal is not acceptable.
 
+## Planned package paths
+
+This offline preview covers Linux AMD64 only. It does not resolve a channel,
+contact a server, verify a signature or indicate that any URL is live.
+
+```sh
+python3 -B scripts/ci/v5_acceptance.py --package-paths v5.00.0
+```
+
+The proposed discovery endpoint is `https://syswarden.io/prod/linux/releases/latest/`.
+Resolve the stable version once. Check its signed metadata against the trusted
+release policy before using the immutable version directory. Use that directory
+for the entire transaction, including checksums, signatures and the archive.
+For this example the planned prefix is
+`https://syswarden.io/prod/linux/releases/v5.00.0/`.
+
+| Identity | Format | Filename |
+| --- | --- | --- |
+| syswarden | deb | `syswarden_5.00.0_amd64.deb` |
+| syswarden | rpm | `syswarden-5.00.0-1.x86_64.rpm` |
+| syswarden | apk | `syswarden_5.00.0_x86_64.apk` |
+| syswarden-base | deb | `syswarden-base_5.00.0_amd64.deb` |
+| syswarden-base | rpm | `syswarden-base-5.00.0-1.x86_64.rpm` |
+| syswarden-base | apk | `syswarden-base_5.00.0_x86_64.apk` |
+
+Fresh installs select `syswarden-base`. Existing full installations keep
+`syswarden`. The two standard RPMs retain Linux x86_64 support. An installed
+optional v4 profile requires a separate recovery decision. Neither a changed
+RPM release suffix nor an overlapping owner can authorize a channel switch.
+
+Before changing public instructions, recheck the stable tag, installation and
+verification links in `README.md` and the deployment links in
+`docs/technical/OPERATOR_VERSION_AND_DIAGNOSTICS.md`. Review the external wiki
+home, deployment tutorial, source build guide, historical image instructions
+and corresponding site pages. Keep GitHub links for signed source tags, source
+archives and release notes. The public download service, tested install commands
+and complete external documentation inventory remain pending.
+
+## Unsigned workflow inventory
+
+The v5 workflow must report the same six files, in table order, to the Go
+package reader and the checksum validator. The generated header check compares
+each observed digest with the reader result. The inventory includes the exact
+name, byte count and SHA-256 digest of `SHA256SUMS.txt`. A changed archive with
+freshly recomputed checksums still needs a matching reader result.
+
+Use `workflow_format=True` when qualifying that workflow directory. The default
+qualification input keeps its original `SHA256SUMS` in lexical filename order.
+Do not rename, reorder, combine or guess formats. A seal for one input cannot
+authorize the other. The signed package reader runs separately on the signed
+outputs. Protected signing, IVV, publication and native installation each need
+their own evidence.
+
 ## Local builder support
 
 `./build_packages.sh` retains the compatibility identity and historical dependency

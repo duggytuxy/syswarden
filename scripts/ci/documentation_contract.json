@@ -17,7 +17,6 @@
   },
   "current_operational_wiki_pages": [
     "Deployment-Tutorial.md",
-    "RHEL-9-Image-Extensions.md",
     "Use-cases.md"
   ],
   "cli_baseline": {
@@ -126,8 +125,8 @@
       "The {stable_public_version} public release contains four Linux package variants:",
       "The complete public Release contains exactly twelve assets: the four packages,",
       "No package, updater or qualification route exists outside this AMD64/x86_64 Linux matrix.",
-      "The optional RHEL-compatible image staging extension is additive",
-      "Offline staging is not runtime-readiness evidence.",
+      "Current source builds use the standard RPM for RHEL-family systems.",
+      "Offline image staging and the package-owned RHEL image profile are retired.",
       "Version-specific runbook: [v4.03.2 to v4.03.3 migration](Migration-v4.03.2-to-v4.03.3)"
     ],
     "Deployment-Tutorial.md": [
@@ -193,9 +192,9 @@
       "Uninstall is destructive removal, not rollback."
     ],
     "RHEL-9-Image-Extensions.md": [
-      "The offline RPM staging extension is the only currently available RHEL 9+ image extension.",
-      "The runtime-only, package-owned system-integration extension is not available in {version}.",
-      "The future extension must keep the Go binaries runtime-only while the RPM owns firewall and systemd configuration.",
+      "Offline image staging and the package-owned RHEL image profile are retired.",
+      "Use the original release records to identify an existing installation before migration or removal.",
+      "Do not treat a historical package-owned profile as a standard RPM.",
       "Offline staging does not establish runtime readiness or widen the qualified package matrix."
     ]
   },
@@ -1690,14 +1689,7 @@
         "workflow_name": "syswarden_${VERSION}_x86_64.apk"
       }
     ],
-    "optional_workflow_artifacts": [
-      {
-        "family": "RPM",
-        "architecture": "x86_64",
-        "variant": "rhel-package-owned",
-        "workflow_name": "syswarden-${VERSION}-1.rhelpo.x86_64.rpm"
-      }
-    ],
+    "optional_workflow_artifacts": [],
     "inventory_phrases": {
       "wiki/Deployment-Tutorial.md": "The package workflow is configured to generate one DEB, one RPM and one APK package plus `SHA256SUMS.txt`."
     },
@@ -1758,8 +1750,7 @@
       "docs/maintainers/LOCAL_RELEASE_PREFLIGHT.md",
       "assets/syswarden_hero.svg",
       "assets/syswarden_architecture.svg",
-      "docs/maintainers/HISTORICAL_RELEASE_VERIFICATION.md",
-      "extensions/rhel-image/README.md"
+      "docs/maintainers/HISTORICAL_RELEASE_VERIFICATION.md"
     ],
     "archive_pointer": "Archived pre-v4.03.0 changelog SHA-256: a6ebcab7a81769c52147be710622995779cedf9523270cf08cf03e275501cde5",
     "public_asset_count": 10,

@@ -175,7 +175,8 @@ def native_package_signatures_required(tag: str) -> bool:
 
 
 def rhel_package_owned_required(tag: str) -> bool:
-    return tag_components(tag) >= tag_components(FIRST_RHEL_PACKAGE_OWNED_TAG)
+    version = tag_components(tag)
+    return version[0] == 4 and version >= tag_components(FIRST_RHEL_PACKAGE_OWNED_TAG)
 
 
 def bound_plumber_report_required(tag: str) -> bool:

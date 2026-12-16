@@ -276,15 +276,25 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/package_qualification_matrix.py \
             --expected-target-release "${RELEASE_TAG}"
 
-      - name: Qualify Optional RHEL Image Extension Offline Contract
+      - name: Bind Frozen Native Qualification to Its Reviewed Product
         shell: bash
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          command -v unshare >/dev/null
-          bash -n \
-            extensions/rhel-image/stage-syswarden-rhel-image.sh \
-            extensions/rhel-image/tests/test-stage.sh
-          extensions/rhel-image/tests/test-stage.sh
+          # The evidence and seals below verify the original four-package
+          # contract. Never request that inventory from a standard-only build
+          # or accept a reduced set of proofs against a historical contract.
+          python3 -B - "${RELEASE_TAG}" "${RELEASE_SHA}" <<'PY'
+          import sys
+          from scripts.ci import native_lifecycle_evidence, release_ivv_profile
+
+          release, commit = sys.argv[1:]
+          if (release != native_lifecycle_evidence.TARGET_RELEASE or
+                  release_ivv_profile.load(release).product != commit):
+              raise SystemExit("Current builds require a separate reviewed standard package evidence contract")
+          PY
 
       - name: Create Isolated Qualification Workspace
         id: workspace

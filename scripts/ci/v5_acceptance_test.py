@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
+import subprocess
+import tarfile
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 try:
     from scripts.ci import v5_acceptance as wp
@@ -29,6 +35,151 @@ def set_metric(pairs, name, before, after):
 
 def evaluate(pairs):
     return wp.preview(json.dumps(pairs).encode())
+
+
+class RepositoryScopeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.git("init", "--quiet", "--object-format=sha1")
+        for path in ["build_packages.sh", "scripts/ci/package_variant_metadata.sh",
+                     "docs/releases/v4.10.0/RELEASE_IVV.json", "docs/newline\nname"]:
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"fixture")
+        self.clean = self.snapshot()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             *args], cwd=self.root, timeout=10,
+            env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null",
+                 "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"},
+        ).decode("ascii").strip()
+
+    def snapshot(self):
+        self.git("add", "--all")
+        return self.git("commit-tree", self.git("write-tree"), "-m", "Synthetic scope check")
+
+    def test_tracks_the_commit_instead_of_local_or_archived_visibility(self):
+        target = self.root / "extensions/rhel-image/example"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"fixture")
+        (self.root / ".gitattributes").write_bytes(b"extensions export-ignore\n")
+        retired = self.snapshot()
+        archive = subprocess.check_output(
+            ["git", "--no-replace-objects", "archive", retired], cwd=self.root, timeout=10,
+            env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null",
+                 "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"},
+        )
+        with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+            self.assertIn("build_packages.sh", bundle.getnames())
+            self.assertNotIn("extensions/rhel-image/example", bundle.getnames())
+        wp.check_source_commit(self.root, self.clean)
+        target.unlink()
+        self.git("add", "--all")
+        self.git("replace", retired, self.clean)
+        with self.assertRaisesRegex(ValueError, "retired extension"):
+            wp.check_source_commit(self.root, retired)
+
+    def test_all_extension_paths_and_dedicated_helpers_are_excluded(self):
+        for name in ["extensions/rhel-package-owned/stage.py", "Extensions/other",
+                     "scripts/ci/package_rhel_image_rpm.sh", "other/stage-syswarden-rhel-image.sh",
+                     "src/init/systemd/90-syswarden-rhel-image.preset",
+                     "moved/rhel-image/stage.sh", "moved/rhel-package-owned/tests/test.py"]:
+            with self.subTest(path=name):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+                with self.assertRaisesRegex(ValueError, "retired extension"):
+                    wp.check_source_commit(self.root, self.snapshot())
+                path.unlink()
+
+    def test_known_extension_blobs_cannot_be_renamed(self):
+        target = self.root / "other-name"
+        target.write_bytes(b"dedicated staging script")
+        commit = self.snapshot()
+        blob = self.git("rev-parse", f"{commit}:other-name").encode("ascii")
+        with mock.patch.object(wp, "RETIRED_BLOBS", {blob}):
+            wp.check_source_commit(self.root, self.clean)
+            with self.assertRaisesRegex(ValueError, "retired extension"):
+                wp.check_source_commit(self.root, commit)
+
+    def test_symlink_and_gitlink_do_not_hide_extensions(self):
+        path = self.root / "extensions"
+        path.symlink_to("elsewhere")
+        with self.assertRaisesRegex(ValueError, "retired extension"):
+            wp.check_source_commit(self.root, self.snapshot())
+        path.unlink()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.clean},extensions")
+        retired = self.git("commit-tree", self.git("write-tree"), "-m", "Gitlink")
+        with self.assertRaisesRegex(ValueError, "retired extension"):
+            wp.check_source_commit(self.root, retired)
+
+    def test_package_builders_check_the_exact_commit_for_every_version(self):
+        repo = Path(__file__).resolve().parents[2]
+        for builder, source, sha, end, indent in [
+            ("build_packages.sh", '"${SOURCE_ROOT}/scripts/ci/v5_acceptance.py"',
+             "SOURCE_COMMIT", "syswarden_select_local_package_variant", ""),
+            (".github/workflows/package.yml", "scripts/ci/v5_acceptance.py",
+             "SOURCE_COMMIT_SHA", 'echo "RELEASE_TAG=', "          "),
+        ]:
+            with self.subTest(builder=builder):
+                script = (repo / builder).read_text(encoding="utf-8")
+                check = f'python3 -B {source} --source-commit "${{{sha}}}"'
+                self.assertEqual(script.count(check), 1)
+                self.assertIn(indent + check, script.splitlines())
+                timestamp = f'log -1 --format=%ct "${{{sha}}}"'
+                self.assertLess(script.index(f"{sha}="), script.index(timestamp))
+                self.assertLess(script.index(timestamp), script.index(check))
+                self.assertLess(script.index(check), script.index(end))
+                prefix = script[:script.index(check)]
+                if sha.endswith("_SHA"):
+                    self.assertIn('rev-parse --verify "${GITHUB_SHA}^{commit}"', prefix)
+                    self.assertIn('!= "${SOURCE_COMMIT_SHA}"', prefix)
+                    self.assertTrue(prefix.endswith("\n          fi\n" + indent))
+                else:
+                    self.assertTrue(prefix.endswith('VERSION="${SOURCE_TAG#v}"\n'))
+
+    def test_exact_commit_and_standard_builder_are_required(self):
+        for bad in ["HEAD", self.clean[:12], self.clean + "^", self.git("write-tree")]:
+            with self.subTest(commit=bad), self.assertRaises(ValueError):
+                wp.check_source_commit(self.root, bad)
+        builder = self.root / "build_packages.sh"
+        builder.unlink()
+        builder.symlink_to("unverified")
+        with self.assertRaisesRegex(ValueError, "standard package sources"):
+            wp.check_source_commit(self.root, self.snapshot())
+
+
+class PackagePathTests(unittest.TestCase):
+    def test_only_immutable_standard_package_paths(self):
+        for release in ("v5.00.0", "v5.00.1", "v5.12.2147483647"):
+            plan = wp.package_paths(release)
+            self.assertIs(plan["preview_only"], True)
+            self.assertIs(plan["release_acceptance"], False)
+            root = f"https://syswarden.io/prod/linux/releases/{release}/"
+            version = release[1:]
+            self.assertEqual(plan["packages"], [
+                {"package": name, "format": family, "url": root + filename}
+                for name in ("syswarden", "syswarden-base")
+                for family, filename in (
+                    ("deb", f"{name}_{version}_amd64.deb"),
+                    ("rpm", f"{name}-{version}-1.x86_64.rpm"),
+                    ("apk", f"{name}_{version}_x86_64.apk"),
+                )
+            ])
+        for value in ("latest", "v4.10.4", "v5.0.0", "v5.00.00", "v5.00.0/../", "v5.00.2147483648"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                wp.package_paths(value)
+
+    def test_documented_package_paths_match_the_offline_plan(self):
+        packages = wp.package_paths("v5.00.0")["packages"]
+        rows = [f'| {item["package"]} | {item["format"]} | `{item["url"].rsplit("/", 1)[1]}` |'
+                for item in packages]
+        wp.check_table((wp.DOCS / "NATIVE_PACKAGE_IDENTITIES.md").read_text(encoding="utf-8"),
+                       "## Planned package paths", "| Identity | Format | Filename |", rows)
 
 
 class AcceptanceTests(unittest.TestCase):

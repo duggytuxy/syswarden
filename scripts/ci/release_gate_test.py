@@ -403,7 +403,7 @@ class ReleaseGateTests(unittest.TestCase):
     def test_v4100_release_requires_opt_in_rhel_package_owned_asset(self) -> None:
         self.assertFalse(release_gate.rhel_package_owned_required("v4.04.3"))
         self.assertTrue(release_gate.rhel_package_owned_required("v4.10.0"))
-        self.assertTrue(release_gate.rhel_package_owned_required("v5.00.0"))
+        self.assertTrue(release_gate.rhel_package_owned_required("v4.10.4"))
         package_name = "syswarden-4.10.0-1.rhelpo.x86_64.rpm"
         assets = release_gate.expected_release_assets("v4.10.0")
         self.assertEqual(len(assets), 12)
@@ -417,6 +417,13 @@ class ReleaseGateTests(unittest.TestCase):
             release_gate.ReleaseGateError, "filename is not canonical"
         ):
             release_gate.validate_rhel_package_owned_rpm(wrong, "4.10.0")
+
+    def test_v5_excludes_optional_rpm_without_enabling_publication(self) -> None:
+        for tag in ("v5.00.0", "v5.00.1"):
+            with self.subTest(tag=tag):
+                self.assertFalse(release_gate.rhel_package_owned_required(tag))
+                with self.assertRaisesRegex(release_gate.ReleaseGateError, "identity-bound"):
+                    release_gate.expected_release_assets(tag)
 
     def test_v4100_prepare_fails_before_staging_without_rhel_package_owned_rpm(
         self,

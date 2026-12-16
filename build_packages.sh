@@ -7,17 +7,13 @@ set -euo pipefail
 umask 077
 
 LOCAL_PACKAGE_VARIANT=compatibility
-RHEL_PACKAGE_OWNED_PROFILE=0
 case "$#:$*" in
     0:) ;;
-    1:--rhel-package-owned-profile)
-        RHEL_PACKAGE_OWNED_PROFILE=1
-        ;;
     1:--minimal-package)
         LOCAL_PACKAGE_VARIANT=minimal
         ;;
     *)
-        echo "Usage: $0 [--minimal-package | --rhel-package-owned-profile]" >&2
+        echo "Usage: $0 [--minimal-package]" >&2
         exit 2
         ;;
 esac
@@ -217,18 +213,18 @@ if [ "$(CDPATH='' cd -- "${REPOSITORY_TOPLEVEL}" && pwd -P)" != "${REPOSITORY_RO
     echo "[-] Git repository root does not match the builder location." >&2
     exit 1
 fi
-SOURCE_DATE_EPOCH="$(git -c core.fsmonitor=false -C "${REPOSITORY_ROOT}" log -1 --format=%ct HEAD)"
+SOURCE_COMMIT="$(git -c core.fsmonitor=false -C "${REPOSITORY_ROOT}" rev-parse --verify 'HEAD^{commit}')"
+if ! printf '%s\n' "${SOURCE_COMMIT}" | grep -Eq '^[0-9a-f]{40}$'; then
+    echo "[-] Unable to derive the exact source commit." >&2
+    exit 1
+fi
+SOURCE_DATE_EPOCH="$(git -c core.fsmonitor=false -C "${REPOSITORY_ROOT}" log -1 --format=%ct "${SOURCE_COMMIT}")"
 case "${SOURCE_DATE_EPOCH}" in
     ''|0|*[!0-9]*)
         echo "[-] Unable to derive a reproducible source timestamp." >&2
         exit 1
         ;;
 esac
-SOURCE_COMMIT="$(git -c core.fsmonitor=false -C "${REPOSITORY_ROOT}" rev-parse --verify 'HEAD^{commit}')"
-if ! printf '%s\n' "${SOURCE_COMMIT}" | grep -Eq '^[0-9a-f]{40}$'; then
-    echo "[-] Unable to derive the exact source commit." >&2
-    exit 1
-fi
 SOURCE_VCS_TIME="$(date --utc --date="@${SOURCE_DATE_EPOCH}" '+%Y-%m-%dT%H:%M:%SZ')" || {
     echo "[-] Unable to derive the exact source commit time." >&2
     exit 1
@@ -316,16 +312,13 @@ case "${SOURCE_TAG}" in
         ;;
 esac
 VERSION="${SOURCE_TAG#v}"
+python3 -B "${SOURCE_ROOT}/scripts/ci/v5_acceptance.py" --source-commit "${SOURCE_COMMIT}"
 # Read metadata from the same committed source snapshot as the payload.
 source "${SOURCE_ROOT}/scripts/ci/package_variant_metadata.sh"
 syswarden_select_local_package_variant "${LOCAL_PACKAGE_VARIANT}"
 DEB_PACKAGE_FILENAME="${PACKAGE_NAME}_${VERSION}_amd64.deb"
 APK_PACKAGE_FILENAME="${PACKAGE_NAME}_${VERSION}_x86_64.apk"
 RPM_PACKAGE_RELEASE="1"
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-    [[ ${VERSION} == 4.10.4 ]] || { echo 'The package-owned image profile requires v4.10.4.' >&2; exit 1; }
-    RPM_PACKAGE_RELEASE=1.rhelpo
-fi
 RPM_PACKAGE_FILENAME="${PACKAGE_NAME}-${VERSION}-${RPM_PACKAGE_RELEASE}.x86_64.rpm"
 echo "[+] Detected SYSwarden Version: v${VERSION}"
 if [ "${LOCAL_PACKAGE_VARIANT}" = minimal ]; then
@@ -1105,11 +1098,6 @@ normalize_package_mtimes staging
 
 # Generate RPM
 (
-    if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 1 ]; then
-        exec bash "${SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh" \
-            "${PACKAGE_WORKSPACE}/staging" "${PACKAGE_WORKSPACE}/rhel-image" \
-            "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" "${VERSION}"
-    fi
     # FPM recreates explicitly owned RPM directories under the active umask.
     # Match the workflow's public 0755 build-id directories in this bounded
     # package subprocess while retaining 077 everywhere else.
@@ -1204,15 +1192,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 \
     --source \
     "${SOURCE_ROOT}/src/init/systemd/syswarden-core.service.d/10-syswarden-socket-ownership.conf" \
     --contract "${SOURCE_ROOT}/scripts/ci/package_systemd_socket_capability_contract.json"
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 0 ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 \
-        "${SOURCE_ROOT}/scripts/ci/package_systemd_ordering_artifact_gate.py" \
-        --artifact socket --format rpm \
-        --package "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" \
-        --source \
-        "${SOURCE_ROOT}/src/init/systemd/syswarden-core.service.d/10-syswarden-socket-ownership.conf" \
-        --contract "${SOURCE_ROOT}/scripts/ci/package_systemd_socket_capability_contract.json"
-fi
+PYTHONDONTWRITEBYTECODE=1 python3 \
+    "${SOURCE_ROOT}/scripts/ci/package_systemd_ordering_artifact_gate.py" \
+    --artifact socket --format rpm \
+    --package "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}" \
+    --source \
+    "${SOURCE_ROOT}/src/init/systemd/syswarden-core.service.d/10-syswarden-socket-ownership.conf" \
+    --contract "${SOURCE_ROOT}/scripts/ci/package_systemd_socket_capability_contract.json"
 
 PYTHONDONTWRITEBYTECODE=1 python3 \
     "${SOURCE_ROOT}/scripts/ci/package_systemd_ordering_artifact_gate.py" \
@@ -1408,7 +1394,7 @@ if ! validate_local_deb_homepage \
     echo "[-] Local Debian homepage metadata validation failed." >&2
     exit 1
 fi
-if [ "${RHEL_PACKAGE_OWNED_PROFILE}" -eq 0 ] && ! validate_local_rpm_build_ids \
+if ! validate_local_rpm_build_ids \
     "${PACKAGE_WORKSPACE}/${RPM_PACKAGE_FILENAME}"; then
     echo "[-] Local RPM build-id validation failed." >&2
     rpm -qp --qf \

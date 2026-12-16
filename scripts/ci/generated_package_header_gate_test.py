@@ -1,18 +1,22 @@
 """Adversarial report binding tests; synthetic bytes are not native packages."""
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
 from scripts.ci import generated_package_header_gate as gate
 
 
-def events(release: str = "v5.00.0", payload: bytes = b"synthetic report-binding fixture") -> list[dict]:
+def events(release: str = "v5.00.0", payload: bytes | dict[str, bytes] = b"synthetic report-binding fixture") -> list[dict]:
     def event(action: str, test: str | None = None, output: str | None = None) -> dict:
         result = {"Package": gate.PACKAGE, "Action": action}
         if test is not None:
@@ -21,8 +25,9 @@ def events(release: str = "v5.00.0", payload: bytes = b"synthetic report-binding
             result["Output"] = output
         return result
     result = [event("start"), event("run", gate.TEST)]
-    for name, (package, family, _) in gate.expected_cases(release).items():
-        result.extend([event("run", name), event("output", name, f"    fixture_test.go:1: verified generated header: package={package} format={family} release={release} sha256={hashlib.sha256(payload).hexdigest()}\n"), event("pass", name)])
+    for name, (package, family, filename) in gate.expected_cases(release).items():
+        data = payload[filename] if isinstance(payload, dict) else payload
+        result.extend([event("run", name), event("output", name, f"    fixture_test.go:1: verified generated header: package={package} format={family} release={release} sha256={hashlib.sha256(data).hexdigest()}\n"), event("pass", name)])
     return result + [event("pass", gate.TEST), event("pass")]
 
 
@@ -120,6 +125,70 @@ class GeneratedHeaderGateTests(unittest.TestCase):
                 return raw
             with mock.patch.object(gate.files, "regular_bytes", side_effect=changed), self.assertRaises(ValueError):
                 gate.verify(report, packages, "v5.00.0")
+
+    def test_workflow_manifest_matches_real_checksum_step_and_reader(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        source = (repo / ".github/workflows/package.yml").read_text()
+        step = source.split("      - name: Generate Checksums\n", 1)[1].split("      - name:", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        for release in ("v4.10.4", "v5.00.0", "v5.00.1"):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                packages = root / "assets"
+                packages.mkdir(mode=0o755)
+                payloads = {name: name.encode() for _, _, name in gate.expected_cases(release).values()}
+                for name, data in payloads.items():
+                    (packages / name).write_bytes(data)
+                report = root / "events.jsonl"
+                report.write_bytes(wire(events(release, payloads)))
+
+                def generate_checksums() -> None:
+                    subprocess.run(
+                        ["bash", "-c", script], cwd=root, check=True, timeout=15, stdout=subprocess.PIPE,
+                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "VERSION": release[1:],
+                             "EXACT_SOURCE_ROOT": str(repo), "PACKAGE_ASSETS": str(packages)},
+                    )
+
+                generate_checksums()
+                summary = gate.verify_workflow(report, packages, release)
+                self.assertEqual([item["filename"] for item in summary["artifacts"]], list(payloads))
+                for field in ("signature_acceptance", "native_installation_acceptance", "release_acceptance"):
+                    self.assertIs(summary[field], False)
+                if release.startswith("v4."):
+                    self.assertEqual(summary, gate.verify(report, packages, release))
+                    continue
+                manifest = packages / "SHA256SUMS.txt"
+                raw = manifest.read_bytes()
+                self.assertEqual(summary["workflow_checksums"], {
+                    "name": manifest.name, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                })
+                (packages / next(iter(payloads))).write_bytes(b"replaced after Go test")
+                generate_checksums()
+                with self.assertRaisesRegex(ValueError, "differs from tested package headers"):
+                    gate.verify_workflow(report, packages, release)
+
+    def test_v5_command_refuses_missing_or_foreign_workflow_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            report, packages = self.fixture(root)
+            output = root / "summary.json"
+            args = ["gate", "--release", "v5.00.0", "--report", str(report),
+                    "--packages", str(packages), "--summary", str(output)]
+            with mock.patch("sys.argv", args), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gate.main(), 1)
+                self.assertFalse(output.exists())
+                manifest = packages / "SHA256SUMS.txt"
+                rows = gate.validate_events(report.read_bytes(), "v5.00.0")
+                manifest.write_bytes("".join(f"{digest}  {name}\n" for name, digest in rows.items()).encode())
+                for name in ("SHA256SUMS", "syswarden-5.00.0-1.rhelpo.x86_64.rpm"):
+                    extra = packages / name
+                    extra.write_bytes(b"foreign")
+                    self.assertEqual(gate.main(), 1)
+                    self.assertFalse(output.exists())
+                    extra.unlink()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(gate.main(), 0)
+                self.assertEqual(json.loads(output.read_bytes())["workflow_checksums"]["name"], manifest.name)
 
     def test_workflow_requires_the_actual_reader_before_upload(self) -> None:
         source = (Path(__file__).resolve().parents[2] / ".github/workflows/package.yml").read_text()

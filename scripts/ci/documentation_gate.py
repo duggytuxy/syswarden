@@ -70,21 +70,34 @@ CURRENT_SURFACE_RETIRED_TERMS = (
     "web" + "_tui",
     "." + "txz",
 )
+HISTORICAL_RHEL_WIKI_PAGE = "RHEL-9-Image-Extensions.md"
 REQUIRED_OPERATIONAL_WIKI_PAGES = frozenset(
     {
         "Deployment-Tutorial.md",
         "BunkerWeb-Integration.md",
         "Migration-v4.02.8-to-v4.03.2.md",
         "Migration-v4.03.2-to-v4.03.3.md",
-        "RHEL-9-Image-Extensions.md",
+        HISTORICAL_RHEL_WIKI_PAGE,
     }
 )
 CURRENT_OPERATIONAL_WIKI_PAGES = frozenset(
     {
         "Deployment-Tutorial.md",
-        "RHEL-9-Image-Extensions.md",
         "Use-cases.md",
     }
+)
+# Historical records can identify an old installation. Maintained guides must
+# not direct operators to deleted helpers or reproduce their staging recipes.
+RETIRED_RHEL_GUIDANCE = re.compile(
+    r"extensions/rhel-(?:image|package-owned)\b"
+    r"|stage-syswarden-rhel-image\.sh\b|package_rhel_image_rpm\.sh\b"
+    r"|--(?:enable-)?rhel-package-owned-profile\b"
+    r"|\b(?:dnf|yum|rpm)\s+(?:install|reinstall|upgrade|-[iU]\w*)\s+\S*\.rhelpo\."
+    r"|\b(?:IMAGE_ROOT|EXPECTED_POLICY_MANIFEST_SHA256)\b"
+    r"|the optional RHEL-compatible image staging extension is additive"
+    r"|the offline RPM staging extension is the only currently available"
+    r"|the future extension must keep the Go binaries runtime-only",
+    re.IGNORECASE,
 )
 FRENCH_RE = re.compile(
     r"[àâçéèêëîïôùûüÿœ]|\b(?:aucune|ceci|cliquez|doit|français|"
@@ -144,6 +157,10 @@ def read_text(path: Path) -> str:
 
 def normalized(text: str) -> str:
     return " ".join(text.split())
+
+
+def has_retired_rhel_guidance(text: str) -> bool:
+    return RETIRED_RHEL_GUIDANCE.search(normalized(unquote(text))) is not None
 
 
 def github_slug(value: str) -> str:
@@ -803,11 +820,8 @@ def validate_package_source_contract(
     artifacts = value.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:
         return ["documentation package artifact contract must be a non-empty list"]
-    optional_workflow_artifacts = value.get("optional_workflow_artifacts")
-    if not isinstance(optional_workflow_artifacts, list):
-        return [
-            "documentation package optional_workflow_artifacts must be a list"
-        ]
+    if value.get("optional_workflow_artifacts") != []:
+        return ["documentation package optional_workflow_artifacts must be empty"]
 
     errors: list[str] = []
     release_names: list[str] = []
@@ -847,6 +861,8 @@ def validate_package_source_contract(
                 f"package artifact naming/architecture mismatch for {coordinate!r}: "
                 f"expected {expected_release_name!r}, got {release_name!r}"
             )
+        if artifact["workflow_name"] != artifact["release_name"].replace("{version}", "${VERSION}"):
+            errors.append(f"package workflow name differs from the release template for {family}")
         release_names.append(release_name)
         workflow_names.append(artifact["workflow_name"])
         distribution = {
@@ -862,31 +878,6 @@ def validate_package_source_contract(
                     f"`{artifact['release_name'].format(version=documented_version)}`",
                 ]
             )
-
-    optional_workflow_names: list[str] = []
-    for index, artifact in enumerate(optional_workflow_artifacts):
-        expected = {
-            "family": "RPM",
-            "architecture": "x86_64",
-            "variant": "rhel-package-owned",
-            "workflow_name": "syswarden-${VERSION}-1.rhelpo.x86_64.rpm",
-        }
-        if artifact != expected:
-            errors.append(
-                "documentation optional workflow artifact "
-                f"{index} must equal {expected!r}"
-            )
-            continue
-        optional_workflow_names.append(artifact["workflow_name"])
-
-    if len(optional_workflow_names) != len(set(optional_workflow_names)):
-        errors.append("duplicate documentation optional workflow artifact")
-    overlap = set(workflow_names) & set(optional_workflow_names)
-    if overlap:
-        errors.append(
-            "documentation optional workflow artifacts overlap public packages: "
-            f"{sorted(overlap)}"
-        )
 
     # Bind this historical operational matrix to its own public version. A
     # future inventory capability must not redefine already published packages.
@@ -963,7 +954,7 @@ def validate_package_source_contract(
             name.replace("${PACKAGE_NAME}", "syswarden")
             for name in variant_templates
         )
-    documented_workflow_names = set(workflow_names) | set(optional_workflow_names)
+    documented_workflow_names = set(workflow_names)
     if discovered_workflow_names != documented_workflow_names:
         errors.append(
             "documentation/package workflow asset inventory mismatch; "
@@ -1059,6 +1050,8 @@ def validate_active_public_surfaces(
         return ["active public document inventory must be a non-empty string list"]
     if len(documents) != len(set(documents)):
         errors.append("active public document inventory contains duplicates")
+    if any(path.casefold().startswith("extensions/") for path in documents):
+        errors.append("retired extensions cannot be active public documents")
 
     loaded: dict[str, str] = {}
     for relative in documents:
@@ -1108,6 +1101,8 @@ def validate_active_public_surfaces(
         errors.append("changelog does not end with the exact sealed archive pointer")
 
     for relative, text in loaded.items():
+        if has_retired_rhel_guidance(text):
+            errors.append(f"{relative}: retired RHEL image guidance remains")
         lowered = text.casefold()
         for retired in CURRENT_SURFACE_RETIRED_TERMS:
             if retired.casefold() in lowered:
@@ -1255,85 +1250,9 @@ def validate_markdown(
                 errors.append(
                     f"{label}: unknown TOML configuration keys: {sorted(unknown)}"
                 )
-        if language == "bash" and '${IMAGE_ROOT}' in body and "sudo " in body:
-            recipe = body.lstrip()
-            stage_command = (
-                "sudo extensions/rhel-image/stage-syswarden-rhel-image.sh"
-            )
-            if not recipe.startswith("set -euo pipefail\n"):
-                errors.append(
-                    f"{label}: privileged image-root Bash fence lacks its own "
-                    "fail-closed shell options"
-                )
-            if "IMAGE_ROOT=/srv/image-root\n" not in recipe:
-                errors.append(
-                    f"{label}: privileged image-root Bash fence lacks its own "
-                    "explicit image root"
-                )
-            first_sudo = recipe.find("sudo ")
-            first_stage = recipe.find(stage_command)
-            if first_stage < 0 or first_sudo != first_stage:
-                errors.append(
-                    f"{label}: privileged image-root Bash fence must run the "
-                    "extension guard before any other sudo command"
-                )
-        if language == "bash" and "EXPECTED_POLICY_MANIFEST_SHA256" in body:
-            recipe = body.lstrip()
-            if not recipe.startswith("set -euo pipefail\numask 077\n"):
-                errors.append(
-                    f"{label}: policy publication fence lacks fail-closed root "
-                    "shell setup"
-                )
-            if 'if (( EUID != 0 )) || [[ "${GROUPS[0]}" != 0 ]]; then' not in recipe:
-                errors.append(
-                    f"{label}: policy publication fence lacks an explicit root "
-                    "identity guard"
-                )
-            if "sudo " in recipe:
-                errors.append(
-                    f"{label}: policy publication fence must not mix a root "
-                    "transaction with per-command sudo"
-                )
-            for absolute_command in (
-                "/usr/bin/install",
-                "/usr/bin/mv",
-                "/usr/bin/sha256sum",
-            ):
-                if absolute_command not in recipe:
-                    errors.append(
-                        f"{label}: policy publication fence lacks fixed command "
-                        f"{absolute_command}"
-                    )
-        if language == "bash" and 'CONFIG_STAGE="${IMAGE_ROOT}' in body:
-            recipe = body.lstrip()
-            if not recipe.startswith("set -euo pipefail\numask 077\n"):
-                errors.append(
-                    f"{label}: configuration publication fence lacks "
-                    "fail-closed root shell setup"
-                )
-            if 'if (( EUID != 0 )) || [[ "${GROUPS[0]}" != 0 ]]; then' not in recipe:
-                errors.append(
-                    f"{label}: configuration publication fence lacks an "
-                    "explicit root identity guard"
-                )
-            if "sudo " in recipe:
-                errors.append(
-                    f"{label}: configuration publication fence must not mix "
-                    "a root transaction with per-command sudo"
-                )
-            for required in (
-                "CONFIG_FILES=(config.toml modules/00-core.toml modules/10-network.toml)",
-                "extensions/rhel-image/stage-syswarden-rhel-image.sh",
-                "/usr/bin/install",
-                "/usr/bin/cmp",
-                "/usr/bin/mv",
-                "/usr/bin/stat",
-            ):
-                if required not in recipe:
-                    errors.append(
-                        f"{label}: configuration publication fence lacks "
-                        f"required boundary {required}"
-                    )
+
+    if has_retired_rhel_guidance(text):
+        errors.append(f"{label}: retired RHEL image guidance remains")
 
     for line_number, command in markdown_commands(text):
         if command not in known_commands:
@@ -1438,6 +1357,8 @@ def validate_wiki_phrase_contract(value: object) -> list[str]:
                 f"documentation contract required_wiki_phrases[{page!r}] "
                 "contains duplicates"
             )
+        if any(has_retired_rhel_guidance(phrase) for phrase in phrases):
+            errors.append(f"{page}: wiki contract requires retired RHEL image guidance")
     return errors
 
 
@@ -1518,6 +1439,8 @@ def validate_wiki(
     if not markdown_records:
         return [f"wiki contains no Markdown pages: {wiki_root}"]
     markdown_paths = {record.path for record in markdown_records}
+    if HISTORICAL_RHEL_WIKI_PAGE not in markdown_paths:
+        errors.append("wiki inventory is missing the historical RHEL migration guidance")
     missing_current_pages = current_operational_pages - markdown_paths
     if missing_current_pages:
         errors.append(
@@ -1563,6 +1486,11 @@ def validate_wiki(
             text,
             re.MULTILINE,
         )
+        if record.path == HISTORICAL_RHEL_WIKI_PAGE:
+            if status_match is None or status_match.group(1) != "Version-specific":
+                errors.append(f"{path}: historical RHEL guidance must be version-specific")
+            if baseline_match is None or baseline_match.group(1) != operational_baseline_version:
+                errors.append(f"{path}: historical RHEL baseline differs from its reviewed version")
         if baseline_match is None:
             errors.append(f"{path}: missing canonical documentation baseline banner")
             document_version = (
@@ -1687,6 +1615,8 @@ def validate_repository(
     manual_path = repo_root / "src/core/syswarden-cli/cmd/manual.go"
     readme = read_text(readme_path)
     manual = read_text(manual_path)
+    if has_retired_rhel_guidance(manual):
+        errors.append("manual.go: retired RHEL image guidance remains")
     forbidden = contract.get("forbidden_phrases")
     cobra_forbidden = contract.get("forbidden_cobra_phrases")
     readme_required = contract.get("required_readme_phrases")
