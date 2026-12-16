@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Proposed [offline feed review](FLEET_FEED_REVIEW.md) with a canonical
+  manifest (#224), independent approval (#230), paired membership checks
+  (#233), scoped status (#315) and signed payload verification (#455).
+  Architecture review, distribution and activation remain open.
 - Added live [source and address filters](ALERT_NAVIGATION.md#follow-related-activity)
   to interactive alerts (#255). A [private historical alert](ALERT_INVESTIGATION.md)
   uses a shared format (#224) for the exact policy evaluation (#228),
