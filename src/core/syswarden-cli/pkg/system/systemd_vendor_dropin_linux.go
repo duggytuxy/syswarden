@@ -623,27 +623,15 @@ func currentSysWardenPackageVersion() (string, error) {
 	return version, nil
 }
 
-func currentSysWardenRPMEVR() (string, error) {
+func parseSysWardenRPMDropInOwners(output []byte, packageTransaction bool) (string, error) {
 	version, err := currentSysWardenPackageVersion()
 	if err != nil {
 		return "", err
 	}
-	return version + "-1", nil
+	return parseSysWardenRPMDropInOwnersForVersion(output, packageTransaction, version)
 }
 
-func currentSysWardenRPMEVRs() ([]string, error) {
-	standard, err := currentSysWardenRPMEVR()
-	if err != nil {
-		return nil, err
-	}
-	version, err := currentSysWardenPackageVersion()
-	if err != nil {
-		return nil, err
-	}
-	return []string{standard, version + "-" + rhelPackageOwnedRPMRelease}, nil
-}
-
-func parseSysWardenRPMDropInOwners(output []byte, packageTransaction bool) (string, error) {
+func parseSysWardenRPMDropInOwnersForVersion(output []byte, packageTransaction bool, version string) (string, error) {
 	if len(output) == 0 || output[len(output)-1] != '\n' || bytes.ContainsAny(output, "\x00\r") {
 		return "", fmt.Errorf("SYSwarden RPM ownership is ambiguous")
 	}
@@ -651,13 +639,9 @@ func parseSysWardenRPMDropInOwners(output []byte, packageTransaction bool) (stri
 	if len(lines) == 0 || len(lines) > 2 || (!packageTransaction && len(lines) != 1) {
 		return "", fmt.Errorf("SYSwarden RPM ownership count is not exact")
 	}
-	currentEVRs, err := currentSysWardenRPMEVRs()
-	if err != nil {
-		return "", err
-	}
 	claims := make([]string, 0, len(lines))
 	currentPresent := false
-	packageName := ""
+	var packageName, packageRelease string
 	for _, line := range lines {
 		fields := strings.Split(line, "\t")
 		if len(fields) != 4 || !validNativeProductPackageName(fields[0]) || !safePackageVersion(fields[1]) ||
@@ -668,14 +652,22 @@ func parseSysWardenRPMDropInOwners(output []byte, packageTransaction bool) (stri
 			return "", fmt.Errorf("refusing cross-variant RPM payload ownership")
 		}
 		packageName = fields[0]
-		if packageName == baseNativePackageName && !strings.HasSuffix(fields[1], "-"+standardRPMPackageRelease) {
-			return "", fmt.Errorf("base RPM ownership requires the standard package release")
+		// During an upgrade both the previous and current owners must belong
+		// to the same channel. Only the exact historical profile is distinct.
+		ownerVersion, release, _ := strings.Cut(fields[1], "-")
+		if _, err := parseReleaseVersion("v" + ownerVersion); err != nil {
+			return "", fmt.Errorf("SYSwarden RPM owner version is not canonical")
 		}
-		for _, currentEVR := range currentEVRs {
-			if fields[1] == currentEVR {
-				currentPresent = true
-				break
-			}
+		if release != standardRPMPackageRelease && !(packageName == compatibilityNativePackageName &&
+			ownerVersion == rhelPackageOwnedRPMVersion && release == rhelPackageOwnedRPMRelease) {
+			return "", fmt.Errorf("SYSwarden RPM owner has an unsupported package release")
+		}
+		if packageRelease != "" && release != packageRelease {
+			return "", fmt.Errorf("refusing mixed SYSwarden RPM release channels")
+		}
+		packageRelease = release
+		if ownerVersion == version {
+			currentPresent = true
 		}
 		claims = append(claims, packageName+"@"+fields[1]+"#x86_64#sha256#rpm")
 	}

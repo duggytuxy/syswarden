@@ -220,37 +220,47 @@ class _ObservedFiles:
             self.directory(root, files, directories)
 
 
+def _checksum_lines(records: list[dict[str, Any]]) -> bytes:
+    return "".join(f"{record['sha256']}  {record['name']}\n" for record in records).encode("ascii")
+
+
 def checksum_view(records: list[dict[str, Any]]) -> bytes:
     """Serialize an already validated inventory in canonical filename order."""
-    return "".join(
-        f"{record['sha256']}  {record['name']}\n"
-        for record in sorted(records, key=lambda item: item["name"])
-    ).encode("ascii")
+    return _checksum_lines(sorted(records, key=lambda item: item["name"]))
 
 
 def _inventory(
-    files: _ObservedFiles, root: Path, release: str,
+    files: _ObservedFiles, root: Path, release: str, *, workflow_format: bool,
 ) -> dict[str, Any]:
+    if type(workflow_format) is not bool:
+        fail("workflow_format must be a boolean")
     coordinates = identity_coordinates(release)
-    files.directory(root, {c.filename for c in coordinates} | {"SHA256SUMS"}, set())
+    checksum_name = "SHA256SUMS.txt" if workflow_format else "SHA256SUMS"
+    files.directory(root, {c.filename for c in coordinates} | {checksum_name}, set())
     records = [
         {"coordinate": asdict(c), "file": files.record(root / c.filename, signatures.MAX_PACKAGE_BYTES)}
         for c in coordinates
     ]
-    if files.read(root / "SHA256SUMS", legacy.MAX_MANIFEST_BYTES) != checksum_view(
-        [record["file"] for record in records]
-    ):
+    # The package workflow writes the six coordinates in identity and format
+    # order. The original qualification input uses canonical filename order.
+    packages = [record["file"] for record in records]
+    expected = _checksum_lines(packages) if workflow_format else checksum_view(packages)
+    checksums = files.read(root / checksum_name, legacy.MAX_MANIFEST_BYTES)
+    if checksums != expected:
         fail("unsigned six-package checksum view is not exact")
-    return {
+    inventory = {
         "schema_version": 2, "profile": INVENTORY_PROFILE,
         "release": release, "artifacts": records,
     }
+    if workflow_format:
+        inventory["workflow_checksums"] = _file_record(checksum_name, checksums)
+    return inventory
 
 
-def build_inventory(root: Path, release: str) -> dict[str, Any]:
-    """Read exact unsigned files without creating evidence or asserting trust."""
+def build_inventory(root: Path, release: str, *, workflow_format: bool = False) -> dict[str, Any]:
+    """Read unsigned files without asserting trust. Opt in to the workflow's SHA256SUMS.txt."""
     files = _ObservedFiles()
-    result = _inventory(files, root, release)
+    result = _inventory(files, root, release, workflow_format=workflow_format)
     files.recheck()
     return result
 
@@ -492,7 +502,7 @@ def verify_qualification_bundle(
     root: Path, unsigned_root: Path, *, release: str, release_sha: str,
     expected_seal_sha256: str, policy_path: Path, expected_policy_sha256: str,
     as_of: str, source_date_epoch: int, key_ids: dict[str, str], native_verifier: NativeVerifier,
-    purpose: str = "qualification",
+    purpose: str = "qualification", workflow_format: bool = False,
 ) -> dict[str, Any]:
     """Validate sealed files and reverify six signatures with explicit authority.
 
@@ -505,6 +515,7 @@ def verify_qualification_bundle(
         expected_seal_sha256=expected_seal_sha256, policy_path=policy_path,
         expected_policy_sha256=expected_policy_sha256, as_of=as_of, source_date_epoch=source_date_epoch,
         key_ids=key_ids, native_verifier=native_verifier, purpose=purpose,
+        workflow_format=workflow_format,
     )
     return result
 
@@ -513,7 +524,7 @@ def _verified_qualification_inputs(
     root: Path, unsigned_root: Path, *, release: str, release_sha: str,
     expected_seal_sha256: str, policy_path: Path, expected_policy_sha256: str,
     as_of: str, source_date_epoch: int, key_ids: dict[str, str], native_verifier: NativeVerifier,
-    purpose: str = "qualification",
+    purpose: str = "qualification", workflow_format: bool = False,
 ) -> tuple[dict[str, Any], _ObservedFiles]:
     coordinates = identity_coordinates(release)
     if purpose != "qualification":
@@ -542,7 +553,7 @@ def _verified_qualification_inputs(
     if _hash(seal_bytes) != expected_seal_sha256:
         fail("identity evidence seal is not authenticated by the caller")
     seal = signatures.decode_json(seal_bytes, "identity evidence seal")
-    unsigned = _inventory(files, unsigned_root, release)
+    unsigned = _inventory(files, unsigned_root, release, workflow_format=workflow_format)
     packages, evidence = root / "packages", root / "evidence"
     detached = {c.filename + ".asc" for c in coordinates if c.family == "deb"}
     files.directory(packages, {c.filename for c in coordinates} | detached | {"SHA256SUMS"}, set())
@@ -650,13 +661,13 @@ def _verified_qualification_inputs(
 
 
 def write_qualification_summary(
-    output: Path, root: Path, unsigned_root: Path, **arguments: Any,
+    output: Path, root: Path, unsigned_root: Path, *, workflow_format: bool = False, **arguments: Any,
 ) -> dict[str, Any]:
     """No output is created until every file, proof and signature is verified."""
     for input_root in (root, unsigned_root):
         if output.absolute().is_relative_to(input_root.absolute()):
             fail("qualification summary must be outside its sealed inputs")
-    result = verify_qualification_bundle(root, unsigned_root, **arguments)
+    result = verify_qualification_bundle(root, unsigned_root, workflow_format=workflow_format, **arguments)
     signatures.write_json_exclusive(output, result)
     return result
 
@@ -732,7 +743,7 @@ def write_signed_header_qualification_summary(
     output: Path, root: Path, unsigned_root: Path, *, repository: Path,
     release: str, release_sha: str, native_tools: NativeTools, expected_seal_sha256: str,
     policy_path: Path, expected_policy_sha256: str, as_of: str, source_date_epoch: int,
-    key_ids: dict[str, str],
+    key_ids: dict[str, str], workflow_format: bool = False,
 ) -> dict[str, Any]:
     """Record all six signatures and final native headers in one local result."""
     if __package__:
@@ -747,7 +758,7 @@ def write_signed_header_qualification_summary(
         root, unsigned_root, release=release, release_sha=release_sha,
         expected_seal_sha256=expected_seal_sha256, policy_path=policy_path,
         expected_policy_sha256=expected_policy_sha256, as_of=as_of, source_date_epoch=source_date_epoch,
-        key_ids=key_ids, native_verifier=native_verifier(native_tools),
+        key_ids=key_ids, native_verifier=native_verifier(native_tools), workflow_format=workflow_format,
     )
     packages = (root / "packages").resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix=".syswarden-headers-", dir=output.parent) as temporary:

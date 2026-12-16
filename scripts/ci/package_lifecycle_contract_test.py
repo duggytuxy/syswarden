@@ -227,30 +227,18 @@ class PackageLifecycleContractTests(unittest.TestCase):
             body = prefix + body
         return body
 
-    def test_legacy_rhel_profile_is_separate_from_unsigned_v5_variants(self) -> None:
-        profile = REPOSITORY / "scripts/ci/package_rhel_image_rpm.sh"
+    def test_standard_rpm_generation_keeps_revision_and_payload_checks(self) -> None:
         local = LOCAL_BUILD_SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("1:--rhel-package-owned-profile)", local)
-        self.assertIn('bash "${SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh"', local)
-        build = workflow_step_script(self.workflow, "Build and verify the optional v4.10.4 RHEL image RPM")
-        self.assertIn('bash "${EXACT_SOURCE_ROOT}/scripts/ci/package_rhel_image_rpm.sh"', build)
-        for name in (
-            "Build and verify the optional v4.10.4 RHEL image RPM",
-            "Upload Opt-in RHEL Package-owned Artifact",
-            "Upload Opt-in RHEL Package-owned Artifact with Act-compatible protocol",
-        ):
-            with self.subTest(step=name):
-                declaration = self.workflow.split(f"      - name: {name}\n", 1)[1].splitlines()[0]
-                self.assertIn("env.VERSION == '4.10.4'", declaration)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            result = subprocess.run(
-                ["bash", str(profile), str(root), str(root / "work"), str(root / "build.rpm"), "5.00.1"],
-                env={**os.environ, "SOURCE_DATE_EPOCH": "1"},
-                check=False, capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 2)
-            self.assertEqual(list(root.iterdir()), [])
+        rpm = workflow_step_script(self.workflow, "Build RHEL Family Package (.rpm)")
+        for builder in (local, self.workflow):
+            self.assertNotIn("extensions/", builder)
+            self.assertEqual(builder.count(" -t rpm "), 1)
+        self.assertEqual(re.findall(r"(?m)^\s*RPM_PACKAGE_RELEASE=(.+)$", local), ['"1"'])
+        self.assertIn('--iteration "${RPM_PACKAGE_RELEASE}"', local)
+        self.assertIn('\n    --artifact socket --format rpm ', local)
+        self.assertIn('\nif ! validate_local_rpm_build_ids ', local)
+        self.assertIn('-p "${PACKAGE_ASSETS}/${PACKAGE_NAME}-${VERSION}-1.x86_64.rpm"', rpm)
+        self.assertIn('--after-remove "${SELECTED_PACKAGE_RPM_SCRIPTS}/postrm.sh"', rpm)
 
     def test_package_service_cleanup_hashes_match_runtime_service_sources(self) -> None:
         source = SERVICE_SOURCE.read_text(encoding="utf-8")
@@ -1192,12 +1180,12 @@ class PackageLifecycleContractTests(unittest.TestCase):
 
         self.assertIn(
             'SOURCE_DATE_EPOCH="$(git -c core.fsmonitor=false log -1 '
-            '--format=%ct HEAD)"',
+            '--format=%ct "${SOURCE_COMMIT_SHA}")"',
             version_step,
         )
         self.assertIn(
             'SOURCE_DATE_EPOCH="$(git -c core.fsmonitor=false -C "${REPOSITORY_ROOT}" log -1 '
-            '--format=%ct HEAD)"',
+            '--format=%ct "${SOURCE_COMMIT}")"',
             local,
         )
         self.assertIn(
@@ -7238,18 +7226,15 @@ systemctl() {
     def test_package_artifact_upload_is_github_strict_and_act_compatible(self) -> None:
         github_sha = "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
         act_sha = "ea165f8d65b6e75b540449e92b4886f43607fa02"
-        self.assertEqual(self.workflow.count(f"actions/upload-artifact@{github_sha}"), 2)
-        self.assertEqual(self.workflow.count(f"actions/upload-artifact@{act_sha}"), 2)
+        self.assertEqual(self.workflow.count("uses: actions/upload-artifact@"), 2)
+        self.assertEqual(self.workflow.count(f"actions/upload-artifact@{github_sha}"), 1)
+        self.assertEqual(self.workflow.count(f"actions/upload-artifact@{act_sha}"), 1)
         self.assertIn("if: ${{ !github.event.act }}", self.workflow)
         self.assertIn("if: ${{ github.event.act }}", self.workflow)
         self.assertIn("ACTIONS_ARTIFACT_UPLOAD_CONCURRENCY: '1'", self.workflow)
         self.assertEqual(self.workflow.count("name: syswarden-packages-${{ env.VERSION }}"), 2)
-        self.assertEqual(
-            self.workflow.count(
-                "name: syswarden-rhel-package-owned-${{ env.VERSION }}"
-            ),
-            2,
-        )
+        self.assertEqual(self.workflow.count("path: ${{ steps.package_workspace.outputs.assets }}"), 2)
+        self.assertEqual(self.workflow.count("if-no-files-found: error"), 2)
 
     def test_apk_metadata_accepts_only_equivalent_numeric_version_components(self) -> None:
         self.assertIn('package_version="$(sed -n \'s/^pkgver = //p\'', self.workflow)

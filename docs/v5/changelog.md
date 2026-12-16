@@ -4,6 +4,14 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Retired both optional RHEL extensions from the repository and current
+  builds. The [source check](SCOPE_AND_AUTHORITY.md#source-repository-boundary)
+  covers the exact Git tree (#223). Standard RPM support continues.
+  Reject mixed RPM ownership during upgrades (#235). Bind the
+  [unsigned package inventory](NATIVE_PACKAGE_IDENTITIES.md#unsigned-workflow-inventory)
+  to the Go reader results (#236) and check the
+  [offline distribution preview](NATIVE_PACKAGE_IDENTITIES.md#planned-package-paths)
+  against the planned package table (#266, #267).
 - Reject [late firewall observations](NATIVE_ENFORCEMENT.md) even when
   cancellation has not reached the reader. A timeout invalidates the
   entire local result, including forwarding and the alert status.

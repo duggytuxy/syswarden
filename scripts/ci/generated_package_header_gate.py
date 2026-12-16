@@ -112,6 +112,36 @@ def verify(report: Path, packages: Path, release: str) -> dict[str, Any]:
             "signature_acceptance": False, "native_installation_acceptance": False, "release_acceptance": False}
 
 
+def verify_workflow(report: Path, packages: Path, release: str) -> dict[str, Any]:
+    """Bind the unsigned v5 workflow directory to the exact Go reader results."""
+    if not release.startswith("v5."):
+        return verify(report, packages, release)
+
+    if __package__:
+        from . import native_package_identity_evidence as identity
+    else:
+        import native_package_identity_evidence as identity
+
+    raw = files.regular_bytes(report, MAX_REPORT_BYTES, "generated header report")
+    digests = validate_events(raw, release)
+    try:
+        inventory = identity.build_inventory(packages, release, workflow_format=True)
+    except identity.legacy.SigningBundleError as exc:
+        raise ValueError("unprotected workflow inventory") from exc
+    artifacts = [entry["file"] for entry in inventory["artifacts"]]
+    if [(item["name"], item["sha256"]) for item in artifacts] != list(digests.items()):
+        raise ValueError("workflow inventory differs from tested package headers")
+    if files.regular_bytes(report, MAX_REPORT_BYTES, "generated header report") != raw:
+        raise ValueError("generated header report changed")
+    return {
+        "schema_version": 2, "release": release, "status": "generated-native-identity-verified",
+        "artifacts": [{"filename": item["name"], "sha256": item["sha256"], "size": item["size"]}
+                      for item in artifacts],
+        "workflow_checksums": inventory["workflow_checksums"],
+        "signature_acceptance": False, "native_installation_acceptance": False, "release_acceptance": False,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", required=True, type=Path)
@@ -120,7 +150,7 @@ def main() -> int:
     parser.add_argument("--summary", required=True, type=Path)
     args = parser.parse_args()
     try:
-        summary = verify(args.report, args.packages, args.release)
+        summary = verify_workflow(args.report, args.packages, args.release)
         files.write_json_exclusive(args.summary, summary)
     except (ValueError, OSError, files.SignatureGateError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

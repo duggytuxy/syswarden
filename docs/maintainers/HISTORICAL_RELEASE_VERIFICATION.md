@@ -21,7 +21,20 @@ v4.10.4 producer is available at its
 Fetch the
 published assets unchanged and verify them against that original identity.
 
-The retained workflows cover the reviewed v4.10.0 through v4.10.4 plans.
-The optional package-owned RHEL artifact has its own v4.10.4 signing and
-verification path. A later generation requires its own reviewed IVV plan,
+Use the workflows at each publication commit to replay the reviewed v4.10.0
+through v4.10.4 plans. A later generation requires its own reviewed IVV plan,
 protected acceptance and verification of its published assets.
+
+## Historical RHEL installations
+
+The published v4.10.4 package-owned RHEL RPM has a separate signing and
+verification record. Its original assets remain available for verification.
+Current source builds, including builds that still report v4.10.4, produce
+only the standard RPM for RHEL-family systems. Offline image staging and the
+package-owned RHEL image profile are retired.
+
+Before migration or removal, compare the installed RPM identity and ownership
+records with the original release records. Do not treat a historical
+package-owned profile as a standard RPM. If the records are incomplete or
+disagree, preserve the installation and administrator configuration until the
+original profile can be established.

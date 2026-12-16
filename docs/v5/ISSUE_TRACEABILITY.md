@@ -11,7 +11,7 @@ issue. Final release IVV is tracked in
 | [#220](https://github.com/duggytuxy/syswarden/issues/220) | [V5] Support SHA-256 sidecars for custom IPv4 and IPv6 feeds | [Verification and recovery](FEED_SOURCES.md) covered by component tests, IVV pending |
 | [#221](https://github.com/duggytuxy/syswarden/issues/221) | [V5] Adopt single-branch LTS releases and IVV for every release | Open, acceptance pending |
 | [#222](https://github.com/duggytuxy/syswarden/issues/222) | [V5] Product roadmap, funding work packages and LTS release acceptance | Open, acceptance pending |
-| [#223](https://github.com/duggytuxy/syswarden/issues/223) | [V5 WP01] Freeze scope, threat model and sovereign operation boundaries | [Contract proposed for review](VALIDATION_PLAN.md#wp01-acceptance-map) |
+| [#223](https://github.com/duggytuxy/syswarden/issues/223) | [V5 WP01] Freeze scope, threat model and sovereign operation boundaries | [Optional RHEL extensions retired](SCOPE_AND_AUTHORITY.md#source-repository-boundary), final scope review pending |
 | [#224](https://github.com/duggytuxy/syswarden/issues/224) | [V5 WP02] Define shared versioned schemas and authoritative verdicts | Open, acceptance pending |
 | [#225](https://github.com/duggytuxy/syswarden/issues/225) | [V5 WP03] Build a bounded durable evidence journal | Open, acceptance pending |
 | [#226](https://github.com/duggytuxy/syswarden/issues/226) | [V5 WP04] Establish operator-approved file integrity baselines | Open, acceptance pending |
@@ -23,16 +23,16 @@ issue. Final release IVV is tracked in
 | [#232](https://github.com/duggytuxy/syswarden/issues/232) | [V5 WP10] Produce signed evidence capsules and offline verification | Open, acceptance pending |
 | [#233](https://github.com/duggytuxy/syswarden/issues/233) | [V5 WP11] Establish an authenticated multi-node read plane | Open, acceptance pending |
 | [#234](https://github.com/duggytuxy/syswarden/issues/234) | [V5 WP12] Deliver an accessible and responsive multi-node TUI | Open, acceptance pending |
-| [#235](https://github.com/duggytuxy/syswarden/issues/235) | [V5 WP13] Prepare reversible migration, release supply chain and operator docs | Open, acceptance pending |
-| [#236](https://github.com/duggytuxy/syswarden/issues/236) | [V5 WP14] Validate the exact candidate under IVV and publish the signed release | Open, acceptance pending |
+| [#235](https://github.com/duggytuxy/syswarden/issues/235) | [V5 WP13] Prepare reversible migration, release supply chain and operator docs | [RPM ownership boundary](NATIVE_PACKAGE_IDENTITIES.md#planned-package-paths) enforced, migration IVV pending |
+| [#236](https://github.com/duggytuxy/syswarden/issues/236) | [V5 WP14] Validate the exact candidate under IVV and publish the signed release | [Unsigned inventory check](NATIVE_PACKAGE_IDENTITIES.md#unsigned-workflow-inventory) added, signed IVV pending |
 | [#237](https://github.com/duggytuxy/syswarden/issues/237) | [V5] Add custom IPv4 and IPv6 feeds alongside Data-Shield | [Combined feeds](FEED_SOURCES.md#use-standard-ipv4-with-custom-feeds), implementation in review, IVV pending |
 | [#242](https://github.com/duggytuxy/syswarden/issues/242) | [V5 WP15] Expand attack detection and blocking coverage with PayloadsAllTheThings | Open, acceptance pending |
 | [#252](https://github.com/duggytuxy/syswarden/issues/252) | [V5 WP16] Retire external abuse reporting and reputation links | [Migration and inventory](REPORTING_RETIREMENT.md), native IVV pending |
 | [#255](https://github.com/duggytuxy/syswarden/issues/255) | [V5 WP17] Redesign real-time L2-L7 alerts and align them with the new TUI | Open, acceptance pending |
 | [#264](https://github.com/duggytuxy/syswarden/issues/264) | [V5] Qualify and adopt Go 1.27.x (initial evaluation: 1.27.1) | Open, acceptance pending |
 | [#265](https://github.com/duggytuxy/syswarden/issues/265) | [V5] Qualify hardened Debian 13 | Open, acceptance pending |
-| [#266](https://github.com/duggytuxy/syswarden/issues/266) | [V5] Distribute verified Linux packages from syswarden.io | Open, acceptance pending |
-| [#267](https://github.com/duggytuxy/syswarden/issues/267) | [V5] Align README and wiki with the official package repository | Open, acceptance pending |
+| [#266](https://github.com/duggytuxy/syswarden/issues/266) | [V5] Distribute verified Linux packages from syswarden.io | [Offline package URL preview](NATIVE_PACKAGE_IDENTITIES.md#planned-package-paths) added, repository deployment pending |
+| [#267](https://github.com/duggytuxy/syswarden/issues/267) | [V5] Align README and wiki with the official package repository | [Package table](NATIVE_PACKAGE_IDENTITIES.md#planned-package-paths) checked, public documentation validation pending |
 | [#315](https://github.com/duggytuxy/syswarden/issues/315) | [V5 WP18] Deliver a secure lightweight internal fleet dashboard | Open, acceptance pending |
 | [#337](https://github.com/duggytuxy/syswarden/issues/337) | [V5 WP19] Verify resistance to unprivileged local tampering | Open, acceptance pending |
 | [#376](https://github.com/duggytuxy/syswarden/issues/376) | Fix : preserve firewalld and container interoperability in v5.00.0 | Open, acceptance pending |

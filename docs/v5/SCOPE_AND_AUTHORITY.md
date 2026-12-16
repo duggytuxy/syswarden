@@ -16,6 +16,31 @@ historical changelog section or enable unfinished features on existing hosts.
 The initial implementation must retain local operation without a console,
 identity provider or multi-node enrollment.
 
+## Source repository boundary
+
+The current source tree has retired both optional RHEL extensions, including
+the tracked `extensions/` directory, image preset, staging helpers, build
+option and separate RPM upload. The local and hosted builders enforce the
+same boundary on every version, including current development builds that
+still identify as v4.10.4. Standard RPM support continues.
+
+To run the same check independently, use the repository root and the approved
+full SHA.
+
+```sh
+python3 -B scripts/ci/v5_acceptance.py --source-commit "${CANDIDATE_SHA}"
+```
+
+The check inspects Git paths and five known v4 blob IDs, including renamed
+copies. It cannot recognize every rewritten implementation, certify package
+contents or authorize publication. Review the
+source archive, package manifests, builders, release and signing workflows,
+repository indices, wiki and current operator instructions independently.
+A historical v4 tree containing these files fails the current source check.
+Keep published v4 evidence, tags and assets unchanged. Never silently convert
+an existing optional profile to a standard package or abandon its recovery
+checks. Retain the standard RPM for both supported package identities.
+
 ## Native support matrix
 
 Proposed WP01 targets for the standard standalone product. Use Linux AMD64,

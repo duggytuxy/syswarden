@@ -15,6 +15,24 @@ into passes. Broad endurance or exhaustive platform campaigns are not automatic
 release prerequisites, but advertised behavior must have adequate evidence.
 Deferred scope is identified as untested or excluded, never silently accepted.
 
+## V5 repository inventory
+
+Verify the [source repository boundary](SCOPE_AND_AUTHORITY.md#source-repository-boundary)
+against the exact Git commit before package acceptance. Require the same
+source identity in the archive and signed standard DEB, RPM and APK manifests.
+Retain negative coverage for an old optional channel presented as a standard
+RPM. The source path check is necessary and cannot replace native IVV.
+Track the source boundary in #223, migration in #235, protected evidence in
+#236, distribution in #266 and operator guidance in #267. The optional
+RHELPO channel is historical and outside the v5 delivery matrix.
+
+Run the [unsigned workflow checks](NATIVE_PACKAGE_IDENTITIES.md#unsigned-workflow-inventory)
+before uploading a v5 build. Verify that a stale reader report, a seventh file,
+a mixed checksum format and a changed checksum file all fail. Match the
+[planned package names](NATIVE_PACKAGE_IDENTITIES.md#planned-package-paths)
+to the six identities. Final acceptance must use the actual independently
+verified signed outputs and an immutable published inventory.
+
 ## Evidence levels
 
 | Level | What it can establish | What it cannot establish alone |

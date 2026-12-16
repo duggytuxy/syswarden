@@ -68,6 +68,7 @@ class PackageVariantMetadataTests(unittest.TestCase):
 
     def test_options_select_one_variant_before_any_build_action(self) -> None:
         options = self.source.split('echo "[*] Initializing', 1)[0]
+        self.assertEqual(re.findall(r"(?m)^    1:(--[a-z-]+)\)", options), ["--minimal-package"])
         for arguments, expected in (
             ((), b"compatibility\n"),
             (("--minimal-package",), b"minimal\n"),
@@ -82,7 +83,7 @@ class PackageVariantMetadataTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 result = bash(options, *arguments)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn(b"Usage:", result.stderr)
+                self.assertEqual(result.stderr, b"Usage: package-variant-test [--minimal-package]\n")
 
     def test_identity_dependencies_and_mutual_conflicts_are_exact(self) -> None:
         compatibility = metadata("compatibility")
@@ -128,10 +129,9 @@ class PackageVariantMetadataTests(unittest.TestCase):
                 shutil.copytree(Path(environment["PACKAGE_SCRIPTS"]) / name, root / "packages")
             result = bash(
                 'SOURCE_ROOT="$3"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT="$2"\n'
-                'RHEL_PACKAGE_OWNED_PROFILE=0\n'
                 + names + normalizer
                 + 'PACKAGE_WORKSPACE=packages\nSOURCE_DATE_EPOCH=1\nRPM_CHANGELOG=/private/changelog\nRPM_SCRIPTS=/private/scripts\n'
-                + 'RPM_PROFILE_DEPENDENCIES=()\nRPM_PROFILE_FPM_OPTIONS=()\nRPM_BUILD_ID_DEFINE_OPTIONS=()\nRPM_BUILD_ID_FPM_OPTIONS=()\nRPM_SOCKET_FPM_OPTIONS=()\n'
+                + 'RPM_BUILD_ID_FPM_OPTIONS=()\nRPM_SOCKET_FPM_OPTIONS=()\n'
                 + DEB_ARCHIVE_PROCESSOR_STUB + "fpm() { printf '%s\\0' \"$@\"; }\n" + block,
                 str(METADATA), variant, str(ROOT), cwd=Path(directory),
             )
@@ -257,7 +257,6 @@ class PackageVariantMetadataTests(unittest.TestCase):
                 (workspace / filename).write_bytes(b"inert metadata test payload\n")
             result = bash(
                 'SOURCE_ROOT="$1"\nVERSION=5.00.0\nLOCAL_PACKAGE_VARIANT=minimal\n'
-                'RHEL_PACKAGE_OWNED_PROFILE=0\n'
                 + names + '\nPACKAGE_WORKSPACE="$2"\nLOCAL_PACKAGE_OUTPUT="$3"\n'
                 + publication + "\npublish_local_artifacts\n",
                 str(ROOT), str(workspace), str(output),

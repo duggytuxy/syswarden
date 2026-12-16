@@ -532,6 +532,62 @@ func TestSysWardenRPMDropInOwnershipBoundsPackageTransactionOverlap(t *testing.T
 	}
 }
 
+func TestSysWardenRPMDropInOwnersRequireStandardV5Releases(t *testing.T) {
+	for _, name := range []string{"syswarden", "syswarden-base"} {
+		t.Run(name, func(t *testing.T) {
+			owner := func(evr string) string { return name + "\t" + evr + "\tx86_64\t8\n" }
+			current := owner("5.00.0-1")
+			previous := owner("4.10.4-1")
+			want := name + "@5.00.0-1#x86_64#sha256#rpm"
+			both := name + "@4.10.4-1#x86_64#sha256#rpm," + want
+			for _, test := range []struct {
+				output      string
+				transaction bool
+				expected    string
+			}{
+				{current, false, want},
+				{previous + current, true, both},
+				{current + previous, true, both},
+				{current + current, true, want + "," + want},
+			} {
+				got, err := parseSysWardenRPMDropInOwnersForVersion([]byte(test.output), test.transaction, "5.00.0")
+				if err != nil || got != test.expected {
+					t.Fatalf("RPM owner %q = %q, %v, want %q", test.output, got, err, test.expected)
+				}
+			}
+			for _, evr := range []string{
+				"5.00.0-1.rhelpo", "4.10.4-1.rhelpo", "4.10.4-1.custom",
+				"4.10.4-1.rhelpo-1", "1:4.10.4-1", "4.10.4-2",
+			} {
+				other := owner(evr)
+				for _, output := range []string{other, other + current, current + other} {
+					if _, err := parseSysWardenRPMDropInOwnersForVersion([]byte(output), output != other, "5.00.0"); err == nil {
+						t.Fatalf("v5 accepted nonstandard RPM ownership %q", output)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSysWardenRPMDropInOwnersKeepHistoricalProfileSeparate(t *testing.T) {
+	const profile = "syswarden\t4.10.4-1.rhelpo\tx86_64\t8\n"
+	const standard = "syswarden\t4.10.4-1\tx86_64\t8\n"
+	got, err := parseSysWardenRPMDropInOwnersForVersion([]byte(profile), false, "4.10.4")
+	if err != nil || got != "syswarden@4.10.4-1.rhelpo#x86_64#sha256#rpm" {
+		t.Fatalf("historical RPM owner = %q, %v", got, err)
+	}
+	for _, output := range []string{
+		"syswarden-base\t4.10.4-1.rhelpo\tx86_64\t8\n",
+		profile + standard,
+		standard + profile,
+	} {
+		if _, err := parseSysWardenRPMDropInOwnersForVersion([]byte(output), true, "4.10.4"); err == nil {
+			t.Fatalf("accepted conflicting historical RPM ownership %q", output)
+		}
+	}
+}
+
 func testInstalledSysWardenPackageExecutor(
 	t *testing.T,
 	dpkgOutput []byte,

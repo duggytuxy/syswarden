@@ -11,10 +11,7 @@ import (
 
 func TestPublicTOMLSnippetsLoadWithApplicationParser_SW_DOC_001(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", "..", "..", ".."))
-	paths := []string{
-		filepath.Join(repoRoot, "README.md"),
-		filepath.Join(repoRoot, "extensions", "rhel-image", "README.md"),
-	}
+	paths := []string{filepath.Join(repoRoot, "README.md")}
 	// The maintained v5 guides contain the examples for ordinary source checkouts.
 	guides, err := filepath.Glob(filepath.Join(repoRoot, "docs", "v5", "*.md"))
 	if err != nil || len(guides) == 0 {

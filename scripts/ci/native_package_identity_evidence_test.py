@@ -219,6 +219,132 @@ class IdentityEvidenceTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(evidence.IdentityEvidenceError):
                 evidence.identity_coordinates(version)
 
+    def workflow_artifact(self) -> Path:
+        """Model the package workflow's sha256sum command in native identity order."""
+        (self.unsigned / "SHA256SUMS").unlink()
+        checksums = self.unsigned / "SHA256SUMS.txt"
+        checksums.write_bytes(b"".join(
+            f"{record(self.unsigned / c.filename)['sha256']}  {c.filename}\n".encode("ascii")
+            for c in self.coordinates
+        ))
+        self.seal["unsigned_inventory"]["workflow_checksums"] = record(checksums)
+        self.write_seal()
+        return checksums
+
+    def test_workflow_inventory_requires_explicit_boolean_and_matching_layout(self) -> None:
+        original = self.seal["unsigned_inventory"]
+        self.assertNotIn("workflow_checksums", original)
+        self.assertEqual(evidence.build_inventory(self.unsigned, RELEASE, workflow_format=False), original)
+        self.refuse_without_output(workflow_format=True)
+        for value in (0, 1, None, "true", "false"):
+            with self.subTest(value=value), self.assertRaisesRegex(evidence.IdentityEvidenceError, "workflow_format"):
+                evidence.build_inventory(self.unsigned, RELEASE, workflow_format=value)
+            with self.assertRaisesRegex(evidence.IdentityEvidenceError, "workflow_format"):
+                self.verify(workflow_format=value)
+        self.workflow_artifact()
+        self.refuse_without_output()
+        self.assertEqual(self.calls, [])
+
+    def test_workflow_inventory_binds_original_checksums_through_both_writers(self) -> None:
+        checksums = self.workflow_artifact()
+        before = record(checksums)
+        inventory = evidence.build_inventory(self.unsigned, RELEASE, workflow_format=True)
+        self.assertEqual(inventory, self.seal["unsigned_inventory"])
+        self.assertEqual(inventory["workflow_checksums"], before)
+        result = evidence.write_qualification_summary(
+            self.root / "summary.json", self.bundle, self.unsigned, **self.arguments(workflow_format=True),
+        )
+        self.assertEqual(self.calls, list(self.coordinates))
+        self.assertIs(result["publishing"], False)
+        with mock.patch.object(evidence, "_signed_header_report", return_value=(self.header_report(self.packages), "1.26.10")):
+            combined = self.write_combined(self.root / "combined.json", workflow_format=True)
+        self.assertEqual(combined["native_signatures"], result)
+        self.assertIs(combined["release_acceptance"], False)
+        self.assertEqual(record(checksums), before)
+        self.assertFalse((self.unsigned / "SHA256SUMS").exists())
+
+    def test_workflow_seal_requires_exact_checksum_file_record_before_verification(self) -> None:
+        checksums = self.workflow_artifact()
+        inventory = self.seal["unsigned_inventory"]
+        del inventory["workflow_checksums"]
+        self.write_seal()
+        self.refuse_without_output(workflow_format=True)
+        for field, value in (("name", "SHA256SUMS"), ("size", 1), ("sha256", "0" * 64)):
+            with self.subTest(field=field):
+                inventory["workflow_checksums"] = {**record(checksums), field: value}
+                self.write_seal()
+                self.refuse_without_output(workflow_format=True)
+        self.assertEqual(self.calls, [])
+
+    def test_workflow_checksums_require_exact_order_bytes_and_package_digests(self) -> None:
+        legacy_bytes = (self.unsigned / "SHA256SUMS").read_bytes()
+        checksums = self.workflow_artifact()
+        raw = checksums.read_bytes()
+        lines = raw.splitlines(keepends=True)
+        for invalid in (
+            legacy_bytes, b"".join(reversed(lines)), raw[:-1], raw.replace(b"\n", b"\r\n"),
+            raw.replace(b"  ", b" "), raw + lines[0], b"".join(lines[1:]), b"0" * 64 + raw[64:],
+        ):
+            with self.subTest(invalid_size=len(invalid)):
+                checksums.write_bytes(invalid)
+                with self.assertRaisesRegex(evidence.IdentityEvidenceError, "checksum view"):
+                    evidence.build_inventory(self.unsigned, RELEASE, workflow_format=True)
+        checksums.write_bytes(raw)
+        (self.unsigned / self.coordinates[1].filename).write_bytes(b"changed")
+        with self.assertRaisesRegex(evidence.IdentityEvidenceError, "checksum view"):
+            evidence.build_inventory(self.unsigned, RELEASE, workflow_format=True)
+
+    def test_workflow_directory_refuses_mixed_missing_extra_and_linked_inputs(self) -> None:
+        legacy_path = self.unsigned / "SHA256SUMS"
+        legacy_bytes = legacy_path.read_bytes()
+        checksums = self.workflow_artifact()
+        legacy_path.write_bytes(legacy_bytes)
+        self.refuse_without_output()
+        self.refuse_without_output(workflow_format=True)
+        legacy_path.unlink()
+        for extra in ("syswarden-5.00.0-1.rhelpo.x86_64.rpm", "unlisted"):
+            with self.subTest(extra=extra):
+                path = self.unsigned / extra
+                path.write_bytes(b"foreign")
+                self.refuse_without_output(workflow_format=True)
+                path.unlink()
+        directory = self.unsigned / "subdirectory"
+        directory.mkdir()
+        self.refuse_without_output(workflow_format=True)
+        directory.rmdir()
+        alias = self.root / "alias"
+        alias.symlink_to(self.unsigned, target_is_directory=True)
+        with self.assertRaises(ERRORS):
+            evidence.build_inventory(alias, RELEASE, workflow_format=True)
+        for path in (checksums, *(self.unsigned / c.filename for c in self.coordinates)):
+            with self.subTest(path=path.name):
+                saved = self.root / path.name
+                path.rename(saved)
+                self.refuse_without_output(workflow_format=True)
+                path.symlink_to(saved)
+                self.refuse_without_output(workflow_format=True)
+                path.unlink()
+                os.link(saved, path)
+                self.refuse_without_output(workflow_format=True)
+                path.unlink()
+                saved.rename(path)
+        self.assertEqual(self.calls, [])
+
+    def test_workflow_checksums_rechecked_after_header_verification(self) -> None:
+        checksums = self.workflow_artifact()
+
+        def replace_checksums(*_):
+            replacement = self.root / "replacement"
+            replacement.write_bytes(checksums.read_bytes())
+            replacement.replace(checksums)
+            return self.header_report(self.packages), "1.26.10"
+
+        output = self.root / "combined.json"
+        with mock.patch.object(evidence, "_signed_header_report", side_effect=replace_checksums):
+            with self.assertRaisesRegex(evidence.IdentityEvidenceError, "changed"):
+                self.write_combined(output, workflow_format=True)
+        self.assertFalse(output.exists())
+
     def test_component_success_has_six_callbacks_and_no_publication_authority(self) -> None:
         before = {path: (path.read_bytes(), path.stat()) for directory in (self.unsigned, self.packages, self.proofs) for path in directory.iterdir()}
         summary = self.verify()

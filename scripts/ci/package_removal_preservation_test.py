@@ -200,11 +200,11 @@ class PackageRemovalPreservationTests(unittest.TestCase):
                             self.assertEqual((root / name).read_bytes(), b"administrator intent or public enrollment\n")
 
     def test_fresh_template_sibling_is_outside_native_operator_decisions(self) -> None:
-        rpm = (lifecycle_contract.REPOSITORY / "extensions/rhel-package-owned/scriptlets/postun-recovery.sh").read_text()
-        shared = rpm.split("# BEGIN shared operator configuration retention\n", 1)[1].split("# END shared operator configuration retention\n", 1)[0]
-        guards = shared.split("syswarden_operator_retention_record_has_path() (", 1)[0]
-        readers = {"rpm": shared, "v5": guards + lifecycle_contract.REMOVAL_STATE_HELPER.read_text()}
-        for name, reader in readers.items():
+        for name, source in self.scripts.items():
+            guards = "".join(shell_function(source, function) for function in (
+                "syswarden_path_absent", "syswarden_attest_dedicated_root", "syswarden_refuse_mounted_path_tree",
+            ))
+            reader = guards + lifecycle_contract.REMOVAL_STATE_HELPER.read_text(encoding="utf-8")
             with self.subTest(reader=name), tempfile.TemporaryDirectory(prefix="sw-preserved-template-", dir="/tmp") as temporary:
                 base = Path(temporary)
                 config = base / "config-root"
