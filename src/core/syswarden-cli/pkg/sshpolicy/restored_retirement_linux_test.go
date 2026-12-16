@@ -100,6 +100,7 @@ func TestSSHRestoredRetirementPreservesCustodyAndEnablesNewTransaction(t *testin
 }
 
 func TestSSHRestoredRetirementResumesDurabilityAndRenameFailures(t *testing.T) {
+	parallelSSHFixture(t)
 	for failure := 1; failure <= 7; failure++ {
 		t.Run(fmt.Sprintf("sync-%d", failure), func(t *testing.T) {
 			f, p, owner := restoredRetirementFixture(t)
@@ -158,6 +159,7 @@ func TestSSHRestoredRetirementResumesDurabilityAndRenameFailures(t *testing.T) {
 }
 
 func TestSSHRestoredRetirementRejectsDriftAndConflictingEvidence(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"main", "selection", "include", "new include", "main stage", "drop stage",
 		"removed stage", "drop-in", "unknown", "abort", "terminal", "missing phase", "owner", "hardlink",
 		"archive collision", "receipt collision", "completion collision", "symlink"} {
@@ -286,6 +288,7 @@ func TestSSHRestoredRetirementAfterEveryInterruptedPublication(t *testing.T) {
 }
 
 func TestSSHRestoredRetirementBlocksProvisioningAfterRetainedDrift(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"stage bytes", "stage mode", "stage missing", "stage included",
 		"record", "record copied", "completion missing", "unknown", "marker", "owner", "directory mode"} {
 		t.Run(scenario, func(t *testing.T) {

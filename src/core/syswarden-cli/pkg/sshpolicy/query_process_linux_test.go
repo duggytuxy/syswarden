@@ -77,6 +77,10 @@ func TestSSHQueryProcessKeepsSeparateBoundedOutput(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			command, stdout, stderr := sshQueryFixtureCommand(ctx, mode)
+			if testing.CoverMode() != "" {
+				// Keep Go coverage diagnostics out of the exact child stderr contract.
+				command.Env = append(command.Env, "GOCOVERDIR="+t.TempDir())
+			}
 			start := time.Now()
 			err := runSSHQueryProcess(ctx, command)
 			switch mode {

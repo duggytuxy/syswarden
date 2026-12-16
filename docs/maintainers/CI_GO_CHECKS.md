@@ -30,6 +30,37 @@ snapshot checks and binaries. The comparison step uses the existing Go
 compilation cache with user Go configuration and external cache programs
 disabled. Each snapshot probe still runs with -count=1.
 
+## SSH policy test isolation
+
+Within the SSH policy test binary, independent recovery and retirement
+tests may run two at a time. Each top-level test takes a slot before setup
+and releases it after cleanup. Keep every scenario in a test sequential.
+Each fixture creates its own working tree, journal and, where required,
+its own keys and loopback peers. Tests that inspect process-wide resources,
+set environment variables or require a native guest remain serial.
+
+Prepare a request only for the history under test. The purpose-isolation
+case still captures the activation request before restoration. Observed
+restoration still checks the legacy assessment before adding the observation.
+
+To compare revisions, run the following from the CLI module in separate
+clean checkouts. Save the JSON streams and coverage profiles outside the
+checkout. Use the same toolchain, filesystem and CPU limit for both runs.
+
+```sh
+out=$(mktemp -d)
+go test -count=1 -timeout=20m -mod=readonly -json ./pkg/sshpolicy > "$out/regular.jsonl"
+go test -count=1 -timeout=40m -mod=readonly -race -json ./pkg/sshpolicy > "$out/race.jsonl"
+go test -count=1 -timeout=20m -mod=readonly -covermode=atomic \
+  -coverprofile="$out/sshpolicy.cover" ./pkg/sshpolicy
+```
+
+Compare the package elapsed time, every named result including skips, and
+the set of covered production blocks. Parallel test times overlap. Adding
+their durations overstates wall time. The controller and query subprocesses
+use private coverage directories to preserve exact stderr assertions.
+Their separate counters are excluded from the parent coverage comparison.
+
 ## Fuzzing and failure handling
 
 [The fuzz runner](../../scripts/ci/fuzz_campaigns.py) checks all 41

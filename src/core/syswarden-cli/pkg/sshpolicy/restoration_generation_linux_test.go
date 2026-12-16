@@ -99,6 +99,7 @@ func restorationGenerationFixtureTerminal(t *testing.T, x *restoredAccessFixture
 }
 
 func TestSSHRestorationGenerationExpiredOrOccupiedExchangeAndRetirement(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, occupied := range []string{"issuance", "receipt", "terminal"} {
 		t.Run(occupied, func(t *testing.T) {
 			x, s, oldReceipt := restorationGenerationFixture(t, occupied)
@@ -193,6 +194,7 @@ func TestSSHRestorationGenerationExpiredOrOccupiedExchangeAndRetirement(t *testi
 }
 
 func TestSSHRestorationGenerationRequiresReviewAndPreservesFailureHistory(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"wrong-review", "unknown-record", "changed-generation", "changed-observation", "directory-sync", "late-revocation", "late-enrollment-expiry", "prior-image-replacement"} {
 		t.Run(scenario, func(t *testing.T) {
 			x, s, _ := restorationGenerationFixture(t, "issuance")
@@ -248,6 +250,7 @@ func TestSSHRestorationGenerationRequiresReviewAndPreservesFailureHistory(t *tes
 }
 
 func TestSSHRestorationGenerationInterruptedPublicationIsBoundedAndImmutable(t *testing.T) {
+	parallelSSHFixture(t)
 	x, s, _ := restorationGenerationFixture(t, "issuance")
 	var previous map[string]string
 	for generation := 1; generation <= maxSSHRestorationGenerations; generation++ {

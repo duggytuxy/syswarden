@@ -152,6 +152,7 @@ func TestSSHRuntimeRecoveryWithSerializedTarget(t *testing.T) {
 }
 
 func TestSSHRuntimeRecoveryResumesBeforeReloadButNeverReplaysReloadIntent(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, kind := range []string{"journal-sync", "directory-sync", "rename-before", "rename-after"} {
 		limit := map[string]int{"journal-sync": 6, "directory-sync": 8, "rename-before": 2, "rename-after": 2}[kind]
 		for failAt := 1; failAt <= limit; failAt++ {
@@ -226,6 +227,7 @@ func TestSSHRuntimeRecoveryResumesBeforeReloadButNeverReplaysReloadIntent(t *tes
 }
 
 func TestSSHRuntimeRecoveryRejectsChangedApprovalInputs(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, kind := range []string{"original-approval", "recovery-approval", "parser", "main", "drop", "selection", "intent", "record-replacement", "extra-record", "extra-evidence", "target", "closed-lease", "cancelled", "bind-error"} {
 		t.Run(kind, func(t *testing.T) {
 			f, plan, deps, journal := runtimeRecoveryFixture(t, false, false)
@@ -382,6 +384,7 @@ func TestSSHRuntimeRecoveryRequestFailureRetainsAllEvidence(t *testing.T) {
 }
 
 func TestSSHRuntimeRecoveryResumeRefusesChangedHistoryAndTarget(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, kind := range []string{"extra-evidence", "record-replacement", "noncanonical", "unknown-field", "wrong-domain", "mode", "target", "missing-original", "changed-main"} {
 		t.Run(kind, func(t *testing.T) {
 			f, plan, deps, journal := runtimeRecoveryFixture(t, false, false)

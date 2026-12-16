@@ -24,7 +24,7 @@ func observedRestoredAccessFixture(t *testing.T) *restoredAccessFixtureState {
 
 func observedRestoredAccessFixtureWithConsumption(t *testing.T, consumed bool) *restoredAccessFixtureState {
 	t.Helper()
-	x := restoredAccessFixture(t)
+	x, _ := restoredAccessBase(t, false)
 	summary, err := assessSSHRuntimeRecovery(t.Context(), x.journal, x.plan.summary.PlanSHA256, x.recovery,
 		x.deps.parserDigest, x.run, x.deps.checkParser, x.observe)
 	if err != nil || summary.Schema != 1 || summary.ReloadObservationObserved {
@@ -66,11 +66,7 @@ func observedRestoredAccessFixtureWithConsumption(t *testing.T, consumed bool) *
 		t.Fatal(err)
 	}
 	x.history[sshRuntimeRecoveryObservationName] = sshImageDigest(image)
-	x.request, err = prepareSSHRestoredAccessRequest(t.Context(), x.journal, x.plan.summary.PlanSHA256, x.recovery,
-		x.deps.parserDigest, x.run, x.deps.checkParser, x.observe, x.authority.pins)
-	if err != nil {
-		t.Fatal(err)
-	}
+	x.prepareRequest(t, x.authority.pins)
 	return x
 }
 
@@ -171,6 +167,7 @@ func TestSSHObservedRestoredAccessRequestRejectsAmbiguity(t *testing.T) {
 }
 
 func TestSSHObservedRestoredAssessmentRejectsRuntimeDrift(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"process", "sockets", "parser", "late-process"} {
 		t.Run(scenario, func(t *testing.T) {
 			x := observedRestoredAccessFixture(t)
@@ -203,6 +200,7 @@ func TestSSHObservedRestoredAssessmentRejectsRuntimeDrift(t *testing.T) {
 }
 
 func TestSSHObservedRestoredIssuanceCannotLoseObservation(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"missing", "replaced"} {
 		t.Run(scenario, func(t *testing.T) {
 			x := observedRestoredAccessFixture(t)

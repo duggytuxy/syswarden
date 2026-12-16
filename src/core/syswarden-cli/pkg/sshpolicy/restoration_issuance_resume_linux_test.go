@@ -66,6 +66,7 @@ func TestSSHRestorationResumeUnansweredIssuance(t *testing.T) {
 }
 
 func TestSSHRestorationResumeIssuanceRefusesInvalidOrLateState(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"expired", "revoked", "occupied-receipt", "occupied-terminal", "replaced-issuance", "changed-generation", "cancelled", "file-sync", "directory-sync", "late-expiry", "late-clock-regression", "late-revocation"} {
 		t.Run(scenario, func(t *testing.T) {
 			x, s, image, original := restorationIssuedResumeFixture(t)

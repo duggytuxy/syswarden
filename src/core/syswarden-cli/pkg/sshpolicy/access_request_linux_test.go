@@ -42,7 +42,11 @@ func syntheticAccessRequest(t *testing.T, target, jump *sshProbeFixture) ([]byte
 	if err != nil {
 		t.Fatal(err)
 	}
-	return wire, []sshAccessCredentials{{direct.ID, target.peer.Identity, nil}, {via.ID, target.peer.Identity, jump.peer.Identity}}
+	return wire, accessFixtureCredentials(target, jump, direct.ID, via.ID)
+}
+
+func accessFixtureCredentials(target, jump *sshProbeFixture, directID, viaID string) []sshAccessCredentials {
+	return []sshAccessCredentials{{directID, target.peer.Identity, nil}, {viaID, target.peer.Identity, jump.peer.Identity}}
 }
 
 func TestSSHAccessRequestControllerBatch(t *testing.T) {
@@ -227,11 +231,11 @@ func protectedAccessFixture(t *testing.T, beforePlan ...func(*inventoryFixture))
 	t.Helper()
 	target := newSSHProbeFixture(t, "success")
 	jump := newSSHProbeFixture(t, "bastion", target.peer.Address)
-	_, credentials := syntheticAccessRequest(t, target, jump)
 	f, plan, deps := transactionFixture(t)
 	direct := target.binding.Access
 	via := direct
 	via.ID, via.Route = "via-bastion", "proxyjump"
+	credentials := accessFixtureCredentials(target, jump, direct.ID, via.ID)
 	plan.intent.Contexts = []accessContext{direct, via}
 	f.intent(plan.intent)
 	for _, setup := range beforePlan {

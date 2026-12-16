@@ -25,13 +25,27 @@ type restoredAccessFixtureState struct {
 
 func restoredAccessFixture(t *testing.T) *restoredAccessFixtureState {
 	t.Helper()
+	x, pins := restoredAccessBase(t, false)
+	x.prepareRequest(t, pins)
+	return x
+}
+
+// Build a fresh journal and authority for each case. Only the purpose
+// isolation test needs an activation request captured before restoration.
+// Keep the original route pins independent of the reopened authority.
+func restoredAccessBase(t *testing.T, captureActivation bool) (*restoredAccessFixtureState, []sshAccessRoutePins) {
+	t.Helper()
 	f, plan, deps, journal, target, jump, pins, credentials, run, observe := protectedAccessFixture(t, func(f *inventoryFixture) {
 		f.write(sshAccessAuthorityPath, "")
 		f.write(sshRestoredAccessAuthorityPath, "")
 	})
-	activationRequest, err := prepareSSHActivationAccessRequest(t.Context(), journal, plan.summary.PlanSHA256, deps.parserDigest, run, deps.checkParser, observe, pins)
-	if err != nil {
-		t.Fatal(err)
+	var activationRequest []byte
+	if captureActivation {
+		var err error
+		activationRequest, err = prepareSSHActivationAccessRequest(t.Context(), journal, plan.summary.PlanSHA256, deps.parserDigest, run, deps.checkParser, observe, pins)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Restoration preserves arbitrary previous observations without promoting
 	// their text, their age or their signatures into new access authority.
@@ -73,11 +87,18 @@ func restoredAccessFixture(t *testing.T) *restoredAccessFixtureState {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = x.authority.Close(); clear(key) })
-	x.request, err = prepareSSHRestoredAccessRequest(t.Context(), journal, plan.summary.PlanSHA256, recovery, deps.parserDigest, run, deps.checkParser, observe, pins)
+	return x, pins
+}
+
+// Prepare the request from the history the test will actually use.
+func (x *restoredAccessFixtureState) prepareRequest(t *testing.T, pins []sshAccessRoutePins) {
+	t.Helper()
+	request, err := prepareSSHRestoredAccessRequest(t.Context(), x.journal, x.plan.summary.PlanSHA256, x.recovery,
+		x.deps.parserDigest, x.run, x.deps.checkParser, x.observe, pins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return x
+	x.request = request
 }
 
 func (x *restoredAccessFixtureState) issue(ctx context.Context, approved string) (sshAccessIssuanceResult, error) {
@@ -112,7 +133,8 @@ func (x *restoredAccessFixtureState) assertHistory(t *testing.T) {
 }
 
 func TestSSHRestoredAccessProtectedRoundTripAndPurposeIsolation(t *testing.T) {
-	x := restoredAccessFixture(t)
+	x, pins := restoredAccessBase(t, true)
+	x.prepareRequest(t, pins)
 	if !bytes.Contains(x.request, []byte(`"domain":"syswarden-ssh-restoration-access-request-v1"`)) || !bytes.Contains(x.request, []byte(x.recovery)) {
 		t.Fatal("restored request lost explicit purpose/recovery binding")
 	}
@@ -250,6 +272,7 @@ func TestSSHRestoredAccessAuthorityRequiresIndependentPurpose(t *testing.T) {
 }
 
 func TestSSHRestoredIssuanceRefusesChangedGraphAndLostDelivery(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"wrong-request", "wrong-plan", "wrong-recovery", "wrong-parser", "cancelled", "revoked", "expired", "occupied", "orphan-evidence", "missing-completion", "changed-reload", "old-history-image", "late-main-drift", "late-cancel", "directory-sync", "late-revocation", "late-expiry", "late-endpoint"} {
 		t.Run(scenario, func(t *testing.T) {
 			x := restoredAccessFixture(t)
@@ -351,6 +374,7 @@ func TestSSHRestoredIssuanceRefusesChangedGraphAndLostDelivery(t *testing.T) {
 }
 
 func TestSSHRestoredReceiptRejectsRebindingAndLateUncertainty(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"wrong-issuance", "wrong-image", "invalid-signature", "cancelled", "expired", "revoked", "enrollment-image", "issuance-image", "history-image", "directory-sync", "late-revocation", "late-cancel", "late-endpoint"} {
 		t.Run(scenario, func(t *testing.T) {
 			x := restoredAccessFixture(t)
@@ -431,6 +455,7 @@ func TestSSHRestoredReceiptRejectsRebindingAndLateUncertainty(t *testing.T) {
 }
 
 func TestSSHRestoredAccessInspectionRejectsChangedEvidenceWithoutMutation(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"missing-record-approval", "wrong-record", "wrong-image", "expired", "revoked", "late-endpoint", "late-history", "invalid-signature", "wrong-binding"} {
 		t.Run(scenario, func(t *testing.T) {
 			x := restoredAccessFixture(t)

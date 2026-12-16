@@ -50,6 +50,7 @@ func TestSSHRestorationResumeAfterQualifiedObservation(t *testing.T) {
 }
 
 func TestSSHRestorationResumeRefusesUnprovedOrOccupiedState(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"legacy", "missing-observation", "missing-reload", "missing-phase", "wrong-build", "wrong-inputs", "wrong-plan", "wrong-recovery", "changed-process", "changed-sockets", "issuance", "receipt", "terminal", "unknown-record", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			x := observedRestoredAccessFixtureWithConsumption(t, scenario != "legacy")
@@ -122,6 +123,7 @@ func TestSSHRestorationResumeRefusesUnprovedOrOccupiedState(t *testing.T) {
 }
 
 func TestSSHRestorationResumeSyncFailureAndLateDriftPreserveHistory(t *testing.T) {
+	parallelSSHFixture(t)
 	for _, scenario := range []string{"file-sync", "directory-sync", "generation-drift", "record-drift"} {
 		t.Run(scenario, func(t *testing.T) {
 			x := observedRestoredAccessFixtureWithConsumption(t, true)
