@@ -1,0 +1,71 @@
+package response
+
+import "os"
+
+// RecoverReviewed checks historical evidence only. Resolve the original
+// inspection, both anchors and current signer and approver trust independently.
+// Review after expiry is permitted. Revocation still prevents review.
+func RecoverReviewed(directory *os.File, request Request, approvalHash, expectedHead string, now int64) (Receipt, error) {
+	at := request.Inspection.ObservedAt
+	if now <= 0 || now > maxPlanTime || at > now || !nonzeroPin(approvalHash) || !nonzeroPin(expectedHead) {
+		return Receipt{}, ErrHistory
+	}
+	base, err := request.authorize(at)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if base.approvalHash != approvalHash {
+		return Receipt{}, ErrHistory
+	}
+	base.head = expectedHead
+	r, err := accessLog(directory, base, nil, nil)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if r.intentAt != at || r.deadline != base.deadline || r.at > now {
+		return Receipt{}, ErrHistory
+	}
+	r.reviewOnly = true
+	return r, nil
+}
+
+// AppendState describes the bytes observed under the directory lock. Neither
+// state establishes an action outcome, durability or permission to retry.
+type AppendState string
+
+const (
+	PreviousOnly    AppendState = "previous_only"
+	ProposedPresent AppendState = "proposed_present"
+)
+
+type appendProbe struct {
+	frame   []byte
+	present bool
+}
+
+// InspectAcknowledgement checks one independently retained proposed append
+// against the preceding protected receipt. Missing, partial, conflicting or
+// additional history requires separate reconciliation. No head is advanced.
+func InspectAcknowledgement(directory *os.File, previous Receipt, proposed Observation, now int64) (AppendState, error) {
+	if !nonzeroPin(previous.head) || proposed.Event == started || now <= 0 || now > maxPlanTime || proposed.At > now {
+		return "", ErrHistory
+	}
+	_, frame, err := advance(previous, proposed)
+	if err != nil {
+		return "", err
+	}
+	probe := appendProbe{frame: frame}
+	r, err := accessLog(directory, previous, nil, &probe)
+	if err != nil {
+		return "", err
+	}
+	// The review restriction belongs to the caller's receipt, not the log.
+	r.reviewOnly = previous.reviewOnly
+	if r != previous {
+		return "", ErrHistory
+	}
+	if probe.present {
+		return ProposedPresent, nil
+	}
+	return PreviousOnly, nil
+}

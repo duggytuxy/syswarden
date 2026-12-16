@@ -72,7 +72,61 @@ observations under a different contract. The private file does not establish
 its own authenticity. Protect retained inputs, independent heads, recovery
 copies and deletion policy separately. Global serialization, quotas across
 attempts, protection against privileged rollback, signature custody and
-recovery of lost acknowledgements are external responsibilities.
+final reconciliation of lost acknowledgements remain external responsibilities.
+
+## Review after an interruption
+
+First establish the last independently acknowledged receipt. If a writer
+stopped before returning the next receipt, use
+[`InspectAcknowledgement`](../../src/core/syswarden-core/response/recovery_linux.go)
+with the exact proposed observation retained outside the log. It holds the
+same directory lock during the comparison and rereads the complete file.
+
+| Result | What the reader found | Next step |
+| --- | --- | --- |
+| `previous_only` | Only the complete protected prefix | Check the actual outcome independently. A missing record says nothing about a host change. |
+| `proposed_present` | The prefix followed by exactly one matching canonical record | Reconcile custody, synchronization and the independently expected next head before relying on it. |
+| Error | Missing, partial, conflicting, additional or unverifiable data | Preserve the file and stop. No automatic repair or repeated action is safe. |
+
+The diagnostic returns no new head or permission. To review a known head,
+supply `RecoverReviewed` with the original signed request and inspection,
+the protected approval digest, the protected head and trusted current time.
+Check signer and approver status independently before this call. Replay
+checks the signatures at the original inspection time, the recorded start,
+the exact approval deadline and the final record time. A review after
+expiry is historical. Revoked keys fail and `Record` refuses review receipts.
+The original journal and investigation encodings remain unchanged.
+
+## Check the selected evidence
+
+1. Authorize a single viewer and attempt for the duration of the read.
+   Supply `ReviewAccess` from independent records. Pin the approval, head and
+   capsule separately. Select `RedactedOnly` or `WithCommitments` explicitly.
+   The frame revision tracks the displayed update. The peer revision tracks
+   the viewer grant. They can differ.
+2. [`ReviewEvidence`](../../src/core/syswarden-core/response/review_linux.go)
+   checks the latest row with the original reader before reading and again
+   before delivery. [`ReviewWindow`](../../src/core/syswarden-core/peerread/reader.go)
+   checks the full grant and ordered membership locally. A new refresh
+   supersedes prior rows, including when the refresh fails. An unavailable
+   node may have valid historical evidence. Its link remains unknown.
+3. Match the replayed receipt and node epoch, then verify the exact
+   [capsule](EVIDENCE_CAPSULE.md) against the permitted disclosure. Its
+   signature must cover the selected history and cannot predate the final
+   observation. Neither the evidence root nor signer may double as the
+   plan signer or human approver.
+4. Deliver the private [review document](../../testdata/contracts/v5-response-review.json)
+   with a separately authenticated SHA-256 digest. The fixture has a final
+   newline for storage. Wire bytes are compact JSON without a newline.
+   No target, observation digest, key or raw evidence enters the panel.
+   `Complete` concerns disclosed observations only. A complete record may
+   describe a failed action. A missing rollback result stays missing.
+5. Call `AttachEvidence` only for the open detail. It checks the digest,
+   exact encoding, 2 KiB limit, viewer, revision, identifiers, head, state
+   and deadlines. Access expires at the earliest applicable viewer, peer
+   or evidence trust deadline and at most 90 seconds after the original
+   peer assessment or frame. Pause, refresh, leaving the detail, invalid
+   input and expiry clear the proof. Invalidate the whole view on revocation.
 
 ## Read the terminal view
 
@@ -94,7 +148,8 @@ record digest and effect deadline.
 | --- | --- |
 | `j`, `k` or arrows | Move within the authorized selection |
 | Enter | Open details for the selected node |
-| Escape | Return to the same selection |
+| `e` | Toggle historical evidence when a verified review is attached |
+| Escape | Return to the same selection and discard the review |
 | `p` | Pause or resume display. Collection continues. Resume needs a fresh update to show current data. |
 
 A failed refresh clears unauthorized data. During pause the model drops
@@ -131,3 +186,20 @@ and synthetic host observations. No power-loss durability, real enforcement,
 native rollback, eight-hour soak, live enrollment, deployment or release
 acceptance is claimed. Track those results separately under the
 [validation plan](VALIDATION_PLAN.md).
+
+## Remaining acceptance
+
+The [interrupted writer test](../../src/core/syswarden-core/response/interruption_linux_test.go)
+runs each playbook in a separate child with a synthetic observation. The
+child exits after appending and synchronizing the observation, before
+the parent gets its receipt. The parent checks the exact file bytes,
+refuses the previous head and verifies the independently computed next
+head. This covers that process boundary only.
+
+| Issue | Component result | Still required |
+| --- | --- | --- |
+| #230 | Read-only replay and lost acknowledgement diagnosis | Native interruptions during writes and synchronization, recovery access and ownership checks |
+| #231 | All three signed definitions checked at restart | Native postconditions, replacement checks and independently approved restoration where applicable |
+| #232 | Pinned capsule, role separation, disclosure and signature time checks | Operational key custody and end-to-end export privacy validation |
+| #233 | Latest selection checked twice without fetching peer data | Live enrollment, mutual authentication, rotation and partition testing |
+| #234 | Pinned proof in read-only detail, including 80x24 | Installed shell integration, accessibility and extended load testing |

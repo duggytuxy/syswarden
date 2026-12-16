@@ -113,9 +113,12 @@ type View struct {
 	scope          string
 	revision       uint64
 	last, assessed int64
+	proof          responseProof
+	showEvidence   bool
 }
 
 func (v *View) clear() {
+	v.clearEvidence()
 	v.snapshot = frame{}
 	v.index = 0
 	v.detail = false
@@ -129,6 +132,7 @@ func (v *View) Invalidate() { v.clear() }
 // and digest, obtained with a fresh authorization check for this delivery.
 // An invalid update also clears the displayed snapshot when paused.
 func (v *View) Replace(data []byte, expected [32]byte, scope string, now time.Time) error {
+	v.clearEvidence()
 	var f frame
 	at := now.Unix()
 	previous := v.last
@@ -208,8 +212,14 @@ func (v *View) Key(key string) {
 	case "enter":
 		v.detail = true
 	case "esc":
+		v.clearEvidence()
 		v.detail = false
+	case "e":
+		if v.detail && v.proof.Until > 0 {
+			v.showEvidence = !v.showEvidence
+		}
 	case "p":
+		v.clearEvidence()
 		v.paused = !v.paused
 		if v.paused {
 			for i, r := range v.snapshot.Rows {
@@ -244,14 +254,32 @@ func effective(r row, at int64, paused bool) row {
 	return r
 }
 
-// Render receives trusted time on every frame, including paused frames. The
-// caller handles authorization and terminal lifecycle. All output is ASCII.
-func (v *View) Render(width, height int, now time.Time) string {
-	at := now.Unix()
+func (v *View) advance(at int64) {
 	if at < v.last || at > lastSecond {
 		v.clear()
 	}
 	v.last = max(at, v.last)
+	if v.proof.Until > 0 && (at >= v.proof.Until || at-v.snapshot.At >= maxAge) {
+		v.clearEvidence()
+	}
+}
+
+func effectDeadline(until, at int64) string {
+	if until == 0 {
+		return "Effect deadline: not applicable"
+	}
+	label := "Effect deadline: "
+	if at >= until {
+		label = "Deadline elapsed, check cleanup: "
+	}
+	return label + time.Unix(until, 0).UTC().Format(time.RFC3339)
+}
+
+// Render receives trusted time on every frame, including paused frames. The
+// caller handles authorization and terminal lifecycle. All output is ASCII.
+func (v *View) Render(width, height int, now time.Time) string {
+	at := now.Unix()
+	v.advance(at)
 	if width < 80 || height < 24 {
 		if width < 3 || height < 1 {
 			return ""
@@ -290,16 +318,16 @@ func (v *View) Render(width, height int, now time.Time) string {
 		}
 		lines = append(lines, "Collected: "+collected+"  "+r.Reason)
 		field("Incident: ", r.Incident)
-		field("Action: ", r.Action)
-		field("Attempt: ", r.Attempt)
-		field("History: ", r.History)
-		field("Record: ", r.Head)
-		if r.EffectUntil > 0 {
-			label := "Effect deadline: "
-			if at >= r.EffectUntil {
-				label = "Deadline elapsed, check cleanup: "
+		if v.showEvidence {
+			lines = append(lines, v.proof.panel(at, v.snapshot.At)...)
+		} else {
+			field("Action: ", r.Action)
+			field("Attempt: ", r.Attempt)
+			field("History: ", r.History)
+			field("Record: ", r.Head)
+			if r.EffectUntil > 0 {
+				lines = append(lines, effectDeadline(r.EffectUntil, at))
 			}
-			lines = append(lines, label+time.Unix(r.EffectUntil, 0).UTC().Format(time.RFC3339))
 		}
 	} else {
 		lines = append(lines, "  Node                  Report       Link         Clock           History")
@@ -317,6 +345,10 @@ func (v *View) Render(width, height int, now time.Time) string {
 			lines = append(lines, fmt.Sprintf("%s %-21s %-12s %-12s %-15s %s", mark, shorten(r.Node, 21), r.Report, r.Reachability, r.Clock, r.History))
 		}
 	}
-	lines = append(lines, "", "History is not proof of current protection.", "j/k Move   Enter Details   Esc Back   p Pause/resume")
+	keys := "j/k Move   Enter Details   Esc Back   p Pause/resume"
+	if v.proof.Until > 0 {
+		keys += "   e Toggle evidence"
+	}
+	lines = append(lines, "", "History is not proof of current protection.", keys)
 	return strings.Join(lines, "\n")
 }

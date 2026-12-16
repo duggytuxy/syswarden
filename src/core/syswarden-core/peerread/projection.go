@@ -12,6 +12,9 @@ type Row struct {
 	entry  v5.NodeStateInventoryEntry
 	cached bool
 	until  time.Time
+	// Each successful refresh owns a distinct timestamp, even if the clock
+	// has not advanced. Holding one row retains no other peer's data.
+	assessment *time.Time
 }
 
 // Entry returns a value copy at the assessment instant. A zero Row is invalid.

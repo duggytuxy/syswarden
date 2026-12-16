@@ -18,11 +18,11 @@ Final release IVV is tracked in
 | [#227](https://github.com/duggytuxy/syswarden/issues/227) | [V5 WP05] Implement FIM observation and authoritative reconciliation | [Monitor restart comparison](INTEGRITY_REVIEW.md#remaining-acceptance) tested, acceptance pending |
 | [#228](https://github.com/duggytuxy/syswarden/issues/228) | [V5 WP06] Correlate deterministic incidents and causal timelines | [Incident review adapters](INTEGRITY_REVIEW.md#remaining-acceptance) tested, acceptance pending |
 | [#229](https://github.com/duggytuxy/syswarden/issues/229) | [V5 WP07] Evaluate optional audit-only eBPF observation | Open, acceptance pending |
-| [#230](https://github.com/duggytuxy/syswarden/issues/230) | [V5 WP08] Implement approved reversible response transactions | Open, acceptance pending |
-| [#231](https://github.com/duggytuxy/syswarden/issues/231) | [V5 WP09] Deliver three typed and signed response playbooks | Open, acceptance pending |
-| [#232](https://github.com/duggytuxy/syswarden/issues/232) | [V5 WP10] Produce signed evidence capsules and offline verification | Open, acceptance pending |
-| [#233](https://github.com/duggytuxy/syswarden/issues/233) | [V5 WP11] Establish an authenticated multi-node read plane | Open, acceptance pending |
-| [#234](https://github.com/duggytuxy/syswarden/issues/234) | [V5 WP12] Deliver an accessible and responsive multi-node TUI | Open, acceptance pending |
+| [#230](https://github.com/duggytuxy/syswarden/issues/230) | [V5 WP08] Implement approved reversible response transactions | [Lost acknowledgement diagnosis](RESPONSE_INVESTIGATION.md#remaining-acceptance) tested, acceptance pending |
+| [#231](https://github.com/duggytuxy/syswarden/issues/231) | [V5 WP09] Deliver three typed and signed response playbooks | [Signed playbook replay](RESPONSE_INVESTIGATION.md#remaining-acceptance) tested, acceptance pending |
+| [#232](https://github.com/duggytuxy/syswarden/issues/232) | [V5 WP10] Produce signed evidence capsules and offline verification | [Bounded evidence review](RESPONSE_INVESTIGATION.md#remaining-acceptance) tested, acceptance pending |
+| [#233](https://github.com/duggytuxy/syswarden/issues/233) | [V5 WP11] Establish an authenticated multi-node read plane | [Peer reauthorization](RESPONSE_INVESTIGATION.md#remaining-acceptance) tested, acceptance pending |
+| [#234](https://github.com/duggytuxy/syswarden/issues/234) | [V5 WP12] Deliver an accessible and responsive multi-node TUI | [Terminal evidence detail](RESPONSE_INVESTIGATION.md#remaining-acceptance) tested, acceptance pending |
 | [#235](https://github.com/duggytuxy/syswarden/issues/235) | [V5 WP13] Prepare reversible migration, release supply chain and operator docs | [RPM ownership boundary](NATIVE_PACKAGE_IDENTITIES.md#planned-package-paths) enforced, migration IVV pending |
 | [#236](https://github.com/duggytuxy/syswarden/issues/236) | [V5 WP14] Validate the exact candidate under IVV and publish the signed release | [Unsigned inventory check](NATIVE_PACKAGE_IDENTITIES.md#unsigned-workflow-inventory) added, signed IVV pending |
 | [#237](https://github.com/duggytuxy/syswarden/issues/237) | [V5] Add custom IPv4 and IPv6 feeds alongside Data-Shield | [Combined feeds](FEED_SOURCES.md#use-standard-ipv4-with-custom-feeds), implementation in review, IVV pending |
