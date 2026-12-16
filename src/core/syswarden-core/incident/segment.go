@@ -37,7 +37,8 @@ type Observation struct {
 
 type journalEntry struct {
 	Observation
-	payload []byte // Owned by the verified scan and used only for input binding.
+	previousSHA256 string
+	payload        []byte // Owned by the verified scan and used only for input binding.
 }
 
 func readSegment(s Segment, identity v5.NodeIdentity) ([]journalEntry, error) {
@@ -76,7 +77,7 @@ func readSegment(s Segment, identity v5.NodeIdentity) ([]journalEntry, error) {
 			Format: event.Provenance.Format, Ref: ref, Sequence: record.Header.Sequence, SourceID: event.Provenance.SourceID,
 			ClockQuality: event.ClockQuality, ReceivedAt: event.ReceivedAt,
 			ObservedAt: event.ObservedAt, Code: event.ObservationCode,
-		}, payload: record.Payload})
+		}, previousSHA256: record.Header.PreviousSHA256, payload: record.Payload})
 	}
 	return entries, nil
 }

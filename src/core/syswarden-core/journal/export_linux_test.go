@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -33,6 +34,60 @@ func exportSource(t *testing.T, dir *os.File, count int) (Snapshot, contracts.Jo
 	}
 }
 
+func TestReadPublishedWindow(t *testing.T) {
+	for _, count := range []int{0, 3} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			dir, _ := testDirectory(t)
+			snap, trust := exportSource(t, dir, count)
+			checkpoint, signature, _ := signed(t, snap)
+			for range 2 {
+				window, err := ReadPublishedWindow(dir, testName, trust)
+				if err != nil || !bytes.Equal(window.Data, snap.Data) ||
+					!bytes.Equal(window.Checkpoint, checkpoint) || !bytes.Equal(window.Signature, signature) {
+					t.Fatal("reader changed the signed publication", err)
+				}
+				wire, err := json.Marshal(window)
+				if err != nil || string(wire) != "{}" {
+					t.Fatal("private window entered JSON", err)
+				}
+				receipt, err := ExportPublishedSegment(dir, testName, trust)
+				if err != nil || contracts.VerifyJournalExport(receipt, window.Data, window.Checkpoint, window.Signature, trust) != nil {
+					t.Fatal("digest-only export disagreed with the private window", err)
+				}
+				clear(window.Data)
+				clear(window.Checkpoint)
+				clear(window.Signature)
+			}
+		})
+	}
+}
+
+func requireWindowFailure(t *testing.T, dir *os.File, trust contracts.JournalExportContext, want error) {
+	t.Helper()
+	window, err := ReadPublishedWindow(dir, testName, trust)
+	if err == nil || (want != nil && !errors.Is(err, want)) ||
+		window.Data != nil || window.Checkpoint != nil || window.Signature != nil {
+		t.Fatal("private reader failed to withhold the entire window", err)
+	}
+}
+
+func TestReadPublishedWindowExactAnchors(t *testing.T) {
+	dir, _ := testDirectory(t)
+	snap, trust := exportSource(t, dir, 2)
+	changed := trust
+	changed.Source.Anchor.NextSequence++
+	requireWindowFailure(t, dir, changed, contracts.ErrCheckpointNotAuthorized)
+	changed = trust
+	changed.ExpectedNext.PreviousSHA256 = trust.Source.Anchor.PreviousSHA256
+	requireWindowFailure(t, dir, changed, contracts.ErrJournalExportAnchor)
+	changed = trust
+	changed.ExpectedNext.Cursor.NextSequence++
+	requireWindowFailure(t, dir, changed, contracts.ErrJournalExportAnchor)
+	changed = trust
+	changed.MaxBytes = len(snap.Data) - 1
+	requireWindowFailure(t, dir, changed, ErrUnsafeStorage)
+}
+
 func TestExportPublishedSegmentRoundTrip(t *testing.T) {
 	for _, count := range []int{0, 3} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
@@ -48,6 +103,7 @@ func TestExportPublishedSegmentRoundTrip(t *testing.T) {
 			if got, err := ExportPublishedSegment(dir, testName, trust); got != nil || !errors.Is(err, ErrLocked) {
 				t.Fatal("export bypassed the cooperating reader lock", err)
 			}
+			requireWindowFailure(t, dir, trust, ErrLocked)
 			if err = locked.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -107,6 +163,7 @@ func TestExportPublishedSegmentRejectsIncompleteHistory(t *testing.T) {
 			if out, err := ExportPublishedSegment(dir, testName, trust); err == nil || out != nil {
 				t.Fatal("released bytes for incomplete or unapproved history")
 			}
+			requireWindowFailure(t, dir, trust, nil)
 			if !bytes.Equal(before, readFile(t, segment)) {
 				t.Fatal("failed export repaired or removed evidence")
 			}
@@ -162,7 +219,7 @@ func TestExportPublishedSegmentLateFailure(t *testing.T) {
 			}}
 			out, err := s.exportAndClose(trust)
 			if out != nil || err == nil || calls == 0 || s.file != nil {
-				t.Fatal("late failure released an export or retained the handle", err)
+				t.Fatal("late failure released a receipt or private window, or retained the handle", err)
 			}
 			if name == "close" && !errors.Is(err, unix.EIO) {
 				t.Fatal("lost descriptor close failure", err)

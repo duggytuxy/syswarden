@@ -1,0 +1,102 @@
+# Reviewing file changes in a signed incident window
+
+This development component joins a retained comparison to one incident on
+Linux AMD64. It does not activate a reader, monitor, CLI command, terminal
+screen, signing service or new network endpoint. It grants no action,
+baseline approval or release acceptance.
+
+## A file changed during an observation gap
+
+The [integration test](../../src/core/syswarden-core/incident/integrity_linux_amd64_test.go)
+creates a baseline, records a match, closes the monitor and changes a file.
+After the monitor reopens, the next scan detects the change. The first
+scan of each monitor also reports a stale checkpoint. Both signals remain
+in the result. The test seals the journal, closes the writer and reads the
+publication again. It supplies two opposing claims and leaves a third absent.
+
+The [sample review](../../src/core/syswarden-core/incident/testdata/integrity-review.txt)
+shows one changed file, two startup gaps, conflicting assessments, a missing
+claim and a missing source. The change is observable. Neither the moment of
+the change nor its cause is established. The two signals are counts, not an
+estimate of time without coverage.
+
+## Prepare independent inputs
+
+1. Authorize the reader for the complete private journal window, its evidence
+   and the nine displayed lines. Resolve the current node membership, journal
+   signer, exact start and expected successor from protected state. Enforce
+   the current key and revocation policies independently. Use different keys
+   for the operator, journal signer and optional transaction witness.
+2. Recover the [signed approval](INTEGRITY_BASELINES.md), its authority and
+   both protected heads. Retain the full selection from
+   [an acknowledged scan](INTEGRITY_RECONCILIATION.md) privately. A missing
+   file is represented by its path alone. The comparison digest covers
+   unchanged entries too. Do not reconstruct records from displayed flags.
+3. Build an `incident.IntegrityPlan` using an independently pinned event
+   reference, expected baseline digest, required native sources including
+   `syswarden.integrity`, and the approved [relationship pins](INCIDENT_REPLAY.md)
+   for a single incident. Never derive the expected plan from claims under
+   review. Authenticate the sources and any supplemental records separately.
+4. The authorized issuer calls `SelectionSHA256`. It binds the node identity,
+   checkpoint, journal signing key, comparison reference, approved record
+   digest, ordered source IDs and relationship pins. Resolve
+   `IntegrityAccess` again on each read. A digest alone grants no permission.
+   Enforce access expiration and revocation before redisplay or disclosure.
+
+## Read and verify
+
+Call [ReviewPublishedIntegrity](../../src/core/syswarden-core/incident/integrity_linux_amd64.go)
+with the protected directory descriptor, segment name, access, plan and
+evidence. The [journal reader](../../src/core/syswarden-core/journal/export_linux.go)
+checks the signed publication under the directory lock. Replay authenticates
+the owned bytes and resolves the exact typed endpoints. At least one pinned
+claim must reference the comparison. The [comparison verifier](../../src/core/syswarden-core/integrity/comparison_linux_amd64.go)
+checks the approval and reconstructs the complete event at its journal
+position. An invalid signature, a changed selection or an incomplete window
+returns no frame. Preserve the originals on failure.
+
+The private `syswarden.integrity-review.v1` frame contains nine ASCII lines.
+The incident digest is stable for the scoped incident ID. The selection
+digest identifies the authorized plan. Neither digest anonymizes the reader
+or the incident. Counts of missing, replaced, content and metadata changes
+can overlap for an entry except when the entry is missing. Package association
+requires a matching verified witness. An unknown association leaves drift
+visible. Scope-wide signals include all reported gaps in the selected window.
+Claim counts cover the entire incident and include stale and partial reports.
+An unresolved link can still carry a contrary assessment. A causal hypothesis
+does not establish causality.
+
+Verify a saved frame with `VerifyIntegrityReview` and independently recovered
+inputs. The verifier regenerates the whole frame without trusting any selector
+in the saved bytes. The [CLI adapter](../../src/core/syswarden-cli/pkg/incidentreview/text.go)
+and [TUI adapter](../../src/core/syswarden-tui/pkg/investigation/integrity.go)
+require the independently trusted SHA-256 of those exact bytes. Do not derive
+that expected digest from incoming data. It differs from the selection
+digest. Both adapters reject unknown schemas, extra or reordered fields,
+invalid text and alternate encodings. Do not display a prior result after
+a failed read. The [digest-only journal receipt](JOURNAL_EXPORT.md) remains
+a separate format.
+
+## Reproduce the component checks
+
+Run from the repository root with the pinned Go toolchain on Linux AMD64.
+
+```bash
+go test -count=1 -p=1 ./src/core/syswarden-core/{contracts/v5,journal,integrity,incident}
+go test -count=1 -p=1 ./src/core/syswarden-cli/pkg/incidentreview ./src/core/syswarden-tui/pkg/investigation
+```
+
+Repeat with `-race`. The journal is limited to 8 MiB and 1,024 frames. The
+existing replay budgets apply. One comparison covers at most 32 entries.
+The frame is bounded to 2,048 bytes with at most 96 characters per line.
+The shared fixtures test adapter agreement without installing software.
+
+## Remaining acceptance
+
+| Issue | Component evidence | Remaining work |
+| --- | --- | --- |
+| #224 | Common version, bounded rendering and refusal of malformed frames | Cross-version validation of the full schema inventory |
+| #225 | Reopen a signed publication under lock with both anchors | Installed restart, storage pressure and retention campaigns |
+| #226 | Reverify approval, scope, predecessor and every comparison row | Native root boundary and ownership validation |
+| #227 | Detect drift after monitor restart and preserve gaps and unknown attribution | Installed scheduling, notification overflow and native package activity |
+| #228 | Compare one incident across the core, private export and terminal adapters | Installed readers, access integration and broader incident agreement |

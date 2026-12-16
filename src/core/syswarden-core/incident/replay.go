@@ -271,6 +271,12 @@ func Replay(in Input) (Timeline, error) {
 	if err != nil {
 		return Timeline{}, err
 	}
+	return in.project(events, expected, missing)
+}
+
+// project consumes the entries from one authenticated read. The caller
+// owns both plan maps, including the source inventory reduced by observe.
+func (in Input) project(events []journalEntry, expected map[string]Pin, missing map[string]bool) (Timeline, error) {
 	claims, err := in.relations(expected)
 	if err != nil {
 		return Timeline{}, err

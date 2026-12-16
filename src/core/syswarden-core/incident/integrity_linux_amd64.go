@@ -1,0 +1,270 @@
+package incident
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/integrity"
+	"syswarden-core/journal"
+)
+
+var ErrIntegrityRead = errors.New("historical integrity review unavailable")
+
+// IntegrityPlan selects one comparison and one incident. Obtain the pins,
+// protected journal anchors, source inventory and approved record digest
+// independently of the untrusted claims, files and publication being read.
+type IntegrityPlan struct {
+	Trust                 v5.JournalExportContext
+	Event                 v5.IncidentRecordReference
+	BaselineSHA256        string
+	RequiredNativeSources []string
+	Expected              []Pin
+}
+
+// IntegrityAccess is resolved independently for every private read. A pin
+// identifies a selection, never a permission or a replacement for revocation.
+type IntegrityAccess struct {
+	Authorized      bool
+	SelectionSHA256 string
+	Now, ValidUntil time.Time
+}
+
+// IntegrityEvidence is private. Resolve baseline authority and both heads,
+// witness authority and authenticated supplemental records separately. Do
+// not mutate any input while a review is being built.
+type IntegrityEvidence struct {
+	Approval integrity.BaselineRecord    `json:"-"`
+	Files    []integrity.File            `json:"-"`
+	Package  *integrity.PackageEvidence  `json:"-"`
+	Claims   [][]byte                    `json:"-"`
+	Records  []v5.ResolvedIncidentRecord `json:"-"`
+}
+
+func (p IntegrityPlan) input() Input {
+	return Input{
+		Identity:              p.Trust.Source.Anchor.Cursor.Identity,
+		Segment:               Segment{Context: p.Trust.Source, Expected: p.Trust.ExpectedNext},
+		RequiredNativeSources: p.RequiredNativeSources, Expected: p.Expected,
+	}
+}
+
+// SelectionSHA256 is for the independent plan issuer. The checkpoint digest
+// commits to the previous checkpoint and the exact range of frames. Consult
+// the current key and access policies separately for each read.
+func (p IntegrityPlan) SelectionSHA256() (string, error) {
+	in := p.input()
+	if err := in.checkLimits(); err != nil {
+		return "", err
+	}
+	_, sources, err := in.plan()
+	if err != nil || !sources["syswarden.integrity"] || !validPin(p.Event, v5.EventSchema) ||
+		!validDigest(p.BaselineSHA256) || !validDigest(in.Segment.Expected.PreviousSHA256) ||
+		in.Segment.Expected.Cursor.Identity != in.Identity || len(p.Trust.Source.Authority.PublicKey) != ed25519.PublicKeySize {
+		return "", ErrInvalidPlan
+	}
+	pins := slices.Clone(p.Expected)
+	for _, pin := range pins {
+		if pin.IncidentID != pins[0].IncidentID {
+			return "", ErrInvalidPlan
+		}
+	}
+	slices.SortFunc(pins, func(a, b Pin) int { return strings.Compare(a.RelationID, b.RelationID) })
+	ids := slices.Clone(p.RequiredNativeSources)
+	slices.Sort(ids)
+	signer := sha256.Sum256(p.Trust.Source.Authority.PublicKey)
+	plan, err := json.Marshal(struct {
+		Identity   v5.NodeIdentity            `json:"identity"`
+		Signer     string                     `json:"signer"`
+		Checkpoint string                     `json:"checkpoint"`
+		Event      v5.IncidentRecordReference `json:"event"`
+		Baseline   string                     `json:"baseline"`
+		Sources    []string                   `json:"sources"`
+		Pins       []Pin                      `json:"pins"`
+	}{in.Identity, hex.EncodeToString(signer[:]), in.Segment.Expected.PreviousSHA256, p.Event, p.BaselineSHA256, ids, pins})
+	if err != nil {
+		return "", ErrInvalidPlan
+	}
+	return reviewDigest("selection", string(plan)), nil
+}
+
+func reviewDigest(purpose string, parts ...string) string {
+	sum := sha256.Sum256([]byte("syswarden/integrity-review/" + purpose + "/v1\x00" + strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// ReviewPublishedIntegrity produces only a private, bounded frame. Its
+// caller must authorize disclosure of the whole frame, including aggregate
+// signals from the selected journal window. It never advances an anchor.
+func ReviewPublishedIntegrity(directory *os.File, name string, access IntegrityAccess, plan IntegrityPlan, evidence IntegrityEvidence) ([]byte, error) {
+	if !access.Authorized || access.Now.UTC().Year() < 1970 || access.ValidUntil.UTC().Year() > 9999 || !access.Now.Before(access.ValidUntil) ||
+		access.ValidUntil.Sub(access.Now) > v5.MaxSnapshotLifetime || !validDigest(access.SelectionSHA256) {
+		return nil, ErrIntegrityRead
+	}
+	selection, err := plan.SelectionSHA256()
+	if err != nil || selection != access.SelectionSHA256 {
+		return nil, ErrIntegrityRead
+	}
+	in := plan.input()
+	in.Claims, in.Records = evidence.Claims, evidence.Records
+	if err := in.checkLimits(); err != nil {
+		return nil, err
+	}
+	key := plan.Trust.Source.Authority.PublicKey
+	if evidence.Approval.Expected.RecordSHA256 != plan.BaselineSHA256 ||
+		evidence.Approval.Authority.Scope.Identity != in.Identity ||
+		bytes.Equal(key, evidence.Approval.Authority.PublicKey) ||
+		(evidence.Package != nil && bytes.Equal(key, evidence.Package.Authority.PublicKey)) {
+		return nil, ErrIntegrityRead
+	}
+	window, err := journal.ReadPublishedWindow(directory, name, plan.Trust)
+	if err != nil {
+		return nil, ErrIntegrityRead
+	}
+	in.Segment.Data, in.Segment.Checkpoint, in.Segment.Signature = window.Data, window.Checkpoint, window.Signature
+	return in.integrityFrame(plan.Event, selection, evidence)
+}
+
+func (in Input) integrityFrame(event v5.IncidentRecordReference, selection string, evidence IntegrityEvidence) ([]byte, error) {
+	expected, missing, err := in.plan()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := readSegment(in.Segment, in.Identity)
+	if err != nil {
+		return nil, err
+	}
+	view, err := in.project(entries, expected, missing)
+	if err != nil {
+		return nil, err
+	}
+	if len(view.Incidents) != 1 {
+		return nil, ErrUnboundClaim
+	}
+	group := view.Incidents[0]
+	review := v5.IntegrityReview{
+		IncidentSHA256:  reviewDigest("incident", in.Identity.ClusterID, in.Identity.NodeID, in.Identity.Epoch, group.ID),
+		SelectionSHA256: selection, MissingClaims: len(group.Missing), MissingSources: len(view.MissingNativeSources),
+	}
+	if !summarizeLinks(&review, group.Links, event) {
+		return nil, ErrUnboundClaim
+	}
+	var selected *journalEntry
+	for i := range entries {
+		e := &entries[i]
+		if e.Ref == event {
+			selected = e
+		}
+		if e.Format == "native" && e.SourceID.State == v5.Present && e.SourceID.Value == "syswarden.integrity" && e.Code.State == v5.Present {
+			countSignal(&review, e.Code.Value)
+		}
+	}
+	if selected == nil {
+		return nil, ErrUnboundClaim
+	}
+	seq, err := strconv.ParseUint(selected.Sequence, 10, 64)
+	if err != nil {
+		return nil, ErrIntegrityRead
+	}
+	cursor := in.Segment.Context.Anchor.Cursor
+	cursor.NextSequence, cursor.PreviousSHA256 = seq, selected.previousSHA256
+	comparison, err := integrity.VerifyComparison(evidence.Approval, evidence.Files, cursor, selected.payload, evidence.Package)
+	if err != nil {
+		return nil, err
+	}
+	review.Sequence, review.Manager = seq, comparison.Manager
+	review.Files, review.Changed = len(evidence.Files), len(comparison.Changes)
+	for _, c := range comparison.Changes {
+		if c.Missing {
+			review.Missing++
+		}
+		if c.Replaced {
+			review.Replaced++
+		}
+		if c.Content {
+			review.Content++
+		}
+		if c.Metadata {
+			review.Metadata++
+		}
+	}
+	return v5.EncodeIntegrityReview(review)
+}
+
+// A claim must explicitly name the selected comparison. Report all declared
+// assessments for this incident, even if an endpoint or descriptor is missing.
+func summarizeLinks(r *v5.IntegrityReview, links []Link, event v5.IncidentRecordReference) bool {
+	linked := false
+	for _, link := range links {
+		claim, b := link.Relation, link.Binding
+		if (claim.From == event && b.FromResolved) || (claim.To == event && b.ToResolved) {
+			linked = true
+		}
+		if !b.FromResolved || !b.ToResolved || !b.EvidenceResolved || b.ContentState != v5.Present {
+			r.Unresolved++
+		}
+		if claim.Kind == "causal_hypothesis" {
+			r.Hypotheses++
+		}
+		switch claim.Support.State {
+		case v5.Present:
+		case v5.Stale:
+			r.StaleClaims++
+		case v5.Partial:
+			r.PartialClaims++
+		default:
+			r.Unknown++
+			continue
+		}
+		switch claim.Support.Value {
+		case "supporting":
+			r.Supporting++
+		case "contradicting":
+			r.Contradicting++
+		case "inconclusive":
+			r.Inconclusive++
+		default:
+			r.Unknown++
+		}
+	}
+	return linked
+}
+
+// A later completed comparison cannot erase earlier gaps. These are counts
+// of reported signals across the window, not durations or causal claims.
+func countSignal(r *v5.IntegrityReview, code string) {
+	switch code {
+	case "fim_stale":
+		r.Stale++
+	case "fim_overflow":
+		r.Overflow++
+	case "fim_invalidated":
+		r.Invalidated++
+	case "fim_scan_only":
+		r.ScanOnly++
+	case "fim_incomplete":
+		r.Incomplete++
+	}
+}
+
+// VerifyIntegrityReview reproduces the complete frame from separately
+// authorized inputs. No field in the supplied export selects its evidence.
+func VerifyIntegrityReview(raw []byte, directory *os.File, name string, access IntegrityAccess, plan IntegrityPlan, evidence IntegrityEvidence) error {
+	if len(raw) == 0 || len(raw) > v5.MaxIntegrityReviewBytes {
+		return ErrIntegrityRead
+	}
+	expected, err := ReviewPublishedIntegrity(directory, name, access, plan, evidence)
+	if err != nil || !bytes.Equal(raw, expected) {
+		return ErrIntegrityRead
+	}
+	return nil
+}

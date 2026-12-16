@@ -57,6 +57,14 @@ type PackageStatement struct {
 	ExpiresAt         string                 `json:"expires_at"`
 }
 
+func validPackageManager(s string) bool {
+	return s == "deb" || s == "rpm" || s == "apk"
+}
+
+func validPackageDigest(s string) bool {
+	return validHash(s) && s != strings.Repeat("0", 64)
+}
+
 func decodePackageStatement(document []byte) (PackageStatement, time.Time, time.Time, error) {
 	var p PackageStatement
 	if len(document) == 0 || len(document) > MaxPackageStatementBytes || json.Unmarshal(document, &p) != nil {
@@ -66,11 +74,11 @@ func decodePackageStatement(document []byte) (PackageStatement, time.Time, time.
 	if err != nil || !bytes.Equal(canonical, document) || p.Schema != PackageSchema ||
 		p.Identity.Validate() != nil || !identifier(p.KeyID) ||
 		!decimal(p.Generation, math.MaxUint64) || p.Generation == "0" ||
-		(p.Manager != "deb" && p.Manager != "rpm" && p.Manager != "apk") {
+		!validPackageManager(p.Manager) {
 		return PackageStatement{}, time.Time{}, time.Time{}, ErrPackageStatement
 	}
 	for _, digest := range []string{p.ScopeSHA256, p.RecordSHA256, p.ChangeSHA256, p.TransactionSHA256, p.SignerSHA256} {
-		if !validHash(digest) || digest == strings.Repeat("0", 64) {
+		if !validPackageDigest(digest) {
 			return PackageStatement{}, time.Time{}, time.Time{}, ErrPackageStatement
 		}
 	}

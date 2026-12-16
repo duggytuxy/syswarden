@@ -90,7 +90,7 @@ func TestMonitorMissedNotificationDeadlineAndRestart(t *testing.T) {
 	captureWrite(t, f.files, "monitored.conf", []byte("synthetic-change"))
 	f.now = first.NextScan.Add(-time.Nanosecond)
 	idle, err := f.m.Poll(t.Context(), first.Head, nil)
-	if err != nil || idle.Scanned || idle.Complete || idle.Cursor != first.Cursor || idle.NextScan != first.NextScan {
+	if err != nil || idle.Scanned || idle.Complete || idle.PrivateFiles() != nil || idle.Cursor != first.Cursor || idle.NextScan != first.NextScan {
 		t.Fatal("idle poll claimed a comparison", err)
 	}
 	f.now = first.NextScan
@@ -176,7 +176,7 @@ func TestMonitorLossAndIncompleteRecovery(t *testing.T) {
 	cancel()
 	out, err := f.m.Poll(ctx, first.Head, nil)
 	if !errors.Is(err, context.Canceled) || out.Complete || !out.Scanned || !out.Hints.Invalidated || !out.ScanOnly ||
-		out.ObservationSHA256 != "" || !out.NextScan.IsZero() {
+		out.PrivateFiles() != nil || out.ObservationSHA256 != "" || !out.NextScan.IsZero() {
 		t.Fatal("cancellation advanced coverage", err)
 	}
 	f.hints(t, Hints{}, nil)
@@ -266,7 +266,7 @@ func TestMonitorAuditFailureAndCopy(t *testing.T) {
 	f := newMonitorFixture(t, 3)
 	copyMonitor := f.m
 	out, err := f.m.Poll(t.Context(), f.record.Expected, nil)
-	if !errors.Is(err, ErrAudit) || out.Complete || out.Cursor != (contracts.JournalCursor{}) {
+	if !errors.Is(err, ErrAudit) || out.Complete || out.PrivateFiles() != nil || out.Cursor != (contracts.JournalCursor{}) {
 		t.Fatal("uncertain append returned usable state", err)
 	}
 	if _, err := copyMonitor.Poll(t.Context(), f.record.Expected, nil); !errors.Is(err, ErrMonitor) {

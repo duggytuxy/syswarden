@@ -103,6 +103,9 @@ func validHash(s string) bool {
 }
 
 func decimal(s string, max uint64) bool {
+	if len(s) > 20 { // Maximum number of decimal digits in a uint64.
+		return false
+	}
 	v, err := strconv.ParseUint(s, 10, 64)
 	return err == nil && v <= max && strconv.FormatUint(v, 10) == s
 }
@@ -151,28 +154,41 @@ func (a Authority) check(before Head) error {
 }
 
 func (s Statement) scope() (Scope, error) {
-	if len(s.Files) < 1 || len(s.Files) > MaxFiles {
+	if !validSelection(s.Files, s.Root, false) {
 		return Scope{}, ErrInvalidBaseline
 	}
 	paths := make([]string, len(s.Files))
-	total := uint64(0)
-	seen := make(map[string]bool, len(s.Files))
 	for i, f := range s.Files {
-		id := f.Device + ":" + f.Inode
-		if !validRoot(Root{Device: f.Device, Inode: f.Inode, UID: f.UID, GID: f.GID, Mode: f.Mode}) ||
-			f.Device != s.Root.Device || seen[id] || !decimal(f.Size, MaxFileBytes) ||
-			!validHash(f.SHA256) || !validHash(f.XAttrsSHA256) {
-			return Scope{}, ErrInvalidBaseline
-		}
-		seen[id] = true
-		size, _ := strconv.ParseUint(f.Size, 10, 64)
-		total += size
-		if total > MaxTotalBytes {
-			return Scope{}, ErrInvalidBaseline
-		}
 		paths[i] = f.Path
 	}
 	return Scope{Identity: s.Identity, RootID: s.RootID, Root: s.Root, Paths: paths}, nil
+}
+
+// Callers separately validate the path list against the enrolled scope.
+// Only an observation may represent an absent entry with a path alone.
+func validSelection(files []File, root Root, allowMissing bool) bool {
+	if len(files) < 1 || len(files) > MaxFiles {
+		return false
+	}
+	total := uint64(0)
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		if allowMissing && f == (File{Path: f.Path}) {
+			continue
+		}
+		if !validRoot(Root{Device: f.Device, Inode: f.Inode, UID: f.UID, GID: f.GID, Mode: f.Mode}) ||
+			f.Device != root.Device || seen[f.Inode] || !decimal(f.Size, MaxFileBytes) ||
+			!validHash(f.SHA256) || !validHash(f.XAttrsSHA256) {
+			return false
+		}
+		seen[f.Inode] = true
+		size, _ := strconv.ParseUint(f.Size, 10, 64)
+		total += size
+		if total > MaxTotalBytes {
+			return false
+		}
+	}
+	return true
 }
 
 func (s Statement) times() (time.Time, time.Time, error) {

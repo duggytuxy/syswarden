@@ -40,13 +40,25 @@ func appendAudit(s *journal.Segment, expected contracts.JournalCursor, when time
 }
 
 func appendIntegrityEvent(s *journal.Segment, expected contracts.JournalCursor, when time.Time, decision, reference string, attribution contracts.Field) (contracts.JournalCursor, error) {
+	payload, err := encodeIntegrityEvent(expected, when, decision, reference, attribution)
+	if err != nil {
+		return contracts.JournalCursor{}, err
+	}
+	receipt, err := s.Append(expected, payload)
+	if err != nil {
+		return contracts.JournalCursor{}, err
+	}
+	return receipt.End, nil
+}
+
+func encodeIntegrityEvent(expected contracts.JournalCursor, when time.Time, decision, reference string, attribution contracts.Field) ([]byte, error) {
 	// Bound and validate the event ID inputs with the journal's own rules.
 	if _, err := contracts.ScanEventJournal(nil, contracts.JournalReadContext{Start: expected, MaxBytes: 1, MaxFrames: 1}); err != nil {
-		return contracts.JournalCursor{}, err
+		return nil, err
 	}
 	unknown := contracts.Field{State: contracts.Unavailable}
 	na := contracts.Field{State: contracts.NotApplicable}
-	payload, err := contracts.EncodeEvent(contracts.Event{
+	return contracts.EncodeEvent(contracts.Event{
 		Schema:     contracts.EventSchema,
 		EventID:    contracts.Field{State: contracts.Present, Value: auditEventID(expected)},
 		NodeID:     contracts.Field{State: contracts.Present, Value: expected.Identity.NodeID},
@@ -61,12 +73,4 @@ func appendIntegrityEvent(s *journal.Segment, expected contracts.JournalCursor, 
 		EvidenceRef: contracts.Field{State: contracts.Present, Value: reference},
 		Context:     contracts.ContextReferences{Reputation: unknown, Trust: unknown, History: unknown, Attribution: attribution},
 	})
-	if err != nil {
-		return contracts.JournalCursor{}, err
-	}
-	receipt, err := s.Append(expected, payload)
-	if err != nil {
-		return contracts.JournalCursor{}, err
-	}
-	return receipt.End, nil
 }
