@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [historical response review](RESPONSE_INVESTIGATION.md#review-after-an-interruption).
+  Diagnose a lost acknowledgement (#230), recheck each signed playbook
+  (#231) and verify the selected capsule (#232). The latest peer grant
+  (#233) bounds a read-only terminal panel (#234). Native recovery,
+  installed integration and release IVV remain open.
 - Added a [private file change review](INTEGRITY_REVIEW.md) for a single
   incident. The shared format (#224) binds a signed journal window (#225)
   to an approved baseline (#226), the comparison after monitor restart

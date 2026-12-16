@@ -31,16 +31,16 @@ func Begin(directory *os.File, request Request, now int64) (Receipt, error) {
 	}
 	first := Observation{ApprovalUntil: base.deadline, Event: started, At: now, PlanSHA256: base.planHash, StateSHA256: base.plan.BeforeSHA256,
 		EvidenceSHA256: base.approvalHash, OwnershipSHA256: base.plan.OwnershipSHA256, AccessPreserved: true}
-	return accessLog(directory, base, &first, true)
+	return accessLog(directory, base, &first, nil)
 }
 
 // Record binds a new observation to the exact previously acknowledged head.
 // A lost acknowledgement must be reconciled, never retried as a host action.
 func Record(directory *os.File, previous Receipt, o Observation) (Receipt, error) {
-	if previous.head == "" || o.Event == started {
+	if previous.head == "" || previous.reviewOnly || o.Event == started {
 		return Receipt{}, ErrTransition
 	}
-	return accessLog(directory, previous, &o, false)
+	return accessLog(directory, previous, &o, nil)
 }
 
 // Recover checks the entire committed history against independent protected
@@ -50,7 +50,7 @@ func Recover(directory *os.File, plan Plan, approvalHash, expectedHead string) (
 	if err != nil || !nonzeroPin(approvalHash) || !nonzeroPin(expectedHead) {
 		return Receipt{}, ErrHistory
 	}
-	return accessLog(directory, Receipt{plan: plan, planHash: fingerprint(data), approvalHash: approvalHash, head: expectedHead}, nil, false)
+	return accessLog(directory, Receipt{plan: plan, planHash: fingerprint(data), approvalHash: approvalHash, head: expectedHead}, nil, nil)
 }
 
 func trusted(st unix.Stat_t, mode uint32) bool {
@@ -67,10 +67,11 @@ func currentFile(dir int, fd int, name string) (unix.Stat_t, error) {
 	return st, nil
 }
 
-func accessLog(directory *os.File, expected Receipt, add *Observation, create bool) (result Receipt, err error) {
-	if directory == nil {
+func accessLog(directory *os.File, expected Receipt, add *Observation, probe *appendProbe) (result Receipt, err error) {
+	if directory == nil || add != nil && probe != nil {
 		return Receipt{}, ErrHistory
 	}
+	create := add != nil && add.Event == started
 	// Open an independent file description so concurrent calls using the same
 	// directory handle cannot inadvertently share the advisory lock.
 	d, err := unix.Openat(int(directory.Fd()), ".", unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_RDONLY|unix.O_NOFOLLOW, 0)
@@ -122,7 +123,13 @@ func accessLog(directory *os.File, expected Receipt, add *Observation, create bo
 	if n, e := unix.Pread(fd, data, 0); e != nil || n != len(data) {
 		return Receipt{}, ErrHistory
 	}
-	r, err := replay(expected, data)
+	// A diagnostic may set aside exactly one independently supplied frame.
+	// Replay the entire anchored prefix and recheck all original bytes below.
+	prefix := data
+	if probe != nil {
+		prefix, probe.present = bytes.CutSuffix(data, probe.frame)
+	}
+	r, err := replay(expected, prefix)
 	if err != nil {
 		return Receipt{}, err
 	}

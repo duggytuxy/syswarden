@@ -148,12 +148,13 @@ type Observation struct {
 
 // Receipt exposes immutable historical facts, never current enforcement.
 type Receipt struct {
-	deadline                     int64
+	intentAt, deadline           int64
 	plan                         Plan
 	planHash, approvalHash, head string
 	phase                        Event
 	at                           int64
 	observed, rollback           Observation
+	reviewOnly                   bool
 }
 
 func (r Receipt) Head() string           { return r.head }
@@ -188,7 +189,7 @@ func (r Receipt) step(o Observation) (Receipt, error) {
 			o.StateSHA256 != p.BeforeSHA256 || o.EvidenceSHA256 != r.approvalHash {
 			return Receipt{}, ErrTransition
 		}
-		r.deadline = o.ApprovalUntil
+		r.intentAt, r.deadline = o.At, o.ApprovalUntil
 	case Applied:
 		if r.phase != started || !matched || expired || o.At >= r.deadline {
 			return Receipt{}, ErrTransition

@@ -154,6 +154,14 @@ func denied(t *testing.T, r *Reader) {
 	}
 }
 
+// Check every unavailable field while accounting for the private stamp
+// attached to the row only after a successful refresh.
+func matchesUnavailable(row Row, id v5.NodeIdentity, reason string) bool {
+	want := unavailable(id, reason)
+	want.assessment = row.assessment
+	return row.assessment != nil && row == want
+}
+
 func TestFreshnessAndDisconnect(t *testing.T) {
 	f := setup(t, 2)
 	r := f.reader(t)
@@ -227,11 +235,11 @@ func TestInvalidSourceIsolation(t *testing.T) {
 	f.auth.Peers[6] = Peer{Member: v5.NodeStateInventoryMember{Identity: id(6)}}
 	rows := read(t, f.reader(t), 8)
 	for i, row := range rows[:6] {
-		if row != unavailable(id(i), "report_rejected") {
+		if !matchesUnavailable(row, id(i), "report_rejected") {
 			t.Fatalf("invalid input %d exposed fields", i)
 		}
 	}
-	if rows[6] != unavailable(id(6), "missing_report") || rows[7].entry.ReportState != v5.Present {
+	if !matchesUnavailable(rows[6], id(6), "missing_report") || rows[7].entry.ReportState != v5.Present {
 		t.Fatal("neighbor affected by invalid input")
 	}
 }
@@ -247,7 +255,7 @@ func TestReplayAndRotation(t *testing.T) {
 	for _, seq := range []uint64{1, 2} {
 		f.now = f.now.Add(time.Second)
 		f.report(t, 0, seq, f.now)
-		if read(t, r, 1)[0] != unavailable(id, "replay") {
+		if !matchesUnavailable(read(t, r, 1)[0], id, "replay") {
 			t.Fatal("old or conflicting sequence accepted")
 		}
 	}
@@ -256,7 +264,7 @@ func TestReplayAndRotation(t *testing.T) {
 	old := f.auth.Trust
 	f.rotate(t)
 	f.auth.Trust.Revision++
-	if read(t, r, 1)[0] != unavailable(id, "report_rejected") {
+	if !matchesUnavailable(read(t, r, 1)[0], id, "report_rejected") {
 		t.Fatal("retired key accepted")
 	}
 	f.report(t, 0, 3, f.now)
@@ -267,7 +275,7 @@ func TestReplayAndRotation(t *testing.T) {
 	rotated := f.auth.Trust
 	f.auth.Trust.Revision++
 	f.auth.Trust.Scope = ref("other")
-	if read(t, r, 1)[0] != unavailable(id, "disconnected") {
+	if !matchesUnavailable(read(t, r, 1)[0], id, "disconnected") {
 		t.Fatal("cache crossed trust revision")
 	}
 	f.auth.Trust = rotated
@@ -338,10 +346,10 @@ func TestTimeoutDoesNotFreezeHealthyPeers(t *testing.T) {
 			return f.fetch(ctx, id)
 		}
 		rows := read(t, r, 2)
-		if rows[0] != unavailable(slow, "timeout") || rows[1].entry.ReportState != v5.Present {
+		if !matchesUnavailable(rows[0], slow, "timeout") || rows[1].entry.ReportState != v5.Present {
 			t.Fatal("timeout isolation")
 		}
-		if read(t, r, 2)[0] != unavailable(slow, "busy") {
+		if !matchesUnavailable(read(t, r, 2)[0], slow, "busy") {
 			t.Fatal("duplicated a blocked call")
 		}
 	})
@@ -409,11 +417,11 @@ func TestReplacementAndRegistryRollback(t *testing.T) {
 	f.registry(t, []v5.NodeAdmissionMember{{Identity: nextID, Status: "active"}})
 	f.auth.Trust.Revision++
 	f.auth.Peers[0].Member.Identity = nextID
-	if row := read(t, r, 1)[0]; row != unavailable(nextID, "disconnected") {
+	if row := read(t, r, 1)[0]; !matchesUnavailable(row, nextID, "disconnected") {
 		t.Fatal("cache crossed epochs")
 	}
 	f.reports[nextID] = f.reports[oldID]
-	if row := read(t, r, 1)[0]; row != unavailable(nextID, "report_rejected") {
+	if row := read(t, r, 1)[0]; !matchesUnavailable(row, nextID, "report_rejected") {
 		t.Fatal("old report crossed epochs")
 	}
 	f.report(t, 0, 1, f.now)
@@ -443,7 +451,7 @@ func TestConcurrentSelectionAndScopeChange(t *testing.T) {
 		return f.auth, nil
 	}
 	rows := read(t, r, 2)
-	if rows[0] != unavailable(f.auth.Peers[0].Member.Identity, "selection_changed") ||
+	if !matchesUnavailable(rows[0], f.auth.Peers[0].Member.Identity, "selection_changed") ||
 		rows[1].entry.ReportState != v5.Present {
 		t.Fatal("selection change affected another node")
 	}
@@ -463,7 +471,7 @@ func TestUnknownErrorAndCorruptionDoNotRevealCache(t *testing.T) {
 		return v, nil
 	}
 	for i, row := range read(t, r, 2) {
-		if row != unavailable(f.auth.Peers[i].Member.Identity, "report_rejected") {
+		if !matchesUnavailable(row, f.auth.Peers[i].Member.Identity, "report_rejected") {
 			t.Fatal("report error exposed cache")
 		}
 	}

@@ -38,6 +38,14 @@ type Reader struct {
 	population []v5.NodeIdentity
 	seen       map[v5.NodeIdentity]Peer
 	cache      map[v5.NodeIdentity]v5.NodeStateInventoryEntry
+	review     reviewBatch
+}
+
+// Keep one private copy of the last returned rows and the exact selections
+// authorized at delivery. Both slices are bounded by MaxPeers.
+type reviewBatch struct {
+	rows  []Row
+	peers []Peer
 }
 
 // New requires fast local trust and clock lookups. Current must independently
@@ -89,13 +97,17 @@ func (r *Reader) bind(a Authorization) error {
 // Caller cancellation and authority loss disclose no rows. Individual faults
 // keep the affected identities visible without blocking successful results.
 func (r *Reader) Refresh(ctx context.Context) ([]Row, error) {
-	if r == nil || r.current == nil || ctx == nil {
+	if r == nil || r.current == nil {
 		return nil, ErrConfig
 	}
 	if !r.busy.CompareAndSwap(false, true) {
 		return nil, ErrBusy
 	}
 	defer r.busy.Store(false)
+	r.review = reviewBatch{}
+	if ctx == nil {
+		return nil, ErrConfig
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -128,7 +140,50 @@ func (r *Reader) Refresh(ctx context.Context) ([]Row, error) {
 		r.cache = nil
 		return nil, ctx.Err()
 	}
-	return rows, err
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].assessment = &now
+	}
+	r.review = reviewBatch{rows: slices.Clone(rows), peers: latest.Peers}
+	return rows, nil
+}
+
+// ReviewWindow reauthorizes one exact row of the latest refresh for local
+// historical review. It returns the trusted review time and exclusive review
+// deadline. It never fetches a report or extends CurrentUntil. Stale, absent
+// and expired reports cannot establish current reachability.
+func (r *Reader) ReviewWindow(row Row, scopeSHA256 string, revision uint64) (assessedAt, validUntil time.Time, err error) {
+	if r == nil || r.current == nil {
+		return time.Time{}, time.Time{}, ErrConfig
+	}
+	if !r.busy.CompareAndSwap(false, true) {
+		return time.Time{}, time.Time{}, ErrBusy
+	}
+	defer r.busy.Store(false)
+	if row.assessment == nil || !slices.Contains(r.review.rows, row) {
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	previous := r.trust
+	a, _, now, err := r.authorize()
+	if err != nil || r.bind(a) != nil || a.Trust != previous {
+		r.review = reviewBatch{}
+		r.cache = nil
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	until := row.assessment.Add(MaxAge)
+	if a.Trust.ValidUntil.Before(until) {
+		until = a.Trust.ValidUntil
+	}
+	if !now.Before(until) || !slices.Equal(a.Peers, r.review.peers) {
+		r.review = reviewBatch{}
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	if scopeSHA256 != a.Trust.Scope.SHA256 || revision != a.Trust.Revision {
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	return now, until, nil
 }
 
 type result struct {
