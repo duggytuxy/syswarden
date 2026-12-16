@@ -77,6 +77,10 @@ and corresponding site pages. Keep GitHub links for signed source tags, source
 archives and release notes. The public download service, tested install commands
 and complete external documentation inventory remain pending.
 
+The [offline delivery review](PACKAGE_DELIVERY_REVIEW.md) compares the six
+proposed packages with the signed updater manifest, independent native
+qualification evidence and reviewed payloads before any public cutover.
+
 ## Unsigned workflow inventory
 
 The v5 workflow must report the same six files, in table order, to the Go

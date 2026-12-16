@@ -1,0 +1,122 @@
+"""Repository and synthetic checks for the selected offline guidance inventory."""
+
+import hashlib
+import json
+import re
+import unittest
+from pathlib import Path
+
+if __package__:
+    from . import v5_package_guidance as guidance
+else:
+    import v5_package_guidance as guidance
+
+
+class PackageGuidanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.inputs = {name: (root / name).read_bytes() for name in (
+            guidance.CONTRACT, guidance.README, guidance.OPERATOR, guidance.NATIVE,
+        )}
+
+    def review(self, path, raw):
+        return guidance.review_guidance((self.inputs | {path: raw}).__getitem__)
+
+    def reject_change(self, path, old, new):
+        original = self.inputs[path]
+        self.assertIn(old, original)
+        with self.assertRaises(ValueError):
+            self.review(path, original.replace(old, new, 1))
+
+    def test_repository_review_is_bounded_and_reports_only_metadata(self):
+        calls = []
+
+        def read(name):
+            calls.append(name)
+            return self.inputs[name]
+
+        report = guidance.review_guidance(read)
+        self.assertEqual(calls, list(self.inputs))
+        self.assertEqual(report, {
+            "documents": [{"path": name, "sha256": hashlib.sha256(raw).hexdigest()}
+                          for name, raw in self.inputs.items()],
+            "planned_packages": 6,
+            "historical_example_packages": 3,
+            "outstanding": ["external_wiki", "external_site"],
+        })
+
+    def test_stable_and_historical_versions_are_independent(self):
+        for key in (b"stable_public_version", b"operational_wiki_baseline_version"):
+            with self.subTest(key=key):
+                self.reject_change(guidance.CONTRACT, key, b"missing")
+                self.reject_change(guidance.CONTRACT, b"{", b'{"' + key + b'":"v4.00.0",')
+        contract = json.loads(self.inputs[guidance.CONTRACT])
+        stable = contract["stable_public_version"].encode()
+        historical = contract["operational_wiki_baseline_version"].encode()
+        record = re.search(rb"/blob/[0-9a-f]{40}/docs/releases/", self.inputs[guidance.README])
+        self.assertIsNotNone(record)
+        for old, new in (
+            (b"/releases/tag/" + stable, b"/releases/tag/" + historical),
+            (b"/releases/download/" + stable + b"/", b"/releases/download/" + historical + b"/"),
+            (b"/docs/releases/" + stable + b"/", b"/docs/releases/" + historical + b"/"),
+            (record[0], b"/blob/main/docs/releases/"),
+            (b"Verify and install " + stable, b"Verify and install " + historical),
+            (b"installation guide](https://syswarden.io/", b"installation guide](https://example.invalid/"),
+        ):
+            with self.subTest(field=old):
+                self.reject_change(guidance.README, old, new)
+        for old, new in (
+            (b"/releases/tag/" + historical, b"/releases/tag/" + stable),
+            (b"--tag " + historical, b"--tag " + stable),
+            (b"syswarden_" + historical[1:] + b"_amd64.deb", b"syswarden_" + stable[1:] + b"_amd64.deb"),
+            (b"syswarden-update-manifest-v1.json.sig", b"other.sig"),
+            (b"#4-verify-and-install-one-package", b"#other"),
+        ):
+            with self.subTest(field=old):
+                self.reject_change(guidance.OPERATOR, old, new)
+
+    def test_planned_prefix_and_all_standard_package_names(self):
+        for old, new in (
+            (b"--package-paths v5.00.0", b"--package-paths latest"),
+            (b"/releases/v5.00.0/", b"/releases/v5.00.1/"),
+            (b"/releases/latest/", b"/releases/latest/SHA256SUMS.txt"),
+            (b"proposed discovery endpoint", b"installation endpoint"),
+            (b"## Planned package paths", b"## Planned package paths\n## Planned package paths"),
+        ):
+            with self.subTest(field=old):
+                self.reject_change(guidance.NATIVE, old, new)
+        for entry in guidance.v5_acceptance.package_paths("v5.00.0")["packages"]:
+            filename = entry["url"].rsplit("/", 1)[1].encode()
+            with self.subTest(package=filename):
+                self.reject_change(guidance.NATIVE, filename, b"unexpected")
+
+    def test_rejects_moving_downloads_without_echoing_targets(self):
+        for path in (guidance.README, guidance.OPERATOR, guidance.NATIVE):
+            for target in (
+                "https://github.com/duggytuxy/syswarden/releases/latest",
+                "https://syswarden.io/prod/linux/releases/latest/SHA256SUMS.txt",
+                "https://example.invalid/current/package.rpm?download",
+                "../releases/latest/download/manifest.json",
+            ):
+                with self.subTest(path=path, target=target):
+                    raw = self.inputs[path] + f"\n[Download]({target})\n".encode()
+                    with self.assertRaises(ValueError) as caught:
+                        self.review(path, raw)
+                    self.assertNotIn(target, str(caught.exception))
+
+    def test_keeps_source_archives_and_historical_notes(self):
+        extra = (b"\n[Source](https://github.com/duggytuxy/syswarden/archive/refs/tags/v4.03.2.tar.gz)"
+                 b"\n[Historical notes](https://github.com/duggytuxy/syswarden/releases/tag/v4.03.2)\n")
+        self.review(guidance.README, self.inputs[guidance.README] + extra)
+
+    def test_rejects_missing_invalid_or_large_inputs(self):
+        for invalid in (None, b"", b"\xff", b"\0", b"x" * (guidance.MAX_BYTES + 1)):
+            with self.assertRaises(ValueError):
+                self.review(guidance.README, invalid)
+        with self.assertRaises(ValueError):
+            guidance.review_guidance({}.__getitem__)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an [offline delivery review](PACKAGE_DELIVERY_REVIEW.md) covering
+  same-identity upgrades (#235), signed inventory comparison (#236),
+  reporting retirement in exported payloads (#252), immutable package
+  previews (#266) and version-specific guidance (#267). Publication and
+  release IVV remain pending.
 - Added [historical response review](RESPONSE_INVESTIGATION.md#review-after-an-interruption).
   Diagnose a lost acknowledgement (#230), recheck each signed playbook
   (#231) and verify the selected capsule (#232). The latest peer grant

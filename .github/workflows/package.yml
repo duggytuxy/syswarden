@@ -123,6 +123,10 @@ jobs:
             scripts/ci/package_systemd_ordering_preflight_test.py \
             scripts/ci/package_wireguard_preflight_test.py \
             scripts/ci/v5_acceptance_test.py \
+            scripts/ci/v5_delivery_review_test.py \
+            scripts/ci/v5_package_guidance_test.py \
+            scripts/ci/v5_package_payload_test.py \
+            scripts/ci/v5_package_records_test.py \
             scripts/ci/package_variant_metadata_test.py \
             scripts/ci/package_deb_shared_directories_test.py \
             scripts/ci/package_deb_shared_parent_custody_test.py \
