@@ -1,5 +1,9 @@
 # Version-aware operator guidance
 
+> Historical comparison. For current installations, use the
+> [installation guide](https://syswarden.io/docs/getting-started/) and the
+> [stable release record](../../README.md#release-inventory-and-verification).
+
 Applies to: stable v4.04.3 and the v4.10.0 source candidate, as distinguished
 below. Candidate behavior and regression tests do not establish native release
 qualification.
@@ -130,8 +134,8 @@ locally to locate the invalid source.
 
 ## Authenticate a manual package download
 
-For stable v4.04.3, `SHA256SUMS.txt` checks that downloaded packages agree with
-the downloaded inventory. That alone does not authenticate the publisher:
+In this historical v4.04.3 example, `SHA256SUMS.txt` checks downloaded
+packages against the downloaded inventory. That alone does not authenticate the publisher:
 replacing a package and its checksum would still pass that check.
 
 The existing Ed25519 verifier checks the signed manifest against the repository's

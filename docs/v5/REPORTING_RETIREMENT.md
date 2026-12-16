@@ -85,6 +85,11 @@ reviewed revision. Check hooks, defaults, generated configuration, completion
 and assets independently. Record unsigned laboratory artifacts separately
 from protected release artifacts.
 
+Use the [private package inventory](PACKAGE_DELIVERY_REVIEW.md#private-snapshot)
+to compare each reviewed export with its approved tree and binary hashes.
+Keep the extraction evidence, including controls and headers, independently.
+The reader cannot recover omitted members from a partial export.
+
 ## Outbound traffic and acceptance
 
 Use an isolated network namespace with synthetic v4 credentials. Prove
