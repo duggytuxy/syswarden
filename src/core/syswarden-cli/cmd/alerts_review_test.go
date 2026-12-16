@@ -285,7 +285,7 @@ func runAlertReviewLiveStatus(t *testing.T, width int) {
 	waitForFrame("Session row 1")
 	close(more)
 	frame := waitForFrame("KERNEL SOURCE: ERROR")
-	for _, want := range []string{"Session row 1", "PAUSED", "Missed 2", "Pending 128/128", "WAF SOURCE: LIVE CONNECTING", "Ctrl+C Exit"} {
+	for _, want := range []string{"Session row 1", "PAUSED", "Missed 2", "Pending 128/128", "WAF SOURCE: LIVE CONNECTING", "f Source i IP c All", "Ctrl+C Exit"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("paused frame missing %q\n%s", want, frame)
 		}
@@ -298,6 +298,25 @@ func runAlertReviewLiveStatus(t *testing.T, width int) {
 				t.Fatalf("resumed frame missing %q\n%s", want, frame)
 			}
 		}
+	} else {
+		app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+		app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, '?', tcell.ModNone))
+		if help := waitForFrame("Filter feed"); !strings.Contains(help, "Clear filter") {
+			t.Fatal("filter reset absent from keyboard help")
+		}
+		app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+		app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'f', tcell.ModNone))
+		app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'f', tcell.ModNone))
+		frame = waitForFrame("No matching rows")
+		for _, want := range []string{"Filter WAF", "Rows 0/1", "PAUSED", "Pending 128/128", "Missed 2",
+			"Evicted 0", "KERNEL SOURCE: ERROR", "WAF SOURCE: LIVE CONNECTING", "NFT STRUCTURE:", "Press c"} {
+			if !strings.Contains(frame, want) {
+				t.Fatalf("no-match frame missing %q\n%s", want, frame)
+			}
+		}
+		app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'c', tcell.ModNone))
+		app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+		waitForFrame("Session row 1")
 	}
 	app.QueueEvent(tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModNone))
 	select {

@@ -179,13 +179,17 @@ func projectRow(p Pin, e v5.Event, now time.Time, maxAge time.Duration) (Row, er
 	if now.Sub(received) >= maxAge {
 		state = v5.Stale
 	}
-	// Validated identifiers cannot contain NUL. The key is private and
-	// reproducible across page order changes, never an access credential.
-	id := p.Identity
-	key := sha256.Sum256([]byte("syswarden.alert.v1\x00" + id.ClusterID + "\x00" + id.NodeID + "\x00" + id.Epoch + "\x00" + p.EventID))
-	return Row{Key: hex.EncodeToString(key[:]), Format: e.Provenance.Format,
+	return Row{Key: rowKey(p), Format: e.Provenance.Format,
 		ReceivedAt: e.ReceivedAt, ReceiptState: state, ObservedAt: e.ObservedAt,
 		ClockQuality: e.ClockQuality, ObservationState: e.ObservationCode.State,
 		SubjectKind: e.Subject.Kind, AddressState: e.Subject.Address.State,
 		Layer: e.Layer, Severity: e.Severity, EvidenceRefState: e.EvidenceRef.State}, nil
+}
+
+func rowKey(p Pin) string {
+	// Validated identifiers cannot contain NUL. The key is private and
+	// reproducible across page order changes, never an access credential.
+	id := p.Identity
+	key := sha256.Sum256([]byte("syswarden.alert.v1\x00" + id.ClusterID + "\x00" + id.NodeID + "\x00" + id.Epoch + "\x00" + p.EventID))
+	return hex.EncodeToString(key[:])
 }

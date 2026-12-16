@@ -5,6 +5,9 @@ supports review of #315 with the historical event migration in #235. It reads a
 bounded page of [v5 events](EVENT_ENVELOPE.md) from one independently authorized
 [fleet selection](FLEET_STATE.md). It adds no service, endpoint or runtime change.
 
+The [private alert investigation](ALERT_INVESTIGATION.md) rechecks one
+authorized page before and after replaying a selected policy evaluation.
+
 ## Read boundary
 
 Before each lookup, resolve current permission for the principal, group, fields
