@@ -65,6 +65,11 @@ a scan and replacement of the watch set. Watch setup failure leaves scheduled
 scans active. Reinstallation is attempted on the next scan. Kernel queue
 limits, procfs trust and operating system resource budgets still apply.
 
+For [later incident review](INTEGRITY_REVIEW.md), retain the owned copy from
+`Observation.PrivateFiles()` under the same private custody as the approval.
+It is available only for an acknowledged complete scan. This component does
+not persist those rows. Do not log them or infer missing rows from the journal.
+
 ## Interpret the private journal
 
 | Observation | Meaning and response |

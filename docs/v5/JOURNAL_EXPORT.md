@@ -6,6 +6,10 @@ An authorized writer can open a successor while retaining every existing
 publication. The running service does not collect, rotate or send these
 receipts. There is no new network endpoint or installed command.
 
+The private [integrity review](INTEGRITY_REVIEW.md) uses `ReadPublishedWindow`
+with separate raw-read authorization. It reuses the publication checks without
+adding private input bytes to the receipt.
+
 ## What a receipt proves
 
 A receipt covers one complete historical segment. It proves nothing about

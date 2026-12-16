@@ -3,8 +3,10 @@
 The first [WP06](https://github.com/duggytuxy/syswarden/issues/228)
 [replay component](../../src/core/syswarden-core/incident/replay.go) builds
 a private, read-only view over one authenticated journal segment. It consumes
-existing [relationship claims](INCIDENT_RELATION.md). No runtime producer,
-CLI, TUI, export or enforcement path is enabled.
+existing [relationship claims](INCIDENT_RELATION.md). The optional development
+[comparison review](INTEGRITY_REVIEW.md) uses the same replay logic for
+a private export and terminal adapters. No live producer, installed reader
+or enforcement path is enabled.
 
 ## What the view means
 
@@ -126,5 +128,5 @@ go test -count=1 -p=1 -race ./src/core/syswarden-core/incident
 Synthetic tests cover duplicate delivery, skew, inconsistent identity, lost
 sources, contradictions, a full window and an additional frame beyond the
 signed boundary. Live process, authentication, file, network and WAAP source
-integration, incident assignment, multi-window continuity, consumer agreement
+integration, incident assignment, multi-window continuity, installed consumer agreement
 and installed IVV remain open. No operational acceptance follows from replay.

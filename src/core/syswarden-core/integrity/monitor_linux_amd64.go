@@ -49,6 +49,14 @@ type Observation struct {
 	Started, Finished, NextScan                   time.Time
 	Changes                                       []Change
 	ObservationSHA256, Manager, TransactionSHA256 string
+	privateFiles                                  []File
+}
+
+// PrivateFiles returns a copy of the complete selection after an acknowledged
+// comparison. Keep these records private for historical verification. Idle
+// polls and failed or incomplete comparisons return nil.
+func (o Observation) PrivateFiles() []File {
+	return slices.Clone(o.privateFiles)
 }
 
 // Monitor copies share one lock, root, notification queue and audit cursor.
@@ -212,6 +220,7 @@ func (m Monitor) Poll(ctx context.Context, current Head, proof *PackageEvidence)
 		return st.publish(out, out.Finished, err)
 	}
 	out.Complete = true
+	out.privateFiles = files
 	out.Changes = compareFiles(st.files, files)
 	out.ObservationSHA256 = observationDigest(st.head, files)
 	if len(out.Changes) > 0 {

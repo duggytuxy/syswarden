@@ -1,9 +1,9 @@
 # v5.00.0 issue traceability
 
 The v5.00.0 milestone contained the 36 open issues below on December 2,
-2026. PR452 consolidates the remaining work in #422. The other issues retain
-their own acceptance criteria. Subsequent pull requests have one primary
-issue. Final release IVV is tracked in
+2026. PR452 consolidated #422. After PR508, each pull request groups
+five issues and records progress and outstanding work separately for each.
+Final release IVV is tracked in
 [#236](https://github.com/duggytuxy/syswarden/issues/236).
 
 | Issue | Scope | Validation state |
@@ -12,11 +12,11 @@ issue. Final release IVV is tracked in
 | [#221](https://github.com/duggytuxy/syswarden/issues/221) | [V5] Adopt single-branch LTS releases and IVV for every release | Open, acceptance pending |
 | [#222](https://github.com/duggytuxy/syswarden/issues/222) | [V5] Product roadmap, funding work packages and LTS release acceptance | Open, acceptance pending |
 | [#223](https://github.com/duggytuxy/syswarden/issues/223) | [V5 WP01] Freeze scope, threat model and sovereign operation boundaries | [Optional RHEL extensions retired](SCOPE_AND_AUTHORITY.md#source-repository-boundary), final scope review pending |
-| [#224](https://github.com/duggytuxy/syswarden/issues/224) | [V5 WP02] Define shared versioned schemas and authoritative verdicts | Open, acceptance pending |
-| [#225](https://github.com/duggytuxy/syswarden/issues/225) | [V5 WP03] Build a bounded durable evidence journal | Open, acceptance pending |
-| [#226](https://github.com/duggytuxy/syswarden/issues/226) | [V5 WP04] Establish operator-approved file integrity baselines | Open, acceptance pending |
-| [#227](https://github.com/duggytuxy/syswarden/issues/227) | [V5 WP05] Implement FIM observation and authoritative reconciliation | Open, acceptance pending |
-| [#228](https://github.com/duggytuxy/syswarden/issues/228) | [V5 WP06] Correlate deterministic incidents and causal timelines | Open, acceptance pending |
+| [#224](https://github.com/duggytuxy/syswarden/issues/224) | [V5 WP02] Define shared versioned schemas and authoritative verdicts | [Common comparison frame](INTEGRITY_REVIEW.md#remaining-acceptance) tested, acceptance pending |
+| [#225](https://github.com/duggytuxy/syswarden/issues/225) | [V5 WP03] Build a bounded durable evidence journal | [Verified window reader](INTEGRITY_REVIEW.md#remaining-acceptance) tested, acceptance pending |
+| [#226](https://github.com/duggytuxy/syswarden/issues/226) | [V5 WP04] Establish operator-approved file integrity baselines | [Approval replay](INTEGRITY_REVIEW.md#remaining-acceptance) tested, acceptance pending |
+| [#227](https://github.com/duggytuxy/syswarden/issues/227) | [V5 WP05] Implement FIM observation and authoritative reconciliation | [Monitor restart comparison](INTEGRITY_REVIEW.md#remaining-acceptance) tested, acceptance pending |
+| [#228](https://github.com/duggytuxy/syswarden/issues/228) | [V5 WP06] Correlate deterministic incidents and causal timelines | [Incident review adapters](INTEGRITY_REVIEW.md#remaining-acceptance) tested, acceptance pending |
 | [#229](https://github.com/duggytuxy/syswarden/issues/229) | [V5 WP07] Evaluate optional audit-only eBPF observation | Open, acceptance pending |
 | [#230](https://github.com/duggytuxy/syswarden/issues/230) | [V5 WP08] Implement approved reversible response transactions | Open, acceptance pending |
 | [#231](https://github.com/duggytuxy/syswarden/issues/231) | [V5 WP09] Deliver three typed and signed response playbooks | Open, acceptance pending |

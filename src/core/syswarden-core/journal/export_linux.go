@@ -9,10 +9,44 @@ import (
 	contracts "syswarden-core/contracts/v5"
 )
 
+// PublishedWindow owns the exact private bytes of a historical publication.
+// Keep them out of logs and public exports. A consumer must authenticate the
+// bytes against its own trusted context before relying on a mutable copy.
+type PublishedWindow struct {
+	Data, Checkpoint, Signature []byte `json:"-"`
+}
+
+// ReadPublishedWindow requires separate authorization to read raw events.
+// Supply independently protected anchors and current signer policy. The read
+// verifies the complete publication under the directory lock and neither
+// advances continuity nor grants permission to disclose the result.
+func ReadPublishedWindow(directory *os.File, name string, trust contracts.JournalExportContext) (PublishedWindow, error) {
+	result, err := readPublished(directory, name, trust)
+	if err != nil {
+		return PublishedWindow{}, err
+	}
+	return result.window, nil
+}
+
 // ExportPublishedSegment produces a digest-only receipt under the directory
 // lock. The caller supplies independent historical anchors and signer policy.
 // Neither the segment nor its publication is modified or adopted as current.
 func ExportPublishedSegment(directory *os.File, name string, trust contracts.JournalExportContext) ([]byte, error) {
+	result, err := readPublished(directory, name, trust)
+	if err != nil {
+		return nil, err
+	}
+	return result.receipt, nil
+}
+
+// Both readers use the same authenticated scan and storage rechecks. Only
+// the digest-only receipt may leave through ExportPublishedSegment.
+type verifiedPublication struct {
+	window  PublishedWindow
+	receipt []byte
+}
+
+func readPublished(directory *os.File, name string, trust contracts.JournalExportContext) (*verifiedPublication, error) {
 	limits := Limits{MaxBytes: trust.MaxBytes, MaxFrames: trust.MaxFrames}
 	s, err := acquire(directory, name, trust.Source.Anchor.Cursor, limits, false)
 	if err != nil {
@@ -22,8 +56,8 @@ func ExportPublishedSegment(directory *os.File, name string, trust contracts.Jou
 }
 
 // Only a fresh, private historical handle enters this path. Suppress the
-// receipt on any failure, including failure to close a descriptor.
-func (s *Segment) exportAndClose(trust contracts.JournalExportContext) ([]byte, error) {
+// entire result on any failure, including failure to close a descriptor.
+func (s *Segment) exportAndClose(trust contracts.JournalExportContext) (*verifiedPublication, error) {
 	out, err := s.exportPublication(trust)
 	if err = errors.Join(err, s.Close()); err != nil {
 		return nil, err
@@ -31,7 +65,7 @@ func (s *Segment) exportAndClose(trust contracts.JournalExportContext) ([]byte, 
 	return out, nil
 }
 
-func (s *Segment) exportPublication(trust contracts.JournalExportContext) ([]byte, error) {
+func (s *Segment) exportPublication(trust contracts.JournalExportContext) (*verifiedPublication, error) {
 	pending, final := checkpointNames(s.name)
 	if err := requireAbsent(s.directory, pending); err != nil {
 		return nil, err
@@ -56,7 +90,7 @@ func (s *Segment) exportPublication(trust contracts.JournalExportContext) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	out, err := contracts.RedactJournalSegment(data, checkpoint, signature, trust)
+	receipt, err := contracts.RedactJournalSegment(data, checkpoint, signature, trust)
 	if err != nil {
 		return nil, err
 	}
@@ -76,5 +110,8 @@ func (s *Segment) exportPublication(trust contracts.JournalExportContext) ([]byt
 	if err = requireAbsent(s.directory, pending); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return &verifiedPublication{
+		window:  PublishedWindow{Data: data, Checkpoint: checkpoint, Signature: signature},
+		receipt: receipt,
+	}, nil
 }

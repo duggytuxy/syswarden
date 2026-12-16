@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added a [private file change review](INTEGRITY_REVIEW.md) for a single
+  incident. The shared format (#224) binds a signed journal window (#225)
+  to an approved baseline (#226), the comparison after monitor restart
+  (#227) and the same explanation in the CLI and TUI adapters (#228).
+  Installed readers and release IVV remain open.
 - Retired both optional RHEL extensions from the repository and current
   builds. The [source check](SCOPE_AND_AUTHORITY.md#source-repository-boundary)
   covers the exact Git tree (#223). Standard RPM support continues.
