@@ -149,6 +149,7 @@ record digest and effect deadline.
 | `j`, `k` or arrows | Move within the authorized selection |
 | Enter | Open details for the selected node |
 | `e` | Toggle historical evidence when a verified review is attached |
+| `a` | Toggle an attached [alert explanation](ALERT_INVESTIGATION.md) for the same selection |
 | Escape | Return to the same selection and discard the review |
 | `p` | Pause or resume display. Collection continues. Resume needs a fresh update to show current data. |
 

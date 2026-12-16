@@ -115,10 +115,17 @@ type View struct {
 	last, assessed int64
 	proof          responseProof
 	showEvidence   bool
+	alert          alertFrame
+	showAlert      bool
+}
+
+func (v *View) clearAttachments() {
+	v.clearEvidence()
+	v.clearAlert()
 }
 
 func (v *View) clear() {
-	v.clearEvidence()
+	v.clearAttachments()
 	v.snapshot = frame{}
 	v.index = 0
 	v.detail = false
@@ -132,7 +139,7 @@ func (v *View) Invalidate() { v.clear() }
 // and digest, obtained with a fresh authorization check for this delivery.
 // An invalid update also clears the displayed snapshot when paused.
 func (v *View) Replace(data []byte, expected [32]byte, scope string, now time.Time) error {
-	v.clearEvidence()
+	v.clearAttachments()
 	var f frame
 	at := now.Unix()
 	previous := v.last
@@ -212,14 +219,20 @@ func (v *View) Key(key string) {
 	case "enter":
 		v.detail = true
 	case "esc":
-		v.clearEvidence()
+		v.clearAttachments()
 		v.detail = false
 	case "e":
 		if v.detail && v.proof.Until > 0 {
+			v.showAlert = false
 			v.showEvidence = !v.showEvidence
 		}
+	case "a":
+		if v.detail && v.alert.Until > 0 {
+			v.showEvidence = false
+			v.showAlert = !v.showAlert
+		}
 	case "p":
-		v.clearEvidence()
+		v.clearAttachments()
 		v.paused = !v.paused
 		if v.paused {
 			for i, r := range v.snapshot.Rows {
@@ -261,6 +274,9 @@ func (v *View) advance(at int64) {
 	v.last = max(at, v.last)
 	if v.proof.Until > 0 && (at >= v.proof.Until || at-v.snapshot.At >= maxAge) {
 		v.clearEvidence()
+	}
+	if v.alert.Until > 0 && (at >= v.alert.Until || at-v.snapshot.At >= maxAge) {
+		v.clearAlert()
 	}
 }
 
@@ -317,10 +333,14 @@ func (v *View) Render(width, height int, now time.Time) string {
 			collected = time.Unix(r.Collected, 0).UTC().Format(time.RFC3339)
 		}
 		lines = append(lines, "Collected: "+collected+"  "+r.Reason)
-		field("Incident: ", r.Incident)
-		if v.showEvidence {
+		switch {
+		case v.showAlert:
+			lines = append(lines, v.alert.Lines...)
+		case v.showEvidence:
+			field("Incident: ", r.Incident)
 			lines = append(lines, v.proof.panel(at, v.snapshot.At)...)
-		} else {
+		default:
+			field("Incident: ", r.Incident)
 			field("Action: ", r.Action)
 			field("Attempt: ", r.Attempt)
 			field("History: ", r.History)
@@ -346,8 +366,14 @@ func (v *View) Render(width, height int, now time.Time) string {
 		}
 	}
 	keys := "j/k Move   Enter Details   Esc Back   p Pause/resume"
-	if v.proof.Until > 0 {
-		keys += "   e Toggle evidence"
+	if v.detail {
+		keys = "Esc Back   p Pause/resume"
+		if v.proof.Until > 0 {
+			keys += "   e Toggle evidence"
+		}
+		if v.alert.Until > 0 {
+			keys += "   a Toggle alert"
+		}
 	}
 	lines = append(lines, "", "History is not proof of current protection.", keys)
 	return strings.Join(lines, "\n")

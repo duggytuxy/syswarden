@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added live [source and address filters](ALERT_NAVIGATION.md#follow-related-activity)
+  to interactive alerts (#255). A [private historical alert](ALERT_INVESTIGATION.md)
+  uses a shared format (#224) for the exact policy evaluation (#228),
+  keyboard investigation (#234) and a reauthorized fleet read (#315).
+  Installed incident lookup, dashboard delivery and release IVV remain open.
 - Added an [offline delivery review](PACKAGE_DELIVERY_REVIEW.md) covering
   same-identity upgrades (#235), signed inventory comparison (#236),
   reporting retirement in exported payloads (#252), immutable package

@@ -52,24 +52,45 @@ not establish chronological order across sources or a durable event ID.
 | Home, End, Page Up, Page Down | Navigate the displayed rows. End keeps a paused view paused. |
 | Enter | Pause and inspect the selected row, including its full validated IP and context when available. |
 | Escape | Return from details to the same selection, or close help. |
-| `p` | Pause the display or resume following the newest row. |
+| `p` | Pause the display or resume following the newest matching row. |
+| `f` | Cycle the feed between all sources, kernel only and WAF only. |
+| `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
+| `c` | Clear both filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Follow related activity
+
+Select a row with an address and press `i`. The `+IP` marker means the
+feed now matches that exact normalized IPv4 or IPv6 address. Press `f`
+to narrow the results to one source. Press `i` again to remove just the
+address filter, even if the table has no matches. A shared address does
+not prove a common incident or identity.
+
+Filters apply only on the feed. Escape returns from details or help.
+Filtering preserves a paused selection by its session row number when
+it still matches. Otherwise the newest match is selected. With no matches
+there is no confirmation or detail action. Press `c` to return to the
+entire window. Neither filter changes collection, source diagnostics,
+the structure check, the text stream or the pending queue.
 
 ## Account for missing rows
 
 `FOLLOWING` keeps up to 128 rows. `PAUSED` freezes those rows while both
 followers continue and their status lines keep updating. A separate buffer
 retains the latest 128 arrivals. Resume appends these in delivery order and
-selects the newest row.
+selects the newest matching row.
 
 - **Pending** counts arrivals still waiting in the buffer.
 - **Missed** counts pending rows displaced before they could enter the table.
   This total remains visible after resuming.
 - **Evicted** counts rows that have aged out of the table, including on resume.
 
-On narrow terminals the status line puts display mode, missed rows and
-pending rows first. Widen the terminal to see all totals if they do not fit.
+Rows counts matching rows over retained rows. Pending, missed and evicted
+counts cover **both** sources even when filtering. A hidden arrival can
+evict the oldest visible entry. Narrow displays can shorten these counts
+to P, M and E respectively. A filtered empty table proves only that no
+retained entry matches.
 
 For example, 130 arrivals during a first pause leave 128 pending and two
 missed. On resume the pending count returns to zero and the missed count
@@ -92,7 +113,8 @@ field for the view to show its address. A narrow table can shorten a field. Open
 to inspect it. Redirected output and the incomplete-removal fallback keep
 the existing text format and its disclosure behavior.
 
-This local window provides no journal replay, source reconnection, filters,
-incident links or remote selection. [Synthetic component tests](../../src/core/syswarden-cli/cmd/alerts_review_test.go)
+The [historical alert reader](ALERT_INVESTIGATION.md) requires a separately
+authorized journal and policy decision. This live window has no journal
+replay, source reconnection, incident links or remote selection. [Synthetic component tests](../../src/core/syswarden-cli/cmd/alerts_review_test.go)
 exercise keyboard navigation, resize, retention and hostile input. They do
 not establish the full joint acceptance criteria for #234 and #255.

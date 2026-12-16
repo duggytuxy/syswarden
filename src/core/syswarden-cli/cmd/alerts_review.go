@@ -123,16 +123,20 @@ const alertReviewHelp = `Local alerts | Keyboard help
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
-p            Pause or follow the newest row
+p            Pause or follow the newest matching row
+f            Filter feed by source: ALL / KERNEL / WAF
+i            Toggle selected IP (+IP)          c  Clear filters
 ?            Toggle help       Ctrl+C       Stop both followers
 
 Review pauses the display. Collection and source status continue.
-Pending counts retained arrivals. Missed counts pending overflow.
-Evicted counts rows aged out of the display. Counts last this session.
+Rows show matches / retained. Counts cover both sources this session.
+Pending (P) counts buffered arrivals. Missed (M) counts overflow.
+Evicted (E) counts rows aged out of the window.
 Rows use local receipt order. There is no replay or history lookup.
 An empty display does not establish source or host health.`
 
-// Only the tview event loop touches the frozen table and pending ring.
+// The event loop owns one receipt window and a separate pending ring.
+// The table displays only matching rows from that window.
 type alertReview struct {
 	table                 *tview.Table
 	status, detail        *tview.TextView
@@ -140,6 +144,10 @@ type alertReview struct {
 	pages                 *tview.Pages
 	beforeHelp            string
 	marker                *tview.TableCell
+	selected              uint64
+	filter, address       string
+	history               [alertReviewLimit]terminalAlert
+	oldest, retained      int
 	paused                bool
 	pending               [alertReviewLimit]terminalAlert
 	first, count          int
@@ -152,9 +160,7 @@ func newAlertReview() *alertReview {
 		status: tview.NewTextView().SetWrap(false),
 		detail: tview.NewTextView(),
 	}
-	for i, title := range []string{" ", "RCVD UTC", "SOURCE", "OBSERVATION", "SOURCE IP", "CONTEXT"} {
-		v.table.SetCell(0, i, tview.NewTableCell(title).SetSelectable(false).SetTextColor(tcell.ColorGray))
-	}
+	v.resetTable()
 	v.table.SetSelectionChangedFunc(v.selectRow)
 	v.status.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		if width != v.statusWidth {
@@ -166,7 +172,11 @@ func newAlertReview() *alertReview {
 	// Re-clamp the selected row when a smaller terminal hides it. Preserve
 	// ordinary mouse scrolling between size changes.
 	lastHeight := 0
-	v.table.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
+	v.table.SetDrawFunc(func(screen tcell.Screen, x, y, width, height int) (int, int, int, int) {
+		if (v.filter != "" || v.address != "") && v.table.GetRowCount() == 1 && height > 1 {
+			tview.Print(screen, "No matching rows. Press c to clear filters.",
+				x, y+1, width, tview.AlignLeft, tcell.ColorYellow)
+		}
 		if height != lastHeight && v.marker != nil {
 			v.table.Select(v.table.GetSelection())
 		}
@@ -175,7 +185,7 @@ func newAlertReview() *alertReview {
 	})
 	v.table.SetMouseCapture(func(action tview.MouseAction, event *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
 		if action == tview.MouseLeftClick {
-			if row, _ := v.table.CellAt(event.Position()); row < 1 {
+			if row, _ := v.table.CellAt(event.Position()); row < 1 || row >= v.table.GetRowCount() {
 				return action, nil
 			}
 		}
@@ -189,18 +199,62 @@ func newAlertReview() *alertReview {
 	return v
 }
 
+func (v *alertReview) resetTable() {
+	v.marker = nil
+	v.table.Clear().SetOffset(0, 0)
+	for i, title := range []string{" ", "RCVD UTC", "SOURCE", "OBSERVATION", "SOURCE IP", "CONTEXT"} {
+		v.table.SetCell(0, i, tview.NewTableCell(title).SetSelectable(false).SetTextColor(tcell.ColorGray))
+	}
+}
+
+func (v *alertReview) matches(item terminalAlert) bool {
+	return (v.filter == "" || item.source == v.filter) && (v.address == "" || item.ip == v.address)
+}
+
+func (v *alertReview) setFilter(source, address string) {
+	if v.filter == source && v.address == address {
+		return
+	}
+	v.filter, v.address = source, address
+	v.resetTable()
+	selected := 0
+	for i := range v.retained {
+		item := v.history[(v.oldest+i)%alertReviewLimit]
+		if v.matches(item) {
+			v.showRow(item)
+			if v.paused && item.number == v.selected {
+				selected = v.table.GetRowCount() - 1
+			}
+		}
+	}
+	v.focusRow(selected)
+}
+
 func (v *alertReview) updateStatus() {
 	state := "FOLLOWING"
 	if v.paused {
 		state = "PAUSED"
 	}
+	source := v.filter
+	if source == "" {
+		source = "ALL"
+	}
+	if v.address != "" {
+		source += "+IP"
+	}
 	rows := v.table.GetRowCount() - 1
-	line := fmt.Sprintf("%s | Missed %d | Pending %d/%d | Rows %d/%d | Evicted %d",
-		state, v.missed, v.count, alertReviewLimit, rows, alertReviewLimit, v.evicted)
+	line := fmt.Sprintf("%s Filter %s Rows %d/%d Missed %d Pending %d/%d Evicted %d",
+		state, source, rows, v.retained, v.missed, v.count, alertReviewLimit, v.evicted)
 	if v.statusWidth > 0 && len(line) > v.statusWidth {
-		line = fmt.Sprintf("%s Missed %d Pending %d/%d", state, v.missed, v.count, alertReviewLimit)
-		if totals := fmt.Sprintf(" Rows %d Evicted %d", rows, v.evicted); len(line)+len(totals) <= v.statusWidth {
-			line += totals
+		totals := fmt.Sprintf("%d/%d", rows, v.retained)
+		if v.filter == "" && v.address == "" {
+			totals = fmt.Sprintf("Rows %d", rows)
+		}
+		line = fmt.Sprintf("%s %s %s Missed %d Pending %d/%d Evicted %d",
+			state, source, totals, v.missed, v.count, alertReviewLimit, v.evicted)
+		if len(line) > v.statusWidth {
+			line = fmt.Sprintf("%s %s %d/%d M:%d P:%d E:%d",
+				state, source, rows, v.retained, v.missed, v.count, v.evicted)
 		}
 	}
 	v.status.SetText(line)
@@ -213,7 +267,13 @@ func (v *alertReview) selectRow(row, _ int) {
 	if v.marker != nil {
 		v.marker.SetText(" ")
 	}
-	v.marker = v.table.GetCell(row, 0).SetText(">")
+	cell := v.table.GetCell(row, 0)
+	item, ok := cell.GetReference().(terminalAlert)
+	if !ok {
+		return
+	}
+	v.marker = cell.SetText(">")
+	v.selected = item.number
 	if row != v.table.GetRowCount()-1 && !v.paused {
 		v.paused = true
 		v.updateStatus()
@@ -239,10 +299,22 @@ func (v *alertReview) receive(item terminalAlert) {
 }
 
 func (v *alertReview) appendRow(item terminalAlert) {
-	if v.table.GetRowCount() > alertReviewLimit {
-		v.table.RemoveRow(1)
+	if v.retained == alertReviewLimit {
+		if v.matches(v.history[v.oldest]) {
+			v.table.RemoveRow(1)
+		}
+		v.oldest = (v.oldest + 1) % alertReviewLimit
 		v.evicted++
+	} else {
+		v.retained++
 	}
+	v.history[(v.oldest+v.retained-1)%alertReviewLimit] = item
+	if v.matches(item) {
+		v.showRow(item)
+	}
+}
+
+func (v *alertReview) showRow(item terminalAlert) {
 	n := v.table.GetRowCount()
 	v.table.SetCell(n, 0, tview.NewTableCell(" ").SetReference(item))
 	v.table.SetCellSimple(n, 1, item.received.UTC().Format("15:04:05"))
@@ -260,8 +332,19 @@ func (v *alertReview) follow() {
 		v.first = (v.first + 1) % alertReviewLimit
 		v.count--
 	}
-	if n := v.table.GetRowCount() - 1; n > 0 {
+	v.focusRow(0)
+}
+
+// Preserve a paused session row across changes in its visible table index.
+// If the selection is hidden, use the newest match. Never select a header.
+func (v *alertReview) focusRow(selected int) {
+	if selected > 0 {
+		v.table.Select(selected, 0)
+	} else if n := v.table.GetRowCount() - 1; n > 0 {
 		v.table.Select(n, 0).ScrollToEnd()
+	} else {
+		v.marker = nil
+		v.table.SetOffset(0, 0)
 	}
 	v.updateStatus()
 }
@@ -296,6 +379,33 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 	if page == "feed" {
+		if event.Key() == tcell.KeyRune {
+			switch event.Rune() {
+			case 'f':
+				switch v.filter {
+				case "":
+					v.setFilter("KERNEL", v.address)
+				case "KERNEL":
+					v.setFilter("WAF", v.address)
+				default:
+					v.setFilter("", v.address)
+				}
+				return nil
+			case 'i':
+				if v.address != "" {
+					v.setFilter(v.filter, "")
+				} else if v.marker != nil {
+					item, ok := v.marker.GetReference().(terminalAlert)
+					if ok && item.ip != "unavailable" && item.ip == terminalAlertIP(item.ip) {
+						v.setFilter(v.filter, item.ip)
+					}
+				}
+				return nil
+			case 'c':
+				v.setFilter("", "")
+				return nil
+			}
+		}
 		if v.marker == nil {
 			return nil
 		}
