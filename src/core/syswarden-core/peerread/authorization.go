@@ -93,38 +93,61 @@ func utcTime(t time.Time) bool {
 	return t.Location() == time.UTC && t.Year() >= 1970 && t.Year() <= 9999
 }
 
-func (a Authorization) validate(now time.Time) (*ecdsa.PublicKey, error) {
+// Share the validated registry copy with review checks for this lookup only.
+type peerKeys struct {
+	collector *ecdsa.PublicKey
+	members   []v5.NodeAdmissionMember
+}
+
+func parsePeerKey(raw [91]byte) (*ecdsa.PublicKey, string) {
+	parsed, err := x509.ParsePKIXPublicKey(raw[:])
+	key, ok := parsed.(*ecdsa.PublicKey)
+	if err != nil || !ok || key.Curve != elliptic.P256() {
+		return nil, ""
+	}
+	der, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil || !bytes.Equal(der, raw[:]) {
+		return nil, ""
+	}
+	sum := sha256.Sum256(der)
+	return key, hex.EncodeToString(sum[:])
+}
+
+// Include revoked and unselected members when checking key separation.
+func usesNodeKey(m v5.NodeAdmissionMember, pins ...string) bool {
+	for _, slot := range m.Transport {
+		if slices.Contains(pins, slot.Grant.PublicKeySHA256) {
+			return true
+		}
+	}
+	for _, slot := range m.Producers {
+		if slices.Contains(pins, slot.Grant.PublicKeySHA256) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (a Authorization) validate(now time.Time) (peerKeys, error) {
 	t, s := a.Trust, a.Snapshot
 	if len(a.Peers) > MaxPeers || t.Revision == 0 || !utcTime(t.ValidFrom) || !utcTime(t.ValidUntil) ||
 		now.Before(t.ValidFrom) || !now.Before(t.ValidUntil) || t.MaxReportAge <= 0 || t.MaxReportAge > MaxAge ||
 		len(t.CollectorID) == 0 || len(t.CollectorID) > v5.MaxIdentifierBytes {
-		return nil, ErrAuthority
+		return peerKeys{}, ErrAuthority
 	}
 	if _, err := v5.NodeRegistryReadContext(s.Generation, s.Checkpoint, s.Registry, t.Expected, now); err != nil {
-		return nil, ErrAuthority
+		return peerKeys{}, ErrAuthority
 	}
-	parsed, err := x509.ParsePKIXPublicKey(t.CollectorKey[:])
-	key, ok := parsed.(*ecdsa.PublicKey)
-	if err != nil || !ok || key.Curve != elliptic.P256() {
-		return nil, ErrAuthority
+	key, pin := parsePeerKey(t.CollectorKey)
+	if key == nil {
+		return peerKeys{}, ErrAuthority
 	}
-	der, err := x509.MarshalPKIXPublicKey(key)
-	if err != nil || !bytes.Equal(der, t.CollectorKey[:]) {
-		return nil, ErrAuthority
-	}
-	sum := sha256.Sum256(der)
-	pin := hex.EncodeToString(sum[:])
+	keys := peerKeys{collector: key, members: s.Registry.Members()}
 	active := make(map[v5.NodeIdentity]bool)
-	for _, m := range s.Registry.Members() {
-		for _, slot := range m.Transport {
-			if slot.Grant.PublicKeySHA256 == pin {
-				return nil, ErrAuthority
-			}
-		}
-		for _, slot := range m.Producers {
-			if slot.Grant.PublicKeySHA256 == pin {
-				return nil, ErrAuthority
-			}
+	for _, m := range keys.members {
+		if usesNodeKey(m, pin) {
+			return peerKeys{}, ErrAuthority
 		}
 		if m.Status == "active" {
 			active[m.Identity] = true
@@ -134,37 +157,37 @@ func (a Authorization) validate(now time.Time) (*ecdsa.PublicKey, error) {
 	for i, p := range a.Peers {
 		m := p.Member
 		if m.Identity.Validate() != nil || !active[m.Identity] {
-			return nil, ErrAuthority
+			return peerKeys{}, ErrAuthority
 		}
 		delete(active, m.Identity)
 		if m.Selection == (v5.NodeStateSelection{}) {
 			if p.Sequence != 0 || !p.IssuedAt.IsZero() {
-				return nil, ErrAuthority
+				return peerKeys{}, ErrAuthority
 			}
 		} else if p.Sequence == 0 || !utcTime(p.IssuedAt) || p.IssuedAt.After(now) ||
 			p.IssuedAt.Before(t.ValidFrom) || m.Selection.CollectorID != t.CollectorID {
-			return nil, ErrAuthority
+			return peerKeys{}, ErrAuthority
 		}
 		members[i] = m
 	}
 	// Reuse the shared grammar and total population checks before any fetch.
 	if _, err := v5.ResolveNodeStateInventory(a.inventory(now), members, nil); err != nil {
-		return nil, ErrAuthority
+		return peerKeys{}, ErrAuthority
 	}
-	return key, nil
+	return keys, nil
 }
 
-func (r *Reader) authorize() (Authorization, *ecdsa.PublicKey, time.Time, error) {
+func (r *Reader) authorize() (Authorization, peerKeys, time.Time, error) {
 	a, err := r.current()
 	now := r.now().UTC()
 	if err != nil || now.Before(r.lastTime) || len(a.Peers) > MaxPeers {
-		return Authorization{}, nil, time.Time{}, ErrAuthority
+		return Authorization{}, peerKeys{}, time.Time{}, ErrAuthority
 	}
 	r.lastTime = now
 	a.Peers = slices.Clone(a.Peers)
-	key, err := a.validate(now)
+	keys, err := a.validate(now)
 	if err != nil {
-		return Authorization{}, nil, time.Time{}, err
+		return Authorization{}, peerKeys{}, time.Time{}, err
 	}
-	return a, key, now, nil
+	return a, keys, now, nil
 }

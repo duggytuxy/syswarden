@@ -1,0 +1,129 @@
+# Reviewing a fleet feed before distribution
+
+**Proposed architecture decision for #455. Review required before deployment.**
+The executable examples exercise an offline reader on Linux AMD64.
+No service, network listener, upstream request or configuration option is
+enabled. Standalone operation and the standard list remain unchanged.
+
+## Why separate receipt from enforcement
+
+A publisher can sign a correct digest for bytes that a particular consumer
+never requested. Even an approved receipt cannot establish which rules a
+kernel currently enforces. A reviewer needs to answer three questions.
+
+1. Does this publication continue the exact source history for this consumer?
+2. Did independent people authorize this preview under the current policy?
+3. Which facts can a reviewer still see after verification?
+
+For example, suppose a publisher sends generation 42 after generation 41.
+The local checkpoint must contain the digest of 41 and its observation time.
+Replacing 41 with a different document at the same generation breaks the
+chain. If both families were selected, losing the IPv6 part rejects the
+whole review. A failed read returns no partial view and changes no state.
+
+## Proposed topology and failure policy
+
+Designate one active publisher per fleet and source. Consumers would request
+snapshots through enrolled outbound connections. An unavailable publisher
+must never trigger independent upstream downloads. Keep centralized mode
+disabled unless a local administrator selects a source and the participants
+have both valid membership and separate distribution authority.
+
+A future coordinator must fence an old publisher before advancing its epoch.
+Keep the last accepted checkpoint per consumer, source and epoch outside the
+publisher's control. Use a durable compare-and-swap on activation. A restart,
+restored database, partition or missing checkpoint cannot authorize a fresh
+start. Require explicit initial enrollment for generation one. Revoke the
+old key and pending approvals on handoff. Require independent confirmation
+of the latest checkpoint before accepting a restored authority.
+
+Keep the last accepted data during a transient failure only through the
+approved staleness deadline. Record expiry and withdraw only that source's
+claims. Preserve operator policy, overlapping sources and other integrations.
+Persist validators and retry deadlines per origin and credential scope.
+Reusing cached data on HTTP 304 cannot create a new observation. A valid
+server retry deadline takes precedence over local backoff. These choices
+still require implementation and recovery tests.
+
+## What the offline reader checks
+
+The [v1 manifest](../../src/core/syswarden-core/contracts/v5/feed_snapshot.go)
+uses compact, ordered JSON. It binds the publisher's enrolled identity and
+fleet scope to the source, configuration, validation provenance and public
+key fingerprints. The feed epoch and generation use decimal strings. Times
+are whole UTC Unix seconds. A first generation has an empty previous digest.
+Each successor must name the exact previous manifest, advance by one and
+carry a later observation. The source and provenance pins must cover the
+chosen representation, its constituents and approved validation policy.
+
+| Input | Limit or rule |
+| --- | --- |
+| Canonical manifest | 4,096 bytes, no alternate encodings or unknown fields |
+| Payloads | One or two parts, IPv4 before IPv6, at most 8 MiB each |
+| Publication | At most 24 hours, shortened by local policy |
+| Approval | At most 300 seconds, starting at or after observation |
+| Peer review | At most 90 seconds from the last refresh, limited by the grant |
+| Work per read | One pair, two authority checks, at most 16 MiB of payload hashing |
+
+The [reader](../../src/core/syswarden-core/internal/feedreview/review.go)
+borrows immutable buffers. Future transport must bound input before
+allocation and decompression. No address parsing or semantic validation
+takes place here. A signature authenticates the publisher's statement.
+A compromised publisher or a false positive at the source still matters.
+
+Both signatures use P-256, SHA-256 and ASN.1 DER. The distribution digest
+covers the exact manifest after the domain `syswarden.feed-distribution.v1`
+and a zero byte. The preview digest uses `syswarden.feed-preview.v1` and
+the same separator before the ordered local selection and manifest digest.
+The [approval](../../src/core/syswarden-core/internal/feedreview/approval.go)
+uses the separate `syswarden.feed-approval.v1` domain. It binds the preview,
+actors, revision and expiry. Display the exact human-readable plan before
+signing. A digest by itself cannot explain a change to an operator.
+
+A supervisor or administrator can propose. A different approver must
+authorize the plan. Only an administrator may be the named executor.
+The same administrator may propose and execute. All three actions require
+fresh step-up authentication. A read-only viewer may inspect permitted
+status. The reader never executes a plan.
+
+The trusted local authority must resolve the viewer, canonical human
+identities, current roles, authentication, source policy, both enrolled
+keys and checkpoint independently of the submitted bytes. It must deny
+ambiguous state and increment revisions on change. Release and evidence
+keys must stay outside these enrollments. The [peer reader](../../src/core/syswarden-core/peerread/feed_review.go)
+checks both rows against the same latest selection and rejects reuse of
+collector, transport or producer keys, including revoked registry entries.
+
+The reader checks the grants before and after verification. A change of
+viewer, approval, membership or local policy invalidates the result.
+A successful view identifies the preview and reports `signature_and_bytes`.
+Fetch, application and current enforcement each remain `unknown`.
+Discard the view at the earliest exclusive deadline. Missing telemetry
+cannot establish reachability. Repeating a review never commits a checkpoint.
+
+## Reproduce the checks
+
+From the repository root with the workspace toolchain, run the focused
+tests with the race detector. They use ephemeral keys and synthetic bytes.
+
+```sh
+GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(Feed|ReviewEvidence)' \
+  ./src/core/syswarden-core/contracts/v5 \
+  ./src/core/syswarden-core/peerread \
+  ./src/core/syswarden-core/internal/feedreview \
+  ./src/core/syswarden-core/response
+```
+
+## Remaining acceptance
+
+| Issue | Exercised here | Still required |
+| --- | --- | --- |
+| #224 | Canonical manifest, counters, bounds and strict decoding | Other consumers, compatibility and export agreement |
+| #230 | Exact approval, different approver, expiry and changed preconditions | Durable execution, interruption, rollback and post-action proof |
+| #233 | Paired rows, revision, key separation and loss of authority | Live mutual authentication, enrollment, rotation and reconnect |
+| #315 | Four scoped roles and a private, time-limited status view | Identity provider, server integration, UI, audit and capacity validation |
+| #455 | Signed byte verification, order, freshness and checkpoint continuity | Architecture approval, configuration, fetch and rate limits, fencing, storage, policy validation, activation and recovery |
+
+Source redistribution rights and constituent changes require separate
+review. Native lifecycle checks, operator guidance and release IVV remain
+open. These examples make no production or fleet capacity claim.
