@@ -87,6 +87,20 @@ class DeliveryFixture:
     prefix = "Upgrade"
 
     @classmethod
+    def bundle(cls):
+        return synthetic_bundle(cls.release, cls.commit)
+
+    @classmethod
+    def controls(cls, tree, coordinate):
+        write(tree / "control" / "metadata", coordinate.filename.encode())
+
+    @staticmethod
+    def finish_tree(tree):
+        for parent in ("opt", "opt/syswarden", "opt/syswarden/bin"):
+            (tree / parent).chmod(0o755)
+        (tree / "opt/syswarden/signatures.json").chmod(0o644)
+
+    @classmethod
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
@@ -97,7 +111,7 @@ class DeliveryFixture:
         subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", cls.key], check=True)
         public = subprocess.check_output(["openssl", "pkey", "-in", cls.key, "-pubout", "-outform", "DER"])
         cls.commit, trust = source(cls.repository, public[-32:], cls.release, cls.previous, cls.prefix)
-        summary, packages = synthetic_bundle(cls.release, cls.commit)
+        summary, packages = cls.bundle()
         headers = write(cls.snapshot / "headers.json", summary)
         assets = cls.snapshot / "assets"
         for name, data in packages.items():
@@ -111,7 +125,7 @@ class DeliveryFixture:
             name = coordinate.filename
             tree = cls.snapshot / "payloads" / name
             tree.mkdir(mode=0o700, parents=True)
-            write(tree / "control" / "metadata", name.encode())
+            cls.controls(tree, coordinate)
             write(tree / "opt/syswarden/signatures.json", b'{"fixture":true}\n')
             binaries = {}
             for binary in ("syswarden-cli", "syswarden-core", "syswarden-tui"):
@@ -119,6 +133,7 @@ class DeliveryFixture:
                 executable = tree / "opt/syswarden/bin" / binary
                 binaries[binary] = write(executable, contents)
                 executable.chmod(0o755)
+            cls.finish_tree(tree)
             report = delivery.v5_package_payload.review_payload(tree, binaries)
             fingerprint = digest(packages[name])
             checksums.append(f"{fingerprint}  {name}\n")

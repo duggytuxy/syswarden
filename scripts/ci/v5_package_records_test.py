@@ -15,12 +15,15 @@ except ModuleNotFoundError:
     import v5_package_records as records
 
 
-def synthetic_bundle(release: str = fixtures.RELEASE, commit: str = fixtures.RELEASE_SHA) -> tuple[bytes, dict[str, bytes]]:
+def synthetic_bundle(release: str = fixtures.RELEASE, commit: str = fixtures.RELEASE_SHA,
+                     *, prepare=None) -> tuple[bytes, dict[str, bytes]]:
     """Return exact writer output and six synthetic packages plus two detached fixtures."""
     with mock.patch.multiple(fixtures, RELEASE=release, RELEASE_SHA=commit):
         case = fixtures.IdentityEvidenceTests()
         try:
             case.setUp()
+            if prepare is not None:
+                prepare(case)
             report = case.header_report(case.packages)
             output = case.root / "combined.json"
             with mock.patch.object(fixtures.evidence, "_signed_header_report", return_value=(report, "1.26.12")):

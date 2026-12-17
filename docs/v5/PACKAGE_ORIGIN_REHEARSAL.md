@@ -6,6 +6,11 @@ directory. It cannot change a channel, fetch a file, run a package hook,
 install software or approve a release. The URLs are proposals. Existing
 v4 clients still need their published assets.
 
+Perform the [member comparison](PACKAGE_ARCHIVE_REVIEW.md) separately
+against the same delivery snapshot, commit and plan before relying on
+export coverage. A faithful mirror can still reproduce a package whose
+independently inspected export was incomplete.
+
 ## What changes during an update
 
 A fresh installation selects `syswarden-base`. A standard v4 `syswarden`

@@ -6,6 +6,10 @@ trusted copy of the reader, a trusted Go toolchain and a local Linux AMD64
 account without elevated privileges. Nothing is installed or published.
 The versioned URLs in the result are proposals. No network request is made.
 
+Use the [archive comparison](PACKAGE_ARCHIVE_REVIEW.md) to check that
+the six exports match the contents of the actual archives. This requires
+the documented control layout and a distinct result schema.
+
 To compare a separate download copy or a restored backup, continue with
 the [origin rehearsal](PACKAGE_ORIGIN_REHEARSAL.md). That additional review
 binds the source classification, catalog and SBOM before comparing the
@@ -123,6 +127,11 @@ For an upgrade, supply the independently confirmed standard installed
 identity, `syswarden` or `syswarden-base`. A historical optional profile
 requires separate recovery. Stop on any nonzero result. A successful
 preview cannot authorize a channel change, installation or promotion.
+
+The command above checks the approved export and the archive pins
+individually. It cannot detect an omitted hook if the incomplete export
+was approved as supplied. Run the [member comparison](PACKAGE_ARCHIVE_REVIEW.md#run-the-comparison)
+for that additional check.
 
 ## Remaining acceptance
 

@@ -88,7 +88,10 @@ def _opened(parent, name, before):
 def _link_digest(parent, name, path):
     # Only the literal launcher and RPM build-ID links produced by packaging
     # are eligible. No target is opened, including an absolute launcher.
-    target = os.readlink(name, dir_fd=parent)
+    return _target_digest(path, os.readlink(name, dir_fd=parent))
+
+
+def _target_digest(path: str, target: str) -> str:
     if re.fullmatch(r"usr/lib/\.build-id/[0-9a-f]{2}/[0-9a-f]{38}", path):
         if target not in ("../../../../" + item for item in _BINARIES):
             raise ValueError
@@ -195,6 +198,10 @@ def review_payload(directory: Path, expected_binaries: dict[str, str], *,
     except (OSError, ValueError, TypeError, OverflowError):
         raise ValueError("unpacked package inventory rejected") from None
 
+    return _summary(records)
+
+
+def _summary(records: dict) -> dict:
     digest = hashlib.sha256(b"syswarden/package-payload/v1\0")
     files = controls = 0
     for path, (mode, size, content, _) in sorted(records.items()):
