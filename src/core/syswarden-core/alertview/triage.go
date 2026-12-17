@@ -36,6 +36,16 @@ func (a TriageGrant) matches(b TriageGrant) bool {
 // trusted delivery clock. Callers must not change inputs during the read.
 // Every delivery, including a retry, requires a new read and independent pin.
 func ReadTriage(reader *peerread.Reader, rows []peerread.Row, current func() (TriageGrant, error), fleet v5.FleetStateView, inputs []Input) ([]byte, error) {
+	return readTriage(reader, rows, current, fleet, inputs, func(frame v5.Triage, _ []peerread.Row, _ time.Time) ([]byte, error) {
+		return v5.EncodeTriage(frame)
+	})
+}
+
+// Both formats must finish the same page and collector checks before
+// encoding. The encoder receives only the checked row copy and final time.
+type triageEncoder func(v5.Triage, []peerread.Row, time.Time) ([]byte, error)
+
+func readTriage(reader *peerread.Reader, rows []peerread.Row, current func() (TriageGrant, error), fleet v5.FleetStateView, inputs []Input, encode triageEncoder) ([]byte, error) {
 	if current == nil || len(rows) == 0 || len(rows) > peerread.MaxPeers || len(inputs) > MaxInputs {
 		return nil, ErrUnavailable
 	}
@@ -79,7 +89,7 @@ func ReadTriage(reader *peerread.Reader, rows []peerread.Row, current func() (Tr
 	if err != nil || now.Before(start) || !until.Equal(end) {
 		return nil, ErrUnavailable
 	}
-	return a.deliver(page.Group, rows, events, now, until)
+	return a.deliver(page.Group, rows, events, now, until, encode)
 }
 
 func triageField(f v5.Field) string {
@@ -121,7 +131,7 @@ func triageEvents(page View, inputs []Input, scope string) []v5.TriageEvent {
 	return out
 }
 
-func (a TriageGrant) deliver(group string, rows []peerread.Row, events []v5.TriageEvent, now, until time.Time) ([]byte, error) {
+func (a TriageGrant) deliver(group string, rows []peerread.Row, events []v5.TriageEvent, now, until time.Time, encode triageEncoder) ([]byte, error) {
 	deadline := min(until.Unix(), a.Page.ValidUntil.Unix(), a.Page.Now.Unix()+v5.TriageSeconds)
 	gaps := 0
 	for _, row := range rows {
@@ -148,8 +158,8 @@ func (a TriageGrant) deliver(group string, rows []peerread.Row, events []v5.Tria
 	if deadline <= now.Unix() {
 		return nil, ErrUnavailable
 	}
-	raw, err := v5.EncodeTriage(v5.Triage{Schema: v5.TriageSchema, Scope: a.Scope.SHA256, Selection: a.Page.Selection.SHA256,
-		Revision: a.Revision, At: now.Unix(), Until: deadline, Group: group, Peers: len(rows), Gaps: gaps, Events: events})
+	raw, err := encode(v5.Triage{Schema: v5.TriageSchema, Scope: a.Scope.SHA256, Selection: a.Page.Selection.SHA256,
+		Revision: a.Revision, At: now.Unix(), Until: deadline, Group: group, Peers: len(rows), Gaps: gaps, Events: events}, rows, now)
 	if err != nil {
 		return nil, ErrInvalidView
 	}

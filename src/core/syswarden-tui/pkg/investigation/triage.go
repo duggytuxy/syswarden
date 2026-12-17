@@ -44,11 +44,21 @@ func (v *TriageView) advance(now time.Time) bool {
 // Replace requires a fresh independent grant for the digest, scope, selection
 // and revision. A new selection may change the order or membership of a page.
 func (v *TriageView) Replace(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time) error {
+	return v.replace(raw, expected, scope, selection, revision, now, triageSchemaV1)
+}
+
+// ReplaceCoverage requires a v2 grant that binds the coverage and events
+// together. It shares the session ordering and focus rules of Replace.
+func (v *TriageView) ReplaceCoverage(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time) error {
+	return v.replace(raw, expected, scope, selection, revision, now, triageSchemaV2)
+}
+
+func (v *TriageView) replace(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, schema string) error {
 	if !v.advance(now) || v.scope != "" && v.scope != scope || revision <= v.revision {
 		v.Invalidate()
 		return ErrTriage
 	}
-	f, groups, err := decodeTriage(raw, expected, scope, selection, revision, now)
+	f, groups, err := decodeTriage(raw, expected, scope, selection, revision, now, schema)
 	if err != nil || f.At < v.assessed {
 		v.Invalidate()
 		return ErrTriage
@@ -205,19 +215,41 @@ func (p *triagePage) eventLines(lines []string, height int) []string {
 	return lines
 }
 
+// Coverage describes all peers on the authorized page, independent of
+// the event filter, focused group and optional assessment request.
+func (c *triageCoverage) appendLines(lines []string) []string {
+	status := "unknown"
+	reported := c.NotRequested + c.Deferred
+	if reported > 0 {
+		status = "reduced coverage"
+	}
+	lines = append(lines, fmt.Sprintf("Historical coverage by peer | eBPF: %s | Reporting %d/%d", status, reported, reported+c.Missing),
+		fmt.Sprintf("Assessments | Missing %d | Not requested %d | Deferred %d", c.Missing, c.NotRequested, c.Deferred),
+		"Source           Observed  Degraded  Unavailable  Unknown")
+	for _, row := range c.sources() {
+		s := row.counts
+		lines = append(lines, fmt.Sprintf("%-15s  %8d  %8d  %11d  %7d", row.name, s.Observed, s.Degraded, s.Unavailable, s.Unknown))
+	}
+	return append(lines, "")
+}
+
 func (p *triagePage) header() []string {
 	f := p.frame
 	filter := "All layers"
 	if p.limited {
 		filter = "L4/L7 only"
 	}
-	return []string{
+	lines := []string{
 		"SYSwarden | Fleet triage | READ ONLY | Historical | Current enforcement unknown",
 		fmt.Sprintf("Fleet %s | Peers %d | Gaps %d | %s", f.Group, f.Peers, f.Gaps, filter),
 		fmt.Sprintf("Events %d/%d | Groups %d/%d | Receipt times in UTC | Stale receipts %d", p.matches, len(f.Events), len(p.visible), len(p.groups), p.stale),
 		"Read " + time.Unix(f.At, 0).UTC().Format(time.RFC3339) + " | Expires " + time.Unix(f.Until, 0).UTC().Format(time.RFC3339),
 		"",
 	}
+	if f.Coverage != nil {
+		lines = f.Coverage.appendLines(lines)
+	}
+	return lines
 }
 
 // Lines checks expiry even on resize. Row numbers are local to the visible

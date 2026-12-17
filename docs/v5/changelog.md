@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [historical source coverage](FLEET_COVERAGE.md) with a separate
+  v2 page (#224), visible native gaps and deferred eBPF status (#229).
+  The terminal (#234) and standalone reader (#255) share counts under a
+  separate fleet grant (#315). No sensor or service is activated.
+
 - Added [directory location checks](INTEGRITY_LOCATION.md) for private
   baseline approvals (#226) and file monitoring (#227). Preserve explicit
   journal loss signals (#225) across incident replay (#228). Test local

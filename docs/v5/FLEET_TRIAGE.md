@@ -6,6 +6,9 @@ This development reader for Linux AMD64 keeps the available observations,
 the coverage of collector reports and the limits of the selection visible.
 It has no response controls or network client.
 
+The [source coverage view](FLEET_COVERAGE.md) requires its own v2 page
+and grant. The v1 example below remains valid without source disclosure.
+
 ## Follow one observation
 
 The [synthetic page](../../src/core/syswarden-core/alertview/testdata/triage.json)
