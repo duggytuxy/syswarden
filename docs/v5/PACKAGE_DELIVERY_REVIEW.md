@@ -6,6 +6,11 @@ trusted copy of the reader, a trusted Go toolchain and a local Linux AMD64
 account without elevated privileges. Nothing is installed or published.
 The versioned URLs in the result are proposals. No network request is made.
 
+To compare a separate download copy or a restored backup, continue with
+the [origin rehearsal](PACKAGE_ORIGIN_REHEARSAL.md). That additional review
+binds the source classification, catalog and SBOM before comparing the
+complete versioned inventory.
+
 ## Keep the evidence separate
 
 1. Obtain the exact candidate commit and release tag from the protected

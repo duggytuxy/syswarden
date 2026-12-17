@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an [offline package mirror rehearsal](PACKAGE_ORIGIN_REHEARSAL.md)
+  for the version transition (#221), same-identity upgrades (#235), source
+  SBOM and catalog checks (#236), complete copy and restore (#266) and
+  versioned verification guidance (#267). Hosting and release IVV remain
+  open.
+
 - Added [historical fleet triage](FLEET_TRIAGE.md) with one bounded page
   format (#224), complete peer authorization (#233), grouped keyboard
   navigation (#234), an expanded standalone reader and L4/L7 filter (#255)

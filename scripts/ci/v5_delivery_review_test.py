@@ -42,7 +42,7 @@ def write(path, data):
     return digest(data)
 
 
-def source(root, key):
+def source(root, key, release, previous, prefix):
     def git(*args):
         return subprocess.check_output(
             ["git", "-c", "core.fsmonitor=false", "-c", "user.name=Fixture",
@@ -55,23 +55,37 @@ def source(root, key):
     for name in (docs.NATIVE, docs.CONTRACT, docs.OPERATOR):
         write(root / name, (REPO / name).read_bytes())
     original = (REPO / docs.README).read_text(encoding="utf-8")
-    readme = "\n".join(f"Current source version: **{RELEASE}**."
+    readme = "\n".join(f"Current source version: **{release}**."
                        if line.startswith("Current source version: ") else line
                        for line in original.splitlines()) + "\n"
     write(root / docs.README, readme.encode())
     write(root / "build_packages.sh", b"# synthetic builder\n")
     write(root / "scripts/ci/package_variant_metadata.sh", b"# synthetic identity selector\n")
-    write(root / "src/core/syswarden-cli/pkg/system/upgrade.go", f'var Version = "{RELEASE}"\n'.encode())
+    write(root / "src/core/syswarden-cli/pkg/system/upgrade.go", f'var Version = "{release}"\n'.encode())
     trust = write(root / delivery.ROOTS, encode({
         "schema": "syswarden-release-trust-roots/v1",
         "keys": [{"id": "test-key", "public_key": base64.b64encode(key).decode()}],
     }))
+    write(root / "src/core/syswarden-core/signatures.json", b'{"fixture":true}\n')
+    for module in ("src/core/syswarden-cli", "src/core/syswarden-core", "src/core/syswarden-tui",
+                   "scripts/versionctl", "scripts/gosecscan"):
+        write(root / module / "go.mod", ("module " + module.split("/")[-1] + "\n").encode())
     git("init", "--quiet", "--object-format=sha1")
+    updater = root / "src/core/syswarden-cli/pkg/system/upgrade.go"
+    current = updater.read_bytes()
+    write(updater, f'var Version = "{previous}"\n'.encode())
+    git("add", str(updater))
+    parent = git("commit-tree", git("write-tree"), "-m", "Synthetic predecessor")
+    write(updater, current)
     git("add", "--all")
-    return git("commit-tree", git("write-tree"), "-m", "Synthetic delivery"), trust
+    return git("commit-tree", git("write-tree"), "-p", parent, "-m", f"{prefix}: Synthetic delivery"), trust
 
 
-class DeliveryTests(unittest.TestCase):
+class DeliveryFixture:
+    release = RELEASE
+    previous = "v4.10.4"
+    prefix = "Upgrade"
+
     @classmethod
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()
@@ -82,13 +96,13 @@ class DeliveryTests(unittest.TestCase):
         cls.key = cls.root / "fixture-key"
         subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", cls.key], check=True)
         public = subprocess.check_output(["openssl", "pkey", "-in", cls.key, "-pubout", "-outform", "DER"])
-        cls.commit, trust = source(cls.repository, public[-32:])
-        summary, packages = synthetic_bundle(RELEASE, cls.commit)
+        cls.commit, trust = source(cls.repository, public[-32:], cls.release, cls.previous, cls.prefix)
+        summary, packages = synthetic_bundle(cls.release, cls.commit)
         headers = write(cls.snapshot / "headers.json", summary)
         assets = cls.snapshot / "assets"
         for name, data in packages.items():
             write(assets / name, data)
-        coordinates = delivery.identity.identity_coordinates(RELEASE)
+        coordinates = delivery.identity.identity_coordinates(cls.release)
         cls.snapshot.chmod(0o700)
         payloads = {}
         artifacts = []
@@ -98,6 +112,7 @@ class DeliveryTests(unittest.TestCase):
             tree = cls.snapshot / "payloads" / name
             tree.mkdir(mode=0o700, parents=True)
             write(tree / "control" / "metadata", name.encode())
+            write(tree / "opt/syswarden/signatures.json", b'{"fixture":true}\n')
             binaries = {}
             for binary in ("syswarden-cli", "syswarden-core", "syswarden-tui"):
                 contents = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + binary.encode() + coordinate.family.encode()
@@ -114,13 +129,13 @@ class DeliveryTests(unittest.TestCase):
                                   executables=binaries)
         write(assets / delivery.CHECKSUMS, "".join(checksums).encode())
         manifest = write(assets / delivery.MANIFEST, encode(dict(
-            schema="syswarden-update-manifest/v3", key_id="test-key", version=RELEASE,
+            schema="syswarden-update-manifest/v3", key_id="test-key", version=cls.release,
             native_transition="syswarden-native-dependency-retention/v1", artifacts=artifacts)))
         signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", cls.key,
                                              "-in", assets / delivery.MANIFEST])
         write(assets / delivery.SIGNATURE, base64.b64encode(signature) + b"\n")
         cls.pin = write(cls.snapshot / "review.json", encode(dict(
-            schema=delivery.SCHEMA, release=RELEASE, commit=cls.commit,
+            schema=delivery.SCHEMA, release=cls.release, commit=cls.commit,
             headers_sha256=headers, trust_sha256=trust, manifest_sha256=manifest,
             payloads=payloads)))
         # A local worktree edit must never replace a committed source input.
@@ -132,12 +147,14 @@ class DeliveryTests(unittest.TestCase):
         self.directory = shutil.copytree(self.snapshot, Path(private.name) / "copy")
         self.assets = self.directory / "assets"
         self.plan = self.directory / "review.json"
-        self.parameters = dict(release=RELEASE, commit=self.commit, plan_sha256=self.pin,
+        self.parameters = dict(release=self.release, commit=self.commit, plan_sha256=self.pin,
                                family="deb", installation="fresh")
 
     def review(self, **changes):
         return delivery.review(self.repository, self.directory, **(self.parameters | changes))
 
+
+class DeliveryTests(DeliveryFixture, unittest.TestCase):
     def test_signed_review_and_identity_retention(self):
         for installation, family, name in (
             ("fresh", "deb", "syswarden-base_5.00.0_amd64.deb"),
