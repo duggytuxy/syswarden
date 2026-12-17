@@ -53,7 +53,7 @@ shorter caller deadline. The reader and the CLI compare the effective
 deadline with the clock and check the caller directly. A result at or
 after the deadline is unknown even if delivery of cancellation to the
 reader is still pending. Input, ingress and forwarding lose their status
-together, and the portable receipt carries generation zero.
+together, and both portable receipts carry generation zero.
 
 A command failure, unsupported or malformed inventory,
 duplicate identity, overflow or timeout invalidates the entire sample.
@@ -63,8 +63,8 @@ and after the reads. A concurrent change even in another table can invalidate
 the sample. The returned values exclude raw commands, tool diagnostics, object
 handles, addresses, device names and set contents.
 
-The audit checks [forwarding](FORWARD_OBSERVATION.md) from the same
-terse host table. It needs no additional command or Docker permission.
+The audit and alert viewer check [forwarding](FORWARD_OBSERVATION.md) from the same
+terse host table. They need no additional command or Docker permission.
 A shared acquisition failure invalidates all results. A structural
 difference in one chain can leave a separate chain intact.
 

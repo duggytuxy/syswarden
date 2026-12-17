@@ -1,0 +1,107 @@
+[
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"matched\"}",
+    "now_unix_ms": 1800000000001,
+    "earliest_unix_ms": 1800000000000,
+    "status": "matched",
+    "forward": "matched"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"missing\"}",
+    "now_unix_ms": 1800000000001,
+    "earliest_unix_ms": 1800000000000,
+    "status": "matched",
+    "forward": "missing"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"mismatch\"}",
+    "now_unix_ms": 1800000000001,
+    "earliest_unix_ms": 1800000000000,
+    "status": "matched",
+    "forward": "mismatch"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"unknown\"}",
+    "now_unix_ms": 1800000000001,
+    "earliest_unix_ms": 1800000000000,
+    "status": "matched",
+    "forward": "unknown"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"missing\",\"ingress\":\"matched\",\"forward\":\"missing\"}",
+    "now_unix_ms": 1800000000000,
+    "earliest_unix_ms": 1800000000000,
+    "status": "degraded",
+    "forward": "missing"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"missing\",\"forward\":\"matched\"}",
+    "now_unix_ms": 1800000005000,
+    "earliest_unix_ms": 1800000000000,
+    "status": "degraded",
+    "forward": "matched"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"mismatch\",\"ingress\":\"mismatch\",\"forward\":\"mismatch\"}",
+    "now_unix_ms": 1800000029999,
+    "earliest_unix_ms": 1800000000000,
+    "status": "degraded",
+    "forward": "mismatch"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"missing\",\"ingress\":\"missing\",\"forward\":\"missing\"}",
+    "now_unix_ms": 1800000000125,
+    "earliest_unix_ms": 1800000000000,
+    "status": "unavailable",
+    "forward": "missing"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":0,\"input\":\"unknown\",\"ingress\":\"unknown\",\"forward\":\"unknown\"}",
+    "now_unix_ms": 1800000000001,
+    "earliest_unix_ms": 1800000000000,
+    "status": "unknown",
+    "forward": "unknown"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":0,\"input\":\"unknown\",\"ingress\":\"unknown\",\"forward\":\"unknown\"}",
+    "now_unix_ms": 1800000030000,
+    "earliest_unix_ms": 1800000000000,
+    "status": "stale",
+    "forward": "stale"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"matched\"}",
+    "now_unix_ms": 1799999999999,
+    "earliest_unix_ms": 1799999999999,
+    "status": "unknown",
+    "forward": "unknown"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"missing\"}",
+    "now_unix_ms": 1800000029999,
+    "earliest_unix_ms": 1800000000000,
+    "status": "matched",
+    "forward": "missing"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"matched\"}",
+    "now_unix_ms": 1800000030000,
+    "earliest_unix_ms": 1800000000000,
+    "status": "stale",
+    "forward": "stale"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"matched\"}",
+    "now_unix_ms": 1800000020000,
+    "earliest_unix_ms": 1799999990000,
+    "status": "stale",
+    "forward": "stale"
+  },
+  {
+    "wire": "{\"schema\":\"syswarden.enforcement.v2\",\"scope\":\"nft-input-ingress-forward\",\"captured_unix_ms\":1800000000000,\"generation\":42,\"input\":\"matched\",\"ingress\":\"matched\",\"forward\":\"matched\"}",
+    "now_unix_ms": 1800000020000,
+    "earliest_unix_ms": 1799999990001,
+    "status": "matched",
+    "forward": "matched"
+  }
+]

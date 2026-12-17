@@ -62,6 +62,14 @@ members as unknown. Do not copy current status to an earlier event or use
 event labels to reconstruct a lost observation. See the [clock and evidence
 contract](ENFORCEMENT_HEALTH.md#receipt-and-clock-contract).
 
+For [forwarding](FORWARD_OBSERVATION.md#portable-forwarding-observation),
+obtain a separate field grant and exact v2 pins. Set `IncludeForward` on
+the trusted `TopologyRead` only with that grant and call `ProjectForward`.
+It refuses local-only access and v1 bytes. Every row reports local status
+and forwarding separately. A missing observation marks both as unknown.
+An expired observation marks both as stale. Neither state exposes prior
+layer details. This projection supplies no evidence of an individual drop.
+
 ## Verification and limits
 
 [Component tests](../../src/core/syswarden-core/alertview/projection_test.go)

@@ -28,25 +28,13 @@ var auditCmd = &cobra.Command{
 
 func init() { rootCmd.AddCommand(auditCmd) }
 
-// The portable v1 receipt covers input and ingress only. Forwarding shares
-// the read budget and generation but has an independent, local-only result.
-func writeFirewallAudit(ctx context.Context, w io.Writer, read func(context.Context) (firewall.FirewallStructure, error), clock func() time.Time) {
-	forward := "unknown"
-	sample := observeTopology(ctx, func(ctx context.Context) (uint32, string, string, error) {
-		r, err := read(ctx)
-		if err == nil && topologyLayer(r.Forward) {
-			forward = r.Forward
-		}
-		return r.Generation, r.Input, r.Ingress, err
-	}, clock)
+// A single generation-bound read feeds both portable formats and both
+// operator lines. Forwarding has an independent result within that read.
+func writeFirewallAudit(ctx context.Context, w io.Writer, read topologyProbe, clock func() time.Time) {
+	sample := observeTopology(ctx, read, clock)
 	now := clock()
 	writeTopologyAudit(w, sample, now)
-	switch sample.status(now) {
-	case "stale":
-		forward = "stale"
-	case "unknown":
-		forward = "unknown"
-	}
-	fmt.Fprintln(w, "NFT FORWARD (docker_protect):", forward)
+	fmt.Fprintln(w, "NFT FORWARD (docker_protect):", sample.forwardStatus(sample.status(now)))
 	fmt.Fprintln(w, "Forwarding structure only. Container reachability and packet outcomes remain unverified.")
+	sample.writeForwardReceipt(w)
 }

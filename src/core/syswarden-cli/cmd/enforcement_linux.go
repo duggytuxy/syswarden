@@ -9,6 +9,8 @@ import (
 	"io"
 	"time"
 
+	"syswarden-cli/pkg/firewall"
+
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
@@ -19,7 +21,7 @@ const (
 	topologyAge     = 30 * time.Second
 )
 
-type topologyProbe func(context.Context) (uint32, string, string, error)
+type topologyProbe func(context.Context) (firewall.FirewallStructure, error)
 
 // Keep this local producer compatible with Core's native topology contract.
 // It grants no authority to block, repair or attribute a particular event.
@@ -30,12 +32,13 @@ type topologyReceipt struct {
 	Generation     uint32 `json:"generation"`
 	Input          string `json:"input"`
 	Ingress        string `json:"ingress"`
+	forward        string // Private to the sample. Only the v2 encoder includes this field.
 }
 
 func topologyLayer(s string) bool { return s == "matched" || s == "missing" || s == "mismatch" }
 
 func unknownTopology(started time.Time) topologyReceipt {
-	r := topologyReceipt{Schema: "syswarden.enforcement.v1", Scope: "nft-input-ingress", CapturedUnixMS: started.UnixMilli(), Input: "unknown", Ingress: "unknown"}
+	r := topologyReceipt{Schema: "syswarden.enforcement.v1", Scope: "nft-input-ingress", CapturedUnixMS: started.UnixMilli(), Input: "unknown", Ingress: "unknown", forward: "unknown"}
 	if started.UTC().Year() < 1970 || started.UTC().Year() > 9999 || r.CapturedUnixMS < 1 {
 		return topologyReceipt{}
 	}
@@ -59,13 +62,17 @@ func observeTopology(parent context.Context, read topologyProbe, now func() time
 	if expired() {
 		return r
 	}
-	generation, input, ingress, err := read(ctx)
+	sample, err := read(ctx)
 	end := now()
-	if err != nil || generation == 0 || !topologyLayer(input) || !topologyLayer(ingress) ||
+	if err != nil || sample.Generation == 0 || !topologyLayer(sample.Input) || !topologyLayer(sample.Ingress) ||
+		(sample.Input == "missing" && sample.Forward != "missing") ||
 		expired() || end.UnixMilli() < r.CapturedUnixMS || end.Sub(started) >= topologyTimeout {
 		return r
 	}
-	r.Generation, r.Input, r.Ingress = generation, input, ingress
+	r.Generation, r.Input, r.Ingress = sample.Generation, sample.Input, sample.Ingress
+	if topologyLayer(sample.Forward) {
+		r.forward = sample.Forward
+	}
 	return r
 }
 
@@ -83,6 +90,34 @@ func (r topologyReceipt) status(now time.Time) string {
 		return "unavailable"
 	default:
 		return "degraded"
+	}
+}
+
+// Both paths share the acquisition deadline. A local match alone cannot
+// establish anything about the contents of the forward chain.
+func (r topologyReceipt) forwardStatus(local string) string {
+	if local == "stale" || local == "unknown" {
+		return local
+	}
+	if !topologyLayer(r.forward) {
+		return "unknown"
+	}
+	return r.forward
+}
+
+// Keep the original receipt byte for byte. The extended receipt binds all
+// three results to the same generation and start time, never to the draw time.
+func (r topologyReceipt) writeForwardReceipt(w io.Writer) {
+	if r.CapturedUnixMS == 0 {
+		return
+	}
+	r.Schema, r.Scope = "syswarden.enforcement.v2", "nft-input-ingress-forward"
+	doc := struct {
+		topologyReceipt
+		Forward string `json:"forward"`
+	}{r, r.forward}
+	if data, err := json.Marshal(doc); err == nil {
+		fmt.Fprintf(w, "SYSWARDEN_FORWARD_TOPOLOGY %s\n", data)
 	}
 }
 
@@ -122,10 +157,16 @@ type topologyPanel struct {
 	summary  string
 	changes  int
 	change   string
+
+	forwardText    *tview.TextView
+	forwardState   string
+	forwardChange  string
+	forwardLast    string
+	forwardChanges int
 }
 
 func newTopologyPanel() *topologyPanel {
-	p := &topologyPanel{text: tview.NewTextView().SetWrap(false)}
+	p := &topologyPanel{text: tview.NewTextView().SetWrap(false), forwardText: tview.NewTextView().SetWrap(false)}
 	p.text.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		if p.width != width {
 			p.width = width
@@ -133,7 +174,7 @@ func newTopologyPanel() *topologyPanel {
 		}
 		return x, y, width, height
 	})
-	p.render(time.Now())
+	p.updateText()
 	return p
 }
 
@@ -149,16 +190,23 @@ func (p *topologyPanel) record(state string) {
 		}
 	}
 	p.state, p.summary = state, summary
+	next := p.sample.forwardStatus(state)
+	if p.forwardState != "" && next != p.forwardState {
+		p.forwardChanges = min(p.forwardChanges+1, 1000)
+		p.forwardChange = "was " + p.forwardState
+	}
+	p.forwardState = next
 }
 
 func (p *topologyPanel) render(now time.Time) {
+	hasSample := p.state != "" || p.sample.CapturedUnixMS > 0
 	if now.UTC().Year() < 1970 || now.UTC().Year() > 9999 ||
 		now.UnixMilli() < p.lastRead || p.sample.CapturedUnixMS > now.UnixMilli() {
 		p.sample = topologyReceipt{}
 		p.started = time.Time{}
 	}
 	p.lastRead = now.UnixMilli()
-	if p.state != "" || p.sample.CapturedUnixMS > 0 {
+	if hasSample {
 		state := p.sample.status(now)
 		// A stalled wall clock must not extend the local freshness budget.
 		if !p.started.IsZero() && now.Sub(p.started) >= topologyAge {
@@ -180,17 +228,41 @@ func (p *topologyPanel) updateText() {
 		p.last = line
 		p.text.SetText(line)
 	}
+	if p.forwardText != nil {
+		if line := p.forwardLine(); line != p.forwardLast {
+			p.forwardLast = line
+			p.forwardText.SetText(line)
+		}
+	}
+}
+
+func (p *topologyPanel) stamp() string {
+	if p.sample.CapturedUnixMS <= 0 {
+		return "--:--:--Z"
+	}
+	return time.UnixMilli(p.sample.CapturedUnixMS).UTC().Format("15:04:05Z")
+}
+
+func topologyCount(n int) string {
+	if n > 999 {
+		return "#999+"
+	}
+	return fmt.Sprintf("#%d", n)
+}
+
+func (p *topologyPanel) forwardLine() string {
+	if p.forwardState == "" {
+		return "NFT FORWARD: unknown"
+	}
+	line := "NFT FORWARD: " + p.forwardState + " " + p.stamp() + " " + topologyCount(p.forwardChanges)
+	if p.forwardState != "unknown" && p.forwardState != "stale" && p.forwardChange != "" {
+		line += " " + p.forwardChange
+	}
+	return line
 }
 
 func (p *topologyPanel) displayLine() string {
-	stamp := "--:--:--Z"
-	if p.sample.CapturedUnixMS > 0 {
-		stamp = time.UnixMilli(p.sample.CapturedUnixMS).UTC().Format("15:04:05Z")
-	}
-	count := fmt.Sprintf("#%d", p.changes)
-	if p.changes > 999 {
-		count = "#999+"
-	}
+	stamp, count := p.stamp(), topologyCount(p.changes)
 	line := "NFT STRUCTURE: " + p.state + " " + stamp + " " + count
 	if p.state == "unknown" || p.state == "stale" {
 		return line + " Blocking unverified"

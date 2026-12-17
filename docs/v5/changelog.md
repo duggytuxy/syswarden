@@ -4,6 +4,11 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Show [forwarding health](FORWARD_OBSERVATION.md) separately from input
+  and ingress (#451). A second receipt preserves the original format
+  (#224). The terminal model (#234), live alerts (#255) and authorized
+  fleet view (#315) distinguish a missing chain from an expired observation.
+  Native recovery and release IVV remain open.
 - Proposed [offline feed review](FLEET_FEED_REVIEW.md) with a canonical
   manifest (#224), independent approval (#230), paired membership checks
   (#233), scoped status (#315) and signed payload verification (#455).

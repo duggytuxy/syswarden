@@ -51,6 +51,10 @@ command, host reader, transport or source of authority.
    model accepts up to 512 bytes of canonical compact `syswarden.enforcement.v1`
    JSON for `nft-input-ingress`. A nonzero generation requires two known layer
    results. Generation zero requires two unknown layers.
+   For a separately authorized [v2 observation](FORWARD_OBSERVATION.md#portable-forwarding-observation),
+   set `IncludeForward` in the trusted selection and require the exact digest
+   of that v2 record. Both versions use the same capture ordering. Refuse
+   conflicting bytes at one timestamp, including a switch between formats.
 5. Recheck access on each delivery and draw. Pass trusted time to `Render`,
    including during pause and resize. Call `Invalidate` immediately on denial,
    logout or connection loss. A denied receipt can also be delivered as nil.
@@ -63,6 +67,20 @@ preserves the selection. Pause hides both layers and continues to check the
 displayed capture time for expiry. Updates cannot refresh that time. Resume
 requires a new receipt. If a newer frame arrived while paused, deliver a
 fresh frame before that receipt. No key changes the host.
+
+## Read the forwarding result
+
+With an authorized v2 record the same header can show a missing forwarding
+chain while input and ingress still match.
+
+```text
+NFT local: matched | input matched, ingress matched | forward missing | 4s
+```
+
+The line fits at 80 columns. The age applies to all three results. Pause,
+expiry or a future capture hides the layer details. Changing node or losing
+access clears the observation. The [forwarding tests](../../src/core/syswarden-tui/pkg/investigation/enforcement_forward_test.go)
+cover both the list and details.
 
 ## Keep captures in order
 
