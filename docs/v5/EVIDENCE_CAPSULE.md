@@ -5,6 +5,9 @@ The [component](../../src/core/syswarden-core/capsule) covers one historical
 response attempt. No production trust provisioning, export service, CLI or
 accepted release depends on it.
 
+The [file integrity proof](INTEGRITY_PROOF.md) is a separate profile with
+its own trust and signature domains. The response format below is unchanged.
+
 ## Dedicated evidence hierarchy
 
 The evidence custodian owns an offline Ed25519 trust root. The response

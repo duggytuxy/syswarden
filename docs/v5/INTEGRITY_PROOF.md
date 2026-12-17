@@ -1,0 +1,167 @@
+# Verify a file integrity review offline
+
+Development procedure for Linux AMD64. An investigator can confirm that a
+signed statement matches an independently approved review without receiving
+the monitored files or the journal. A separate local operation can reopen
+the original publication and recover the same private explanation.
+
+## A file disappears during a restart
+
+Consider the [synthetic review](../../src/core/syswarden-core/incident/testdata/integrity-missing.txt).
+The monitor first saw a match. When it restarted it could no longer open
+the selected file. The next comparison recorded one missing entry and a
+scan-only signal. Both startup gaps, conflicting claims and an absent
+source remain visible. Moving the file away and deleting it produce the
+same absence at the approved path. Neither proves who changed it or when.
+
+The [replay tests](../../src/core/syswarden-core/incident/integrity_changes_linux_amd64_test.go)
+also replace an inode while preserving its content, change permissions,
+and combine content and mode changes. Reconciliation retains the original
+approved baseline in each case.
+
+## Verify the redacted statement
+
+The [verifier](../../src/core/syswarden-core/cmd/syswarden-integrity-verify)
+is a source tool. It is not installed with the current release. Build from
+a reviewed checkout with the project Go toolchain. Use a private working
+directory and an ordinary user account.
+
+```sh
+umask 077
+build_dir="$(mktemp -d)" || exit 1
+GOMAXPROCS=2 go build -mod=readonly -p=1 -trimpath \
+  -o "$build_dir/syswarden-integrity-verify" \
+  ./src/core/syswarden-core/cmd/syswarden-integrity-verify || exit 1
+```
+
+Obtain the following two files through separate channels.
+
+* **Trusted input.** The local evidence authority supplies `verification.json`
+  for one authorized comparison. Verify its origin, audience, freshness and
+  current revocation status independently. Store it privately with mode
+  `0400` or `0600`, one link and ownership by the verifying user or root.
+  It contains identifiers, expected commitments, public
+  keys and the signed trust snapshot. Never accept this file from the
+  sender of the proof.
+* **Untrusted proof.** The sender supplies the binary `review.proof`.
+  Preserve its exact bytes. No accompanying key, time or path can select
+  the verifier's trust policy.
+
+Run the following command in the same shell, with both inputs available
+as distinct regular files. Redirection opens them read-only at offset zero.
+
+```sh
+"$build_dir/syswarden-integrity-verify" --trusted-fd=3 \
+  3<verification.json <review.proof
+```
+
+The success line reads `Authentic redacted integrity statement. Completeness unknown.`
+Only exit status zero confirms the redacted statement. A nonzero result
+withholds the assessment. Check the original files, trusted clock, current
+authorization and independent pins before retrying. Do not repair or
+normalize supplied evidence. No network request is needed for verification.
+An offline verifier cannot discover a newer revocation. Suspend use if the
+trust history or the current time is uncertain.
+
+## Issue a proof from the protected originals
+
+1. Recover the [approved baseline](INTEGRITY_BASELINES.md), complete private
+   selection, [journal anchors](JOURNAL_EXPORT.md), comparison event, source
+   inventory, relationship pins and available supporting records. Follow
+   the [historical review](INTEGRITY_REVIEW.md) procedure. Do not derive a
+   selection or expected state from the incoming proof.
+2. Use [IntegrityPublication.Prepare](../../src/core/syswarden-core/incident/integrity_proof_linux_amd64.go)
+   to reconstruct the proposed commitment. Review it independently for
+   this audience. A revision identifies one authorized disclosure. Change
+   it when the audience, pins or grant change. A new revision requires a
+   new signature. The disclosure interval is at most 24 hours. Its end
+   rounds down to a whole Unix second and is exclusive.
+3. Enroll a dedicated signing key for the node epoch and
+   `capsule.IntegrityScope(selectionSHA256)`. Apply the [evidence key
+   custody rules](EVIDENCE_CAPSULE.md#dedicated-evidence-hierarchy).
+   Sign the exact `IntegritySnapshotSigningMessage` with the offline root.
+   Provision the expected root and snapshot digest independently. Keep the
+   evidence root and leaf separate from each other, the operator, journal
+   and optional package witness. Separate enrollment must also exclude
+   release, response and transport credentials.
+4. Supply a trusted resolver to `IntegrityPublication.Sign`. It must check
+   the current authorization for `SignRedacted`, including access to the
+   private originals. The signer replays the approved comparison and checks
+   the grant again before signing and before returning the bytes. A
+   supplied package witness must verify. Without a witness the review
+   cannot infer a package association.
+5. For offline assessment use the verifier above or `capsule.VerifyIntegrity`.
+   For private access use `IntegrityPublication.Verify` with a separate
+   `VerifyPrivate` decision. The latter authenticates the proof before
+   opening the journal and rechecks authorization before and after replay.
+   Only a successful private result supplies the frame and digest for
+   the CLI and terminal adapters. Discard both on expiry or revocation.
+
+The local resolver must use protected state and trusted time on every call.
+Do not mutate inputs during a call. A lost grant, changed pin or clock
+rollback fails the operation. Neither operation advances a checkpoint,
+changes a baseline or authorizes a response.
+
+## Wire and verifier inputs
+
+The [format](../../src/core/syswarden-core/capsule/integrity.go) is fixed at
+449 bytes. The domain `syswarden/integrity-evidence/v1` and a zero byte
+precede an eight-byte big-endian payload length. The 313-byte payload
+contains the signing time, an 88-byte key grant, revision, two disclosure
+times, the redacted marker and six commitments. SHA-256 of the payload
+and a 64-byte Ed25519 signature over the entire preceding frame follow.
+Each pin uses the length-prefixed commitment construction of the
+[response format](EVIDENCE_CAPSULE.md#canonical-v1-bytes). The integrity
+trust domain is `syswarden/integrity-evidence-key/v1` followed by a zero
+byte. Response signatures do not authorize an integrity proof.
+
+| Pin, in wire order | Independent source |
+| --- | --- |
+| Selection | Authorized incident plan, scoped identity, signer, checkpoint and selected comparisons |
+| Journal | SHA-256 of the canonical receipt from the same locked read as the private window |
+| Baseline | Protected digest of the signed approval record |
+| Event | Exact comparison reference in the authenticated journal |
+| Frame | SHA-256 of the nine-line review's compact JSON bytes |
+| Inputs | Sorted commitments to supplied claims, typed supplemental records and any verified package witness |
+
+Reordering the same claims leaves the proof unchanged. A duplicate changes
+the inputs commitment even when the displayed counts stay identical.
+The binary statement omits raw paths, identifiers, private keys, review
+text and raw input digests. Its time, revision and cryptographic commitments
+can still link observations. Keep both files private.
+
+The trusted file uses compact Go JSON encoding with no trailing newline.
+Its fields, in order, are `schema` (`syswarden.integrity-verifier.v1`),
+`expected` (the independently approved `capsule.IntegrityCommitment`) and
+`trust` (the current `capsule.Trust`). Use the declared Go field order and
+encoding for nested fields. The file is limited to 8,192 bytes. Both signing
+and verification must fit the disclosure, key and snapshot intervals. A
+new snapshot assessed after the signature requires a new proof.
+
+## Reproduce the checks
+
+These tests generate their own synthetic inputs and ephemeral signing keys.
+
+```sh
+GOMAXPROCS=2 go test -p=1 -count=1 -race \
+  -run '^Test(BoundWindow|Integrity|PublishedIntegrity|TextGolden|VerifyComparison)' \
+  ./src/core/syswarden-core/journal ./src/core/syswarden-core/integrity \
+  ./src/core/syswarden-core/incident ./src/core/syswarden-core/capsule \
+  ./src/core/syswarden-core/cmd/syswarden-integrity-verify \
+  ./src/core/syswarden-cli/pkg/incidentreview \
+  ./src/core/syswarden-tui/pkg/investigation
+```
+
+## Remaining acceptance
+
+| Issue | Exercised here | Still required |
+| --- | --- | --- |
+| #225 | Single locked read, exact receipt, reopen, tamper and budget checks | Installed crash, storage pressure and retention campaigns |
+| #226 | Approval replay, mode changes, same-content replacement and substituted evidence | Full native ownership and root-boundary matrix |
+| #227 | Missed changes during restart, missing paths, scan-only signals and unchanged baseline | Installed scheduling, package activity and overflow campaigns |
+| #228 | Exact incident frame and matching CLI and terminal examples, including contradictory claims | Installed end-to-end readers and broader incident agreement |
+| #232 | Bounded redacted capsule, offline command and separately authorized private replay | Production trust provisioning, export integration and independent review |
+
+The result authenticates a historical statement. Evidence completeness,
+actor attribution and current enforcement remain unknown. Release IVV
+requires separate evidence for the exact release candidate.

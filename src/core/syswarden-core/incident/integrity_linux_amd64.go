@@ -106,35 +106,49 @@ func reviewDigest(purpose string, parts ...string) string {
 // caller must authorize disclosure of the whole frame, including aggregate
 // signals from the selected journal window. It never advances an anchor.
 func ReviewPublishedIntegrity(directory *os.File, name string, access IntegrityAccess, plan IntegrityPlan, evidence IntegrityEvidence) ([]byte, error) {
+	review, _, err := readIntegrityPublication(directory, name, access, plan, evidence)
+	if err != nil {
+		return nil, err
+	}
+	return v5.EncodeIntegrityReview(*review)
+}
+
+// A capsule and a private review use the same validated projection and the
+// same publication. Never reopen the journal to obtain a separate receipt.
+func readIntegrityPublication(directory *os.File, name string, access IntegrityAccess, plan IntegrityPlan, evidence IntegrityEvidence) (*v5.IntegrityReview, string, error) {
 	if !access.Authorized || access.Now.UTC().Year() < 1970 || access.ValidUntil.UTC().Year() > 9999 || !access.Now.Before(access.ValidUntil) ||
 		access.ValidUntil.Sub(access.Now) > v5.MaxSnapshotLifetime || !validDigest(access.SelectionSHA256) {
-		return nil, ErrIntegrityRead
+		return nil, "", ErrIntegrityRead
 	}
 	selection, err := plan.SelectionSHA256()
 	if err != nil || selection != access.SelectionSHA256 {
-		return nil, ErrIntegrityRead
+		return nil, "", ErrIntegrityRead
 	}
 	in := plan.input()
 	in.Claims, in.Records = evidence.Claims, evidence.Records
 	if err := in.checkLimits(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	key := plan.Trust.Source.Authority.PublicKey
 	if evidence.Approval.Expected.RecordSHA256 != plan.BaselineSHA256 ||
 		evidence.Approval.Authority.Scope.Identity != in.Identity ||
 		bytes.Equal(key, evidence.Approval.Authority.PublicKey) ||
 		(evidence.Package != nil && bytes.Equal(key, evidence.Package.Authority.PublicKey)) {
-		return nil, ErrIntegrityRead
+		return nil, "", ErrIntegrityRead
 	}
-	window, err := journal.ReadPublishedWindow(directory, name, plan.Trust)
+	window, receipt, err := journal.ReadBoundWindow(directory, name, plan.Trust)
 	if err != nil {
-		return nil, ErrIntegrityRead
+		return nil, "", ErrIntegrityRead
 	}
 	in.Segment.Data, in.Segment.Checkpoint, in.Segment.Signature = window.Data, window.Checkpoint, window.Signature
-	return in.integrityFrame(plan.Event, selection, evidence)
+	review, err := in.integrityFrame(plan.Event, selection, evidence)
+	if err != nil {
+		return nil, "", err
+	}
+	return review, receipt, nil
 }
 
-func (in Input) integrityFrame(event v5.IncidentRecordReference, selection string, evidence IntegrityEvidence) ([]byte, error) {
+func (in Input) integrityFrame(event v5.IncidentRecordReference, selection string, evidence IntegrityEvidence) (*v5.IntegrityReview, error) {
 	expected, missing, err := in.plan()
 	if err != nil {
 		return nil, err
@@ -197,7 +211,7 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 			review.Metadata++
 		}
 	}
-	return v5.EncodeIntegrityReview(review)
+	return &review, nil
 }
 
 // A claim must explicitly name the selected comparison. Report all declared

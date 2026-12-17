@@ -1,0 +1,227 @@
+package incident
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"slices"
+	"time"
+
+	"syswarden-core/capsule"
+	v5 "syswarden-core/contracts/v5"
+)
+
+// IntegrityPublication borrows private inputs for one selected comparison.
+// Keep the directory open and the inputs immutable during a call. Recover the
+// plan, authorities and original evidence independently of any capsule.
+type IntegrityPublication struct {
+	Directory *os.File          `json:"-"`
+	Name      string            `json:"-"`
+	Plan      IntegrityPlan     `json:"-"`
+	Evidence  IntegrityEvidence `json:"-"`
+}
+
+type IntegrityOperation string
+
+const (
+	SignRedacted  IntegrityOperation = "sign_redacted"
+	VerifyPrivate IntegrityOperation = "verify_private"
+)
+
+// IntegrityPermit is supplied by the current local authority. Each revision
+// belongs to one disclosure, audience and set of pins. On any change revoke
+// the previous revision. A frame digest alone never confers read permission.
+type IntegrityPermit struct {
+	Operation                  IntegrityOperation
+	Now                        time.Time
+	Expected                   capsule.IntegrityCommitment
+	RootSHA256, SnapshotSHA256 string
+}
+
+// IntegrityResult stays private. Pass Frame and its verified SHA-256 to a
+// text or terminal adapter only while the same disclosure remains authorized.
+type IntegrityResult struct {
+	Report capsule.IntegrityReport
+	Frame  []byte            `json:"-"`
+	Digest [sha256.Size]byte `json:"-"`
+}
+
+func proofSHA256(raw []byte) string {
+	h := sha256.Sum256(raw)
+	return hex.EncodeToString(h[:])
+}
+
+// After replay has validated identities, kinds and bounds, commit the
+// supplied records as a multiset. Order cannot affect the result. Swapping
+// equally rated claims or adding a duplicate changes the evidence commitment
+// even when all nine displayed lines stay the same.
+func (e IntegrityEvidence) inputsDigest() string {
+	items := make([]string, 0, len(e.Claims)+len(e.Records)+1)
+	for _, claim := range e.Claims {
+		items = append(items, reviewDigest("claim", proofSHA256(claim)))
+	}
+	for _, r := range e.Records {
+		items = append(items, reviewDigest("record", r.Schema, proofSHA256(r.Data)))
+	}
+	if p := e.Package; p != nil {
+		items = append(items, reviewDigest("witness", proofSHA256(p.Document), proofSHA256(p.Signature), p.TransactionSHA256, proofSHA256(p.Authority.PublicKey)))
+	}
+	slices.Sort(items)
+	return reviewDigest("inputs", items...)
+}
+
+// Prepare rebuilds the exact proposed commitment from protected history for
+// independent approval. ValidUntil rounds down to whole Unix seconds. This
+// method does not authorize either signing or disclosure.
+func (p IntegrityPublication) Prepare(access IntegrityAccess, revision uint64, from int64) (capsule.IntegrityCommitment, error) {
+	expected, _, err := p.rebuild(access, revision, from)
+	return expected, err
+}
+
+func (p IntegrityPublication) rebuild(access IntegrityAccess, revision uint64, from int64) (capsule.IntegrityCommitment, []byte, error) {
+	var zero capsule.IntegrityCommitment
+	if p.Directory == nil || access.Now.Unix() < from || access.Now.Unix() >= access.ValidUntil.Unix() {
+		return zero, nil, ErrIntegrityRead
+	}
+	review, receipt, err := readIntegrityPublication(p.Directory, p.Name, access, p.Plan, p.Evidence)
+	if err != nil || (p.Evidence.Package != nil && review.Manager == "unknown") {
+		// A supplied witness must verify before it can enter a signed projection.
+		// An absent witness leaves package association unknown.
+		return zero, nil, ErrIntegrityRead
+	}
+	frame, err := v5.EncodeIntegrityReview(*review)
+	if err != nil {
+		return zero, nil, ErrIntegrityRead
+	}
+	e := capsule.IntegrityCommitment{
+		Identity:        p.Plan.Trust.Source.Anchor.Cursor.Identity,
+		SelectionSHA256: review.SelectionSHA256, JournalSHA256: receipt,
+		EventSHA256: p.Plan.Event.SHA256, BaselineSHA256: p.Plan.BaselineSHA256,
+		FrameSHA256: proofSHA256(frame), InputsSHA256: p.Evidence.inputsDigest(),
+		Revision: revision, ValidFrom: from, ValidUntil: access.ValidUntil.Unix(),
+	}
+	if e.Validate() != nil {
+		return zero, nil, ErrIntegrityRead
+	}
+	return e, frame, nil
+}
+
+// The journal signer, operator, optional package witness, evidence root and
+// evidence signer must all be independent. Provenance and separation from
+// release credentials still require independent enrollment.
+func (p IntegrityPublication) separateKeys(t capsule.Trust) bool {
+	keys := []ed25519.PublicKey{p.Plan.Trust.Source.Authority.PublicKey, p.Evidence.Approval.Authority.PublicKey, t.Root, t.Snapshot.Signer}
+	if w := p.Evidence.Package; w != nil {
+		keys = append(keys, w.Authority.PublicKey)
+	}
+	for i, key := range keys {
+		if len(key) != ed25519.PublicKeySize {
+			return false
+		}
+		for _, prior := range keys[:i] {
+			if bytes.Equal(key, prior) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// IntegrityResolver must apply current membership, revocation, key and
+// disclosure policies on each call. The resolver is independent of the proof.
+type IntegrityResolver func() (IntegrityPermit, error)
+
+func (g IntegrityPermit) current(t capsule.Trust, op IntegrityOperation) bool {
+	e, at := g.Expected, g.Now.Unix()
+	return g.Operation == op && e.Validate() == nil && at >= e.ValidFrom && at < e.ValidUntil &&
+		at >= t.Snapshot.NotBefore && at < t.Snapshot.NotAfter && at >= t.Snapshot.AsOf && at < t.Snapshot.FreshUntil &&
+		g.RootSHA256 == proofSHA256(t.Root) && validDigest(g.SnapshotSHA256) && g.SnapshotSHA256 == t.SnapshotSHA256
+}
+
+func (g IntegrityPermit) refresh(resolve IntegrityResolver, t capsule.Trust) (IntegrityPermit, error) {
+	next, err := resolve()
+	if err != nil || next.Now.UTC().Before(g.Now.UTC()) || !next.current(t, g.Operation) {
+		return IntegrityPermit{}, ErrIntegrityRead
+	}
+	g.Now = next.Now
+	if next != g {
+		return IntegrityPermit{}, ErrIntegrityRead
+	}
+	return next, nil
+}
+
+func (p IntegrityPublication) authorize(resolve IntegrityResolver, t capsule.Trust, op IntegrityOperation) (IntegrityPermit, error) {
+	if resolve == nil || !p.separateKeys(t) {
+		return IntegrityPermit{}, ErrIntegrityRead
+	}
+	grant, err := resolve()
+	if err != nil || !grant.current(t, op) {
+		return IntegrityPermit{}, ErrIntegrityRead
+	}
+	return grant, nil
+}
+
+// Reauthorize after replay, before using an evidence key or returning data.
+func (p IntegrityPublication) replay(grant IntegrityPermit, resolve IntegrityResolver, t capsule.Trust) (IntegrityPermit, []byte, error) {
+	e := grant.Expected
+	a := IntegrityAccess{Authorized: true, SelectionSHA256: e.SelectionSHA256, Now: grant.Now, ValidUntil: time.Unix(e.ValidUntil, 0).UTC()}
+	actual, frame, err := p.rebuild(a, e.Revision, e.ValidFrom)
+	if err != nil || actual != e {
+		return IntegrityPermit{}, nil, ErrIntegrityRead
+	}
+	grant, err = grant.refresh(resolve, t)
+	if err != nil {
+		return IntegrityPermit{}, nil, ErrIntegrityRead
+	}
+	return grant, frame, nil
+}
+
+// Sign returns the redacted capsule. The resolver must check current
+// enrollment and authorization for SignRedacted on every call.
+func (p IntegrityPublication) Sign(resolve IntegrityResolver, t capsule.Trust, signer ed25519.PrivateKey) ([]byte, error) {
+	grant, err := p.authorize(resolve, t, SignRedacted)
+	if err != nil {
+		return nil, ErrIntegrityRead
+	}
+	grant, _, err = p.replay(grant, resolve, t)
+	if err != nil {
+		return nil, ErrIntegrityRead
+	}
+	data, err := capsule.SignIntegrity(grant.Expected, t, grant.Now.Unix(), signer)
+	if err != nil {
+		return nil, ErrIntegrityRead
+	}
+	if _, err = grant.refresh(resolve, t); err != nil {
+		return nil, ErrIntegrityRead
+	}
+	return data, nil
+}
+
+// Verify returns the independently reconstructed frame only for VerifyPrivate.
+// A verifier without read authorization can use capsule.VerifyIntegrity with
+// independent commitments and never receives the frame.
+func (p IntegrityPublication) Verify(data []byte, resolve IntegrityResolver, t capsule.Trust) (IntegrityResult, error) {
+	if len(data) == 0 || len(data) > capsule.MaxBytes {
+		return IntegrityResult{}, ErrIntegrityRead
+	}
+	grant, err := p.authorize(resolve, t, VerifyPrivate)
+	if err != nil {
+		return IntegrityResult{}, ErrIntegrityRead
+	}
+	// Reject a damaged or unrelated capsule before opening a private journal.
+	report, err := capsule.VerifyIntegrity(data, grant.Expected, t, grant.Now.Unix())
+	if err != nil {
+		return IntegrityResult{}, ErrIntegrityRead
+	}
+	grant, err = grant.refresh(resolve, t)
+	if err != nil {
+		return IntegrityResult{}, ErrIntegrityRead
+	}
+	_, frame, err := p.replay(grant, resolve, t)
+	if err != nil {
+		return IntegrityResult{}, ErrIntegrityRead
+	}
+	return IntegrityResult{Report: report, Frame: frame, Digest: sha256.Sum256(frame)}, nil
+}
