@@ -16,9 +16,37 @@ traffic routed through the host.
 
 The [native reader](NATIVE_ENFORCEMENT.md) reuses the same bounded, terse
 `inet` observation and kernel generation as the input check. The forward
-result is local to the audit. It does not change the input and ingress
-[receipt or alert status](ENFORCEMENT_HEALTH.md). The reader makes no policy
-changes and does not query a container runtime.
+result also appears on its own line in [interactive alerts](ALERT_NAVIGATION.md).
+It does not change the input and ingress [status](ENFORCEMENT_HEALTH.md).
+The reader makes no policy changes and does not query a container runtime.
+
+## Portable forwarding observation
+
+Alongside the unchanged v1 record, the audit emits one compact JSON line
+prefixed with `SYSWARDEN_FORWARD_TOPOLOGY ` when the capture clock is usable.
+For example, the following synthetic observation warrants investigation
+of the forwarding chain even though both local paths matched.
+
+```json
+{"schema":"syswarden.enforcement.v2","scope":"nft-input-ingress-forward","captured_unix_ms":1800000000000,"generation":42,"input":"matched","ingress":"matched","forward":"missing"}
+```
+
+The [v2 codec](../../src/core/syswarden-core/contracts/v5/native_forward.go)
+requires all seven fields in canonical order, with at most 512 bytes after
+removing the prefix and newline. Generation zero requires all three results
+to be unknown. A readable table can yield an inconclusive forwarding result
+independently of the local result. An absent input table also makes the
+forwarding chain absent. A conflicting report fails validation.
+
+Treat each receipt as a private observation. Independently authorize
+the viewer, node, boot, namespace, scope, acquisition time and exact bytes.
+Never infer permission to read the forward chain from permission to read
+input and ingress. The [terminal model](TERMINAL_ENFORCEMENT.md) and
+[fleet projection](FLEET_ALERT_VIEW.md) require explicit forwarding access.
+The exclusive 30-second limit starts at the earlier of capture and the
+trusted acquisition bound. A new delivery cannot extend that deadline.
+Read the [clock contract](ENFORCEMENT_HEALTH.md#receipt-and-clock-contract)
+before displaying the result.
 
 ## What qualifies as a match
 
@@ -57,3 +85,16 @@ neither forwarding enablement nor container reachability. It cannot verify
 set membership, intended interface coverage, NAT, other chains, the path a
 packet took or its verdict. Keep local evidence private and verify those
 questions independently before considering a change.
+
+## Remaining acceptance
+
+| Issue | Exercised here | Still required |
+| --- | --- | --- |
+| #224 | V2 canonical bytes, strict version separation and 15 common observations | Agreement across the remaining consumers and exports |
+| #234 | Selected-node header, navigation, pause, resize and expiry | Installed reader integration and terminal accessibility validation |
+| #255 | Independent transitions on a quiet or paused alert stream | Wider live source and operator workflow validation |
+| #315 | Explicit disclosure permission and ordered 500-member fixture | Deployed identity, transport, dashboard and capacity tests |
+| #451 | One generation, separate layer status, timeout and recovery on fresh read | Native packet tests, reviewed repair, reload, reboot and release IVV |
+
+Recovery here means the next observation matched again. The viewer never
+repairs the firewall or attributes the change to a particular action.

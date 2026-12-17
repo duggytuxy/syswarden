@@ -17,18 +17,21 @@ Quiet periods alone establish neither host health
 nor acquisition failure. A failed source can leave a gap even while the other
 one continues.
 
-The [NFT STRUCTURE line](ENFORCEMENT_HEALTH.md) reports a separate
-read-only check of the local kernel. It updates on a quiet stream, during
-pause and in details. For example, a failed check followed by a fresh match
-can leave this line on a narrow display.
+[NFT STRUCTURE](ENFORCEMENT_HEALTH.md) covers input and ingress.
+[NFT FORWARD](FORWARD_OBSERVATION.md) reports the forwarding chain.
+One read of the kernel updates both lines on a quiet stream, during pause
+and in details. In this example the local check recovered and the
+forwarding chain is now missing.
 
 ```text
 NFT STRUCTURE: matched 12:34:56Z #2 was unknown
+NFT FORWARD: missing 12:34:56Z #3 was matched
 ```
 
-The UTC time marks the start of the latest check. The count starts at
-`#0` and tracks changes to the status or either layer in this session.
-The example shows two changes even if the screen drew only once. Repeating
+The UTC time marks the start of the latest check. Each count starts at
+`#0`. The first tracks changes to local status or either local layer.
+The second tracks forwarding changes independently. The counts preserve
+transitions even if the screen drew only once. Repeating
 the same result advances the time alone. The count stops at `#999+`.
 Wider displays show the layers in input/ingress order. `layers changed`
 means the layer results changed while the overall status stayed the same.

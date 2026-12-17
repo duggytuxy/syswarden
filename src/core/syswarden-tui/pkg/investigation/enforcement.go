@@ -18,11 +18,14 @@ type EnforcementSelection struct {
 	Digest               [sha256.Size]byte
 	// EarliestUnixMS bounds capture time on the trusted collector clock.
 	EarliestUnixMS int64
+	// IncludeForward requires a v2 receipt. The default authorizes only v1.
+	IncludeForward bool
 }
 
 const (
-	enforcementAgeMS   = 30_000
-	maxEnforcementTime = lastSecond*1000 + 999
+	enforcementForwardSchema = "syswarden.enforcement.v2"
+	enforcementAgeMS         = 30_000
+	maxEnforcementTime       = lastSecond*1000 + 999
 )
 
 type enforcementReceipt struct {
@@ -32,6 +35,7 @@ type enforcementReceipt struct {
 	Generation uint32 `json:"generation"`
 	Input      string `json:"input"`
 	Ingress    string `json:"ingress"`
+	Forward    string `json:"forward,omitempty"` // Absent in v1, mandatory in v2.
 	ageFrom    int64  // Local freshness bound, never part of the receipt bytes.
 }
 
@@ -40,13 +44,34 @@ func observedLayer(s string) bool {
 }
 
 func (r enforcementReceipt) valid() bool {
-	if r.Schema != "syswarden.enforcement.v1" || r.Scope != "nft-input-ingress" || r.Captured <= 0 || r.Captured > maxEnforcementTime {
+	if r.Captured <= 0 || r.Captured > maxEnforcementTime {
 		return false
 	}
 	if r.Generation == 0 {
-		return r.Input == "unknown" && r.Ingress == "unknown"
+		if r.Input != "unknown" || r.Ingress != "unknown" {
+			return false
+		}
+	} else if !observedLayer(r.Input) || !observedLayer(r.Ingress) {
+		return false
 	}
-	return observedLayer(r.Input) && observedLayer(r.Ingress)
+	switch r.Schema {
+	case "syswarden.enforcement.v1":
+		return r.Scope == "nft-input-ingress" && r.Forward == ""
+	case enforcementForwardSchema:
+		if r.Scope != "nft-input-ingress-forward" {
+			return false
+		}
+		if r.Generation == 0 {
+			return r.Forward == "unknown"
+		}
+		if r.Input == "missing" {
+			// The input and forward chains share a table.
+			return r.Forward == "missing"
+		}
+		return observedLayer(r.Forward) || r.Forward == "unknown"
+	default:
+		return false
+	}
 }
 
 func decodeEnforcement(data []byte, expected [sha256.Size]byte) (enforcementReceipt, error) {
@@ -60,6 +85,10 @@ func decodeEnforcement(data []byte, expected [sha256.Size]byte) (enforcementRece
 		return enforcementReceipt{}, ErrFrame
 	}
 	return r, nil
+}
+
+func (r enforcementReceipt) withoutLayers() enforcementReceipt {
+	return enforcementReceipt{Schema: r.Schema, Captured: r.Captured, ageFrom: r.ageFrom}
 }
 
 func (r enforcementReceipt) status(at int64) string {
@@ -177,14 +206,14 @@ func (v *EnforcementView) ReplaceEnforcement(data []byte, expected EnforcementSe
 		return ErrFrame
 	}
 	r, err := decodeEnforcement(data, expected.Digest)
-	if err != nil || !v.acceptCapture(expected, &r) {
+	if err != nil || expected.IncludeForward != (r.Schema == enforcementForwardSchema) || !v.acceptCapture(expected, &r) {
 		v.Invalidate()
 		return ErrFrame
 	}
 	if !v.Paused() {
 		// A future observation must never become current by waiting.
-		if r.Captured > v.lastMS {
-			r = enforcementReceipt{}
+		if r.ageFrom == 0 {
+			r = enforcementReceipt{Schema: r.Schema}
 		}
 		v.receipt = r
 	}
@@ -200,8 +229,8 @@ func (v *EnforcementView) Key(key string) {
 	case v.view.index != index || paused && !v.Paused():
 		v.receipt = enforcementReceipt{}
 	case !paused && v.Paused():
-		// Keep only timing, so expiry remains visible during pause.
-		v.receipt = enforcementReceipt{Captured: v.receipt.Captured, ageFrom: v.receipt.ageFrom}
+		// Keep only the authorized format and timing for expiry during pause.
+		v.receipt = v.receipt.withoutLayers()
 	}
 }
 
@@ -215,8 +244,18 @@ func (v *EnforcementView) Render(width, height int, now time.Time) string {
 	}
 	r := v.receipt
 	status := r.status(v.lastMS)
+	current := status != "unknown" && status != "stale"
 	line := "Selected nftables structure: " + status
-	if status != "unknown" && status != "stale" {
+	if r.Schema == enforcementForwardSchema {
+		// The local result and the forward observation are independent.
+		if current {
+			line = fmt.Sprintf("NFT local: %s | input %s, ingress %s | forward %s | %ds",
+				status, r.Input, r.Ingress, r.Forward, (v.lastMS-r.ageFrom)/1000)
+		} else {
+			v.receipt = r.withoutLayers()
+			line = "NFT local: " + status + " | forward " + status
+		}
+	} else if current {
 		line += fmt.Sprintf(" | input %s, ingress %s | %ds", r.Input, r.Ingress, (v.lastMS-r.ageFrom)/1000)
 	}
 	return strings.Replace(screen, "\n\n", "\n"+line+"\n", 1)

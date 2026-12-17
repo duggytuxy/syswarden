@@ -13,6 +13,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"syswarden-cli/pkg/firewall"
+
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
@@ -32,12 +34,12 @@ func TestTopologyAuditAndAlertAgreement(t *testing.T) {
 		if err := json.Unmarshal([]byte(test.Wire), &want); err != nil {
 			t.Fatal(err)
 		}
-		read := func(ctx context.Context) (uint32, string, string, error) {
+		read := func(ctx context.Context) (firewall.FirewallStructure, error) {
 			deadline, ok := ctx.Deadline()
 			if !ok || time.Until(deadline) > 3*time.Second {
 				t.Fatal("unbounded read")
 			}
-			return want.Generation, want.Input, want.Ingress, nil
+			return firewall.FirewallStructure{Generation: want.Generation, Input: want.Input, Ingress: want.Ingress, Forward: "missing"}, nil
 		}
 		sample := observeTopology(t.Context(), read, func() time.Time { return time.UnixMilli(want.CapturedUnixMS) })
 		now := time.UnixMilli(test.Now)
@@ -60,7 +62,9 @@ func TestTopologyAuditAndAlertAgreement(t *testing.T) {
 
 func TestTopologyInvalidatesRatherThanReplaying(t *testing.T) {
 	base := time.UnixMilli(1800000000000)
-	read := func(ctx context.Context) (uint32, string, string, error) { return 9, "matched", "matched", nil }
+	read := func(ctx context.Context) (firewall.FirewallStructure, error) {
+		return firewall.FirewallStructure{Generation: 9, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
+	}
 	panel := &topologyPanel{text: tview.NewTextView()}
 	panel.sample = observeTopology(t.Context(), read, func() time.Time { return base })
 	panel.render(base)
@@ -79,11 +83,15 @@ func TestTopologyInvalidatesRatherThanReplaying(t *testing.T) {
 	}
 	for _, bad := range []topologyProbe{
 		nil,
-		func(context.Context) (uint32, string, string, error) {
-			return 42, "matched", "matched", errors.New("private output")
+		func(context.Context) (firewall.FirewallStructure, error) {
+			return firewall.FirewallStructure{Generation: 42, Input: "matched", Ingress: "matched", Forward: "matched"}, errors.New("private output")
 		},
-		func(context.Context) (uint32, string, string, error) { return 0, "matched", "matched", nil },
-		func(context.Context) (uint32, string, string, error) { return 3, "matched", "private output", nil },
+		func(context.Context) (firewall.FirewallStructure, error) {
+			return firewall.FirewallStructure{Generation: 0, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
+		},
+		func(context.Context) (firewall.FirewallStructure, error) {
+			return firewall.FirewallStructure{Generation: 3, Input: "matched", Ingress: "private output", Forward: "matched"}, nil
+		},
 	} {
 		panel.sample = observeTopology(t.Context(), bad, func() time.Time { return base })
 		panel.render(base.Add(4 * time.Second))
@@ -107,12 +115,12 @@ func TestTopologyDuringPausedAlertsAndShutdown(t *testing.T) {
 	app := tview.NewApplication().SetScreen(screen)
 	screen.SetSize(80, 24)
 	allow := make(chan struct{})
-	probe := func(ctx context.Context) (uint32, string, string, error) {
+	probe := func(ctx context.Context) (firewall.FirewallStructure, error) {
 		select {
 		case <-allow:
-			return 55, "matched", "missing", nil
+			return firewall.FirewallStructure{Generation: 55, Input: "matched", Ingress: "missing", Forward: "matched"}, nil
 		case <-ctx.Done():
-			return 0, "", "", ctx.Err()
+			return firewall.FirewallStructure{}, ctx.Err()
 		}
 	}
 	kernel := func(ctx context.Context, q *alertUIQueue, v *alertReview, _ *tview.TextView) {
@@ -142,7 +150,7 @@ func TestTopologyDuringPausedAlertsAndShutdown(t *testing.T) {
 	wait("Session row 1")
 	close(allow)
 	frame := wait("NFT STRUCTURE: degraded")
-	for _, text := range []string{"Session row 1", "PAUSED", "input matched, ingress missing", "Pending 0/128", "unverified"} {
+	for _, text := range []string{"Session row 1", "PAUSED", "input matched, ingress missing", "NFT FORWARD: matched", "Pending 0/128", "unverified"} {
 		if !strings.Contains(frame, text) {
 			t.Fatal("paused display lost", text)
 		}
@@ -165,10 +173,10 @@ func TestTopologyCancelsActiveProbe(t *testing.T) {
 	q := newAlertUIQueue(ctx, tview.NewApplication())
 	go func() {
 		defer close(done)
-		newTopologyPanel().follow(ctx, q, func(ctx context.Context) (uint32, string, string, error) {
+		newTopologyPanel().follow(ctx, q, func(ctx context.Context) (firewall.FirewallStructure, error) {
 			close(started)
 			<-ctx.Done()
-			return 0, "", "", ctx.Err()
+			return firewall.FirewallStructure{}, ctx.Err()
 		})
 	}()
 	<-started
@@ -217,12 +225,12 @@ func TestTopologyCoalescedTransitionsAndResize(t *testing.T) {
 		q := newAlertUIQueue(ctx, tview.NewApplication())
 		p := newTopologyPanel()
 		var calls uint32
-		probe := func(context.Context) (uint32, string, string, error) {
+		probe := func(context.Context) (firewall.FirewallStructure, error) {
 			calls++
 			if calls == 2 {
-				return 0, "", "", errors.New("private output")
+				return firewall.FirewallStructure{}, errors.New("private output")
 			}
-			return calls, "matched", "matched", nil
+			return firewall.FirewallStructure{Generation: calls, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
 		}
 		go p.watch(ctx, q, probe, nil)
 		if got := drawTopologyBatch(t, q, p, 80); !strings.Contains(got, "#0 | input matched, ingress matched") {
@@ -253,7 +261,7 @@ func TestTopologyIdleTimeoutAndExpiry(t *testing.T) {
 		p := newTopologyPanel()
 		release := make(chan struct{})
 		var calls int
-		probe := func(context.Context) (uint32, string, string, error) {
+		probe := func(context.Context) (firewall.FirewallStructure, error) {
 			calls++
 			if calls == 2 {
 				// Simulate a reader delayed beyond its own deadline.
@@ -262,7 +270,7 @@ func TestTopologyIdleTimeoutAndExpiry(t *testing.T) {
 				case <-ctx.Done():
 				}
 			}
-			return 5, "matched", "matched", nil
+			return firewall.FirewallStructure{Generation: 5, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
 		}
 		go p.follow(ctx, q, probe)
 		if got := drawTopologyBatch(t, q, p, 80); !strings.Contains(got, "matched") {

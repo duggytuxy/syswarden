@@ -37,9 +37,10 @@ A `mismatch` denotes a present table whose required structure differs.
 Optional VPN, detection, country, ASN and hardening modules are not prerequisites
 for these checks. A match does not attest optional layers, selected policy
 mode, exact device coverage, administrator rules or container forwarding.
-Read [NFT FORWARD](FORWARD_OBSERVATION.md) separately in the audit. It
-can report a missing or changed chain even when both local paths match.
-The portable JSON and the alert line still cover only input and ingress.
+Read [NFT FORWARD](FORWARD_OBSERVATION.md) separately in the audit and
+interactive alerts. It can report a missing or changed chain even when both
+local paths match. Its result has a separate change count. One read supplies
+the same generation and start time for both lines.
 
 The [alert viewer](ALERT_NAVIGATION.md) takes a separate observation on
 startup, then waits 15 seconds after each read before polling again. It runs
@@ -72,7 +73,7 @@ loss and packet behavior. Installed validation remains open.
 
 ## Receipt and clock contract
 
-The audit writes one compact JSON record after the literal
+The audit keeps the original compact JSON record after the literal
 `SYSWARDEN_TOPOLOGY ` prefix when the capture clock is usable. Treat the
 prefix and line ending as framing. The [v1 codec](../../src/core/syswarden-core/contracts/v5/native_topology.go)
 accepts exact field order and spelling with a 512-byte limit. It rejects
@@ -83,9 +84,14 @@ synthetic values.
 {"schema":"syswarden.enforcement.v1","scope":"nft-input-ingress","captured_unix_ms":1800000000000,"generation":42,"input":"matched","ingress":"missing"}
 ```
 
+The additional [v2 record](FORWARD_OBSERVATION.md#portable-forwarding-observation)
+includes the forwarding result. Select the authorized format before reading
+any bytes. Never combine fields from separate captures or use a shorter
+record when the forwarding result was required.
+
 The local capture clock starts before the read. A nonzero generation binds
-both layers to one kernel generation in the observed boot and namespace.
-Zero is reserved for an unknown observation with both layers unknown. Neither
+all included layers to one kernel generation in the observed boot and namespace.
+Zero is reserved for an unknown observation with all layers unknown. Neither
 a generation nor the digest of a receipt authenticates a machine. The JSON
 is a private local diagnostic. Never treat a line found in a log as an
 authorized remote response.
@@ -117,10 +123,11 @@ permission to mutate a host.
 ## Reproduce the component checks
 
 Run these checks as an unprivileged user from the repository root with the
-project toolchain. They use the [shared synthetic vectors](../../testdata/contracts/v5-enforcement.json).
+project toolchain. They use the [original vectors](../../testdata/contracts/v5-enforcement.json)
+and the [forwarding vectors](../../testdata/contracts/v5-enforcement-forward.json).
 
 ```sh
-GOMAXPROCS=2 go test -count=1 -p=1 -race -run 'Topology|Enforcement' \
+GOMAXPROCS=2 go test -count=1 -p=1 -race -run 'Topology|Enforcement|Forward|AuditCallerDeadline' \
   ./src/core/syswarden-cli/pkg/firewall ./src/core/syswarden-cli/cmd \
   ./src/core/syswarden-core/contracts/v5 ./src/core/syswarden-core/alertview \
   ./src/core/syswarden-tui/pkg/investigation
