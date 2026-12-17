@@ -22,6 +22,10 @@ estimate of time without coverage.
 
 ## Prepare independent inputs
 
+After a [directory move](INTEGRITY_LOCATION.md#handle-loss-of-coverage),
+select a complete comparison and retain the intervening coverage signals.
+A later match cannot establish what happened during the gap.
+
 1. Authorize the reader for the complete private journal window, its evidence
    and the nine displayed lines. Resolve the current node membership, journal
    signer, exact start and expected successor from protected state. Enforce

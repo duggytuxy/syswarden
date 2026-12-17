@@ -87,6 +87,7 @@ func (at scanTime) late(deadline scanTime) bool {
 }
 
 type monitorState struct {
+	binding       *rootBinding
 	mu            sync.Mutex
 	root          *os.File
 	scope         Scope
@@ -105,6 +106,17 @@ type monitorState struct {
 // The caller owns exclusive use and recovery of the supplied journal. The
 // monitor owns its own root descriptor and must be closed even after failure.
 func NewMonitor(root *os.File, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
+	return newMonitor(root, nil, record, log, cursor)
+}
+
+// NewBoundMonitor also checks the directory entry under an independently
+// trusted parent. The caller retains the parent and must keep the policy,
+// mount namespace and journal under exclusive custody. Close all monitors.
+func NewBoundMonitor(parent *os.File, location Location, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
+	return newMonitor(parent, &location, record, log, cursor)
+}
+
+func newMonitor(root *os.File, location *Location, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
 	a := record.Authority
 	s, err := VerifyBaseline(record.Document, record.Signature, a, record.Before, record.Expected)
 	if err != nil {
@@ -116,18 +128,30 @@ func NewMonitor(root *os.File, record BaselineRecord, log *journal.Segment, curs
 	if _, err := contracts.ScanEventJournal(nil, contracts.JournalReadContext{Start: cursor, MaxBytes: 1, MaxFrames: 1}); err != nil {
 		return Monitor{}, errors.Join(ErrAudit, err)
 	}
-	fd, base, err := duplicateRoot(root)
-	if err != nil {
-		return Monitor{}, err
+	var dir *os.File
+	var binding *rootBinding
+	if location != nil {
+		binding, dir, err = openLocation(root, *location, a.Scope)
+		if err != nil {
+			return Monitor{}, err
+		}
+	} else {
+		fd, base, err := duplicateRoot(root)
+		if err != nil {
+			return Monitor{}, err
+		}
+		dir = os.NewFile(uintptr(fd), "integrity.root")
+		if captureIdentity(base) != a.Scope.Root {
+			return Monitor{}, errors.Join(ErrCaptureScope, dir.Close())
+		}
 	}
-	dir := os.NewFile(uintptr(fd), "integrity.root")
-	if captureIdentity(base) != a.Scope.Root {
-		return Monitor{}, errors.Join(ErrCaptureScope, dir.Close())
-	}
+	// A first comparison after a restart must be eligible for historical
+	// verification. Approval expiry limits signing, not later observation.
+	issued, _, _ := s.times()
 	scope := a.Scope
 	scope.Paths = slices.Clone(scope.Paths)
-	return Monitor{&monitorState{root: dir, scope: scope, operator: bytes.Clone(a.PublicKey), head: record.Expected,
-		files: s.Files, log: log, cursor: cursor, now: time.Now}}, nil
+	return Monitor{&monitorState{binding: binding, root: dir, scope: scope, operator: bytes.Clone(a.PublicKey), head: record.Expected,
+		files: s.Files, log: log, cursor: cursor, now: time.Now, last: scanInstant(issued)}}, nil
 }
 
 func (st *monitorState) dropWatch() error {
@@ -151,13 +175,39 @@ func (m Monitor) Close() error {
 	}
 	err := errors.Join(st.dropWatch(), st.root.Close())
 	st.root = nil
+	if st.binding != nil {
+		err = errors.Join(err, st.binding.close())
+	}
 	return err
+}
+
+// A stale descriptor can still return every approved file after a
+// rename. Never convert a lost directory binding to a match or a missing
+// file. Only a fresh monitor can resume after independent reconciliation.
+func (st *monitorState) lostLocation(out Observation, at time.Time) (Observation, error) {
+	st.failed = true
+	out.Stale = true
+	out.Hints.Invalidated = true
+	out.NextScan = time.Time{}
+	return st.publish(out, at, errors.Join(ErrStale, ErrCaptureChanged))
 }
 
 // Poll serializes one bounded drain and at most one full comparison. Resolve
 // the current protected head separately on every call. Do not initialize a
 // new history to resolve a lost head, clock discontinuity or uncertain write.
 func (m Monitor) Poll(ctx context.Context, current Head, proof *PackageEvidence) (Observation, error) {
+	return m.poll(ctx, current, proof, false)
+}
+
+// Reconcile starts one full comparison even without a notification. A
+// trusted scheduler can reserve time before NextScan for wakeup and I/O.
+// Rate-limit calls and reserve journal capacity. The same authorization,
+// deadline, recovery and acknowledgement rules apply as for Poll.
+func (m Monitor) Reconcile(ctx context.Context, current Head, proof *PackageEvidence) (Observation, error) {
+	return m.poll(ctx, current, proof, true)
+}
+
+func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence, scheduled bool) (Observation, error) {
 	st := m.state
 	if st == nil {
 		return Observation{}, ErrMonitor
@@ -176,6 +226,9 @@ func (m Monitor) Poll(ctx context.Context, current Head, proof *PackageEvidence)
 		return st.publish(out, start.wall, ErrStale)
 	}
 	st.last = start
+	// Even if the directory is already detached, preserve pending
+	// loss signals from the bounded queue without reading any files.
+	detached := st.binding != nil && st.binding.check() != nil
 	if st.watch != nil {
 		h, err := st.watch.drain()
 		if err != nil {
@@ -184,8 +237,11 @@ func (m Monitor) Poll(ctx context.Context, current Head, proof *PackageEvidence)
 		out.Hints = h
 	}
 	out.ScanOnly = st.watch == nil
+	if detached || st.binding != nil && st.binding.check() != nil {
+		return st.lostLocation(out, start.wall)
+	}
 	out.Stale = st.due.wall.IsZero() || start.late(st.due)
-	if !st.retry && !start.reached(st.due) && !out.Hints.Dirty && !out.Hints.Invalidated && !out.Hints.Overflow {
+	if !scheduled && !st.retry && !start.reached(st.due) && !out.Hints.Dirty && !out.Hints.Invalidated && !out.Hints.Overflow {
 		return out, nil
 	}
 	if out.Hints.Invalidated || out.Hints.Overflow {
@@ -205,8 +261,14 @@ func (m Monitor) Poll(ctx context.Context, current Head, proof *PackageEvidence)
 	out.Scanned = true
 	out.Started = start.wall
 	_, files, err := captureSelection(ctx, st.root, st.scope.Paths, st.scope.Root, readCapture, true)
+	// Include the final lookup in the scan budget, even on capture
+	// failure. Do not retain file rows or attribution before it succeeds.
+	detached = st.binding != nil && st.binding.check() != nil
 	finish := scanInstant(st.now())
 	out.Finished = finish.wall
+	if detached {
+		return st.lostLocation(out, out.Finished)
+	}
 	deadline := scanInstant(start.raw.Add(ScanInterval))
 	if finish.reversed(start) || finish.reached(deadline) {
 		st.failed = finish.reversed(start)
