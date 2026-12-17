@@ -102,6 +102,10 @@ These checks last only for the reader lifetime. An independently current
 authorization source and durable replay history remain necessary on restart
 and after restoration.
 
+The [fleet triage reader](FLEET_TRIAGE.md) checks the entire latest
+nonempty batch in selection order before and after projection. A reporting
+gap stays visible and cannot renew a collector's lifetime.
+
 ## Resource limits and evidence
 
 | Resource | Bound per reader |

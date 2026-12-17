@@ -8,6 +8,9 @@ bounded page of [v5 events](EVENT_ENVELOPE.md) from one independently authorized
 The [private alert investigation](ALERT_INVESTIGATION.md) rechecks one
 authorized page before and after replaying a selected policy evaluation.
 
+[Historical fleet triage](FLEET_TRIAGE.md) adds an explicit grouping
+permission, an independent collector check and a bounded private display.
+
 ## Read boundary
 
 Before each lookup, resolve current permission for the principal, group, fields

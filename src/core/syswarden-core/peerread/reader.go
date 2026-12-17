@@ -155,14 +155,27 @@ func (r *Reader) Refresh(ctx context.Context) ([]Row, error) {
 // deadline. It never fetches a report or extends CurrentUntil. Stale, absent
 // and expired reports cannot establish current reachability.
 func (r *Reader) ReviewWindow(row Row, scopeSHA256 string, revision uint64) (assessedAt, validUntil time.Time, err error) {
-	return r.reviewWindow(row, nil, func(t Trust, _ peerKeys) bool {
+	return r.reviewWindow(func(batch []Row) bool {
+		return slices.Contains(batch, row)
+	}, func(t Trust, _ peerKeys) bool {
 		return scopeSHA256 == t.Scope.SHA256 && revision == t.Revision
 	})
 }
 
-// Check both rows against the same batch and one current authorization.
+// TriageWindow reauthorizes the entire latest nonempty refresh in selection
+// order for historical review. The exclusive deadline bounds disclosure only.
+// No report is fetched or made current, including cached or unavailable rows.
+func (r *Reader) TriageWindow(rows []Row, scope v5.RateReference, revision uint64) (at, until time.Time, err error) {
+	return r.reviewWindow(func(batch []Row) bool {
+		return slices.Equal(batch, rows)
+	}, func(t Trust, _ peerKeys) bool {
+		return scope == t.Scope && revision == t.Revision
+	})
+}
+
+// Check the requested rows against one batch and one current authorization.
 // Every row in a batch shares the same assessment stamp and review deadline.
-func (r *Reader) reviewWindow(row Row, other *Row, permits func(Trust, peerKeys) bool) (time.Time, time.Time, error) {
+func (r *Reader) reviewWindow(matches func([]Row) bool, permits func(Trust, peerKeys) bool) (time.Time, time.Time, error) {
 	if r == nil || r.current == nil {
 		return time.Time{}, time.Time{}, ErrConfig
 	}
@@ -170,8 +183,7 @@ func (r *Reader) reviewWindow(row Row, other *Row, permits func(Trust, peerKeys)
 		return time.Time{}, time.Time{}, ErrBusy
 	}
 	defer r.busy.Store(false)
-	if row.assessment == nil || !slices.Contains(r.review.rows, row) ||
-		(other != nil && (other.entry.Identity == row.entry.Identity || !slices.Contains(r.review.rows, *other))) {
+	if len(r.review.rows) == 0 || r.review.rows[0].assessment == nil || !matches(r.review.rows) {
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
 	previous := r.trust
@@ -181,7 +193,7 @@ func (r *Reader) reviewWindow(row Row, other *Row, permits func(Trust, peerKeys)
 		r.cache = nil
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
-	until := row.assessment.Add(MaxAge)
+	until := r.review.rows[0].assessment.Add(MaxAge)
 	if a.Trust.ValidUntil.Before(until) {
 		until = a.Trust.ValidUntil
 	}

@@ -6,6 +6,10 @@ from the current boundary. It reads no earlier history. This part of
 conventions of the [investigation view](RESPONSE_INVESTIGATION.md#read-the-terminal-view).
 It runs locally and offers no response or policy controls.
 
+The separate [historical fleet reader](FLEET_TRIAGE.md) can expand groups
+and switch between all layers and L4/L7 on an authorized page. These keys
+and page counts are specific to historical review.
+
 ## Read the display
 
 Check both source lines even when the table is empty. Each follower reports

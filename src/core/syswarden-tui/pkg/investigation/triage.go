@@ -1,0 +1,245 @@
+package investigation
+
+import (
+	"fmt"
+	"time"
+)
+
+// TriageView is a read-only historical page owned by one event loop. Start
+// with its zero value and discard the view on logout or a change of scope.
+type TriageView struct {
+	scope    string
+	revision uint64
+	assessed int64
+	last     time.Time
+	page     triagePage
+}
+
+type triagePage struct {
+	frame             triageFrame
+	groups, visible   []triageGroup
+	matches, stale    int
+	group, event      int
+	limited, expanded bool
+	hidden            string
+}
+
+// Invalidate drops disclosed data on revocation or disconnection. Session
+// ordering survives an invalid delivery, a clock rollback and expiry.
+func (v *TriageView) Invalidate() { v.page = triagePage{} }
+
+func (v *TriageView) advance(now time.Time) bool {
+	now = now.UTC()
+	if now.Unix() <= 0 || now.Unix() > triageLastSecond || now.Before(v.last) {
+		v.Invalidate()
+		return false
+	}
+	v.last = now
+	if now.Unix() >= v.page.frame.Until {
+		v.Invalidate()
+	}
+	return true
+}
+
+// Replace requires a fresh independent grant for the digest, scope, selection
+// and revision. A new selection may change the order or membership of a page.
+func (v *TriageView) Replace(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time) error {
+	if !v.advance(now) || v.scope != "" && v.scope != scope || revision <= v.revision {
+		v.Invalidate()
+		return ErrTriage
+	}
+	f, groups, err := decodeTriage(raw, expected, scope, selection, revision, now)
+	if err != nil || f.At < v.assessed {
+		v.Invalidate()
+		return ErrTriage
+	}
+	v.scope, v.revision, v.assessed = scope, revision, f.At
+	p := triagePage{frame: f, groups: groups, limited: v.page.limited, expanded: v.page.expanded}
+	p.filter(v.page.focus())
+	v.page = p
+	return nil
+}
+
+func (p *triagePage) focus() string {
+	if p.group < 0 || len(p.visible) == 0 {
+		return p.hidden
+	}
+	return p.visible[p.group].events[p.event].EventRef
+}
+
+// Selected returns the complete private event key only for a visible focus.
+// This key grants no access to the underlying record.
+func (v *TriageView) Selected(now time.Time) string {
+	if !v.advance(now) || v.page.hidden != "" {
+		return ""
+	}
+	return v.page.focus()
+}
+
+// Filter whole buckets only after validating every event. Keep a hidden key
+// just while it belongs to this page so toggling back can restore focus.
+func (p *triagePage) filter(key string) {
+	p.visible = p.visible[:0]
+	p.matches, p.stale = 0, 0
+	p.group, p.event, p.hidden = -1, 0, ""
+	for _, g := range p.groups {
+		layer := g.events[0].Layer
+		show := !p.limited || layer == "L4" || layer == "L7"
+		for i, e := range g.events {
+			if e.EventRef == key {
+				if show {
+					p.group, p.event = len(p.visible), i
+				} else {
+					p.hidden = key
+				}
+				break
+			}
+		}
+		if show {
+			p.visible = append(p.visible, g)
+			p.matches += len(g.events)
+			p.stale += g.stale
+		}
+	}
+	if p.group < 0 && p.hidden == "" {
+		// Never silently rebind an expanded event to its replacement.
+		p.expanded = false
+		if len(p.visible) > 0 {
+			p.group = 0
+		}
+	}
+}
+
+// Key handles navigation only. An explicit movement may replace a hidden
+// selection. Escape keeps the focused event when returning to the group list.
+func (v *TriageView) Key(key string, now time.Time) {
+	if !v.advance(now) || v.page.frame.Revision == 0 {
+		return
+	}
+	p := &v.page
+	switch key {
+	case "t":
+		p.limited = !p.limited
+		p.filter(p.focus())
+	case "enter":
+		if p.group >= 0 {
+			p.expanded = true
+		}
+	case "esc":
+		p.expanded = false
+	case "up", "k", "down", "j":
+		if len(p.visible) == 0 {
+			return
+		}
+		step := 1
+		if key == "up" || key == "k" {
+			step = -1
+		}
+		if p.expanded && p.group >= 0 {
+			p.event = max(0, min(p.event+step, len(p.visible[p.group].events)-1))
+			return
+		}
+		next := max(0, min(p.group+step, len(p.visible)-1))
+		if next != p.group {
+			p.group, p.event, p.hidden, p.expanded = next, 0, "", false
+		}
+	}
+}
+
+func triageWindow(selected, total, space int) (int, int) {
+	count := min(total, space)
+	first := max(0, min(selected-count/2, total-count))
+	return first, first + count
+}
+
+func (g triageGroup) receiptRange() string {
+	return "  First " + g.first.Format(time.RFC3339Nano) + "  Last " + g.last.Format(time.RFC3339Nano)
+}
+
+func (p *triagePage) groupLines(lines []string, width, height int) []string {
+	if p.hidden != "" {
+		lines = append(lines, "Selection hidden. Press t to restore or Up/Down to select a matching group.")
+	}
+	if len(p.visible) == 0 {
+		return append(lines, "No matching events on this page.")
+	}
+	header := "  #    Layer          Severity              Events Stale"
+	stride := 2
+	if width >= 120 {
+		header += " First                          Last"
+		stride = 1
+	}
+	lines = append(lines, header)
+	start, end := triageWindow(p.group, len(p.visible), (height-len(lines))/stride)
+	for i := start; i < end; i++ {
+		g := p.visible[i]
+		e := g.events[0]
+		mark := " "
+		if i == p.group {
+			mark = ">"
+		}
+		row := fmt.Sprintf("%s %4d %-14s %-21s %6d %5d", mark, i+1, e.Layer, e.Severity, len(g.events), g.stale)
+		if stride == 1 {
+			lines = append(lines, fmt.Sprintf("%s %-30s %s", row, g.first.Format(time.RFC3339Nano), g.last.Format(time.RFC3339Nano)))
+		} else {
+			lines = append(lines, row, g.receiptRange())
+		}
+	}
+	return lines
+}
+
+func (p *triagePage) eventLines(lines []string, height int) []string {
+	g := p.visible[p.group]
+	e := g.events[p.event]
+	lines = append(lines, fmt.Sprintf("Group %d | %s | %s | Events %d | Stale %d", p.group+1, e.Layer, e.Severity, len(g.events), g.stale),
+		g.receiptRange(), "  #    Received at                    Receipt")
+	start, end := triageWindow(p.event, len(g.events), height-len(lines))
+	for i := start; i < end; i++ {
+		mark := " "
+		if i == p.event {
+			mark = ">"
+		}
+		e := g.events[i]
+		lines = append(lines, fmt.Sprintf("%s %4d %-30s %s", mark, i+1, e.ReceivedAt, e.Receipt))
+	}
+	return lines
+}
+
+func (p *triagePage) header() []string {
+	f := p.frame
+	filter := "All layers"
+	if p.limited {
+		filter = "L4/L7 only"
+	}
+	return []string{
+		"SYSwarden | Fleet triage | READ ONLY | Historical | Current enforcement unknown",
+		fmt.Sprintf("Fleet %s | Peers %d | Gaps %d | %s", f.Group, f.Peers, f.Gaps, filter),
+		fmt.Sprintf("Events %d/%d | Groups %d/%d | Receipt times in UTC | Stale receipts %d", p.matches, len(f.Events), len(p.visible), len(p.groups), p.stale),
+		"Read " + time.Unix(f.At, 0).UTC().Format(time.RFC3339) + " | Expires " + time.Unix(f.Until, 0).UTC().Format(time.RFC3339),
+		"",
+	}
+}
+
+// Lines checks expiry even on resize. Row numbers are local to the visible
+// list. Keep the opaque event, bucket and selection digests off the screen.
+func (v *TriageView) Lines(width, height int, now time.Time) []string {
+	v.advance(now)
+	if width < 1 || height < 1 {
+		return nil
+	}
+	if width < 80 || height < 24 {
+		const prompt = "Resize to 80x24"
+		return []string{prompt[:min(width, len(prompt))]}
+	}
+	p := &v.page
+	if p.frame.Revision == 0 {
+		return []string{"SYSwarden | READ ONLY | Fleet triage unavailable"}
+	}
+	lines := p.header()
+	if p.expanded && p.group >= 0 {
+		lines = p.eventLines(lines, height-2)
+	} else {
+		lines = p.groupLines(lines, width, height-2)
+	}
+	return append(lines, "", "Up/Down or k/j Move   Enter Events   Esc Groups   t Toggle L4/L7")
+}

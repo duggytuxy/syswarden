@@ -81,6 +81,12 @@ func (v FleetStateView) Manifest() []byte           { return slices.Clone(v.mani
 // three inventories. Rebuild the selection for a new assessment instant.
 func (v FleetStateView) AssessedAt() time.Time { return v.binding.NodeState.Now }
 
+// InScope matches both the private reference and its digest. A caller
+// still needs the exact selection and a current grant for each disclosure.
+func (v FleetStateView) InScope(scope RateReference) bool {
+	return len(v.manifest) != 0 && v.binding.NodeState.Scope == scope
+}
+
 func (v FleetStateView) Reference(ref string) (RateReference, error) {
 	return fleetStateReference(v.manifest, ref)
 }

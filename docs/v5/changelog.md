@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [historical fleet triage](FLEET_TRIAGE.md) with one bounded page
+  format (#224), complete peer authorization (#233), grouped keyboard
+  navigation (#234), an expanded standalone reader and L4/L7 filter (#255)
+  and scoped visibility of missing reports (#315). The reader is available
+  from source. Live integration and release IVV remain open.
+
 - Added [offline integrity proofs](INTEGRITY_PROOF.md) for a signed
   journal window (#225) and its approved baseline (#226). Exercise
   replacement and missing files across restart (#227), retain the same
