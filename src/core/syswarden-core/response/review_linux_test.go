@@ -98,6 +98,11 @@ func newReview(t *testing.T, kind string, disclosure Disclosure, events ...Event
 			t.Fatal(err)
 		}
 	}
+	return signedReview(t, d, q, r, disclosure)
+}
+
+func signedReview(t *testing.T, d *os.File, q Request, r Receipt, disclosure Disclosure) reviewCase {
+	t.Helper()
 	e, err := r.Evidence(disclosure == RedactedOnly)
 	if err != nil {
 		t.Fatal(err)

@@ -99,6 +99,10 @@ The original journal and investigation encodings remain unchanged.
 
 ## Check the selected evidence
 
+For a plan bound to the original journal evaluation, use the
+[linked incident review](RESPONSE_INCIDENT.md#investigate-a-lost-acknowledgement)
+with a separate journal grant and the redacted capsule.
+
 1. Authorize a single viewer and attempt for the duration of the read.
    Supply `ReviewAccess` from independent records. Pin the approval, head and
    capsule separately. Select `RedactedOnly` or `WithCommitments` explicitly.

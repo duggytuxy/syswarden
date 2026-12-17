@@ -10,6 +10,10 @@ file mover or restore function. Existing integrations retain their own
 
 ## Reviewing a proposal
 
+For a proposal tied to one historical policy evaluation, follow the
+[incident binding procedure](RESPONSE_INCIDENT.md#prepare-a-proposal).
+The independent target review and approval still apply.
+
 `PreviewPlan` returns a copy of the exact plan, its SHA-256, the proposed
 change, preserved access, approval requirements and recovery instructions.
 Review the node and epoch, the control owner and target, the incident and

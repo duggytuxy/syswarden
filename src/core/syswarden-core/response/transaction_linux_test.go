@@ -16,7 +16,11 @@ const testStart int64 = 1800000000
 
 func attempt(t *testing.T, kind string) Request {
 	t.Helper()
-	plan := playbookFixture(kind, testStart)
+	return signedAttempt(t, playbookFixture(kind, testStart))
+}
+
+func signedAttempt(t *testing.T, plan Plan) Request {
+	t.Helper()
 	doc, sig, trust := signPlanFixture(t, plan)
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -29,7 +33,7 @@ func attempt(t *testing.T, kind string) Request {
 	}
 	return Request{doc, sig, trust, a, ed25519.Sign(priv, message),
 		Grant{a.ApproverID, a.ExecutorID, a.Generation, pub, testStart, testStart + 3600, true, false},
-		Inspection{a.PlanSHA256, plan.BeforeSHA256, plan.PreconditionsSHA256, plan.OwnershipSHA256, a.ExecutorID, testStart + 10, testStart + 1, true, kind != Quarantine}}
+		Inspection{a.PlanSHA256, plan.BeforeSHA256, plan.PreconditionsSHA256, plan.OwnershipSHA256, a.ExecutorID, testStart + 10, testStart + 1, true, plan.Kind != Quarantine}}
 }
 
 func privateDir(t *testing.T, path string) *os.File {

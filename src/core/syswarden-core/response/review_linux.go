@@ -52,38 +52,48 @@ func (a ReviewAccess) permits(at int64) bool {
 // one review lease. Supply the original inspection. Protect output and deliver
 // a separate digest pin. A match never authorizes an append or a host change.
 func ReviewEvidence(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte) ([]byte, error) {
+	p, err := reviewProof(directory, reader, selection, access, request, trust, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(p)
+}
+
+// An optional private replay runs only for an authenticated historical
+// proof and inside the same pair of peer authorization checks.
+func reviewProof(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte, replay func(Receipt) bool) (responseProof, error) {
 	if reader == nil || len(raw) == 0 || len(raw) > capsule.MaxBytes {
-		return nil, ErrProjection
+		return responseProof{}, ErrProjection
 	}
 	window := func() (time.Time, time.Time, error) {
 		return reader.ReviewWindow(selection.Peer, access.ScopeSHA256, access.PeerRevision)
 	}
 	start, _, err := window()
 	if err != nil || !access.permits(start.Unix()) || fingerprint(raw) != access.CapsuleSHA256 {
-		return nil, ErrProjection
+		return responseProof{}, ErrProjection
 	}
 	entry, ok := selection.Peer.Entry()
 	if !ok || entry.Identity != request.Trust.Expected.Identity || selection.History.Head() != access.HeadSHA256 {
-		return nil, ErrProjection
+		return responseProof{}, ErrProjection
 	}
 	receipt, err := RecoverReviewed(directory, request, access.ApprovalSHA256, access.HeadSHA256, start.Unix())
 	// Normalize only the append restriction on this local copy. Every stored
 	// field, including the observations, must match the independent replay.
 	selection.History.reviewOnly = true
 	if err != nil || receipt != selection.History {
-		return nil, ErrProjection
+		return responseProof{}, ErrProjection
 	}
 	report, err := verifyReview(receipt, request, trust, raw, access.Disclosure, start.Unix())
-	if err != nil {
-		return nil, ErrProjection
+	if err != nil || replay != nil && !replay(receipt) {
+		return responseProof{}, ErrProjection
 	}
 	// Disk and signature checks may outlive the reader's original grant.
 	end, limit, err := window()
 	until := min(access.ValidUntil, limit.Unix(), trust.Snapshot.NotAfter, trust.Snapshot.FreshUntil)
 	if err != nil || end.Before(start) || end.Unix() >= until {
-		return nil, ErrProjection
+		return responseProof{}, ErrProjection
 	}
-	return json.Marshal(projectProof(access, receipt, report, end.Unix(), until))
+	return projectProof(access, receipt, report, end.Unix(), until), nil
 }
 
 func verifyReview(r Receipt, q Request, trust capsule.Trust, raw []byte, disclosure Disclosure, at int64) (capsule.Report, error) {

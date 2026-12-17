@@ -8,9 +8,13 @@ import (
 
 // AlertExplanation describes one selected historical evaluation. Degraded
 // and MissingSources cover the whole window. The other counts are local to
-// the selected incident. No field proves execution or current protection.
+// the selected incident. EvaluatedAt is private and only available for a
+// bound decision. No field proves execution or current protection.
 type AlertExplanation struct {
+	// CheckpointAt is private metadata set only during response replay.
+	CheckpointAt                                                       string `json:"-"`
 	Observation                                                        Observation
+	EvaluatedAt                                                        string `json:"-"`
 	IncidentID, CheckpointSHA256                                       string
 	Verdict, DecisionSeverity                                          v5.Field
 	Bound, Degraded                                                    bool
@@ -80,6 +84,7 @@ func ReviewAlert(in Input, pin EvaluationPin) (AlertExplanation, error) {
 	if !present || err != nil {
 		return AlertExplanation{}, ErrInvalidRecord
 	}
+	out.EvaluatedAt = decision.EvaluatedAt
 	out.Verdict, out.DecisionSeverity = decision.Verdict, decision.Severity
 	return out, nil
 }

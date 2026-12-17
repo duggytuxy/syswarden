@@ -23,6 +23,7 @@ func TestReviewAlertSelectsExactEvaluation(t *testing.T) {
 	// A second decision about this event disagrees with the selected one.
 	alternative, d2 := pin, d
 	d2.DecisionID, d2.Verdict.Value, d2.Severity.Value = "decision.alternative", "allow", "low"
+	d2.EvaluatedAt = "2026-01-01T00:01:00Z"
 	doc, ref := evaluationRecord(t, d2)
 	alternative.Decision = ref
 	in.Records = append(in.Records, doc, doc)
@@ -52,7 +53,7 @@ func TestReviewAlertSelectsExactEvaluation(t *testing.T) {
 		Observation: Observation{Format: event.Provenance.Format, Ref: pin.Event, Sequence: "2",
 			SourceID: event.Provenance.SourceID, ClockQuality: event.ClockQuality, ReceivedAt: event.ReceivedAt,
 			ObservedAt: event.ObservedAt, Code: event.ObservationCode},
-		IncidentID: id, CheckpointSHA256: in.Segment.Expected.PreviousSHA256,
+		IncidentID: id, CheckpointSHA256: in.Segment.Expected.PreviousSHA256, EvaluatedAt: d.EvaluatedAt,
 		Verdict: d.Verdict, DecisionSeverity: d.Severity, Bound: true, Degraded: true,
 		Evaluations: 3, Unbound: 1, MissingSources: 1, MissingClaims: 1, Contradicting: 2,
 	}
@@ -61,7 +62,7 @@ func TestReviewAlertSelectsExactEvaluation(t *testing.T) {
 			t.Fatal("wrong selected decision, event position or incident counts", err)
 		}
 		second := want
-		second.Verdict, second.DecisionSeverity = d2.Verdict, d2.Severity
+		second.EvaluatedAt, second.Verdict, second.DecisionSeverity = d2.EvaluatedAt, d2.Verdict, d2.Severity
 		if got, err := ReviewAlert(in, alternative); err != nil || got != second {
 			t.Fatal("another evaluation changed the selected classification", err)
 		}
@@ -90,7 +91,7 @@ func TestReviewAlertUnboundClassification(t *testing.T) {
 			in.Evaluations = append(in.Evaluations, pin)
 			got, err := ReviewAlert(in, pin)
 			want := v5.Field{State: state}
-			if err != nil || got.Bound || !got.Degraded || got.Verdict != want || got.DecisionSeverity != want ||
+			if err != nil || got.Bound || got.EvaluatedAt != "" || !got.Degraded || got.Verdict != want || got.DecisionSeverity != want ||
 				got.Evaluations != 2 || got.Unbound != 1 {
 				t.Fatal("unbound selection inherited a classification or lost its availability", err)
 			}
