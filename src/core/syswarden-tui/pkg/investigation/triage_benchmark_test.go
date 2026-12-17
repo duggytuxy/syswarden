@@ -12,8 +12,19 @@ import (
 // Measure locally cached navigation only. Keep at most 4,000 durations
 // per case even for longer benchmark runs.
 func BenchmarkTriageNavigation(b *testing.B) {
+	benchmarkTriageNavigation(b, false)
+}
+
+func BenchmarkTriageCoverageNavigation(b *testing.B) {
+	benchmarkTriageNavigation(b, true)
+}
+
+func benchmarkTriageNavigation(b *testing.B, coverage bool) {
 	for _, shape := range []string{"separate", "grouped"} {
 		f := keyboardTriage()
+		if coverage {
+			setFullCoverage(&f)
+		}
 		e := f.Events[0]
 		f.Events = nil
 		for i := 1; i <= triageMaxEvents; i++ {
@@ -35,7 +46,11 @@ func BenchmarkTriageNavigation(b *testing.B) {
 		for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 60}} {
 			b.Run(fmt.Sprintf("%s/%dx%d", shape, size[0], size[1]), func(b *testing.B) {
 				var v TriageView
-				if err := v.Replace(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, now); err != nil {
+				replace := v.Replace
+				if coverage {
+					replace = v.ReplaceCoverage
+				}
+				if err := replace(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, now); err != nil {
 					b.Fatal(err)
 				}
 				keys := []string{"down", "enter", "down", "up", "esc", "t", "down", "t"}

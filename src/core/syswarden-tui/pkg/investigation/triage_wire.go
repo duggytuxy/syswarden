@@ -11,6 +11,8 @@ import (
 )
 
 const (
+	triageSchemaV1   = "syswarden.fleet-triage.v1"
+	triageSchemaV2   = "syswarden.fleet-triage.v2"
 	triageMaxBytes   = 512 << 10
 	triageMaxEvents  = 1024
 	triageLastSecond = 253402300799
@@ -27,6 +29,63 @@ type triageFrame struct {
 	Group                    string
 	Peers, Gaps              int
 	Events                   triageEvents
+	Coverage                 *triageCoverage `json:",omitempty"`
+}
+
+type triageCoverage struct {
+	Missing, NotRequested, Deferred                       int
+	Logs, Audit, Notifications, Reconciliation, Filtering triageSourceCounts
+}
+
+type triageSourceCounts struct {
+	Observed, Degraded, Unavailable, Unknown int
+}
+
+type triageSourceRow struct {
+	name   string
+	counts triageSourceCounts
+}
+
+func (c *triageCoverage) sources() [5]triageSourceRow {
+	return [5]triageSourceRow{
+		{"Logs", c.Logs},
+		{"Audit", c.Audit},
+		{"Notifications", c.Notifications},
+		{"Reconciliation", c.Reconciliation},
+		{"Filtering", c.Filtering},
+	}
+}
+
+// Subtract each bounded count so untrusted integers cannot wrap a sum.
+func triagePartition(total int, counts ...int) bool {
+	for _, n := range counts {
+		if n < 0 || n > total {
+			return false
+		}
+		total -= n
+	}
+	return total == 0
+}
+
+func (f triageFrame) validSchema(schema string) bool {
+	if f.Schema != schema {
+		return false
+	}
+	c := f.Coverage
+	if schema == triageSchemaV1 {
+		return c == nil
+	}
+	if schema != triageSchemaV2 || c == nil || c.Missing < f.Gaps ||
+		!triagePartition(f.Peers, c.Missing, c.NotRequested, c.Deferred) {
+		return false
+	}
+	for _, row := range c.sources() {
+		s := row.counts
+		if !triagePartition(f.Peers-c.Missing, s.Observed, s.Degraded, s.Unavailable, s.Unknown) {
+			return false
+		}
+	}
+	return true
 }
 
 type triageEvent struct {
@@ -136,14 +195,14 @@ func groupTriage(f triageFrame) ([]triageGroup, error) {
 
 // decodeTriage requires independent authorization of the exact delivery.
 // The caller also enforces session scope and ordering across deliveries.
-func decodeTriage(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time) (triageFrame, []triageGroup, error) {
+func decodeTriage(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, schema string) (triageFrame, []triageGroup, error) {
 	var f triageFrame
 	if len(raw) == 0 || len(raw) > triageMaxBytes || expected == [32]byte{} || sha256.Sum256(raw) != expected ||
 		!triageDigest(scope) || !triageDigest(selection) || revision == 0 || json.Unmarshal(raw, &f) != nil ||
-		f.Schema != "syswarden.fleet-triage.v1" || f.Scope != scope || f.Selection != selection || f.Revision != revision ||
+		f.Scope != scope || f.Selection != selection || f.Revision != revision ||
 		f.At <= 0 || f.At > now.Unix() || now.Unix() >= f.Until || f.Until > triageLastSecond || f.Until-f.At > 90 ||
 		!slices.Contains([]string{"all", "external", "internal", "needs_classification"}, f.Group) ||
-		f.Peers < 1 || f.Peers > 512 || f.Gaps < 0 || f.Gaps > f.Peers || f.Events == nil {
+		f.Peers < 1 || f.Peers > 512 || f.Gaps < 0 || f.Gaps > f.Peers || f.Events == nil || !f.validSchema(schema) {
 		return triageFrame{}, nil, ErrTriage
 	}
 	canonical, err := json.Marshal(f)

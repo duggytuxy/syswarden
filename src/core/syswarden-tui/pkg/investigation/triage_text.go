@@ -10,8 +10,18 @@ import (
 // Group and event ordinals refer to this rendering only. Opaque keys do not
 // leave the process. Reauthorize the exact frame before each delivery.
 func TriageText(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, limited bool) (string, error) {
+	return triageText(raw, expected, scope, selection, revision, now, limited, triageSchemaV1)
+}
+
+// CoverageTriageText renders an expanded v2 page. Its historical coverage
+// counts remain visible even when no events match the L4/L7 filter.
+func CoverageTriageText(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, limited bool) (string, error) {
+	return triageText(raw, expected, scope, selection, revision, now, limited, triageSchemaV2)
+}
+
+func triageText(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, limited bool, schema string) (string, error) {
 	var v TriageView
-	if err := v.Replace(raw, expected, scope, selection, revision, now); err != nil {
+	if err := v.replace(raw, expected, scope, selection, revision, now, schema); err != nil {
 		return "", err
 	}
 	if limited {

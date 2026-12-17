@@ -96,7 +96,16 @@ func destination(out *os.File) (syscall.Stat_t, bool) {
 }
 
 func (v viewer) run(args []string, out *os.File) bool {
-	if len(args) < 1 || len(args) > 2 || args[0] != "--trusted-fd=3" || len(args) == 2 && args[1] != "--l4-l7" {
+	if len(args) == 0 || args[0] != "--trusted-fd=3" {
+		return false
+	}
+	args = args[1:]
+	schema, render := "syswarden.triage-grant.v1", investigation.TriageText
+	if len(args) > 0 && args[0] == "--coverage" {
+		schema, render = "syswarden.triage-grant.v2", investigation.CoverageTriageText
+		args = args[1:]
+	}
+	if len(args) > 1 || len(args) == 1 && args[0] != "--l4-l7" {
 		return false
 	}
 	page, ok := inspect(v.page, 512<<10)
@@ -113,7 +122,7 @@ func (v viewer) run(args []string, out *os.File) bool {
 	}
 	raw, authority := read(v.page, page.Size), read(v.trust, trust.Size)
 	var g grant
-	if raw == nil || json.Unmarshal(authority, &g) != nil || g.Schema != "syswarden.triage-grant.v1" {
+	if raw == nil || json.Unmarshal(authority, &g) != nil || g.Schema != schema {
 		return false
 	}
 	encoded, err := json.Marshal(g)
@@ -125,7 +134,7 @@ func (v viewer) run(args []string, out *os.File) bool {
 		return false
 	}
 	start := v.now().UTC()
-	text, err := investigation.TriageText(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start, len(args) == 2)
+	text, err := render(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start, len(args) == 1)
 	if err != nil {
 		return false
 	}

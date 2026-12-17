@@ -73,6 +73,10 @@ and forwarding separately. A missing observation marks both as unknown.
 An expired observation marks both as stale. Neither state exposes prior
 layer details. This projection supplies no evidence of an individual drop.
 
+The separate [v2 triage grant](FLEET_COVERAGE.md#supply-an-authorized-assessment)
+covers historical source counts. An ordinary page grant cannot disclose
+those counts.
+
 ## Verification and limits
 
 [Component tests](../../src/core/syswarden-core/alertview/projection_test.go)

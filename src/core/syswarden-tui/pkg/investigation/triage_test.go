@@ -174,7 +174,7 @@ func TestTriageRejectsMalformedPages(t *testing.T) {
 			now := time.Unix(f.At+1, 0)
 			change(&f)
 			raw := triageBytes(t, f)
-			if _, _, err := decodeTriage(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, now); err != ErrTriage {
+			if _, _, err := decodeTriage(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, now, triageSchemaV1); err != ErrTriage {
 				t.Fatal("malformed page accepted")
 			}
 		})

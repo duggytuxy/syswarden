@@ -31,20 +31,9 @@ type triageCase struct {
 	inputs []Input
 }
 
-// Sign only the first member's collector statement. The second member has
-// no report and must remain visible in the denominator even without events.
-func (c *triageCase) collector(t *testing.T) peerread.Report {
+func (c *triageCase) collector(t *testing.T, key *ecdsa.PrivateKey, index int, reachable bool) peerread.Report {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.auth.Trust.CollectorKey = [91]byte(der)
-	p := &c.auth.Peers[0]
+	p := &c.auth.Peers[index]
 	p.Sequence, p.IssuedAt = 1, c.now
 	stamp := v5.Field{State: v5.Present, Value: c.now.Format(time.RFC3339Nano)}
 	missing := v5.Field{State: v5.Missing}
@@ -53,6 +42,13 @@ func (c *triageCase) collector(t *testing.T) peerread.Report {
 		Reachability: "reachable", LastSuccessfulContact: stamp, ObservedAt: stamp,
 		ClockQuality: v5.Field{State: v5.Present, Value: "synchronized"}, AgentVersion: missing,
 		PolicyRef: missing, ControlRef: missing, IntegrationRef: missing}
+	if index != 0 {
+		s.SnapshotID = "report." + p.Member.Identity.NodeID
+	}
+	if !reachable {
+		s.Reachability = "unreachable"
+		s.LastSuccessfulContact, s.ObservedAt, s.ClockQuality = missing, missing, missing
+	}
 	doc, err := v5.EncodeNodeSnapshot(s)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +73,14 @@ func (c *triageCase) collector(t *testing.T) peerread.Report {
 	return peerread.Report{Document: doc, Signature: sig}
 }
 
+// By default sign only the first member's collector statement. Keep all
+// other members in the denominator even without events or reports.
 func (c *triageCase) enroll(t *testing.T, ids ...v5.NodeIdentity) {
+	t.Helper()
+	c.enrollReports(t, ids, true)
+}
+
+func (c *triageCase) enrollReports(t *testing.T, ids []v5.NodeIdentity, reachable ...bool) {
 	t.Helper()
 	ref := func(s string) v5.RateReference { return v5.RateReference{Ref: s, SHA256: strings.Repeat("a", 64)} }
 	g := v5.NodeRegistryGeneration{Schema: v5.NodeRegistryGenerationSchema, GenerationID: "generation", AuthorityID: "registry", LineageID: "lineage", Policy: ref("policy"), ClientTrust: ref("bundle"), Administration: ref("admin")}
@@ -104,10 +107,23 @@ func (c *triageCase) enroll(t *testing.T, ids ...v5.NodeIdentity) {
 	for _, id := range ids {
 		c.auth.Peers = append(c.auth.Peers, peerread.Peer{Member: v5.NodeStateInventoryMember{Identity: id}})
 	}
-	report := c.collector(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.auth.Trust.CollectorKey = [91]byte(der)
+	reports := make(map[v5.NodeIdentity]peerread.Report)
+	for i, ok := range reachable {
+		reports[ids[i]] = c.collector(t, key, i, ok)
+	}
 	c.reader, err = peerread.New(func() (peerread.Authorization, error) { return c.auth, nil }, func() time.Time { return c.now },
 		func(_ context.Context, id v5.NodeIdentity) (peerread.Report, error) {
-			if id != ids[0] {
+			report, ok := reports[id]
+			if !ok {
 				return peerread.Report{}, peerread.ErrDisconnected
 			}
 			return report, nil

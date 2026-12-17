@@ -64,6 +64,11 @@ number of streams, retained batches and inspection frequency.
   Closing clears pending samples, accounts for discards and freezes counters.
   A closed stream cannot provide current coverage.
 
+The optional [fleet coverage page](FLEET_COVERAGE.md) can summarize
+authorized assessments without running the diagnostic on a viewer read.
+A missing assessment contributes to the missing peer count. It cannot
+establish an observed native state or an enabled optional sensor.
+
 ## Measurements and limits
 
 One native Linux AMD64 development run used Go 1.26.12, two Go workers

@@ -48,8 +48,8 @@ func triageField(s string, check func(string) bool) bool {
 	return check(s) || (Field{State: s}).validate(check)
 }
 
-func (t Triage) valid() bool {
-	if t.Schema != TriageSchema || !triageDigest(t.Scope) || !triageDigest(t.Selection) ||
+func (t Triage) valid(schema string) bool {
+	if t.Schema != schema || !triageDigest(t.Scope) || !triageDigest(t.Selection) ||
 		t.Revision == 0 || t.At <= 0 || t.Until <= t.At || t.Until > 253402300799 ||
 		t.Until-t.At > TriageSeconds || !member("all", "external", "internal", "needs_classification")(t.Group) ||
 		t.Peers < 1 || t.Peers > MaxTriagePeers || t.Gaps < 0 || t.Gaps > t.Peers ||
@@ -82,9 +82,13 @@ func (t Triage) valid() bool {
 
 // EncodeTriage preserves event order and emits compact struct-order JSON.
 func EncodeTriage(t Triage) ([]byte, error) {
-	if !t.valid() {
+	if !t.valid(TriageSchema) {
 		return nil, ErrInvalidTriage
 	}
+	return marshalTriage(t)
+}
+
+func marshalTriage(t any) ([]byte, error) {
 	raw, err := json.Marshal(t)
 	if err != nil || len(raw) > MaxTriageBytes {
 		return nil, ErrInvalidTriage
@@ -95,30 +99,40 @@ func EncodeTriage(t Triage) ([]byte, error) {
 // DecodeTriage accepts only exact canonical bytes. The caller must independently
 // authenticate the source, authorize the selection and check freshness.
 func DecodeTriage(raw []byte) (Triage, error) {
+	doc, err := parseTriage(raw, TriageSchema)
+	if err != nil {
+		return Triage{}, err
+	}
+	canonical, err := EncodeTriage(doc.Triage)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		return Triage{}, ErrInvalidTriage
+	}
+	return doc.Triage, nil
+}
+
+// Both versions share the same bounds. Each decoder must compare the original
+// bytes against its own canonical encoding to reject missing or extra fields.
+func parseTriage(raw []byte, schema string) (CoverageTriage, error) {
 	// Keep the array raw until we can enforce its count while decoding.
 	var doc struct {
-		Triage
+		CoverageTriage
 		Events json.RawMessage
 	}
-	if len(raw) == 0 || len(raw) > MaxTriageBytes || json.Unmarshal(raw, &doc) != nil {
-		return Triage{}, ErrInvalidTriage
+	if len(raw) == 0 || len(raw) > MaxTriageBytes || json.Unmarshal(raw, &doc) != nil || doc.Schema != schema {
+		return CoverageTriage{}, ErrInvalidTriage
 	}
 	d := json.NewDecoder(bytes.NewReader(doc.Events))
 	if token, err := d.Token(); err != nil || token != json.Delim('[') {
-		return Triage{}, ErrInvalidTriage
+		return CoverageTriage{}, ErrInvalidTriage
 	}
-	t := doc.Triage
+	t := doc.CoverageTriage
 	t.Events = make([]TriageEvent, 0)
 	for d.More() {
 		var event TriageEvent
 		if len(t.Events) >= MaxTriageEvents || d.Decode(&event) != nil {
-			return Triage{}, ErrInvalidTriage
+			return CoverageTriage{}, ErrInvalidTriage
 		}
 		t.Events = append(t.Events, event)
-	}
-	canonical, err := EncodeTriage(t)
-	if err != nil || !bytes.Equal(raw, canonical) {
-		return Triage{}, ErrInvalidTriage
 	}
 	return t, nil
 }
