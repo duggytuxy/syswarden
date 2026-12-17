@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Linked [response history](RESPONSE_INCIDENT.md) to a signed journal
+  window (#225) and a selected evaluation (#228). Exercised interrupted
+  appends (#230), checked all three signed playbooks (#231) and added
+  private redacted evidence views (#232). Native execution and release
+  IVV remain open.
+
 - Added an [offline package mirror rehearsal](PACKAGE_ORIGIN_REHEARSAL.md)
   for the version transition (#221), same-identity upgrades (#235), source
   SBOM and catalog checks (#236), complete copy and restore (#266) and

@@ -22,8 +22,7 @@ func (p responseProof) valid(f frame, r row, at int64) bool {
 	if p.Schema != "syswarden.response-review.v1" || p.Scope != f.Scope || p.Revision != f.Revision ||
 		p.Cluster != r.Cluster || p.Node != r.Node || p.Epoch != r.Epoch || p.Incident != r.Incident ||
 		p.Action != r.Action || p.Attempt != r.Attempt || p.Head != r.Head || p.History != r.History ||
-		p.EffectUntil != r.EffectUntil || p.At < f.At || p.At > at || at-f.At >= maxAge ||
-		p.Until <= at || p.Until > p.At+maxAge || p.Until > lastSecond ||
+		p.EffectUntil != r.EffectUntil || !validEvidenceWindow(f, p.At, p.Until, at) ||
 		p.ApprovalUntil <= 0 || p.ApprovalUntil > lastSecond {
 		return false
 	}
@@ -64,8 +63,19 @@ func (p responseProof) valid(f frame, r row, at int64) bool {
 	}
 }
 
+func validEvidenceWindow(f frame, issued, until, at int64) bool {
+	return issued >= f.At && issued <= at && at-f.At < maxAge &&
+		until > at && until <= issued+maxAge && until <= lastSecond
+}
+
+// Each delivery replaces the prior evidence, including on failure.
+func (v *View) evidenceUntil() int64 {
+	return max(v.proof.Until, v.response.Until)
+}
+
 func (v *View) clearEvidence() {
 	v.proof = responseProof{}
+	v.response = responseFrame{}
 	v.showEvidence = false
 }
 
@@ -73,21 +83,32 @@ func (v *View) clearEvidence() {
 // Only an open detail can receive evidence. A failed read clears prior evidence
 // without granting access to a new selection or extending the frame lifetime.
 func (v *View) AttachEvidence(raw []byte, expected [32]byte, now time.Time) error {
+	var p responseProof
+	if err := v.decodeEvidence(raw, expected, now, &p); err != nil {
+		return err
+	}
+	v.proof = p
+	return nil
+}
+
+type evidenceAttachment interface {
+	valid(frame, row, int64) bool
+}
+
+func (v *View) decodeEvidence(raw []byte, expected [32]byte, now time.Time, p evidenceAttachment) error {
 	v.clearEvidence()
 	at := now.Unix()
 	v.advance(at)
 	f := v.snapshot
-	var p responseProof
-	if !v.detail || v.paused || f.Revision != v.revision || len(f.Rows) == 0 ||
+	if !v.detail || v.paused || f.Revision != v.revision || len(f.Rows) == 0 || f.Rows[v.index].History == "" ||
 		len(raw) == 0 || len(raw) > 2048 || expected == [32]byte{} || sha256.Sum256(raw) != expected ||
-		json.Unmarshal(raw, &p) != nil || !p.valid(f, f.Rows[v.index], at) {
+		json.Unmarshal(raw, p) != nil || !p.valid(f, f.Rows[v.index], at) {
 		return ErrFrame
 	}
 	encoded, err := json.Marshal(p)
 	if err != nil || !bytes.Equal(encoded, raw) {
 		return ErrFrame
 	}
-	v.proof = p
 	return nil
 }
 

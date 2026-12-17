@@ -114,6 +114,7 @@ type View struct {
 	revision       uint64
 	last, assessed int64
 	proof          responseProof
+	response       responseFrame
 	showEvidence   bool
 	alert          alertFrame
 	showAlert      bool
@@ -222,7 +223,7 @@ func (v *View) Key(key string) {
 		v.clearAttachments()
 		v.detail = false
 	case "e":
-		if v.detail && v.proof.Until > 0 {
+		if v.detail && v.evidenceUntil() > 0 {
 			v.showAlert = false
 			v.showEvidence = !v.showEvidence
 		}
@@ -272,7 +273,7 @@ func (v *View) advance(at int64) {
 		v.clear()
 	}
 	v.last = max(at, v.last)
-	if v.proof.Until > 0 && (at >= v.proof.Until || at-v.snapshot.At >= maxAge) {
+	if until := v.evidenceUntil(); until > 0 && (at >= until || at-v.snapshot.At >= maxAge) {
 		v.clearEvidence()
 	}
 	if v.alert.Until > 0 && (at >= v.alert.Until || at-v.snapshot.At >= maxAge) {
@@ -336,6 +337,8 @@ func (v *View) Render(width, height int, now time.Time) string {
 		switch {
 		case v.showAlert:
 			lines = append(lines, v.alert.Lines...)
+		case v.showEvidence && v.response.Until > 0:
+			lines = append(lines, v.response.Lines...)
 		case v.showEvidence:
 			field("Incident: ", r.Incident)
 			lines = append(lines, v.proof.panel(at, v.snapshot.At)...)
@@ -368,7 +371,7 @@ func (v *View) Render(width, height int, now time.Time) string {
 	keys := "j/k Move   Enter Details   Esc Back   p Pause/resume"
 	if v.detail {
 		keys = "Esc Back   p Pause/resume"
-		if v.proof.Until > 0 {
+		if v.evidenceUntil() > 0 {
 			keys += "   e Toggle evidence"
 		}
 		if v.alert.Until > 0 {

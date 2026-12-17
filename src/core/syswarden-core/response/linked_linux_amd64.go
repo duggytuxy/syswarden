@@ -1,0 +1,163 @@
+package response
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"syswarden-core/capsule"
+	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/incident"
+	"syswarden-core/peerread"
+)
+
+// IncidentPins are resolved independently of the submitted plan. Change
+// the incident pin on any revision, even if the visible verdict is unchanged.
+// The resolver must check current authority, revocation and object ownership.
+type IncidentPins struct {
+	PlanSHA256, IncidentSHA256 string
+}
+
+// This profile relates a response to one historical policy evaluation. It
+// never derives the target or permission to respond from the verdict.
+func (pin IncidentPins) match(q Request, basis incident.ResponseBasis) (incident.AlertExplanation, error) {
+	p := q.Trust.Expected
+	journalKey := basis.Trust.Source.Authority.PublicKey
+	if !nonzeroPin(pin.PlanSHA256) || pin.PlanSHA256 != q.Trust.PlanSHA256 ||
+		!nonzeroPin(pin.IncidentSHA256) || pin.IncidentSHA256 != p.IncidentSHA256 ||
+		basis.Trust.Source.Anchor.Cursor.Identity != p.Identity || basis.Selected.PolicySHA256 != p.PolicySHA256 ||
+		!acceptedKey(journalKey) || bytes.Equal(journalKey, q.Trust.PublicKey) || bytes.Equal(journalKey, q.Grant.PublicKey) {
+		return incident.AlertExplanation{}, ErrApproval
+	}
+	review, digest, err := basis.Replay()
+	if err != nil || digest != pin.IncidentSHA256 || review.IncidentID != p.IncidentID {
+		return incident.AlertExplanation{}, ErrApproval
+	}
+	// Do not infer order from an upstream sensor's observation clock. Refuse
+	// declared future receipts, evaluations or checkpoints. These timestamps
+	// do not independently establish a trusted publication time.
+	issued := time.Unix(p.IssuedAt, 0)
+	for _, stamp := range []string{review.Observation.ReceivedAt, review.EvaluatedAt, review.CheckpointAt} {
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || at.After(issued) {
+			return incident.AlertExplanation{}, ErrApproval
+		}
+	}
+	return review, nil
+}
+
+// BeginForIncident adds an authenticated journal precondition to Begin.
+// Under one exclusive lease, resolve current pins and time before and after
+// replay. An incomplete read or changed grant must not create an intent.
+// A successful receipt still records only a pending attempt.
+func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasis, current func() (IncidentPins, time.Time, error)) (Receipt, error) {
+	if current == nil {
+		return Receipt{}, ErrApproval
+	}
+	pins, start, err := current()
+	if err != nil {
+		return Receipt{}, ErrApproval
+	}
+	if _, err = q.authorize(start.Unix()); err != nil {
+		return Receipt{}, ErrApproval
+	}
+	if _, err = pins.match(q, basis); err != nil {
+		return Receipt{}, ErrApproval
+	}
+	latest, end, err := current()
+	if err != nil || latest != pins || end.UTC().Before(start.UTC()) {
+		return Receipt{}, ErrApproval
+	}
+	return Begin(directory, q, end.Unix())
+}
+
+// IncidentAccess is an additional disclosure grant. Only a redacted capsule
+// can be used. No existing response grant implies permission to open a journal.
+type IncidentAccess struct {
+	ReviewAccess
+	IncidentPins
+}
+
+// IncidentReview borrows authenticated, immutable inputs under a private
+// review lease. Neither this request nor its trust material is a wire format.
+type IncidentReview struct {
+	Directory *os.File               `json:"-"`
+	Reader    *peerread.Reader       `json:"-"`
+	Selection Selection              `json:"-"`
+	Request   Request                `json:"-"`
+	Trust     capsule.Trust          `json:"-"`
+	Capsule   []byte                 `json:"-"`
+	Basis     incident.ResponseBasis `json:"-"`
+}
+
+// IncidentFrame is a short-lived private display. Subject is a commitment
+// to the exact selected investigation row. Deliver its digest and the
+// authorized scope, subject and revision through an independent channel.
+type IncidentFrame struct {
+	Schema, Scope, Subject string
+	Revision               uint64
+	At, Until              int64
+	Lines                  []string
+}
+
+// Read checks the historical attempt, capsule and journal together.
+// The authority must revoke the grant on changes to any protected input.
+// Earlier proofs without the selected incident digest remain separate.
+func (r IncidentReview) Read(current func() (IncidentAccess, error)) ([]byte, error) {
+	if current == nil {
+		return nil, ErrProjection
+	}
+	a, err := current()
+	key := r.Basis.Trust.Source.Authority.PublicKey
+	if err != nil || a.Disclosure != RedactedOnly || bytes.Equal(key, r.Trust.Root) || bytes.Equal(key, r.Trust.Snapshot.Signer) {
+		return nil, ErrProjection
+	}
+	var alert incident.AlertExplanation
+	proof, err := reviewProof(r.Directory, r.Reader, r.Selection, a.ReviewAccess, r.Request, r.Trust, r.Capsule, func(receipt Receipt) bool {
+		if receipt.PlanDigest() != a.PlanSHA256 {
+			return false
+		}
+		explanation, err := a.IncidentPins.match(r.Request, r.Basis)
+		if err != nil {
+			return false
+		}
+		alert = explanation
+		last, err := current()
+		return err == nil && last == a
+	})
+	if err != nil || proof.Complete {
+		return nil, ErrProjection
+	}
+	return json.Marshal(incidentFrame(proof, alert))
+}
+
+func displayField(f v5.Field) string {
+	if f.State == v5.Present {
+		return f.Value
+	}
+	if f.Value == "" {
+		return f.State
+	}
+	return f.State + "/" + f.Value
+}
+
+func incidentFrame(p responseProof, a incident.AlertExplanation) IncidentFrame {
+	subject := fingerprint([]byte(strings.Join([]string{"syswarden.response-subject.v1", p.Scope, p.Cluster, p.Node, p.Epoch, p.Incident,
+		p.Action, p.Attempt, p.Head, p.History, strconv.FormatInt(p.EffectUntil, 10)}, "\x00")))
+	return IncidentFrame{Schema: "syswarden.response-incident.v1", Scope: p.Scope, Subject: subject, Revision: p.Revision, At: p.At, Until: p.Until,
+		Lines: []string{
+			"Journal sequence " + a.Observation.Sequence + " / Clock " + a.Observation.ClockQuality,
+			"Receipt UTC " + a.Observation.ReceivedAt,
+			"Evaluation UTC " + a.EvaluatedAt,
+			"Decision " + displayField(a.Verdict) + " / Severity " + displayField(a.DecisionSeverity),
+			fmt.Sprintf("Evaluations %d / Unbound %d / Missing claims %d", a.Evaluations, a.Unbound, a.MissingClaims),
+			fmt.Sprintf("Sources missing %d / Contradictions %d / Degraded %t", a.MissingSources, a.Contradicting, a.Degraded),
+			"Playbook " + p.Kind,
+			"History " + p.History + " / Observation " + p.Observation + " / Rollback " + p.Rollback,
+			"Redacted evidence / Completeness unknown / Current protection unverified",
+		}}
+}
