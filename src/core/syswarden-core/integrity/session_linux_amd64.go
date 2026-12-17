@@ -31,6 +31,8 @@ var (
 type Session struct{ state *sessionState }
 
 type sessionState struct {
+	binding   *rootBinding
+	stopped   bool
 	mu        sync.Mutex
 	authority Authority
 	head      Head
@@ -105,7 +107,13 @@ func (st *sessionState) observe(ctx context.Context, root *os.File) ([]File, err
 	if ctx == nil {
 		return nil, st.refuse("baseline_unavailable", ErrCaptureScope)
 	}
+	if err := st.checkLocation(); err != nil {
+		return nil, err
+	}
 	actual, files, err := capture(ctx, root, st.authority.Scope.Paths, st.authority.Scope.Root)
+	if lost := st.checkLocation(); lost != nil {
+		return nil, lost
+	}
 	if err != nil {
 		if errors.Is(err, ErrCaptureScope) {
 			return nil, st.refuse("baseline_ambiguous", err)
@@ -134,6 +142,9 @@ func (s Session) Propose(ctx context.Context, root *os.File, current Authority) 
 	defer st.mu.Unlock()
 	if st.failed {
 		return nil, ErrAudit
+	}
+	if st.stopped {
+		return nil, ErrCaptureChanged
 	}
 	if st.pending != nil || st.approved {
 		return nil, st.refuse("baseline_ambiguous", ErrPending)
@@ -181,12 +192,15 @@ func (s Session) Propose(ctx context.Context, root *os.File, current Authority) 
 	if _, err = DecodeStatement(doc); err != nil {
 		return nil, st.refuse("baseline_ambiguous", err)
 	}
+	if err = ctx.Err(); err != nil {
+		return nil, st.refuse("baseline_unavailable", err)
+	}
+	if err = st.checkLocation(); err != nil {
+		return nil, err
+	}
 	decision := st.now()
 	if decision.Before(start) || !decision.Before(end) || !decision.Before(deadline) {
 		return nil, st.refuse("baseline_expired", ErrExpired)
-	}
-	if err = ctx.Err(); err != nil {
-		return nil, st.refuse("baseline_unavailable", err)
 	}
 	if err = st.recordAt(decision, "baseline_proposed", sha256.Sum256(doc)); err != nil {
 		return nil, err
@@ -209,6 +223,9 @@ func (s Session) Approve(ctx context.Context, root *os.File, document, signature
 	defer st.mu.Unlock()
 	if st.failed {
 		return Head{}, ErrAudit
+	}
+	if st.stopped {
+		return Head{}, ErrCaptureChanged
 	}
 	if st.pending == nil || !bytes.Equal(st.pending, document) {
 		return Head{}, st.refuse("baseline_ambiguous", ErrPending)
@@ -234,6 +251,9 @@ func (s Session) Approve(ctx context.Context, root *os.File, document, signature
 	}
 	if err = ctx.Err(); err != nil {
 		return Head{}, st.refuse("baseline_unavailable", err)
+	}
+	if err = st.checkLocation(); err != nil {
+		return Head{}, err
 	}
 	decision := st.now()
 	if decision.Before(from) || !decision.Before(until) || !decision.Before(st.deadline) {

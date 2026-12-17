@@ -150,6 +150,14 @@ func publishedChangeFixture(t *testing.T, change func(string) error) reviewFixtu
 	if missing {
 		frames++
 	}
+	trust, entries := publishReviewSegment(t, log, start, cursor, limits, frames)
+	f.plan.Trust = trust
+	f.evidence = IntegrityEvidence{Approval: approved, Files: last.PrivateFiles()}
+	return f.selectReviewEvent(t, entries[3].Ref, entries[frames-1].Ref)
+}
+
+func publishReviewSegment(t *testing.T, log *journal.Segment, start, cursor v5.JournalCursor, limits journal.Limits, frames int) (v5.JournalExportContext, []journalEntry) {
+	t.Helper()
 	frozen, err := log.Freeze(cursor)
 	if err != nil {
 		t.Fatal(err)
@@ -180,19 +188,22 @@ func publishedChangeFixture(t *testing.T, change func(string) error) reviewFixtu
 	if err != nil || len(entries) != frames {
 		t.Fatal("invalid replay", err)
 	}
-	comparison := entries[frames-1].Ref
+	return v5.JournalExportContext{Source: signed.Context, ExpectedNext: pub.Next, MaxBytes: limits.MaxBytes, MaxFrames: limits.MaxFrames}, entries
+}
+
+func (f reviewFixture) selectReviewEvent(t *testing.T, from, comparison v5.IncidentRecordReference) reviewFixture {
+	t.Helper()
 	var in Input
 	for _, file := range []string{"incident-association.json", "incident-contradicted.json", "incident-unresolved.json"} {
 		claim, err := v5.DecodeIncidentRelation(bindingData(t, file))
 		if err != nil {
 			t.Fatal(err)
 		}
-		claim.From, claim.To = entries[3].Ref, comparison
+		claim.From, claim.To = from, comparison
 		addReplayClaim(t, &in, claim)
 	}
 	// Only this synthetic fixture derives trusted inputs from its own records.
-	f.plan = IntegrityPlan{Trust: v5.JournalExportContext{Source: signed.Context, ExpectedNext: pub.Next, MaxBytes: limits.MaxBytes, MaxFrames: limits.MaxFrames},
-		Event: comparison, BaselineSHA256: approved.Expected.RecordSHA256,
+	f.plan = IntegrityPlan{Trust: f.plan.Trust, Event: comparison, BaselineSHA256: f.evidence.Approval.Expected.RecordSHA256,
 		RequiredNativeSources: []string{"syswarden.integrity", "other.fixture"}, Expected: in.Expected}
 	pin, err := f.plan.SelectionSHA256()
 	if err != nil {
@@ -200,7 +211,7 @@ func publishedChangeFixture(t *testing.T, change func(string) error) reviewFixtu
 	}
 	now := time.Now().UTC()
 	f.access = IntegrityAccess{Authorized: true, SelectionSHA256: pin, Now: now, ValidUntil: now.Add(time.Minute)}
-	f.evidence = IntegrityEvidence{Approval: approved, Files: last.PrivateFiles(), Claims: in.Claims[:2:2]}
+	f.evidence.Claims = in.Claims[:2:2]
 	return f
 }
 

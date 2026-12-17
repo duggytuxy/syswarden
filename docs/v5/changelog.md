@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [directory location checks](INTEGRITY_LOCATION.md) for private
+  baseline approvals (#226) and file monitoring (#227). Preserve explicit
+  journal loss signals (#225) across incident replay (#228). Test local
+  substitution and an independent sibling file (#337). Installed validation
+  and release IVV remain open.
+
 - Linked [response history](RESPONSE_INCIDENT.md) to a signed journal
   window (#225) and a selected evaluation (#228). Exercised interrupted
   appends (#230), checked all three signed playbooks (#231) and added

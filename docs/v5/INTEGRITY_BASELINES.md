@@ -40,6 +40,11 @@ approve it.
 
 ## Create or replace a baseline
 
+When policy requires a specific directory entry, use the
+[location-bound session](INTEGRITY_LOCATION.md#choose-the-boundary).
+The descriptor-only procedure below identifies the directory independently
+of its current name.
+
 1. Bind [`NewSession`](../../src/core/syswarden-core/integrity/session_linux_amd64.go)
    to the approved scope, expected head and exclusive cursor of an open
    [journal segment](JOURNAL_STORAGE.md). A copied session shares the lock

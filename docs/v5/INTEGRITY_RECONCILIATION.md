@@ -17,6 +17,10 @@ approved state. A package name or an installation timestamp cannot explain it.
 
 ## Monitor contract
 
+For an enrolled name under a trusted parent, use the
+[location-bound monitor](INTEGRITY_LOCATION.md#handle-loss-of-coverage).
+Both modes reject a first scan earlier than the approved proposal.
+
 1. Recover both protected baseline heads, the signed record and its independent
    historical authority. Obtain a trusted root descriptor and exclusive use of
    a recovered [journal](JOURNAL_STORAGE.md) and its next cursor. Keep the
@@ -49,6 +53,14 @@ Either monotonic time or UTC can force the deadline. A late start records
 a gap even if the new scan succeeds. A scan consuming its whole interval
 is incomplete. Failed scans do not advance coverage. The next poll retries
 even without another hint.
+
+A trusted scheduler can call `Reconcile` for one complete scan before the
+deadline even without a hint. For example, reserve five seconds by targeting
+`NextScan.Add(-5 * time.Second)`. Set the margin from measured scheduler,
+storage and load behavior. A successful early scan schedules its next deadline
+from the actual start. A late start still reports a gap. Apply the same rate,
+capacity and authorization limits to both methods. No timer runs inside the
+monitor.
 
 The budget governs scan starts. Completion and journal synchronization
 also cost time. The caller must supervise scheduling delays, blocked I/O,
