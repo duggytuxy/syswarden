@@ -88,7 +88,10 @@ from protected release artifacts.
 Use the [private package inventory](PACKAGE_DELIVERY_REVIEW.md#private-snapshot)
 to compare each reviewed export with its approved tree and binary hashes.
 Keep the extraction evidence, including controls and headers, independently.
-The reader cannot recover omitted members from a partial export.
+The [archive comparison](PACKAGE_ARCHIVE_REVIEW.md) checks each inspected
+tree against the actual members, including DEB and APK hooks and the raw
+RPM main header. It rejects a partial export even if its digest was
+approved separately. A byte comparison cannot establish runtime behavior.
 
 ## Outbound traffic and acceptance
 

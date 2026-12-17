@@ -2175,6 +2175,10 @@ class ReleaseQualificationWorkflowTests(unittest.TestCase):
         )
         for test_file in (
             "scripts/ci/v5_delivery_review_test.py",
+            "scripts/ci/v5_archive_members_test.py",
+            "scripts/ci/v5_archive_review_test.py",
+            "scripts/ci/v5_archive_rpm_test.py",
+            "scripts/ci/v5_archive_tar_test.py",
             "scripts/ci/v5_origin_channel_test.py",
             "scripts/ci/v5_origin_files_test.py",
             "scripts/ci/v5_origin_review_test.py",

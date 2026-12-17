@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an offline [archive comparison](PACKAGE_ARCHIVE_REVIEW.md) for both
+  standard package identities (#235). Check the qualified inventory (#236),
+  inspected controls and data (#252) and all six delivery files (#266).
+  Document the separate command and refusal conditions (#267). Native
+  lifecycle tests and protected release IVV remain open.
+
 - Added [historical source coverage](FLEET_COVERAGE.md) with a separate
   v2 page (#224), visible native gaps and deferred eBPF status (#229).
   The terminal (#234) and standalone reader (#255) share counts under a
