@@ -165,7 +165,8 @@ def _capture(root, metadata, expected, *, inspect):
     return records
 
 
-def review_payload(directory: Path, expected_binaries: dict[str, str]) -> dict:
+def review_payload(directory: Path, expected_binaries: dict[str, str], *,
+                   catalog_sha256: str | None = None) -> dict:
     """Count regular files and nonempty control files and commit to every descendant.
 
     The private 0700 root is a container. Hash each relative UTF-8 path in
@@ -184,6 +185,11 @@ def review_payload(directory: Path, expected_binaries: dict[str, str]) -> dict:
             raise ValueError
         with _private_root(directory) as (root, metadata):
             records = _capture(root, metadata, expected, inspect=True)
+            if catalog_sha256 is not None:
+                catalog = records.get("opt/syswarden/signatures.json")
+                if (not catalog or not stat.S_ISREG(catalog[0]) or not catalog[1]
+                        or catalog[2] != catalog_sha256):
+                    raise ValueError
             if records != _capture(root, metadata, expected, inspect=False):
                 raise ValueError
     except (OSError, ValueError, TypeError, OverflowError):

@@ -1,0 +1,163 @@
+# Rehearse a v5 package download and restore offline
+
+Use this procedure on a private copy before considering a public cutover.
+It reads a reviewed delivery and a separate copy of the proposed download
+directory. It cannot change a channel, fetch a file, run a package hook,
+install software or approve a release. The URLs are proposals. Existing
+v4 clients still need their published assets.
+
+## What changes during an update
+
+A fresh installation selects `syswarden-base`. A standard v4 `syswarden`
+installation keeps `syswarden`. A later v5 update keeps whichever of
+the two standard packages is installed. The reader rejects an equal or
+older version. Reinstallation, a change of package identity, a historical
+optional profile and a downgrade need separate review. Check the installed
+version, architecture and identity independently before choosing the inputs.
+This preview cannot determine whether a native migration is supported.
+
+One comparison covers **twelve objects**, even when selecting only one.
+The set contains six Linux AMD64 packages, two detached Debian signatures,
+the ordered checksum file, the Ed25519 updater manifest and signature, and
+the source SPDX SBOM. A missing APK therefore blocks a Debian preview.
+The set is a download inventory. It excludes release evidence held under
+separate custody, including provenance and protected acceptance records.
+
+## Prepare independent inputs
+
+Use a trusted checkout of the reader, a trusted local Linux AMD64 account
+without elevated privileges, Git, Python 3 and the project Go toolchain.
+Keep all inputs under exclusive custody in separate, quiescent directories
+with trusted ancestors. Use absolute paths without links. Source history
+must be complete. Set the following shell variables from the review.
+
+| Variable | Independently verified input |
+| --- | --- |
+| `CANDIDATE_REPO` | Local source repository with the exact product commit |
+| `SOURCE_COMMIT` | Full lowercase 40-digit Git object ID for that product |
+| `RELEASE_TAG` | Exact candidate version such as `v5.00.0` |
+| `PRIVATE_SNAPSHOT` | [Original delivery snapshot](PACKAGE_DELIVERY_REVIEW.md#private-snapshot) including complete exports and controls |
+| `REVIEW_SUPPORT` | Private directory containing only the three files described below |
+| `BINDING_SHA256` | Approved digest of the exact bytes of `binding.json` |
+| `MIRROR` | Private copy of the proposed releases root |
+| `CHANNEL_SHA256` | Independently approved digest of one exact discovery record |
+| `CHECKPOINT`, `PREVIOUS_SHA256` | Separate last accepted discovery directory and approved digest |
+
+Do not obtain trusted digests from the mirror under review. A file hash
+cannot identify the signer. Authenticate the review, the last accepted
+sequence and the current clock independently. Stop on revocation, clock
+uncertainty, ambiguous identity or any failed check.
+
+The support directory uses mode 0700. Preserve the bytes of these files.
+
+* `binding.json` uses schema `syswarden-origin-binding/v1`. Its exact fields
+  are `schema`, `release`, `commit`, `plan_sha256`, `track_sha256`,
+  `sbom_sha256` and `originating_transition`. The three digests cover the
+  original `review.json`, `track.json` and SBOM respectively. The transition
+  object contains only `commit`, `prefix` and `previous_version`. Use lowercase
+  SHA-256 and a maximum binding size of 16 KiB.
+* `track.json` is the original independently reviewed
+  `syswarden-release-track/v1` classification, at most 16 KiB. Only the
+  intermediate validation track with both approval flags false is eligible.
+  The reader checks the actual transition, parent, version arithmetic,
+  commit subjects and up to 1,024 single-parent follow-ups. The full
+  version controller and protected IVV process remain separate.
+* `syswarden-sbom.spdx.json` is the exact source SBOM, at most 4 MiB.
+  The five reviewed Go application paths must agree with the committed
+  modules. The catalog in all six package exports must match the committed
+  `src/core/syswarden-core/signatures.json`.
+
+## Inspect the inventory
+
+Use Bash in the trusted checkout. This example selects a fresh Debian
+installation. Substitute `rpm` or `apk` for the other standard formats.
+The output includes the immutable selection and verification URLs.
+
+```bash
+umask 077
+review=(
+  --repository "${CANDIDATE_REPO:?}"
+  --directory "${PRIVATE_SNAPSHOT:?}"
+  --support "${REVIEW_SUPPORT:?}"
+  --binding-sha256 "${BINDING_SHA256:?}"
+  --release "${RELEASE_TAG:?}"
+  --commit "${SOURCE_COMMIT:?}"
+)
+selection=(--family deb --installation fresh)
+python3 -B scripts/ci/v5_origin_review.py inventory \
+  "${review[@]}" "${selection[@]}" || exit 1
+```
+
+For a standard v4.10.4 upgrade, replace the selection before running the
+inventory and comparison. The following example retains the full package.
+
+```bash
+selection=(--family deb --installation syswarden --installed-release v4.10.4)
+```
+
+The inventory digest covers only the sorted list of objects. Each contains
+`filename`, `size`, `sha256` and `url`. Use filename order and compact ASCII
+JSON with sorted object keys and no trailing newline. The selected family and
+installed identity never change this digest. A separate authority must
+review the inventory before issuing a discovery record.
+
+## Compare a copy
+
+The proposed `latest/channel.json` contains a single canonical
+[stable record](../../scripts/ci/v5_origin_channel.py). Its fields are
+`schema` (`syswarden-origin-channel/v1`), `channel` (`stable`), `release`,
+`commit`, `inventory_sha256`, `sequence`, `issued_at` and `expires_at`.
+Use the same compact sorted JSON encoding, at most 4 KiB, and whole UTC
+Unix seconds. The validity window is at most 24 hours with an exclusive
+end. Check freshness before and after the comparison.
+
+Keep one `channel.json` in each of `latest/` and the separate checkpoint
+directory. Keep all twelve objects under the exact version, for example
+`v5.00.0/`. These three directories must be private, mode 0700. The reader
+rejects extra entries, multiple links, symbolic links and unsafe file modes.
+It reads the proposed discovery file once. All object names come from the
+reviewed inventory. It never follows mirror-provided links or redirects.
+
+```bash
+python3 -B scripts/ci/v5_origin_review.py rehearse \
+  "${review[@]}" "${selection[@]}" \
+  --origin "${MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" || exit 1
+```
+
+Only for an independently approved initial sequence of 1, replace both
+previous-record arguments with `--first`. Never use this option to bypass
+a lost checkpoint. Exact replay requires a still-current record. Renewal
+requires the next sequence, later issuance and unchanged version contents.
+A higher version also requires a different commit and inventory.
+
+If a transfer stops, keep the previous version and checkpoint intact.
+Restore a separate copy from the reviewed backup, rerun the comparison
+and compare the inventory digest. Discard incomplete results. An outdated
+or unavailable record requires fresh independent authorization. The tool
+never writes the checkpoint. A restored download copy cannot authorize an
+installed package rollback.
+
+## Reproduce the checks
+
+```bash
+python3 -B -m unittest scripts/ci/v5_origin_channel_test.py \
+  scripts/ci/v5_origin_files_test.py scripts/ci/v5_origin_review_test.py
+```
+
+The [integration fixtures](../../scripts/ci/v5_origin_review_test.py)
+use synthetic package bytes, a real ephemeral updater signature and
+simulated native verification results. The reader compares earlier native
+signature records. It does not reauthenticate native signatures, verify
+attestations, serve HTTP, test native package-manager indices or validate
+a live repository. A matching copy is intermediate engineering evidence.
+
+## Remaining acceptance
+
+| Issue | Exercised here | Still required |
+| --- | --- | --- |
+| #221 | Single source lineage, version transition, no approval by preview | Reviewed release impact, LTS scope and protected IVV |
+| #235 | Identity retention across a generation and one patch, recovery of a copied inventory | Native migration, interruption, rollback, removal and reinstall |
+| #236 | Commit, classification, source SBOM, catalogs and authenticated updater inventory | Independent provenance, protected producer and signed release acceptance |
+| #266 | Single discovery read, monotonic checkpoint and complete local restore | Storage and routing approval, retention, caches, outages and live downloads |
+| #267 | Copyable offline procedures and immutable verification URLs | Full wiki and site inventory, native examples and coordinated publication |

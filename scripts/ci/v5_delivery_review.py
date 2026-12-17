@@ -130,7 +130,7 @@ def _check_assets(files, assets, records, native, manifest_pin):
     return files.record(assets / SIGNATURE, 256)["sha256"]
 
 
-def _check_payloads(files, directory, plan, records):
+def _check_payloads(files, directory, plan, records, catalog_sha256):
     names = {record["filename"] for record in records}
     files.directory(directory, set(), names)
     pins = gate.exact_keys(plan["payloads"], names, "reviewed payloads")
@@ -140,7 +140,9 @@ def _check_payloads(files, directory, plan, records):
         expected = gate.exact_keys(pins[name], {"archive_sha256", "tree_sha256", "executables"}, "payload binding")
         if _require_pin(expected["archive_sha256"]) != item["sha256"]:
             raise ValueError("payload was reviewed for another package")
-        observed = v5_package_payload.review_payload(directory / name, expected["executables"])
+        observed = v5_package_payload.review_payload(
+            directory / name, expected["executables"], catalog_sha256=catalog_sha256,
+        )
         if not observed["control_files"] or observed["tree_sha256"] != _require_pin(expected["tree_sha256"]):
             raise ValueError("missing package controls or changed payload")
         summaries.append(observed)
@@ -150,6 +152,15 @@ def _check_payloads(files, directory, plan, records):
 def review(repository: Path, directory: Path, *, release: str, commit: str,
            plan_sha256: str, family: str, installation: str) -> dict:
     """Read an immutable private snapshot under the caller's exclusive custody."""
+    result, _ = _review(repository, directory, release=release, commit=commit,
+                        plan_sha256=plan_sha256, family=family, installation=installation)
+    return result
+
+
+def _review(repository: Path, directory: Path, *, release: str, commit: str,
+            plan_sha256: str, family: str, installation: str,
+            catalog_sha256: str | None = None) -> tuple[dict, dict]:
+    """Return both the original report and exact asset pins from the same observation."""
     if family not in identity.FAMILIES or installation not in CHOICES:
         raise ValueError("unknown platform or installation identity")
     paths = v5_acceptance.package_paths(release)["packages"]
@@ -173,12 +184,14 @@ def review(repository: Path, directory: Path, *, release: str, commit: str,
     assets = directory / "assets"
     signature = _check_assets(files, assets, records, native, plan["manifest_sha256"])
     _check_updater(assets, roots, release)
-    trees = _check_payloads(files, directory / "payloads", plan, records)
+    trees = _check_payloads(files, directory / "payloads", plan, records, catalog_sha256)
     files.recheck()
     packages = [{**path, **record, "payload": tree}
                 for path, record, tree in zip(paths, records, trees, strict=True)]
     wanted = "syswarden-base" if installation == "fresh" else installation
     selected, = (p for p in packages if p["format"] == family and p["package"] == wanted)
+    inventory = {path.name: (record["size"], record["sha256"])
+                 for path, (_, _, record) in files.files.items() if path.parent == assets}
     return {
         "schema": "syswarden-package-delivery-result/v1", "release": release, "commit": commit,
         "review_sha256": plan_sha256, "manifest_sha256": plan["manifest_sha256"],
@@ -186,7 +199,7 @@ def review(repository: Path, directory: Path, *, release: str, commit: str,
         "packages": packages, "guidance": guidance, "updater_signature_verified": True,
         "native_signatures_rechecked": False, "preview_only": True, "publishing": False,
         "native_installation_acceptance": False, "release_acceptance": False,
-    }
+    }, inventory
 
 
 def main() -> int:
