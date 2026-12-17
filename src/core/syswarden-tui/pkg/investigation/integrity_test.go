@@ -9,30 +9,37 @@ import (
 )
 
 func TestIntegrityLinesGolden(t *testing.T) {
-	const dir = "../../../syswarden-core/incident/testdata/"
-	raw, err := os.ReadFile(dir + "integrity-review.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := os.ReadFile(dir + "integrity-review.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Pin the synthetic contract independently of the bytes being rendered.
-	seed, err := hex.DecodeString("5ac6ee6aea8510e2441bac85a56425d77ba8bf97eb18d1e1dde056023fc49d9f")
-	if err != nil || len(seed) != sha256.Size {
-		t.Fatal("invalid fixture digest")
-	}
-	pin := [sha256.Size]byte(seed)
-	got, err := IntegrityLines(raw, pin)
-	if err != nil || len(got) != 9 || strings.Join(got, "\n")+"\n" != string(want) {
-		t.Fatal("review differs from the shared core fixture")
-	}
-	pin[0] ^= 1
-	for _, wrong := range [][32]byte{{}, pin} {
-		if got, err := IntegrityLines(raw, wrong); err == nil || got != nil {
-			t.Fatal("review disclosed without the expected pin")
-		}
+	for _, tc := range []struct{ name, digest string }{
+		{"integrity-review", "5ac6ee6aea8510e2441bac85a56425d77ba8bf97eb18d1e1dde056023fc49d9f"},
+		{"integrity-missing", "7787a60bc8ea0d671cc54600c779588edd77bf3c11fe06bf93eb8537a9bd3883"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const dir = "../../../syswarden-core/incident/testdata/"
+			raw, err := os.ReadFile(dir + tc.name + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(dir + tc.name + ".txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Pin the synthetic contract independently of the bytes being rendered.
+			seed, err := hex.DecodeString(tc.digest)
+			if err != nil || len(seed) != sha256.Size {
+				t.Fatal("invalid fixture digest")
+			}
+			pin := [sha256.Size]byte(seed)
+			got, err := IntegrityLines(raw, pin)
+			if err != nil || len(got) != 9 || strings.Join(got, "\n")+"\n" != string(want) {
+				t.Fatal("review differs from the shared core fixture")
+			}
+			pin[0] ^= 1
+			for _, wrong := range [][32]byte{{}, pin} {
+				if got, err := IntegrityLines(raw, wrong); err == nil || got != nil {
+					t.Fatal("review disclosed without the expected pin")
+				}
+			}
+		})
 	}
 }
 

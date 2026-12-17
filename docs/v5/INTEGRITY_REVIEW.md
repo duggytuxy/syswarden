@@ -77,6 +77,10 @@ invalid text and alternate encodings. Do not display a prior result after
 a failed read. The [digest-only journal receipt](JOURNAL_EXPORT.md) remains
 a separate format.
 
+The [integrity proof](INTEGRITY_PROOF.md) binds this frame to the same
+locked journal read and an independently authorized input set. Its offline
+verifier reports authenticity and redaction without disclosing these lines.
+
 ## Reproduce the component checks
 
 Run from the repository root with the pinned Go toolchain on Linux AMD64.

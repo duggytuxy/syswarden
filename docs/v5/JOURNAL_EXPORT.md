@@ -63,6 +63,11 @@ timestamps, paths or caller-provided digest strings. The binding does not
 preserve an old authorization decision. A verifier must check the signer
 against independently supplied scope and validity limits again.
 
+For a private [integrity proof](INTEGRITY_PROOF.md), use `ReadBoundWindow`
+with authorization for the entire raw window. It returns owned bytes and
+the SHA-256 of the canonical receipt from that same locked read. A pending
+publication, invalid anchor, busy lock or failed close returns neither.
+
 ## Account for each attempt
 
 [`Segment.AppendAccounting`](../../src/core/syswarden-core/journal/append_accounting_linux.go)

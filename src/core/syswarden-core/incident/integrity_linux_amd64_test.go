@@ -23,6 +23,7 @@ type reviewFixture struct {
 	access   IntegrityAccess
 	plan     IntegrityPlan
 	evidence IntegrityEvidence
+	changes  []integrity.Change
 }
 
 func reviewDirectory(t *testing.T) *os.File {
@@ -86,6 +87,17 @@ func approvedFixture(t *testing.T, root *os.File, log *journal.Segment, start v5
 
 func publishedReviewFixture(t *testing.T) reviewFixture {
 	t.Helper()
+	f := publishedChangeFixture(t, func(filename string) error {
+		return os.WriteFile(filename, []byte("changed"), 0600)
+	})
+	if len(f.changes) != 1 || !f.changes[0].Content {
+		t.Fatal("missed offline change")
+	}
+	return f
+}
+
+func publishedChangeFixture(t *testing.T, change func(string) error) reviewFixture {
+	t.Helper()
 	f := reviewFixture{dir: reviewDirectory(t)}
 	root := reviewDirectory(t)
 	filename := filepath.Join(root.Name(), "private.conf")
@@ -110,30 +122,40 @@ func publishedReviewFixture(t *testing.T) reviewFixture {
 		if e := monitor.Close(); e != nil {
 			t.Fatal(e)
 		}
-		if err != nil || !obs.Complete || !obs.Stale || obs.ScanOnly {
+		if err != nil || !obs.Scanned || !obs.Complete || !obs.Stale {
 			t.Fatal("expected a complete first scan with a startup gap", err)
+		}
+		if obs.Head != approved.Expected || obs.Manager != "unknown" || obs.TransactionSHA256 != "" {
+			t.Fatal("scan changed the approval or inferred a package association")
 		}
 		cursor = obs.Cursor
 		return obs
 	}
 	first := scan()
-	if len(first.Changes) != 0 {
+	if first.ScanOnly || len(first.Changes) != 0 {
 		t.Fatal("initial comparison changed")
 	}
 	// Change the file while the monitor is closed. No notification is available.
-	if err = os.WriteFile(filename, []byte("changed"), 0600); err != nil {
+	if err := change(filename); err != nil {
 		t.Fatal(err)
 	}
 	last := scan()
-	if len(last.Changes) != 1 || !last.Changes[0].Content {
-		t.Fatal("missed offline change")
+	f.changes = last.Changes
+	// A missing inode prevents watch installation and adds a scan-only signal.
+	frames := 6
+	missing := len(last.Changes) == 1 && last.Changes[0].Missing
+	if last.ScanOnly != missing {
+		t.Fatal("unexpected watch status after restart")
+	}
+	if missing {
+		frames++
 	}
 	frozen, err := log.Freeze(cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	history, err := v5.ReadEventJournalSegment(frozen.Data, v5.JournalReadContext{Start: start, MaxBytes: limits.MaxBytes, MaxFrames: limits.MaxFrames}, cursor)
-	if err != nil || len(history.Records) != 6 {
+	if err != nil || len(history.Records) != frames {
 		t.Fatal("unexpected comparison history", err)
 	}
 	var payloads [][]byte
@@ -155,21 +177,22 @@ func publishedReviewFixture(t *testing.T) reviewFixture {
 		t.Fatal("unexpected published anchor")
 	}
 	entries, err := readSegment(signed, start.Identity)
-	if err != nil || len(entries) != 6 {
+	if err != nil || len(entries) != frames {
 		t.Fatal("invalid replay", err)
 	}
+	comparison := entries[frames-1].Ref
 	var in Input
 	for _, file := range []string{"incident-association.json", "incident-contradicted.json", "incident-unresolved.json"} {
 		claim, err := v5.DecodeIncidentRelation(bindingData(t, file))
 		if err != nil {
 			t.Fatal(err)
 		}
-		claim.From, claim.To = entries[3].Ref, entries[5].Ref
+		claim.From, claim.To = entries[3].Ref, comparison
 		addReplayClaim(t, &in, claim)
 	}
 	// Only this synthetic fixture derives trusted inputs from its own records.
 	f.plan = IntegrityPlan{Trust: v5.JournalExportContext{Source: signed.Context, ExpectedNext: pub.Next, MaxBytes: limits.MaxBytes, MaxFrames: limits.MaxFrames},
-		Event: entries[5].Ref, BaselineSHA256: approved.Expected.RecordSHA256,
+		Event: comparison, BaselineSHA256: approved.Expected.RecordSHA256,
 		RequiredNativeSources: []string{"syswarden.integrity", "other.fixture"}, Expected: in.Expected}
 	pin, err := f.plan.SelectionSHA256()
 	if err != nil {

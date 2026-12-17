@@ -28,6 +28,19 @@ func ReadPublishedWindow(directory *os.File, name string, trust contracts.Journa
 	return result.window, nil
 }
 
+// ReadBoundWindow returns the private window and the lowercase SHA-256 hex
+// digest of its canonical export receipt from one locked historical read.
+// The caller must authorize raw access and supply independent anchors and
+// signer policy as for ReadPublishedWindow. The digest binds the original
+// publication and cannot authenticate later edits to the returned slices.
+func ReadBoundWindow(directory *os.File, name string, trust contracts.JournalExportContext) (PublishedWindow, string, error) {
+	result, err := readPublished(directory, name, trust)
+	if err != nil {
+		return PublishedWindow{}, "", err
+	}
+	return result.window, result.receiptSHA256, nil
+}
+
 // ExportPublishedSegment produces a digest-only receipt under the directory
 // lock. The caller supplies independent historical anchors and signer policy.
 // Neither the segment nor its publication is modified or adopted as current.
@@ -39,11 +52,12 @@ func ExportPublishedSegment(directory *os.File, name string, trust contracts.Jou
 	return result.receipt, nil
 }
 
-// Both readers use the same authenticated scan and storage rechecks. Only
+// All readers use the same authenticated scan and storage rechecks. Only
 // the digest-only receipt may leave through ExportPublishedSegment.
 type verifiedPublication struct {
-	window  PublishedWindow
-	receipt []byte
+	window        PublishedWindow
+	receipt       []byte
+	receiptSHA256 string
 }
 
 func readPublished(directory *os.File, name string, trust contracts.JournalExportContext) (*verifiedPublication, error) {
@@ -111,7 +125,8 @@ func (s *Segment) exportPublication(trust contracts.JournalExportContext) (*veri
 		return nil, err
 	}
 	return &verifiedPublication{
-		window:  PublishedWindow{Data: data, Checkpoint: checkpoint, Signature: signature},
-		receipt: receipt,
+		window:        PublishedWindow{Data: data, Checkpoint: checkpoint, Signature: signature},
+		receipt:       receipt,
+		receiptSHA256: recoveryDigest(receipt),
 	}, nil
 }

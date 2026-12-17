@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [offline integrity proofs](INTEGRITY_PROOF.md) for a signed
+  journal window (#225) and its approved baseline (#226). Exercise
+  replacement and missing files across restart (#227), retain the same
+  private explanation in CLI and terminal examples (#228) and verify a
+  redacted statement independently (#232). The source verifier is not
+  installed. Production key provisioning and release IVV remain open.
 - Show [forwarding health](FORWARD_OBSERVATION.md) separately from input
   and ingress (#451). A second receipt preserves the original format
   (#224). The terminal model (#234), live alerts (#255) and authorized
