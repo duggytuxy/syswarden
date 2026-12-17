@@ -80,6 +80,12 @@ func (f *fixture) report(t *testing.T, i int, seq uint64, collected time.Time) {
 		ObservedAt:   v5.Field{State: v5.Present, Value: collected.Add(3 * time.Hour).UTC().Format(time.RFC3339Nano)},
 		ClockQuality: v5.Field{State: v5.Present, Value: "unsynchronized"}, AgentVersion: v5.Field{State: v5.Partial, Value: "version"},
 		PolicyRef: missing, ControlRef: missing, IntegrationRef: missing}
+	f.signSnapshot(t, i, s)
+}
+
+func (f *fixture) signSnapshot(t *testing.T, i int, s v5.NodeSnapshot) {
+	t.Helper()
+	p := &f.auth.Peers[i]
 	doc, err := v5.EncodeNodeSnapshot(s)
 	if err != nil {
 		t.Fatal(err)

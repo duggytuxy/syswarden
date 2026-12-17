@@ -1,0 +1,149 @@
+# Review historical alerts across a fleet
+
+A sensor can send several observations while a collector is unreachable.
+A file of alerts alone cannot tell an operator whether protection is working.
+This development reader for Linux AMD64 keeps the available observations,
+the coverage of collector reports and the limits of the selection visible.
+It has no response controls or network client.
+
+## Follow one observation
+
+The [synthetic page](../../src/core/syswarden-core/alertview/testdata/triage.json)
+contains two peers. One has a signed collector report and the other has no
+selected report. A repeated delivery leaves four distinct observations.
+The first group contains two L4 observations. The earlier one arrived
+second in the authorized order. Its receipt is stale.
+
+```text
+Fleet all | Peers 2 | Gaps 1 | All layers
+Events 4/4 | Groups 3/3 | Receipt times in UTC | Stale receipts 1
+
+  #    Layer          Severity              Events Stale
+>    1 L4             high                       2     1
+  First 2025-12-31T23:59:02Z  Last 2026-01-01T00:00:01Z
+     2 L2             unavailable                1     0
+  First 2026-01-01T00:00:01Z  Last 2026-01-01T00:00:01Z
+     3 L7             partial/critical           1     0
+  First 2026-01-01T00:00:01Z  Last 2026-01-01T00:00:01Z
+```
+
+This excerpt shows receipt times. It gives no event occurrence order,
+unique source count, policy verdict, enforcement outcome or current block
+count. Gaps count peers without a current collector report at delivery.
+A fresh report can itself describe an unreachable node. Zero gaps would
+still leave completeness of event history unknown.
+
+In the [terminal model](../../src/core/syswarden-tui/pkg/investigation/triage.go),
+press Enter to expand a group. Down selects the second event. Esc returns
+to the group and keeps the event selected. Up and Down also accept k and j.
+Press t to show only present L4 and L7 classifications. The example changes
+to three of four events in two of three groups. The L2 observation requires
+no IP address. Its selection is restored on clearing the filter unless the
+operator has chosen another event. Stale or partial layer claims appear in
+the all-layer view. Filtering never removes a peer from the gap count.
+
+## Produce a private page
+
+1. Obtain the exact selected [fleet state](FLEET_STATE.md) and authorized
+   [event pins](FLEET_ALERT_VIEW.md). The fleet assessment fixes the
+   observation cutoff. Keep the references and ordered pins independent of
+   incoming event data. Include only fields the viewer can read.
+2. Use one [peer reader](PEER_READS.md) for this viewer and selection.
+   Refresh the complete population, including peers without reports.
+   The collector scope and fleet scope must agree in both name and digest.
+   Membership must agree by cluster, node and epoch, even when the fleet
+   manifest sorts peers differently. Pass the original ordered refresh
+   to [ReadTriage](../../src/core/syswarden-core/alertview/triage.go).
+3. Supply a bounded trusted callback for the current page grant. Authorize
+   grouping explicitly. Keep the collector revision separate from the
+   delivery revision. Increase the delivery revision for every replacement.
+   Both authorities are checked again before delivery. A revoked grant,
+   changed page, substituted retry, replaced refresh or conflicting event
+   withholds the whole result. Resolve authorization again before retrying.
+4. Distribute the exact page bytes privately. Obtain their expected SHA-256,
+   scope digest, fleet selection digest and revision through an independent
+   trusted channel. Hashes alone cannot authenticate a sender. Do not copy
+   authorization values from the input page. Treat the opaque keys as
+   sensitive and linkable. They do not authorize any further lookup.
+
+Events group only within a single node epoch, sensor, format, present
+observation code, layer and severity, including availability qualifiers.
+An unknown code stays separate. A group can contain different subjects.
+Neither a group nor a shared severity establishes a common incident.
+The first authorized position determines order. Receipt ranges use the
+minimum and maximum timestamps across the whole group.
+
+The [wire contract](../../src/core/syswarden-core/contracts/v5/triage.go)
+accepts exact compact JSON, up to 512 KiB, 512 peers and 1,024 events.
+The [input page](FLEET_ALERT_VIEW.md) also counts duplicates against its
+limit. A delivery expires at the earliest applicable grant, assessment,
+report or receipt deadline. The review windows are at most 90 seconds.
+The deadline rounds down to the whole second and is exclusive. No valid
+interval means no page. A report that has already expired counts as a gap.
+
+## Run the standalone reader
+
+The command is available from source. It shares the terminal decoder,
+filters and counters. It expands every selected group in plain text and
+exits. It is separate from the installed [live viewer](ALERT_NAVIGATION.md).
+
+Use a reviewed checkout, the project Go toolchain, an ordinary user and a
+private terminal. A trusted launcher must have already checked current
+authorization, revocation and the clock. It supplies two stable, distinct
+regular files opened read-only at offset zero, each with a single link,
+owned by the reader or root, with mode 0400 or 0600. Keep exclusive control
+of the descriptors. The program does not discover a later revocation.
+
+* `page.json` contains the exact private page.
+* `grant.json` is at most 1,024 bytes. Its ordered fields are `Schema`
+  (`syswarden.triage-grant.v1`), `Scope`, `Selection`, `Revision` and
+  `SHA256`. Use a positive integer revision and lowercase hexadecimal
+  digests. Both files require compact Go JSON without a trailing newline.
+
+```sh
+umask 077
+build_dir="$(mktemp -d)" || exit 1
+GOMAXPROCS=2 go build -mod=readonly -p=1 -trimpath \
+  -o "$build_dir/syswarden-triage" \
+  ./src/core/syswarden-tui/cmd/syswarden-triage || exit 1
+"$build_dir/syswarden-triage" --trusted-fd=3 3<grant.json <page.json
+```
+
+Append `--l4-l7` to select the narrower view. Use a private terminal, a
+trusted pipe or a new, empty, single-link file owned by the reader with
+mode 0600. Never redirect over either input. Discard output on a nonzero
+exit, including a partial write. Already delivered bytes cannot be recalled.
+The terminal host must invalidate the view on loss of permission or
+connectivity, check expiry even when idle and start a new session if the
+scope changes.
+
+## Reproduce the checks
+
+The synthetic page has expired. The tests use a fixed clock and an
+independent digest to exercise it without changing system time.
+
+```sh
+GOMAXPROCS=2 go test -p=1 -race -count=1 -run '^TestTriage' \
+  ./src/core/syswarden-core/contracts/v5 \
+  ./src/core/syswarden-core/peerread \
+  ./src/core/syswarden-core/alertview \
+  ./src/core/syswarden-tui/pkg/investigation \
+  ./src/core/syswarden-tui/cmd/syswarden-triage
+GOMAXPROCS=2 go test -p=1 -run '^$' -bench '^BenchmarkTriageNavigation$' \
+  -benchtime=4000x ./src/core/syswarden-tui/pkg/investigation
+```
+
+The benchmark measures cached keyboard input through line construction for
+1,024 events. It excludes acquisition, decoding, terminal I/O and display
+latency. Evaluate the 50 ms navigation target separately from end-to-end
+freshness. These checks do not constitute release IVV.
+
+## Remaining acceptance
+
+| Issue | Exercised here | Still required |
+| --- | --- | --- |
+| #224 | Canonical page, strict bounds, malformed input, shared synthetic fixture | Other schema migrations and cross-consumer agreement |
+| #233 | Exact refresh, signed collector and missing peer, revocation and replay checks | Live authenticated acquisition, enrollment, rotation and partition trials |
+| #234 | Group expansion, stable selection, three terminal sizes and cached navigation | Installed integration, accessibility review and sustained workload |
+| #255 | Standalone and terminal parity, distinct counts, stale receipts and L4/L7 filter | Live ingestion, broader filters, outcomes, taxonomy and eight-hour soak |
+| #315 | Selected membership, field grants and a redacted historical fleet page | Service, browser views, roles, authorization lifecycle and capacity review |
