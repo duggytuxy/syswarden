@@ -5,6 +5,10 @@ Linux AMD64. It does not activate a reader, monitor, CLI command, terminal
 screen, signing service or new network endpoint. It grants no action,
 baseline approval or release acceptance.
 
+The [private display procedure](INTEGRITY_PAGE.md) binds the same
+historical review to a short-lived audience grant after proof verification.
+It includes the standalone reader and keyboard component.
+
 ## A file changed during an observation gap
 
 The [integration test](../../src/core/syswarden-core/incident/integrity_linux_amd64_test.go)

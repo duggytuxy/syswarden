@@ -4,6 +4,14 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an [authorized integrity page](INTEGRITY_PAGE.md) with separate
+  audience and display limits (#223), a canonical format (#224) and a
+  signed journal replay (#225). Keep the approved baseline (#226), gaps
+  after recovery (#227) and incident explanation (#228) bound to a private
+  proof check (#232). Exercise keyboard navigation (#234), standalone
+  output (#255) and descriptor replacement (#337). Installed integration
+  and protected release IVV remain open.
+
 - Added an offline [archive comparison](PACKAGE_ARCHIVE_REVIEW.md) for both
   standard package identities (#235). Check the qualified inventory (#236),
   inspected controls and data (#252) and all six delivery files (#266).

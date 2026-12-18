@@ -1,4 +1,4 @@
-// Command syswarden-triage renders one private historical fleet page.
+// Command syswarden-triage renders one private historical fleet or integrity page.
 // The trusted local launcher supplies a separate grant on descriptor 3.
 package main
 
@@ -101,14 +101,19 @@ func (v viewer) run(args []string, out *os.File) bool {
 	}
 	args = args[1:]
 	schema, render := "syswarden.triage-grant.v1", investigation.TriageText
-	if len(args) > 0 && args[0] == "--coverage" {
+	pageLimit := int64(512 << 10)
+	if len(args) == 1 && args[0] == "--integrity" {
+		schema, render = "syswarden.integrity-page-grant.v1", investigation.IntegrityPageText
+		pageLimit = investigation.MaxIntegrityPageBytes
+		args = args[1:]
+	} else if len(args) > 0 && args[0] == "--coverage" {
 		schema, render = "syswarden.triage-grant.v2", investigation.CoverageTriageText
 		args = args[1:]
 	}
 	if len(args) > 1 || len(args) == 1 && args[0] != "--l4-l7" {
 		return false
 	}
-	page, ok := inspect(v.page, 512<<10)
+	page, ok := inspect(v.page, pageLimit)
 	if !ok {
 		return false
 	}
@@ -144,15 +149,15 @@ func (v viewer) run(args []string, out *os.File) bool {
 	if json.Unmarshal(raw, &interval) != nil {
 		return false
 	}
-	// Discard the rendering if an input changed during assessment.
-	if final, ok := inspect(v.page, 512<<10); !ok || final != page {
+	end := v.now().UTC()
+	if end.Before(start) || end.Unix() >= interval.Until {
+		return false
+	}
+	// Recheck all three descriptors after the final clock observation.
+	if final, ok := inspect(v.page, pageLimit); !ok || final != page {
 		return false
 	}
 	if final, ok := inspect(v.trust, 1024); !ok || final != trust {
-		return false
-	}
-	end := v.now().UTC()
-	if end.Before(start) || end.Unix() >= interval.Until {
 		return false
 	}
 	if final, ok := destination(out); !ok || final != initial {
