@@ -9,6 +9,10 @@ It has no response controls or network client.
 The [source coverage view](FLEET_COVERAGE.md) requires its own v2 page
 and grant. The v1 example below remains valid without source disclosure.
 
+The standalone reader also supports a [private integrity comparison](INTEGRITY_PAGE.md#run-the-standalone-reader)
+with its own input and grant. It cannot combine that mode with a fleet
+selection or a layer filter.
+
 ## Follow one observation
 
 The [synthetic page](../../src/core/syswarden-core/alertview/testdata/triage.json)

@@ -130,6 +130,31 @@ func reviewLocationRecovery(t *testing.T, result string) {
 	}
 	must(VerifyIntegrityReview(raw, f.dir, reviewSegmentName, f.access, f.plan, f.evidence))
 
+	// The screen must still describe the authenticated gap even if the
+	// original directory has disappeared again since the comparison.
+	example := newProofExample(t, f)
+	permit := example.grant
+	permit.Operation = DisplayPrivate
+	grant := IntegrityPageGrant{
+		Permit: permit, ScopeSHA256: proofSHA256([]byte("private location reviewer")),
+		ProofSHA256: proofSHA256(example.wire), ValidUntil: permit.Expected.ValidUntil,
+	}
+	resolve := func() (IntegrityPageGrant, error) { return grant, nil }
+	page, err := example.publication.Page(example.wire, resolve, example.trust)
+	must(err)
+	history, err := v5.DecodeIntegrityPage(page.Frame)
+	must(err)
+	shown, err := v5.EncodeIntegrityReview(history.Review)
+	must(err)
+	if !bytes.Equal(shown, want) || history.Selection != f.access.SelectionSHA256 {
+		t.Fatal("the private page lost the original approval, gap or recovered comparison")
+	}
+	other := example.publication
+	other.Plan.BaselineSHA256 = proofSHA256([]byte("another approved baseline"))
+	if got, err := other.Page(example.wire, resolve, example.trust); !errors.Is(err, ErrIntegrityRead) || got.Frame != nil {
+		t.Fatal("location history was rebound to a different baseline")
+	}
+
 	// Pin fresh relations and authorize each loss signal independently. Only
 	// comparison verification should reject the selected event.
 	for _, entry := range entries[4:snapshot.Frames] {

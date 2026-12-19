@@ -5,6 +5,11 @@ signed statement matches an independently approved review without receiving
 the monitored files or the journal. A separate local operation can reopen
 the original publication and recover the same private explanation.
 
+For an authorized local investigation, the separate
+[private display](INTEGRITY_PAGE.md) requires the approved original inputs,
+a fresh display grant and verified replay. The offline proof alone never
+provides access to those observations.
+
 ## A file disappears during a restart
 
 Consider the [synthetic review](../../src/core/syswarden-core/incident/testdata/integrity-missing.txt).

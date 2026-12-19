@@ -26,8 +26,9 @@ type IntegrityPublication struct {
 type IntegrityOperation string
 
 const (
-	SignRedacted  IntegrityOperation = "sign_redacted"
-	VerifyPrivate IntegrityOperation = "verify_private"
+	SignRedacted   IntegrityOperation = "sign_redacted"
+	VerifyPrivate  IntegrityOperation = "verify_private"
+	DisplayPrivate IntegrityOperation = "display_private"
 )
 
 // IntegrityPermit is supplied by the current local authority. Each revision
@@ -80,7 +81,14 @@ func (p IntegrityPublication) Prepare(access IntegrityAccess, revision uint64, f
 	return expected, err
 }
 
-func (p IntegrityPublication) rebuild(access IntegrityAccess, revision uint64, from int64) (capsule.IntegrityCommitment, []byte, error) {
+// Keep the checked counts and their v1 commitment together. A private page
+// must never parse display lines or reopen the journal for a second review.
+type integrityProjection struct {
+	review *v5.IntegrityReview
+	frame  []byte
+}
+
+func (p IntegrityPublication) rebuild(access IntegrityAccess, revision uint64, from int64) (capsule.IntegrityCommitment, *integrityProjection, error) {
 	var zero capsule.IntegrityCommitment
 	if p.Directory == nil || access.Now.Unix() < from || access.Now.Unix() >= access.ValidUntil.Unix() {
 		return zero, nil, ErrIntegrityRead
@@ -105,7 +113,7 @@ func (p IntegrityPublication) rebuild(access IntegrityAccess, revision uint64, f
 	if e.Validate() != nil {
 		return zero, nil, ErrIntegrityRead
 	}
-	return e, frame, nil
+	return e, &integrityProjection{review: review, frame: frame}, nil
 }
 
 // The journal signer, operator, optional package witness, evidence root and
@@ -164,10 +172,10 @@ func (p IntegrityPublication) authorize(resolve IntegrityResolver, t capsule.Tru
 }
 
 // Reauthorize after replay, before using an evidence key or returning data.
-func (p IntegrityPublication) replay(grant IntegrityPermit, resolve IntegrityResolver, t capsule.Trust) (IntegrityPermit, []byte, error) {
+func (p IntegrityPublication) replay(grant IntegrityPermit, resolve IntegrityResolver, t capsule.Trust) (IntegrityPermit, *integrityProjection, error) {
 	e := grant.Expected
 	a := IntegrityAccess{Authorized: true, SelectionSHA256: e.SelectionSHA256, Now: grant.Now, ValidUntil: time.Unix(e.ValidUntil, 0).UTC()}
-	actual, frame, err := p.rebuild(a, e.Revision, e.ValidFrom)
+	actual, projection, err := p.rebuild(a, e.Revision, e.ValidFrom)
 	if err != nil || actual != e {
 		return IntegrityPermit{}, nil, ErrIntegrityRead
 	}
@@ -175,7 +183,7 @@ func (p IntegrityPublication) replay(grant IntegrityPermit, resolve IntegrityRes
 	if err != nil {
 		return IntegrityPermit{}, nil, ErrIntegrityRead
 	}
-	return grant, frame, nil
+	return grant, projection, nil
 }
 
 // Sign returns the redacted capsule. The resolver must check current
@@ -203,25 +211,33 @@ func (p IntegrityPublication) Sign(resolve IntegrityResolver, t capsule.Trust, s
 // A verifier without read authorization can use capsule.VerifyIntegrity with
 // independent commitments and never receives the frame.
 func (p IntegrityPublication) Verify(data []byte, resolve IntegrityResolver, t capsule.Trust) (IntegrityResult, error) {
-	if len(data) == 0 || len(data) > capsule.MaxBytes {
-		return IntegrityResult{}, ErrIntegrityRead
-	}
-	grant, err := p.authorize(resolve, t, VerifyPrivate)
+	report, projection, err := p.verify(data, resolve, t, VerifyPrivate)
 	if err != nil {
 		return IntegrityResult{}, ErrIntegrityRead
+	}
+	return IntegrityResult{Report: report, Frame: projection.frame, Digest: sha256.Sum256(projection.frame)}, nil
+}
+
+func (p IntegrityPublication) verify(data []byte, resolve IntegrityResolver, t capsule.Trust, op IntegrityOperation) (capsule.IntegrityReport, *integrityProjection, error) {
+	if len(data) == 0 || len(data) > capsule.MaxBytes {
+		return capsule.IntegrityReport{}, nil, ErrIntegrityRead
+	}
+	grant, err := p.authorize(resolve, t, op)
+	if err != nil {
+		return capsule.IntegrityReport{}, nil, ErrIntegrityRead
 	}
 	// Reject a damaged or unrelated capsule before opening a private journal.
 	report, err := capsule.VerifyIntegrity(data, grant.Expected, t, grant.Now.Unix())
 	if err != nil {
-		return IntegrityResult{}, ErrIntegrityRead
+		return capsule.IntegrityReport{}, nil, ErrIntegrityRead
 	}
 	grant, err = grant.refresh(resolve, t)
 	if err != nil {
-		return IntegrityResult{}, ErrIntegrityRead
+		return capsule.IntegrityReport{}, nil, ErrIntegrityRead
 	}
-	_, frame, err := p.replay(grant, resolve, t)
+	_, projection, err := p.replay(grant, resolve, t)
 	if err != nil {
-		return IntegrityResult{}, ErrIntegrityRead
+		return capsule.IntegrityReport{}, nil, ErrIntegrityRead
 	}
-	return IntegrityResult{Report: report, Frame: frame, Digest: sha256.Sum256(frame)}, nil
+	return report, projection, nil
 }

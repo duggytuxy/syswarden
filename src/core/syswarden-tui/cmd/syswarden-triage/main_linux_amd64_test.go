@@ -165,12 +165,12 @@ func TestTriageCoverageSamePage(t *testing.T) {
 
 func TestTriageNoUnauthorizedOutput(t *testing.T) {
 	data, g := sample(t)
-	testNoUnauthorizedOutput(t, data, g, []string{"--trusted-fd=3"})
+	testNoUnauthorizedOutput(t, data, g, []string{"--trusted-fd=3"}, 1767225603, 1767225642)
 }
 
 func TestTriageCoverageNoUnauthorizedOutput(t *testing.T) {
 	data, g := coverageSample(t)
-	testNoUnauthorizedOutput(t, data, g, []string{"--trusted-fd=3", "--coverage"})
+	testNoUnauthorizedOutput(t, data, g, []string{"--trusted-fd=3", "--coverage"}, 1767225603, 1767225642)
 }
 
 func TestTriageCoverageInvalidPage(t *testing.T) {
@@ -185,7 +185,7 @@ func TestTriageCoverageInvalidPage(t *testing.T) {
 	}
 }
 
-func testNoUnauthorizedOutput(t *testing.T, data []byte, g grant, args []string) {
+func testNoUnauthorizedOutput(t *testing.T, data []byte, g grant, args []string, now, until int64) {
 	t.Helper()
 	auth, err := json.Marshal(g)
 	if err != nil {
@@ -215,7 +215,15 @@ func testNoUnauthorizedOutput(t *testing.T, data []byte, g grant, args []string)
 		},
 		"appended": func(t *testing.T, v *viewer) { v.trust = privateFile(t, append(bytes.Clone(auth), '\n')) },
 		"bad input": func(t *testing.T, v *viewer) {
-			v.page = privateFile(t, bytes.Replace(data, []byte("high"), []byte("low"), 1))
+			before, after := "high", "low"
+			if g.Schema == "syswarden.integrity-page-grant.v1" {
+				before, after = "unknown", "deb"
+			}
+			modified := bytes.Replace(data, []byte(before), []byte(after), 1)
+			if bytes.Equal(data, modified) {
+				t.Fatal("fixture did not exercise a changed observation")
+			}
+			v.page = privateFile(t, modified)
 		},
 		"oversized": func(t *testing.T, v *viewer) { v.page = privateFile(t, make([]byte, 512<<10+1)) },
 		"alias":     func(_ *testing.T, v *viewer) { v.trust = v.page },
@@ -224,26 +232,27 @@ func testNoUnauthorizedOutput(t *testing.T, data []byte, g grant, args []string)
 				t.Fatal(err)
 			}
 		},
-		"expired": func(_ *testing.T, v *viewer) { v.now = func() time.Time { return time.Unix(1767225642, 0) } },
+		"expired": func(_ *testing.T, v *viewer) { v.now = func() time.Time { return time.Unix(until, 0) } },
 		"expiry during read": func(_ *testing.T, v *viewer) {
-			i := int64(1767225640)
+			i := until - 2
 			v.now = func() time.Time { i++; return time.Unix(i, 0) }
 		},
 		"rollback": func(_ *testing.T, v *viewer) {
 			i := int64(3)
-			v.now = func() time.Time { i--; return time.Unix(1767225603, i) }
+			v.now = func() time.Time { i--; return time.Unix(now, i) }
 		},
 		"changed inode metadata": func(t *testing.T, v *viewer) {
 			v.now = func() time.Time {
 				if err := v.page.Chmod(0400); err != nil {
 					t.Fatal(err)
 				}
-				return time.Unix(1767225603, 0)
+				return time.Unix(now, 0)
 			}
 		},
 	} {
 		t.Run(label, func(t *testing.T) {
 			view, out := pageDelivery(t, data, g)
+			view.now = func() time.Time { return time.Unix(now, 0) }
 			edit(t, &view)
 			if view.run(args, out) || output(t, out) != "" {
 				t.Fatal("unauthorized output")
