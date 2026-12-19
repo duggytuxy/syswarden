@@ -128,6 +128,10 @@ jobs:
             scripts/ci/v5_archive_review_test.py \
             scripts/ci/v5_archive_rpm_test.py \
             scripts/ci/v5_archive_tar_test.py \
+            scripts/ci/v5_migration_build_test.py \
+            scripts/ci/v5_migration_filter_test.py \
+            scripts/ci/v5_migration_history_test.py \
+            scripts/ci/v5_migration_review_test.py \
             scripts/ci/v5_origin_channel_test.py \
             scripts/ci/v5_origin_files_test.py \
             scripts/ci/v5_origin_review_test.py \

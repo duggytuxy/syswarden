@@ -5,6 +5,10 @@ Use the native structure observation to find out which of the two expected
 dynamic ban paths the kernel exposed at the last read. A match cannot tell
 you whether a particular packet was blocked.
 
+For retained evidence, see the [Debian migration comparison](DEBIAN_MIGRATION_REVIEW.md).
+It compares topology and packet records at four historical observations.
+Always measure present protection on the running host.
+
 ## Inspect the local machine
 
 These commands target a development build with this change. Use an existing

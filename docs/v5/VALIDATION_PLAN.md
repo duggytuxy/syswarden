@@ -15,6 +15,11 @@ into passes. Broad endurance or exhaustive platform campaigns are not automatic
 release prerequisites, but advertised behavior must have adequate evidence.
 Deferred scope is identified as untested or excluded, never silently accepted.
 
+Use the [Debian migration comparison](DEBIAN_MIGRATION_REVIEW.md) to
+check the retained rehearsal records before independent IVV. Record a
+failed attempt, the recovery and both restores separately. Require live
+SSH and firewall checks and verify the actual installed state independently.
+
 ## V5 repository inventory
 
 Verify the [source repository boundary](SCOPE_AND_AUTHORITY.md#source-repository-boundary)

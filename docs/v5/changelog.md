@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an offline [Debian migration comparison](DEBIAN_MIGRATION_REVIEW.md).
+  The reader checks the upgrade path and records an interruption even
+  after recovery (#221, #222, #235). It compares the package copy, signed
+  updater inventory, source and Go build records (#236, #264, #266, #267).
+  It checks historical Debian 13 observations, retained text and dual-stack
+  firewall records (#252, #265, #451). Native rehearsal remains pending.
 - Added an [authorized integrity page](INTEGRITY_PAGE.md) with separate
   audience and display limits (#223), a canonical format (#224) and a
   signed journal replay (#225). Keep the approved baseline (#226), gaps

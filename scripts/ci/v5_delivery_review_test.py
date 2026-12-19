@@ -42,12 +42,14 @@ def write(path, data):
     return digest(data)
 
 
-def source(root, key, release, previous, prefix):
+def source(root, key, release, previous, prefix, *, prepare=None, commit_time=None):
+    dates = {} if commit_time is None else dict(GIT_AUTHOR_DATE=commit_time, GIT_COMMITTER_DATE=commit_time)
+
     def git(*args):
         return subprocess.check_output(
             ["git", "-c", "core.fsmonitor=false", "-c", "user.name=Fixture",
              "-c", "user.email=fixture@example.invalid", *args], cwd=root,
-            env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+            env={**dates, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
                  "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"},
         ).decode().strip()
 
@@ -70,6 +72,8 @@ def source(root, key, release, previous, prefix):
     for module in ("src/core/syswarden-cli", "src/core/syswarden-core", "src/core/syswarden-tui",
                    "scripts/versionctl", "scripts/gosecscan"):
         write(root / module / "go.mod", ("module " + module.split("/")[-1] + "\n").encode())
+    if prepare is not None:
+        prepare(root)
     git("init", "--quiet", "--object-format=sha1")
     updater = root / "src/core/syswarden-cli/pkg/system/upgrade.go"
     current = updater.read_bytes()
@@ -85,6 +89,12 @@ class DeliveryFixture:
     release = RELEASE
     previous = "v4.10.4"
     prefix = "Upgrade"
+
+    make_source = staticmethod(source)
+
+    @staticmethod
+    def executable_bytes(binary, family):
+        return b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + binary.encode() + family.encode()
 
     @classmethod
     def bundle(cls):
@@ -110,7 +120,7 @@ class DeliveryFixture:
         cls.key = cls.root / "fixture-key"
         subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", cls.key], check=True)
         public = subprocess.check_output(["openssl", "pkey", "-in", cls.key, "-pubout", "-outform", "DER"])
-        cls.commit, trust = source(cls.repository, public[-32:], cls.release, cls.previous, cls.prefix)
+        cls.commit, trust = cls.make_source(cls.repository, public[-32:], cls.release, cls.previous, cls.prefix)
         summary, packages = cls.bundle()
         headers = write(cls.snapshot / "headers.json", summary)
         assets = cls.snapshot / "assets"
@@ -129,7 +139,7 @@ class DeliveryFixture:
             write(tree / "opt/syswarden/signatures.json", b'{"fixture":true}\n')
             binaries = {}
             for binary in ("syswarden-cli", "syswarden-core", "syswarden-tui"):
-                contents = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + binary.encode() + coordinate.family.encode()
+                contents = cls.executable_bytes(binary, coordinate.family)
                 executable = tree / "opt/syswarden/bin" / binary
                 binaries[binary] = write(executable, contents)
                 executable.chmod(0o755)

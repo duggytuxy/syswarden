@@ -39,10 +39,10 @@ def _entries(family):
     return entries
 
 
-def _containers(case):
+def _containers(case, entries_for=_entries):
     for coordinate in case.coordinates:
         name = coordinate.package_name
-        entries = _entries(coordinate.family)
+        entries = entries_for(coordinate.family)
         if coordinate.family == "deb":
             signed = unsigned = tar.deb(entries, name)
         elif coordinate.family == "rpm":
@@ -73,7 +73,7 @@ def _containers(case):
     case.reseal()
 
 
-class ArchiveReviewTests(DeliveryFixture, unittest.TestCase):
+class ArchiveFixture(DeliveryFixture):
     @classmethod
     def bundle(cls):
         return synthetic_bundle(cls.release, cls.commit, prepare=_containers)
@@ -93,6 +93,8 @@ class ArchiveReviewTests(DeliveryFixture, unittest.TestCase):
             target.write_bytes(content)
             target.chmod(stat.S_IMODE(mode))
 
+
+class ArchiveReviewTests(ArchiveFixture, unittest.TestCase):
     def test_explicit_mode_checks_every_package_and_preserves_selection(self):
         for family, installation, selected in (
             ("deb", "fresh", "syswarden-base_5.00.0_amd64.deb"),
