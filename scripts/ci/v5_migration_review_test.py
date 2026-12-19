@@ -7,6 +7,7 @@ The package containers, native signature evidence and host reports are fixtures.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 import io
 import json
 import os
@@ -21,16 +22,20 @@ from unittest.mock import patch
 if __package__:
     from . import v5_archive_review_test as archive
     from . import v5_migration_review as migration
+    from .v5_deb_identity_test import source_fixture
     from .v5_delivery_review_test import digest, encode, source, synthetic_bundle, write
     from .v5_migration_filter_test import filter_fixture
     from .v5_migration_history_test import synthetic_history
+    from .v5_migration_seal_test import make_seal
     from .v5_origin_review_test import OriginFixture
 else:
     import v5_archive_review_test as archive
     import v5_migration_review as migration
+    from v5_deb_identity_test import source_fixture
     from v5_delivery_review_test import digest, encode, source, synthetic_bundle, write
     from v5_migration_filter_test import filter_fixture
     from v5_migration_history_test import synthetic_history
+    from v5_migration_seal_test import make_seal
     from v5_origin_review_test import OriginFixture
 
 
@@ -98,7 +103,11 @@ class MigrationFixture(CandidateFixture):
 
         package = digest((self.assets / migration.TARGET).read_bytes())
         now = time.time_ns() // 1_000_000
-        pins = dict(source_sha256=retain(migration.SOURCE, "previous deb"),
+        predecessor = source_fixture()
+        pin = write(root / migration.SOURCE, predecessor)
+        (root / migration.SOURCE).chmod(0o600)
+        self.enterContext(patch.multiple(migration.deb.archive, SOURCE_SIZE=len(predecessor), SOURCE_SHA256=pin))
+        pins = dict(source_sha256=pin,
                     host_sha256=digest(b"host"), baseline_sha256=retain("baseline.bin", "baseline"))
         timeline = synthetic_history(**pins, package_sha256=package, now_ms=now)
         for name, label in (("approval", "approval"), ("ssh", "access"), ("backup-manifest", "backup"),
@@ -272,6 +281,170 @@ class MigrationReviewTests(MigrationFixture, unittest.TestCase):
             else:
                 self.assertEqual(json.loads(stdout.getvalue())["schema"], "syswarden.migration-comparison.v1")
                 self.assertEqual(stderr.getvalue(), "")
+
+
+class SignedReviewTests(MigrationFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.campaign["schema"] = "syswarden.migration-review.v2"
+        facts = self.campaign["history"]
+        self.rows = {row["stage"]: row for row in facts["observations"]}
+        common = dict(
+            schema="syswarden.deb-maintenance-review.v1", profile="DEB-13",
+            host_sha256=self.campaign["host_sha256"], baseline_sha256=self.campaign["baseline_sha256"],
+            source_sha256=self.campaign["source_sha256"], backup_sha256=facts["backup_sha256"],
+            package_sha256=digest((self.assets / migration.TARGET).read_bytes()),
+            maintenance_authorized=True, reboot_authorized=True, restore_authorized=True,
+        )
+        self.latest = self.origin / "latest"
+        split = self.rows["restored"]["observed_unix_ms"] + 1
+        self.approval = dict(common, scope="interruption-and-recovery",
+                             approved_unix_ms=facts["approved_unix_ms"], expires_unix_ms=split)
+        self.repeat = dict(common, scope="repeat-after-restore", approved_unix_ms=split,
+                           restored_sha256=self.rows["restored"]["evidence_sha256"],
+                           expires_unix_ms=self.rows["final_restore"]["observed_unix_ms"] + 1)
+        self.sign()
+
+    def retain(self, name, data):
+        path = self.evidence / name
+        pin = write(path, data)
+        path.chmod(0o600)
+        return pin
+
+    def sign(self, **options):
+        self.campaign["history"]["approval_sha256"] = self.retain("approval.bin", encode(self.approval))
+        self.campaign["repeat_approval_sha256"] = self.retain("repeat-approval.bin", encode(self.repeat))
+        self.inputs["evidence_sha256"] = self.repin()
+        document, signature, key, pin = make_seal(
+            evidence_sha256=self.inputs["evidence_sha256"], binding_sha256=self.inputs["binding_sha256"],
+            commit=self.commit, channel_sha256=self.inputs["channel_sha256"],
+            latest_ms=self.rows["final_restore"]["observed_unix_ms"], **options,
+        )
+        self.inputs["trusted_key_sha256"] = pin
+        self.retain("review-seal.json", document)
+        self.retain("review-seal.sig", signature)
+        self.retain("reviewer.der", key)
+
+    def reject(self, **changes):
+        with self.assertRaisesRegex(ValueError, "^private migration comparison failed$"):
+            self.compare(**changes)
+
+    def test_signed_review_and_redaction(self):
+        report = self.compare()
+        self.assertEqual(report["schema"], "syswarden.migration-comparison.v2")
+        self.assertTrue(report["review_signature_verified"] and report["preview_only"])
+        self.assertEqual(report["reviewed_approvals"], 2)
+        self.assertFalse(report["native_installation_acceptance"] or report["release_acceptance"])
+        for secret in (self.inputs["trusted_key_sha256"], self.campaign["repeat_approval_sha256"],
+                       self.approval["host_sha256"], str(self.evidence), self.repeat["restored_sha256"]):
+            self.assertNotIn(secret.encode(), encode(report))
+
+    def test_external_trust_required_and_no_fallback(self):
+        self.reject(trusted_key_sha256=None)
+        self.reject(trusted_key_sha256="b" * 64)
+        self.reject(revoked_key_sha256=(self.inputs["trusted_key_sha256"],))
+        self.reject(revoked_key_sha256=("malformed",))
+        self.campaign["schema"] = migration.SCHEMA
+        del self.campaign["repeat_approval_sha256"]
+        self.reject(evidence_sha256=self.repin())
+        self.reject(evidence_sha256=self.repin(), trusted_key_sha256=None, revoked_key_sha256=("a" * 64,))
+        self.reject(evidence_sha256=self.repin(), trusted_key_sha256=None)
+
+    def test_renewal_binds_both_channel_and_review_time(self):
+        previous = self.origin.parent / "checkpoint"
+        previous.mkdir(mode=0o700)
+        prior_pin = self.issue(self.first, previous)
+        newer = replace(self.first, sequence=2, issued_at=int(time.time()) - 1)
+        self.inputs.update(first=False, previous=previous, previous_sha256=prior_pin,
+                           channel_sha256=self.issue(newer, self.latest))
+        self.reject()
+        self.sign()
+        self.reject()
+        self.sign(reviewed_ms=time.time_ns() // 1_000_000)
+        self.reject(previous=Path("relative"))
+        self.reject(previous_sha256="d" * 64)
+        self.assertEqual(self.compare()["channel_sequence"], 2)
+
+    def test_reviewer_does_not_replace_operator_approval(self):
+        for record, key, value in (
+            (self.approval, "scope", "repeat-after-restore"),
+            (self.approval, "maintenance_authorized", 1),
+            (self.approval, "host_sha256", "e" * 64),
+            (self.approval, "approved_unix_ms", self.approval["approved_unix_ms"] - 1),
+            (self.approval, "expires_unix_ms", self.rows["restored"]["observed_unix_ms"]),
+            (self.repeat, "restored_sha256", self.rows["initial"]["evidence_sha256"]),
+            (self.repeat, "approved_unix_ms", self.approval["expires_unix_ms"] - 1),
+            (self.repeat, "approved_unix_ms", self.rows["repeated"]["earliest_unix_ms"]),
+            (self.repeat, "expires_unix_ms", self.rows["final_restore"]["observed_unix_ms"]),
+            (self.repeat, "reboot_authorized", False),
+            (self.repeat, "restore_authorized", False),
+            (self.repeat, "package_sha256", self.approval["source_sha256"]),
+            (self.repeat, "backup_sha256", "b" * 64),
+        ):
+            with self.subTest(scope=record["scope"], field=key):
+                original = record[key]
+                record[key] = value
+                self.sign()
+                self.reject()
+                record[key] = original
+
+    def test_cannot_repin_substitute_predecessor_or_reuse_receipts(self):
+        pin = self.retain(migration.SOURCE, b"other predecessor")
+        self.campaign["source_sha256"] = self.approval["source_sha256"] = self.repeat["source_sha256"] = pin
+        for stage in ("initial", "restored", "final_restore"):
+            self.rows[stage]["deb_sha256"] = pin
+        self.sign()
+        self.reject()
+        data = source_fixture()
+        pin = self.retain(migration.SOURCE, data)
+        self.campaign["source_sha256"] = self.approval["source_sha256"] = self.repeat["source_sha256"] = pin
+        for stage in ("initial", "restored", "final_restore"):
+            self.rows[stage]["deb_sha256"] = pin
+        self.rows["rebooted"]["evidence_sha256"] = self.retain("rebooted.log", encode(self.repeat))
+        self.sign()
+        self.reject()
+
+    def test_changes_after_open_and_exclusive_expiry(self):
+        check = migration.build.check_build
+        path = self.evidence / "repeat-approval.bin"
+        before = path.read_bytes()
+
+        def change(*args, **kwargs):
+            check(*args, **kwargs)
+            path.unlink()
+            self.retain(path.name, before)
+
+        with patch.object(migration.build, "check_build", side_effect=change) as checked:
+            self.reject()
+            checked.assert_called_once()
+        start = time.time_ns()
+        expiry = start // 1_000_000 + 30000
+        self.sign(expires_ms=expiry)
+        with patch.object(migration.time, "time_ns", side_effect=[start, start, start, expiry * 1_000_000]):
+            self.reject()
+
+    def test_cli_trust_revocation_and_usage_privacy(self):
+        args = ["migration", "--first"]
+        for key, value in self.inputs.items():
+            if key != "first":
+                args.extend(["--" + key.replace("_", "-"), str(value)])
+        for expected in (0, 1):
+            if expected:
+                args.extend(["--revoked-key-sha256", self.inputs["trusted_key_sha256"]])
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", args), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(migration.main(), expected)
+            if expected:
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), "Private migration comparison failed. No result issued.\n")
+            else:
+                self.assertTrue(json.loads(out.getvalue())["review_signature_verified"])
+        err = io.StringIO()
+        with patch.object(sys, "argv", args + ["private-value"]), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as refused:
+                migration.main()
+        self.assertEqual(refused.exception.code, 2)
+        self.assertEqual(err.getvalue(), "Invalid migration review arguments.\n")
 
 
 if __name__ == "__main__":

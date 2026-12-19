@@ -6,21 +6,20 @@ pins. No evidence filename, command or filesystem selector comes from JSON.
 
 from __future__ import annotations
 
-import os
 import stat
 import struct
 
 if __package__:
     from . import v5_archive_rpm as rpm
     from . import retired_reporting_inventory as retirement
-    from . import v5_delivery_review as delivery
+    from .v5_migration_records import Records
     from . import v5_package_payload as files
     from . import v5_rpm_history as history
     from . import v5_rpm_return as native
 else:
     import v5_archive_rpm as rpm
     import retired_reporting_inventory as retirement
-    import v5_delivery_review as delivery
+    from v5_migration_records import Records
     import v5_package_payload as files
     import v5_rpm_history as history
     import v5_rpm_return as native
@@ -32,7 +31,6 @@ SOURCE_BYTES = 17_303_647
 SOURCE_SHA256 = "7e4a7a2bc0b4a9d7304c4e091547f8122da1c780b008a469117b7665c846b56c"
 TARGET = "syswarden-5.00.0-1.x86_64.rpm"
 MAX_RECORD_BYTES = 1 << 20
-MAX_RECORDS = 192
 
 
 def check_identity(data: bytes, release: str) -> None:
@@ -80,49 +78,6 @@ def _check_header(data: bytes, release: str) -> None:
                 raise ValueError("standard RPM identity mismatch")
     if expected:
         raise ValueError("incomplete standard RPM identity")
-
-
-class Records:
-    """Pin each private record on its first read, then recheck the complete set."""
-
-    def __init__(self, directory: int):
-        self._directory = directory
-        self._device = os.fstat(directory).st_dev
-        self._seen = {}
-
-    def _stat(self, name):
-        info = os.stat(name, dir_fd=self._directory, follow_symlinks=False)
-        if (info.st_dev != self._device or info.st_uid != os.geteuid()
-                or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)):
-            raise ValueError("unsafe private record")
-        return info
-
-    def read(self, name: str, limit: int, pin: str | None = None) -> bytes:
-        if (not name or name in (".", "..") or "/" in name or name in self._seen
-                or len(self._seen) >= MAX_RECORDS):
-            raise ValueError("invalid private inventory")
-        before = self._stat(name)
-        if not 0 < before.st_size <= limit:
-            raise ValueError("invalid record length")
-        with files._opened(self._directory, name, before) as fd:
-            with os.fdopen(fd, "rb", closefd=False) as stream:
-                raw = stream.read(before.st_size + 1)
-            if len(raw) != before.st_size:
-                raise ValueError("record changed during capture")
-            if pin is not None:
-                delivery._match(raw, pin)
-        self._seen[name] = files._stamp(before)
-        return raw
-
-    def recheck(self) -> None:
-        remaining = self._seen.copy()
-        with os.scandir(self._directory) as entries:
-            for entry in entries:
-                if remaining.pop(entry.name, None) != files._stamp(self._stat(entry.name)):
-                    raise ValueError("changed or unexpected record")
-        if remaining:
-            raise ValueError("missing private records")
 
 
 def compare(records: Records, campaign: dict, interop: dict[str, str], reserved: set[str], *,

@@ -8,30 +8,33 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 import time
 
 if __package__:
     from . import retired_reporting_inventory as retirement
+    from . import v5_deb_identity as deb
     from . import v5_delivery_review as delivery
     from . import v5_migration_build as build
     from . import v5_migration_filter as firewall
     from . import v5_migration_history as history
+    from . import v5_migration_records as private
     from . import v5_origin_review as mirror
 else:
     import retired_reporting_inventory as retirement
+    import v5_deb_identity as deb
     import v5_delivery_review as delivery
     import v5_migration_build as build
     import v5_migration_filter as firewall
     import v5_migration_history as history
+    import v5_migration_records as private
     import v5_origin_review as mirror
 
 
 SCHEMA = "syswarden.migration-review.v1"
+SIGNED = "syswarden.migration-review.v2"
 SOURCE = "syswarden_4.10.4_amd64.deb"
 TARGET = "syswarden_5.00.0_amd64.deb"
 MAX_RECORD_BYTES = 1 << 20
@@ -54,6 +57,8 @@ def _records(campaign):
         "backup-manifest.bin": facts["backup_sha256"],
         "restore.bin": facts["restore_proof_sha256"],
     }
+    if campaign["schema"] == SIGNED:
+        pins["repeat-approval.bin"] = campaign["repeat_approval_sha256"]
     for row in facts["observations"]:
         stage = row["stage"]
         pins[stage + ".log"] = row["evidence_sha256"]
@@ -70,25 +75,44 @@ def _records(campaign):
     return pins
 
 
-def _check_records(observed, directory, campaign):
-    pins = _records(campaign)
-    observed.directory(directory, set(pins) | {"campaign.json"}, set())
-    for name, pin in pins.items():
+def _approvals(campaign, package, documents):
+    """Match two retained decisions. Neither can authorize an operation here."""
+    facts = campaign["history"]
+    stages = {row["stage"]: row for row in facts["observations"]}
+    common = {
+        "schema": "syswarden.deb-maintenance-review.v1", "profile": "DEB-13",
+        "host_sha256": campaign["host_sha256"], "baseline_sha256": campaign["baseline_sha256"],
+        "source_sha256": campaign["source_sha256"], "package_sha256": package,
+        "backup_sha256": facts["backup_sha256"], "maintenance_authorized": True,
+        "reboot_authorized": True, "restore_authorized": True,
+    }
+    first, repeat = documents["approval.bin"], documents["repeat-approval.bin"]
+    history._record(first, dict(common, scope="interruption-and-recovery",
+                                approved_unix_ms=facts["approved_unix_ms"]), "expires_unix_ms")
+    history._record(repeat, dict(common, scope="repeat-after-restore",
+                                 restored_sha256=stages["restored"]["evidence_sha256"]),
+                    "approved_unix_ms", "expires_unix_ms")
+    expires, approved, end = first["expires_unix_ms"], repeat["approved_unix_ms"], repeat["expires_unix_ms"]
+    if (any(type(t) is not int for t in (expires, approved, end))
+            or not stages["restored"]["observed_unix_ms"] < expires <= approved < stages["repeated"]["earliest_unix_ms"]
+            or not stages["final_restore"]["observed_unix_ms"] < end <= 253402300799999):
+        raise ValueError("uncovered or overlapping maintenance windows")
+
+
+def _check_records(records, campaign, package):
+    approvals = {}
+    for name, pin in _records(campaign).items():
         limit = delivery.gate.MAX_PACKAGE_BYTES if name == SOURCE else MAX_RECORD_BYTES
-        raw = observed.read(directory / name, limit)
-        delivery._match(raw, pin)
-        if name.endswith((".log", ".config")):
-            # The input profile requires plain UTF-8 exports, never compressed
-            # logs or a shell transcript. Lexical screening cannot prove absence
-            # of network activity or determine which settings were effective.
-            if b"\0" in raw or not raw.decode("utf-8").strip():
-                raise ValueError("expected a text record")
-            retirement.inventory_entry(name, raw, payload=True)
+        raw = records.read(name, limit, pin)
+        if name == SOURCE:
+            deb.check_source(raw)
+        elif name.endswith((".log", ".config")):
+            retirement.check_text_export(name, raw)
+        elif campaign["schema"] == SIGNED and name in ("approval.bin", "repeat-approval.bin"):
+            approvals[name] = delivery.gate.decode_json(raw, "maintenance review")
         del raw
-    for name in (*pins, "campaign.json"):
-        info = (directory / name).lstat()
-        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) not in (0o400, 0o600):
-            raise ValueError("private evidence required")
+    if campaign["schema"] == SIGNED:
+        _approvals(campaign, package, approvals)
 
 
 def _bindings(observed, directory, support, binding_sha256, campaign, preview, *, target=TARGET):
@@ -111,22 +135,37 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
 
 
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
-            binding_sha256, commit, channel_sha256, first, previous, previous_sha256):
+            binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
+            trusted_key_sha256, revoked_key_sha256):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
         raise ValueError("expected absolute paths")
+    if previous is not None and (not isinstance(previous, Path) or not previous.is_absolute()):
+        raise ValueError("absolute checkpoint path required")
+    signed = trusted_key_sha256 is not None
+    if not signed and revoked_key_sha256 != ():
+        raise ValueError("revocation checks require a reviewer pin")
     observed = delivery.identity._ObservedFiles()
-    with delivery.v5_package_payload._private_root(evidence):
-        campaign = delivery.gate.exact_keys(
-            _document(observed, evidence / "campaign.json", evidence_sha256),
-            {"schema", "commit", "binding_sha256", "inventory_sha256", "go_version",
-             "host_sha256", "baseline_sha256", "source_sha256", "history", "filters"},
-            "migration review",
-        )
-        if (campaign["schema"] != SCHEMA or campaign["commit"] != commit
+    with delivery.v5_package_payload._private_root(evidence) as (fd, _):
+        records = private.Records(fd)
+        raw = records.read("campaign.json", delivery.gate.MAX_JSON_BYTES, evidence_sha256)
+        fields = {"schema", "commit", "binding_sha256", "inventory_sha256", "go_version",
+                  "host_sha256", "baseline_sha256", "source_sha256", "history", "filters"}
+        if signed:
+            fields.add("repeat_approval_sha256")
+        campaign = delivery.gate.exact_keys(delivery.gate.decode_json(raw, "campaign"), fields, "migration review")
+        if (campaign["schema"] != (SIGNED if signed else SCHEMA) or campaign["commit"] != commit
                 or campaign["binding_sha256"] != binding_sha256):
             raise ValueError("wrong review scope")
+        reserved = {evidence_sha256, binding_sha256, channel_sha256, campaign["inventory_sha256"]}
+        if signed:
+            reviewed, expires, reserved = private.verify_review(
+                records, campaign, repository=repository, commit=commit, binding_sha256=binding_sha256,
+                channel_sha256=channel_sha256, evidence_sha256=evidence_sha256,
+                trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
+                now_ms=start // 1_000_000,
+            )
         # Resolve discovery once. The existing channel and delivery readers
         # verify the source lineage, catalog, SBOM, signatures and six archives.
         preview = mirror.rehearse(
@@ -139,6 +178,10 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         package, executables, epoch = _bindings(
             observed, directory, support, binding_sha256, campaign, preview,
         )
+        archive = observed.read(directory / "assets" / TARGET, delivery.gate.MAX_PACKAGE_BYTES)
+        delivery._match(archive, package)
+        deb.check_target(archive)
+        del archive
         stages = history.check_history(
             campaign["history"], source_sha256=campaign["source_sha256"], package_sha256=package,
             baseline_sha256=campaign["baseline_sha256"], host_sha256=campaign["host_sha256"],
@@ -147,24 +190,41 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         # Disallow reuse of any approved history digest as a topology receipt
         # or packet record, including proofs carried only in the stage rows.
         facts = campaign["history"]
-        reserved = frozenset(value for row in (campaign, facts, *facts["observations"])
-                             for key, value in row.items() if key.endswith("_sha256") and value is not None)
-        firewall.check_filters(campaign["filters"], stages, reserved=reserved)
-        _check_records(observed, evidence, campaign)
+        pins = {value for row in (facts, *facts["observations"])
+                for key, value in row.items() if key.endswith("_sha256") and value is not None}
+        if pins & reserved:
+            raise ValueError("review material reused as history")
+        if signed:
+            history._distinct(campaign["repeat_approval_sha256"], pins)
+            if campaign["repeat_approval_sha256"] in reserved:
+                raise ValueError("reused repeat approval")
+        firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins | reserved))
+        _check_records(records, campaign, package)
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
-                          campaign["go_version"], attempted_ms=attempt["earliest_unix_ms"], source_date_epoch=epoch)
+                          campaign["go_version"], attempted_ms=(facts["approved_unix_ms"] if signed
+                                                                 else attempt["earliest_unix_ms"]),
+                          source_date_epoch=epoch)
         expected = {item["filename"]: (item["size"], item["sha256"]) for item in preview["objects"]}
         mirror.files.verify_directory(origin / history.TARGET, expected)
-        mirror.files.read_discovery(origin / "latest", channel_sha256)
+        current = mirror.channel.decode(mirror.files.read_discovery(origin / "latest", channel_sha256))
+        prior = None
+        if previous is not None:
+            prior = mirror.channel.decode(mirror.files.read_discovery(previous, previous_sha256))
+        if signed:
+            mirror.channel.check_transition(prior, current, reviewed // 1000)
         observed.recheck()
+        records.recheck()
     end = time.time_ns()
-    if end < start or end // 1_000_000_000 >= preview["expires_at"]:
+    if (end < start or end // 1_000_000_000 >= preview["expires_at"]
+            or signed and end // 1_000_000 >= expires):
         raise ValueError("channel expired or clock rolled back")
     # Keep private host, configuration, boot and receipt identifiers out of
     # every result. The interrupted attempt remains visible on a full match.
     return {
-        "schema": "syswarden.migration-comparison.v1", "commit": commit,
+        "schema": "syswarden.migration-comparison.v2" if signed else "syswarden.migration-comparison.v1",
+        **({"review_signature_verified": True, "reviewed_approvals": 2} if signed else {}),
+        "commit": commit,
         "source": history.SOURCE, "target": history.TARGET, "profile": "DEB-13",
         "package": TARGET, "package_sha256": package, "go_version": campaign["go_version"],
         "inventory_sha256": preview["inventory_sha256"], "channel_sequence": preview["sequence"],
@@ -182,28 +242,40 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
 
 def review(*, repository: Path, directory: Path, support: Path, origin: Path, evidence: Path,
            evidence_sha256: str, binding_sha256: str, commit: str, channel_sha256: str,
+           trusted_key_sha256: str | None = None, revoked_key_sha256: tuple[str, ...] = (),
            first: bool = False, previous: Path | None = None, previous_sha256: str | None = None) -> dict:
     try:
         return _review(repository=repository, directory=directory, support=support, origin=origin,
                        evidence=evidence, evidence_sha256=evidence_sha256, binding_sha256=binding_sha256,
                        commit=commit, channel_sha256=channel_sha256, first=first,
-                       previous=previous, previous_sha256=previous_sha256)
-    except (OSError, RuntimeError, ValueError, TypeError, OverflowError, subprocess.SubprocessError):
+                       previous=previous, previous_sha256=previous_sha256,
+                       trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, OverflowError,
+            subprocess.SubprocessError):
         raise ValueError("private migration comparison failed") from None
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid migration review arguments.\n")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     for name in ("repository", "directory", "support", "origin", "evidence"):
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("commit", "binding-sha256", "channel-sha256", "evidence-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--trusted-key-sha256")
+    parser.add_argument("--revoked-key-sha256", action="append", default=[])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--first", action="store_true")
     mode.add_argument("--previous", type=Path)
     parser.add_argument("--previous-sha256")
+    options = vars(parser.parse_args())
+    options["revoked_key_sha256"] = tuple(options["revoked_key_sha256"])
     try:
-        report = review(**vars(parser.parse_args()))
+        report = review(**options)
     except ValueError:
         print("Private migration comparison failed. No result issued.", file=sys.stderr)
         return 1

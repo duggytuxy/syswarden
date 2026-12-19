@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"syswarden-core/firewall"
 )
@@ -30,7 +31,61 @@ func localRuntimeSnapshotFixture() firewall.RuntimeLifecycleSnapshot {
 		}}
 }
 
+// Offsets are relative to the fixture's original capture. The first clock
+// read starts collection and subsequent reads see the delivery time.
+func localRuntimeReadClock(t *testing.T, start, end time.Duration) {
+	t.Helper()
+	base, err := time.Parse(time.RFC3339Nano, localRuntimeSnapshotFixture().CapturedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := runtimeEnforcementNow
+	t.Cleanup(func() { runtimeEnforcementNow = previous })
+	now := base.Add(start)
+	runtimeEnforcementNow = func() time.Time {
+		current := now
+		now = base.Add(end)
+		return current
+	}
+}
+
+func TestLocalRuntimeCollectionRequiresFreshCapture(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		start, end time.Duration
+		expiry     string
+		wantError  bool
+	}{
+		{"within budget", -time.Second, 4*time.Second - time.Nanosecond, "", false},
+		{"cached despite recent capture", time.Nanosecond, time.Second, "", true},
+		{"future capture", -time.Second, -time.Nanosecond, "", true},
+		{"clock reversal", time.Second, -time.Second, "", true},
+		{"deadline at delivery", -4 * time.Second, time.Second, "", true},
+		{"expired at receipt", 0, time.Second, "2026-09-10T12:02:01Z", true},
+		{"active at receipt", 0, time.Second, "2026-09-10T12:02:01.000000001Z", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			localRuntimeReadClock(t, test.start, test.end)
+			snapshot := localRuntimeSnapshotFixture()
+			snapshot.Claims[0].ExpiresAt = test.expiry
+			if err := firewall.ValidateRuntimeLifecycleSnapshot(snapshot); err != nil {
+				t.Fatalf("historical record must remain valid: %v", err)
+			}
+			view, err := collectRuntimeEnforcementView(localRuntimeReporterFixture{snapshot: snapshot})
+			if test.wantError {
+				if err == nil || view.linked || view.complete || view.localSnapshot != nil || len(view.byIP) != 0 ||
+					len(appendActiveRuntimeRegistryEntries(nil, view)) != 0 {
+					t.Fatalf("stale native inventory reached the registry: %+v, %v", view, err)
+				}
+			} else if err != nil || !view.linked || !view.complete || view.byIP["192.0.2.10"] != "active" {
+				t.Fatalf("fresh native inventory was lost: %+v, %v", view, err)
+			}
+		})
+	}
+}
+
 func TestGRCLocalRuntimeHistoryDoesNotInventPhysicalHits(t *testing.T) {
+	localRuntimeReadClock(t, 0, 0)
 	view, err := collectRuntimeEnforcementView(localRuntimeReporterFixture{snapshot: localRuntimeSnapshotFixture()})
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +103,7 @@ func TestGRCLocalRuntimeHistoryDoesNotInventPhysicalHits(t *testing.T) {
 	if strings.Contains(string(wire), "runtime_cluster_id") || strings.Contains(string(wire), "runtime_peer_checkpoint_sha256") {
 		t.Fatal("local history fabricated HA authority")
 	}
+	localRuntimeReadClock(t, time.Hour, time.Hour)
 	decoded, err := decodeGRCKPIDocument(wire)
 	if err != nil || len(decoded.Lifecycle.RuntimeLocalSnapshot.Claims) != 2 {
 		t.Fatalf("local GRC round trip lost history: %v", err)
@@ -55,6 +111,7 @@ func TestGRCLocalRuntimeHistoryDoesNotInventPhysicalHits(t *testing.T) {
 }
 
 func TestGRCLocalRuntimeRequiresConsistentNativeEvidence(t *testing.T) {
+	localRuntimeReadClock(t, 0, 0)
 	view, err := collectRuntimeEnforcementView(localRuntimeReporterFixture{snapshot: localRuntimeSnapshotFixture()})
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +147,7 @@ func TestGRCLocalRuntimeRequiresConsistentNativeEvidence(t *testing.T) {
 }
 
 func TestLocalRuntimePrefixEnforcementOverridesPointTombstone(t *testing.T) {
+	localRuntimeReadClock(t, 0, 0)
 	snapshot := localRuntimeSnapshotFixture()
 	snapshot.Claims[0].Entry = "192.0.2.0/24"
 	view, err := collectRuntimeEnforcementView(localRuntimeReporterFixture{snapshot: snapshot})

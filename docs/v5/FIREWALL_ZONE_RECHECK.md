@@ -1,0 +1,36 @@
+# Rechecking the firewalld API port zone
+
+## Operator guidance
+
+A firewalld port permission applies to the whole zone. Before enabling the HA
+API port, check every interface in the intended zone, including any container
+bridges. Set `integrations.ha.firewalld_interfaces` to the API ingress
+interfaces in one active zone. With this setting empty, firewalld must have
+exactly one interface-bound zone. The CLI selects API ingress independently
+of `network.interfaces`.
+
+If the CLI reports changed bindings, review `firewall-cmd --get-active-zones`
+and the NetworkManager connection assignments. Preserve administrator and
+container bindings. Check the transaction outcome before retrying.
+
+- Before nftables apply, the CLI stops without applying the candidate.
+- After apply but before persistence, the CLI attempts rollback. Verify the
+  reported result.
+- After persistence, nftables remains committed. Check the exact zone and TCP
+  port in both runtime and permanent policy. A late failure can leave the port
+  open. Preserve any pending receipt and verify ownership before taking action.
+  A pending receipt alone never authorizes deleting a permission.
+
+## Verification scope
+
+For issue #376, the CLI compares the zone name and sorted interface names
+from preflight at each transaction and reconciliation check. A bridge joining
+the selected zone triggers refusal even if the configured interface stays put.
+The comparison ignores name order. With explicit API selection, a separate
+zone can appear if the interface bindings remain unambiguous.
+
+`TestFirewalldZoneInterfaceDrift_SW_FW_001` uses local doubles. These checks
+cover one transaction. They cannot detect changes that revert between checks,
+device replacement under the same name, or changes to source bindings. Native
+RHEL-family boot, firewalld reload, NetworkManager behavior and real partner
+IPv4 and IPv6 traffic still require separate validation.

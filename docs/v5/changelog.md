@@ -4,6 +4,15 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an independent [signed Debian review](DEBIAN_SIGNED_REVIEW.md)
+  with separate recovery and repeat decisions, exact predecessor checks
+  and a shared private record reader for Debian and RPM.
+- Reject changed response proof inputs after authorization. Screen private
+  Debian text exports for malformed input and escaped legacy settings.
+- Recheck [firewalld zone membership](FIREWALL_ZONE_RECHECK.md) and
+  [fresh local runtime claims](ENFORCEMENT_HEALTH.md#local-runtime-claims).
+  A failed set read now degrades the firewall diagnostic.
+
 - Added [filtered layer counts and historical comparisons](FLEET_ALERT_SUMMARY.md)
   for #225, #226, #227, #228, #229, #231, #233, #234, #255 and #315.
 - Corrected two CMS prefix collisions and added dual-stack

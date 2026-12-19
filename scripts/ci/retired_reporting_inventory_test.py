@@ -39,6 +39,44 @@ class ReportingInventoryTests(unittest.TestCase):
                 inventory.inventory_entry(name, b"")
         self.assertIsNone(inventory.inventory_entry("signatures.json", b'"risk_category": "abuse"'))
 
+    def test_plain_exports_preserve_unrelated_settings_and_events(self):
+        for name, value in (
+            ("recovered.log", b"event\tlocal only\r\nrisk category = abuse\n"),
+            ("initial.log", "status \u2713\u00a0ready, usage 25%\n".encode()),
+            ("repeated.config", b'[integrations.webhooks]\nenabled=true\napi_key="fixture"\n'),
+            ("reloaded.config", rb'{"path":"\/api\/v2\/reporting","label":"loc\u0061l"}'),
+            ("initial.log", b"x" * (1 << 20)),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(inventory.check_text_export(name, value))
+
+    def test_refuse_nontext_and_hidden_export_characters(self):
+        for value in (None, bytearray(b"log"), b"", b" \t\r\n", b"event\xff", b"event\rstatus",
+                      b"x" * ((1 << 20) + 1), b"\xef\xbb\xbfevent", b"event\x1b[2K"):
+            with self.assertRaises(ValueError):
+                inventory.check_text_export("initial.log", value)
+        for code in (0, 7, 8, 11, 12, 0x7f, 0x85, 0x200b, 0x2028, 0x2029, 0x202e, 0x2066, 0xfeff, 0xfffd):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                inventory.check_text_export("recovered.config", ("line" + chr(code) + "value").encode())
+        # Only the text export helper imposes the UTF-8 profile.
+        self.assertIsNone(inventory.inventory_entry("opt/file", b"\x00\xff", payload=True))
+
+    def test_export_screening_includes_quoted_keys_and_encoded_paths(self):
+        for value in (
+            b"SYSWARDEN_ENABLE_ABUSE=0", b"newAbuseReportPayload", b"abuseReportTimeout",
+            b"abuseCacheLock", b"initAbuse", b"POST /api/v2/report",
+            rb'["integrations"."abuse\u0069pdb"]', rb'["integrations"."abuse\U00000049pdb"]',
+            rb'{"line":"abuse\\u0069pdb"}', rb'{"path":"\/api\/v2\/report"}',
+            rb"\x2Fapi\x2Fv2\x2Freport", b"%2fapi%2Fv2%2freport?test",
+            b"api.abuse%69pdb.com", rb"SYSWARDEN_ABUSE\u005fAPI_KEY",
+            "abuse\u0130pdb".encode(), rb"abuse\u0130pdb",
+        ):
+            for name in ("recovered.log", "reloaded.config"):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(ValueError) as error:
+                        inventory.check_text_export(name, b"private-sentinel " + value)
+                    self.assertNotIn("private-sentinel", str(error.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

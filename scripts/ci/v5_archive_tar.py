@@ -129,7 +129,7 @@ class _Package:
             limit = min(limit, 65536 if signature else MAX_CONTROL_BYTES)
         # Explicit shared directory records and implied parents produce the
         # same exported tree. Enforce the builder's omission policy on the wire.
-        shared = {".", *deb_policy.shared_paths()} if profile == "deb-data" else set()
+        shared = {".", *deb_policy.shared_paths()} if profile in ("deb-data", "deb-source") else set()
         stream = GzipStream(data, limit)
         seen = set()
         pax = None
@@ -154,11 +154,11 @@ class _Package:
                 pax = _content(stream, member.size)
                 continue
             name = _path(member)
-            if name in shared:
+            if name in shared and (profile != "deb-source" or not member.isdir()):
                 raise ValueError("DEB data claims a shared path")
             kind = TYPES.get(member.type)
             if (name in seen or kind is None or (kind != stat.S_IFREG and (member.size or pax is not None))
-                    or (member.issym() and profile != "deb-data")):
+                    or (member.issym() and profile not in ("deb-data", "deb-source"))):
                 raise ValueError("duplicate or unsupported tar member")
             seen.add(name)
             if (signature and member.size > 1024) or (control and member.size > 256 << 10):
@@ -184,8 +184,26 @@ class _Package:
         return stream.offset
 
 
+# Only the published full 4.10.4 source may contain historical shared
+# directory headers. A caller cannot switch profiles on a v5 candidate.
+SOURCE_SIZE = 17_015_594
+SOURCE_SHA256 = "228c19d73a9191fc01942c741eb6d6bfb1a90381d096f2fb6d18af8988777cdf"
+
+
 def read_deb(data: bytes, add) -> None:
     """Require the exact three-member ar profile produced by the v5 DEB build."""
+    _read_deb(data, add, source_archive=False)
+
+
+def read_deb_source(data: bytes, add) -> None:
+    """Inspect one immutable predecessor without granting ownership of shared paths."""
+    _read_deb(data, add, source_archive=True)
+
+
+def _read_deb(data: bytes, add, *, source_archive: bool) -> None:
+    if source_archive and (type(data) is not bytes or len(data) != SOURCE_SIZE
+                           or hashlib.sha256(data).hexdigest() != SOURCE_SHA256):
+        raise ValueError("unexpected historical DEB")
     package = _Package(data, add)
     if not data.startswith(b"!<arch>\n"):
         raise ValueError("invalid DEB container")
@@ -206,7 +224,8 @@ def read_deb(data: bytes, add) -> None:
             if member != b"2.0\n":
                 raise ValueError("unsupported DEB version")
         else:
-            profile = "deb-control" if name == b"control.tar.gz" else "deb-data"
+            profile = "deb-control" if name == b"control.tar.gz" else (
+                "deb-source" if source_archive else "deb-data")
             if (profile == "deb-control" and size > MAX_CONTROL_BYTES) or package.tar(member, profile) != size:
                 raise ValueError("excessive DEB member or trailing compressed data")
         source = source[60 + size + size % 2:]

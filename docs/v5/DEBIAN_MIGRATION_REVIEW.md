@@ -1,5 +1,9 @@
 # Review a Debian migration rehearsal offline
 
+This page describes the v1 comparison. For independent reviewer verification
+and separate consent for a repeat, use the [v2 instructions](DEBIAN_SIGNED_REVIEW.md).
+Both paths require the published predecessor and the full candidate profile.
+
 Use this check to answer a narrow question. Do the retained records of a
 hardened Debian 13 rehearsal describe the same upgrade, binaries and
 firewall observations as the approved package copy?
@@ -45,7 +49,7 @@ limit per file is 1 MiB except where listed below.
 | Count | File | Contents |
 | --- | --- | --- |
 | 1 | `campaign.json` | Independently approved UTF-8 JSON, at most 128 KiB |
-| 1 | `syswarden_4.10.4_amd64.deb` | Approved original archive, at most 256 MiB |
+| 1 | `syswarden_4.10.4_amd64.deb` | Published original archive, exactly 17,015,594 bytes |
 | 5 | `baseline.bin`, `approval.bin`, `ssh.bin`, `backup-manifest.bin`, `restore.bin` | Baseline and four prerequisite records in order |
 | 8 | `<stage>.log` | One plain UTF-8 export per stage |
 | 4 | `<stage>.config` | The same effective v5 configuration export at each v5 observation |

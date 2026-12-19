@@ -36,7 +36,8 @@ func TestFirewalldProtectedInterfaceZoneSelection_SW_FW_001(t *testing.T) {
 			command := filepath.Join(directory, "firewall-cmd")
 			writeRootedExecutableTestFile(t, command, []byte(statefulFirewalldWrapperTestScript))
 			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", test.zones)
-			got, err := resolveFirewalldPortZone(command, test.interfaces)
+			resolved, err := resolveFirewalldPortZone(command, test.interfaces)
+			got := resolved.name
 			if test.fail != "" {
 				if err == nil || !strings.Contains(err.Error(), test.fail) || got != "" {
 					t.Fatalf("zone=%q error=%v, want refusal containing %q", got, err, test.fail)
@@ -64,8 +65,8 @@ func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T
 			t.Setenv("SYSWARDEN_WRAPPER_LOG", logPath)
 			t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(directory, "probes"))
 			t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", strconv.Itoa(probe))
-			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "public\n  interfaces: eth0")
-			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", "docker\n  interfaces: docker0 br-test\npublic (default)\n  interfaces: eth0\ntrusted\n  sources: 192.0.2.0/24")
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "public\n  interfaces: eth0 eth1")
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", "docker\n  interfaces: docker0 br-test\npublic (default)\n  interfaces: eth1 eth0\ntrusted\n  sources: 192.0.2.0/24")
 			verification := minimalVerificationPlan(0)
 			runner := newFakeNFTRunner(verification)
 			var plan *linuxWrapperReconciliationPlan
@@ -189,5 +190,79 @@ func TestFirewalldProtectedInterfaceRebindingRefusedBeforeNftCommit_SW_FW_001(t 
 	}
 	if runner.mainApplyCalls != 0 || runner.rollbackApplyCalls != 0 {
 		t.Fatalf("changed binding mutated nftables: %d/%d", runner.mainApplyCalls, runner.rollbackApplyCalls)
+	}
+}
+
+func TestFirewalldZoneInterfaceDrift_SW_FW_001(t *testing.T) {
+	const initial = "work\n  interfaces: br-api0 eth1\npublic\n  interfaces: docker0 br-test"
+	const expanded = "work\n  interfaces: br-api0 eth1 br-test\npublic\n  interfaces: docker0"
+	const otherRules = "trusted|port=8443/tcp\npublic|port=64123/tcp\n"
+	for _, test := range []struct {
+		name                    string
+		probe                   int
+		after                   string
+		unscoped                bool
+		wantApply, wantRollback int
+	}{
+		{name: "bridge joins before commit", probe: 2, after: expanded},
+		{name: "peer leaves before persistence", probe: 3, after: "work\n  interfaces: br-api0\npublic\n  interfaces: docker0 br-test", wantApply: 1, wantRollback: 1},
+		{name: "peer replaced before reconciliation", probe: 4, after: "work\n  interfaces: br-api0 br-test\npublic\n  interfaces: docker0", wantApply: 1},
+		{name: "unique zone changes interfaces before mutation", probe: 5, unscoped: true, after: "work\n  interfaces: docker0", wantApply: 1},
+		{name: "bridge joins during final verification", probe: 6, after: expanded, wantApply: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+			for _, path := range []string{f.rules, f.rules + ".runtime"} {
+				f.write(t, path, otherRules)
+			}
+			before := initial
+			selected := []string{"br-api0"}
+			if test.unscoped {
+				before = "work\n  interfaces: br-api0"
+				selected = nil
+			}
+			t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", strconv.Itoa(test.probe))
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", before)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", test.after)
+
+			verification := minimalVerificationPlan(0)
+			runner := newFakeNFTRunner(verification)
+			var plan *linuxWrapperReconciliationPlan
+			_, err := applyNftablesPolicyWithWrappers(context.Background(), runner, f.directory, minimalNftRules(), nil, verification,
+				func() error {
+					var prepareErr error
+					plan, prepareErr = prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, selected)
+					return prepareErr
+				},
+				func() error { return reattestLinuxWrapperPlan(plan) },
+				func() error { return reconcileLinuxFirewallWrapperPlan(plan) },
+			)
+			if err == nil || !strings.Contains(err.Error(), `interface bindings in firewalld port zone "work" changed after preflight`) {
+				t.Fatalf("same-zone membership change was not refused: %v", err)
+			}
+			if runner.mainApplyCalls != test.wantApply || runner.rollbackApplyCalls != test.wantRollback {
+				t.Fatalf("nftables apply/rollback = %d/%d, want %d/%d", runner.mainApplyCalls, runner.rollbackApplyCalls, test.wantApply, test.wantRollback)
+			}
+			if test.probe >= 4 && !strings.Contains(err.Error(), "committed and remains authoritative") {
+				t.Fatalf("lost committed nftables outcome: %v", err)
+			}
+			if got := string(readRootedTestFile(t, f.receipt)); got != linuxWrapperStateVersion+"\n"+pendingTestReceipt {
+				t.Fatalf("scope change lost or promoted pending ownership: %q", got)
+			}
+			want := otherRules
+			if test.probe == 6 {
+				// Final verification runs after both port writes. Preserve the
+				// permission and pending receipt for verified attribution.
+				want += "work|port=64123/tcp\n"
+			} else {
+				f.assertNoMutation(t)
+			}
+			for _, path := range []string{f.rules, f.rules + ".runtime"} {
+				if got := string(readRootedTestFile(t, path)); got != want {
+					t.Fatalf("unexpected policy in %s: %q", path, got)
+				}
+			}
+		})
 	}
 }

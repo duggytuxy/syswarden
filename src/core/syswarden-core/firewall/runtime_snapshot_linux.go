@@ -65,6 +65,9 @@ func (m *NftablesManager) WithNativeRuntimeSnapshot(ctx context.Context, entries
 	}
 	snapshots, err := m.nativeRuntimeSnapshotsLocked(parsed, true)
 	if err != nil {
+		// Refreshing handles alone cannot establish that the inventory was
+		// readable or consistent. Keep the failed read in diagnostics.
+		m.markOperationFailureLocked(err)
 		return err
 	}
 	if err := ctx.Err(); err != nil {

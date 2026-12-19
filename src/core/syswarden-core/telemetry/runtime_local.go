@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"fmt"
+	"time"
 
 	"syswarden-core/firewall"
 )
@@ -12,12 +13,31 @@ func collectLocalRuntimeEnforcementView(manager FirewallManager) (runtimeEnforce
 	if !available {
 		return view, nil
 	}
+	started := runtimeEnforcementNow()
 	snapshot, err := reporter.RuntimeLifecycleStateSnapshot(maximumRuntimeEnforcementClaims)
 	if err != nil {
 		return view, fmt.Errorf("read local native runtime history: %w", err)
 	}
 	if err := firewall.ValidateRuntimeLifecycleSnapshot(snapshot); err != nil {
 		return view, err
+	}
+	// Bind live collection to this request. Historical documents keep their
+	// original capture time and use only the portable schema validator.
+	received := runtimeEnforcementNow()
+	captured, err := time.Parse(time.RFC3339Nano, snapshot.CapturedAt)
+	if err != nil {
+		return view, err
+	}
+	if err := firewall.ValidateNativeRuntimeCapture(started, captured, received); err != nil {
+		return view, err
+	}
+	for _, claim := range snapshot.Claims {
+		if claim.State == "active" && claim.ExpiresAt != "" {
+			expiry, err := time.Parse(time.RFC3339Nano, claim.ExpiresAt)
+			if err != nil || !expiry.After(received.UTC()) {
+				return view, fmt.Errorf("local native claim expired before telemetry collection")
+			}
+		}
 	}
 	view.scope = "local-native-runtime-snapshot"
 	view.linked, view.complete, view.truncated = true, !snapshot.Truncated, snapshot.Truncated

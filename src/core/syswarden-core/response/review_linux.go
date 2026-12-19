@@ -2,8 +2,10 @@ package response
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"os"
+	"reflect"
 	"time"
 
 	"syswarden-core/capsule"
@@ -47,14 +49,51 @@ func (a ReviewAccess) permits(at int64) bool {
 		(a.Disclosure == RedactedOnly || a.Disclosure == WithCommitments)
 }
 
+// Ordinary and incident reviews share the same borrowed response inputs.
+// Bound each copy before allocating. A peer resolver may reuse the caller's
+// buffers during either authorization check.
+func freezeRequest(q Request) (Request, bool) {
+	if len(q.Document) == 0 || len(q.Document) > MaxPlanBytes ||
+		len(q.PlanSignature) != ed25519.SignatureSize || len(q.ApprovalSignature) != ed25519.SignatureSize ||
+		len(q.Trust.PublicKey) != ed25519.PublicKeySize || len(q.Grant.PublicKey) != ed25519.PublicKeySize {
+		return Request{}, false
+	}
+	q.Document = bytes.Clone(q.Document)
+	q.PlanSignature = bytes.Clone(q.PlanSignature)
+	q.ApprovalSignature = bytes.Clone(q.ApprovalSignature)
+	q.Trust.PublicKey = bytes.Clone(q.Trust.PublicKey)
+	q.Grant.PublicKey = bytes.Clone(q.Grant.PublicKey)
+	return q, true
+}
+
+func freezeCapsule(trust capsule.Trust, raw []byte) (capsule.Trust, []byte, bool) {
+	if len(raw) == 0 || len(raw) > capsule.MaxBytes ||
+		len(trust.Root) != ed25519.PublicKeySize || len(trust.Signature) != ed25519.SignatureSize ||
+		len(trust.Snapshot.Signer) != ed25519.PublicKeySize {
+		return capsule.Trust{}, nil, false
+	}
+	trust.Root = bytes.Clone(trust.Root)
+	trust.Snapshot.Signer = bytes.Clone(trust.Snapshot.Signer)
+	trust.Signature = bytes.Clone(trust.Signature)
+	return trust, bytes.Clone(raw), true
+}
+
 // ReviewEvidence produces only historical status for one authorized selection.
 // Resolve the viewer, request, evidence trust and all pins independently under
 // one review lease. Supply the original inspection. Protect output and deliver
 // a separate digest pin. A match never authorizes an append or a host change.
 func ReviewEvidence(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte) ([]byte, error) {
-	p, err := reviewProof(directory, reader, selection, access, request, trust, raw, reviewChecks{})
-	if err != nil {
-		return nil, err
+	q, ok := freezeRequest(request)
+	if !ok {
+		return nil, ErrProjection
+	}
+	keys, data, ok := freezeCapsule(trust, raw)
+	if !ok {
+		return nil, ErrProjection
+	}
+	p, err := reviewProof(directory, reader, selection, access, q, keys, data, reviewChecks{})
+	if err != nil || !bytes.Equal(raw, data) || !reflect.DeepEqual(request, q) || !reflect.DeepEqual(trust, keys) {
+		return nil, ErrProjection
 	}
 	return json.Marshal(p)
 }
@@ -98,8 +137,8 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 	// Disk and signature checks may outlive the reader's original grant.
 	end, limit, err := window()
 	until := min(access.ValidUntil, limit.Unix(), trust.Snapshot.NotAfter, trust.Snapshot.FreshUntil)
-	// A callback may reuse the buffer while revalidating the selection.
-	// Refuse any change to the independently pinned capsule before release.
+	// Recheck the independently pinned capsule. Each public entry point
+	// also compares its frozen inputs with the original borrowed buffers.
 	if err != nil || end.Before(start) || end.Unix() >= until || fingerprint(raw) != access.CapsuleSHA256 {
 		return responseProof{}, ErrProjection
 	}

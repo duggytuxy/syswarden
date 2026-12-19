@@ -7,8 +7,6 @@ No network, package execution, host change, signing or release approval.
 from __future__ import annotations
 
 import argparse
-import base64
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -19,7 +17,7 @@ if __package__:
     from . import v5_delivery_review as delivery
     from . import v5_migration_build as build
     from . import v5_migration_review as migration
-    from . import v5_migration_seal as seal
+    from . import v5_migration_records as private
     from . import v5_origin_review as mirror
     from . import v5_rpm_firewall as firewall
     from . import v5_rpm_history as history
@@ -28,7 +26,7 @@ else:
     import v5_delivery_review as delivery
     import v5_migration_build as build
     import v5_migration_review as migration
-    import v5_migration_seal as seal
+    import v5_migration_records as private
     import v5_origin_review as mirror
     import v5_rpm_firewall as firewall
     import v5_rpm_history as history
@@ -37,19 +35,6 @@ else:
 
 SCHEMA = "syswarden.rpm-migration-review.v1"
 RESULT = "syswarden.rpm-migration-comparison.v1"
-
-
-def _separate_reviewer(repository, commit, key):
-    # Reject reuse even if this updater key did not sign the current manifest.
-    raw = delivery._committed(repository, commit, delivery.ROOTS)
-    roots = delivery.gate.decode_json(raw, "updater roots")
-    keys = roots["keys"]
-    if type(keys) is not list or not keys:
-        raise ValueError("unavailable updater identity")
-    for item in keys:
-        public = base64.b64decode(item["public_key"], validate=True)
-        if len(public) != 32 or public == key[-32:]:
-            raise ValueError("reviewer key separation required")
 
 
 def _authorized(records, *, repository, commit, binding_sha256, channel_sha256, evidence_sha256,
@@ -62,22 +47,12 @@ def _authorized(records, *, repository, commit, binding_sha256, channel_sha256, 
     if (campaign["schema"] != SCHEMA or campaign["commit"] != commit
             or campaign["binding_sha256"] != binding_sha256):
         raise ValueError("unexpected review context")
-    document = records.read("review-seal.json", seal.MAX_DOCUMENT_BYTES)
-    signature = records.read("review-seal.sig", seal.SIGNATURE_BYTES)
-    key = records.read("reviewer.der", seal.KEY_BYTES)
-    expires = seal.verify_seal(
-        document, signature, key, evidence_sha256=evidence_sha256, binding_sha256=binding_sha256,
-        channel_sha256=channel_sha256, commit=commit, trusted_key_sha256=trusted_key_sha256,
-        latest_ms=campaign["history"]["observations"][-1]["observed_unix_ms"],
-        now_ms=now_ms, revoked_key_sha256=revoked_key_sha256,
+    reviewed, expires, reserved = private.verify_review(
+        records, campaign, repository=repository, commit=commit, binding_sha256=binding_sha256,
+        channel_sha256=channel_sha256, evidence_sha256=evidence_sha256,
+        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256, now_ms=now_ms,
     )
-    _separate_reviewer(repository, commit, key)
-    reserved = {evidence_sha256, binding_sha256, channel_sha256, trusted_key_sha256,
-                delivery._require_pin(campaign["inventory_sha256"]),
-                hashlib.sha256(document).hexdigest(), hashlib.sha256(signature).hexdigest()}
-    if len(reserved) != 7:
-        raise ValueError("ambiguous approval role")
-    return campaign, json.loads(document)["reviewed_unix_ms"], expires, reserved
+    return campaign, reviewed, expires, reserved
 
 
 def _compare_history(records, campaign, package, now_ms, reserved, cli, reviewer):

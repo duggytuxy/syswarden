@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = "src/core/syswarden-cli/config/"
@@ -78,6 +79,47 @@ def inventory_entry(name: str, data: bytes, *, payload: bool = False) -> dict | 
         raise ValueError("retired integration outside the reviewed inventory")
     return {"path": name, "purpose": role, "matches": len(markers),
             "sha256": hashlib.sha256(data).hexdigest()}
+
+
+# Logs and configuration exports can contain quoted TOML keys, JSON paths
+# and URL escapes. Unicode matching also covers case aliases such as dotted I.
+_EXPORT_MARKERS = re.compile(
+    RETIRED.pattern.decode("ascii") + "|" + FORBIDDEN.pattern.decode("ascii")
+    + r"|abusereport(?:payload|timeout)|abusecachelock|initabuse\b", re.I,
+)
+_EXPORT_ESCAPE = re.compile(
+    r"\\{1,2}(?:/|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|%[0-9a-fA-F]{2}"
+)
+
+
+def _export_character(match: re.Match) -> str:
+    token = match.group().lstrip("\\")
+    if token == "/":
+        return "/"
+    value = int(token[1:], 16)
+    return chr(value) if value <= 0x10ffff else match.group()
+
+
+def check_text_export(name: str, data: bytes) -> None:
+    """Screen a private text record without modifying or quoting any bytes."""
+    if (type(name) is not str or not name.endswith((".log", ".config"))
+            or type(data) is not bytes or not 0 < len(data) <= 1 << 20):
+        raise ValueError("invalid text export")
+    try:
+        text = data.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise ValueError("invalid text export encoding") from None
+    # Tabs and line breaks are layout. Reject bare carriage returns, terminal
+    # controls, byte order marks, invisible format characters and lossy text.
+    if (not text.strip() or "\ufffd" in text or any(
+            not char.isprintable() and char not in "\t\n" and unicodedata.category(char) != "Zs"
+            for char in text)):
+        raise ValueError("empty or ambiguous text export")
+    inventory_entry(name, data, payload=True)
+    # Inspect one additional view only. This is a bounded lexical check,
+    # not a parser for arbitrary encodings or a substitute for traffic tests.
+    if _EXPORT_MARKERS.search(_EXPORT_ESCAPE.sub(_export_character, text)):
+        raise ValueError("retired reporting marker in text export")
 
 
 def source_inventory() -> list[dict]:

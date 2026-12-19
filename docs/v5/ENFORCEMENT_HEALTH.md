@@ -123,10 +123,27 @@ authorized remote response.
   Reauthorize before delivery, discard previous data on denial and never
   display an old page as current after the permission deadline.
 
-The Core firewall manager retains prior transaction outcomes for diagnosis.
-Its `Health()` methods cannot supply the live observation. A structural
-receipt cannot supply an action outcome, a current control verification or
-permission to mutate a host.
+## Local runtime claims
+
+The Core firewall manager records failed or inconsistent set reads in its
+diagnostics, even when it could refresh all four set handles. Its `Health()`
+methods describe previous operations. Use a fresh read for current status.
+
+The [local lifecycle reader](../../src/core/syswarden-core/network/runtime_lifecycle_manager.go)
+checks each native observation against the start of the current inventory
+request under the shared firewall lock. It rejects a delayed empty inventory,
+a reader failure after collection and a claim that expires before return,
+including claims beyond the displayed page. Local telemetry independently
+checks the capture time and visible expirations before linking a snapshot
+to the active registry. Both reads must finish in less than five seconds.
+This limit rejects late results. It cannot interrupt a blocked kernel call.
+An unavailable observation calls for a fresh read. Historical records retain
+their original timestamps and remain readable.
+
+These inventory checks cover local runtime claims. They cannot establish
+hook topology, packet outcomes or HA peer status. A structural receipt
+cannot supply an action outcome, a current control verification or permission
+to mutate a host.
 
 ## Reproduce the component checks
 
@@ -139,6 +156,9 @@ GOMAXPROCS=2 go test -count=1 -p=1 -race -run 'Topology|Enforcement|Forward|Audi
   ./src/core/syswarden-cli/pkg/firewall ./src/core/syswarden-cli/cmd \
   ./src/core/syswarden-core/contracts/v5 ./src/core/syswarden-core/alertview \
   ./src/core/syswarden-tui/pkg/investigation
+GOMAXPROCS=2 go test -count=1 -p=1 -race -run 'NativeRuntimeSnapshot|RuntimeLifecycleSnapshot|LocalRuntime|ActiveRuntimeClaim' \
+  ./src/core/syswarden-core/firewall ./src/core/syswarden-core/network \
+  ./src/core/syswarden-core/telemetry
 ```
 
 The 500-member fixture checks completeness and clock handling in memory.
