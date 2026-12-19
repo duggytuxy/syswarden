@@ -63,6 +63,16 @@ AddressFamily and one KexAlgorithms value. It preserves value bytes, order
 and multiplicity. A partial dump, mixed formats or conflicting spellings
 cannot authorize a comparison. The older lowercase format remains supported.
 
+Use `AssessHybridSSHWithServerConfig` to compare each declared hop with
+independently captured effective daemon output. Supply one dump per
+transport ID, with no extra entries. Both formats must start with a
+canonical port, end in a newline and contain exactly one address family
+and one KEX list. The resolved methods must match the server evidence in
+order. A missing, conflicting or reordered list invalidates the whole
+route, even when a different hop already failed policy. The caller must
+establish that each dump belongs to the reviewed daemon and context.
+The comparison neither invokes the daemon nor authenticates the dump.
+
 The installed parser tests use disposable configuration files. They check
 the effective policy and connection contexts without opening a listening
 socket. Parsing a list does not prove that a connection negotiated a method.

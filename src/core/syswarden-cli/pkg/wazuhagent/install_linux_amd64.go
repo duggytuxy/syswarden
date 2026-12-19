@@ -3,7 +3,6 @@
 package wazuhagent
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -76,17 +75,30 @@ func makeReview(scope Scope, host Host, now time.Time) (review, error) {
 
 // These records belong to the administrator's private recovery folder. They
 // survive package removal and never authorize another operation or a rollback.
-func retain(dir *os.File, name string, raw []byte) error {
+func retain(dir *os.File, name string, raw []byte) (*recoveryRecord, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
-		return errPending
+		return nil, errPending
 	}
 	file := os.NewFile(uintptr(fd), name)
 	n, writeErr := file.Write(raw)
-	if errors.Join(writeErr, file.Sync(), file.Close(), dir.Sync()) != nil || n != len(raw) {
-		return errPending
+	var written unix.Stat_t
+	if errors.Join(writeErr, file.Sync(), unix.Fstat(fd, &written), dir.Sync()) != nil || n != len(raw) {
+		_ = file.Close()
+		return nil, errPending
 	}
-	return nil
+	// Acquire a read-only reference before closing the writer so its inode
+	// cannot be recycled between durable creation and the first comparison.
+	record, err := openRecord(dir, name)
+	closeErr := file.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil || !sameRecord(written, record.initial) || !record.matches(dir, raw) {
+		_ = record.file.Close()
+		return nil, errPending
+	}
+	return record, nil
 }
 
 func recorded(dir *os.File, name string) bool {
@@ -170,11 +182,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	if _, err = fmt.Fprintf(w, "First installation of %s %s (%s, %s).\nReviewed source %s\nLocal SHA-512 %s\nNative scripts may add service files, accounts and system policy. No enrollment or SYSwarden log configuration.\nApproval expires %s UTC.\n", plan.Package, plan.Version, plan.Platform, plan.Archive.Architecture, plan.Archive.Source, plan.Archive.SHA512, time.Unix(plan.ValidUntil, 0).UTC().Format(time.DateTime)); err != nil {
 		return err
 	}
-	if approval == "" {
-		_, err = fmt.Fprintf(w, "No changes. After review, repeat with --approve-plan %s\n", digest)
-		return err
-	}
-	if approval != digest {
+	if approval != "" && approval != digest {
 		return errStale
 	}
 	checkStage := func() error {
@@ -207,13 +215,26 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		if err := i.pristine(live.Family); err != nil {
 			return err
 		}
+		if err := i.guard(ctx); err != nil {
+			return err
+		}
+		if err := checkStage(); err != nil {
+			return err
+		}
 		current, err := makeReview(scope, live, i.now())
 		if err != nil || current != plan {
 			return errStale
 		}
-		return i.guard(ctx)
+		return ctx.Err()
 	}
 	if err := check(); err != nil {
+		return err
+	}
+	if recorded(dir, intentName) || recorded(dir, outcomeName) {
+		return errPending
+	}
+	if approval == "" {
+		_, err = fmt.Fprintf(w, "No changes. After review, repeat with --approve-plan %s\n", digest)
 		return err
 	}
 	if err := i.run(ctx, plan, file, true, nil); err != nil {
@@ -225,9 +246,11 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	if recorded(dir, outcomeName) {
 		return errPending
 	}
-	if err := retain(dir, intentName, raw); err != nil {
+	intent, err := retain(dir, intentName, raw)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = intent.file.Close() }()
 	if err := check(); err != nil {
 		return errors.Join(errPending, err)
 	}
@@ -235,8 +258,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		if err := i.guard(ctx); err != nil {
 			return err
 		}
-		saved, err := readRecord(dir, intentName)
-		if err != nil || !bytes.Equal(saved, raw) || recorded(dir, outcomeName) || checkStage() != nil {
+		if !dispatchStageCurrent(dir, intent, raw, i.stage) {
 			return errPending
 		}
 		now, err := makeReview(scope, before, i.now())
@@ -265,24 +287,23 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	}
 	// A successful native exit cannot complete a different request. Do not
 	// publish an outcome if the reviewed intent changed during dispatch.
-	saved, err := readRecord(dir, intentName)
-	if err != nil || !bytes.Equal(saved, raw) || final.Err() != nil {
+	if !intent.matches(dir, raw) || final.Err() != nil {
 		return errPending
 	}
 	result, err := outcome(digest, after)
 	if err != nil {
 		return errPending
 	}
-	if err := retain(dir, outcomeName, result); err != nil {
+	observed, err := retain(dir, outcomeName, result)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = observed.file.Close() }()
 	// Recheck the stage and both records after the last external callback.
 	if i.guard(final) != nil || checkStage() != nil || final.Err() != nil {
 		return errPending
 	}
-	intent, err1 := readRecord(dir, intentName)
-	observed, err2 := readRecord(dir, outcomeName)
-	if err1 != nil || err2 != nil || !bytes.Equal(intent, raw) || !bytes.Equal(observed, result) || final.Err() != nil {
+	if !intent.matches(dir, raw) || !observed.matches(dir, result) || !intent.unchanged(dir) || final.Err() != nil {
 		return errPending
 	}
 	if err := ctx.Err(); err != nil {

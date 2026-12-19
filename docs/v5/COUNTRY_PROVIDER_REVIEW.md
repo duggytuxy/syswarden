@@ -54,6 +54,15 @@ for both directions. The review cannot verify that the supplied source hash
 matches a real file, establish publisher identity, prove complete traversal
 or confirm an account's entitlement.
 
+To check a saved preview, call `preview.Revalidate(generation, policy,
+reviewedAt, now)` with independently retained inputs and the original
+review time in UTC Unix seconds. This recomputes the selection, checks
+the current expiry and compares the original age, provenance, counters,
+country lists and ordered prefixes. Editing a list while retaining its
+original digest fails the check. Success returns a new copy with the
+current age. A clock rollback before the review or any mismatch discards
+both directions. The caller still has to protect the inputs and clock.
+
 ## Reproducing the component checks
 
 From `src/core/syswarden-cli`, use the

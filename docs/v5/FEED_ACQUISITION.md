@@ -2,8 +2,10 @@
 
 **Proposed policy for #455, pending architecture review.** The
 [offline model](../../src/core/syswarden-core/internal/feedreview/acquisition_linux_amd64.go)
-takes synthetic transport results and a caller-supplied UTC clock. It opens
-no connection, writes no files and starts no scheduler. The existing
+takes transport results and a caller-supplied UTC clock. Its optional
+[coordinator](../../src/core/syswarden-core/internal/feedreview/coordinator_linux_amd64.go)
+uses injected storage and transport. Only the local tests provide adapters.
+There is no production transport, persistent backend or scheduler. The existing
 standalone downloader and fresh installation defaults stay unchanged.
 
 ## Keep the cache and the cooldown separate
@@ -64,18 +66,47 @@ automatic attempts without shortening the server delay. A suspension has
 no automatic reset. Reject planning before the last check and suspend on
 clock rollback during an attempt.
 
+## Reserve one origin before transport
+
+Use an independently issued publisher lease for one exact source. A valid
+lease alone cannot authorize an attempt. The ledger must agree on publisher,
+epoch and scope, and the shared deadline must permit the request. The
+publisher must hold the lease through completion.
+
+1. Read the shared revision and the source cache together. Verify the
+   local conditions. Never initialize missing state inside this operation.
+2. Atomically replace that exact revision with a pending reservation and
+   the same cache. Read both back before transport. Reevaluate the
+   validators if the clock advanced during the write.
+3. Issue one transport request. A cancelled request still needs a recorded
+   backoff. Preserve retry headers even on partial reads.
+4. Commit the new gate and selected cache together against the reservation.
+   Compare the stored metadata and bytes, then check time and permission
+   before returning. A changed revision withholds the result.
+
+Do not reset an unresolved reservation after a timeout. Recover an
+independent account of the last attempt and its cooldown before allowing
+another publisher to take over. Readers need a trusted store that fences
+all publishers, retains pending state on interruption and cannot roll back
+to a previously valid revision. A process-local mutex cannot provide these
+properties across machines.
+
 ## Evidence still needed
 
 Run the Linux AMD64 examples from the workspace root.
 
 ```sh
-GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^TestFeedAcquisition' \
+GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^TestFeedAcqui' \
   ./src/core/syswarden-core/internal/feedreview
 ```
 
-The tests count eligible plans and round-trip a cooldown in memory. A live
-publisher still requires a fenced, serialized coordinator, authenticated
-durable checkpoints, recovery after interruption and a trusted clock.
+The [coordinator tests](../../src/core/syswarden-core/internal/feedreview/coordinator_linux_amd64_test.go)
+race 16 callers on the same initial revision. A loopback HTTP server counts
+two real requests across a 429, competing sources, simulated replacement
+and a retry at the exact 120-second deadline. An in-memory test ledger
+models interrupted writes and a missing acknowledgement. A live publisher
+still requires authenticated durable checkpoints, cross-process fencing,
+recovery after interruption and a trusted clock.
 Only explicit enrollment may initialize empty state. A missing or restored
 checkpoint must block acquisition until reconciled.
 

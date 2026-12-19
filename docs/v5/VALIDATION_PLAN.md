@@ -1,5 +1,12 @@
 # v5 IVV validation plan
 
+For the [fleet review](FLEET_REVIEW.md#remaining-acceptance), compare
+private and aggregate permissions separately. Preserve interval gaps and
+record threshold decisions independently of packet outcomes. Distinguish
+the synthetic origin ledger and loopback requests from restart and
+cross-process publisher evidence. Recheck optional integrations against
+independently authenticated inputs before any installed trial.
+
 For the [signed Debian review](DEBIAN_SIGNED_REVIEW.md#remaining-acceptance),
 retain both maintenance decisions, the original v4 archive and native
 signature results. Rehearse renewal, interruption, restore and repeat.

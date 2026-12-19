@@ -3,6 +3,7 @@
 package response
 
 import (
+	"bytes"
 	"os"
 	"testing"
 	"time"
@@ -74,5 +75,103 @@ func TestIncidentRecoveryBorrowedBasis(t *testing.T) {
 	r.Basis.Claims = make([][]byte, incident.MaxRelations+1)
 	if _, ok := r.frozen(); ok {
 		t.Fatal("oversized selection accepted")
+	}
+}
+
+func TestIncidentIntentRejectsTemporarySubstitution(t *testing.T) {
+	for _, kind := range []string{Block, Isolate, Quarantine} {
+		t.Run(kind, func(t *testing.T) {
+			b := journalBasis(t)
+			q, pins := incidentAttempt(t, b, kind, nil)
+			d := privateDir(t, "")
+			calls := 0
+			r, err := BeginForIncident(d, q, b, func() (IncidentPins, time.Time, error) {
+				calls++
+				// A second callback would restore the approved bytes.
+				q.ApprovalSignature[0] ^= 1
+				return pins, time.Unix(q.Inspection.ObservedAt, 0), nil
+			})
+			names, e := os.ReadDir(d.Name())
+			if calls != 1 || err != ErrApproval || r.Head() != "" || e != nil || len(names) != 0 {
+				t.Fatal("temporary substitution reached replay or recorded an intent")
+			}
+		})
+	}
+}
+
+func TestIncidentReviewStopsAtChangedInput(t *testing.T) {
+	for _, kind := range []string{Block, Isolate, Quarantine} {
+		for _, mode := range []string{"history", "acknowledgement"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				r, a := incidentReviewFixture(t, kind)
+				prefix := r.Selection.History
+				g := RecoveryAccess{IncidentAccess: a, Proposed: observe(prefix, Applied)}
+				root, err := os.OpenRoot(r.Directory.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = root.Close() }()
+				name := slot(prefix.plan)
+				before, err := root.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The order is incident grant, peer, incident grant, peer.
+				// A subsequent callback would undo the temporary change.
+				for i, data := range [][]byte{r.Basis.Records[0].Data, r.Trust.Signature, r.Request.Document, r.Capsule} {
+					calls := 0
+					boundary := func() {
+						calls++
+						if calls == i+1 || calls == i+2 {
+							data[0] ^= 1
+						}
+					}
+					active := false
+					r.Reader, r.Selection.Peer = reviewReader(t, prefix.plan.Identity, func() time.Time {
+						if active {
+							boundary()
+						}
+						return time.Unix(prefix.at+10, 0)
+					})
+					active = true
+					if mode == "history" {
+						raw, err := r.Read(func() (IncidentAccess, error) { boundary(); return a, nil })
+						if raw != nil || err != ErrProjection {
+							t.Fatal("released changed history", i+1)
+						}
+					} else {
+						state, err := r.InspectAcknowledgement(func() (RecoveryAccess, error) { boundary(); return g, nil })
+						if state != "" || err != ErrProjection {
+							t.Fatal("released changed diagnostic", i+1)
+						}
+					}
+					if calls != i+1 {
+						t.Fatal("missed authorization boundary", i+1, calls)
+					}
+					data[0] ^= 1
+				}
+				after, err := root.ReadFile(name)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Fatal("rejected review modified the ledger")
+				}
+			})
+		}
+	}
+}
+
+func TestReviewEvidenceRejectsTemporarySubstitution(t *testing.T) {
+	c := newReview(t, Block, WithCommitments, Applied, Verified)
+	calls := 0
+	active := false
+	c.reader, c.item.Peer = reviewReader(t, c.item.History.plan.Identity, func() time.Time {
+		if active {
+			calls++
+			c.trust.Root[0] ^= 1
+		}
+		return time.Unix(c.item.History.at+10, 0)
+	})
+	active = true
+	if data, err := c.read(); err != ErrProjection || data != nil || calls != 1 {
+		t.Fatal("changed root reached another lookup or disclosure")
 	}
 }

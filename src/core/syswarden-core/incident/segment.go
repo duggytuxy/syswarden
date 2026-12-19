@@ -38,6 +38,7 @@ type Observation struct {
 type journalEntry struct {
 	Observation
 	previousSHA256 string
+	repeated       bool   // An identical payload also appeared at another journal position.
 	payload        []byte // Owned by the verified scan and used only for input binding.
 }
 
@@ -54,14 +55,15 @@ func readSegment(s Segment, identity v5.NodeIdentity) ([]journalEntry, error) {
 	// Verified frames already follow contiguous numeric sequence order. Check
 	// duplicates against the exact payload, even when two encodings would
 	// produce the same canonical incident reference.
-	seen := make(map[string][]byte, len(scan.Records))
+	seen := make(map[string]int, len(scan.Records))
 	entries := make([]journalEntry, 0, len(scan.Records))
 	for _, record := range scan.Records {
 		id := record.Header.EventID
 		if prior, ok := seen[id]; ok {
-			if !bytes.Equal(prior, record.Payload) {
+			if !bytes.Equal(entries[prior].payload, record.Payload) {
 				return nil, errReplayEventConflict
 			}
+			entries[prior].repeated = true
 			continue
 		}
 		ref, err := v5.IncidentRecordReferenceFromJSON(v5.ResolvedIncidentRecord{Schema: v5.EventSchema, Identity: identity, Data: record.Payload})
@@ -72,7 +74,7 @@ func readSegment(s Segment, identity v5.NodeIdentity) ([]journalEntry, error) {
 		if err != nil {
 			return nil, errReplaySegment
 		}
-		seen[id] = record.Payload
+		seen[id] = len(entries)
 		entries = append(entries, journalEntry{Observation: Observation{
 			Format: event.Provenance.Format, Ref: ref, Sequence: record.Header.Sequence, SourceID: event.Provenance.SourceID,
 			ClockQuality: event.ClockQuality, ReceivedAt: event.ReceivedAt,

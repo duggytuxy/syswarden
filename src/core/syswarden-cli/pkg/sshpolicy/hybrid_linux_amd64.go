@@ -3,9 +3,11 @@
 package sshpolicy
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -137,6 +139,49 @@ func AssessHybridSSH(mode HybridMode, route []HybridTransport, evidence []Hybrid
 		results[i] = hop
 	}
 	return results, refusal
+}
+
+// AssessHybridSSHWithServerConfig additionally requires a daemon effective
+// configuration dump for each transport ID. A disagreement invalidates the
+// entire route, including any diagnostics from a refused policy. The caller
+// remains responsible for the origin, context and freshness of each dump.
+func AssessHybridSSHWithServerConfig(mode HybridMode, route []HybridTransport, evidence []HybridHopEvidence, dumps map[string][]byte) ([]HybridHopReview, error) {
+	results, err := AssessHybridSSH(mode, route, evidence)
+	if mode == HybridDisabled || errors.Is(err, ErrHybridEvidence) {
+		return results, err
+	}
+	if len(dumps) != len(route) {
+		return nil, ErrHybridEvidence
+	}
+	for i, transport := range route {
+		if !matchesHybridServerConfig(dumps[transport.ID], evidence[i].Server.Effective) {
+			return nil, fmt.Errorf("%w at hop %d: inconsistent effective server configuration", ErrHybridEvidence, i+1)
+		}
+	}
+	return results, err
+}
+
+func matchesHybridServerConfig(output []byte, effective []string) bool {
+	if !bytes.HasSuffix(output, []byte("\n")) ||
+		(!bytes.HasPrefix(output, []byte("port ")) && !bytes.HasPrefix(output, []byte("Port "))) {
+		return false
+	}
+	values, err := parseEffective(output)
+	if err != nil || len(values["addressfamily"]) != 1 || len(values["kexalgorithms"]) != 1 ||
+		values["kexalgorithms"][0] != strings.Join(effective, ",") {
+		return false
+	}
+	switch values["addressfamily"][0] {
+	case "any", "inet", "inet6":
+	default:
+		return false
+	}
+	for _, port := range values["port"] {
+		if _, err := canonicalSSHPort(port); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func assessHybridHop(hop HybridHopEvidence) (HybridHopReview, error) {

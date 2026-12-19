@@ -51,6 +51,32 @@ event count and a window measured in seconds. The other 28 use runtime
 settings. A null threshold or window means the catalog provides no override.
 Tracking limits are inapplicable to the other actions.
 
+## Compiled actions and tracking windows
+
+The [action tests](../../src/core/syswarden-core/engine/action_window_test.go)
+compare the effective policy of every compiled matcher with the reviewed
+78-rule catalog. For each distinct ID in lexical order, join ID, service,
+action, effective threshold, window, risk category and lowercase metric
+eligibility with single spaces. Terminate each line with LF. With defaults
+of five observations and sixty seconds, the expected SHA-256 is
+`ebe337a17f0d7c1ed24afdb340798a730f30ab17cc84950bda3ba10e7428a1ec`.
+Immediate actions have threshold one and window zero.
+
+For every tracking rule, run an independent IPv4 and IPv6 counter through
+the last included second, a trigger, reset and expiry. The test uses a
+virtual clock. The cleanup pass now uses the same inclusive window as the
+counter. Previously it kept every key for one hour, even when the effective
+window was shorter or longer. Long custom windows can hold observations
+longer. Measure retention under representative load before rollout.
+
+~~~sh
+GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(BundledActionWindows|ThresholdCleanupUsesEffectiveWindow)$' ./src/core/syswarden-core/engine
+~~~
+
+These checks cover compiled policy and counter behavior. A positive
+matcher test, a trusted source decision and an enforced packet outcome
+require separate evidence. The inventory status stays unchanged.
+
 ## Benign controls
 
 Run the [ordinary event controls](../../src/core/syswarden-core/engine/benign_catalog_test.go)

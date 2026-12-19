@@ -216,6 +216,90 @@ func TestMaxMindCountryPinCoversWholeGeneration(t *testing.T) {
 	}
 }
 
+func TestMaxMindCountryRevalidate(t *testing.T) {
+	g, policy := syntheticMaxMind(t, "GeoLite2-Country")
+	reviewedAt := g.BuildEpoch + 10
+	reviewed, err := PreviewMaxMindCountryPolicy(g, policy, reviewedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(g.Networks)
+	policy.AllowCountries = "fr"
+	now := g.BuildEpoch + policy.MaxAgeSeconds - 1
+	fresh, err := reviewed.Revalidate(g, policy, reviewedAt, now)
+	if err != nil || fresh.AgeSeconds != now-g.BuildEpoch || reviewed.AgeSeconds != 10 ||
+		fresh.PolicySHA256 != reviewed.PolicySHA256 || !reflect.DeepEqual(fresh.Allow, reviewed.Allow) || !reflect.DeepEqual(fresh.Block, reviewed.Block) {
+		t.Fatalf("revalidation changed a stable selection: %v", err)
+	}
+	fresh.Allow.IPv4[0], fresh.Block.Countries[0] = "", ""
+	if reviewed.Allow.IPv4[0] == "" || reviewed.Block.Countries[0] == "" {
+		t.Fatal("revalidation reused mutable review data")
+	}
+	for _, times := range [][2]int64{
+		{reviewedAt, reviewedAt - 1}, {reviewedAt, now + 1}, {reviewedAt - 1, now}, {g.BuildEpoch - 1, now},
+	} {
+		got, err := reviewed.Revalidate(g, policy, times[0], times[1])
+		if err == nil || !reflect.DeepEqual(got, MaxMindCountryPreview{}) {
+			t.Fatal("expired or inconsistent review time returned a selection")
+		}
+	}
+}
+
+func TestMaxMindCountryRevalidateRejectsChanges(t *testing.T) {
+	for _, change := range []string{
+		"policy", "deadline", "generation", "edition", "build", "age", "database digest", "generation digest", "policy digest",
+		"allow country", "allow IPv4", "allow IPv6", "block country", "block IPv4", "block IPv6", "unknown IPv4", "unknown IPv6",
+	} {
+		t.Run(change, func(t *testing.T) {
+			g, policy := syntheticMaxMind(t, "GeoIP2-Country")
+			p, err := PreviewMaxMindCountryPolicy(g, policy, g.BuildEpoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "policy":
+				policy.AllowCountries, policy.BlockCountries = policy.BlockCountries, policy.AllowCountries
+			case "deadline":
+				policy.MaxAgeSeconds++
+			case "generation":
+				g.Networks[7].Country = "GB"
+			case "edition":
+				p.Edition = "GeoLite2-Country"
+			case "build":
+				p.BuildEpoch++
+			case "age":
+				p.AgeSeconds++
+			case "database digest":
+				p.DatabaseSHA256[0] ^= 1
+			case "generation digest":
+				p.GenerationSHA256[0] ^= 1
+			case "policy digest":
+				p.PolicySHA256[0] ^= 1
+			case "allow country":
+				p.Allow.Countries[0] = "de"
+			case "allow IPv4":
+				slices.Reverse(p.Allow.IPv4)
+			case "allow IPv6":
+				p.Allow.IPv6 = p.Block.IPv6
+			case "block country":
+				p.Block.Countries = nil
+			case "block IPv4":
+				p.Block.IPv4[0] = "sensitive"
+			case "block IPv6":
+				p.Block.IPv6 = nil
+			case "unknown IPv4":
+				p.UnlocatedIPv4--
+			case "unknown IPv6":
+				p.UnlocatedIPv6++
+			}
+			got, err := p.Revalidate(g, policy, g.BuildEpoch, g.BuildEpoch+1)
+			if err == nil || !reflect.DeepEqual(got, MaxMindCountryPreview{}) || strings.Contains(err.Error(), "sensitive") {
+				t.Fatal("changed input returned a selection or leaked private data")
+			}
+		})
+	}
+}
+
 func BenchmarkMaxMindCountryPreview(b *testing.B) {
 	for _, count := range []int{1024, 32768} {
 		b.Run(fmt.Sprintf("%d-per-family", count), func(b *testing.B) {

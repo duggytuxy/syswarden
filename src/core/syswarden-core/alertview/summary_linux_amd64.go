@@ -4,6 +4,8 @@ package alertview
 
 import (
 	"slices"
+	"strings"
+
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/peerread"
 )
@@ -31,10 +33,54 @@ type LayerSummary struct {
 	Events, Stale, Critical, High, Medium, Low, Informational, Uncertain int
 }
 
+// SeverityGapGrant adds permission to break down uncertain ratings. The
+// ordinary summary must keep those states combined.
+type SeverityGapGrant struct {
+	SummaryGrant      `json:"-"`
+	AllowSeverityGaps bool `json:"-"`
+}
+
+// SeverityGapSummary partitions each Rows[i].Uncertain into the six
+// non-present severity states at the same index. Stale here describes
+// the rating, independent of the receipt age counted by LayerSummary.
+type SeverityGapSummary struct {
+	CoverageSummary
+	SeverityGaps [7]SeverityGapCounts
+}
+
+type SeverityGapCounts struct {
+	Partial, Stale, Missing, Unavailable, Rejected, NotApplicable int
+}
+
+// ReadSeverityGaps requires both disclosure decisions on each resolution.
+// No qualified rating value or individual receipt leaves the read boundary.
+func ReadSeverityGaps(reader *peerread.Reader, rows []peerread.Row, current func() (SeverityGapGrant, error), fleet v5.FleetStateView, inputs []Input) (SeverityGapSummary, error) {
+	if current == nil {
+		return SeverityGapSummary{}, ErrUnavailable
+	}
+	var result SeverityGapSummary
+	summary, err := readCoverageSummary(reader, rows, func() (SummaryGrant, error) {
+		g, err := current()
+		if err != nil || !g.AllowSeverityGaps {
+			return SummaryGrant{}, ErrUnavailable
+		}
+		return g.SummaryGrant, nil
+	}, fleet, inputs, &result.SeverityGaps)
+	if err != nil {
+		return SeverityGapSummary{}, ErrUnavailable
+	}
+	result.CoverageSummary = summary
+	return result, nil
+}
+
 // ReadCoverageSummary keeps the source documents, identifiers and individual
 // receipt times inside the authorized read boundary. Count individual events,
 // not correlation buckets. Staleness and classification are independent.
 func ReadCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input) (CoverageSummary, error) {
+	return readCoverageSummary(reader, rows, current, fleet, inputs, nil)
+}
+
+func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input, gaps *[7]SeverityGapCounts) (CoverageSummary, error) {
 	if current == nil {
 		return CoverageSummary{}, ErrUnavailable
 	}
@@ -80,7 +126,32 @@ func ReadCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current f
 			row.Informational++
 		default:
 			row.Uncertain++
+			if gaps != nil && !gaps[i].add(event.Severity) {
+				return CoverageSummary{}, ErrUnavailable
+			}
 		}
 	}
 	return out, nil
+}
+
+// The canonical page decoder has already checked each qualified value.
+func (c *SeverityGapCounts) add(severity string) bool {
+	state, _, _ := strings.Cut(severity, "/")
+	switch state {
+	case v5.Partial:
+		c.Partial++
+	case v5.Stale:
+		c.Stale++
+	case v5.Missing:
+		c.Missing++
+	case v5.Unavailable:
+		c.Unavailable++
+	case v5.Rejected:
+		c.Rejected++
+	case v5.NotApplicable:
+		c.NotApplicable++
+	default:
+		return false
+	}
+	return true
 }

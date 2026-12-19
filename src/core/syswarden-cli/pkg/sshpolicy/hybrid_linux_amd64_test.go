@@ -109,6 +109,68 @@ func TestHybridRouteAndSignatures(t *testing.T) {
 	}
 }
 
+func TestHybridServerConfigPerHop(t *testing.T) {
+	route := []HybridTransport{{"jump", HybridAutomation}, {"target", HybridController}}
+	evidence := []HybridHopEvidence{hybridFixture(route[0]), hybridFixture(route[1])}
+	evidence[1].Server = hybridLists(testMLKEM, testClassical)
+	dumps := map[string][]byte{
+		"target": []byte("Port 2222\nAddressFamily inet\nKexAlgorithms " + testMLKEM + "," + testClassical + "\n"),
+		"jump":   []byte("port 22\nport 2222\naddressfamily any\nkexalgorithms " + testSNTRUP + "," + testMLKEM + "\n"),
+	}
+	if got, err := AssessHybridSSHWithServerConfig(HybridDisabled, route, nil, nil); err != nil || got != nil {
+		t.Fatal("disabled mode inspected missing evidence")
+	}
+	for _, mode := range []HybridMode{HybridObserve, HybridPreferKEX, HybridRequireKEX} {
+		got, err := AssessHybridSSHWithServerConfig(mode, route, evidence, dumps)
+		var wantErr error
+		if mode == HybridRequireKEX {
+			wantErr = ErrHybridKEXPolicy
+		}
+		if !errors.Is(err, wantErr) || len(got) != 2 || !got[0].ServerEffectiveHybridOnly || got[1].ServerEffectiveHybridOnly {
+			t.Fatal("consistent daemon evidence changed the policy assessment", err)
+		}
+	}
+	dumps["jump"], dumps["target"] = dumps["target"], dumps["jump"]
+	if got, err := AssessHybridSSHWithServerConfig(HybridRequireKEX, route, evidence, dumps); !errors.Is(err, ErrHybridEvidence) || got != nil {
+		t.Fatal("policy refusal masked substituted server evidence")
+	}
+}
+
+func TestHybridServerConfigRejectsConflicts(t *testing.T) {
+	route := []HybridTransport{{"target", HybridOperator}}
+	evidence := []HybridHopEvidence{hybridFixture(route[0])}
+	const header = "port 22\naddressfamily any\n"
+	const kex = "kexalgorithms " + testSNTRUP + "," + testMLKEM + "\n"
+	const valid = header + kex
+	const private = "private-observation"
+	for name, dump := range map[string]string{
+		"missing KEX":       header,
+		"no header":         kex,
+		"duplicate KEX":     valid + kex,
+		"duplicate family":  valid + "addressfamily any\n",
+		"invalid family":    strings.Replace(valid, "any", private, 1),
+		"invalid port":      strings.Replace(valid, "22", "022", 1),
+		"truncated":         strings.TrimSuffix(valid, "\n"),
+		"mixed spelling":    strings.Replace(valid, "kexalgorithms", "KexAlgorithms", 1),
+		"unknown":           strings.Replace(valid, testSNTRUP, private, 1),
+		"omitted classical": strings.Replace(valid, testMLKEM, testMLKEM+","+testClassical, 1),
+		"reordered":         header + "kexalgorithms " + testMLKEM + "," + testSNTRUP + "\n",
+		"oversized":         valid + strings.Repeat("x", MaxBytes),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := AssessHybridSSHWithServerConfig(HybridRequireKEX, route, evidence, map[string][]byte{"target": []byte(dump)})
+			if got != nil || !errors.Is(err, ErrHybridEvidence) || strings.Contains(err.Error(), private) {
+				t.Fatal("conflicting daemon evidence was accepted or disclosed")
+			}
+		})
+	}
+	for _, dumps := range []map[string][]byte{nil, {private: []byte(valid)}, {"target": []byte(valid), private: []byte(valid)}} {
+		if got, err := AssessHybridSSHWithServerConfig(HybridObserve, route, evidence, dumps); got != nil || !errors.Is(err, ErrHybridEvidence) {
+			t.Fatal("missing or undeclared dump accepted")
+		}
+	}
+}
+
 func TestHybridRejectsInvalidEvidence(t *testing.T) {
 	route := []HybridTransport{{"jump", HybridOperator}, {"target", HybridController}}
 	const private = "unexpected-private-input"

@@ -21,7 +21,7 @@ type triagePage struct {
 	matches, stale  int
 	group, event    int
 	expanded        bool
-	summary         bool
+	mode            triageSummaryMode
 	options         TriageFilter
 	totalStale      int
 	hidden          string
@@ -67,7 +67,7 @@ func (v *TriageView) replace(raw []byte, expected [32]byte, scope, selection str
 		return ErrTriage
 	}
 	v.scope, v.revision, v.assessed = scope, revision, f.At
-	p := triagePage{frame: f, groups: groups, options: v.page.options, expanded: v.page.expanded, summary: v.page.summary}
+	p := triagePage{frame: f, groups: groups, options: v.page.options, expanded: v.page.expanded, mode: v.page.mode}
 	p.filter(v.page.focus())
 	v.page = p
 	return nil
@@ -138,11 +138,21 @@ func (v *TriageView) Key(key string, now time.Time) {
 		p.filter(p.focus())
 		return
 	}
-	if key == "o" || key == "esc" && p.summary {
-		p.summary = !p.summary
+	if key == "o" || key == "g" {
+		mode := showLayerSummary
+		if key == "g" {
+			mode = showSeverityGaps
+		}
+		if p.mode == mode {
+			mode = showEvents
+		}
+		p.mode = mode
 		return
 	}
-	if p.summary {
+	if p.mode != showEvents {
+		if key == "esc" {
+			p.mode = showEvents
+		}
 		return
 	}
 	switch key {
@@ -267,6 +277,10 @@ func (p *triagePage) header() []string {
 	if f.Coverage != nil {
 		lines = f.Coverage.appendLines(lines)
 	}
+	if p.mode == showSeverityGaps {
+		// Reuse the blank separator to fit all seven rows at 80x24.
+		lines[len(lines)-1] = "Severity gaps by layer | Stale counts ratings regardless of receipt age"
+	}
 	return lines
 }
 
@@ -286,14 +300,14 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 		return []string{"SYSwarden | READ ONLY | Fleet triage unavailable"}
 	}
 	lines := p.header()
-	if p.summary {
-		return append(p.summaryLines(lines), "o/Esc Return   t L4/L7   s Severity   w Window   r Stale   x Reset filters")
+	if p.mode != showEvents {
+		return append(p.summaryLines(lines), "o Summary  g Gaps  Esc Back  t L4/L7  s Severity  w Window  r Stale  x Reset")
 	}
 	if p.expanded && p.group >= 0 {
 		lines = p.eventLines(lines, height-2)
 	} else {
 		lines = p.groupLines(lines, width, height-2)
 	}
-	return append(lines, "Up/Down or k/j Move   Enter Events   Esc Groups   o Summary",
+	return append(lines, "Up/Down or k/j Move   Enter Events   Esc Groups   o Summary   g Severity gaps",
 		"t L4/L7   s Severity   w Window   r Stale receipts   x Reset filters")
 }

@@ -4,6 +4,17 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an authorized [severity breakdown](FLEET_ALERT_SUMMARY.md#investigate-uncertain-severity)
+  and private [consecutive file history](INTEGRITY_HISTORY_REVIEW.md).
+  Recheck evidence and signing inputs across authorization callbacks.
+- Align [threshold cleanup](SIGNATURE_INVENTORY.md#compiled-actions-and-tracking-windows)
+  with the effective rule window, including windows longer than one hour.
+- Compare [SSH daemon settings](SSH_HYBRID_REVIEW.md) per transport,
+  revalidate [country previews](COUNTRY_PROVIDER_REVIEW.md), check
+  [Wazuh recovery file identity](WAZUH_AGENT.md) and reserve one
+  [feed attempt](FEED_ACQUISITION.md) per shared origin scope.
+  See the [twenty-issue review](FLEET_REVIEW.md) for limitations.
+
 - Added an independent [signed Debian review](DEBIAN_SIGNED_REVIEW.md)
   with separate recovery and repeat decisions, exact predecessor checks
   and a shared private record reader for Debian and RPM.

@@ -10,9 +10,10 @@ import (
 // TriageFilter only narrows an already authorized page. The zero value
 // shows every receipt. A filter never grants access to source coverage.
 type TriageFilter struct {
-	limited, staleOnly, summaryOnly bool
-	severity                        string
-	window                          time.Duration
+	limited, staleOnly bool
+	mode               triageSummaryMode
+	severity           string
+	window             time.Duration
 }
 
 // Preserve the distinction between an exact rating and all other states.
@@ -29,8 +30,10 @@ func ParseTriageFilter(args []string) (TriageFilter, error) {
 	for _, arg := range args {
 		key, value, assigned := strings.Cut(arg, "=")
 		switch {
-		case key == "--summary" && !assigned && !f.summaryOnly:
-			f.summaryOnly = true
+		case key == "--summary" && !assigned && f.mode == showEvents:
+			f.mode = showLayerSummary
+		case key == "--severity-gaps" && !assigned && f.mode == showEvents:
+			f.mode = showSeverityGaps
 		case key == "--l4-l7" && !assigned && !f.limited:
 			f.limited = true
 		case key == "--stale-only" && !assigned && !f.staleOnly:

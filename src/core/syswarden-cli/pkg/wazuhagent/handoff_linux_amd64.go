@@ -178,6 +178,20 @@ func authorizedReply(channel int, raw []byte, parent int) bool {
 	return err == nil && int(cred.Pid) == parent && cred.Uid == 0
 }
 
+// The original directory may have been renamed while the child waited for
+// authorization. Reopen the trusted path and check both entries there.
+func dispatchStageCurrent(dir *os.File, intent *recoveryRecord, raw []byte, reopen func() (*os.File, error)) bool {
+	active, err := reopen()
+	if err != nil {
+		return false
+	}
+	held, heldErr := dir.Stat()
+	named, namedErr := active.Stat()
+	valid := heldErr == nil && namedErr == nil && os.SameFile(held, named) &&
+		intent.matches(active, raw) && !recorded(active, outcomeName)
+	return active.Close() == nil && valid
+}
+
 // RunGuard accepts no paths, commands or approval from argv or environment.
 // Recompute the private request under exclusion and require the parent that
 // holds the activation lease to confirm it over this invocation's socket.
@@ -198,7 +212,12 @@ func RunGuard() error {
 		return errGuard
 	}
 	defer func() { _ = dir.Close() }()
-	raw, err := readRecord(dir, intentName)
+	intent, err := openRecord(dir, intentName)
+	if err != nil {
+		return errGuard
+	}
+	defer func() { _ = intent.file.Close() }()
+	raw, err := intent.read(dir)
 	var request review
 	if err != nil || json.Unmarshal(raw, &request) != nil || recorded(dir, outcomeName) {
 		return errGuard
@@ -243,7 +262,8 @@ func RunGuard() error {
 	if n, err := unix.Write(channel, []byte(digest)); err != nil || n != len(digest) {
 		return errGuard
 	}
-	if !authorizedReply(channel, raw, os.Getppid()) || !trustedParent(channel) || !sameLock(lock) {
+	if !authorizedReply(channel, raw, os.Getppid()) || !trustedParent(channel) ||
+		!dispatchStageCurrent(dir, intent, raw, openStage) || !sameLock(lock) {
 		return errGuard
 	}
 	// Closing this single descriptor on exec would release the process lock.
