@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,11 @@ func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasi
 	if current == nil {
 		return Receipt{}, ErrApproval
 	}
+	original, source := q, basis
+	q, basis, ok := freezeIncident(q, basis)
+	if !ok {
+		return Receipt{}, ErrApproval
+	}
 	pins, start, err := current()
 	if err != nil {
 		return Receipt{}, ErrApproval
@@ -69,7 +75,8 @@ func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasi
 		return Receipt{}, ErrApproval
 	}
 	latest, end, err := current()
-	if err != nil || latest != pins || end.UTC().Before(start.UTC()) {
+	if err != nil || latest != pins || end.UTC().Before(start.UTC()) ||
+		!reflect.DeepEqual(q, original) || !reflect.DeepEqual(basis, source) {
 		return Receipt{}, ErrApproval
 	}
 	return Begin(directory, q, end.Unix())
@@ -111,16 +118,20 @@ func (r IncidentReview) Read(current func() (IncidentAccess, error)) ([]byte, er
 	if current == nil {
 		return nil, ErrProjection
 	}
+	snapshot, ok := r.frozen()
+	if !ok {
+		return nil, ErrProjection
+	}
 	a, err := current()
 	if err != nil {
 		return nil, ErrProjection
 	}
-	proof, alert, err := r.verify(a, nil, func() bool {
+	proof, alert, err := snapshot.verify(a, nil, func() bool {
 		last, err := current()
 		return err == nil && last == a
 	})
-	if err != nil {
-		return nil, err
+	if err != nil || !snapshot.sameInputs(r) {
+		return nil, ErrProjection
 	}
 	return json.Marshal(incidentFrame(proof, alert))
 }
@@ -141,17 +152,21 @@ func (r IncidentReview) InspectAcknowledgement(current func() (RecoveryAccess, e
 	if current == nil {
 		return "", ErrProjection
 	}
+	snapshot, ok := r.frozen()
+	if !ok {
+		return "", ErrProjection
+	}
 	a, err := current()
 	if err != nil {
 		return "", ErrProjection
 	}
 	probe := appendProbe{proposed: a.Proposed}
-	_, _, err = r.verify(a.IncidentAccess, &probe, func() bool {
+	_, _, err = snapshot.verify(a.IncidentAccess, &probe, func() bool {
 		last, err := current()
 		return err == nil && last == a
 	})
-	if err != nil {
-		return "", err
+	if err != nil || !snapshot.sameInputs(r) {
+		return "", ErrProjection
 	}
 	return probe.state, nil
 }

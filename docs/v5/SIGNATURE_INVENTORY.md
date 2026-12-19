@@ -19,7 +19,7 @@ python3 -B scripts/ci/v5_signature_inventory_test.py
 
 The [checker](../../scripts/ci/v5_signature_inventory.py) compares the original
 bytes of the [bundled catalog](../../src/core/syswarden-core/signatures.json)
-with SHA-256 `955687624840ba52b6f9d08b37971dfc69a784faa30ffeb7b4d7215d16f546b6`.
+with SHA-256 `a624070d8502e0601da051140d8ba2449cbb4432e6ddcbca7678a73e1dace97b`.
 It then compares the ordered rule metadata with the
 [reviewed inventory](../../scripts/ci/v5_signature_inventory.json). Each input
 must be a regular file of at most 64 KiB. No download, matcher execution,
@@ -50,6 +50,35 @@ All 37 `ban` rows have `default_action` set to true. Four tracking rules set an
 event count and a window measured in seconds. The other 28 use runtime
 settings. A null threshold or window means the catalog provides no override.
 Tracking limits are inapplicable to the other actions.
+
+## Benign controls
+
+Run the [ordinary event controls](../../src/core/syswarden-core/engine/benign_catalog_test.go)
+and [CMS regression tests](../../src/core/syswarden-core/engine/cms_catalog_test.go)
+from the root of the source tree.
+
+~~~sh
+GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(BundledBenignControls|CMSDirectoryBoundaries)$' ./src/core/syswarden-core/engine
+~~~
+
+Each of 78 catalog entries has one synthetic ordinary topic and two
+address families. The full engine must return no match for each of the
+156 records. SHA-256 of the ordered rule IDs and records is
+b468b4b5b55ce0acd6e41e9a36e8d322617e566a9f503d201191f54d953d3061.
+The test hashes each ID, one zero byte, the record and one newline.
+
+Before the correction, the two ordinary documentation slugs for Joomla and
+Magento selected a ban rule in both families. The two revised expressions
+recognize a directory component with an optional numeric version. They
+retain the alternate literals, original case sensitivity, record scope
+and configured action. Five literals now compile into two expressions.
+The catalog has 191 compiled entries across the same 78 rules. Custom
+names with alphabetic suffixes no longer match on that prefix alone.
+Review that narrower scope against site-specific naming conventions.
+
+The controls exercise the matcher only. They are separate from the
+release inventory. They establish neither complete positive coverage nor a
+false-positive rate for a production deployment.
 
 ## Evidence still needed
 

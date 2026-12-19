@@ -1,5 +1,10 @@
 # v5 IVV validation plan
 
+For the [fleet alert summary](FLEET_ALERT_SUMMARY.md#remaining-acceptance),
+verify cutoff, authorization and filtered totals independently. Keep the
+synthetic catalog checks, retained signed observations, optional provider
+reviews and simulated Wazuh handoff separate from installed evidence.
+
 For the [AlmaLinux comparison](RPM_MIGRATION_REVIEW.md#remaining-acceptance),
 retain both maintenance attempts and their original authority. Test the
 native upgrade, interruption, cold return, activation and both restores

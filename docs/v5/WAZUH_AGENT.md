@@ -117,6 +117,14 @@ that a remote identity directory has no conflicting account.
 
 ## Inspect the outcome
 
+An apparently successful package exit can still leave an unresolved
+operation. The installer rereads the exact request before writing the
+result, then checks the directory and both records after its final policy
+check. A changed request, result or directory can prevent confirmation
+even when the package is registered. Preserve both the original and the
+replacement for independent review. Never copy a receipt between hosts
+or replay the approved request to reconstruct a missing file.
+
 1. Preserve `agent-install-request.json` and `agent-install-result.json`
    in the private staging directory. They record intent and observed package
    state separately. They do not prove ownership or authorize removal.

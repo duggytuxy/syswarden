@@ -54,7 +54,12 @@ func TestAuthorityClientActualServerLifecycle(t *testing.T) {
 	f, c, _ := serverFixture(t)
 	s := testServer(t, c)
 	done := runServer(s)
-	client := testAuthorityClient(t, clientConfig(t, c.Directory, c.GroupID))
+	// This exercise needs a complete denial frame after a real policy
+	// change. Allow the same bounded wait as the server test client.
+	// TestAuthorityClientRejectsBrokenReplyFraming covers the short deadline.
+	cfg := clientConfig(t, c.Directory, c.GroupID)
+	cfg.Timeout = MaxAuthorityIOTimeout
+	client := testAuthorityClient(t, cfg)
 	authorityAnchor(t, clientReply(t, client, authorityRequest{Operation: "resume"}), f.files.expected)
 	authorityAnchor(t, clientReply(t, client, authorityRequest{Operation: "commit", Segment: testName}), f.files.next)
 	authorityAnchor(t, clientReply(t, client, authorityRequest{Operation: "resume"}), f.files.next)

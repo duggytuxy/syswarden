@@ -35,8 +35,16 @@ func readRecord(dir *os.File, name string) ([]byte, error) {
 	if uid < 0 || uid > 1<<32-1 || err != nil || st.Size() <= 0 || st.Size() > max || !privateFile(f, uint32(uid), st.Size()) {
 		return nil, errPending
 	}
+	var before, after, named unix.Stat_t
+	if unix.Fstat(fd, &before) != nil {
+		return nil, errPending
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil || int64(len(raw)) != st.Size() {
+	if err != nil || int64(len(raw)) != st.Size() || unix.Fstat(fd, &after) != nil ||
+		unix.Fstatat(int(dir.Fd()), name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+		before.Dev != named.Dev || before.Ino != named.Ino || before.Ctim != after.Ctim ||
+		after.Ctim != named.Ctim || before.Mtim != after.Mtim || after.Mtim != named.Mtim ||
+		!privateFile(f, uint32(uid), st.Size()) {
 		return nil, errPending
 	}
 	return raw, nil

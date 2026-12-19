@@ -12,6 +12,26 @@ import (
 	"time"
 )
 
+// Match whole lines independently of the product parser. Only the name
+// may differ in case. A value change or a duplicate is still a failure.
+func oracleHasSetting(output []byte, expected string) bool {
+	name, value, ok := strings.Cut(strings.TrimSuffix(expected, "\n"), " ")
+	if !ok {
+		return false
+	}
+	found := false
+	for _, line := range strings.Split(string(output), "\n") {
+		key, actual, present := strings.Cut(line, " ")
+		if strings.EqualFold(name, key) {
+			if !present || found || actual != value {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
 // This opt-in oracle runs only the local daemon's parser, never a listener,
 // service manager or production path. Missing tools fail when requested.
 func TestOpenSSHOracle(t *testing.T) {
@@ -85,7 +105,7 @@ func TestOpenSSHOracle(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, kept := range []string{"ciphers aes256-ctr\n", "macs hmac-sha2-256\n", "passwordauthentication no\n"} {
-			if !strings.Contains(string(output), kept) {
+			if !oracleHasSetting(output, kept) {
 				t.Fatalf("vendor or administrator policy changed: %s", kept)
 			}
 		}
@@ -116,7 +136,7 @@ func TestOpenSSHOracle(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, kept := range []string{"port 2222\n", "passwordauthentication no\n", "authenticationmethods publickey\n", "permitrootlogin no\n", "subsystem sftp internal-sftp\n", "maxsessions 12\n", "permittty yes\n"} {
-					if !strings.Contains(string(output), kept) {
+					if !oracleHasSetting(output, kept) {
 						t.Fatalf("administrator setting changed: %s", kept)
 					}
 				}
@@ -147,7 +167,7 @@ func TestOpenSSHOracle(t *testing.T) {
 			}
 			jump := run(t, "connection")
 			for _, kept := range []string{"allowtcpforwarding local\n", "permitopen 192.0.2.30:22\n", "allowagentforwarding no\n"} {
-				if !strings.Contains(string(jump), kept) {
+				if !oracleHasSetting(jump, kept) {
 					t.Fatalf("administrator bastion restriction changed: %s", kept)
 				}
 			}

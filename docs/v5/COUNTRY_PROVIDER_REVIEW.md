@@ -1,0 +1,95 @@
+# Reviewing an optional country provider
+
+**Issue #453 remains open.** The Linux AMD64
+[offline preview](../../src/core/syswarden-cli/pkg/geoip/maxmind_linux_amd64.go)
+takes synthetic, already decoded country records. The embedded IPverse
+allocation snapshot remains the only provider used by the firewall. No
+setting, package, update job, database, credential or network access is
+required by this review.
+
+## Country decisions
+
+An allocation country can differ from a network's inferred location.
+Suppose the operator allows France and blocks Germany. A network located
+in France and registered in Germany contributes only to the French allow
+set. If its located country is missing, neither set gets that network.
+The preview counts such omissions separately for IPv4 and IPv6. Registration
+and representation never replace a missing `country.iso_code`.
+
+A missing country does not establish that traffic will pass. The effective
+result still depends on the active rules. VPNs, proxies, mobile networks and
+changes in attribution can produce unexpected results. An operator needs
+to review address coverage changes, unknowns, exceptions and access recovery
+before switching providers.
+
+## What the review checks
+
+`PreviewMaxMindCountryPolicy` takes one generation, an explicit policy and
+a time in UTC Unix seconds. A failure returns a zero result for both directions.
+A successful preview contains canonical prefixes, the candidate edition,
+build time, age and digests. It makes no claim about downloaded or active
+state. Its result has a separate type from the embedded firewall selection.
+
+| Input | Provisional review rule |
+| --- | --- |
+| Edition | Require an exact match to `GeoLite2-Country` or `GeoIP2-Country`. |
+| Age | Reject a future build and any age at or beyond the supplied deadline. The maximum review window is seven days. |
+| Country lists | Allow up to 1,024 ASCII bytes per direction. An empty string disables one direction. Reject empty policies and countries present on both sides. |
+| Records | Accept uppercase ISO 3166 alpha-2 codes or absent fields. Reject unknown nonempty codes, including in unselected records. |
+| Networks | At most 500,000 per family before selection and 300,000 per family per direction afterwards. |
+| Coverage | Require both address families for every requested country. This conservative rule can reject a legitimate single-family allocation. |
+
+The reader sorts a private copy and rejects duplicate or overlapping networks
+across the whole generation. The [existing public-prefix checks](../../src/core/syswarden-cli/pkg/geoip/geoip.go)
+reject host bits, default routes, IPv4-mapped aliases and any overlap with
+special-use space. This preview also confines IPv6 to `2000::/3`. A future
+decoder must handle MMDB aliases and special-use exclusions before producing
+these disjoint records. It must enforce resource limits before allocation.
+
+The generation SHA-256 covers the edition, build epoch, supplied database
+SHA-256 and every sorted network with all three country fields. A caller
+must independently pin that generation. The policy SHA-256 binds the
+generation, freshness limit, normalized country lists and ordered output
+for both directions. The review cannot verify that the supplied source hash
+matches a real file, establish publisher identity, prove complete traversal
+or confirm an account's entitlement.
+
+## Reproducing the component checks
+
+From `src/core/syswarden-cli`, use the
+[synthetic tests and benchmark](../../src/core/syswarden-cli/pkg/geoip/maxmind_linux_amd64_test.go).
+
+```sh
+GOMAXPROCS=2 go test -p 1 ./pkg/geoip -run '^TestMaxMindCountry'
+GOMAXPROCS=2 go test -p 1 ./pkg/geoip -run '^$' -bench '^BenchmarkMaxMindCountryPreview$' -benchmem
+```
+
+The benchmark starts with decoded records and measures only preview time
+and allocations at 1,024 and 32,768 networks per family. Real database
+sizes, peak import memory, traversal time and nftables transaction costs
+remain unmeasured.
+
+## Decisions required before activation
+
+1. Review edition-specific account, entitlement, attribution, redistribution,
+   retention and deletion terms for databases, derived sets and private
+   backups. Keep vendor data and credentials out of distributions and CI.
+   The preview window confers no retention rights.
+2. Design separate explicit TOML modes for administrator-managed read-only
+   MMDB import and optional `geoipupdate`. Verify paths, permissions, source
+   authentication, redirects, download bounds, locks and binary traversal.
+   Preserve shared resources and the standard-list-only installation profile.
+3. Require an operator-approved change preview. Show downloaded, validated
+   and applied identities separately. Revalidate under the publication lock
+   and commit both directions atomically with ASN rules, exceptions and
+   administrator access intact. Refuse an incomplete first deployment.
+4. Keep current protection through transient errors within an approved
+   lifetime. Require a reviewed replacement or explicit rollback before
+   expiry. Keep activation unavailable until deletion deadlines and
+   protection continuity can both be met. Test interrupted and concurrent
+   updates, failed apply, restart and rollback.
+5. Verify independent BunkerWeb decisions and cache ownership, feed and HA
+   regressions, and native install, upgrade, reload and reboot. Test CLI
+   uninstall, native remove and purge separately on supported paths.
+   Complete operator documentation, changelog and protected IVV review
+   before claiming acceptance.

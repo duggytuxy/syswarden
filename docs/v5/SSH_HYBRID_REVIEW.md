@@ -1,0 +1,101 @@
+# Hybrid SSH key exchange review
+
+Issue #454 remains open. This Linux AMD64 development component compares
+caller-supplied observations in memory. It does not collect capabilities,
+perform cryptography, open connections, modify SSH policy or enroll keys.
+No command, package hook or TOML setting invokes it. The mode names below
+belong to the Go API. Configuration names and schema version await review.
+
+## How to interpret a review
+
+Call `sshpolicy.AssessHybridSSH` for one declared route at a time. Supply an
+ordered list of transports and a separate list of observations. A direct
+route has one transport. Include every jump before the destination on a
+forwarded route. Each of the 1 to 16 transport labels must be unique within
+the route and match the observation at that position, including the operator,
+automation or controller role. Keep labels opaque. Review all required
+clients independently, including the SysWarden access controller.
+
+| Explicit API choice | Result |
+| --- | --- |
+| `HybridDisabled` (zero value) | Returns no observations and ignores input. Existing administrator and platform defaults remain intact. |
+| `HybridObserve` | Reports each hop, including missing negotiations or no common method. Successful inspection alone says nothing about reachability. |
+| `HybridPreferKEX` | Requires a consistent fresh negotiation on every hop. A classical exchange is reported as `classical-fallback`, even when both offers contain a shared hybrid method. |
+| `HybridRequireKEX` | Requires a hybrid negotiation and an exclusively hybrid effective server list on every hop. A mixed server list fails even after a hybrid session. |
+
+A policy refusal returns `ErrHybridKEXPolicy` with diagnostics in route order.
+Malformed or unsupported KEX evidence returns `ErrHybridEvidence` without
+partial results. No mode issues a configuration change or approval. A successful
+KEX review cannot establish either form of hybrid authentication.
+
+For each client and server, supply its own installed capability list, effective
+list after restrictions, and ordered offer of KEX methods. Exclude protocol
+extension markers. The reviewer rejects missing lists, duplicates, unknown
+methods, effective methods absent from the installation and any difference
+between effective and offered methods or order. The installed list is bounded
+to 32 entries. Do not trim unsupported methods to obtain a successful review.
+This intentionally narrow comparison can refuse real platform defaults.
+
+The two recognized hybrid names are `mlkem768x25519-sha256` and
+`sntrup761x25519-sha512`. The classical comparison set comprises
+`curve25519-sha256`, `curve25519-sha256@libssh.org`, the three
+`ecdh-sha2-nistp` methods for 256, 384 and 521 bits, and
+`diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512` and
+`diffie-hellman-group18-sha512`. Names match exactly. A new spelling or
+vendor extension requires review.
+
+Leave `Fresh` absent when a negotiation was not observed. If present, its KEX
+must equal the first common method in client offer order. The review reports
+the exact negotiated name only after this comparison. For example, a client
+that offers a classical method before a hybrid one can select the classical
+method when the server offers both in reverse order. A report that claims
+the second choice in this case is inconsistent. The API trusts the caller to
+supply complete, fresh observations from the same connection. It cannot
+detect replay, an omitted route, a fabricated source or an incorrect role
+repeated in both inputs.
+
+## Check the effective configuration
+
+The [native parser](../../src/core/syswarden-cli/pkg/sshpolicy/parser_linux.go)
+also accepts complete daemon output with display names, as observed with
+OpenSSH 10.6. This form starts with a Port directive and requires one
+AddressFamily and one KexAlgorithms value. It preserves value bytes, order
+and multiplicity. A partial dump, mixed formats or conflicting spellings
+cannot authorize a comparison. The older lowercase format remains supported.
+
+The installed parser tests use disposable configuration files. They check
+the effective policy and connection contexts without opening a listening
+socket. Parsing a list does not prove that a connection negotiated a method.
+
+## Guidance and remaining controls
+
+The design is informed by ANSSI guidance. The reference for the transition
+is [ANSSI-FT-116, version 1.0, 2 February 2026](https://messervices.cyber.gouv.fr/documents-guides/transition_post_quantique_ssh_v2.pdf),
+sections 3 and 4, ANSSI, Open Licence Etalab v2.0. The mapping below awaits
+independent source review and operator acceptance. It makes no certification
+or general hardening claim.
+
+| Concern | Current comparison | Remaining evidence |
+| --- | --- | --- |
+| Confidentiality and [OpenSSH hybrid KEX](https://www.openssh.org/pq.html) | Separates shared offers, negotiated methods and server settings. | Bind observations to installed binaries, actual libraries, backports, crypto policy and provider or FIPS constraints. Verify enforcement through fresh positive and negative connections. |
+| Server and client authentication | Reports each signature separately as unavailable, classical or unqualified. A hybrid or experimental name and a certificate name remain unqualified. | Review [OpenSSH release changes](https://www.openssh.org/releasenotes.html) and qualify actual key formats, enrollment, trust distribution, rotation, revocation, interoperability and rollback on each side. |
+| [ProxyJump](https://man.openbsd.org/ssh_config#ProxyJump) and automation | Checks every declared transport separately. | Verify direct, single and multiple bastions, forwarding and Ansible behavior. Bind fresh controller evidence to actual algorithms per hop. The [existing access transport](SSH_FRESH_ACCESS_PROBE.md) records session hashes that cannot establish these facts. |
+
+Classical fallback leaves confidentiality exposure for recorded traffic.
+Requiring hybrid KEX can exclude legacy clients and recovery access. Before any
+deployment, the operator must review these risks, declare all access routes,
+verify independent recovery and explicitly accept the selected trade-off.
+A controller limitation must never cause automatic policy relaxation.
+
+Future integration requires separate consent for server and client changes.
+Preserve existing keys, trust anchors, administrator configuration and stronger
+defaults. Keep installation, upgrade, repair, feed refresh and other optional
+modules independent of consent. The [owned drop-in](SSH_DROPIN.md) and
+[activation transaction](SSH_TRANSACTION.md) still need qualification for
+these controls, including parser and include precedence checks, approval,
+reload, cancellation, interruption, drift, recovery, rollback and reboot.
+
+The synthetic `TestHybrid` cases cover comparison logic only. Native APK,
+DEB and RPM defaults, client and distribution matrices, live negotiation,
+uninstall, package removal and purge each need independent evidence. These
+checks and protected release IVV acceptance remain open.

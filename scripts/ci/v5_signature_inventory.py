@@ -13,7 +13,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 CATALOG = HERE.parents[1] / "src/core/syswarden-core/signatures.json"
 BASELINE = HERE / "v5_signature_inventory.json"
-CATALOG_SHA256 = "955687624840ba52b6f9d08b37971dfc69a784faa30ffeb7b4d7215d16f546b6"
+CATALOG_SHA256 = "a624070d8502e0601da051140d8ba2449cbb4432e6ddcbca7678a73e1dace97b"
 MAX_BYTES = 64 * 1024
 CATEGORIES = {"exploit", "brute_force", "reconnaissance", "denial_of_service", "abuse"}
 

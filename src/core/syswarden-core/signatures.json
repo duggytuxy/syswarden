@@ -438,21 +438,14 @@
     },
     {
       "id": "cms-joomla",
-      "type": "aho-corasick",
-      "patterns": [
-        "/joomla",
-        "/administrator/index.php",
-        "Joomla!"
-      ],
+      "type": "regex",
+      "pattern": "(?-i:/joomla(?:[-_]?[0-9]+)?(?:$|[^A-Za-z0-9_%-]|%2[fF])|/administrator/index\\.php|Joomla!)",
       "service": "http"
     },
     {
       "id": "cms-magento",
-      "type": "aho-corasick",
-      "patterns": [
-        "/magento",
-        "/downloader/index.php"
-      ],
+      "type": "regex",
+      "pattern": "(?-i:/magento(?:[-_]?[0-9]+)?(?:$|[^A-Za-z0-9_%-]|%2[fF])|/downloader/index\\.php)",
       "service": "http"
     },
     {
