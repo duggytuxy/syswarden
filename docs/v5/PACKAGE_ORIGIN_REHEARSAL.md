@@ -1,5 +1,9 @@
 # Rehearse a v5 package download and restore offline
 
+For the [full RPM migration](RPM_MIGRATION_REVIEW.md), keep the independently
+reviewed channel digest with the exact campaign. A new discovery record
+requires a new review even when the package bytes are unchanged.
+
 Use this procedure on a private copy before considering a public cutover.
 It reads a reviewed delivery and a separate copy of the proposed download
 directory. It cannot change a channel, fetch a file, run a package hook,

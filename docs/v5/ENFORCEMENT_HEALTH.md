@@ -1,5 +1,9 @@
 # When a running service loses its firewall rules
 
+The [RPM migration comparison](RPM_MIGRATION_REVIEW.md#read-the-history)
+checks retained policy and dual-stack traffic records across reload and
+reboot. Obtain a fresh observation before deciding how to recover a live host.
+
 A running daemon can continue to report detections after a firewall change.
 Use the native structure observation to find out which of the two expected
 dynamic ban paths the kernel exposed at the last read. A match cannot tell

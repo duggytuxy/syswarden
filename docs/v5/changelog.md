@@ -4,6 +4,12 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [offline RPM migration checks](RPM_MIGRATION_REVIEW.md) for the
+  published full v4.10.4 package and a proposed v5 candidate. The comparison
+  follows two reviewed maintenance windows, verifies the cold return
+  signatures and keeps packet observations separate from policy receipts.
+  Native migration and release acceptance remain open.
+
 - Added [historical gap checks](INCIDENT_GAPS.md) for file monitoring,
   interrupted response records and fleet source assessments. The source
   reader and terminal model share receipt time, stale and severity filters.

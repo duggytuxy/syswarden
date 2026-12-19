@@ -1,5 +1,9 @@
 # Compare v5 packages with the inspected files
 
+For an [AlmaLinux migration](RPM_MIGRATION_REVIEW.md), preserve the original
+standard RPM as well as the six candidate packages. Matching version labels
+alone cannot establish the source archive identity.
+
 An approved export can omit a hook even if its own checksum is correct.
 The [delivery reader](../../scripts/ci/v5_delivery_review.py) with
 `--compare-archives` checks the members in each package against the

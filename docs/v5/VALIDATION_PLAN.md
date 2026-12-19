@@ -1,5 +1,10 @@
 # v5 IVV validation plan
 
+For the [AlmaLinux comparison](RPM_MIGRATION_REVIEW.md#remaining-acceptance),
+retain both maintenance attempts and their original authority. Test the
+native upgrade, interruption, cold return, activation and both restores
+separately. A signed historical comparison cannot close these trials.
+
 For [historical incident review](INCIDENT_GAPS.md#remaining-acceptance),
 separate writer process exit from power loss, notification budget exhaustion
 from kernel queue overflow and cached rendering from live display latency.

@@ -1,5 +1,9 @@
 # Reviewed native payload updates
 
+The [historical RPM reader](RPM_MIGRATION_REVIEW.md) checks two controller
+returns offline. It cannot grant maintenance authority, establish that a
+legacy scriptlet cooperates or clear pending runtime activation.
+
 This is the development contract for issue #422 in PR452, on Linux AMD64 only.
 The APIs and component checks do not establish the full native matrix or final
 v5.00.0 IVV acceptance. No candidate is described here as a published release.

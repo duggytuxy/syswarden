@@ -1,4 +1,4 @@
-"""Bind reviewed Debian executables to a v5 source commit for offline rehearsal.
+"""Bind reviewed Linux AMD64 executables to a v5 source commit for offline rehearsal.
 
 Use a trusted Go reader on Linux AMD64. Embedded build metadata supplements
 the approved digests. It cannot prove reproducibility or toolchain adoption.
@@ -170,7 +170,7 @@ def _check_payload(payload, pins, go_version, commit, stamp):
 
 def check_build(repository: Path, commit: str, payload: Path, executables: dict[str, str],
                 go_version: str, *, attempted_ms: int, source_date_epoch: int) -> None:
-    """Check all three executables from one approved, quiescent Debian export."""
+    """Check all three executables from one approved, quiescent package export."""
     try:
         if (not isinstance(repository, Path) or not isinstance(payload, Path)
                 or type(commit) is not str or not provenance.REVISION_PATTERN.fullmatch(commit)
