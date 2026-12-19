@@ -150,6 +150,110 @@ func TestTriageCoverageExpiry(t *testing.T) {
 	}
 }
 
+func TestTriageCoverageObservationWindow(t *testing.T) {
+	c, g := coverageFixture(t)
+	expiry := instant.Add(10*time.Second + time.Nanosecond)
+	c.beforeSign = func(s *v5.NodeSnapshot) {
+		s.ObservedAt.Value = expiry.Add(-peerread.MaxAge).Format(time.RFC3339Nano)
+	}
+	c.enroll(t, g.Reports[0].Identity, g.Reports[1].Identity)
+	entry, _ := c.rows[0].Entry()
+	g.Reports[0].Snapshot = entry.Selection
+	_, p := c.readCoverage(t, g)
+	if p.Until != expiry.Unix() || p.Coverage.Deferred != 1 || p.Gaps != 1 {
+		t.Fatal("later collection or assessment renewed the agent observation")
+	}
+	c.now = expiry.Add(-time.Nanosecond)
+	if raw, err := ReadCoverageTriage(c.reader, c.rows, func() (CoverageGrant, error) { return g, nil }, c.fleet, c.inputs); err == nil || raw != nil {
+		t.Fatal("rounded up the final fraction of the observation window")
+	}
+	// The observation expires during reauthorization. The collector report
+	// itself remains current and the historical events remain available.
+	calls := 0
+	raw, err := ReadCoverageTriage(c.reader, c.rows, func() (CoverageGrant, error) {
+		calls++
+		if calls == 2 {
+			c.now = expiry
+		}
+		return g, nil
+	}, c.fleet, c.inputs)
+	if err != nil || calls != 2 {
+		t.Fatal("observation expiry suppressed the historical page", err)
+	}
+	p, err = v5.DecodeCoverageTriage(raw)
+	if err != nil || p.Coverage != (v5.TriageCoverage{Missing: 2}) || p.Gaps != 1 ||
+		p.Until != c.rows[0].CurrentUntil().Unix() || len(p.Events) != 4 {
+		t.Fatal("expired observation counted at delivery or changed transport coverage", err)
+	}
+}
+
+func TestTriageCoverageLaggingPeer(t *testing.T) {
+	for name, change := range map[string]func(*v5.NodeSnapshot){
+		"stale":          func(s *v5.NodeSnapshot) { s.ObservedAt.State = v5.Stale },
+		"partial":        func(s *v5.NodeSnapshot) { s.ObservedAt.State = v5.Partial },
+		"missing":        func(s *v5.NodeSnapshot) { s.ObservedAt = v5.Field{State: v5.Missing} },
+		"expired":        func(s *v5.NodeSnapshot) { s.ObservedAt.Value = instant.Add(-peerread.MaxAge).Format(time.RFC3339Nano) },
+		"future":         func(s *v5.NodeSnapshot) { s.ObservedAt.Value = instant.Add(time.Nanosecond).Format(time.RFC3339Nano) },
+		"unknown clock":  func(s *v5.NodeSnapshot) { s.ClockQuality.Value = "unknown" },
+		"unsynchronized": func(s *v5.NodeSnapshot) { s.ClockQuality.Value = "unsynchronized" },
+		"stale clock":    func(s *v5.NodeSnapshot) { s.ClockQuality.State = v5.Stale },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, g := coverageFixture(t)
+			ids := []v5.NodeIdentity{g.Reports[0].Identity, g.Reports[1].Identity}
+			c.beforeSign = func(s *v5.NodeSnapshot) {
+				if s.Identity == ids[0] {
+					change(s)
+				}
+			}
+			c.enrollReports(t, ids, true, true)
+			first, _ := c.rows[0].Entry()
+			second, _ := c.rows[1].Entry()
+			g.Reports[0].Snapshot = first.Selection
+			g.Reports[0].ValidUntil = instant.Add(time.Millisecond)
+			g.Reports[1] = CoverageReport{Identity: ids[1], Snapshot: second.Selection, CapturedAt: instant,
+				ValidUntil: instant.Add(time.Minute), Assessment: observation.Assess(observation.Request{},
+					observation.NativeSources{Logs: observation.NativeUnavailable})}
+			raw, p := c.readCoverage(t, g)
+			if p.Peers != 2 || p.Gaps != 0 || p.Coverage.Missing != 1 || p.Coverage.NotRequested != 1 ||
+				p.Coverage.Logs.Unavailable != 1 || p.Until != c.rows[1].CurrentUntil().Unix() {
+				t.Fatal("lagging peer changed the healthy peer's coverage or lifetime")
+			}
+			g.Reports[0] = CoverageReport{Identity: ids[0], Missing: true}
+			missing, _ := c.readCoverage(t, g)
+			if !bytes.Equal(raw, missing) {
+				t.Fatal("unusable assessment disclosed additional information")
+			}
+		})
+	}
+}
+
+func TestTriageCoverageFinalLookup(t *testing.T) {
+	for name, mutate := range map[string]func(*triageCase, *CoverageGrant){
+		"epoch":      func(_ *triageCase, g *CoverageGrant) { g.Reports[0].Identity.Epoch = "later" },
+		"expiry":     func(_ *triageCase, g *CoverageGrant) { g.Reports[0].ValidUntil = instant.Add(time.Second) },
+		"metadata":   func(_ *triageCase, g *CoverageGrant) { g.Reports[0].Assessment.Metadata = observation.BTFInvalid },
+		"pins":       func(_ *triageCase, g *CoverageGrant) { g.Page.Pins[0].SHA256 = g.Scope.SHA256 },
+		"population": func(c *triageCase, _ *CoverageGrant) { slices.Reverse(c.rows) },
+		"retry":      func(c *triageCase, _ *CoverageGrant) { c.inputs[len(c.inputs)-1].Event.Severity.Value = "low" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, g := coverageFixture(t)
+			lookups := 0
+			c.beforePeerLookup = func() {
+				lookups++
+				if lookups == 2 {
+					mutate(c, &g)
+				}
+			}
+			raw, err := ReadCoverageTriage(c.reader, c.rows, func() (CoverageGrant, error) { return g, nil }, c.fleet, c.inputs)
+			if lookups != 2 || err != ErrUnavailable || raw != nil {
+				t.Fatal("shared storage changed after the final grant check", err)
+			}
+		})
+	}
+}
+
 func TestTriageCoverageRejectsMisboundEvidence(t *testing.T) {
 	for label, alter := range map[string]func(*CoverageGrant){
 		"ungranted":                   func(g *CoverageGrant) { g.AllowCoverage = false },

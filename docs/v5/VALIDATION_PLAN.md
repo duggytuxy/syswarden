@@ -1,5 +1,9 @@
 # v5 IVV validation plan
 
+For [historical incident review](INCIDENT_GAPS.md#remaining-acceptance),
+separate writer process exit from power loss, notification budget exhaustion
+from kernel queue overflow and cached rendering from live display latency.
+
 For the [Wazuh installation trials](WAZUH_AGENT.md#remaining-acceptance),
 record installation, service state, enrollment, connectivity and each log
 input separately. Repeat interruption, restore and all three removal paths

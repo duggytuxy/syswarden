@@ -38,7 +38,7 @@ func ReadCoverageTriage(reader *peerread.Reader, rows []peerread.Row, current fu
 	if current == nil {
 		return nil, ErrUnavailable
 	}
-	var reports []CoverageReport
+	var reports, latest []CoverageReport
 	resolve := func() (TriageGrant, error) {
 		grant, err := current()
 		if err != nil || !grant.AllowCoverage || len(grant.Reports) != len(rows) {
@@ -49,11 +49,32 @@ func ReadCoverageTriage(reader *peerread.Reader, rows []peerread.Row, current fu
 		} else if !slices.Equal(grant.Reports, reports) {
 			return TriageGrant{}, ErrUnavailable
 		}
+		latest = grant.Reports
 		return grant.TriageGrant, nil
 	}
-	return readTriage(reader, rows, resolve, fleet, inputs, func(frame v5.Triage, checked []peerread.Row, now time.Time) ([]byte, error) {
+	raw, err := readTriage(reader, rows, resolve, fleet, inputs, func(frame v5.Triage, checked []peerread.Row, now time.Time) ([]byte, error) {
 		return encodeCoverage(frame, checked, reports, fleet.AssessedAt(), now)
 	})
+	// The final peer authorization and clock lookups run after resolve.
+	// A provider reusing its storage must still hold the same assessment.
+	if !slices.Equal(reports, latest) {
+		return nil, ErrUnavailable
+	}
+	return raw, err
+}
+
+// A current transport report can carry an older agent observation. Bound
+// that observation independently, even if the assessment was captured later.
+func coverageObservationUntil(entry v5.NodeStateInventoryEntry, collected time.Time) time.Time {
+	if entry.ObservedAt.State != v5.Present || entry.ClockQuality.State != v5.Present ||
+		entry.ClockQuality.Reported.Value != "synchronized" {
+		return time.Time{}
+	}
+	observed, err := time.Parse(time.RFC3339Nano, entry.ObservedAt.Reported.Value)
+	if err != nil || observed.After(collected) {
+		return time.Time{}
+	}
+	return observed.Add(peerread.MaxAge)
 }
 
 func encodeCoverage(frame v5.Triage, rows []peerread.Row, reports []CoverageReport, assessed, now time.Time) ([]byte, error) {
@@ -93,14 +114,15 @@ func encodeCoverage(frame v5.Triage, rows []peerread.Row, reports []CoverageRepo
 			!collected.Before(end) || end.Sub(start) > peerread.MaxAge {
 			return nil, ErrInvalidView
 		}
+		observedUntil := coverageObservationUntil(entry, collected)
 		if row.Cached() || entry.ReportState != v5.Present || entry.CurrentReachability != "reachable" ||
-			!now.Before(row.CurrentUntil()) || !now.Before(end) {
+			!now.Before(row.CurrentUntil()) || !now.Before(end) || !now.Before(observedUntil) {
 			counts.Missing++
 			continue
 		}
 		// An included assessment can only shorten the page lifetime. If even
 		// the current second cannot be represented, withhold the entire page.
-		frame.Until = min(frame.Until, end.Unix())
+		frame.Until = min(frame.Until, end.Unix(), observedUntil.Unix())
 		switch disposition {
 		case observation.Deferred:
 			counts.Deferred++

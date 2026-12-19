@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [historical gap checks](INCIDENT_GAPS.md) for file monitoring,
+  interrupted response records and fleet source assessments. The source
+  reader and terminal model share receipt time, stale and severity filters.
+  An empty result retains the authorized coverage counts.
 - Added a default-off [Wazuh 5 agent request](WAZUH_AGENT.md) to the CLI
   and Core configuration validators. A separate approval can install a pinned
   offline DEB or RPM on a fresh inactive host. Existing integration choices

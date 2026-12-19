@@ -52,16 +52,21 @@ func (a ReviewAccess) permits(at int64) bool {
 // one review lease. Supply the original inspection. Protect output and deliver
 // a separate digest pin. A match never authorizes an append or a host change.
 func ReviewEvidence(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte) ([]byte, error) {
-	p, err := reviewProof(directory, reader, selection, access, request, trust, raw, nil)
+	p, err := reviewProof(directory, reader, selection, access, request, trust, raw, reviewChecks{})
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(p)
 }
 
-// An optional private replay runs only for an authenticated historical
-// proof and inside the same pair of peer authorization checks.
-func reviewProof(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte, replay func(Receipt) bool) (responseProof, error) {
+// Both checks run inside the same pair of peer authorization checks. Only
+// incident recovery may inspect an append beyond the protected head.
+type reviewChecks struct {
+	probe  *appendProbe
+	replay func(Receipt) bool
+}
+
+func reviewProof(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte, checks reviewChecks) (responseProof, error) {
 	if reader == nil || len(raw) == 0 || len(raw) > capsule.MaxBytes {
 		return responseProof{}, ErrProjection
 	}
@@ -73,24 +78,29 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 		return responseProof{}, ErrProjection
 	}
 	entry, ok := selection.Peer.Entry()
-	if !ok || entry.Identity != request.Trust.Expected.Identity || selection.History.Head() != access.HeadSHA256 {
+	// After a restart a diagnostic can reconstruct the prefix from the
+	// independently pinned head. A supplied receipt must still match in full.
+	checkReceipt := checks.probe == nil || selection.History != (Receipt{})
+	if !ok || entry.Identity != request.Trust.Expected.Identity || checkReceipt && selection.History.Head() != access.HeadSHA256 {
 		return responseProof{}, ErrProjection
 	}
-	receipt, err := RecoverReviewed(directory, request, access.ApprovalSHA256, access.HeadSHA256, start.Unix())
+	receipt, err := recoverReviewed(directory, request, access.ApprovalSHA256, access.HeadSHA256, start.Unix(), checks.probe)
 	// Normalize only the append restriction on this local copy. Every stored
 	// field, including the observations, must match the independent replay.
 	selection.History.reviewOnly = true
-	if err != nil || receipt != selection.History {
+	if err != nil || checkReceipt && receipt != selection.History {
 		return responseProof{}, ErrProjection
 	}
 	report, err := verifyReview(receipt, request, trust, raw, access.Disclosure, start.Unix())
-	if err != nil || replay != nil && !replay(receipt) {
+	if err != nil || checks.replay != nil && !checks.replay(receipt) {
 		return responseProof{}, ErrProjection
 	}
 	// Disk and signature checks may outlive the reader's original grant.
 	end, limit, err := window()
 	until := min(access.ValidUntil, limit.Unix(), trust.Snapshot.NotAfter, trust.Snapshot.FreshUntil)
-	if err != nil || end.Before(start) || end.Unix() >= until {
+	// A callback may reuse the buffer while revalidating the selection.
+	// Refuse any change to the independently pinned capsule before release.
+	if err != nil || end.Before(start) || end.Unix() >= until || fingerprint(raw) != access.CapsuleSHA256 {
 		return responseProof{}, ErrProjection
 	}
 	return projectProof(access, receipt, report, end.Unix(), until), nil

@@ -1,8 +1,10 @@
 package integrity
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -30,13 +32,58 @@ func appendAudit(s *journal.Segment, expected contracts.JournalCursor, when time
 	if s == nil {
 		return contracts.JournalCursor{}, journal.ErrClosed
 	}
-	switch decision {
-	case "baseline_proposed", "baseline_approved", "baseline_rejected", "baseline_ambiguous",
-		"baseline_changed", "baseline_expired", "baseline_unavailable":
-	default:
+	if !baselineDecision(decision) {
 		return contracts.JournalCursor{}, contracts.ErrInvalidJournalEvent
 	}
 	return appendIntegrityEvent(s, expected, when, decision, hex.EncodeToString(reference[:]), contracts.Field{State: contracts.Unavailable})
+}
+
+func baselineDecision(decision string) bool {
+	switch decision {
+	case "baseline_proposed", "baseline_approved", "baseline_rejected", "baseline_ambiguous",
+		"baseline_changed", "baseline_expired", "baseline_unavailable":
+		return true
+	}
+	return false
+}
+
+// VerifyCoverageSignal checks a native integrity signal at its original
+// position in an authenticated journal. Baseline decisions and comparisons
+// return an empty code and require separate verification. A window may
+// span approvals, so the reference identifies a reported digest only.
+func VerifyCoverageSignal(cursor contracts.JournalCursor, payload []byte) (string, error) {
+	e, err := contracts.DecodeEvent(payload)
+	if err != nil || cursor.NextSequence == math.MaxUint64 || e.Provenance.Format != "native" ||
+		e.Provenance.SourceID != (contracts.Field{State: contracts.Present, Value: "syswarden.integrity"}) ||
+		e.ObservationCode.State != contracts.Present {
+		return "", contracts.ErrInvalidJournalEvent
+	}
+	code := e.ObservationCode.Value
+	var signal string
+	switch code {
+	case "fim_stale", "fim_overflow", "fim_invalidated", "fim_scan_only", "fim_incomplete":
+		signal = code
+	case "fim_match", "fim_drift":
+		// Only the separately selected comparison can establish file state.
+	default:
+		if !baselineDecision(code) {
+			return "", contracts.ErrInvalidJournalEvent
+		}
+	}
+	at, err := time.Parse(time.RFC3339Nano, e.ReceivedAt)
+	ref := e.EvidenceRef.Value
+	if err != nil || !validHash(ref) || ref == strings.Repeat("0", 64) {
+		return "", contracts.ErrInvalidJournalEvent
+	}
+	attr := e.Context.Attribution
+	if !validAttributionField(code, attr) {
+		return "", contracts.ErrInvalidJournalEvent
+	}
+	want, err := encodeIntegrityEvent(cursor, at, code, ref, attr)
+	if err != nil || !bytes.Equal(payload, want) {
+		return "", contracts.ErrInvalidJournalEvent
+	}
+	return signal, nil
 }
 
 func appendIntegrityEvent(s *journal.Segment, expected contracts.JournalCursor, when time.Time, decision, reference string, attribution contracts.Field) (contracts.JournalCursor, error) {

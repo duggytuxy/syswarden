@@ -112,12 +112,58 @@ func (r IncidentReview) Read(current func() (IncidentAccess, error)) ([]byte, er
 		return nil, ErrProjection
 	}
 	a, err := current()
-	key := r.Basis.Trust.Source.Authority.PublicKey
-	if err != nil || a.Disclosure != RedactedOnly || bytes.Equal(key, r.Trust.Root) || bytes.Equal(key, r.Trust.Snapshot.Signer) {
+	if err != nil {
 		return nil, ErrProjection
 	}
+	proof, alert, err := r.verify(a, nil, func() bool {
+		last, err := current()
+		return err == nil && last == a
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(incidentFrame(proof, alert))
+}
+
+// RecoveryAccess authorizes one diagnostic. Pin the last acknowledged head
+// and its redacted capsule independently. Resolve the exact proposed record
+// from protected verifier evidence outside the response log.
+type RecoveryAccess struct {
+	IncidentAccess `json:"-"`
+	Proposed       Observation `json:"-"`
+}
+
+// InspectAcknowledgement verifies the signed prefix, proposal and journal
+// under one private review lease. Selection.History may be empty after a
+// restart. Revoke access on any input change. Neither result advances the
+// head, establishes durability or authorizes a retry.
+func (r IncidentReview) InspectAcknowledgement(current func() (RecoveryAccess, error)) (AppendState, error) {
+	if current == nil {
+		return "", ErrProjection
+	}
+	a, err := current()
+	if err != nil {
+		return "", ErrProjection
+	}
+	probe := appendProbe{proposed: a.Proposed}
+	_, _, err = r.verify(a.IncidentAccess, &probe, func() bool {
+		last, err := current()
+		return err == nil && last == a
+	})
+	if err != nil {
+		return "", err
+	}
+	return probe.state, nil
+}
+
+func (r IncidentReview) verify(a IncidentAccess, probe *appendProbe, unchanged func() bool) (responseProof, incident.AlertExplanation, error) {
+	key := r.Basis.Trust.Source.Authority.PublicKey
+	if a.Disclosure != RedactedOnly || bytes.Equal(key, r.Trust.Root) || bytes.Equal(key, r.Trust.Snapshot.Signer) ||
+		a.PlanSHA256 != r.Request.Trust.PlanSHA256 || a.IncidentSHA256 != r.Request.Trust.Expected.IncidentSHA256 {
+		return responseProof{}, incident.AlertExplanation{}, ErrProjection
+	}
 	var alert incident.AlertExplanation
-	proof, err := reviewProof(r.Directory, r.Reader, r.Selection, a.ReviewAccess, r.Request, r.Trust, r.Capsule, func(receipt Receipt) bool {
+	replay := func(receipt Receipt) bool {
 		if receipt.PlanDigest() != a.PlanSHA256 {
 			return false
 		}
@@ -126,13 +172,13 @@ func (r IncidentReview) Read(current func() (IncidentAccess, error)) ([]byte, er
 			return false
 		}
 		alert = explanation
-		last, err := current()
-		return err == nil && last == a
-	})
-	if err != nil || proof.Complete {
-		return nil, ErrProjection
+		return unchanged()
 	}
-	return json.Marshal(incidentFrame(proof, alert))
+	proof, err := reviewProof(r.Directory, r.Reader, r.Selection, a.ReviewAccess, r.Request, r.Trust, r.Capsule, reviewChecks{probe: probe, replay: replay})
+	if err != nil || proof.Complete {
+		return responseProof{}, incident.AlertExplanation{}, ErrProjection
+	}
+	return proof, alert, nil
 }
 
 func displayField(f v5.Field) string {

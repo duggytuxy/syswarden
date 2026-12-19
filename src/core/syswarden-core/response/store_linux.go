@@ -123,13 +123,7 @@ func accessLog(directory *os.File, expected Receipt, add *Observation, probe *ap
 	if n, e := unix.Pread(fd, data, 0); e != nil || n != len(data) {
 		return Receipt{}, ErrHistory
 	}
-	// A diagnostic may set aside exactly one independently supplied frame.
-	// Replay the entire anchored prefix and recheck all original bytes below.
-	prefix := data
-	if probe != nil {
-		prefix, probe.present = bytes.CutSuffix(data, probe.frame)
-	}
-	r, err := replay(expected, prefix)
+	r, err := replay(expected, data, probe)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -175,7 +169,7 @@ func advance(r Receipt, o Observation) (Receipt, []byte, error) {
 	return next, append(data, '\n'), nil
 }
 
-func replay(expected Receipt, data []byte) (Receipt, error) {
+func replay(expected Receipt, data []byte, probe *appendProbe) (Receipt, error) {
 	r := Receipt{plan: expected.plan, planHash: expected.planHash, approvalHash: expected.approvalHash}
 	for len(data) > 0 {
 		line, rest, found := bytes.Cut(data, []byte{'\n'})
@@ -189,9 +183,28 @@ func replay(expected Receipt, data []byte) (Receipt, error) {
 		}
 		r = next
 		data = rest
+		if probe != nil && r.head == expected.head {
+			break
+		}
 	}
 	if r.head != expected.head {
 		return Receipt{}, ErrHistory
+	}
+	// Diagnose only the suffix after the protected prefix. Validate the
+	// proposal against that replay even if the writer left no new bytes.
+	if probe != nil {
+		_, frame, err := advance(r, probe.proposed)
+		if err != nil {
+			return Receipt{}, err
+		}
+		switch {
+		case len(data) == 0:
+			probe.state = PreviousOnly
+		case bytes.Equal(data, frame):
+			probe.state = ProposedPresent
+		default:
+			return Receipt{}, ErrHistory
+		}
 	}
 	return r, nil
 }

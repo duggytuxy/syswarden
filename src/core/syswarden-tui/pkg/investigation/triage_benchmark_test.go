@@ -12,14 +12,19 @@ import (
 // Measure locally cached navigation only. Keep at most 4,000 durations
 // per case even for longer benchmark runs.
 func BenchmarkTriageNavigation(b *testing.B) {
-	benchmarkTriageNavigation(b, false)
+	benchmarkTriageNavigation(b, false, false)
 }
 
 func BenchmarkTriageCoverageNavigation(b *testing.B) {
-	benchmarkTriageNavigation(b, true)
+	benchmarkTriageNavigation(b, true, false)
 }
 
-func benchmarkTriageNavigation(b *testing.B, coverage bool) {
+// Include partially matching groups, receipt windows and stale evidence.
+func BenchmarkTriageCoverageFilters(b *testing.B) {
+	benchmarkTriageNavigation(b, true, true)
+}
+
+func benchmarkTriageNavigation(b *testing.B, coverage, filters bool) {
 	for _, shape := range []string{"separate", "grouped"} {
 		f := keyboardTriage()
 		if coverage {
@@ -35,6 +40,13 @@ func benchmarkTriageNavigation(b *testing.B, coverage bool) {
 				if i%2 == 0 {
 					e.Layer = "L2"
 				}
+			}
+			if filters {
+				e.Receipt = "present"
+				if i%2 == 0 {
+					e.Receipt = "stale"
+				}
+				e.ReceivedAt = time.Unix(f.At-int64(i%120), 0).UTC().Format(time.RFC3339)
 			}
 			f.Events = append(f.Events, e)
 		}
@@ -54,6 +66,9 @@ func benchmarkTriageNavigation(b *testing.B, coverage bool) {
 					b.Fatal(err)
 				}
 				keys := []string{"down", "enter", "down", "up", "esc", "t", "down", "t"}
+				if filters {
+					keys = []string{"w", "r", "j", "enter", "down", "esc", "s", "s", "r", "w", "t", "x"}
+				}
 				samples := make([]time.Duration, 4000)
 				count := 0
 				for b.Loop() {

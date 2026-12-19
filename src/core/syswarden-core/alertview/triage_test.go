@@ -22,13 +22,15 @@ import (
 )
 
 type triageCase struct {
-	now    time.Time
-	auth   peerread.Authorization
-	reader *peerread.Reader
-	rows   []peerread.Row
-	fleet  v5.FleetStateView
-	grant  TriageGrant
-	inputs []Input
+	now              time.Time
+	auth             peerread.Authorization
+	reader           *peerread.Reader
+	rows             []peerread.Row
+	fleet            v5.FleetStateView
+	grant            TriageGrant
+	inputs           []Input
+	beforeSign       func(*v5.NodeSnapshot)
+	beforePeerLookup func()
 }
 
 func (c *triageCase) collector(t *testing.T, key *ecdsa.PrivateKey, index int, reachable bool) peerread.Report {
@@ -48,6 +50,9 @@ func (c *triageCase) collector(t *testing.T, key *ecdsa.PrivateKey, index int, r
 	if !reachable {
 		s.Reachability = "unreachable"
 		s.LastSuccessfulContact, s.ObservedAt, s.ClockQuality = missing, missing, missing
+	}
+	if c.beforeSign != nil {
+		c.beforeSign(&s)
 	}
 	doc, err := v5.EncodeNodeSnapshot(s)
 	if err != nil {
@@ -120,7 +125,12 @@ func (c *triageCase) enrollReports(t *testing.T, ids []v5.NodeIdentity, reachabl
 	for i, ok := range reachable {
 		reports[ids[i]] = c.collector(t, key, i, ok)
 	}
-	c.reader, err = peerread.New(func() (peerread.Authorization, error) { return c.auth, nil }, func() time.Time { return c.now },
+	c.reader, err = peerread.New(func() (peerread.Authorization, error) {
+		if c.beforePeerLookup != nil {
+			c.beforePeerLookup()
+		}
+		return c.auth, nil
+	}, func() time.Time { return c.now },
 		func(_ context.Context, id v5.NodeIdentity) (peerread.Report, error) {
 			report, ok := reports[id]
 			if !ok {

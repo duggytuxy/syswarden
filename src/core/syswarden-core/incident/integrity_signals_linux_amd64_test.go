@@ -1,0 +1,203 @@
+package incident
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/integrity"
+	"syswarden-core/journal"
+)
+
+func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := reviewDirectory(t)
+	files, err := os.OpenRoot(root.Name())
+	must(err)
+	defer func() { _ = files.Close() }()
+	must(files.WriteFile("private.conf", []byte("original"), 0600))
+	must(files.WriteFile("before", []byte("noise"), 0600))
+	f := reviewFixture{dir: reviewDirectory(t)}
+	start := replaySegmentFixture(t).Context.Anchor.Cursor
+	limits := journal.Limits{MaxBytes: 1 << 20, MaxFrames: 16}
+	log, err := journal.CreateSegment(f.dir, reviewSegmentName, start, limits)
+	must(err)
+	defer func() { _ = log.Close() }()
+	approved, cursor := approvedFixture(t, root, log, start)
+	open := func(at v5.JournalCursor) integrity.Monitor {
+		t.Helper()
+		m, err := integrity.NewMonitor(root, approved, log, at)
+		must(err)
+		t.Cleanup(func() { _ = m.Close() })
+		return m
+	}
+	m := open(cursor)
+	first, err := m.Poll(t.Context(), approved.Expected, nil)
+	must(err)
+	if !first.Complete || !first.Stale || first.ScanOnly || len(first.Changes) != 0 {
+		t.Fatal("expected an initial match with active watches")
+	}
+
+	// Fill the bounded inotify drain with unrelated renames. Cancel the
+	// triggered scan before watches can be restored or files compared.
+	for range 300 {
+		must(files.Rename("before", "after"))
+		must(files.Rename("after", "before"))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	gap, err := m.Poll(ctx, approved.Expected, nil)
+	if !errors.Is(err, context.Canceled) || !gap.Hints.Overflow || !gap.Hints.Invalidated || !gap.ScanOnly ||
+		!gap.Scanned || gap.Complete || gap.PrivateFiles() != nil || gap.ObservationSHA256 != "" || !gap.NextScan.IsZero() {
+		t.Fatal("notification loss or incomplete scan misreported", err)
+	}
+	must(m.Close())
+	restarted := open(gap.Cursor)
+	match, err := restarted.Poll(t.Context(), approved.Expected, nil)
+	must(err)
+	if !match.Complete || !match.Stale || match.ScanOnly || len(match.Changes) != 0 {
+		t.Fatal("restart did not reconcile the original selection")
+	}
+	must(files.WriteFile("private.conf", []byte("modified"), 0600))
+	drift, err := restarted.Reconcile(t.Context(), approved.Expected, nil)
+	must(err)
+	must(restarted.Close())
+	if !drift.Complete || !slices.Equal(drift.Changes, []integrity.Change{{Content: true}}) {
+		t.Fatal("later reconciliation missed the change")
+	}
+	codes := []string{"baseline_proposed", "baseline_approved", "fim_stale", "fim_match", "fim_overflow",
+		"fim_invalidated", "fim_scan_only", "fim_incomplete", "fim_stale", "fim_match", "fim_drift"}
+	trust, entries := publishReviewSegment(t, log, start, drift.Cursor, limits, len(codes))
+	for i, entry := range entries {
+		if entry.Code != (v5.Field{State: v5.Present, Value: codes[i]}) {
+			t.Fatalf("unexpected event at sequence %d", i+1)
+		}
+	}
+	f.plan.Trust = trust
+	for _, obs := range []integrity.Observation{match, drift} {
+		seq := obs.Cursor.NextSequence - 1
+		f.evidence = IntegrityEvidence{Approval: approved, Files: obs.PrivateFiles()}
+		selected := f.selectReviewEvent(t, entries[3].Ref, entries[seq-1].Ref)
+		example := newProofExample(t, selected)
+		result, err := example.verify()
+		must(err)
+		want, err := v5.EncodeIntegrityReview(v5.IntegrityReview{
+			IncidentSHA256:  reviewDigest("incident", start.Identity.ClusterID, start.Identity.NodeID, start.Identity.Epoch, selected.plan.Expected[0].IncidentID),
+			SelectionSHA256: selected.access.SelectionSHA256, Sequence: seq, Manager: "unknown",
+			Files: 1, Changed: len(obs.Changes), Content: len(obs.Changes),
+			Stale: 2, Overflow: 1, Invalidated: 1, ScanOnly: 1, Incomplete: 1,
+			Supporting: 1, Contradicting: 1, Hypotheses: 1, Unresolved: 2, MissingClaims: 1, MissingSources: 1,
+		})
+		must(err)
+		if !result.Report.Authentic || !result.Report.Redacted || !bytes.Equal(result.Frame, want) ||
+			bytes.Contains(example.wire, []byte("private.conf")) || bytes.Contains(example.wire, []byte("Window signals")) {
+			t.Fatal("redacted proof or historical comparison changed after recovery")
+		}
+		for _, signal := range []string{"overflow=1", "invalidated=1", "scan-only=1", "incomplete=1"} {
+			altered := bytes.Replace(result.Frame, []byte(signal), []byte(strings.TrimSuffix(signal, "1")+"0"), 1)
+			if VerifyIntegrityReview(altered, selected.dir, reviewSegmentName, selected.access, selected.plan, selected.evidence) == nil {
+				t.Fatal("omitted signal verified", signal)
+			}
+		}
+	}
+}
+
+func TestPublishedIntegrityReviewRequiresBoundSignals(t *testing.T) {
+	source := publishedReviewFixture(t)
+	window, err := journal.ReadPublishedWindow(source.dir, reviewSegmentName, source.plan.Trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segment := source.plan.input().Segment
+	segment.Data, segment.Checkpoint, segment.Signature = window.Data, window.Checkpoint, window.Signature
+	start := segment.Context.Anchor.Cursor
+	entries, err := readSegment(segment, start.Identity)
+	if err != nil || len(entries) != 6 || entries[3].Code.Value != "fim_match" || entries[4].Code.Value != "fim_stale" {
+		t.Fatal("expected a signed match followed by a restart", err)
+	}
+	approved, err := integrity.DecodeStatement(source.evidence.Approval.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signal, err := v5.DecodeEvent(entries[4].payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Finish the window with the restart signal. Sign each variant again
+	// so the checkpoint and earlier comparison remain independently valid.
+	for _, tc := range []struct {
+		name  string
+		edit  func(*v5.Event)
+		stale int
+	}{
+		{"original", func(*v5.Event) {}, 2},
+		{"another approval", func(e *v5.Event) { e.EvidenceRef.Value = proofSHA256([]byte("other approval")) }, 2},
+		{"unrelated source", func(e *v5.Event) { e.Provenance.SourceID.Value = "sensor.fixture" }, 1},
+		{"partial source", func(e *v5.Event) { e.Provenance.SourceID.State = v5.Partial }, 0},
+		{"stale code", func(e *v5.Event) { e.ObservationCode.State = v5.Stale }, 0},
+		{"missing code", func(e *v5.Event) { e.ObservationCode = v5.Field{State: v5.Missing} }, 0},
+		{"unknown code", func(e *v5.Event) { e.ObservationCode.Value = "fim_unknown" }, 0},
+		{"baseline with wrong position", func(e *v5.Event) {
+			e.ObservationCode.Value = "baseline_approved"
+			e.EventID.Value = entries[5].Ref.RecordID
+		}, 0},
+		{"baseline with partial reference", func(e *v5.Event) {
+			e.ObservationCode.Value = "baseline_proposed"
+			e.EvidenceRef.State = v5.Partial
+		}, 0},
+		{"unselected match with attribution", func(e *v5.Event) {
+			e.ObservationCode.Value = "fim_match"
+			e.Context.Attribution = v5.Field{State: v5.Present, Value: "rpm." + strings.Repeat("a", 64)}
+		}, 0},
+		{"unselected drift with invalid transaction", func(e *v5.Event) {
+			e.ObservationCode.Value = "fim_drift"
+			e.Context.Attribution = v5.Field{State: v5.Present, Value: "rpm." + strings.Repeat("0", 64)}
+		}, 0},
+		{"unselected drift with transaction claim", func(e *v5.Event) {
+			e.ObservationCode.Value = "fim_drift"
+			e.Context.Attribution = v5.Field{State: v5.Present, Value: "rpm." + strings.Repeat("a", 64)}
+		}, 1},
+		{"wrong position", func(e *v5.Event) { e.EventID.Value = entries[5].Ref.RecordID }, 0},
+		{"unbound record", func(e *v5.Event) { e.EvidenceRef.Value = "unbound" }, 0},
+		{"empty digest", func(e *v5.Event) { e.EvidenceRef.Value = strings.Repeat("0", 64) }, 0},
+		{"partial evidence", func(e *v5.Event) { e.EvidenceRef.State = v5.Partial }, 0},
+		{"clock claim", func(e *v5.Event) { e.ClockQuality = "synchronized" }, 0},
+		{"package claim", func(e *v5.Event) {
+			e.Context.Attribution = v5.Field{State: v5.Present, Value: "rpm." + strings.Repeat("a", 64)}
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := signal
+			tc.edit(&event)
+			payload, err := v5.EncodeEvent(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed := replayWithPayloads(t, 1, entries[0].payload, entries[1].payload, entries[2].payload, entries[3].payload, payload)
+			f := source
+			f.plan.Trust.ExpectedNext = signed.Expected
+			f.evidence.Files = approved.Files
+			f = f.selectReviewEvent(t, entries[1].Ref, entries[3].Ref)
+			in := f.plan.input()
+			in.Segment, in.Claims = signed, f.evidence.Claims
+			got, err := in.integrityFrame(f.plan.Event, f.access.SelectionSHA256, f.evidence)
+			if tc.stale == 0 {
+				if got != nil || !errors.Is(err, ErrIntegrityRead) {
+					t.Fatal("ambiguous signal released a review", err)
+				}
+			} else if err != nil || got.Stale != tc.stale || got.Sequence != 4 || got.Changed != 0 {
+				t.Fatal("window signal count or original comparison changed", err)
+			}
+		})
+	}
+}

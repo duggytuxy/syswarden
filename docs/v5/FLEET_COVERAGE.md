@@ -67,7 +67,13 @@ or selecting an event never changes the population.
 4. Call `ReadCoverageTriage`. Capture must precede or equal collection.
    Collection must be before assessment expiry and no later than the
    fleet cutoff. An assessment lasts at most 90 seconds. Missing, cached,
-   unreachable and expired inputs cannot increase Reporting. A mismatched
+   unreachable and expired inputs cannot increase Reporting. Independently
+   require a present, synchronized agent observation no later than collection.
+   Its own 90-second deadline also bounds disclosure. Count a missing,
+   uncertain, future or expired observation under Missing without inventing
+   a collector gap. Recheck all mutable inputs after the last peer lookup.
+   See the [operator example](INCIDENT_GAPS.md#which-fleet-observations-remain-usable).
+   A mismatched
    identity, changed grant, unsupported diagnostic state or ambiguous
    record prevents disclosure. Included deadlines can only shorten the
    page lifetime. A fractional final second is never rounded up.
