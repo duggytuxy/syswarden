@@ -2,13 +2,14 @@ package main
 
 import (
 	"syswarden-cli/pkg/system"
+	"syswarden-cli/pkg/wazuhagent"
 	"testing"
 )
 
 func TestInternalNativeHelpersRejectMalformedInvocation(t *testing.T) {
-	for _, helper := range []string{"internal-native-removal-seal", "internal-native-removal-finish"} {
+	for _, helper := range []string{"internal-native-removal-seal", "internal-native-removal-finish", wazuhagent.GuardArgument} {
 		if handled, err := runNativeHelper([]string{helper, "--help"}); !handled || err == nil {
-			t.Fatalf("Debian helper accepted extra arguments: %s", helper)
+			t.Fatalf("native helper accepted extra arguments: %s", helper)
 		}
 	}
 	for _, helper := range []string{system.NativeRPMQueryHelperArgument, system.NativeRPMTransactionGuardArgument} {

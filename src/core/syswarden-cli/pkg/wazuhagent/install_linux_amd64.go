@@ -1,0 +1,283 @@
+//go:build linux && amd64
+
+package wazuhagent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	intentName  = "agent-install-request.json"
+	outcomeName = "agent-install-result.json"
+)
+
+var (
+	errPending = errors.New("unresolved Wazuh installation record, preserve the private directory and inspect the native transaction before recovery")
+	errStale   = errors.New("the private Wazuh plan changed or expired, review again")
+)
+
+// Scope comes from the same configuration capture and exclusive absence
+// lease. These digests must stay private. None is an enrollment credential.
+type Scope struct {
+	Policy  string
+	Host    string
+	Absence string
+}
+
+type review struct {
+	Schema     string
+	Scope      Scope
+	Platform   string
+	Family     string
+	Package    string
+	Version    string
+	Archive    artifact
+	ValidUntil int64
+}
+
+func (r review) encode() ([]byte, string, error) {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return nil, "", err
+	}
+	h := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(h[:]), nil
+}
+
+func makeReview(scope Scope, host Host, now time.Time) (review, error) {
+	for _, d := range []string{scope.Policy, scope.Host, scope.Absence} {
+		b, err := hex.DecodeString(d)
+		if err != nil || len(b) != sha256.Size || hex.EncodeToString(b) != d || d == fmt.Sprintf("%064d", 0) {
+			return review{}, errors.New("missing Wazuh review binding")
+		}
+	}
+	a, err := approved(host.Family)
+	if err != nil {
+		return review{}, err
+	}
+	validPlatform := (host.Family == "deb" && (host.Platform == "debian-13" || host.Platform == "ubuntu-24.04")) ||
+		(host.Family == "rpm" && (host.Platform == "almalinux-10" || host.Platform == "rhel-10"))
+	if host.Version != "" || host.ConfigPresent || !validPlatform || now.Unix() <= 0 {
+		return review{}, errors.New("first installation requires verified absence")
+	}
+	return review{"syswarden.wazuh-agent-install.v1", scope, host.Platform, host.Family, "wazuh-agent", nativeVersion, a, now.Truncate(10 * time.Minute).Add(10 * time.Minute).Unix()}, nil
+}
+
+// These records belong to the administrator's private recovery folder. They
+// survive package removal and never authorize another operation or a rollback.
+func retain(dir *os.File, name string, raw []byte) error {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return errPending
+	}
+	file := os.NewFile(uintptr(fd), name)
+	n, writeErr := file.Write(raw)
+	if errors.Join(writeErr, file.Sync(), file.Close(), dir.Sync()) != nil || n != len(raw) {
+		return errPending
+	}
+	return nil
+}
+
+func recorded(dir *os.File, name string) bool {
+	var st unix.Stat_t
+	return !errors.Is(unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
+}
+
+type installer struct {
+	inspect  func(context.Context) (Host, error)
+	guard    func(context.Context) error
+	stage    func() (*os.File, error)
+	copy     func(*os.File, artifact, uint32) (*os.File, error)
+	pristine func(string) error
+	run      func(context.Context, review, *os.File, bool, func() error) error
+	now      func() time.Time
+}
+
+// Install only handles the explicitly selected first installation. Its caller
+// holds the configuration lease until postflight and durable recording finish.
+func Install(ctx context.Context, w io.Writer, scope Scope, approval string, guard func(context.Context) error) error {
+	if guard == nil || w == nil || ctx == nil || os.Geteuid() != 0 || os.Getuid() != 0 {
+		return errors.New("Wazuh installation requires guarded administrator review")
+	}
+	return (installer{InspectHost, guard, openStage, snapshot, checkPristine, runNative, time.Now}).execute(ctx, w, scope, approval)
+}
+
+func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approval string) error {
+	if err := i.guard(ctx); err != nil {
+		return err
+	}
+	before, err := i.inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if before.Version != "" {
+		if before.Version != nativeVersion || !before.ConfigPresent {
+			return errors.New("preserve the existing agent and review its version and configuration independently")
+		}
+		if approval != "" {
+			return errStale
+		}
+		dir, err := i.stage()
+		if err == nil {
+			defer func() { _ = dir.Close() }()
+			if err := verifyRecords(dir, before, scope); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		_, err = fmt.Fprintln(w, "Wazuh agent 5.0.0-1 is already registered locally. Ownership, service health, enrollment and log delivery remain unverified. No change applied.")
+		return err
+	}
+	if err := i.pristine(before.Family); err != nil {
+		return err
+	}
+	plan, err := makeReview(scope, before, i.now())
+	if err != nil {
+		return err
+	}
+	dir, err := i.stage()
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("prepare the private Wazuh archive directory before approval")
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	if recorded(dir, intentName) || recorded(dir, outcomeName) {
+		return errPending
+	}
+	file, err := i.copy(dir, plan.Archive, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	raw, digest, err := plan.encode()
+	if err != nil {
+		return err
+	}
+	if _, err = fmt.Fprintf(w, "First installation of %s %s (%s, %s).\nReviewed source %s\nLocal SHA-512 %s\nNative scripts may add service files, accounts and system policy. No enrollment or SYSwarden log configuration.\nApproval expires %s UTC.\n", plan.Package, plan.Version, plan.Platform, plan.Archive.Architecture, plan.Archive.Source, plan.Archive.SHA512, time.Unix(plan.ValidUntil, 0).UTC().Format(time.DateTime)); err != nil {
+		return err
+	}
+	if approval == "" {
+		_, err = fmt.Fprintf(w, "No changes. After review, repeat with --approve-plan %s\n", digest)
+		return err
+	}
+	if approval != digest {
+		return errStale
+	}
+	checkStage := func() error {
+		active, err := i.stage()
+		if err != nil {
+			return err
+		}
+		a, e1 := dir.Stat()
+		b, e2 := active.Stat()
+		closeErr := active.Close()
+		if e1 != nil || e2 != nil || closeErr != nil || !os.SameFile(a, b) {
+			return errStale
+		}
+		return nil
+	}
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := i.guard(ctx); err != nil {
+			return err
+		}
+		if err := checkStage(); err != nil {
+			return err
+		}
+		live, err := i.inspect(ctx)
+		if err != nil || live != before {
+			return errStale
+		}
+		if err := i.pristine(live.Family); err != nil {
+			return err
+		}
+		current, err := makeReview(scope, live, i.now())
+		if err != nil || current != plan {
+			return errStale
+		}
+		return i.guard(ctx)
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if err := i.run(ctx, plan, file, true, nil); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if recorded(dir, outcomeName) {
+		return errPending
+	}
+	if err := retain(dir, intentName, raw); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
+		return errors.Join(errPending, err)
+	}
+	confirm := func() error {
+		if err := i.guard(ctx); err != nil {
+			return err
+		}
+		saved, err := readRecord(dir, intentName)
+		if err != nil || !bytes.Equal(saved, raw) || recorded(dir, outcomeName) || checkStage() != nil {
+			return errPending
+		}
+		now, err := makeReview(scope, before, i.now())
+		if err != nil || now != plan || ctx.Err() != nil {
+			return errStale
+		}
+		return nil
+	}
+	if err := confirm(); err != nil {
+		return errors.Join(errPending, err)
+	}
+	if err := i.run(ctx, plan, file, false, confirm); err != nil {
+		return errors.Join(errPending, err)
+	}
+	// Cancellation after the native tool returned successfully must not
+	// discard an independently verifiable outcome. This context can only
+	// observe and record, never dispatch or retry.
+	final, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer stop()
+	after, err := i.inspect(final)
+	expected := before
+	expected.Version = nativeVersion
+	expected.ConfigPresent = true
+	if err != nil || after != expected || final.Err() != nil || i.guard(final) != nil || checkStage() != nil {
+		return errPending
+	}
+	result, err := outcome(digest, after)
+	if err != nil {
+		return errPending
+	}
+	if err := retain(dir, outcomeName, result); err != nil {
+		return err
+	}
+	intent, err1 := readRecord(dir, intentName)
+	observed, err2 := readRecord(dir, outcomeName)
+	if err1 != nil || err2 != nil || !bytes.Equal(intent, raw) || !bytes.Equal(observed, result) || checkStage() != nil || i.guard(final) != nil || final.Err() != nil {
+		return errPending
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, "Wazuh agent 5.0.0-1 installed. Registration in the native database and configuration file presence verified. Verify service state, enroll separately, then clear the installation request before reviewing log collection.")
+	return err
+}

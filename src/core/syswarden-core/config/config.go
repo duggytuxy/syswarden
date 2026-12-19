@@ -228,12 +228,14 @@ type bunkerWebConfig struct {
 }
 
 type wazuhConfig struct {
-	Enabled    bool   `mapstructure:"enabled"`
-	IP         string `mapstructure:"ip"`
-	Name       string `mapstructure:"name"`
-	Group      string `mapstructure:"group"`
-	CommPort   string `mapstructure:"comm_port"`
-	EnrollPort string `mapstructure:"enroll_port"`
+	InstallAgent bool   `mapstructure:"install_agent" json:",omitempty"`
+	AgentVersion string `mapstructure:"agent_version" json:",omitempty"`
+	Enabled      bool   `mapstructure:"enabled"`
+	IP           string `mapstructure:"ip"`
+	Name         string `mapstructure:"name"`
+	Group        string `mapstructure:"group"`
+	CommPort     string `mapstructure:"comm_port"`
+	EnrollPort   string `mapstructure:"enroll_port"`
 }
 
 type userConfig struct {
@@ -299,6 +301,9 @@ func loadConfigDirectory(configPath string, readFile func(*os.Root, string, stri
 	// Pin validated policy above environment bindings so later changes to
 	// the process environment cannot override the preflight result.
 	target.Set("operator_policy", candidate.Get("operator_policy"))
+	if candidate.GetBool(wazuhInstallKey) {
+		target.Set(wazuhEnabledKey, candidate.Get(wazuhEnabledKey))
+	}
 	target.Set("network.whitelist_ips", candidate.Get("network.whitelist_ips"))
 	target.Set("network.blocklists.list_choice", candidate.Get("network.blocklists.list_choice"))
 	target.Set("network.blocklists.selector_version", candidate.Get("network.blocklists.selector_version"))
@@ -473,7 +478,7 @@ func configureEnvironment(v *viper.Viper) {
 	known := make(map[string]struct{})
 	collectKnownKeys(reflect.TypeOf(runtimeConfig{}), "", known)
 	for key := range known {
-		if key == "operator_policy" || strings.HasPrefix(key, "operator_policy.") {
+		if key == wazuhInstallKey || key == wazuhVersionKey || key == "operator_policy" || strings.HasPrefix(key, "operator_policy.") {
 			continue
 		}
 		_ = v.BindEnv(key)
@@ -813,16 +818,20 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 	if value.Integrations.BunkerWeb.Enabled && value.Integrations.HA.V2Enabled && len(value.Integrations.BunkerWeb.SchedulerIPs) == 0 {
 		return fmt.Errorf("HA v2 BunkerWeb integration requires integrations.bunkerweb.scheduler_ips")
 	}
-	if value.Integrations.Wazuh.IP != "" {
-		address, err := netip.ParseAddr(value.Integrations.Wazuh.IP)
+	wazuh := value.Integrations.Wazuh
+	if err := validateWazuhAgentRequest(wazuh.Enabled, wazuh.InstallAgent, wazuh.AgentVersion); err != nil {
+		return err
+	}
+	if wazuh.IP != "" {
+		address, err := netip.ParseAddr(wazuh.IP)
 		if err != nil || address.Zone() != "" || address.Is4In6() {
 			return fmt.Errorf("invalid Wazuh IP")
 		}
 	}
-	if !validOptionalPort(value.Integrations.Wazuh.CommPort) || !validOptionalPort(value.Integrations.Wazuh.EnrollPort) {
+	if !validOptionalPort(wazuh.CommPort) || !validOptionalPort(wazuh.EnrollPort) {
 		return fmt.Errorf("invalid Wazuh port")
 	}
-	if value.Integrations.Wazuh.Enabled && (value.Integrations.Wazuh.IP == "" || value.Integrations.Wazuh.CommPort == "" || value.Integrations.Wazuh.EnrollPort == "") {
+	if wazuh.Enabled && (wazuh.IP == "" || wazuh.CommPort == "" || wazuh.EnrollPort == "") {
 		return fmt.Errorf("enabled Wazuh configuration is incomplete")
 	}
 	if value.Integrations.SIEM.IP != "" {

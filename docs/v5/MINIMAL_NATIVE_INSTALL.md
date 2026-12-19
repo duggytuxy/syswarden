@@ -1,5 +1,9 @@
 # Minimal native installation and dependency preservation
 
+The optional [Wazuh 5 agent](WAZUH_AGENT.md) adds no mandatory dependency.
+A separate post-staging approval covers one verified local package on an
+inactive host. Package hooks must never start this transaction.
+
 Development contract for issue #422 and the v5.00.0 IVV campaign. This work
 does not establish a migration-ready package or release acceptance.
 

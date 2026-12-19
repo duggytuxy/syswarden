@@ -16,6 +16,27 @@ const StandardInstallProfile = "standard-v1"
 // optional module is selected until the administrator configures TOML.
 const UnconfiguredInstallProfile = "unconfigured-v1"
 
+// ApprovedWazuhAgentVersion is the exact package target selectable in TOML.
+const ApprovedWazuhAgentVersion = "5.0.0"
+
+const (
+	wazuhEnabledKey = "integrations.wazuh.enabled"
+	wazuhInstallKey = "integrations.wazuh.install_agent"
+	wazuhVersionKey = "integrations.wazuh.agent_version"
+)
+
+func validateWazuhAgentRequest(enabled, install bool, version string) error {
+	switch {
+	case install && !enabled:
+		return fmt.Errorf("integrations.wazuh.install_agent requires enabled = true")
+	case install && version != ApprovedWazuhAgentVersion:
+		return fmt.Errorf("integrations.wazuh.install_agent requires agent_version = %q", ApprovedWazuhAgentVersion)
+	case !install && version != "":
+		return fmt.Errorf("integrations.wazuh.agent_version requires install_agent = true")
+	}
+	return nil
+}
+
 var optionalModuleKeys = []string{
 	"network.blocklists.osint_enabled", "waap.enabled", "waap.log_bridge_enabled", "security.detection_enabled",
 }
@@ -29,19 +50,49 @@ var freshModuleKeys = []string{
 	"security.l2.enable_l2", "security.l2.arp_protect", "security.l2.lan_mode",
 	"security.compliance.enable_watchdog", "integrations.ha.enabled", "integrations.ha.v2_enabled",
 	"integrations.siem.enabled", "integrations.webhooks.enabled",
-	"integrations.bunkerweb.enabled", "integrations.wazuh.enabled", "integrations.saas.enabled",
+	"integrations.bunkerweb.enabled", wazuhEnabledKey, "integrations.saas.enabled",
+}
+
+// Historical profiles default several optional modules on. Package selection
+// must come from TOML even for those profiles. Pin the values before decoding.
+func resolveWazuhAgentRequest(v *viper.Viper) error {
+	if !v.IsSet(wazuhInstallKey) && !v.IsSet(wazuhVersionKey) {
+		return nil
+	}
+	install, ok := v.Get(wazuhInstallKey).(bool)
+	if !v.InConfig(wazuhInstallKey) || !ok {
+		return fmt.Errorf("%s requires an explicit TOML boolean", wazuhInstallKey)
+	}
+	_, override := os.LookupEnv("SYSWARDEN_INTEGRATIONS_WAZUH_ENABLED")
+	enabled := !override && v.InConfig(wazuhEnabledKey) && v.Get(wazuhEnabledKey) == true
+	var version string
+	if v.InConfig(wazuhVersionKey) {
+		version, _ = v.Get(wazuhVersionKey).(string)
+	}
+	if err := validateWazuhAgentRequest(enabled, install, version); err != nil {
+		return err
+	}
+	v.Set(wazuhInstallKey, install)
+	if install {
+		v.Set(wazuhEnabledKey, enabled)
+		v.Set(wazuhVersionKey, version)
+	}
+	return nil
 }
 
 // Resolve only the newly introduced switches. Missing switches in historical
 // installations preserve their old behavior; missing switches in this profile
 // remain disabled. Environment variables cannot grant module consent.
 func resolveOptionalModules(v *viper.Viper) error {
-	keys := append([]string{"core.install_profile", "network.policy_mode"}, optionalModuleKeys...)
+	keys := append([]string{"core.install_profile", "network.policy_mode", wazuhInstallKey, wazuhVersionKey}, optionalModuleKeys...)
 	for _, key := range keys {
 		env := "SYSWARDEN_" + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
 		if _, present := os.LookupEnv(env); present {
 			return fmt.Errorf("%s is unsupported; select modules in TOML", env)
 		}
+	}
+	if err := resolveWazuhAgentRequest(v); err != nil {
+		return err
 	}
 	profile := v.GetString("core.install_profile")
 	if profile != "" && profile != StandardInstallProfile && profile != UnconfiguredInstallProfile {
@@ -96,7 +147,22 @@ func validateOptionalModuleDocument(relative string, document map[string]any) er
 	if err := validateThreatListDocument(relative, document); err != nil {
 		return err
 	}
-	keys := append([]string{"core.install_profile", "network.policy_mode"}, optionalModuleKeys...)
+	// Viper treats dots inside quoted TOML keys as path separators. Refuse
+	// aliases before merging so they cannot impersonate a typed selection.
+	for key := range document {
+		switch strings.ToLower(key) {
+		case "integrations.wazuh", wazuhEnabledKey, wazuhInstallKey, wazuhVersionKey:
+			return fmt.Errorf("%s requires canonical Wazuh TOML keys", relative)
+		}
+	}
+	integrations, _ := document["integrations"].(map[string]any)
+	for key := range integrations {
+		switch strings.ToLower(key) {
+		case "wazuh.enabled", "wazuh.install_agent", "wazuh.agent_version":
+			return fmt.Errorf("%s requires canonical Wazuh TOML keys", relative)
+		}
+	}
+	keys := append([]string{"core.install_profile", "network.policy_mode", wazuhInstallKey, wazuhVersionKey}, optionalModuleKeys...)
 	keys = append(keys, freshModuleKeys...)
 	for _, key := range keys {
 		value, present, err := canonicalModuleSelection(relative, document, key)
@@ -116,6 +182,11 @@ func validateOptionalModuleDocument(relative string, document map[string]any) er
 			if !ok || (mode != "host" && mode != "lists") {
 				return fmt.Errorf("%s network.policy_mode must be host or lists", relative)
 			}
+		} else if key == wazuhVersionKey {
+			version, ok := value.(string)
+			if !ok || version != ApprovedWazuhAgentVersion {
+				return fmt.Errorf("%s %s must be the TOML string %q", relative, key, ApprovedWazuhAgentVersion)
+			}
 		} else if _, ok := value.(bool); !ok {
 			return fmt.Errorf("%s %s must be a TOML boolean", relative, key)
 		}
@@ -126,13 +197,15 @@ func validateOptionalModuleDocument(relative string, document map[string]any) er
 func canonicalModuleSelection(relative string, document map[string]any, key string) (any, bool, error) {
 	var value any = document
 	present := true
+	wazuh := key == wazuhEnabledKey || key == wazuhInstallKey || key == wazuhVersionKey
 	for _, part := range strings.Split(key, ".") {
 		table, ok := value.(map[string]any)
 		if !ok {
 			return nil, false, fmt.Errorf("%s selection parent must be a TOML table", relative)
 		}
 		for name := range table {
-			if strings.EqualFold(name, part) && name != part {
+			// Wazuh package consent also excludes aliases Viper lowercases on merge.
+			if name != part && (strings.EqualFold(name, part) || wazuh && strings.ToLower(name) == part) {
 				return nil, false, fmt.Errorf("%s selection keys must use canonical lower case", relative)
 			}
 		}

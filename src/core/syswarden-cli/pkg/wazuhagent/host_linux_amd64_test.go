@@ -1,0 +1,211 @@
+//go:build linux && amd64
+
+package wazuhagent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	debianOS = "ID=debian\nVERSION_ID=\"13\"\n"
+	dpkgRow  = "dpkg\tamd64\tinstall ok installed\t1.22.1\n"
+	rpmRow   = "rpm\tx86_64\t0\t4.19.1-1\n"
+	debAgent = "wazuh-agent\tamd64\tinstall ok installed\t5.0.0-1\n"
+	rpmAgent = "wazuh-agent\tx86_64\t0\t5.0.0-1\n"
+)
+
+func fakeHostProbe(t *testing.T, inventory string, tree bool) hostProbe {
+	t.Helper()
+	return hostProbe{
+		lstat: func(path string, st *unix.Stat_t) error {
+			st.Mode = unix.S_IFDIR | 0755
+			switch path {
+			case "/usr/bin/dpkg-query", "/usr/bin/rpm":
+				st.Mode, st.Size = unix.S_IFREG|0755, 1
+			case "/var/lib/dpkg/status", "/usr/lib/sysimage/rpm/rpmdb.sqlite":
+				st.Mode, st.Size = unix.S_IFREG|0644, 1
+			case "/var/ossec":
+				if !tree {
+					return unix.ENOENT
+				}
+			}
+			return nil
+		},
+		configStat: func(st *unix.Stat_t) error {
+			if !tree {
+				t.Fatal("unexpected configuration lookup")
+			}
+			*st = unix.Stat_t{Mode: unix.S_IFREG | 0640, Size: 128, Nlink: 1}
+			return nil
+		},
+		run: func(cmd *exec.Cmd) error {
+			expected := []string{"/usr/bin/dpkg-query", "--no-pager", "--show",
+				"--showformat=${Package}\t${Architecture}\t${Status}\t${Version}\n"}
+			if strings.Contains(inventory, rpmRow) {
+				expected = []string{"/usr/bin/rpm", "--noplugins", "--dbpath", "/usr/lib/sysimage/rpm",
+					"--query", "--all", "--queryformat", "%{NAME}\t%{ARCH}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\n"}
+			}
+			env := []string{"HOME=/nonexistent", "XDG_CONFIG_HOME=/nonexistent", "LC_ALL=C", "LANG=C", "PATH=/usr/bin"}
+			if cmd.Path != expected[0] || !slices.Equal(cmd.Args, expected) || !slices.Equal(cmd.Env, env) ||
+				cmd.Dir != "/" || cmd.Stdin != nil || cmd.Cancel == nil || cmd.WaitDelay != time.Second {
+				t.Fatal("unexpected package inventory command or child environment")
+			}
+			_, err := io.WriteString(cmd.Stdout, inventory)
+			return err
+		},
+	}
+}
+
+func TestInspectSupportedHosts(t *testing.T) {
+	for _, tc := range []struct {
+		os, inventory string
+		want          Host
+	}{
+		{debianOS, dpkgRow, Host{Family: "deb", Platform: "debian-13"}},
+		{"ID='ubuntu'\nVERSION_ID=24.04", dpkgRow + debAgent, Host{"deb", "ubuntu-24.04", "5.0.0-1", true}},
+		{"ID=almalinux\nVERSION_ID=10.1", rpmRow + rpmAgent, Host{"rpm", "almalinux-10", "5.0.0-1", true}},
+		{"ID=\"rhel\"\nVERSION_ID=10", rpmRow, Host{Family: "rpm", Platform: "rhel-10"}},
+		{debianOS, dpkgRow + "other\tall\tinstall ok installed\t\xc3\xa9\n" + strings.Replace(debAgent, "5.0.0-1", "4.14.2-2", 1),
+			Host{"deb", "debian-13", "4.14.2-2", true}},
+	} {
+		got, err := fakeHostProbe(t, tc.inventory, tc.want.ConfigPresent).inspect(t.Context(), tc.os)
+		if err != nil || got != tc.want {
+			t.Errorf("host = %+v, %v, want %+v", got, err, tc.want)
+		}
+	}
+}
+
+func TestUnsupportedHostNeverQueriesPackages(t *testing.T) {
+	for _, raw := range []string{
+		"ID=alpine\nVERSION_ID=3.23", "ID=debian\nVERSION_ID=12", "ID=ubuntu\nVERSION_ID=24.04.1",
+		"ID=rhel\nVERSION_ID=10beta", "ID=rocky\nVERSION_ID=10\nID_LIKE=rhel", "ID=almalinux\nVERSION_ID=9.6",
+		"ID=debian", debianOS + "ID=debian", debianOS + "VERSION_ID=13", debianOS + " ID=alpine",
+		debianOS + "\x00", debianOS + "#" + strings.Repeat("x", releaseLimit),
+	} {
+		if _, err := (hostProbe{}).inspect(t.Context(), raw); err == nil {
+			t.Error("accepted unsupported or ambiguous release")
+		}
+	}
+}
+
+func TestInventoryRejectsAmbiguousRegistrations(t *testing.T) {
+	for _, raw := range []string{
+		"", debAgent, dpkgRow + dpkgRow, dpkgRow + debAgent + debAgent, dpkgRow + "garbage\n",
+		dpkgRow + " " + debAgent, dpkgRow + strings.Replace(debAgent, "agent", "agent:i386", 1),
+		dpkgRow + strings.TrimSuffix(debAgent, "\n"), dpkgRow + strings.Replace(debAgent, "amd64", "i386", 1),
+		dpkgRow + strings.Replace(debAgent, "5.0.0-1", "01:5.0.0-1", 1), dpkgRow + strings.Replace(debAgent, "-1", "-rc1", 1),
+		dpkgRow + strings.Replace(debAgent, "agent", "manager", 1), dpkgRow + debAgent + "wazuh-manager\tamd64\tinstall ok installed\t5.0.0-1\n",
+	} {
+		if _, err := inventoryVersion("deb", raw); err == nil {
+			t.Errorf("accepted ambiguous Debian inventory %q", raw)
+		}
+	}
+	for _, state := range []string{"deinstall ok config-files", "install ok half-configured", "install ok unpacked",
+		"install reinstreq installed", "install ok triggers-pending", "deinstall ok installed", "purge ok not-installed"} {
+		if _, err := inventoryVersion("deb", dpkgRow+strings.Replace(debAgent, "install ok installed", state, 1)); err == nil {
+			t.Errorf("accepted agent state %q", state)
+		}
+	}
+	for _, agent := range []string{rpmAgent + rpmAgent, strings.Replace(rpmAgent, "x86_64", "noarch", 1),
+		strings.Replace(rpmAgent, "\t0\t", "\t1\t", 1), strings.Replace(rpmAgent, "-1", "", 1), strings.Replace(rpmAgent, "agent", "manager", 1)} {
+		if _, err := inventoryVersion("rpm", rpmRow+agent); err == nil {
+			t.Errorf("accepted ambiguous RPM inventory %q", agent)
+		}
+	}
+}
+
+func TestProbeRejectsQueryFailures(t *testing.T) {
+	for _, run := range []func(*exec.Cmd) error{
+		func(*exec.Cmd) error { return errors.New("private diagnostic") },
+		func(cmd *exec.Cmd) error {
+			_, _ = io.WriteString(cmd.Stdout, dpkgRow)
+			_, _ = io.WriteString(cmd.Stderr, "private diagnostic")
+			return nil
+		},
+		func(cmd *exec.Cmd) error {
+			_, _ = io.WriteString(cmd.Stdout, dpkgRow)
+			_, _ = cmd.Stdout.Write(make([]byte, 4<<20))
+			return nil
+		},
+	} {
+		p := fakeHostProbe(t, dpkgRow, false)
+		p.run = run
+		if host, err := p.inspect(t.Context(), debianOS); err == nil || strings.Contains(err.Error(), "private") || host != (Host{}) {
+			t.Errorf("query failure returned %+v, %v", host, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := (hostProbe{}).inspect(ctx, debianOS); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled inspection returned %v", err)
+	}
+}
+
+func TestProbeRejectsUnsafeMetadataAndResidue(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		st   unix.Stat_t
+	}{
+		{"/usr/bin", unix.Stat_t{Mode: unix.S_IFDIR | 0775}},
+		{"/usr/bin/dpkg-query", unix.Stat_t{Mode: unix.S_IFLNK | 0777}},
+		{"/usr/bin/dpkg-query", unix.Stat_t{Mode: unix.S_IFREG | 0644, Size: 1}},
+		{"/usr/bin/dpkg-query", unix.Stat_t{Mode: unix.S_IFREG | 0755, Size: 1, Uid: 1}},
+		{"/var/lib/dpkg/status", unix.Stat_t{Mode: unix.S_IFREG | 0644}},
+	} {
+		p := fakeHostProbe(t, dpkgRow, false)
+		stat := p.lstat
+		p.lstat = func(path string, st *unix.Stat_t) error {
+			if path == tc.path {
+				*st = tc.st
+				return nil
+			}
+			return stat(path, st)
+		}
+		p.run = func(*exec.Cmd) error {
+			t.Fatal("executed untrusted query")
+			return nil
+		}
+		if _, err := p.inspect(t.Context(), debianOS); err == nil {
+			t.Errorf("accepted unsafe %s", tc.path)
+		}
+	}
+	if _, err := fakeHostProbe(t, dpkgRow, true).inspect(t.Context(), debianOS); err == nil {
+		t.Fatal("accepted residual Wazuh tree as absent")
+	}
+	if _, err := fakeHostProbe(t, dpkgRow+debAgent, false).inspect(t.Context(), debianOS); err == nil {
+		t.Fatal("accepted installed agent without its tree")
+	}
+	for _, statErr := range []error{unix.EACCES, unix.ENOENT, unix.ELOOP} {
+		p := fakeHostProbe(t, dpkgRow+debAgent, true)
+		p.configStat = func(*unix.Stat_t) error { return statErr }
+		if _, err := p.inspect(t.Context(), debianOS); err == nil {
+			t.Errorf("accepted unavailable configuration after %v", statErr)
+		}
+	}
+	for _, st := range []unix.Stat_t{
+		{Mode: unix.S_IFREG, Size: 1, Nlink: 1},
+		{Mode: unix.S_IFREG | 0640, Size: 1, Nlink: 1, Uid: 1},
+		{Mode: unix.S_IFREG | 0660, Size: 1, Nlink: 1},
+		{Mode: unix.S_IFREG | 0640, Size: 1, Nlink: 2},
+		{Mode: unix.S_IFREG | 0640, Nlink: 1},
+		{Mode: unix.S_IFLNK | 0640, Size: 1, Nlink: 1},
+	} {
+		p := fakeHostProbe(t, dpkgRow+debAgent, true)
+		p.configStat = func(out *unix.Stat_t) error {
+			*out = st
+			return nil
+		}
+		if _, err := p.inspect(t.Context(), debianOS); err == nil {
+			t.Errorf("accepted unsafe configuration %+v", st)
+		}
+	}
+}

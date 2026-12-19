@@ -78,6 +78,8 @@ type Config struct {
 	WebhookURLSlack            string
 	BunkerWebEnabled           bool
 	EnableWazuh                bool
+	WazuhInstallAgent          bool   `json:",omitempty"`
+	WazuhAgentVersion          string `json:",omitempty"`
 	WazuhIP                    string
 	WazuhName                  string
 	WazuhGroup                 string

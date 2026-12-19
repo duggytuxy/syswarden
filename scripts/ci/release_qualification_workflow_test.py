@@ -2183,6 +2183,7 @@ class ReleaseQualificationWorkflowTests(unittest.TestCase):
             "scripts/ci/v5_migration_filter_test.py",
             "scripts/ci/v5_migration_history_test.py",
             "scripts/ci/v5_migration_review_test.py",
+            "scripts/ci/wazuh_agent_provenance_test.py",
             "scripts/ci/v5_origin_channel_test.py",
             "scripts/ci/v5_origin_files_test.py",
             "scripts/ci/v5_origin_review_test.py",

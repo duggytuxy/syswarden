@@ -381,6 +381,8 @@ func mapModularToLegacy(m *ModularConfig) *Config {
 	candidate.BunkerWebEnabled = m.Integrations.BunkerWeb.Enabled
 
 	candidate.EnableWazuh = m.Integrations.Wazuh.Enabled
+	candidate.WazuhInstallAgent = m.Integrations.Wazuh.InstallAgent
+	candidate.WazuhAgentVersion = m.Integrations.Wazuh.AgentVersion
 	candidate.WazuhIP = m.Integrations.Wazuh.IP
 	candidate.WazuhName = m.Integrations.Wazuh.Name
 	candidate.WazuhGroup = m.Integrations.Wazuh.Group
