@@ -7,6 +7,7 @@ import (
 )
 
 func TestActiveRuntimeClaimAppearsWithoutAnAttackRecord(t *testing.T) {
+	localRuntimeReadClock(t, 0, 0)
 	view, err := collectRuntimeEnforcementView(localRuntimeReporterFixture{snapshot: localRuntimeSnapshotFixture()})
 	if err != nil {
 		t.Fatal(err)

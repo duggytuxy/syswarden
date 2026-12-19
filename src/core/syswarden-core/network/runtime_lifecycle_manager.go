@@ -196,19 +196,25 @@ func (manager *runtimeLifecycleManager) RuntimeLifecycleStateSnapshot(limit int)
 	for _, record := range model.Records {
 		entries = append(entries, record.Entry)
 	}
+	started := manager.now()
+	var captured, firstExpiry time.Time
 	err = manager.reader.WithNativeRuntimeSnapshot(manager.ctx, entries, func(witnesses []firewall.NativeRuntimeEntrySnapshot) error {
 		if len(witnesses) != len(model.Records) {
 			return fmt.Errorf("native runtime inventory has the wrong size")
 		}
 		candidate := model
-		now := manager.now().UTC()
+		captured = manager.now()
+		if err := firewall.ValidateNativeRuntimeCapture(started, captured, captured); err != nil {
+			return err
+		}
+		now := captured.UTC()
 		updated, _ := runtimeLifecycleTime(model.UpdatedAt)
 		if now.Before(updated) {
 			return fmt.Errorf("native runtime capture clock moved behind its durable history")
 		}
 		for index, witness := range witnesses {
 			record := model.Records[index]
-			if witness.Entry != record.Entry || witness.CapturedAt.After(now) || witness.CapturedAt.Before(now.Add(-5*time.Second)) {
+			if witness.Entry != record.Entry || witness.CapturedAt.After(now) || witness.CapturedAt.Before(started.UTC()) {
 				return fmt.Errorf("native runtime inventory identity or capture time is invalid")
 			}
 			if witness.Present {
@@ -223,6 +229,13 @@ func (manager *runtimeLifecycleManager) RuntimeLifecycleStateSnapshot(limit int)
 					delta := witness.ExpiresAt.Sub(expiry)
 					if delta < -2*time.Second || delta > 2*time.Second {
 						return fmt.Errorf("native runtime expiry changed outside the durable claim %s", record.Entry)
+					}
+					// Include claims beyond the visible page when checking for
+					// expiration during persistence or connection teardown.
+					for _, deadline := range []time.Time{expiry, witness.ExpiresAt} {
+						if firstExpiry.IsZero() || deadline.Before(firstExpiry) {
+							firstExpiry = deadline
+						}
 					}
 				}
 				continue
@@ -262,7 +275,19 @@ func (manager *runtimeLifecycleManager) RuntimeLifecycleStateSnapshot(limit int)
 		}
 		return nil
 	})
-	return snapshot, err
+	// A reader can fail after its callback, for example on connection close.
+	// Do not return an apparently complete page alongside a failed read.
+	if err != nil {
+		return firewall.RuntimeLifecycleSnapshot{}, err
+	}
+	received := manager.now()
+	if err := firewall.ValidateNativeRuntimeCapture(started, captured, received); err != nil {
+		return firewall.RuntimeLifecycleSnapshot{}, err
+	}
+	if !firstExpiry.IsZero() && !firstExpiry.After(received.UTC()) {
+		return firewall.RuntimeLifecycleSnapshot{}, fmt.Errorf("native runtime claim expired before snapshot delivery")
+	}
+	return snapshot, nil
 }
 
 // One native interval must have one durable identity. Refuse overlapping

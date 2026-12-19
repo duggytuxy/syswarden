@@ -29,15 +29,23 @@ func parseFirewalldPortInterfaces(value string) ([]string, error) {
 	return parts, nil
 }
 
+// A firewalld port permission applies to every interface in the selected
+// zone. Pin its complete membership for this transaction, even when only
+// one interface was needed to select the zone.
+type firewalldZoneBinding struct {
+	name       string
+	interfaces []string
+}
+
 // resolveFirewalldPortZone selects a zone only from explicit API interface
 // bindings, or from the unique interface-bound zone when no scope was configured.
 // Other zones are preserved regardless of their names or default annotation.
-func resolveFirewalldPortZone(path string, selectedInterfaces []string) (string, error) {
+func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewalldZoneBinding, error) {
 	output, err := runLinuxFirewallCommand(path, "--get-active-zones")
 	if err != nil {
-		return "", fmt.Errorf("list active firewalld zones: %w: %s", err, strings.TrimSpace(string(output)))
+		return firewalldZoneBinding{}, fmt.Errorf("list active firewalld zones: %w: %s", err, strings.TrimSpace(string(output)))
 	}
-	interfaceZones := make(map[string]struct{})
+	interfaceZones := make(map[string][]string)
 	interfaceBindings := make(map[string]string)
 	currentZone := ""
 	for lineNumber, line := range strings.Split(string(output), "\n") {
@@ -47,20 +55,20 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (string,
 		}
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 			if currentZone == "" {
-				return "", fmt.Errorf("active firewalld zone detail at line %d has no zone header", lineNumber+1)
+				return firewalldZoneBinding{}, fmt.Errorf("active firewalld zone detail at line %d has no zone header", lineNumber+1)
 			}
 			fields := strings.Fields(trimmed)
 			if len(fields) > 1 && fields[0] == "interfaces:" {
-				interfaceZones[currentZone] = struct{}{}
 				for _, name := range fields[1:] {
 					canonical, err := canonicalInterfaceName(name)
 					if err != nil {
-						return "", fmt.Errorf("invalid active firewalld interface: %w", err)
+						return firewalldZoneBinding{}, fmt.Errorf("invalid active firewalld interface: %w", err)
 					}
 					if previous, exists := interfaceBindings[canonical]; exists {
-						return "", fmt.Errorf("active firewalld interface %q has duplicate bindings in %q and %q", canonical, previous, currentZone)
+						return firewalldZoneBinding{}, fmt.Errorf("active firewalld interface %q has duplicate bindings in %q and %q", canonical, previous, currentZone)
 					}
 					interfaceBindings[canonical] = currentZone
+					interfaceZones[currentZone] = append(interfaceZones[currentZone], canonical)
 				}
 			}
 			continue
@@ -73,35 +81,40 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (string,
 			fields = fields[:1]
 		}
 		if len(fields) != 1 {
-			return "", fmt.Errorf("active firewalld zone line %d is malformed", lineNumber+1)
+			return firewalldZoneBinding{}, fmt.Errorf("active firewalld zone line %d is malformed", lineNumber+1)
 		}
 		if err := validateFirewalldZone(fields[0]); err != nil {
-			return "", fmt.Errorf("active firewalld zone line %d: %w", lineNumber+1, err)
+			return firewalldZoneBinding{}, fmt.Errorf("active firewalld zone line %d: %w", lineNumber+1, err)
 		}
 		currentZone = fields[0]
+	}
+	binding := func(zone string) firewalldZoneBinding {
+		names := interfaceZones[zone]
+		sort.Strings(names)
+		return firewalldZoneBinding{name: zone, interfaces: names}
 	}
 	if len(selectedInterfaces) > 0 {
 		selectedZones := make(map[string]struct{})
 		for _, name := range selectedInterfaces {
 			canonical, err := canonicalInterfaceName(name)
 			if err != nil {
-				return "", fmt.Errorf("invalid API firewalld interface: %w", err)
+				return firewalldZoneBinding{}, fmt.Errorf("invalid API firewalld interface: %w", err)
 			}
 			zone, exists := interfaceBindings[canonical]
 			if !exists {
-				return "", fmt.Errorf("API interface %q has no active firewalld zone binding; preserve NetworkManager and firewalld assignments", canonical)
+				return firewalldZoneBinding{}, fmt.Errorf("API interface %q has no active firewalld zone binding; preserve NetworkManager and firewalld assignments", canonical)
 			}
 			selectedZones[zone] = struct{}{}
 		}
 		if len(selectedZones) != 1 {
-			return "", fmt.Errorf("API interfaces span multiple firewalld zones; automatic compatibility port expansion is refused")
+			return firewalldZoneBinding{}, fmt.Errorf("API interfaces span multiple firewalld zones; automatic compatibility port expansion is refused")
 		}
 		for zone := range selectedZones {
-			return zone, nil
+			return binding(zone), nil
 		}
 	}
 	if len(interfaceZones) == 0 {
-		return "", fmt.Errorf("firewalld has no active interface-bound zone for the required compatibility port")
+		return firewalldZoneBinding{}, fmt.Errorf("firewalld has no active interface-bound zone for the required compatibility port")
 	}
 	if len(interfaceZones) > 1 {
 		names := make([]string, 0, len(interfaceZones))
@@ -109,10 +122,10 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (string,
 			names = append(names, zone)
 		}
 		sort.Strings(names)
-		return "", fmt.Errorf("firewalld has multiple active interface-bound zones for the required compatibility port: %s; configure integrations.ha.firewalld_interfaces (legacy SYSWARDEN_HA_FIREWALLD_INTERFACES) to select API ingress interfaces in one existing zone; do not remove interface bindings", strings.Join(names, ", "))
+		return firewalldZoneBinding{}, fmt.Errorf("firewalld has multiple active interface-bound zones for the required compatibility port: %s; configure integrations.ha.firewalld_interfaces (legacy SYSWARDEN_HA_FIREWALLD_INTERFACES) to select API ingress interfaces in one existing zone; do not remove interface bindings", strings.Join(names, ", "))
 	}
 	for zone := range interfaceZones {
-		return zone, nil
+		return binding(zone), nil
 	}
-	return "", fmt.Errorf("firewalld active zone resolution failed")
+	return firewalldZoneBinding{}, fmt.Errorf("firewalld active zone resolution failed")
 }

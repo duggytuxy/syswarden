@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -15,6 +16,8 @@ type lifecycleNativeFixture struct {
 	entries    map[string]firewall.NativeRuntimeEntrySnapshot
 	afterApply func() error
 	readErr    error
+	beforeRead func()
+	afterRead  func() error
 }
 
 func (native *lifecycleNativeFixture) Name() string     { return "native fixture" }
@@ -78,11 +81,20 @@ func (native *lifecycleNativeFixture) WithNativeRuntimeSnapshot(ctx context.Cont
 	if native.readErr != nil {
 		return native.readErr
 	}
+	if native.beforeRead != nil {
+		native.beforeRead()
+	}
 	witnesses := make([]firewall.NativeRuntimeEntrySnapshot, 0, len(entries))
 	for _, entry := range entries {
 		witnesses = append(witnesses, native.witness(entry))
 	}
-	return consume(witnesses)
+	if err := consume(witnesses); err != nil {
+		return err
+	}
+	if native.afterRead != nil {
+		return native.afterRead()
+	}
+	return nil
 }
 
 func lifecycleManagerFixture(t *testing.T) (*runtimeLifecycleManager, *lifecycleNativeFixture) {
@@ -217,6 +229,61 @@ func TestRuntimeLifecycleManagerPreservesStrongerAndBoundsProjection(t *testing.
 	}
 	if err := manager.Unban("198.51.100.9"); err != nil {
 		t.Fatalf("verified absent no-op failed: %v", err)
+	}
+}
+
+func TestRuntimeLifecycleSnapshotRejectsStaleOrFailedRead(t *testing.T) {
+	for _, fault := range []string{"cached-witness", "future-witness", "empty-timeout", "late-timeout", "late-error", "hidden-expiry"} {
+		t.Run(fault, func(t *testing.T) {
+			manager, native := lifecycleManagerFixture(t)
+			if fault != "empty-timeout" {
+				if err := manager.BanPermanent("192.0.2.1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fault == "hidden-expiry" {
+				if err := manager.BanWithTTL("192.0.2.2", time.Second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _, err := manager.store.load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := native.now
+			manager.now = func() time.Time { return now }
+			switch fault {
+			case "cached-witness":
+				now = now.Add(time.Nanosecond)
+			case "future-witness":
+				native.now = native.now.Add(time.Nanosecond)
+			case "empty-timeout":
+				native.beforeRead = func() { now = now.Add(5 * time.Second) }
+			case "late-timeout":
+				native.afterRead = func() error { now = now.Add(5 * time.Second); return nil }
+			case "late-error":
+				native.afterRead = func() error { return errors.New("reader teardown failed") }
+			case "hidden-expiry":
+				native.afterRead = func() error { now = now.Add(time.Second); return nil }
+			}
+			snapshot, err := manager.RuntimeLifecycleStateSnapshot(1)
+			if err == nil || !reflect.DeepEqual(snapshot, firewall.RuntimeLifecycleSnapshot{}) || manager.Health() != firewall.HealthDegraded {
+				t.Fatalf("unverified local observation escaped: %+v, %v", snapshot, err)
+			}
+			after, pending, err := manager.store.load()
+			if err != nil || pending != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("failed read changed durable history: %v", err)
+			}
+			native.beforeRead, native.afterRead = nil, nil
+			if native.now.After(now) {
+				now = native.now
+			}
+			native.now = now
+			fresh, err := manager.RuntimeLifecycleStateSnapshot(1)
+			if err != nil || fresh.CapturedAt != now.Format(time.RFC3339Nano) || manager.Health() != firewall.HealthHealthy {
+				t.Fatalf("fresh evidence did not recover: %+v, %v", fresh, err)
+			}
+		})
 	}
 }
 

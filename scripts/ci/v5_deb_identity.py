@@ -1,0 +1,86 @@
+"""Check the two full DEB identities in an offline migration comparison.
+
+The source reader pins the original v4.10.4 bytes before decoding. The caller
+must authenticate the candidate with the delivery and archive comparisons.
+No member is installed, opened by path or executed.
+"""
+
+from __future__ import annotations
+
+import re
+import stat
+
+if __package__:
+    from . import v5_archive_tar as archive
+    from . import v5_migration_history as history
+    from .v5_archive_members import ArchiveInventory
+else:
+    import v5_archive_tar as archive
+    import v5_migration_history as history
+    from v5_archive_members import ArchiveInventory
+
+
+def _check_control(data: bytes, release: str) -> None:
+    # Match the native header reader's single paragraph and scalar identity
+    # fields. Other fields, including Description, may use continuations.
+    if len(data) > 64 << 10 or not data.endswith(b"\n"):
+        raise ValueError("invalid DEB control length or termination")
+    text = data.decode("utf-8")
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
+        raise ValueError("invalid DEB control character")
+    expected = {"package": "syswarden", "version": release.removeprefix("v"), "architecture": "amd64"}
+    fields = {}
+    previous = None
+    for line in text.rstrip("\n").split("\n"):
+        if line.startswith((" ", "\t")):
+            if previous is None or previous in expected:
+                raise ValueError("ambiguous DEB identity continuation")
+            continue
+        key, separator, value = line.partition(":")
+        if not separator or not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or key.lower() in fields:
+            raise ValueError("malformed or duplicate DEB control field")
+        previous = key.lower()
+        fields[previous] = value.strip(" \t")
+    if any(fields.get(key) != value for key, value in expected.items()):
+        raise ValueError("unexpected DEB identity")
+
+
+def _check(data: bytes, *, source: bool) -> None:
+    inventory = ArchiveInventory("deb")
+    required = {"opt/syswarden/signatures.json"}
+    if source:
+        required.add("control/postrm")
+
+    def add(name, mode, content):
+        # The published v4 package had a fourth hook. Keep its exception
+        # local to the pinned source and the shared v5 inventory unchanged.
+        if source and name == "control/postrm":
+            if mode != stat.S_IFREG | 0o755 or not content:
+                raise ValueError("invalid historical DEB postrm")
+            required.remove(name)
+            return
+        inventory.add(name, mode, content)
+        if name == "control/control":
+            _check_control(content, history.SOURCE if source else history.TARGET)
+        elif name == "opt/syswarden/signatures.json":
+            if not stat.S_ISREG(mode) or not content:
+                raise ValueError("invalid DEB catalog")
+            required.remove(name)
+
+    read = archive.read_deb_source if source else archive.read_deb
+    read(data, add)
+    # Only finalize after both gzip trailers and the complete ar boundary.
+    # This also requires the three AMD64 programs and the common DEB hooks.
+    inventory.summary()
+    if required:
+        raise ValueError("incomplete DEB payload")
+
+
+def check_source(data: bytes) -> None:
+    """Require the published syswarden 4.10.4 AMD64 DEB and its full streams."""
+    _check(data, source=True)
+
+
+def check_target(data: bytes) -> None:
+    """Check the selected, independently authenticated syswarden 5.00.0 DEB."""
+    _check(data, source=False)

@@ -1,5 +1,12 @@
 # v5 IVV validation plan
 
+For the [signed Debian review](DEBIAN_SIGNED_REVIEW.md#remaining-acceptance),
+retain both maintenance decisions, the original v4 archive and native
+signature results. Rehearse renewal, interruption, restore and repeat.
+Validate [firewalld membership](FIREWALL_ZONE_RECHECK.md) on real bridges
+and [runtime claims](ENFORCEMENT_HEALTH.md#local-runtime-claims) against
+fresh kernel reads and independent packet tests.
+
 For the [fleet alert summary](FLEET_ALERT_SUMMARY.md#remaining-acceptance),
 verify cutoff, authorization and filtered totals independently. Keep the
 synthetic catalog checks, retained signed observations, optional provider

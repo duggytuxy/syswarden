@@ -217,7 +217,7 @@ class RPMReviewTests(RPMFixture, unittest.TestCase):
 
     def test_reviewer_cannot_use_an_updater_key(self):
         public = subprocess.check_output(["openssl", "pkey", "-in", self.key, "-pubout", "-outform", "DER"])
-        self.assertRaises(ValueError, review._separate_reviewer, self.repository, self.commit, public)
+        self.assertRaises(ValueError, review.private._separate_reviewer, self.repository, self.commit, public)
         self.assertNotEqual(public, (self.evidence / "reviewer.der").read_bytes())
 
     def test_history_can_be_reviewed_against_a_renewed_channel(self):

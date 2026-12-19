@@ -232,6 +232,76 @@ func TestReviewEvidenceSecondAuthorization(t *testing.T) {
 	}
 }
 
+func TestReviewEvidenceBorrowedInputs(t *testing.T) {
+	for name, buffer := range map[string]func(reviewCase) []byte{
+		"document":           func(c reviewCase) []byte { return c.request.Document },
+		"plan signature":     func(c reviewCase) []byte { return c.request.PlanSignature },
+		"plan signer":        func(c reviewCase) []byte { return c.request.Trust.PublicKey },
+		"approval signature": func(c reviewCase) []byte { return c.request.ApprovalSignature },
+		"grant key":          func(c reviewCase) []byte { return c.request.Grant.PublicKey },
+		"evidence root":      func(c reviewCase) []byte { return c.trust.Root },
+		"evidence signer":    func(c reviewCase) []byte { return c.trust.Snapshot.Signer },
+		"snapshot signature": func(c reviewCase) []byte { return c.trust.Signature },
+		"capsule":            func(c reviewCase) []byte { return c.raw },
+	} {
+		for stage, changeAt := range map[string]int{"before replay": 1, "after replay": 2} {
+			t.Run(name+"/"+stage, func(t *testing.T) {
+				c := newReview(t, Block, WithCommitments, Applied, Verified)
+				data := buffer(c)
+				if changeAt == 1 {
+					// The first callback restores valid bytes. Replay must still
+					// use the invalid input presented at entry.
+					data[0] ^= 1
+				}
+				calls := 0
+				reviewing := false
+				c.reader, c.item.Peer = reviewReader(t, c.item.History.plan.Identity, func() time.Time {
+					if reviewing {
+						calls++
+						if calls == changeAt {
+							data[0] ^= 1
+						}
+					}
+					return time.Unix(c.item.History.at+10, 0).UTC()
+				})
+				reviewing = true
+				if proof, err := c.read(); err != ErrProjection || proof != nil || calls != changeAt {
+					t.Fatalf("changed input reached disclosure or another authorization: calls=%d, error=%v", calls, err)
+				}
+			})
+		}
+	}
+}
+
+func TestReviewEvidenceBoundsBeforeAuthorization(t *testing.T) {
+	c := newReview(t, Quarantine, RedactedOnly, Applied)
+	calls := 0
+	c.reader, c.item.Peer = reviewReader(t, c.item.History.plan.Identity, func() time.Time {
+		calls++
+		return time.Unix(c.item.History.at+10, 0).UTC()
+	})
+	calls = 0
+	for name, change := range map[string]func(*reviewCase){
+		"document":           func(c *reviewCase) { c.request.Document = make([]byte, MaxPlanBytes+1) },
+		"plan signature":     func(c *reviewCase) { c.request.PlanSignature = nil },
+		"plan signer":        func(c *reviewCase) { c.request.Trust.PublicKey = nil },
+		"approval signature": func(c *reviewCase) { c.request.ApprovalSignature = nil },
+		"grant key":          func(c *reviewCase) { c.request.Grant.PublicKey = nil },
+		"evidence root":      func(c *reviewCase) { c.trust.Root = nil },
+		"evidence signer":    func(c *reviewCase) { c.trust.Snapshot.Signer = nil },
+		"snapshot signature": func(c *reviewCase) { c.trust.Signature = nil },
+		"capsule":            func(c *reviewCase) { c.raw = make([]byte, capsule.MaxBytes+1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := c
+			change(&invalid)
+			if proof, err := invalid.read(); err != ErrProjection || proof != nil || calls != 0 {
+				t.Fatal("invalid length reached peer authorization or disclosure")
+			}
+		})
+	}
+}
+
 func TestReviewEvidenceSharedFrame(t *testing.T) {
 	r := Receipt{head: strings.Repeat("b", 64), phase: Verified, deadline: testStart + 30,
 		plan: Plan{Identity: v5.NodeIdentity{ClusterID: "lab", NodeID: "node", Epoch: "first"}, IncidentID: "incident", ActionID: "action", AttemptID: "attempt", Kind: Block, EffectExpiresAt: testStart + 50}}

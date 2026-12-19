@@ -7,6 +7,21 @@ import (
 	"time"
 )
 
+// ValidateNativeRuntimeCapture binds a local observation to this read, even
+// for an empty inventory. Check elapsed time on the monotonic clock when
+// available and compare serialized timestamps on the wall clock.
+func ValidateNativeRuntimeCapture(started, captured, received time.Time) error {
+	const limit = 5 * time.Second
+	elapsed := received.Sub(started)
+	started, captured, received = started.UTC(), captured.UTC(), received.UTC()
+	if started.IsZero() || captured.IsZero() || received.IsZero() ||
+		captured.Before(started) || captured.After(received) ||
+		elapsed < 0 || elapsed >= limit || received.Sub(started) >= limit {
+		return fmt.Errorf("local native observation is outside the current five-second read window")
+	}
+	return nil
+}
+
 // ValidateRuntimeLifecycleSnapshot checks the portable local-history schema.
 // Native enforcement is attested by the producer; consumers must also bind
 // the containing document to their authenticated local telemetry channel.

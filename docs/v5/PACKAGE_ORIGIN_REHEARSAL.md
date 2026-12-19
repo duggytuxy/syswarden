@@ -19,6 +19,11 @@ For a full Debian 13 upgrade rehearsal, keep the same approved channel
 and use the [migration comparison](DEBIAN_MIGRATION_REVIEW.md) to check
 the archive contents and the retained history together.
 
+For a [signed Debian migration comparison](DEBIAN_SIGNED_REVIEW.md),
+retain the previous discovery record independently. Check the current
+channel at review time and again at verification. Renew the review seal
+if discovery changes. Keep rehearsal inputs outside the public origin.
+
 ## What changes during an update
 
 A fresh installation selects `syswarden-base`. A standard v4 `syswarden`

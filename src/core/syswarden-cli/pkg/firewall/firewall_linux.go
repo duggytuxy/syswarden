@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -2300,7 +2301,7 @@ type linuxWrapperReconciliationPlan struct {
 	previous                map[string]linuxWrapperRule
 	stateExists             bool
 	stateMigrationRequired  bool
-	firewalldPortZone       string
+	firewalldPortZone       firewalldZoneBinding
 	firewalldPortInterfaces []string
 	absentPending           map[string]linuxWrapperRule
 	expectedState           map[string]linuxWrapperRule
@@ -2336,17 +2337,20 @@ func reattestLinuxWrapperPlan(plan *linuxWrapperReconciliationPlan) error {
 		if err := validateFirewalldWrapperZones(firewalldPath, plan.desired, plan.previous); err != nil {
 			return err
 		}
-		if plan.firewalldPortZone != "" {
+		if plan.firewalldPortZone.name != "" {
 			currentZone, err := resolveFirewalldPortZone(firewalldPath, plan.firewalldPortInterfaces)
 			if err != nil {
 				return err
 			}
-			if currentZone != plan.firewalldPortZone {
+			if currentZone.name != plan.firewalldPortZone.name {
 				return fmt.Errorf(
 					"active firewalld port zone changed from %q to %q after preflight",
-					plan.firewalldPortZone,
-					currentZone,
+					plan.firewalldPortZone.name,
+					currentZone.name,
 				)
+			}
+			if !slices.Equal(currentZone.interfaces, plan.firewalldPortZone.interfaces) {
+				return fmt.Errorf("interface bindings in firewalld port zone %q changed after preflight", currentZone.name)
 			}
 		}
 	}
@@ -2380,14 +2384,14 @@ func prepareLinuxFirewallWrapperReconciliationForInterfaces(backend string, trus
 	if err != nil {
 		return nil, err
 	}
-	firewalldPortZone := ""
+	var firewalldPortZone firewalldZoneBinding
 	if firewalldPath, active := paths["firewalld"]; active && len(intendedPorts) > 0 {
 		firewalldPortZone, err = resolveFirewalldPortZone(firewalldPath, portInterfaces)
 		if err != nil {
 			return nil, err
 		}
 	}
-	desired, err := desiredLinuxWrapperRules(trustedSubnets, ports, paths, firewalldPortZone)
+	desired, err := desiredLinuxWrapperRules(trustedSubnets, ports, paths, firewalldPortZone.name)
 	if err != nil {
 		return nil, fmt.Errorf("prepare wrapper rules: %w", err)
 	}

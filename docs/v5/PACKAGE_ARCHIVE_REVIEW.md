@@ -17,6 +17,10 @@ the safety of a hook or the behavior of an installed service.
 The [Debian migration comparison](DEBIAN_MIGRATION_REVIEW.md) also checks
 the exported Go executables against the reviewed source and header record.
 
+The [DEB identity check](DEBIAN_SIGNED_REVIEW.md#assemble-the-private-copy)
+allows the historical shared directories and fourth hook only on the exact
+published predecessor. Keep the candidate inventory strict.
+
 ## Prepare two independent inputs
 
 Use the [delivery procedure](PACKAGE_DELIVERY_REVIEW.md#keep-the-evidence-separate)

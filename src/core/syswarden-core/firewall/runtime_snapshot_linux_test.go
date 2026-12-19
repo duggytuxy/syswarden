@@ -79,6 +79,14 @@ func TestNativeRuntimeSnapshotRefusesPartialOrContradictoryLayers(t *testing.T) 
 			if err == nil || called {
 				t.Fatalf("partial native evidence was exposed: called=%t, err=%v", called, err)
 			}
+			if manager.Health() == HealthHealthy || !errors.Is(manager.LastError(), err) {
+				t.Fatal("handle refresh hid the failed inventory read")
+			}
+			connection = fullFakeNftablesConnection()
+			err = manager.WithNativeRuntimeSnapshot(context.Background(), nil, func([]NativeRuntimeEntrySnapshot) error { called = true; return nil })
+			if err != nil || !called || manager.Health() != HealthHealthy || manager.LastError() != nil || connection.flushCalls != 0 {
+				t.Fatalf("fresh inventory did not recover without writing: %v", err)
+			}
 		})
 	}
 }
