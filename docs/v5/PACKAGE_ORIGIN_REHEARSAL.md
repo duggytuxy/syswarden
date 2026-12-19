@@ -11,6 +11,10 @@ against the same delivery snapshot, commit and plan before relying on
 export coverage. A faithful mirror can still reproduce a package whose
 independently inspected export was incomplete.
 
+For a full Debian 13 upgrade rehearsal, keep the same approved channel
+and use the [migration comparison](DEBIAN_MIGRATION_REVIEW.md) to check
+the archive contents and the retained history together.
+
 ## What changes during an update
 
 A fresh installation selects `syswarden-base`. A standard v4 `syswarden`

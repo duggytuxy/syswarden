@@ -9,6 +9,10 @@ Local events and independently configured webhook notifications remain.
 See the [operator procedure](CONFIGURATION_LIFECYCLE.md#retiring-historical-reporting-settings)
 for dry run, migration, key revocation, stored originals and rollback.
 
+The [Debian migration comparison](DEBIAN_MIGRATION_REVIEW.md) screens
+retained logs and v5 configuration exports. Verify actual network behavior
+separately during native testing.
+
 ## Input ownership
 
 - A historical flat import recognizes and discards the two former settings.

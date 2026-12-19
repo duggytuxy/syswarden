@@ -1,0 +1,274 @@
+"""Offline Debian migration comparison with a real ephemeral updater signature.
+
+Build three inert programs from a local synthetic commit. Never run them.
+The package containers, native signature evidence and host reports are fixtures.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+if __package__:
+    from . import v5_archive_review_test as archive
+    from . import v5_migration_review as migration
+    from .v5_delivery_review_test import digest, encode, source, synthetic_bundle, write
+    from .v5_migration_filter_test import filter_fixture
+    from .v5_migration_history_test import synthetic_history
+    from .v5_origin_review_test import OriginFixture
+else:
+    import v5_archive_review_test as archive
+    import v5_migration_review as migration
+    from v5_delivery_review_test import digest, encode, source, synthetic_bundle, write
+    from v5_migration_filter_test import filter_fixture
+    from v5_migration_history_test import synthetic_history
+    from v5_origin_review_test import OriginFixture
+
+
+NAMES = ("syswarden-cli", "syswarden-core", "syswarden-tui")
+
+
+def _source(root):
+    for name in NAMES:
+        module = root / "src/core" / name
+        write(module / "main.go", b"package main\nfunc main() {}\n")
+        write(module / "go.mod", f"module {name}\n\ngo 1.26.12\n".encode())
+    write(root / "go.work", ("go 1.26.12\n\nuse (\n" + "".join(
+        f"\t./src/core/{name}\n" for name in NAMES) + ")\n").encode())
+    write(root / "scripts/gosecscan/go.mod", b"module syswarden-gosecscan\n\ngo 1.26.12\n")
+    write(root / "scripts/versionctl/go.mod", b"module syswarden.local/versionctl\n\ngo 1.26.12\n")
+
+
+class MigrationFixture(archive.ArchiveFixture, OriginFixture):
+    @staticmethod
+    def make_source(*args):
+        return source(*args, prepare=_source, commit_time=f"@{archive.fixtures.SOURCE_DATE_EPOCH} +0000")
+
+    @classmethod
+    def bundle(cls):
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "GOCACHE", "TMPDIR") if k in os.environ}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GOWORK=str(cls.repository / "go.work"),
+                   GOENV="off", GOTOOLCHAIN="local", GOTELEMETRY="off", GOPROXY="off",
+                   GOMAXPROCS="2", CGO_ENABLED="0", GOAMD64="v1")
+        subprocess.run(["git", "update-ref", "HEAD", cls.commit], cwd=cls.repository, env=env, check=True)
+        for name in NAMES:
+            subprocess.run(["go", "build", "-mod=readonly", "-p=1", "-buildvcs=true", "-trimpath",
+                            "-buildmode=pie", "-o", cls.root / name, "./src/core/" + name],
+                           cwd=cls.repository, env=env, timeout=180, check=True)
+
+        def entries(family):
+            if family != "deb":
+                return archive._entries(family)
+            return [("opt/syswarden/signatures.json", stat.S_IFREG | 0o644, b'{"fixture":true}\n')] + [
+                ("opt/syswarden/bin/" + name, stat.S_IFREG | 0o755, (cls.root / name).read_bytes())
+                for name in NAMES]
+
+        return synthetic_bundle(cls.release, cls.commit, prepare=lambda case: archive._containers(case, entries))
+
+    @classmethod
+    def executable_bytes(cls, binary, family):
+        if family == "deb":
+            return (cls.root / binary).read_bytes()
+        return super().executable_bytes(binary, family)
+
+    def setUp(self):
+        super().setUp()
+        root = self.directory.parent / "history"
+        root.mkdir(mode=0o700)
+        self.evidence = root
+
+        def retain(name, label):
+            path = root / name
+            pin = write(path, ("synthetic:" + label).encode())
+            path.chmod(0o600)
+            return pin
+
+        package = digest((self.assets / migration.TARGET).read_bytes())
+        now = time.time_ns() // 1_000_000
+        pins = dict(source_sha256=retain(migration.SOURCE, "previous deb"),
+                    host_sha256=digest(b"host"), baseline_sha256=retain("baseline.bin", "baseline"))
+        timeline = synthetic_history(**pins, package_sha256=package, now_ms=now)
+        for name, label in (("approval", "approval"), ("ssh", "access"), ("backup-manifest", "backup"),
+                            ("restore", "proof")):
+            retain(name + ".bin", label)
+        windows = []
+        for record in timeline["observations"]:
+            stage = record["stage"]
+            retain(stage + ".log", stage)
+            if record["release"] == self.release:
+                retain(stage + ".config", "migrated config")
+                windows.append((stage, record["earliest_unix_ms"], record["observed_unix_ms"]))
+        filters = filter_fixture(windows)
+        for item in filters:
+            for family in ("ipv4", "ipv6"):
+                for kind in ("allowed", "blocked", "administrator"):
+                    label = f'{item["stage"]} {family} {kind}'
+                    path = root / (label.replace(" ", "-") + ".bin")
+                    write(path, ("synthetic filter " + label).encode())
+                    path.chmod(0o600)
+        self.campaign = dict(schema=migration.SCHEMA, commit=self.commit, binding_sha256=self.options["binding_sha256"],
+                             inventory_sha256=self.first.inventory_sha256, go_version="go1.26.12",
+                             history=timeline, filters=filters, **pins)
+        self.inputs = dict(repository=self.repository, directory=self.directory, support=self.support,
+                           origin=self.origin, evidence=root, evidence_sha256=self.repin(),
+                           commit=self.commit, binding_sha256=self.options["binding_sha256"],
+                           channel_sha256=self.channel_pin, first=True)
+
+    def repin(self, raw=None):
+        path = self.evidence / "campaign.json"
+        pin = write(path, encode(self.campaign) if raw is None else raw)
+        path.chmod(0o600)
+        return pin
+
+    def compare(self, **edits):
+        return migration.review(**(self.inputs | edits))
+
+
+class MigrationReviewTests(MigrationFixture, unittest.TestCase):
+    def test_bound_build_and_historical_scope(self):
+        report = self.compare()
+        self.assertEqual(report["schema"], "syswarden.migration-comparison.v1")
+        self.assertEqual(report["package_sha256"], digest((self.assets / migration.TARGET).read_bytes()))
+        self.assertEqual(report["inventory_sha256"], self.first.inventory_sha256)
+        for name in ("binding_sha256", "channel_sha256", "evidence_sha256"):
+            self.assertEqual(report[name], self.inputs[name])
+        self.assertEqual(report["archives_compared"], 6)
+        self.assertEqual(report["build_records_compared"], 3)
+        self.assertEqual(report["historical_filter_samples"], 4)
+        self.assertEqual(report["packet_records_compared"], 24)
+        self.assertEqual([x["stage"] for x in report["stages"] if x["status"] == "interrupted"], ["interrupted"])
+        self.assertTrue(report["updater_signature_verified"] and report["preview_only"])
+        for flag in ("native_signatures_rechecked", "toolchain_accepted", "live_protection_verified",
+                     "native_installation_acceptance", "release_acceptance", "publishing"):
+            self.assertIs(report[flag], False)
+        text = encode(report)
+        for secret in (self.campaign["host_sha256"], self.campaign["baseline_sha256"], str(self.evidence),
+                       self.campaign["filters"][0]["receipt"], self.campaign["history"]["backup_sha256"]):
+            self.assertNotIn(secret.encode(), text)
+
+    def test_wrong_context_and_duplicate_fields(self):
+        with patch.object(migration.mirror, "rehearse") as origin:
+            for field in ("evidence_sha256", "binding_sha256", "commit"):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    self.compare(**{field: "c" * len(self.inputs[field])})
+            malformed = encode(self.campaign).replace(b'{"schema":', b'{"schema":"other","schema":', 1)
+            with self.assertRaises(ValueError):
+                self.compare(evidence_sha256=self.repin(malformed))
+            origin.assert_not_called()
+
+    def test_mirror_loss_and_recovery(self):
+        path = self.version / "syswarden-base_5.00.0_x86_64.apk"
+        original = path.read_bytes()
+        path.write_bytes(original[:-1])
+        with self.assertRaises(ValueError):
+            self.compare()
+        path.write_bytes(original)
+        self.assertTrue(self.compare()["preview_only"])
+
+    def test_refuse_changed_records_and_aliases(self):
+        for name in ("approval.bin", "initial.log", "reloaded.config", "rebooted-ipv6-blocked.bin",
+                     "repeated-ipv4-administrator.bin", "final_restore.log", migration.SOURCE):
+            path = self.evidence / name
+            original = path.read_bytes()
+            path.write_bytes(original + b"!")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.compare()
+            path.write_bytes(original)
+        os.link(path, self.evidence.parent / "alias")
+        with self.assertRaises(ValueError):
+            self.compare()
+
+    def test_repinned_log_cannot_restore_retired_behavior(self):
+        path = self.evidence / "rebooted.log"
+        pin = write(path, b"/api/v" + b"2/re" + b"port")
+        self.campaign["history"]["observations"][4]["evidence_sha256"] = pin
+        with self.assertRaises(ValueError):
+            self.compare(evidence_sha256=self.repin())
+
+    def test_toolchain_and_inventory_must_match_even_after_reapproval(self):
+        for key, value in (("go_version", "go1.27.1"), ("inventory_sha256", "f" * 64)):
+            old = self.campaign[key]
+            self.campaign[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.compare(evidence_sha256=self.repin())
+            self.campaign[key] = old
+
+    def test_repinned_topology_cannot_double_as_approval(self):
+        wire = self.campaign["filters"][0]["receipt"].encode("ascii")
+        self.campaign["history"]["approval_sha256"] = write(self.evidence / "approval.bin", wire)
+        with self.assertRaises(ValueError):
+            self.compare(evidence_sha256=self.repin())
+
+    def test_reapproved_header_cannot_contradict_source(self):
+        for field in ("version", "epoch"):
+            headers = json.loads((self.snapshot / "headers.json").read_bytes())
+            if field == "version":
+                headers["go_version"] = "1.26.11"
+            else:
+                headers["native_signatures"]["source_date_epoch"] += 1
+            plan = json.loads(self.plan.read_bytes())
+            plan["headers_sha256"] = write(self.directory / "headers.json", encode(headers))
+            write(self.plan, encode(plan))
+            self.campaign["binding_sha256"] = pin = self.bind()
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.compare(binding_sha256=pin, evidence_sha256=self.repin())
+
+    def test_changed_mirror_during_build_comparison(self):
+        check = migration.build.check_build
+        for path in (self.version / migration.TARGET, self.latest / "channel.json"):
+            original = path.read_bytes()
+
+            def change(*args, **kwargs):
+                check(*args, **kwargs)
+                path.write_bytes(b"changed")
+
+            with self.subTest(path=path.name), patch.object(migration.build, "check_build", side_effect=change):
+                with self.assertRaises(ValueError):
+                    self.compare()
+            path.write_bytes(original)
+
+    def test_final_observation_and_channel_deadline(self):
+        check = migration.build.check_build
+
+        def change(*args, **kwargs):
+            check(*args, **kwargs)
+            (self.evidence / "restored.log").write_bytes(b"later")
+
+        with patch.object(migration.build, "check_build", side_effect=change), self.assertRaises(ValueError):
+            self.compare()
+        (self.evidence / "restored.log").write_bytes(b"synthetic:restored")
+        start = time.time_ns()
+        for end in (start - 1, self.first.expires_at * 1_000_000_000):
+            with patch.object(migration.time, "time_ns", side_effect=[start, start, start, end]), self.assertRaises(ValueError):
+                self.compare()
+
+    def test_cli_and_sanitized_refusal(self):
+        args = ["migration", "--first"]
+        for key, value in self.inputs.items():
+            if key != "first":
+                args.extend(["--" + key.replace("_", "-"), str(value)])
+        for expected in (0, 1):
+            if expected:
+                (self.evidence / "private-extra").write_bytes(b"private-input")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", args), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                self.assertEqual(migration.main(), expected)
+            if expected:
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue(), "Private migration comparison failed. No result issued.\n")
+            else:
+                self.assertEqual(json.loads(stdout.getvalue())["schema"], "syswarden.migration-comparison.v1")
+                self.assertEqual(stderr.getvalue(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

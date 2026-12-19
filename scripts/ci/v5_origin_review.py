@@ -161,7 +161,7 @@ def _selection(release, installation, installed_release):
 
 
 def inventory(repository, directory, support, *, binding_sha256, release, commit,
-              family, installation, installed_release=None):
+              family, installation, installed_release=None, compare_archives=False):
     """Derive the same immutable object set for all six package selections."""
     delivery.identity.identity_coordinates(release)
     if type(commit) is not str or not delivery.identity.COMMIT.fullmatch(commit) or commit == "0" * 40:
@@ -172,8 +172,13 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
     catalog = hashlib.sha256(delivery._committed(repository, commit, CATALOG)).hexdigest()
     result, objects = delivery._review(
         repository, directory, release=release, commit=commit, plan_sha256=binding["plan_sha256"],
-        family=family, installation=installation, catalog_sha256=catalog,
+        family=family, installation=installation, catalog_sha256=catalog, compare_archives=compare_archives,
     )
+    schema = "syswarden-origin-preview/v1"
+    if compare_archives:
+        if result["schema"] != "syswarden-package-archive-result/v1":
+            raise ValueError("archive comparison missing")
+        schema = "syswarden-origin-archive-preview/v1"
     names = {p["filename"] for p in result["packages"]}
     signatures = {name + ".asc" for name in names if name.endswith(".deb")}
     if set(objects) != names | signatures | {delivery.MANIFEST, delivery.SIGNATURE, delivery.CHECKSUMS}:
@@ -185,7 +190,7 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
     wire = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("ascii")
     selected = result["selected"]
     return {
-        "schema": "syswarden-origin-preview/v1", "release": release, "commit": commit,
+        "schema": schema, "release": release, "commit": commit,
         "binding_sha256": binding_sha256, "inventory_sha256": ivv.digest(wire),
         "objects": entries, "selected_url": root + selected,
         "verification_urls": [root + name for name in

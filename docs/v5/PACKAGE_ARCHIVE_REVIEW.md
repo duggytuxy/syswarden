@@ -10,6 +10,9 @@ This is an offline preview for Linux AMD64. No installation, channel
 change or publication follows. A successful comparison cannot establish
 the safety of a hook or the behavior of an installed service.
 
+The [Debian migration comparison](DEBIAN_MIGRATION_REVIEW.md) also checks
+the exported Go executables against the reviewed source and header record.
+
 ## Prepare two independent inputs
 
 Use the [delivery procedure](PACKAGE_DELIVERY_REVIEW.md#keep-the-evidence-separate)
