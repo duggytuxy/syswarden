@@ -16,12 +16,14 @@ type TriageView struct {
 }
 
 type triagePage struct {
-	frame             triageFrame
-	groups, visible   []triageGroup
-	matches, stale    int
-	group, event      int
-	limited, expanded bool
-	hidden            string
+	frame           triageFrame
+	groups, visible []triageGroup
+	matches, stale  int
+	group, event    int
+	expanded        bool
+	options         TriageFilter
+	totalStale      int
+	hidden          string
 }
 
 // Invalidate drops disclosed data on revocation or disconnection. Session
@@ -64,7 +66,7 @@ func (v *TriageView) replace(raw []byte, expected [32]byte, scope, selection str
 		return ErrTriage
 	}
 	v.scope, v.revision, v.assessed = scope, revision, f.At
-	p := triagePage{frame: f, groups: groups, limited: v.page.limited, expanded: v.page.expanded}
+	p := triagePage{frame: f, groups: groups, options: v.page.options, expanded: v.page.expanded}
 	p.filter(v.page.focus())
 	v.page = p
 	return nil
@@ -86,26 +88,30 @@ func (v *TriageView) Selected(now time.Time) string {
 	return v.page.focus()
 }
 
-// Filter whole buckets only after validating every event. Keep a hidden key
-// just while it belongs to this page so toggling back can restore focus.
+// Match the exact event, even when its bucket remains visible but the
+// selected receipt falls outside the window. Keep authorized bucket order.
 func (p *triagePage) filter(key string) {
 	p.visible = p.visible[:0]
-	p.matches, p.stale = 0, 0
+	p.matches, p.stale, p.totalStale = 0, 0, 0
 	p.group, p.event, p.hidden = -1, 0, ""
-	for _, g := range p.groups {
-		layer := g.events[0].Layer
-		show := !p.limited || layer == "L4" || layer == "L7"
-		for i, e := range g.events {
-			if e.EventRef == key {
-				if show {
-					p.group, p.event = len(p.visible), i
-				} else {
+	for _, source := range p.groups {
+		p.totalStale += source.stale
+		g := p.options.subset(source, p.frame.At)
+		if key != "" {
+			for _, e := range source.events {
+				if e.EventRef == key {
 					p.hidden = key
+					break
 				}
-				break
+			}
+			for i, e := range g.events {
+				if e.EventRef == key {
+					p.group, p.event, p.hidden = len(p.visible), i, ""
+					break
+				}
 			}
 		}
-		if show {
+		if len(g.events) > 0 {
 			p.visible = append(p.visible, g)
 			p.matches += len(g.events)
 			p.stale += g.stale
@@ -127,10 +133,11 @@ func (v *TriageView) Key(key string, now time.Time) {
 		return
 	}
 	p := &v.page
-	switch key {
-	case "t":
-		p.limited = !p.limited
+	if p.options.key(key) {
 		p.filter(p.focus())
+		return
+	}
+	switch key {
 	case "enter":
 		if p.group >= 0 {
 			p.expanded = true
@@ -168,7 +175,7 @@ func (g triageGroup) receiptRange() string {
 
 func (p *triagePage) groupLines(lines []string, width, height int) []string {
 	if p.hidden != "" {
-		lines = append(lines, "Selection hidden. Press t to restore or Up/Down to select a matching group.")
+		lines = append(lines, "Selection hidden. Press x to reset filters or Up/Down to select a group.")
 	}
 	if len(p.visible) == 0 {
 		return append(lines, "No matching events on this page.")
@@ -236,7 +243,7 @@ func (c *triageCoverage) appendLines(lines []string) []string {
 func (p *triagePage) header() []string {
 	f := p.frame
 	filter := "All layers"
-	if p.limited {
+	if p.options.limited {
 		filter = "L4/L7 only"
 	}
 	lines := []string{
@@ -244,8 +251,11 @@ func (p *triagePage) header() []string {
 		fmt.Sprintf("Fleet %s | Peers %d | Gaps %d | %s", f.Group, f.Peers, f.Gaps, filter),
 		fmt.Sprintf("Events %d/%d | Groups %d/%d | Receipt times in UTC | Stale receipts %d", p.matches, len(f.Events), len(p.visible), len(p.groups), p.stale),
 		"Read " + time.Unix(f.At, 0).UTC().Format(time.RFC3339) + " | Expires " + time.Unix(f.Until, 0).UTC().Format(time.RFC3339),
-		"",
 	}
+	if p.options != (TriageFilter{}) {
+		lines = append(lines, p.options.summary()+fmt.Sprintf(" | Page stale %d", p.totalStale))
+	}
+	lines = append(lines, "")
 	if f.Coverage != nil {
 		lines = f.Coverage.appendLines(lines)
 	}
@@ -273,5 +283,6 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	} else {
 		lines = p.groupLines(lines, width, height-2)
 	}
-	return append(lines, "", "Up/Down or k/j Move   Enter Events   Esc Groups   t Toggle L4/L7")
+	return append(lines, "Up/Down or k/j Move   Enter Events   Esc Groups",
+		"t L4/L7   s Severity   w Window   r Stale receipts   x Reset filters")
 }

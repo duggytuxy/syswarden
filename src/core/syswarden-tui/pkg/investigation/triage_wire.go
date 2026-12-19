@@ -146,8 +146,23 @@ func triageField(field string, values ...string) bool {
 
 type triageGroup struct {
 	events      []triageEvent
+	received    []time.Time
 	first, last time.Time
 	stale       int
+}
+
+func (g *triageGroup) add(e triageEvent, at time.Time) {
+	if len(g.events) == 0 || at.Before(g.first) {
+		g.first = at
+	}
+	if len(g.events) == 0 || at.After(g.last) {
+		g.last = at
+	}
+	if e.Receipt == "stale" {
+		g.stale++
+	}
+	g.events = append(g.events, e)
+	g.received = append(g.received, at)
 }
 
 // Group only by the complete bucket pin. Both groups and individual events
@@ -160,7 +175,7 @@ func groupTriage(f triageFrame) ([]triageGroup, error) {
 		if !triageDigest(e.EventRef) || seen[e.EventRef] || !triageDigest(e.Bucket) ||
 			e.Receipt != "present" && e.Receipt != "stale" ||
 			!triageField(e.Layer, "L2", "L3", "L4", "L5", "L6", "L7") ||
-			!triageField(e.Severity, "informational", "low", "medium", "high", "critical") ||
+			!triageField(e.Severity, exactTriageSeverities()...) ||
 			len(e.ReceivedAt) > len(time.RFC3339Nano) {
 			return nil, ErrTriage
 		}
@@ -173,22 +188,13 @@ func groupTriage(f triageFrame) ([]triageGroup, error) {
 		if !exists {
 			i = len(groups)
 			indices[e.Bucket] = i
-			groups = append(groups, triageGroup{first: at, last: at})
+			groups = append(groups, triageGroup{})
 		}
 		g := &groups[i]
 		if exists && (g.events[0].Layer != e.Layer || g.events[0].Severity != e.Severity) {
 			return nil, ErrTriage
 		}
-		if at.Before(g.first) {
-			g.first = at
-		}
-		if at.After(g.last) {
-			g.last = at
-		}
-		if e.Receipt == "stale" {
-			g.stale++
-		}
-		g.events = append(g.events, e)
+		g.add(e, at)
 	}
 	return groups, nil
 }

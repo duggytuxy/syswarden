@@ -10,24 +10,35 @@ import (
 // Group and event ordinals refer to this rendering only. Opaque keys do not
 // leave the process. Reauthorize the exact frame before each delivery.
 func TriageText(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, limited bool) (string, error) {
-	return triageText(raw, expected, scope, selection, revision, now, limited, triageSchemaV1)
+	return TriageFilter{limited: limited}.Text(raw, expected, scope, selection, revision, now)
 }
 
 // CoverageTriageText renders an expanded v2 page. Its historical coverage
 // counts remain visible even when no events match the L4/L7 filter.
 func CoverageTriageText(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, limited bool) (string, error) {
-	return triageText(raw, expected, scope, selection, revision, now, limited, triageSchemaV2)
+	return TriageFilter{limited: limited}.CoverageText(raw, expected, scope, selection, revision, now)
 }
 
-func triageText(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, limited bool, schema string) (string, error) {
+// Text renders filtered receipts under a v1 grant.
+func (f TriageFilter) Text(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time) (string, error) {
+	return f.text(raw, expected, scope, selection, revision, now, triageSchemaV1)
+}
+
+// CoverageText requires a v2 grant and retains the full fleet source counts.
+func (f TriageFilter) CoverageText(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time) (string, error) {
+	return f.text(raw, expected, scope, selection, revision, now, triageSchemaV2)
+}
+
+func (f TriageFilter) text(raw []byte, expected [32]byte, scope, selection string, revision uint64, now time.Time, schema string) (string, error) {
 	var v TriageView
 	if err := v.replace(raw, expected, scope, selection, revision, now, schema); err != nil {
 		return "", err
 	}
-	if limited {
-		v.Key("t", now)
-	}
 	p := &v.page
+	if f != (TriageFilter{}) {
+		p.options = f
+		p.filter("")
+	}
 	var out strings.Builder
 	for _, line := range p.header() {
 		out.WriteString(line + "\n")

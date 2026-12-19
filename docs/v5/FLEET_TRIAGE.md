@@ -11,7 +11,7 @@ and grant. The v1 example below remains valid without source disclosure.
 
 The standalone reader also supports a [private integrity comparison](INTEGRITY_PAGE.md#run-the-standalone-reader)
 with its own input and grant. It cannot combine that mode with a fleet
-selection or a layer filter.
+selection or any event filter.
 
 ## Follow one observation
 
@@ -49,6 +49,10 @@ no IP address. Its selection is restored on clearing the filter unless the
 operator has chosen another event. Stale or partial layer claims appear in
 the all-layer view. Filtering never removes a peer from the gap count.
 
+Use [receipt windows and severity filters](INCIDENT_GAPS.md#which-fleet-observations-remain-usable)
+to narrow individual events within a group. Press x to reset all filters.
+The full page is checked before any filtering takes place.
+
 ## Produce a private page
 
 1. Obtain the exact selected [fleet state](FLEET_STATE.md) and authorized
@@ -78,7 +82,7 @@ observation code, layer and severity, including availability qualifiers.
 An unknown code stays separate. A group can contain different subjects.
 Neither a group nor a shared severity establishes a common incident.
 The first authorized position determines order. Receipt ranges use the
-minimum and maximum timestamps across the whole group.
+minimum and maximum timestamps across the matching events in each group.
 
 The [wire contract](../../src/core/syswarden-core/contracts/v5/triage.go)
 accepts exact compact JSON, up to 512 KiB, 512 peers and 1,024 events.
@@ -116,7 +120,7 @@ GOMAXPROCS=2 go build -mod=readonly -p=1 -trimpath \
 "$build_dir/syswarden-triage" --trusted-fd=3 3<grant.json <page.json
 ```
 
-Append `--l4-l7` to select the narrower view. Use a private terminal, a
+Append `--l4-l7` to restrict the layers. Use a private terminal, a
 trusted pipe or a new, empty, single-link file owned by the reader with
 mode 0600. Never redirect over either input. Discard output on a nonzero
 exit, including a partial write. Already delivered bytes cannot be recalled.

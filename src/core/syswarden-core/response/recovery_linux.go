@@ -6,8 +6,13 @@ import "os"
 // inspection, both anchors and current signer and approver trust independently.
 // Review after expiry is permitted. Revocation still prevents review.
 func RecoverReviewed(directory *os.File, request Request, approvalHash, expectedHead string, now int64) (Receipt, error) {
+	return recoverReviewed(directory, request, approvalHash, expectedHead, now, nil)
+}
+
+func recoverReviewed(directory *os.File, request Request, approvalHash, expectedHead string, now int64, probe *appendProbe) (Receipt, error) {
 	at := request.Inspection.ObservedAt
-	if now <= 0 || now > maxPlanTime || at > now || !nonzeroPin(approvalHash) || !nonzeroPin(expectedHead) {
+	if now <= 0 || now > maxPlanTime || at > now || !nonzeroPin(approvalHash) || !nonzeroPin(expectedHead) ||
+		probe != nil && (probe.proposed.At > now || probe.proposed.Event == started) {
 		return Receipt{}, ErrHistory
 	}
 	base, err := request.authorize(at)
@@ -18,7 +23,7 @@ func RecoverReviewed(directory *os.File, request Request, approvalHash, expected
 		return Receipt{}, ErrHistory
 	}
 	base.head = expectedHead
-	r, err := accessLog(directory, base, nil, nil)
+	r, err := accessLog(directory, base, nil, probe)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -39,8 +44,8 @@ const (
 )
 
 type appendProbe struct {
-	frame   []byte
-	present bool
+	proposed Observation
+	state    AppendState
 }
 
 // InspectAcknowledgement checks one independently retained proposed append
@@ -50,11 +55,7 @@ func InspectAcknowledgement(directory *os.File, previous Receipt, proposed Obser
 	if !nonzeroPin(previous.head) || proposed.Event == started || now <= 0 || now > maxPlanTime || proposed.At > now {
 		return "", ErrHistory
 	}
-	_, frame, err := advance(previous, proposed)
-	if err != nil {
-		return "", err
-	}
-	probe := appendProbe{frame: frame}
+	probe := appendProbe{proposed: proposed}
 	r, err := accessLog(directory, previous, nil, &probe)
 	if err != nil {
 		return "", err
@@ -64,8 +65,5 @@ func InspectAcknowledgement(directory *os.File, previous Receipt, proposed Obser
 	if r != previous {
 		return "", ErrHistory
 	}
-	if probe.present {
-		return ProposedPresent, nil
-	}
-	return PreviousOnly, nil
+	return probe.state, nil
 }

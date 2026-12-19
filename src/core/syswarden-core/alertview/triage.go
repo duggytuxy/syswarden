@@ -49,7 +49,8 @@ func readTriage(reader *peerread.Reader, rows []peerread.Row, current func() (Tr
 	if current == nil || len(rows) == 0 || len(rows) > peerread.MaxPeers || len(inputs) > MaxInputs {
 		return nil, ErrUnavailable
 	}
-	rows = slices.Clone(rows)
+	suppliedRows, suppliedInputs := rows, inputs
+	rows, inputs = slices.Clone(rows), slices.Clone(inputs)
 	a, err := current()
 	if err != nil || !a.AllowGrouping || a.Page.Access != Authorized || len(a.Page.Pins) > MaxInputs ||
 		!fleet.InScope(a.Scope) || !fleet.AssessedAt().Equal(a.Page.Now) || a.Revision == 0 {
@@ -86,7 +87,11 @@ func readTriage(reader *peerread.Reader, rows []peerread.Row, current func() (Tr
 		return nil, ErrUnavailable
 	}
 	now, until, err := reader.TriageWindow(rows, a.Scope, a.PeerRevision)
-	if err != nil || now.Before(start) || !until.Equal(end) {
+	// The last peer lookup can reuse storage shared with the page resolver.
+	// Verify all caller-owned slices after the final callback.
+	if err != nil || now.Before(start) || !until.Equal(end) ||
+		!slices.Equal(a.Page.Pins, b.Page.Pins) || !slices.Equal(rows, suppliedRows) ||
+		!slices.Equal(inputs, suppliedInputs) {
 		return nil, ErrUnavailable
 	}
 	return a.deliver(page.Group, rows, events, now, until, encode)

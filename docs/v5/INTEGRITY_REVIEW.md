@@ -24,6 +24,11 @@ claim and a missing source. The change is observable. Neither the moment of
 the change nor its cause is established. The two signals are counts, not an
 estimate of time without coverage.
 
+For a [notification gap followed by a match and drift](INCIDENT_GAPS.md#can-i-trust-the-latest-file-comparison),
+check the native producer fields, evidence reference and original cursor
+of each integrity record in the window. An ambiguous native integrity
+signal prevents review. Other baseline records carry no new approval.
+
 ## Prepare independent inputs
 
 After a [directory move](INTEGRITY_LOCATION.md#handle-loss-of-coverage),

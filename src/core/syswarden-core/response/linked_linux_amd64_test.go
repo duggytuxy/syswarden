@@ -248,6 +248,181 @@ func TestIncidentReviewRequiresCurrentSelection(t *testing.T) {
 	reject(t, r, current)
 }
 
+func TestIncidentAcknowledgementRecovery(t *testing.T) {
+	for _, kind := range []string{Block, Isolate, Quarantine} {
+		t.Run(kind, func(t *testing.T) {
+			r, a := incidentReviewFixture(t, kind, Applied)
+			prefix := r.Selection.History
+			grant := RecoveryAccess{IncidentAccess: a, Proposed: observe(prefix, Verified)}
+			if data, err := json.Marshal(grant); err != nil || string(data) != "{}" {
+				t.Fatal("diagnostic disclosed private evidence")
+			}
+			root, err := os.OpenRoot(r.Directory.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			name := slot(prefix.plan)
+			read := func() []byte {
+				t.Helper()
+				data, err := root.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			check := func(want AppendState) {
+				t.Helper()
+				before := read()
+				for _, retained := range []Receipt{prefix, {}} {
+					review := r
+					review.Directory = privateDir(t, r.Directory.Name())
+					review.Selection.History = retained
+					calls := 0
+					state, err := review.InspectAcknowledgement(func() (RecoveryAccess, error) {
+						calls++
+						return grant, nil
+					})
+					if err != nil || state != want || calls != 2 || !bytes.Equal(before, read()) {
+						t.Fatal("incorrect or destructive append diagnosis", state, err)
+					}
+				}
+			}
+			check(PreviousOnly)
+			missing := r
+			missing.Selection.History = Receipt{}
+			if raw, err := missing.Read(func() (IncidentAccess, error) { return a, nil }); err != ErrProjection || raw != nil {
+				t.Fatal("ordinary review accepted a missing receipt")
+			}
+			before := read()
+			interruptWriter(t, r.Directory, prefix, grant.Proposed.Event)
+			check(ProposedPresent)
+			if raw, err := r.Read(func() (IncidentAccess, error) { return a, nil }); err != ErrProjection || raw != nil {
+				t.Fatal("ordinary review accepted an unacknowledged append")
+			}
+			// Simulate a restart with only the protected pins and proposal.
+			r.Selection.History = Receipt{}
+			full := read()
+			for _, cut := range []int{len(before) + 1, (len(before) + len(full)) / 2, len(full) - 1} {
+				if err := root.WriteFile(name, full[:cut], 0600); err != nil {
+					t.Fatal(err)
+				}
+				state, err := r.InspectAcknowledgement(func() (RecoveryAccess, error) { return grant, nil })
+				if err != ErrProjection || state != "" || !bytes.Equal(full[:cut], read()) {
+					t.Fatal("torn append classified or modified", cut, err)
+				}
+			}
+		})
+	}
+}
+
+func TestIncidentAcknowledgementRejectsMismatchedEvidence(t *testing.T) {
+	r, a := incidentReviewFixture(t, Quarantine)
+	otherBasis := journalBasis(t)
+	prefix := r.Selection.History
+	grant := RecoveryAccess{IncidentAccess: a, Proposed: observe(prefix, Applied)}
+	for _, present := range []bool{false, true} {
+		boundary := "previous"
+		if present {
+			boundary = "appended"
+			if _, err := Record(r.Directory, prefix, grant.Proposed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, change := range map[string]func(*IncidentReview, *RecoveryAccess){
+			"plan":               func(_ *IncidentReview, g *RecoveryAccess) { g.PlanSHA256 = a.HeadSHA256 },
+			"incident":           func(_ *IncidentReview, g *RecoveryAccess) { g.IncidentSHA256 = a.HeadSHA256 },
+			"approval":           func(_ *IncidentReview, g *RecoveryAccess) { g.ApprovalSHA256 = a.HeadSHA256 },
+			"capsule":            func(_ *IncidentReview, g *RecoveryAccess) { g.CapsuleSHA256 = a.HeadSHA256 },
+			"head":               func(_ *IncidentReview, g *RecoveryAccess) { g.HeadSHA256 = a.PlanSHA256 },
+			"disclosure":         func(_ *IncidentReview, g *RecoveryAccess) { g.Disclosure = WithCommitments },
+			"peer":               func(_ *IncidentReview, g *RecoveryAccess) { g.PeerRevision++ },
+			"expired grant":      func(_ *IncidentReview, g *RecoveryAccess) { g.ValidUntil = prefix.at + 10 },
+			"future":             func(_ *IncidentReview, g *RecoveryAccess) { g.Proposed.At = prefix.at + 11 },
+			"parent":             func(_ *IncidentReview, g *RecoveryAccess) { g.Proposed.PreviousSHA256 = a.PlanSHA256 },
+			"unsafe":             func(_ *IncidentReview, g *RecoveryAccess) { g.Proposed.AccessPreserved = false },
+			"wrong transition":   func(_ *IncidentReview, g *RecoveryAccess) { g.Proposed.Event = Verified },
+			"signature":          func(v *IncidentReview, _ *RecoveryAccess) { v.Request.PlanSignature = nil },
+			"approval signature": func(v *IncidentReview, _ *RecoveryAccess) { v.Request.ApprovalSignature = nil },
+			"approver":           func(v *IncidentReview, _ *RecoveryAccess) { v.Request.Grant.Revoked = true },
+			"inspection":         func(v *IncidentReview, _ *RecoveryAccess) { v.Request.Inspection.ObservedAt++ },
+			"deadline":           func(v *IncidentReview, _ *RecoveryAccess) { v.Request.Grant.ValidUntil = testStart + 30 },
+			"basis":              func(v *IncidentReview, _ *RecoveryAccess) { v.Basis = otherBasis },
+			"missing decision":   func(v *IncidentReview, _ *RecoveryAccess) { v.Basis.Records = nil },
+			"receipt": func(v *IncidentReview, _ *RecoveryAccess) {
+				v.Selection.History = prefix
+				v.Selection.History.at--
+			},
+		} {
+			t.Run(boundary+"/"+name, func(t *testing.T) {
+				view, g := r, grant
+				view.Selection.History = Receipt{}
+				change(&view, &g)
+				if state, err := view.InspectAcknowledgement(func() (RecoveryAccess, error) { return g, nil }); err != ErrProjection || state != "" {
+					t.Fatal("mismatched evidence released a diagnostic", state, err)
+				}
+			})
+		}
+	}
+	// A valid alternative observation cannot explain the bytes already present.
+	grant.Proposed.EvidenceSHA256 = fingerprint([]byte("other observation"))
+	if state, err := r.InspectAcknowledgement(func() (RecoveryAccess, error) { return grant, nil }); err != ErrProjection || state != "" {
+		t.Fatal("conflicting observation accepted", state, err)
+	}
+}
+
+func TestIncidentAcknowledgementRequiresCurrentAccess(t *testing.T) {
+	r, a := incidentReviewFixture(t, Isolate)
+	previous := r.Selection.History
+	grant := RecoveryAccess{IncidentAccess: a, Proposed: observe(previous, Applied)}
+	if _, err := Record(r.Directory, previous, grant.Proposed); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := r.InspectAcknowledgement(nil); err != ErrProjection || state != "" {
+		t.Fatal("missing recovery authority")
+	}
+	for _, change := range []string{"revoked", "proposal changed", "incident changed", "grant expired", "capsule expired", "capsule replaced", "peer refreshed"} {
+		t.Run(change, func(t *testing.T) {
+			view, g := r, grant
+			view.Capsule = bytes.Clone(r.Capsule)
+			now := previous.at + 10
+			if change == "grant expired" {
+				g.ValidUntil = now + 1
+			}
+			view.Reader, view.Selection.Peer = reviewReader(t, previous.plan.Identity, func() time.Time { return time.Unix(now, 0) })
+			calls := 0
+			state, err := view.InspectAcknowledgement(func() (RecoveryAccess, error) {
+				calls++
+				if calls == 1 {
+					return g, nil
+				}
+				switch change {
+				case "revoked":
+					return g, ErrApproval
+				case "proposal changed":
+					g.Proposed.EvidenceSHA256 = a.HeadSHA256
+				case "incident changed":
+					g.IncidentSHA256 = a.HeadSHA256
+				case "grant expired":
+					now = g.ValidUntil
+				case "capsule expired":
+					now = view.Trust.Snapshot.FreshUntil
+				case "capsule replaced":
+					view.Capsule[0] ^= 1
+				case "peer refreshed":
+					if _, err := view.Reader.Refresh(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return g, nil
+			})
+			if calls != 2 || err != ErrProjection || state != "" {
+				t.Fatal("invalidated review released a diagnostic", state, err)
+			}
+		})
+	}
+}
+
 // Both independent viewers use this synthetic row. The separately signed
 // journal tests above exercise real authorization and selection.
 func TestIncidentReviewSharedFrame(t *testing.T) {

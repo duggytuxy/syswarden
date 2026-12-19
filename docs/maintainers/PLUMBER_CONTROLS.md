@@ -1,10 +1,19 @@
 # Plumber control coverage
 
-Both GitHub jobs pin the Plumber action to the full v0.7.38 commit and
-explicitly request scanner v0.7.38. Keep the action commit, release tag
+Both GitHub jobs pin the Plumber action to the full v0.7.39 commit and
+explicitly request scanner v0.7.39. Keep the action commit, release tag
 and scanner input in sync. The Linux AMD64 scanner must pass checksum
 and build-provenance verification. Checkout remains pinned to v7.0.1
 with credential persistence disabled.
+
+For v0.7.39, the [release run](https://github.com/getplumber/plumber/actions/runs/50354576179)
+attested the Linux AMD64 binary at source revision
+`48d7d58ccbbfbcf49badd7c30a2be96c9f9738a0`. Its SHA-256 is
+`7e9f3fb216b18ba4b5b7baef8a751c95ec651d867820873907c17b52700ff375`.
+The [release commit](https://github.com/getplumber/plumber/compare/48d7d58ccbbfbcf49badd7c30a2be96c9f9738a0...09facb2dc36d715eaa31dc0a4a97008cde99cf5e)
+updates the changelog, action version and GitLab component template.
+Verify the binary against the attested source and pin the action to the
+release commit. Check both identities again on the next upgrade.
 
 The scanner checks protection for every tag. An active ruleset blocks
 tag updates and deletions without exceptions. A separate creation rule
@@ -77,6 +86,6 @@ SYSwarden v5.00.0 IVV acceptance.
 
 References:
 
-- [Plumber v0.7.38 release](https://github.com/getplumber/plumber/releases/tag/v0.7.38)
-- [Pinned action and inputs](https://github.com/getplumber/plumber/blob/5af465042dd0f62daaecc670b7cae4c32100179e/action.yml)
-- [Pinned default policy](https://github.com/getplumber/plumber/blob/5af465042dd0f62daaecc670b7cae4c32100179e/defaultConfig/.plumber.yaml)
+- [Plumber v0.7.39 release](https://github.com/getplumber/plumber/releases/tag/v0.7.39)
+- [Pinned action and inputs](https://github.com/getplumber/plumber/blob/09facb2dc36d715eaa31dc0a4a97008cde99cf5e/action.yml)
+- [Pinned default policy](https://github.com/getplumber/plumber/blob/09facb2dc36d715eaa31dc0a4a97008cde99cf5e/defaultConfig/.plumber.yaml)

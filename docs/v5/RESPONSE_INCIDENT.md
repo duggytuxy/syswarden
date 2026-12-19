@@ -51,7 +51,16 @@ matching only a verdict, a name or the latest event.
 
 ## Investigate a lost acknowledgement
 
-Recover the independent prefix and the exact proposed observation. Use
+For an incident-linked attempt, call `IncidentReview.InspectAcknowledgement`.
+Resolve `RecoveryAccess` independently before and after the read under one
+immutable lease. Include the redacted capsule for the protected prefix and
+the exact proposed observation. The signed plan, approval, journal, current
+peer selection and disclosure grant must all verify. A restart can leave
+`Selection.History` empty for this diagnostic only. Any supplied receipt
+must still match the verified prefix. See the [two possible results](INCIDENT_GAPS.md#did-the-writer-finish-recording-the-observation).
+Do not fall back to the unlinked reader when verification fails.
+
+For an unlinked attempt with the original protected receipt, use
 [the read-only diagnostic](RESPONSE_INVESTIGATION.md#review-after-an-interruption)
 to distinguish an unchanged prefix from a complete append. A partial write,
 unexpected record or head disagreement requires independent reconciliation.

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -22,9 +23,19 @@ func TestResponseInterruptedWriter(t *testing.T) {
 	if kind == "" {
 		return
 	}
-	// The parent passes only its temporary ledger directory on descriptor 3.
+	// Reopen the protected prefix using the parent's exact synthetic plan.
+	// No observation receipt or signing authority crosses the process boundary.
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, MaxPlanBytes+1))
+	var plan Plan
+	if err != nil || len(raw) > MaxPlanBytes || json.Unmarshal(raw, &plan) != nil || plan.Kind != kind {
+		t.Fatal("invalid writer fixture")
+	}
+	canonical, err := EncodePlan(plan)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		t.Fatal("noncanonical writer fixture")
+	}
 	d := os.NewFile(3, "synthetic-ledger")
-	r, err := Recover(d, playbookFixture(kind, testStart), os.Getenv("SYSWARDEN_TEST_APPROVAL"), os.Getenv("SYSWARDEN_TEST_HEAD"))
+	r, err := Recover(d, plan, os.Getenv("SYSWARDEN_TEST_APPROVAL"), os.Getenv("SYSWARDEN_TEST_HEAD"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +51,11 @@ func interruptWriter(t *testing.T, d *os.File, previous Receipt, event Event) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	child := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestResponseInterruptedWriter$")
+	raw, err := EncodePlan(previous.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Stdin = bytes.NewReader(raw)
 	child.ExtraFiles = []*os.File{d}
 	child.Env = []string{
 		"GOMAXPROCS=2", "GORACE=halt_on_error=1 atexit_sleep_ms=0",

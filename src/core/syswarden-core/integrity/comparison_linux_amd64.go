@@ -56,11 +56,8 @@ func VerifyComparison(record BaselineRecord, files []File, cursor contracts.Jour
 		code = "fim_drift"
 	}
 	attr := event.Context.Attribution
-	if attr.State != contracts.Unavailable {
-		manager, tx, ok := strings.Cut(attr.Value, ".")
-		if code != "fim_drift" || attr.State != contracts.Present || !ok || !validPackageManager(manager) || !validPackageDigest(tx) {
-			return Comparison{}, ErrComparison
-		}
+	if !validAttributionField(code, attr) {
+		return Comparison{}, ErrComparison
 	}
 	digest := observationDigest(record.Expected, files)
 	expected, err := encodeIntegrityEvent(cursor, at, code, digest, attr)
@@ -74,4 +71,14 @@ func VerifyComparison(record BaselineRecord, files []File, cursor contracts.Jour
 		}
 	}
 	return out, nil
+}
+
+// A well-formed attribution is a claim only. VerifyComparison checks
+// the independent package evidence before naming any manager.
+func validAttributionField(code string, attr contracts.Field) bool {
+	if attr.State == contracts.Unavailable {
+		return attr.Value == ""
+	}
+	manager, tx, ok := strings.Cut(attr.Value, ".")
+	return code == "fim_drift" && attr.State == contracts.Present && ok && validPackageManager(manager) && validPackageDigest(tx)
 }

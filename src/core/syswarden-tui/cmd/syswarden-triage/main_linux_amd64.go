@@ -100,17 +100,18 @@ func (v viewer) run(args []string, out *os.File) bool {
 		return false
 	}
 	args = args[1:]
-	schema, render := "syswarden.triage-grant.v1", investigation.TriageText
+	schema := "syswarden.triage-grant.v1"
 	pageLimit := int64(512 << 10)
 	if len(args) == 1 && args[0] == "--integrity" {
-		schema, render = "syswarden.integrity-page-grant.v1", investigation.IntegrityPageText
+		schema = "syswarden.integrity-page-grant.v1"
 		pageLimit = investigation.MaxIntegrityPageBytes
-		args = args[1:]
+		args = nil
 	} else if len(args) > 0 && args[0] == "--coverage" {
-		schema, render = "syswarden.triage-grant.v2", investigation.CoverageTriageText
+		schema = "syswarden.triage-grant.v2"
 		args = args[1:]
 	}
-	if len(args) > 1 || len(args) == 1 && args[0] != "--l4-l7" {
+	filters, err := investigation.ParseTriageFilter(args)
+	if err != nil {
 		return false
 	}
 	page, ok := inspect(v.page, pageLimit)
@@ -139,7 +140,15 @@ func (v viewer) run(args []string, out *os.File) bool {
 		return false
 	}
 	start := v.now().UTC()
-	text, err := render(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start, len(args) == 1)
+	var text string
+	switch schema {
+	case "syswarden.integrity-page-grant.v1":
+		text, err = investigation.IntegrityPageText(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start, false)
+	case "syswarden.triage-grant.v2":
+		text, err = filters.CoverageText(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start)
+	default:
+		text, err = filters.Text(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start)
+	}
 	if err != nil {
 		return false
 	}

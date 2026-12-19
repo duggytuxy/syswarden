@@ -173,29 +173,36 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 		return nil, ErrUnboundClaim
 	}
 	var selected *journalEntry
+	var cursor v5.JournalCursor
 	for i := range entries {
 		e := &entries[i]
+		if e.Ref != event && (e.Format != "native" || e.SourceID.Value != "syswarden.integrity") {
+			continue
+		}
+		seq, err := strconv.ParseUint(e.Sequence, 10, 64)
+		if err != nil {
+			return nil, ErrIntegrityRead
+		}
+		at := in.Segment.Context.Anchor.Cursor
+		at.NextSequence, at.PreviousSHA256 = seq, e.previousSHA256
 		if e.Ref == event {
-			selected = e
+			selected, cursor = e, at
+			continue
 		}
-		if e.Format == "native" && e.SourceID.State == v5.Present && e.SourceID.Value == "syswarden.integrity" && e.Code.State == v5.Present {
-			countSignal(&review, e.Code.Value)
+		code, err := integrity.VerifyCoverageSignal(at, e.payload)
+		if err != nil {
+			return nil, ErrIntegrityRead
 		}
+		countSignal(&review, code)
 	}
 	if selected == nil {
 		return nil, ErrUnboundClaim
 	}
-	seq, err := strconv.ParseUint(selected.Sequence, 10, 64)
-	if err != nil {
-		return nil, ErrIntegrityRead
-	}
-	cursor := in.Segment.Context.Anchor.Cursor
-	cursor.NextSequence, cursor.PreviousSHA256 = seq, selected.previousSHA256
 	comparison, err := integrity.VerifyComparison(evidence.Approval, evidence.Files, cursor, selected.payload, evidence.Package)
 	if err != nil {
 		return nil, err
 	}
-	review.Sequence, review.Manager = seq, comparison.Manager
+	review.Sequence, review.Manager = cursor.NextSequence, comparison.Manager
 	review.Files, review.Changed = len(evidence.Files), len(comparison.Changes)
 	for _, c := range comparison.Changes {
 		if c.Missing {
