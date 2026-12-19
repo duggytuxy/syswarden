@@ -91,17 +91,17 @@ def _check_records(observed, directory, campaign):
             raise ValueError("private evidence required")
 
 
-def _bindings(observed, directory, support, binding_sha256, campaign, preview):
+def _bindings(observed, directory, support, binding_sha256, campaign, preview, *, target=TARGET):
     binding = _document(observed, support / "binding.json", binding_sha256)
     transition = binding["originating_transition"]
     if (transition["prefix"] != "Upgrade" or transition["previous_version"] != history.SOURCE
             or preview["schema"] != "syswarden-origin-archive-preview/v1" or not preview["mirror_compared"]
             or campaign["inventory_sha256"] != preview["inventory_sha256"]
-            or preview["selected_url"] != mirror.BASE + history.TARGET + "/" + TARGET):
+            or preview["selected_url"] != mirror.BASE + history.TARGET + "/" + target):
         raise ValueError("wrong migration origin")
-    package, = (item for item in preview["objects"] if item["filename"] == TARGET)
+    package, = (item for item in preview["objects"] if item["filename"] == target)
     plan = _document(observed, directory / "review.json", binding["plan_sha256"])
-    selected = plan["payloads"][TARGET]
+    selected = plan["payloads"][target]
     if selected["archive_sha256"] != package["sha256"]:
         raise ValueError("wrong reviewed package")
     headers = _document(observed, directory / "headers.json", plan["headers_sha256"])

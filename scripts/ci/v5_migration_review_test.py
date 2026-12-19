@@ -48,7 +48,9 @@ def _source(root):
     write(root / "scripts/versionctl/go.mod", b"module syswarden.local/versionctl\n\ngo 1.26.12\n")
 
 
-class MigrationFixture(archive.ArchiveFixture, OriginFixture):
+class CandidateFixture(archive.ArchiveFixture, OriginFixture):
+    binary_family = "deb"
+
     @staticmethod
     def make_source(*args):
         return source(*args, prepare=_source, commit_time=f"@{archive.fixtures.SOURCE_DATE_EPOCH} +0000")
@@ -66,7 +68,7 @@ class MigrationFixture(archive.ArchiveFixture, OriginFixture):
                            cwd=cls.repository, env=env, timeout=180, check=True)
 
         def entries(family):
-            if family != "deb":
+            if family != cls.binary_family:
                 return archive._entries(family)
             return [("opt/syswarden/signatures.json", stat.S_IFREG | 0o644, b'{"fixture":true}\n')] + [
                 ("opt/syswarden/bin/" + name, stat.S_IFREG | 0o755, (cls.root / name).read_bytes())
@@ -76,10 +78,12 @@ class MigrationFixture(archive.ArchiveFixture, OriginFixture):
 
     @classmethod
     def executable_bytes(cls, binary, family):
-        if family == "deb":
+        if family == cls.binary_family:
             return (cls.root / binary).read_bytes()
         return super().executable_bytes(binary, family)
 
+
+class MigrationFixture(CandidateFixture):
     def setUp(self):
         super().setUp()
         root = self.directory.parent / "history"

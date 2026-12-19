@@ -132,6 +132,11 @@ jobs:
             scripts/ci/v5_migration_filter_test.py \
             scripts/ci/v5_migration_history_test.py \
             scripts/ci/v5_migration_review_test.py \
+            scripts/ci/v5_migration_seal_test.py \
+            scripts/ci/v5_rpm_firewall_test.py \
+            scripts/ci/v5_rpm_history_test.py \
+            scripts/ci/v5_rpm_records_test.py \
+            scripts/ci/v5_rpm_review_test.py \
             scripts/ci/wazuh_agent_provenance_test.py \
             scripts/ci/v5_origin_channel_test.py \
             scripts/ci/v5_origin_files_test.py \
