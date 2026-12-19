@@ -203,8 +203,11 @@ func validateConfig(config *ModularConfig) error {
 		config.Integrations.Webhooks.TeamsURL == "" && config.Integrations.Webhooks.SlackURL == "" {
 		return fmt.Errorf("integrations.webhooks.enabled requires at least one HTTPS webhook URL")
 	}
-	if config.Integrations.Wazuh.Enabled &&
-		(config.Integrations.Wazuh.IP == "" || config.Integrations.Wazuh.CommPort == "" || config.Integrations.Wazuh.EnrollPort == "") {
+	wazuh := config.Integrations.Wazuh
+	if err := validateWazuhAgentRequest(wazuh.Enabled, wazuh.InstallAgent, wazuh.AgentVersion); err != nil {
+		return err
+	}
+	if wazuh.Enabled && (wazuh.IP == "" || wazuh.CommPort == "" || wazuh.EnrollPort == "") {
 		return fmt.Errorf("enabled Wazuh configuration requires an IP, communication port, and enrollment port")
 	}
 	return nil

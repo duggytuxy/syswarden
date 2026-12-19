@@ -393,6 +393,42 @@
     }
   },
   {
+    "path": "syswarden config install-wazuh-agent",
+    "use": "install-wazuh-agent",
+    "short": "Review or approve an offline first installation of the Wazuh 5 agent",
+    "long": "Requires the explicit install_agent and agent_version settings, an inactive configuration and a verified local archive in /root/syswarden-wazuh-5.0.0. No manager, enrollment, log configuration or SYSwarden activation is authorized.",
+    "flags": [
+      {
+        "name": "approve-plan",
+        "type": "string",
+        "default": "",
+        "usage": "Exact Wazuh package plan SHA-256 from the current review window"
+      },
+      {
+        "name": "config",
+        "type": "string",
+        "default": "/opt/syswarden/syswarden-auto.conf",
+        "usage": "config file",
+        "persistent": true
+      },
+      {
+        "name": "help",
+        "shorthand": "h",
+        "type": "bool",
+        "default": "false",
+        "no_option": "true",
+        "usage": "help for install-wazuh-agent"
+      }
+    ],
+    "arg_outcomes": {
+      "0": "ok",
+      "1": "unknown command \"arg-1\" for \"syswarden config install-wazuh-agent\"",
+      "2": "unknown command \"arg-1\" for \"syswarden config install-wazuh-agent\"",
+      "3": "unknown command \"arg-1\" for \"syswarden config install-wazuh-agent\"",
+      "4": "unknown command \"arg-1\" for \"syswarden config install-wazuh-agent\""
+    }
+  },
+  {
     "path": "syswarden config migrate",
     "use": "migrate",
     "short": "Migrate the historical configuration to modular TOML",

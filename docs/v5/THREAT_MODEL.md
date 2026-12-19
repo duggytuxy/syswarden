@@ -1,5 +1,10 @@
 # v5 threat model and acceptance map
 
+The [optional Wazuh agent](WAZUH_AGENT.md) introduces a separate local
+package boundary before V5-T23. Require an authenticated artifact, explicit
+review and native exclusion. Stop on uncertain state. Package authority
+cannot authorize enrollment, network access or changes to log inputs.
+
 [WP01](https://github.com/duggytuxy/syswarden/issues/223) defines the review
 boundary for the [native support matrix](SCOPE_AND_AUTHORITY.md#native-support-matrix).
 This is a proposed acceptance contract. Each row identifies a decision owner,

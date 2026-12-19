@@ -223,9 +223,9 @@
     {
       "case": "help:syswarden config",
       "stream": "stdout",
-      "reason": "Approve the exact configuration subcommand help including explicit activation review. Editing and preview remain separate from activation. Include the already implemented recover-cron entry point with its exact independently reviewed public description. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved.",
+      "reason": "Approve the exact configuration subcommand help including explicit activation review. Editing and preview remain separate from activation. Include the already implemented recover-cron entry point with its exact independently reviewed public description. pflag v1.1.0 explicitly documents optional boolean values as [=true|false] and aligns flag help columns, including usage printed after rejected arguments. An isolated old/new parser comparison verifies that exit codes, error text and all non-flag output remain unchanged; existing approved command descriptions are preserved. Include the separate Wazuh package review and its command column alignment.",
       "before": "Open the interactive configuration editor\n\nUsage:\n  syswarden config [flags]\n\nFlags:\n  -h, --help   help for config\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n",
-      "after": "Open the interactive configuration editor\n\nUsage:\n  syswarden config [flags]\n  syswarden config [command]\n\nAvailable Commands:\n  activate     Review and explicitly approve activation of the complete TOML configuration\n  migrate      Migrate the historical configuration to modular TOML\n  preview      Review configured host effects without activating them\n  recover-cron Review and recover an interrupted owned scheduling transaction\n  recover-edit Review and recover an interrupted TOML file publication\n  validate     Validate modular configuration without modifying it\n\nFlags:\n  -h, --help[=true|false]   help for config\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden config [command] --help\" for more information about a command.\n"
+      "after": "Open the interactive configuration editor\n\nUsage:\n  syswarden config [flags]\n  syswarden config [command]\n\nAvailable Commands:\n  activate            Review and explicitly approve activation of the complete TOML configuration\n  install-wazuh-agent Review or approve an offline first installation of the Wazuh 5 agent\n  migrate             Migrate the historical configuration to modular TOML\n  preview             Review configured host effects without activating them\n  recover-cron        Review and recover an interrupted owned scheduling transaction\n  recover-edit        Review and recover an interrupted TOML file publication\n  validate            Validate modular configuration without modifying it\n\nFlags:\n  -h, --help[=true|false]   help for config\n\nGlobal Flags:\n      --config string   config file (default \"/opt/syswarden/syswarden-auto.conf\")\n\nUse \"syswarden config [command] --help\" for more information about a command.\n"
     },
     {
       "case": "help:syswarden whitelist",
@@ -1309,6 +1309,13 @@
           "usage": "Do not restart syswarden-core.service (used by systemd)"
         }
       ]
+    },
+    {
+      "path": "syswarden config install-wazuh-agent",
+      "field": "command",
+      "reason": "Require separate operator approval for an offline Wazuh 5 agent installation before the first SYSwarden activation.",
+      "before": null,
+      "after": "added"
     },
     {
       "path": "syswarden config activate",

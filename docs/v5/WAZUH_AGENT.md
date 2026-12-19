@@ -1,0 +1,160 @@
+# Optional Wazuh 5 agent installation
+
+Development guide for Linux AMD64 and [issue #541](https://github.com/duggytuxy/syswarden/issues/541).
+Use a disposable, backed-up test host. This path handles a first installation
+of the endpoint package only. The manager, indexer and dashboard stay outside
+SYSwarden. No Wazuh package is required by the base installation.
+
+## Decide whether to request a package
+
+- For an independently managed agent, leave both new keys out. The existing
+  `enabled = true` option selects log integration only. Neither migration nor
+  an existing selection grants permission to run a package manager.
+- For a fresh, **inactive** SYSwarden installation with no activation history,
+  use the separate request below. Resolve pending configuration edits and
+  package transactions first. Keep other administrators and automation out of
+  the maintenance window. Take and verify a restorable host backup.
+- With an active policy, a partial installation, a different agent version or
+  ambiguous ownership, stop and review the existing installation separately.
+  The command does not repair, replace, upgrade, downgrade or adopt an agent.
+
+In the existing `[integrations.wazuh]` table of
+`/etc/syswarden/config/modules/40-integrations.toml`, explicitly select the
+agent. Replace the reserved TEST-NET example address. Review effective settings and
+local overrides. Do not duplicate the table within one file.
+
+```toml
+[integrations.wazuh]
+enabled = true
+ip = "192.0.2.21"
+comm_port = "1514"
+enroll_port = "1515"
+install_agent = true
+agent_version = "5.0.0"
+```
+
+The address and port strings belong to the existing integration schema.
+They do not configure a manager or establish compatibility. Keep credentials
+and tokens out of these files. The installation default is off. Use lowercase
+keys, real TOML booleans and exactly the quoted version above. A version
+without consent, consent without the version, or a disabled integration with
+an installation request fails validation.
+
+## Authenticate the artifacts
+
+Use the [vendor inventory](https://documentation.wazuh.com/current/installation-guide/packages-list.html)
+and the [Linux deployment guide](https://documentation.wazuh.com/current/installation-guide/wazuh-agent/wazuh-agent-package-linux.html).
+Only the following native identities from the [Wazuh production channel](https://packages.wazuh.com/production/5.x/)
+are pinned in the [CLI inventory](../../src/core/syswarden-cli/pkg/wazuhagent/archive_linux_amd64.go).
+
+| Candidate platform | Native file for version `5.0.0-1` | Bytes |
+| --- | --- | ---: |
+| Debian 13 or Ubuntu 24.04 | `wazuh-agent_5.0.0_amd64.deb` | 15922628 |
+| AlmaLinux 10 or RHEL 10 | `wazuh-agent-5.0.0.x86_64.rpm` | 13332741 |
+
+The OS allowlist is wider than the tested matrix below. Other platforms,
+including Alpine, are refused. No third-party repository is enabled, no key
+is imported into the host by SYSwarden and no dependency solver runs.
+Resolve dependencies separately. The RPM host must already trust the
+reviewed vendor signer under its native signature policy.
+
+For a maintainer review, independently confirm the vendor primary fingerprint
+`0DCFCA5547B19D2A6099506096B3EE5F29111145` and check for revocation,
+supersession and stale metadata. Use a private directory owned by the reviewer
+(mode 0700), containing single-link regular files owned by that reviewer.
+Stage the [public key](https://packages.wazuh.com/key/GPG-KEY-WAZUH) as
+`vendor.asc`, the [signed metadata](https://packages.wazuh.com/production/5.x/apt/dists/stable/InRelease)
+as `InRelease`, the [AMD64 index](https://packages.wazuh.com/production/5.x/apt/dists/stable/main/binary-amd64/Packages.gz)
+as `Packages.gz` and both exact packages. Keep detached signatures in
+`InRelease.gpg` only when using detached metadata. Run from the source tree
+with Python, GnuPG, gpgv, rpm and rpmkeys available.
+
+```sh
+python3 -B scripts/ci/wazuh_agent_provenance.py --directory "${VERIFIED_INPUTS:?}"
+```
+
+The verifier authenticates the signed APT metadata, compressed index and
+DEB, then checks the RPM identity and signatures in an isolated database.
+Compare both SHA-512 values and sizes against the CLI inventory. Stop on any
+difference. Archive this evidence privately. A signed historical snapshot
+alone cannot establish current release freshness.
+
+## Review and approve once
+
+On the target, stage only the verified native file in a new root-owned
+`/root/syswarden-wazuh-5.0.0` directory (0700). Keep the exact name,
+root ownership, mode 0400 or 0600 and one link. Do not overwrite an existing
+directory or follow symlinks. Review possible service, account and policy
+changes from vendor scripts, including local and directory-backed identities.
+Check that service names and paths are unused and maintenance is exclusive.
+
+```sh
+sudo syswarden config validate
+sudo syswarden config preview
+sudo syswarden config install-wazuh-agent
+```
+
+The last command without an approval inspects local state and prints the
+package, source, digest, effects and expiry for an absent agent. Review them
+privately. A matching installed agent with a configuration file produces an
+observation only. An unresolved record blocks another attempt. The approval
+binds the effective policy, host configuration identity, inactive state,
+platform and archive to the current ten-minute UTC interval. If anything
+changes or the interval ends, review again. Set `REVIEWED_SHA256` manually
+to the **plan** digest from that review.
+
+```sh
+sudo syswarden config install-wazuh-agent --approve-plan "${REVIEWED_SHA256:?}"
+```
+
+Only this separate activation can dispatch a live install. Ordinary policy
+activation, installation and reload cannot fulfill a pending request.
+The native tool tests a sealed copy of the exact archive. A guarded process
+checks the native lock and repeats the absence checks before live execution.
+The model trusts the kernel, native tools, approved vendor scripts and the
+administrator. It cannot serialize unrelated privileged changes or prove
+that a remote identity directory has no conflicting account.
+
+## Inspect the outcome
+
+1. Preserve `agent-install-request.json` and `agent-install-result.json`
+   in the private staging directory. They record intent and observed package
+   state separately. They do not prove ownership or authorize removal.
+2. On interruption, a missing or inconsistent result, or a native error,
+   isolate the host and inspect package state and any running transaction
+   before proceeding. Preserve the records and disk. Do not delete the
+   request to retry. Recover from the verified pre-install backup in isolation
+   and check existing services and package selections before a new review.
+   Automatic rollback and in-place resumption are outside this implementation.
+3. On success, check the exact package revision with `dpkg-query -W wazuh-agent`
+   or `rpm -q wazuh-agent`. Inspect service state independently with
+   `systemctl is-active wazuh-agent` on a booted system. Registration and a
+   configuration file cannot prove service health or connectivity.
+4. Verify manager compatibility and identity independently before separately
+   authorizing enrollment through the vendor's protected process. Never put
+   secrets in CLI arguments, logs or review output. No enrollment occurs here.
+5. Clear **both** installation keys and review the policy again before
+   deciding whether to activate log collection. Check both log inputs at the
+   approved destination independently. Verify retention of administrator
+   settings across reload, reboot and each removal path.
+
+## Remaining acceptance
+
+Offline container trials on Debian 13 and AlmaLinux 10.2 exercised the real
+vendor packages, refused changed input and replay, and stopped after a
+forced interruption following durable intent. Native lock contention blocked
+a competing install. These observations cover neither a booted VM nor a
+live manager. No row below grants release IVV acceptance.
+
+| Issue | Contribution | Remaining work |
+| --- | --- | --- |
+| #222 | Record the opt-in deployment path and limits. | Complete milestone and LTS acceptance. |
+| #223 | Separate local package authority from manager trust. | Verify service and network behavior on booted hosts. |
+| #224 | Bind a versioned request to an independently observed result. | Exercise record compatibility across released versions. |
+| #230 | Check explicit approval, expiry and interrupted requests. | Demonstrate a verified restore and independent rollback. |
+| #232 | Verify the vendor signatures and archive inventory offline. | Bind final evidence to the signed release chain. |
+| #235 | Preserve earlier integration choices without granting installation. | Rehearse upgrades and recovery with existing agents. |
+| #236 | Exercise the exact candidate against DEB and RPM packages. | Complete native IVV and protected release acceptance. |
+| #267 | Distinguish vendor package staging from SYSwarden delivery. | Align public guidance with verified published assets. |
+| #337 | Refuse linked archives, ambiguous state and lock contention. | Extend unprivileged tampering and restart trials. |
+| #541 | Add explicit TOML selection, preview and first install. | Verify enrollment, connectivity, both inputs and separate uninstall, remove and purge after reload and reboot. |

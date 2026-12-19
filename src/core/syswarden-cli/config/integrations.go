@@ -54,10 +54,13 @@ type BunkerWebConfig struct {
 }
 
 type WazuhConfig struct {
-	Enabled    bool   `mapstructure:"enabled"`
-	IP         string `mapstructure:"ip" validate:"ip"`
-	Name       string `mapstructure:"name"`
-	Group      string `mapstructure:"group"`
-	CommPort   string `mapstructure:"comm_port" validate:"port"`
-	EnrollPort string `mapstructure:"enroll_port" validate:"port"`
+	// Omit unselected package fields from existing activation policy digests.
+	InstallAgent bool   `mapstructure:"install_agent" json:",omitempty"`
+	AgentVersion string `mapstructure:"agent_version" json:",omitempty"`
+	Enabled      bool   `mapstructure:"enabled"`
+	IP           string `mapstructure:"ip" validate:"ip"`
+	Name         string `mapstructure:"name"`
+	Group        string `mapstructure:"group"`
+	CommPort     string `mapstructure:"comm_port" validate:"port"`
+	EnrollPort   string `mapstructure:"enroll_port" validate:"port"`
 }

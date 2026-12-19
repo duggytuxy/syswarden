@@ -178,6 +178,14 @@ var rootCmd = &cobra.Command{
 		if err := enforceRemovalState(cmd); err != nil {
 			return err
 		}
+		if cmd == installWazuhAgentCmd {
+			// This separate, inactive-policy operation has its own exclusive
+			// custody and must never enter runtime recovery or normalization.
+			if err := refusePendingModuleEditHook(); err != nil {
+				return err
+			}
+			return readonlyConfigurationLifecyclePreflight(cmd)
+		}
 		if cmd == configCmd || cmd == configPreviewCmd || cmd == configEditRecoveryCmd || configurationMigrationWritesFiles(cmd) {
 			if err := refusePendingFirewallTransactionHook(); err != nil {
 				return fmt.Errorf("[ERROR] configuration writing requires resolved firewall recovery state: %w", err)
@@ -349,7 +357,7 @@ func commandRequiresAutomaticConfigLoad(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return true
 	}
-	if cmd == configCmd || cmd == configPreviewCmd || cmd == configActivateCmd || cmd == configEditRecoveryCmd || cmd == configCronRecoveryCmd || cmd == configGetCmd || cmd == configValidateCmd || cmd == configMigrateCmd || cmd == migrateConfigCmd {
+	if cmd == configCmd || cmd == installWazuhAgentCmd || cmd == configPreviewCmd || cmd == configActivateCmd || cmd == configEditRecoveryCmd || cmd == configCronRecoveryCmd || cmd == configGetCmd || cmd == configValidateCmd || cmd == configMigrateCmd || cmd == migrateConfigCmd {
 		return false
 	}
 	if isolatedSSHPolicyCommand(cmd) {

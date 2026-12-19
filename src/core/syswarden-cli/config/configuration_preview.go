@@ -147,7 +147,9 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 	} else {
 		add("SIEM", "SIEM forwarding is not selected. Activation can retire verified owned forwarding configuration and reconcile rsyslog; unrelated forwarding must remain.")
 	}
-	if c.Integrations.Wazuh.Enabled {
+	if c.Integrations.Wazuh.InstallAgent {
+		add("Wazuh", "The explicit wazuh-agent "+ApprovedWazuhAgentVersion+" request requires the separate syswarden config install-wazuh-agent command. It accepts only a verified local package and does not enroll the agent or change log inputs. Clear install_agent and agent_version afterwards before ordinary activation.")
+	} else if c.Integrations.Wazuh.Enabled {
 		add("Wazuh", "Install can add product log inputs to an independently installed Wazuh agent and change its configuration/service state. Reload alone does not run this integration step. The agent must already be installed; preview does not install or enroll it.")
 	}
 	if c.Integrations.Webhooks.Enabled {

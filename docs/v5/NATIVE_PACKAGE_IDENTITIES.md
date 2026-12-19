@@ -1,5 +1,9 @@
 # Native package identities and dependency retention
 
+The [Wazuh agent inventory](WAZUH_AGENT.md#authenticate-the-artifacts) uses
+independent vendor signatures. Its private installation records cannot
+establish SYSwarden removal authority or replace native release evidence.
+
 Development design for issue #422 and consolidated PR452. This document does not
 establish production package support, migration readiness or v5.00.0 IVV
 acceptance. Published v4 release package metadata and canonical signatures remain unchanged.

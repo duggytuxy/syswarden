@@ -1,5 +1,9 @@
 # Configuration, activation and recovery
 
+The [Wazuh package request](WAZUH_AGENT.md) is a separate first-install
+operation before initial activation. Validation and preview cannot install
+a package. Clear both request keys before returning to ordinary activation.
+
 Development guide for issue #422 and Linux AMD64. This describes the current
 CLI and the remaining configuration workflow, not a migration-ready release.
 

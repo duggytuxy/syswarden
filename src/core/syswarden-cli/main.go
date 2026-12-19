@@ -7,6 +7,7 @@ import (
 	"os"
 	"syswarden-cli/cmd"
 	"syswarden-cli/pkg/system"
+	"syswarden-cli/pkg/wazuhagent"
 	"time"
 )
 
@@ -28,6 +29,11 @@ func runNativeHelper(arguments []string) (bool, error) {
 		return false, nil
 	}
 	switch arguments[0] {
+	case wazuhagent.GuardArgument:
+		if len(arguments) != 1 {
+			return true, errors.New("Wazuh installation guard accepts no arguments")
+		}
+		return true, wazuhagent.RunGuard()
 	case "internal-native-removal-seal", "internal-native-removal-finish":
 		if len(arguments) != 1 {
 			return true, errors.New("the Debian removal helper accepts no arguments")

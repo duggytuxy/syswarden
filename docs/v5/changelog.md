@@ -4,6 +4,10 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added a default-off [Wazuh 5 agent request](WAZUH_AGENT.md) to the CLI
+  and Core configuration validators. A separate approval can install a pinned
+  offline DEB or RPM on a fresh inactive host. Existing integration choices
+  grant no package authority. Enrollment and delivery remain separate.
 - Added an offline [Debian migration comparison](DEBIAN_MIGRATION_REVIEW.md).
   The reader checks the upgrade path and records an interruption even
   after recovery (#221, #222, #235). It compares the package copy, signed

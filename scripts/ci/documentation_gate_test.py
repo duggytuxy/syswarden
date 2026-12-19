@@ -1030,6 +1030,7 @@ class DocumentationGateTest(unittest.TestCase):
             "syswarden ha-fence recover",
             "syswarden ha-fence status",
             "syswarden ha-fence release",
+            "syswarden config install-wazuh-agent",
             "syswarden config validate",
             "syswarden config migrate",
             "syswarden runtime-unblock",

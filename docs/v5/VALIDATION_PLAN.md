@@ -1,5 +1,10 @@
 # v5 IVV validation plan
 
+For the [Wazuh installation trials](WAZUH_AGENT.md#remaining-acceptance),
+record installation, service state, enrollment, connectivity and each log
+input separately. Repeat interruption, restore and all three removal paths
+on booted hosts with independent administrator state.
+
 Status: IVV contract revised by the owner on November 4, 2026. v5.00.0 follows
 Integration, Verification and Validation, as do all release types. Financial
 constraints remove the separate full Qualification campaign. The

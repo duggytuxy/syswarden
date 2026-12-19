@@ -183,6 +183,13 @@ func prepareConfigurationActivation(cmd *cobra.Command) (result error) {
 	if err != nil {
 		return fmt.Errorf("capture complete activation policy before mutation: %w", err)
 	}
+	configuration, err := policy.Configuration(ctx)
+	if err != nil {
+		return err
+	}
+	if err := requireSettledWazuhRequest(configuration); err != nil {
+		return err
+	}
 	requested, err := cmd.Flags().GetString("approve-plan")
 	if err != nil {
 		return err
@@ -212,10 +219,6 @@ func prepareConfigurationActivation(cmd *cobra.Command) (result error) {
 	}()
 	if operation == "reload" && requested == "" && current != nil && activationOperationAllowed(current.Review().Operation, operation) && current.Review().CoreExecutableSHA256 == image.SHA256() {
 		if approval, verifyErr := policy.VerifyApproved(ctx); verifyErr == nil {
-			configuration, err := policy.Configuration(ctx)
-			if err != nil {
-				return err
-			}
 			if err := preflightActivationFeedSelection(ctx, configuration.FirewallBackend, config.FeedRefreshSelected(configuration), configuration.HAEnabled); err != nil {
 				return fmt.Errorf("inspect selected feed readiness before approved activation: %w", err)
 			}
@@ -276,10 +279,6 @@ func prepareConfigurationActivation(cmd *cobra.Command) (result error) {
 	review := policy.Review()
 	if review.UnknownKeyCount != 0 || review.DeprecatedKeyCount != 0 {
 		return errors.New("activation requires TOML without unknown or deprecated entries; inspect config validate and resolve them before approval")
-	}
-	configuration, err := policy.Configuration(ctx)
-	if err != nil {
-		return err
 	}
 	loggingPreflight := firstLoggingBridgePreflight(configuration, current.Review(), image.SHA256())
 	if loggingPreflight != nil {

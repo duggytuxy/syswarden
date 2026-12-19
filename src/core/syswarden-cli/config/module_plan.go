@@ -43,5 +43,8 @@ func ModulePlan(c *Config) []string {
 	} {
 		lines = append(lines, fmt.Sprintf("%s selected: %t", entry.name, entry.enabled))
 	}
+	if c.WazuhInstallAgent {
+		lines = append(lines, "Requested wazuh-agent "+ApprovedWazuhAgentVersion+" installation requires syswarden config install-wazuh-agent.")
+	}
 	return append(lines, "SSH, CIS and OS policy: preserved by install/reload; selection is not migration approval.")
 }

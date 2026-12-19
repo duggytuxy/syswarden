@@ -867,6 +867,10 @@ func TestLegacyMigrationToGlobalConfigContract_SW_CFG_002(t *testing.T) {
 	}
 	migrated := GlobalConfig
 
+	if !legacy.EnableWazuh || !migrated.EnableWazuh || legacy.WazuhInstallAgent || migrated.WazuhInstallAgent || legacy.WazuhAgentVersion != "" || migrated.WazuhAgentVersion != "" {
+		t.Fatal("the legacy Wazuh integration must remain independent of agent installation")
+	}
+
 	if migrated.SSHPort != legacy.SSHPort || migrated.FirewallBackend != legacy.FirewallBackend {
 		t.Fatalf("core contract changed: legacy=%q/%q migrated=%q/%q", legacy.SSHPort, legacy.FirewallBackend, migrated.SSHPort, migrated.FirewallBackend)
 	}
