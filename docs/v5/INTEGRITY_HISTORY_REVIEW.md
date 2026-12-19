@@ -1,0 +1,93 @@
+# Review consecutive file comparisons
+
+This Linux AMD64 development API answers a narrow historical question.
+Which comparisons did the journal record, and which monitor signals fell
+between them? It has no installed command, network endpoint or host action.
+
+## Read the interval
+
+The [restart fixture](../../src/core/syswarden-core/incident/integrity_signals_linux_amd64_test.go)
+uses a temporary file and an independently signed approval. It exhausts
+the local notification processing budget, cancels a scan and reopens the
+monitor. The journal contains three consecutive file comparisons.
+
+| Sequence | Comparison | Signals since the preceding comparison in this selection |
+| --- | --- | --- |
+| 4 | Match | No preceding selection |
+| 10 | Match | One overflow, one invalidation, one scan-only signal, one incomplete scan and one stale signal |
+| 11 | One content change | None recorded |
+
+The first two matches cannot establish what the file contained during
+the interruption. The absence of a signal between 10 and 11 cannot prove
+continuous coverage either. Each review retains the same whole-window
+counts, including a second stale signal before sequence 4. Count those
+totals once. Several signals can describe the same interruption.
+
+## Authorize one history
+
+1. Hold a stable private read lease over the publication, evidence and
+   authorization state. Obtain an independent [display grant](INTEGRITY_PAGE.md)
+   and the original [proof inputs](INTEGRITY_PROOF.md) for each comparison.
+   Verify the exact required native source set. Two different sets can
+   produce identical missing-source counts.
+2. Supply two to four `IntegrityPoint` values in increasing journal sequence
+   order to [ReviewIntegrityHistory](../../src/core/syswarden-core/incident/integrity_history_linux_amd64.go).
+   Its resolver must explicitly authorize the history and each disclosure
+   together, using one trusted time per call. Check current enrollment,
+   authority, revocation and audience each time. The limit bounds the
+   independent copies and replays performed under one lease.
+3. Require the same signed window, node epoch, incident, baseline and
+   audience throughout. Every intervening native file comparison needs
+   its own authorized proof. An intervening comparison from another
+   baseline prevents this history. A repeated native integrity event
+   cannot verify at a different journal position, even with identical bytes.
+4. Keep the entire result private. `Between[i]` counts the reported signals
+   strictly between `Reviews[i]` and `Reviews[i+1]`. These include signals
+   from other approvals in the interval. Discard all results on revocation
+   or at the earliest exclusive deadline. On failure preserve the original
+   evidence and resolve the complete selection again.
+
+A [pair review](FLEET_ALERT_SUMMARY.md#compare-signed-observations) can
+still compare two nonconsecutive selections with the same required source
+set. It provides only the two reviews and their common deadline. A pair
+grant alone cannot authorize interval details.
+
+## Protect the original evidence
+
+Signing and private proof verification check the supplied buffers after
+each authorization callback. The [response reader](RESPONSE_INCIDENT.md)
+also checks the original inputs after each incident grant and peer lookup.
+A visible change stops the operation before a later lookup can restore
+the bytes. A changed approval prevents recording a new incident intent.
+A rejected review returns neither a display nor an acknowledgement state.
+
+Keep all inputs immutable throughout the operation. These checks cannot
+detect changes made and reversed inside one callback or replace the
+caller's lease. The historical review confers no permission to execute,
+retry or undo a host action.
+
+## Reproduce the component checks
+
+Run from the repository root with the project Go toolchain.
+
+```sh
+GOMAXPROCS=2 go test -p=1 -count=1 -race \
+  -run '^Test(PublishedIntegrityReviewAfterOverflow|PublishedIntegrityReviewRequiresBoundSignals|IntegrityProofBorrowedInputs|IncidentIntentRejectsTemporarySubstitution|IncidentReviewStopsAtChangedInput|ReviewEvidenceRejectsTemporarySubstitution)$' \
+  ./src/core/syswarden-core/incident ./src/core/syswarden-core/response
+```
+
+## Remaining acceptance
+
+| Issue | Component coverage | Still required |
+| --- | --- | --- |
+| #225 | Reject reused positions and skipped comparisons in one signed window. | Installed retention, storage failure and sustained load tests. |
+| #226 | Verify each original approval and reject changed evidence during signing and verification. | Installed renewal, revocation and key rotation. |
+| #227 | Locate reported gaps between a match, restart and drift. | Kernel loss, scan budgets and native package activity. |
+| #228 | Preserve contradictory and missing evidence for each selected comparison. | Live source correlation and independent consumer agreement. |
+| #229 | Check the exact native source inventory across selections. | Native capability and loss measurements. Optional eBPF remains deferred. |
+| #230 | Stop an intent on the first changed approval and preserve the ledger during rejected recovery. | Real write interruption, durable leases and power-loss recovery. |
+| #231 | Check incident review and recovery boundaries for block, isolation and quarantine. | Native effects, expiry, access preservation and authorized rollback. |
+| #232 | Check proof, signing key and trust buffers at authorization boundaries. | Operational key custody, export privacy and installed verification. |
+
+These synthetic checks contribute component evidence only. Release IVV
+requires separate acceptance for the exact candidate.

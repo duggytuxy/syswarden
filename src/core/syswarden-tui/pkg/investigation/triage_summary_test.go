@@ -52,7 +52,7 @@ func TestTriageLayerSummary(t *testing.T) {
 		}
 	}
 	v.Key("esc", now)
-	if v.page.summary || !v.page.expanded || focus == "" || v.Selected(now) != focus {
+	if v.page.mode != showEvents || !v.page.expanded || focus == "" || v.Selected(now) != focus {
 		t.Fatal("lost event focus")
 	}
 	v.Key("o", now)
@@ -75,5 +75,87 @@ func TestTriageSummaryUncertainLayer(t *testing.T) {
 	text, err := opts.CoverageText(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, time.Unix(f.At, 0))
 	if err != nil || !strings.Contains(strings.Join(strings.Fields(text), " "), "Uncertain 4 1 0 0 0 0 0 4") {
 		t.Fatal("uncertainty discarded", err)
+	}
+}
+
+func TestTriageSeverityGapParity(t *testing.T) {
+	f := keyboardTriage()
+	setFullCoverage(&f)
+	f.Events[0].Severity, f.Events[2].Severity = "stale/high", "stale/high"
+	other := f.Events[0]
+	other.EventRef, other.Bucket, other.Severity = strings.Repeat("b", 64), strings.Repeat("c", 64), "not_applicable"
+	f.Events = append(f.Events, other)
+	raw := triageBytes(t, f)
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	v.Key("g", now)
+	for _, tc := range []struct {
+		keys, flags string
+		rows        []string
+	}{
+		{"", "", []string{"L2 1 0 0 1 0 0 0", "L4 3 0 2 0 0 0 1", "L7 1 1 0 0 0 0 0", "Uncertain 2 0 0 0 1 1 0"}},
+		{"r", "--stale-only", []string{"L4 1 0 1 0 0 0 0", "L7 1 1 0 0 0 0 0", "Uncertain 0 0 0 0 0 0 0"}},
+		{"twssssss", "--stale-only --l4-l7 --window=1m --severity=uncertain", []string{"Events 2/7", "L2 0 0 0 0 0 0 0", "L4 1 0 1 0 0 0 0"}},
+		{"xs", "--severity=critical", []string{"Events 0/7", "L7 0 0 0 0 0 0 0"}},
+	} {
+		for _, k := range tc.keys {
+			v.Key(string(k), now)
+		}
+		options, err := ParseTriageFilter(strings.Fields("--severity-gaps " + tc.flags))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := options.CoverageText(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, now)
+		if err != nil || strings.Contains(text, "stale/high") || strings.Contains(text, "partial/critical") ||
+			strings.Contains(text, f.Events[0].ReceivedAt) || strings.Contains(text, f.Events[0].Bucket) {
+			t.Fatal("gap report disclosed private details", err)
+		}
+		compact := strings.Join(strings.Fields(text), " ")
+		for _, row := range tc.rows {
+			if !strings.Contains(compact, row) {
+				t.Fatal("wrong severity gaps", tc.flags, row)
+			}
+		}
+		checkCoverageLayout(t, &v, now, "Severity gaps by layer", "Reporting 512/512", "Not applicable")
+		lines := v.Lines(80, 24, now)
+		if strings.Join(lines[:len(lines)-1], "\n")+"\n" != text {
+			t.Fatal("standalone and keyboard reports disagree")
+		}
+	}
+}
+
+func TestTriageSeverityGapTransitions(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	for _, key := range []string{"enter", "down", "o", "g", "up", "w"} {
+		v.Key(key, now)
+	}
+	if v.Selected(now) != "" {
+		t.Fatal("movement behind the gap view replaced the hidden event")
+	}
+	f.Revision++
+	f.Events[2].Severity = "rejected"
+	loadCoverage(t, &v, f, now)
+	v.Key("x", now)
+	screen := strings.Join(strings.Fields(strings.Join(v.Lines(80, 24, now), "\n")), " ")
+	if !strings.Contains(screen, "L7 1 0 0 0 0 1 0") || v.Selected(now) != f.Events[3].EventRef {
+		t.Fatal("refresh lost focus or retained old classification")
+	}
+	v.Key("o", now)
+	checkCoverageLayout(t, &v, now, "Critical")
+	v.Key("g", now)
+	v.Key("esc", now)
+	checkCoverageLayout(t, &v, now, "Received at", ">    2")
+	v.Key("g", now)
+	v.Key("g", now)
+	checkCoverageLayout(t, &v, now, "Received at", ">    2")
+	v.Key("g", now)
+	expired := time.Unix(f.Until, 0)
+	v.Key("x", expired)
+	if len(v.Lines(80, 24, expired)) != 1 || v.Selected(expired) != "" {
+		t.Fatal("recovered an expired page")
 	}
 }

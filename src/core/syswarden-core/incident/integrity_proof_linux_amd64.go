@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"os"
+	"reflect"
 	"slices"
 	"time"
 
@@ -84,7 +86,7 @@ func (p IntegrityPublication) Prepare(access IntegrityAccess, revision uint64, f
 // Keep the checked counts and their v1 commitment together. A private page
 // must never parse display lines or reopen the journal for a second review.
 type integrityProjection struct {
-	review *v5.IntegrityReview
+	review *integrityReplay
 	frame  []byte
 }
 
@@ -99,7 +101,7 @@ func (p IntegrityPublication) rebuild(access IntegrityAccess, revision uint64, f
 		// An absent witness leaves package association unknown.
 		return zero, nil, ErrIntegrityRead
 	}
-	frame, err := v5.EncodeIntegrityReview(*review)
+	frame, err := v5.EncodeIntegrityReview(review.IntegrityReview)
 	if err != nil {
 		return zero, nil, ErrIntegrityRead
 	}
@@ -186,9 +188,33 @@ func (p IntegrityPublication) replay(grant IntegrityPermit, resolve IntegrityRes
 	return grant, projection, nil
 }
 
+// A resolver can reuse borrowed storage, including buffers unrelated to
+// its return value. Check the original inputs at every authorization boundary
+// so a later callback cannot restore a substitution and conceal the change.
+func (p IntegrityPublication) protectedResolver(resolve IntegrityResolver, t capsule.Trust, original, saved []byte) (IntegrityPublication, capsule.Trust, IntegrityResolver) {
+	source, trust, ok := p.pageSnapshot(t)
+	if resolve == nil || !ok {
+		return IntegrityPublication{}, capsule.Trust{}, nil
+	}
+	current := func() (IntegrityPermit, error) {
+		grant, err := resolve()
+		if err != nil || subtle.ConstantTimeCompare(original, saved) != 1 || !reflect.DeepEqual(source, p) || !reflect.DeepEqual(trust, t) {
+			return IntegrityPermit{}, ErrIntegrityRead
+		}
+		return grant, nil
+	}
+	return source, trust, current
+}
+
 // Sign returns the redacted capsule. The resolver must check current
 // enrollment and authorization for SignRedacted on every call.
 func (p IntegrityPublication) Sign(resolve IntegrityResolver, t capsule.Trust, signer ed25519.PrivateKey) ([]byte, error) {
+	if len(signer) != ed25519.PrivateKeySize {
+		return nil, ErrIntegrityRead
+	}
+	key := ed25519.PrivateKey(bytes.Clone(signer))
+	defer clear(key)
+	p, t, resolve = p.protectedResolver(resolve, t, signer, key)
 	grant, err := p.authorize(resolve, t, SignRedacted)
 	if err != nil {
 		return nil, ErrIntegrityRead
@@ -197,7 +223,7 @@ func (p IntegrityPublication) Sign(resolve IntegrityResolver, t capsule.Trust, s
 	if err != nil {
 		return nil, ErrIntegrityRead
 	}
-	data, err := capsule.SignIntegrity(grant.Expected, t, grant.Now.Unix(), signer)
+	data, err := capsule.SignIntegrity(grant.Expected, t, grant.Now.Unix(), key)
 	if err != nil {
 		return nil, ErrIntegrityRead
 	}
@@ -211,7 +237,12 @@ func (p IntegrityPublication) Sign(resolve IntegrityResolver, t capsule.Trust, s
 // A verifier without read authorization can use capsule.VerifyIntegrity with
 // independent commitments and never receives the frame.
 func (p IntegrityPublication) Verify(data []byte, resolve IntegrityResolver, t capsule.Trust) (IntegrityResult, error) {
-	report, projection, err := p.verify(data, resolve, t, VerifyPrivate)
+	if len(data) == 0 || len(data) > capsule.MaxBytes {
+		return IntegrityResult{}, ErrIntegrityRead
+	}
+	proof := bytes.Clone(data)
+	p, t, resolve = p.protectedResolver(resolve, t, data, proof)
+	report, projection, err := p.verify(proof, resolve, t, VerifyPrivate)
 	if err != nil {
 		return IntegrityResult{}, ErrIntegrityRead
 	}

@@ -52,6 +52,45 @@ every read. Keep the assessment deadline separate from the page deadline.
 If the former expires first, withhold its source counts. If the latter
 expires, discard the whole view. There is no HTTP service in this change.
 
+## Investigate uncertain severity
+
+Press `g` to see why ratings are uncertain. Switch directly between
+`g` and `o` to compare the two tables. Press the active key again or Esc
+to return to the same selection. In the source reader, choose
+`--severity-gaps` in place of `--summary`. For example, restrict the
+display to uncertain ratings on known L4 and L7 events.
+
+```sh
+"$build_dir/syswarden-triage" --trusted-fd=3 --coverage \
+  --severity-gaps --severity=uncertain --l4-l7 \
+  < "${PRIVATE_PAGE:?}" 3< "${PRIVATE_GRANT:?}"
+```
+
+In the four-event fixture, this leaves one partial L7 rating. Removing
+`--l4-l7` also shows one unavailable L2 rating. The two high L4 ratings
+contribute zero severity gaps, even though one receipt is stale.
+
+Each row's **Total** equals the **Uncertain** column for that layer under
+the same filters. Partial and stale ratings each count once, without
+revealing the underlying rating. Missing, unavailable, rejected and
+not applicable retain their own columns. The uncertain layer row includes
+all layers without an exact classification. Receipt age, collector gaps
+and native source coverage are independent of these six counts. A zero
+total can also mean no events matched the filters.
+
+Both readers derive the counts from already authorized event fields on
+the canonical v1 or v2 page. The wire formats and private descriptor
+requirements stay the same. Only v2 can show source coverage. The trusted
+launcher must check the intended audience and current rights before each
+delivery. On revocation, discard the view and any saved output.
+
+For an aggregate consumer, `ReadSeverityGaps` requires the full
+`SummaryGrant` and an explicit `AllowSeverityGaps` decision on both
+authorization checks. The ordinary `ReadCoverageSummary` keeps the six
+states combined. The extended result includes that same whole-page
+summary and a matching `SeverityGaps` entry for each row. Neither grant
+authorizes export. Even a single count can be sensitive in a small group.
+
 ## Compare signed observations
 
 The [comparison API](../../src/core/syswarden-core/incident/integrity_pair_linux_amd64.go)
@@ -92,17 +131,19 @@ an acknowledgement diagnostic alone.
 
 | Issue | Component result | Outstanding work |
 | --- | --- | --- |
+| #223 | Separate the decision to disclose severity states from ordinary summary access and export. | Review audience and role boundaries with the deployed identity provider. |
+| #224 | Preserve both canonical page formats and distinguish all six states of uncertain severity. | Verify compatibility with other consumers and released schema migrations. |
 | #225 | Replay two independent proofs against one authenticated journal window and require increasing sequence numbers. | Verify sustained load, retention and storage interruption on installed systems. |
 | #226 | Require the same independently approved baseline, node epoch and file count for both comparisons. | Exercise approval renewal, revocation and key rotation through an installed lifecycle. |
 | #227 | Compare the first match after restart with later drift without hiding missed observations. | Measure real kernel drops, scan budgets and native package activity. |
 | #228 | Bind both observations to the same incident and keep conflicting or missing evidence on each side. | Correlate live inputs and validate agreement across installed consumers. |
 | #229 | Keep expired native assessments and deferred observation separate from event counts. | Assess native loss and kernel support in the deployment matrix. Optional eBPF remains deferred. |
 | #231 | Reject changed plans, evidence and signer inputs during intent and acknowledgement checks. | Exercise actual effects, access preservation, expiry, rollback and power loss for all three playbooks. |
-| #233 | Recheck peer membership, source authorization and aggregate disclosure at delivery. | Verify mutual authentication, re-enrollment, key rotation and network partitions. |
-| #234 | Add keyboard access to the layer summary while retaining event focus and expiry checks. | Measure installed accessibility, keyboard behavior and end-to-end rendering latency. |
+| #233 | Recheck peer membership and revoke the severity breakdown if the peer revision or selected events change during a read. | Verify mutual authentication, re-enrollment, key rotation and network partitions. |
+| #234 | Switch between the two summary tables while retaining event focus, refresh and expiry checks. | Measure installed accessibility, keyboard behavior and end-to-end rendering latency. |
 | #242 | Exercise 156 benign cases across 78 rules and correct two CMS prefix collisions. | Qualify the broader corpus, attribution, false positives and enforcement under an approved test plan. |
-| #255 | Provide the same filtered L2 to L7 totals and uncertain classifications in both readers. | Validate live ingestion, the full taxonomy and sustained eight-hour behavior. |
-| #315 | Add a separately authorized aggregate that omits individual identifiers and receipt times. | Integrate the service, account roles, browser, audit trail and load tests. |
+| #255 | Keep filtered L2 to L7 severity counts consistent across readers and distinguish stale ratings from stale receipts. | Validate live ingestion, the full taxonomy and sustained eight-hour behavior. |
+| #315 | Require a separate grant for severity counts by state and withhold individual identifiers and receipt times. | Integrate the service, account roles, browser, audit trail and load tests. |
 | #453 | Preview both country policy directions against one pinned, decoded generation. | Authenticate and decode licensed MMDB data, then test updates, activation and rollback. |
 | #454 | Check per-hop SSH offers and reported negotiation, separating key exchange from authentication. | Collect trusted evidence, validate client compatibility and test activation and access recovery. |
 | #455 | Model conditional reads, retained content and shared retry limits without network access. | Verify publisher fencing, persistent checkpoints, live transport and authorized activation. |

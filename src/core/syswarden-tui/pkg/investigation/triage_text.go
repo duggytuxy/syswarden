@@ -35,8 +35,8 @@ func (f TriageFilter) text(raw []byte, expected [32]byte, scope, selection strin
 		return "", err
 	}
 	p := &v.page
-	summary := f.summaryOnly
-	f.summaryOnly = false
+	p.mode = f.mode
+	f.mode = showEvents
 	if f != (TriageFilter{}) {
 		p.options = f
 		p.filter("")
@@ -45,7 +45,7 @@ func (f TriageFilter) text(raw []byte, expected [32]byte, scope, selection strin
 	for _, line := range p.header() {
 		out.WriteString(line + "\n")
 	}
-	if summary {
+	if p.mode != showEvents {
 		for _, line := range p.summaryLines(nil) {
 			out.WriteString(line + "\n")
 		}

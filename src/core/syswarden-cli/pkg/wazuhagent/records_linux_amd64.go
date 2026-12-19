@@ -22,32 +22,53 @@ func outcome(request string, host Host) ([]byte, error) {
 	}{"syswarden.wazuh-agent-result.v1", request, host, false, false})
 }
 
-func readRecord(dir *os.File, name string) ([]byte, error) {
-	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+// Keep the inode open across callbacks. A new file with the same bytes,
+// mode and owner must not replace the record during this transaction.
+type recoveryRecord struct {
+	file    *os.File
+	initial unix.Stat_t
+}
+
+func sameRecord(a, b unix.Stat_t) bool {
+	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid &&
+		a.Nlink == b.Nlink && a.Size == b.Size && a.Ctim == b.Ctim && a.Mtim == b.Mtim
+}
+
+func openRecord(dir *os.File, name string) (*recoveryRecord, error) {
+	fd, err := unix.Openat2(int(dir.Fd()), name, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
+	})
 	if err != nil {
 		return nil, errPending
 	}
 	f := os.NewFile(uintptr(fd), name)
-	defer func() { _ = f.Close() }()
-	const max = 4096
-	st, err := f.Stat()
+	var st unix.Stat_t
 	uid := os.Geteuid()
-	if uid < 0 || uid > 1<<32-1 || err != nil || st.Size() <= 0 || st.Size() > max || !privateFile(f, uint32(uid), st.Size()) {
+	if uid < 0 || uid > 1<<32-1 || unix.Fstat(fd, &st) != nil || st.Size <= 0 || st.Size > 4096 || !privateFile(f, uint32(uid), st.Size) {
+		_ = f.Close()
 		return nil, errPending
 	}
-	var before, after, named unix.Stat_t
-	if unix.Fstat(fd, &before) != nil {
-		return nil, errPending
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil || int64(len(raw)) != st.Size() || unix.Fstat(fd, &after) != nil ||
-		unix.Fstatat(int(dir.Fd()), name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil ||
-		before.Dev != named.Dev || before.Ino != named.Ino || before.Ctim != after.Ctim ||
-		after.Ctim != named.Ctim || before.Mtim != after.Mtim || after.Mtim != named.Mtim ||
-		!privateFile(f, uint32(uid), st.Size()) {
+	return &recoveryRecord{file: f, initial: st}, nil
+}
+
+func (r *recoveryRecord) unchanged(dir *os.File) bool {
+	var held, named unix.Stat_t
+	return unix.Fstat(int(r.file.Fd()), &held) == nil && sameRecord(r.initial, held) &&
+		unix.Fstatat(int(dir.Fd()), r.file.Name(), &named, unix.AT_SYMLINK_NOFOLLOW) == nil && sameRecord(held, named)
+}
+
+func (r *recoveryRecord) read(dir *os.File) ([]byte, error) {
+	raw, err := io.ReadAll(io.NewSectionReader(r.file, 0, r.initial.Size+1))
+	if err != nil || int64(len(raw)) != r.initial.Size || !r.unchanged(dir) {
 		return nil, errPending
 	}
 	return raw, nil
+}
+
+func (r *recoveryRecord) matches(dir *os.File, expected []byte) bool {
+	raw, err := r.read(dir)
+	return err == nil && bytes.Equal(raw, expected)
 }
 
 // Reopening a completed pair does not grant package ownership. A crash,
@@ -56,7 +77,12 @@ func verifyRecords(dir *os.File, host Host, scope Scope) error {
 	if !recorded(dir, intentName) && !recorded(dir, outcomeName) {
 		return nil
 	}
-	raw, err := readRecord(dir, intentName)
+	intent, err := openRecord(dir, intentName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = intent.file.Close() }()
+	raw, err := intent.read(dir)
 	if err != nil {
 		return err
 	}
@@ -73,12 +99,13 @@ func verifyRecords(dir *os.File, host Host, scope Scope) error {
 	if err != nil || !bytes.Equal(canonical, raw) {
 		return errPending
 	}
-	result, err := readRecord(dir, outcomeName)
+	result, err := openRecord(dir, outcomeName)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = result.file.Close() }()
 	expected, err := outcome(digest, host)
-	if err != nil || !bytes.Equal(result, expected) {
+	if err != nil || !result.matches(dir, expected) || !intent.unchanged(dir) {
 		return errPending
 	}
 	return nil

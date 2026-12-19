@@ -95,9 +95,11 @@ sudo syswarden config install-wazuh-agent
 ```
 
 The last command without an approval inspects local state and prints the
-package, source, digest, effects and expiry for an absent agent. Review them
-privately. A matching installed agent with a configuration file produces an
-observation only. An unresolved record blocks another attempt. The approval
+package, source, digest, effects and expiry for an absent agent. Before
+printing an approval token it repeats the host, policy, prerequisite,
+staging and expiry checks and looks for concurrent recovery records.
+Review the plan privately. A matching installed agent with a configuration
+file produces an observation only. An unresolved record blocks another attempt. The approval
 binds the effective policy, host configuration identity, inactive state,
 platform and archive to the current ten-minute UTC interval. If anything
 changes or the interval ends, review again. Set `REVIEWED_SHA256` manually
@@ -111,6 +113,8 @@ Only this separate activation can dispatch a live install. Ordinary policy
 activation, installation and reload cannot fulfill a pending request.
 The native tool tests a sealed copy of the exact archive. A guarded process
 checks the native lock and repeats the absence checks before live execution.
+After receiving authorization, it reopens the staging directory and verifies
+its identity, the original request and the absence of a result before dispatch.
 The model trusts the kernel, native tools, approved vendor scripts and the
 administrator. It cannot serialize unrelated privileged changes or prove
 that a remote identity directory has no conflicting account.
@@ -118,9 +122,13 @@ that a remote identity directory has no conflicting account.
 ## Inspect the outcome
 
 An apparently successful package exit can still leave an unresolved
-operation. The installer rereads the exact request before writing the
-result, then checks the directory and both records after its final policy
-check. A changed request, result or directory can prevent confirmation
+operation. The installer holds each new record open and checks its contents
+and file identity. Replacing the request with an identical copy can stop
+dispatch. The installer rereads the request before writing the result and
+checks the directory and both records after its final policy check.
+These identity checks last for the current transaction. A later invocation
+cannot establish the original inode from the saved bytes alone.
+A changed request, result or directory can prevent confirmation
 even when the package is registered. Preserve both the original and the
 replacement for independent review. Never copy a receipt between hosts
 or replay the approved request to reconstruct a missing file.

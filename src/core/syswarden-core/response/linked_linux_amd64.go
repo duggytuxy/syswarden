@@ -64,8 +64,11 @@ func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasi
 	if !ok {
 		return Receipt{}, ErrApproval
 	}
+	sameInputs := func() bool {
+		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source)
+	}
 	pins, start, err := current()
-	if err != nil {
+	if err != nil || !sameInputs() {
 		return Receipt{}, ErrApproval
 	}
 	if _, err = q.authorize(start.Unix()); err != nil {
@@ -75,8 +78,7 @@ func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasi
 		return Receipt{}, ErrApproval
 	}
 	latest, end, err := current()
-	if err != nil || latest != pins || end.UTC().Before(start.UTC()) ||
-		!reflect.DeepEqual(q, original) || !reflect.DeepEqual(basis, source) {
+	if err != nil || latest != pins || end.UTC().Before(start.UTC()) || !sameInputs() {
 		return Receipt{}, ErrApproval
 	}
 	return Begin(directory, q, end.Unix())
@@ -122,15 +124,16 @@ func (r IncidentReview) Read(current func() (IncidentAccess, error)) ([]byte, er
 	if !ok {
 		return nil, ErrProjection
 	}
+	sameInputs := func() bool { return snapshot.sameInputs(r) }
 	a, err := current()
-	if err != nil {
+	if err != nil || !sameInputs() {
 		return nil, ErrProjection
 	}
-	proof, alert, err := snapshot.verify(a, nil, func() bool {
+	proof, alert, err := snapshot.verify(a, nil, sameInputs, func() bool {
 		last, err := current()
 		return err == nil && last == a
 	})
-	if err != nil || !snapshot.sameInputs(r) {
+	if err != nil {
 		return nil, ErrProjection
 	}
 	return json.Marshal(incidentFrame(proof, alert))
@@ -156,22 +159,23 @@ func (r IncidentReview) InspectAcknowledgement(current func() (RecoveryAccess, e
 	if !ok {
 		return "", ErrProjection
 	}
+	sameInputs := func() bool { return snapshot.sameInputs(r) }
 	a, err := current()
-	if err != nil {
+	if err != nil || !sameInputs() {
 		return "", ErrProjection
 	}
 	probe := appendProbe{proposed: a.Proposed}
-	_, _, err = snapshot.verify(a.IncidentAccess, &probe, func() bool {
+	_, _, err = snapshot.verify(a.IncidentAccess, &probe, sameInputs, func() bool {
 		last, err := current()
 		return err == nil && last == a
 	})
-	if err != nil || !snapshot.sameInputs(r) {
+	if err != nil {
 		return "", ErrProjection
 	}
 	return probe.state, nil
 }
 
-func (r IncidentReview) verify(a IncidentAccess, probe *appendProbe, unchanged func() bool) (responseProof, incident.AlertExplanation, error) {
+func (r IncidentReview) verify(a IncidentAccess, probe *appendProbe, sameInputs, unchanged func() bool) (responseProof, incident.AlertExplanation, error) {
 	key := r.Basis.Trust.Source.Authority.PublicKey
 	if a.Disclosure != RedactedOnly || bytes.Equal(key, r.Trust.Root) || bytes.Equal(key, r.Trust.Snapshot.Signer) ||
 		a.PlanSHA256 != r.Request.Trust.PlanSHA256 || a.IncidentSHA256 != r.Request.Trust.Expected.IncidentSHA256 {
@@ -187,9 +191,9 @@ func (r IncidentReview) verify(a IncidentAccess, probe *appendProbe, unchanged f
 			return false
 		}
 		alert = explanation
-		return unchanged()
+		return unchanged() && sameInputs()
 	}
-	proof, err := reviewProof(r.Directory, r.Reader, r.Selection, a.ReviewAccess, r.Request, r.Trust, r.Capsule, reviewChecks{probe: probe, replay: replay})
+	proof, err := reviewProof(r.Directory, r.Reader, r.Selection, a.ReviewAccess, r.Request, r.Trust, r.Capsule, reviewChecks{sameInputs: sameInputs, probe: probe, replay: replay})
 	if err != nil || proof.Complete {
 		return responseProof{}, incident.AlertExplanation{}, ErrProjection
 	}

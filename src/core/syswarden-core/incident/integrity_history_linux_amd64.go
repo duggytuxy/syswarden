@@ -1,0 +1,164 @@
+//go:build linux && amd64
+
+package incident
+
+import (
+	"bytes"
+	"reflect"
+	"slices"
+	"time"
+
+	"syswarden-core/capsule"
+	v5 "syswarden-core/contracts/v5"
+)
+
+// MaxIntegrityPoints bounds the number of independent proofs, private
+// snapshots and signed journal replays performed under one read lease.
+const MaxIntegrityPoints = 4
+
+// IntegrityHistoryGrant authorizes the ordered selections and the intervals
+// between them. A collection of single-page grants is insufficient.
+type IntegrityHistoryGrant struct {
+	AllowHistory bool                 `json:"-"`
+	Pages        []IntegrityPageGrant `json:"-"`
+}
+
+// IntegritySignals counts reported native monitor signals, never lost
+// events or a duration. Several signals can refer to the same interruption.
+type IntegritySignals struct {
+	Stale, Overflow, Invalidated, ScanOnly, Incomplete int `json:"-"`
+}
+
+func integritySignals(r v5.IntegrityReview) IntegritySignals {
+	return IntegritySignals{r.Stale, r.Overflow, r.Invalidated, r.ScanOnly, r.Incomplete}
+}
+
+// IntegrityHistory is private. Between[i] counts only signals strictly
+// between Reviews[i] and Reviews[i+1]. The reviews still carry the full
+// window totals. No comparison attests to the contents of a gap.
+type IntegrityHistory struct {
+	Reviews []v5.IntegrityReview `json:"-"`
+	Between []IntegritySignals   `json:"-"`
+	Until   int64                `json:"-"`
+}
+
+// ReviewIntegrityHistory requires two to four consecutive native comparisons
+// from one authenticated window. Keep the publication and input lease stable
+// and resolve all audience, key and revocation checks together on every call.
+func ReviewIntegrityHistory(points []IntegrityPoint, resolve func() (IntegrityHistoryGrant, error)) (IntegrityHistory, error) {
+	return compareIntegrity(points, resolve, true)
+}
+
+// A comparison must not silently change the expected sources, even when
+// both inventories have the same number of missing sources.
+func sameSources(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !validIdentifier(a[i]) || !validIdentifier(b[i]) {
+			return false
+		}
+	}
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(x, y)
+}
+
+func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryGrant, error), consecutive bool) (IntegrityHistory, error) {
+	if resolve == nil || len(points) < 2 || len(points) > MaxIntegrityPoints {
+		return IntegrityHistory{}, ErrIntegrityRead
+	}
+	saved := make([]IntegrityPoint, len(points))
+	for i, p := range points {
+		if len(p.Proof) == 0 || len(p.Proof) > capsule.MaxBytes {
+			return IntegrityHistory{}, ErrIntegrityRead
+		}
+		pub, trust, ok := p.Publication.pageSnapshot(p.Trust)
+		if !ok || i > 0 && !sameSources(saved[0].Publication.Plan.RequiredNativeSources, pub.Plan.RequiredNativeSources) {
+			return IntegrityHistory{}, ErrIntegrityRead
+		}
+		saved[i] = IntegrityPoint{Publication: pub, Proof: bytes.Clone(p.Proof), Trust: trust}
+	}
+
+	var grants []IntegrityPageGrant
+	var last time.Time
+	refresh := func() bool {
+		next, err := resolve()
+		if err != nil || !next.AllowHistory || len(next.Pages) != len(saved) || !reflect.DeepEqual(points, saved) {
+			return false
+		}
+		now := next.Pages[0].Permit.Now.UTC()
+		if now.Before(last) {
+			return false
+		}
+		for i, g := range next.Pages {
+			if !now.Equal(g.Permit.Now.UTC()) || !g.Permit.current(saved[i].Trust, DisplayPrivate) ||
+				now.Unix() >= g.ValidUntil || g.ProofSHA256 != proofSHA256(saved[i].Proof) {
+				return false
+			}
+			if grants != nil {
+				prior := grants[i]
+				prior.Permit.Now = g.Permit.Now
+				if g != prior {
+					return false
+				}
+			}
+			for _, earlier := range next.Pages[:i] {
+				if !compatiblePages(earlier, g) {
+					return false
+				}
+			}
+		}
+		grants, last = slices.Clone(next.Pages), now
+		return true
+	}
+
+	var out IntegrityHistory
+	for i, p := range saved {
+		var replay integrityReplay
+		result, err := p.Publication.page(p.Proof, func() (IntegrityPageGrant, error) {
+			if !refresh() {
+				return IntegrityPageGrant{}, ErrIntegrityRead
+			}
+			return grants[i], nil
+		}, p.Trust, &replay)
+		if err != nil {
+			return IntegrityHistory{}, ErrIntegrityRead
+		}
+		page, err := v5.DecodeIntegrityPage(result.Frame)
+		if err != nil {
+			return IntegrityHistory{}, ErrIntegrityRead
+		}
+		if i == 0 {
+			out.Until = page.Until
+		} else {
+			a, b := out.Reviews[i-1], page.Review
+			if a.IncidentSHA256 != b.IncidentSHA256 || a.Sequence >= b.Sequence || a.Files != b.Files ||
+				a.MissingSources != b.MissingSources || integritySignals(a) != integritySignals(b) {
+				return IntegrityHistory{}, ErrIntegrityRead
+			}
+			if consecutive {
+				if replay.previous != a.Sequence {
+					return IntegrityHistory{}, ErrIntegrityRead
+				}
+				out.Between = append(out.Between, replay.between)
+			}
+			out.Until = min(out.Until, page.Until)
+		}
+		out.Reviews = append(out.Reviews, page.Review)
+	}
+	if !refresh() || last.Unix() >= out.Until {
+		return IntegrityHistory{}, ErrIntegrityRead
+	}
+	return out, nil
+}
+
+func compatiblePages(a, b IntegrityPageGrant) bool {
+	x, y := a.Permit.Expected, b.Permit.Expected
+	return a.ScopeSHA256 == b.ScopeSHA256 &&
+		a.ProofSHA256 != b.ProofSHA256 && x.SelectionSHA256 != y.SelectionSHA256 &&
+		x.Identity == y.Identity && x.JournalSHA256 == y.JournalSHA256 &&
+		x.BaselineSHA256 == y.BaselineSHA256 && x.EventSHA256 != y.EventSHA256
+}

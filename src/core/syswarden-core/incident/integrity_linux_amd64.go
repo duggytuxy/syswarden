@@ -110,12 +110,12 @@ func ReviewPublishedIntegrity(directory *os.File, name string, access IntegrityA
 	if err != nil {
 		return nil, err
 	}
-	return v5.EncodeIntegrityReview(*review)
+	return v5.EncodeIntegrityReview(review.IntegrityReview)
 }
 
 // A capsule and a private review use the same validated projection and the
 // same publication. Never reopen the journal to obtain a separate receipt.
-func readIntegrityPublication(directory *os.File, name string, access IntegrityAccess, plan IntegrityPlan, evidence IntegrityEvidence) (*v5.IntegrityReview, string, error) {
+func readIntegrityPublication(directory *os.File, name string, access IntegrityAccess, plan IntegrityPlan, evidence IntegrityEvidence) (*integrityReplay, string, error) {
 	if !access.Authorized || access.Now.UTC().Year() < 1970 || access.ValidUntil.UTC().Year() > 9999 || !access.Now.Before(access.ValidUntil) ||
 		access.ValidUntil.Sub(access.Now) > v5.MaxSnapshotLifetime || !validDigest(access.SelectionSHA256) {
 		return nil, "", ErrIntegrityRead
@@ -148,7 +148,15 @@ func readIntegrityPublication(directory *os.File, name string, access IntegrityA
 	return review, receipt, nil
 }
 
-func (in Input) integrityFrame(event v5.IncidentRecordReference, selection string, evidence IntegrityEvidence) (*v5.IntegrityReview, error) {
+// Only a separately authorized history may disclose the signals since the
+// preceding native comparison. Ordinary reviews retain whole-window totals.
+type integrityReplay struct {
+	v5.IntegrityReview
+	previous uint64
+	between  IntegritySignals
+}
+
+func (in Input) integrityFrame(event v5.IncidentRecordReference, selection string, evidence IntegrityEvidence) (*integrityReplay, error) {
 	expected, missing, err := in.plan()
 	if err != nil {
 		return nil, err
@@ -172,12 +180,19 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 	if !summarizeLinks(&review, group.Links, event) {
 		return nil, ErrUnboundClaim
 	}
+	var replay integrityReplay
+	var interval v5.IntegrityReview
 	var selected *journalEntry
 	var cursor v5.JournalCursor
 	for i := range entries {
 		e := &entries[i]
 		if e.Ref != event && (e.Format != "native" || e.SourceID.Value != "syswarden.integrity") {
 			continue
+		}
+		// Native integrity event IDs bind the pre-append cursor. An exact
+		// duplicate cannot also be authentic at a different position.
+		if e.repeated {
+			return nil, ErrIntegrityRead
 		}
 		seq, err := strconv.ParseUint(e.Sequence, 10, 64)
 		if err != nil {
@@ -194,6 +209,14 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 			return nil, ErrIntegrityRead
 		}
 		countSignal(&review, code)
+		if selected == nil {
+			if e.Code.Value == "fim_match" || e.Code.Value == "fim_drift" {
+				replay.previous = seq
+				interval = v5.IntegrityReview{}
+			} else {
+				countSignal(&interval, code)
+			}
+		}
 	}
 	if selected == nil {
 		return nil, ErrUnboundClaim
@@ -218,7 +241,8 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 			review.Metadata++
 		}
 	}
-	return &review, nil
+	replay.IntegrityReview, replay.between = review, integritySignals(interval)
+	return &replay, nil
 }
 
 // A claim must explicitly name the selected comparison. Report all declared

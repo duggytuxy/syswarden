@@ -91,8 +91,11 @@ func ReviewEvidence(directory *os.File, reader *peerread.Reader, selection Selec
 	if !ok {
 		return nil, ErrProjection
 	}
-	p, err := reviewProof(directory, reader, selection, access, q, keys, data, reviewChecks{})
-	if err != nil || !bytes.Equal(raw, data) || !reflect.DeepEqual(request, q) || !reflect.DeepEqual(trust, keys) {
+	sameInputs := func() bool {
+		return bytes.Equal(raw, data) && reflect.DeepEqual(request, q) && reflect.DeepEqual(trust, keys)
+	}
+	p, err := reviewProof(directory, reader, selection, access, q, keys, data, reviewChecks{sameInputs: sameInputs})
+	if err != nil {
 		return nil, ErrProjection
 	}
 	return json.Marshal(p)
@@ -101,19 +104,20 @@ func ReviewEvidence(directory *os.File, reader *peerread.Reader, selection Selec
 // Both checks run inside the same pair of peer authorization checks. Only
 // incident recovery may inspect an append beyond the protected head.
 type reviewChecks struct {
-	probe  *appendProbe
-	replay func(Receipt) bool
+	sameInputs func() bool
+	probe      *appendProbe
+	replay     func(Receipt) bool
 }
 
 func reviewProof(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte, checks reviewChecks) (responseProof, error) {
-	if reader == nil || len(raw) == 0 || len(raw) > capsule.MaxBytes {
+	if reader == nil || checks.sameInputs == nil || len(raw) == 0 || len(raw) > capsule.MaxBytes {
 		return responseProof{}, ErrProjection
 	}
 	window := func() (time.Time, time.Time, error) {
 		return reader.ReviewWindow(selection.Peer, access.ScopeSHA256, access.PeerRevision)
 	}
 	start, _, err := window()
-	if err != nil || !access.permits(start.Unix()) || fingerprint(raw) != access.CapsuleSHA256 {
+	if err != nil || !checks.sameInputs() || !access.permits(start.Unix()) || fingerprint(raw) != access.CapsuleSHA256 {
 		return responseProof{}, ErrProjection
 	}
 	entry, ok := selection.Peer.Entry()
@@ -137,9 +141,9 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 	// Disk and signature checks may outlive the reader's original grant.
 	end, limit, err := window()
 	until := min(access.ValidUntil, limit.Unix(), trust.Snapshot.NotAfter, trust.Snapshot.FreshUntil)
-	// Recheck the independently pinned capsule. Each public entry point
-	// also compares its frozen inputs with the original borrowed buffers.
-	if err != nil || end.Before(start) || end.Unix() >= until || fingerprint(raw) != access.CapsuleSHA256 {
+	// Check after both peer lookups. A change at the first lookup must
+	// stop the review before a later callback can restore the old bytes.
+	if err != nil || !checks.sameInputs() || end.Before(start) || end.Unix() >= until || fingerprint(raw) != access.CapsuleSHA256 {
 		return responseProof{}, ErrProjection
 	}
 	return projectProof(access, receipt, report, end.Unix(), until), nil

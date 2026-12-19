@@ -50,7 +50,7 @@ type Engine struct {
 	ahoCount             int
 	defaultThreshold     int
 	defaultWindow        int
-	tracker              sync.Map
+	tracker              map[trackingKey]eventWindow
 	trackerMu            sync.Mutex
 	ingressMu            sync.Mutex
 	ingressPending       map[[sha256.Size]byte]*ingressPair
@@ -1073,7 +1073,28 @@ func extractTopLevelJSONRequestTarget(logLine string) (string, bool) {
 	return candidate, hasCandidate
 }
 
-// EvaluateThreshold returns true if the IP has reached the limit and should be banned
+type trackingKey struct {
+	source, rule string
+}
+
+type eventWindow struct {
+	seconds int64
+	events  []int64
+}
+
+// The left boundary is inclusive for both admission and cleanup.
+func (w *eventWindow) trim(now int64) {
+	start := now - w.seconds
+	valid := w.events[:0]
+	for _, event := range w.events {
+		if event >= start {
+			valid = append(valid, event)
+		}
+	}
+	w.events = valid
+}
+
+// EvaluateThreshold returns true once the source reaches the rule limit.
 func (e *Engine) EvaluateThreshold(ip string, ruleID string, customThreshold, customWindow int) bool {
 	threshold := customThreshold
 	window := customWindow
@@ -1088,62 +1109,51 @@ func (e *Engine) EvaluateThreshold(ip string, ruleID string, customThreshold, cu
 		return true // Instant ban if threshold is 1 or less
 	}
 
-	key := ip + ":" + ruleID
-	now := time.Now().Unix()
+	key := trackingKey{source: ip, rule: ruleID}
 	e.trackerMu.Lock()
 	defer e.trackerMu.Unlock()
-
-	var timestamps []int64
-	if val, ok := e.tracker.Load(key); ok {
-		timestamps = val.([]int64)
-	}
-
-	// Filter valid timestamps within window
-	var valid []int64
-	windowStart := now - int64(window)
-	for _, t := range timestamps {
-		if t >= windowStart {
-			valid = append(valid, t)
-		}
-	}
-
-	valid = append(valid, now)
-
-	if len(valid) >= threshold {
-		e.tracker.Delete(key)
+	now := time.Now().Unix()
+	state := e.tracker[key]
+	state.seconds = int64(window)
+	state.trim(now)
+	if len(state.events) >= threshold-1 {
+		delete(e.tracker, key)
 		return true
 	}
 
-	e.tracker.Store(key, valid)
+	if e.tracker == nil {
+		e.tracker = make(map[trackingKey]eventWindow)
+	}
+	state.events = append(state.events, now)
+	e.tracker[key] = state
 	return false
 }
 
-func (e *Engine) GarbageCollector() {
-	ticker := time.NewTicker(60 * time.Second)
-	defer ticker.Stop()
+// A fixed cleanup horizon can discard valid long-window observations or
+// keep expired short-window observations for an unnecessarily long time.
+func (e *Engine) collectThresholds() {
+	e.trackerMu.Lock()
+	defer e.trackerMu.Unlock()
+	now := time.Now().Unix()
+	for key, state := range e.tracker {
+		state.trim(now)
+		if len(state.events) == 0 {
+			delete(e.tracker, key)
+		} else {
+			e.tracker[key] = state
+		}
+	}
+	// Release the high-water allocation after a burst of distinct sources.
+	if len(e.tracker) == 0 {
+		e.tracker = nil
+	}
+}
 
+func (e *Engine) GarbageCollector() {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
 	for range ticker.C {
-		now := time.Now().Unix()
-		e.trackerMu.Lock()
-		e.tracker.Range(func(key, value interface{}) bool {
-			timestamps := value.([]int64)
-			var valid []int64
-			// Get window safely from default, exact GC for specific custom windows is complex so we do a general cleanup
-			// Using 1 hour as max TTL for cleanup to ensure memory safety
-			windowStart := now - 3600
-			for _, t := range timestamps {
-				if t >= windowStart {
-					valid = append(valid, t)
-				}
-			}
-			if len(valid) == 0 {
-				e.tracker.Delete(key)
-			} else {
-				e.tracker.Store(key, valid)
-			}
-			return true
-		})
-		e.trackerMu.Unlock()
+		e.collectThresholds()
 	}
 }
 

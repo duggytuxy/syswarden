@@ -209,6 +209,47 @@ func TestFirstInstallPreviewAndExactApproval(t *testing.T) {
 	}
 }
 
+func TestFirstInstallRejectsStalePreview(t *testing.T) {
+	for _, change := range []string{"expired", "guard", "existing agent", "directory", "intent", "outcome", "prerequisite", "canceled"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFirstInstall(t, "deb")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			copyArchive := f.engine.copy
+			f.engine.copy = func(dir *os.File, a artifact, uid uint32) (*os.File, error) {
+				file, err := copyArchive(dir, a, uid)
+				switch change {
+				case "expired":
+					f.clock = f.clock.Add(9 * time.Minute)
+				case "guard":
+					f.guardErr = os.ErrPermission
+				case "existing agent":
+					f.host.Version, f.host.ConfigPresent = nativeVersion, true
+				case "directory":
+					f.activeDir = t.TempDir()
+				case "intent", "outcome":
+					name := intentName
+					if change == "outcome" {
+						name = outcomeName
+					}
+					if err := fixtureRoot(t, f.dir).WriteFile(name, []byte("other request"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				case "prerequisite":
+					f.pristineErr = os.ErrExist
+				case "canceled":
+					cancel()
+				}
+				return file, err
+			}
+			text, err := f.attempt(ctx, "")
+			if err == nil || f.file == nil || len(f.calls) != 0 || strings.Contains(text, "--approve-plan") || strings.Contains(text, f.token) {
+				t.Fatal("stale preview issued a plan or reached native execution")
+			}
+		})
+	}
+}
+
 func TestFirstInstallRejectsStaleApproval(t *testing.T) {
 	for _, change := range []string{"policy", "host", "absence", "expired", "case", "suffix", "platform"} {
 		t.Run(change, func(t *testing.T) {
@@ -431,10 +472,15 @@ func TestFirstInstallRecordsFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dir.Close() })
-	if recorded(dir, intentName) || retain(dir, intentName, []byte("original")) != nil || !recorded(dir, intentName) {
+	if recorded(dir, intentName) {
+		t.Fatal("unexpected intent")
+	}
+	original, err := retain(dir, intentName, []byte("original"))
+	if err != nil || !recorded(dir, intentName) {
 		t.Fatal("intent creation or observation failed")
 	}
-	if err := retain(dir, intentName, []byte("replacement")); !errors.Is(err, errPending) {
+	defer func() { _ = original.file.Close() }()
+	if _, err := retain(dir, intentName, []byte("replacement")); !errors.Is(err, errPending) {
 		t.Fatal("existing intent accepted for overwrite")
 	}
 	raw, err := fixtureRoot(t, root).ReadFile(intentName)
@@ -445,7 +491,7 @@ func TestFirstInstallRecordsFailClosed(t *testing.T) {
 	if err := os.Symlink(missing, filepath.Join(root, outcomeName)); err != nil {
 		t.Fatal(err)
 	}
-	if !recorded(dir, outcomeName) || !errors.Is(retain(dir, outcomeName, raw), errPending) {
+	if _, err := retain(dir, outcomeName, raw); !recorded(dir, outcomeName) || !errors.Is(err, errPending) {
 		t.Fatal("dangling link accepted as absent")
 	}
 	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
@@ -454,7 +500,7 @@ func TestFirstInstallRecordsFailClosed(t *testing.T) {
 	if err := dir.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !recorded(dir, "unknown") || !errors.Is(retain(dir, intentName, raw), errPending) {
+	if _, err := retain(dir, intentName, raw); !recorded(dir, "unknown") || !errors.Is(err, errPending) {
 		t.Fatal("inaccessible directory accepted as empty")
 	}
 }

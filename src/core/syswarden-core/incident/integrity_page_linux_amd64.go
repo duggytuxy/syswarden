@@ -73,6 +73,10 @@ func (p IntegrityPublication) pageSnapshot(t capsule.Trust) (IntegrityPublicatio
 // Page verifies a fresh display grant and the signed proof before reading
 // the journal. Only the exact approved historical review can be disclosed.
 func (p IntegrityPublication) Page(data []byte, resolve IntegrityPageResolver, t capsule.Trust) (IntegrityPageResult, error) {
+	return p.page(data, resolve, t, nil)
+}
+
+func (p IntegrityPublication) page(data []byte, resolve IntegrityPageResolver, t capsule.Trust, replay *integrityReplay) (IntegrityPageResult, error) {
 	if resolve == nil || len(data) == 0 || len(data) > capsule.MaxBytes {
 		return IntegrityPageResult{}, ErrIntegrityRead
 	}
@@ -106,7 +110,7 @@ func (p IntegrityPublication) Page(data []byte, resolve IntegrityPageResolver, t
 	until := min(at+v5.MaxIntegrityPageSeconds, grant.ValidUntil, expected.ValidUntil, trust.Snapshot.NotAfter, trust.Snapshot.FreshUntil)
 	frame, err := v5.EncodeIntegrityPage(v5.IntegrityPage{
 		Schema: v5.IntegrityPageSchema, Scope: grant.ScopeSHA256, Selection: expected.SelectionSHA256,
-		Revision: expected.Revision, At: at, Until: until, Review: *projection.review,
+		Revision: expected.Revision, At: at, Until: until, Review: projection.review.IntegrityReview,
 	})
 	if err != nil {
 		return IntegrityPageResult{}, ErrIntegrityRead
@@ -115,6 +119,9 @@ func (p IntegrityPublication) Page(data []byte, resolve IntegrityPageResolver, t
 	final, err := grant.Permit.refresh(current, trust)
 	if err != nil || final.Now.Unix() >= until {
 		return IntegrityPageResult{}, ErrIntegrityRead
+	}
+	if replay != nil {
+		*replay = *projection.review
 	}
 	return IntegrityPageResult{Frame: frame, Digest: digest}, nil
 }

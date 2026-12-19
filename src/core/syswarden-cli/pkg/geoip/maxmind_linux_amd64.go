@@ -241,3 +241,28 @@ func PreviewMaxMindCountryPolicy(g MaxMindCountryGeneration, policy MaxMindCount
 	result.PolicySHA256 = [sha256.Size]byte(h.Sum(nil))
 	return result, nil
 }
+
+// Revalidate recomputes both directions from the independently pinned inputs.
+// Supply the original review time and the current time in UTC Unix seconds.
+// A digest copied from a preview cannot attest its mutable slices or counters.
+func (p MaxMindCountryPreview) Revalidate(g MaxMindCountryGeneration, policy MaxMindCountryPolicy, reviewedAt, now int64) (MaxMindCountryPreview, error) {
+	var empty MaxMindCountryPreview
+	if reviewedAt < g.BuildEpoch || reviewedAt > now {
+		return empty, errors.New("invalid MaxMind review time")
+	}
+	fresh, err := PreviewMaxMindCountryPolicy(g, policy, now)
+	if err != nil {
+		return empty, err
+	}
+	if p.Edition != fresh.Edition || p.BuildEpoch != fresh.BuildEpoch || p.AgeSeconds != reviewedAt-fresh.BuildEpoch ||
+		p.DatabaseSHA256 != fresh.DatabaseSHA256 || p.GenerationSHA256 != fresh.GenerationSHA256 || p.PolicySHA256 != fresh.PolicySHA256 ||
+		p.UnlocatedIPv4 != fresh.UnlocatedIPv4 || p.UnlocatedIPv6 != fresh.UnlocatedIPv6 ||
+		!p.Allow.equal(fresh.Allow) || !p.Block.equal(fresh.Block) {
+		return empty, errors.New("MaxMind country preview changed since review")
+	}
+	return fresh, nil
+}
+
+func (s MaxMindCountrySet) equal(other MaxMindCountrySet) bool {
+	return slices.Equal(s.Countries, other.Countries) && slices.Equal(s.IPv4, other.IPv4) && slices.Equal(s.IPv6, other.IPv6)
+}

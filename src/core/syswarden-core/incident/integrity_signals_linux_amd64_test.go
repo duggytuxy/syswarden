@@ -113,6 +113,31 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 		}
 	}
 	checkIntegrityPair(t, pair)
+	t.Run("consecutive history", func(t *testing.T) {
+		f.evidence = IntegrityEvidence{Approval: approved, Files: first.PrivateFiles()}
+		before := f.selectReviewEvent(t, entries[1].Ref, entries[3].Ref)
+		checkIntegrityHistory(t, newProofExample(t, before), pair[0], pair[1])
+
+		// Both changed and original inventories have one missing source.
+		// Sign the changed plan independently to rule out a bad proof.
+		before.plan.RequiredNativeSources[1] = "different.fixture"
+		before.access.SelectionSHA256, err = before.plan.SelectionSHA256()
+		must(err)
+		changed := newProofExample(t, before)
+		var points [2]IntegrityPoint
+		grant := IntegrityPairGrant{AllowComparison: true}
+		for i, example := range []proofExample{changed, pair[0]} {
+			points[i] = IntegrityPoint{Publication: example.publication, Proof: example.wire, Trust: example.trust}
+			grant.Pages[i] = example.pageGrant()
+			grant.Pages[i].Permit.Now = changed.grant.Now
+			_, err := example.publication.Page(example.wire, grant.Pages[i].resolve, example.trust)
+			must(err)
+		}
+		got, err := CompareIntegrityPoints(points, func() (IntegrityPairGrant, error) { return grant, nil })
+		if err != ErrIntegrityRead || got != (IntegrityPair{}) {
+			t.Fatal("equal counts concealed a different source inventory")
+		}
+	})
 }
 
 func TestPublishedIntegrityReviewRequiresBoundSignals(t *testing.T) {
@@ -135,6 +160,21 @@ func TestPublishedIntegrityReviewRequiresBoundSignals(t *testing.T) {
 	signal, err := v5.DecodeEvent(entries[4].payload)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, index := range []int{1, 2, 3} {
+		t.Run("repeated "+entries[index].Code.Value, func(t *testing.T) {
+			signed := replayWithPayloads(t, 1, entries[0].payload, entries[1].payload, entries[2].payload, entries[3].payload, entries[index].payload)
+			f := source
+			f.plan.Trust.ExpectedNext = signed.Expected
+			f.evidence.Files = approved.Files
+			f = f.selectReviewEvent(t, entries[1].Ref, entries[3].Ref)
+			in := f.plan.input()
+			in.Segment, in.Claims = signed, f.evidence.Claims
+			got, err := in.integrityFrame(f.plan.Event, f.access.SelectionSHA256, f.evidence)
+			if got != nil || err != ErrIntegrityRead {
+				t.Fatal("an integrity event was accepted twice at different positions", err)
+			}
+		})
 	}
 	// Finish the window with the restart signal. Sign each variant again
 	// so the checkpoint and earlier comparison remain independently valid.
