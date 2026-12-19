@@ -1,5 +1,9 @@
 # Review historical alerts across a fleet
 
+For a [layer and severity summary](FLEET_ALERT_SUMMARY.md#summarize-the-visible-alerts),
+press *o* or pass the optional summary flag to the source reader. The
+summary counts each visible receipt and leaves peer coverage unchanged.
+
 A sensor can send several observations while a collector is unreachable.
 A file of alerts alone cannot tell an operator whether protection is working.
 This development reader for Linux AMD64 keeps the available observations,

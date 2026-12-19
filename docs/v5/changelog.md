@@ -4,6 +4,19 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [filtered layer counts and historical comparisons](FLEET_ALERT_SUMMARY.md)
+  for #225, #226, #227, #228, #229, #231, #233, #234, #255 and #315.
+- Corrected two CMS prefix collisions and added dual-stack
+  [benign controls](SIGNATURE_INVENTORY.md#benign-controls) for #242.
+- Added offline development reviews for [country data](COUNTRY_PROVIDER_REVIEW.md)
+  (#453), [SSH key exchange](SSH_HYBRID_REVIEW.md) (#454) and
+  [conditional acquisition](FEED_ACQUISITION.md) (#455). All remain inactive.
+- Accept consistent display names from the installed SSH parser for
+  effective configuration comparison (#454). Keep values and repeated
+  directives intact.
+- Recheck [Wazuh installation records](WAZUH_AGENT.md#inspect-the-outcome)
+  after the last callback for #541. Enrollment remains separate.
+
 - Added [offline RPM migration checks](RPM_MIGRATION_REVIEW.md) for the
   published full v4.10.4 package and a proposed v5 candidate. The comparison
   follows two reviewed maintenance windows, verifies the cold return

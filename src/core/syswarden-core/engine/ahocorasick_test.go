@@ -1247,8 +1247,9 @@ func TestProductionCatalogMatchCarriesAttestedRiskPolicy_SW_KPI_001(t *testing.T
 	if match.Threshold != 1 || match.Window != 0 || match.CatalogVersion != "sw-signatures-v1" || match.RiskModelVersion != "sw-risk-v1" || len(match.CatalogDigest) != 64 {
 		t.Fatalf("production catalog attestation = %#v", match)
 	}
-	if engine.RuleCount() != 194 {
-		t.Fatalf("compiled pattern count = %d, want 194", engine.RuleCount())
+	// Two CMS expressions retain all five alternatives with directory boundaries.
+	if engine.RuleCount() != 191 {
+		t.Fatalf("compiled pattern count = %d, want 191", engine.RuleCount())
 	}
 }
 

@@ -1,0 +1,245 @@
+package geoip
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func syntheticMaxMind(t testing.TB, edition string) (MaxMindCountryGeneration, MaxMindCountryPolicy) {
+	t.Helper()
+	prefix := netip.MustParsePrefix
+	g := MaxMindCountryGeneration{
+		DatabaseType:   edition,
+		BuildEpoch:     1_800_000_000,
+		DatabaseSHA256: sha256.Sum256([]byte("synthetic country source")),
+		Networks: []MaxMindCountryNetwork{
+			{Network: prefix("2400:2::/32"), Country: "FR", RegisteredCountry: "DE"},
+			{Network: prefix("1.2.0.0/16"), Country: "DE", RepresentedCountry: "FR"},
+			{Network: prefix("1.4.0.0/16"), RegisteredCountry: "FR", RepresentedCountry: "DE"},
+			{Network: prefix("2400:1::/32"), Country: "DE", RepresentedCountry: "FR"},
+			{Network: prefix("1.3.0.0/16"), Country: "FR", RegisteredCountry: "DE"},
+			{Network: prefix("2400:3::/32"), RegisteredCountry: "DE", RepresentedCountry: "FR"},
+			{Network: prefix("1.1.0.0/16"), Country: "FR"},
+			{Network: prefix("1.5.0.0/16"), Country: "IT"},
+		},
+	}
+	pin, err := g.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g, MaxMindCountryPolicy{
+		Edition:          edition,
+		GenerationSHA256: pin,
+		MaxAgeSeconds:    3600,
+		AllowCountries:   " FR,fr ",
+		BlockCountries:   "de",
+	}
+}
+
+func TestMaxMindCountryPreview(t *testing.T) {
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			g, policy := syntheticMaxMind(t, edition)
+			input := slices.Clone(g.Networks)
+			now := g.BuildEpoch + policy.MaxAgeSeconds - 1
+			got, err := PreviewMaxMindCountryPolicy(g, policy, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(input, g.Networks) {
+				t.Fatal("preview modified caller-owned networks")
+			}
+			allow := MaxMindCountrySet{
+				Countries: []string{"fr"},
+				IPv4:      []string{"1.1.0.0/16", "1.3.0.0/16"},
+				IPv6:      []string{"2400:2::/32"},
+			}
+			block := MaxMindCountrySet{
+				Countries: []string{"de"},
+				IPv4:      []string{"1.2.0.0/16"},
+				IPv6:      []string{"2400:1::/32"},
+			}
+			if !reflect.DeepEqual(got.Allow, allow) || !reflect.DeepEqual(got.Block, block) ||
+				got.UnlocatedIPv4 != 1 || got.UnlocatedIPv6 != 1 {
+				t.Fatalf("incorrect located-country policy: %+v", got)
+			}
+			if got.Edition != edition || got.BuildEpoch != g.BuildEpoch || got.AgeSeconds != 3599 ||
+				got.DatabaseSHA256 != g.DatabaseSHA256 || got.GenerationSHA256 != policy.GenerationSHA256 {
+				t.Fatal("inconsistent generation metadata")
+			}
+
+			slices.Reverse(g.Networks)
+			policy.AllowCountries = "fr"
+			reversed, err := PreviewMaxMindCountryPolicy(g, policy, now)
+			if err != nil || !reflect.DeepEqual(got, reversed) {
+				t.Fatalf("preview depends on order or country list spelling: %v", err)
+			}
+			reversed.Allow.IPv4[0] = ""
+			reversed.Block.Countries[0] = ""
+			if !reflect.DeepEqual(got.Allow, allow) || !reflect.DeepEqual(got.Block, block) {
+				t.Fatal("preview results share mutable state")
+			}
+			policy.AllowCountries, policy.BlockCountries = policy.BlockCountries, policy.AllowCountries
+			swapped, err := PreviewMaxMindCountryPolicy(g, policy, now)
+			if err != nil || !reflect.DeepEqual(swapped.Allow, block) || !reflect.DeepEqual(swapped.Block, allow) ||
+				swapped.GenerationSHA256 != got.GenerationSHA256 || swapped.PolicySHA256 == got.PolicySHA256 {
+				t.Fatalf("policy digest failed to distinguish allow from block: %v", err)
+			}
+		})
+	}
+	if SnapshotID() != wantSnapshotID {
+		t.Fatal("offline review changed the embedded provider identity")
+	}
+}
+
+func TestMaxMindCountrySingleDirection(t *testing.T) {
+	g, policy := syntheticMaxMind(t, "GeoLite2-Country")
+	policy.AllowCountries, policy.BlockCountries = "fr DE", ""
+	allowed, err := PreviewMaxMindCountryPolicy(g, policy, g.BuildEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.AllowCountries, policy.BlockCountries = "", "DE,FR"
+	blocked, err := PreviewMaxMindCountryPolicy(g, policy, g.BuildEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(allowed.Allow, blocked.Block) || !reflect.DeepEqual(allowed.Block, blocked.Allow) ||
+		len(allowed.Block.IPv4)+len(allowed.Block.IPv6) != 0 ||
+		!slices.Equal(allowed.Allow.Countries, []string{"de", "fr"}) {
+		t.Fatal("single-direction preview mixed the selected countries")
+	}
+	assertSelectionFamily(t, allowed.Allow.IPv4, true)
+	assertSelectionFamily(t, allowed.Allow.IPv6, false)
+}
+
+func rejectMaxMind(t *testing.T, g MaxMindCountryGeneration, p MaxMindCountryPolicy, now int64) {
+	t.Helper()
+	got, err := PreviewMaxMindCountryPolicy(g, p, now)
+	if err == nil || !reflect.DeepEqual(got, MaxMindCountryPreview{}) {
+		t.Fatalf("expected rejection without partial policy, got %+v and %v", got, err)
+	}
+	if strings.Contains(err.Error(), "sensitive") {
+		t.Fatal("diagnostic echoed invalid input")
+	}
+}
+
+func TestMaxMindCountryPolicyFailures(t *testing.T) {
+	g, policy := syntheticMaxMind(t, "GeoLite2-Country")
+	rejectMaxMind(t, g, policy, g.BuildEpoch-1)
+	rejectMaxMind(t, g, policy, g.BuildEpoch+policy.MaxAgeSeconds)
+	for name, change := range map[string]func(*MaxMindCountryPolicy){
+		"wrong edition":      func(p *MaxMindCountryPolicy) { p.Edition = "GeoIP2-Country" },
+		"no digest":          func(p *MaxMindCountryPolicy) { p.GenerationSHA256 = [sha256.Size]byte{} },
+		"no deadline":        func(p *MaxMindCountryPolicy) { p.MaxAgeSeconds = 0 },
+		"excessive deadline": func(p *MaxMindCountryPolicy) { p.MaxAgeSeconds = maxMindReviewAgeSeconds + 1 },
+		"empty":              func(p *MaxMindCountryPolicy) { p.AllowCountries, p.BlockCountries = "", "" },
+		"empty direction":    func(p *MaxMindCountryPolicy) { p.AllowCountries = " , " },
+		"ambiguous":          func(p *MaxMindCountryPolicy) { p.BlockCountries = "FR,DE" },
+		"unknown":            func(p *MaxMindCountryPolicy) { p.AllowCountries = "zz" },
+		"invalid":            func(p *MaxMindCountryPolicy) { p.BlockCountries = "sensitive" },
+		"oversized":          func(p *MaxMindCountryPolicy) { p.AllowCountries = strings.Repeat("fr,", 342) },
+		"absent country":     func(p *MaxMindCountryPolicy) { p.BlockCountries = "de,gb" },
+		"one missing family": func(p *MaxMindCountryPolicy) { p.AllowCountries = "fr,it" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := policy
+			change(&p)
+			rejectMaxMind(t, g, p, g.BuildEpoch)
+		})
+	}
+}
+
+func TestMaxMindCountryRejectsInvalidProjection(t *testing.T) {
+	for name, change := range map[string]func(*MaxMindCountryGeneration){
+		"wrong type":       func(g *MaxMindCountryGeneration) { g.DatabaseType = "GeoIP2-City" },
+		"no time":          func(g *MaxMindCountryGeneration) { g.BuildEpoch = 0 },
+		"no source":        func(g *MaxMindCountryGeneration) { g.DatabaseSHA256 = [sha256.Size]byte{} },
+		"empty":            func(g *MaxMindCountryGeneration) { g.Networks = nil },
+		"unknown code":     func(g *MaxMindCountryGeneration) { g.Networks[7].Country = "ZZ" },
+		"invalid code":     func(g *MaxMindCountryGeneration) { g.Networks[0].Country = "fr" },
+		"invalid metadata": func(g *MaxMindCountryGeneration) { g.Networks[0].RegisteredCountry = "sensitive" },
+		"invalid prefix":   func(g *MaxMindCountryGeneration) { g.Networks[1].Network = netip.Prefix{} },
+		"duplicate":        func(g *MaxMindCountryGeneration) { g.Networks[0] = g.Networks[1] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, p := syntheticMaxMind(t, "GeoLite2-Country")
+			change(&g)
+			p.Edition = g.DatabaseType
+			if _, err := g.Digest(); err == nil {
+				t.Fatal("invalid projection obtained a generation digest")
+			}
+			rejectMaxMind(t, g, p, g.BuildEpoch)
+		})
+	}
+	for _, prefix := range []string{
+		"0.0.0.0/0", "::/0", "::ffff:1.2.0.0/112", "64:ff9b::/96", "2002::/16", "4000::/2",
+		"10.0.0.0/8", "192.175.48.0/20", "2001:db8::/32", "1.3.0.1/16",
+		"1.2.1.0/24", "1.4.1.0/24", "2400::/28",
+	} {
+		t.Run(prefix, func(t *testing.T) {
+			g, p := syntheticMaxMind(t, "GeoIP2-Country")
+			g.Networks[7].Network = netip.MustParsePrefix(prefix)
+			if _, err := g.Digest(); err == nil {
+				t.Fatal("unsafe or overlapping unselected network accepted")
+			}
+			rejectMaxMind(t, g, p, g.BuildEpoch)
+		})
+	}
+}
+
+func TestMaxMindCountryPinCoversWholeGeneration(t *testing.T) {
+	for name, change := range map[string]func(*MaxMindCountryGeneration){
+		"source":      func(g *MaxMindCountryGeneration) { g.DatabaseSHA256[0] ^= 1 },
+		"build":       func(g *MaxMindCountryGeneration) { g.BuildEpoch++ },
+		"edition":     func(g *MaxMindCountryGeneration) { g.DatabaseType = "GeoIP2-Country" },
+		"network":     func(g *MaxMindCountryGeneration) { g.Networks[7].Network = netip.MustParsePrefix("1.6.0.0/16") },
+		"located":     func(g *MaxMindCountryGeneration) { g.Networks[7].Country = "GB" },
+		"registered":  func(g *MaxMindCountryGeneration) { g.Networks[2].RegisteredCountry = "GB" },
+		"represented": func(g *MaxMindCountryGeneration) { g.Networks[2].RepresentedCountry = "GB" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, p := syntheticMaxMind(t, "GeoLite2-Country")
+			change(&g)
+			p.Edition = g.DatabaseType
+			digest, err := g.Digest()
+			if err != nil || digest == p.GenerationSHA256 {
+				t.Fatalf("generation identity did not change: %v", err)
+			}
+			rejectMaxMind(t, g, p, g.BuildEpoch)
+		})
+	}
+}
+
+func BenchmarkMaxMindCountryPreview(b *testing.B) {
+	for _, count := range []int{1024, 32768} {
+		b.Run(fmt.Sprintf("%d-per-family", count), func(b *testing.B) {
+			g, p := syntheticMaxMind(b, "GeoLite2-Country")
+			g.Networks = make([]MaxMindCountryNetwork, 0, 2*count)
+			for i := range count {
+				country := []string{"DE", "FR"}[i%2]
+				v4 := netip.AddrFrom4([4]byte{1, 0, byte(i >> 8), byte(i)})
+				v6 := netip.AddrFrom16([16]byte{0x24, 0, byte(i >> 8), byte(i)})
+				g.Networks = append(g.Networks,
+					MaxMindCountryNetwork{Network: netip.PrefixFrom(v4, 32), Country: country},
+					MaxMindCountryNetwork{Network: netip.PrefixFrom(v6, 32), Country: country})
+			}
+			var err error
+			p.GenerationSHA256, err = g.Digest()
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := PreviewMaxMindCountryPolicy(g, p, g.BuildEpoch); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

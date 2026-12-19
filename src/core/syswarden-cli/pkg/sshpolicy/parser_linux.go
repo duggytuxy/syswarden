@@ -144,6 +144,11 @@ func parseEffective(output []byte) (sshEffective, error) {
 	if len(output) == 0 || len(output) > MaxBytes || bytes.IndexByte(output, 0) >= 0 {
 		return nil, ErrInventoryBounds
 	}
+	// Older sshd versions print lower-case names. Newer builds can print
+	// the documented spelling. Accept that form only as a complete dump,
+	// with one consistent spelling for each key. Never fold values.
+	displayNames := bytes.HasPrefix(output, []byte("Port ")) && bytes.HasSuffix(output, []byte("\n"))
+	spellings := make(map[string]string)
 	result := make(sshEffective)
 	for _, line := range strings.Split(string(output), "\n") {
 		if len(line) > MaxLineBytes {
@@ -156,12 +161,31 @@ func parseEffective(output []byte) (sshEffective, error) {
 		if !ok || key == "" {
 			return nil, fmt.Errorf("malformed SSH effective directive")
 		}
+		if displayNames && (key[0] < 'A' || key[0] > 'Z') {
+			return nil, fmt.Errorf("mixed SSH effective directive formats")
+		}
 		for index, character := range key {
+			if displayNames && character >= 'A' && character <= 'Z' {
+				continue
+			}
 			if (character < 'a' || character > 'z') && (index == 0 || character < '0' || character > '9') {
 				return nil, fmt.Errorf("noncanonical SSH effective directive")
 			}
 		}
+		if displayNames {
+			name := strings.ToLower(key)
+			if original, seen := spellings[name]; seen && original != key {
+				return nil, fmt.Errorf("inconsistent SSH effective directive spelling")
+			}
+			spellings[name] = key
+			key = name
+		}
 		result[key] = append(result[key], value)
+	}
+	if displayNames && (spellings["addressfamily"] != "AddressFamily" || spellings["kexalgorithms"] != "KexAlgorithms" ||
+		len(result["addressfamily"]) != 1 || len(result["kexalgorithms"]) != 1 ||
+		result["addressfamily"][0] == "" || result["kexalgorithms"][0] == "") {
+		return nil, fmt.Errorf("incomplete SSH effective configuration")
 	}
 	if len(result) == 0 {
 		return nil, fmt.Errorf("empty SSH effective configuration")

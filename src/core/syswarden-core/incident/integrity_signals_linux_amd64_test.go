@@ -84,11 +84,13 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 		}
 	}
 	f.plan.Trust = trust
-	for _, obs := range []integrity.Observation{match, drift} {
+	var pair [2]proofExample
+	for index, obs := range []integrity.Observation{match, drift} {
 		seq := obs.Cursor.NextSequence - 1
 		f.evidence = IntegrityEvidence{Approval: approved, Files: obs.PrivateFiles()}
 		selected := f.selectReviewEvent(t, entries[3].Ref, entries[seq-1].Ref)
 		example := newProofExample(t, selected)
+		pair[index] = example
 		result, err := example.verify()
 		must(err)
 		want, err := v5.EncodeIntegrityReview(v5.IntegrityReview{
@@ -110,6 +112,7 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 			}
 		}
 	}
+	checkIntegrityPair(t, pair)
 }
 
 func TestPublishedIntegrityReviewRequiresBoundSignals(t *testing.T) {

@@ -263,6 +263,12 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	if err != nil || after != expected || final.Err() != nil || i.guard(final) != nil || checkStage() != nil {
 		return errPending
 	}
+	// A successful native exit cannot complete a different request. Do not
+	// publish an outcome if the reviewed intent changed during dispatch.
+	saved, err := readRecord(dir, intentName)
+	if err != nil || !bytes.Equal(saved, raw) || final.Err() != nil {
+		return errPending
+	}
 	result, err := outcome(digest, after)
 	if err != nil {
 		return errPending
@@ -270,9 +276,13 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	if err := retain(dir, outcomeName, result); err != nil {
 		return err
 	}
+	// Recheck the stage and both records after the last external callback.
+	if i.guard(final) != nil || checkStage() != nil || final.Err() != nil {
+		return errPending
+	}
 	intent, err1 := readRecord(dir, intentName)
 	observed, err2 := readRecord(dir, outcomeName)
-	if err1 != nil || err2 != nil || !bytes.Equal(intent, raw) || !bytes.Equal(observed, result) || checkStage() != nil || i.guard(final) != nil || final.Err() != nil {
+	if err1 != nil || err2 != nil || !bytes.Equal(intent, raw) || !bytes.Equal(observed, result) || final.Err() != nil {
 		return errPending
 	}
 	if err := ctx.Err(); err != nil {
