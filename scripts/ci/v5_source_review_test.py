@@ -138,6 +138,83 @@ class SourceReviewTests(unittest.TestCase):
                 path.unlink()
                 self.pins(b"1.27.1")
 
+    def test_squash_rechecks_content_modes_and_lineage(self):
+        self.write("former", b"intermediate")
+        first = self.commit(self.base)
+        self.write("former", b"reviewed")
+        reviewed = self.commit(first)
+        merged = self.commit(self.base)
+        other = self.commit()
+        later = self.commit(merged)
+        args = ["--repository", str(self.repo), "--base", self.base,
+                "--candidate", merged, "--go-version", "1.26.12", "--reviewed-head", reviewed]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(source.main(args), 0)
+        record = json.loads(out.getvalue())
+        self.assertEqual(record["merged"], self.review(merged))
+        self.assertEqual(record["reviewed_head"], reviewed)
+        self.assertEqual(record["tree"], self.git("rev-parse", reviewed + "^{tree}"))
+        self.assertIs(record["release_acceptance"], False)
+        (self.repo / "former").chmod(0o755)
+        changed_mode = self.commit(self.base)
+        self.write("former", b"reviewed")
+        for head in (first, merged, self.base, other, later, changed_mode, "HEAD"):
+            out = io.StringIO()
+            with (self.subTest(head=head), contextlib.redirect_stdout(out),
+                  contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(source.main([*args[:-1], head]), 1)
+                self.assertEqual(out.getvalue(), "")
+
+    def test_compiler_trial_and_return_check_every_byte(self):
+        self.pins(b"1.27.1")
+        trial = self.commit(self.base)
+        self.pins(b"1.26.12")
+        restored = self.commit(trial)
+        args = ["--repository", str(self.repo), "--base", self.base,
+                "--candidate", trial, "--go-version", "1.27.1",
+                "--baseline-go-version", "1.26.12", "--rollback", restored]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(source.main(args), 0)
+        record = json.loads(out.getvalue())
+        self.assertIs(record["release_acceptance"], False)
+        self.assertEqual(record["restored_tree"], self.git("rev-parse", self.base + "^{tree}"))
+        self.assertEqual(record["trial"]["changes"], {"modified": 19})
+        self.assertEqual(record["restored"]["candidate"], restored)
+        self.write("former", b"unreviewed")
+        changed = self.commit(trial)
+        self.write("former", b"before")
+        for invalid in (args[:-2], [*args[:8], *args[10:]], [*args, "--reviewed-head", changed],
+                        [*args, "--rollback", restored], [*args[:-1], self.base],
+                        [*args[:-1], changed], [*args[:9], "1.26.11", *args[10:]]):
+            out = io.StringIO()
+            with (self.subTest(args=invalid), contextlib.redirect_stdout(out),
+                  contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(source.main(invalid), 1)
+                self.assertEqual(out.getvalue(), "")
+
+    def test_compiler_trial_cannot_hide_a_temporary_change(self):
+        for name in ("former", "go.work", source.BUILDER,
+                     ".github/workflows/package.yml", ".github/workflows/security-audit.yml"):
+            self.pins(b"1.27.1")
+            path = self.repo / name
+            original = path.read_bytes()
+            for mode_only in (True, False):
+                with self.subTest(name=name, mode=mode_only):
+                    if mode_only:
+                        path.chmod(0o755)
+                    else:
+                        path.write_bytes(original + b"\n# unrelated edit\n")
+                    trial = self.commit(self.base)
+                    path.chmod(0o644)
+                    path.write_bytes(original)
+                    self.pins(b"1.26.12")
+                    restored = self.commit(trial)
+                    with self.assertRaises(ValueError):
+                        source.compare_return(self.repo, self.base, trial, "1.27.1", "1.26.12", restored)
+                    self.pins(b"1.27.1")
+
     def test_malformed_or_oversized_inventory_never_emits_a_partial_report(self):
         self.write("private-name", b"private-content")
         candidate = self.commit(self.base)

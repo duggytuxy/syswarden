@@ -4,6 +4,19 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Detect changes to [enrolled parent directories](INTEGRITY_LOCATION.md)
+  before approval and during monitoring. Retain the gap across a restart.
+- Navigate [receipts across groups](FLEET_RECEIPT_TIMELINE.md) in the
+  terminal and compare the separately authorized fleet projection.
+  Verify a [received redacted capsule](EVIDENCE_CAPSULE.md#verify-a-received-file-against-local-history)
+  against a private local journal.
+- Repeat the archive checks for [each retained version](PACKAGE_ARCHIVE_RESTORE.md).
+  Screen escaped reporting markers in package controls.
+- Compare [reviewed and merged source trees](SOURCE_REVIEW.md#compare-a-squash-merge-with-the-reviewed-change).
+  Check compiler-only trials and exact source restoration. Report
+  [precision-sensitive performance decisions](PERFORMANCE_BUDGETS.md#check-measurement-precision)
+  without changing earlier results.
+
 - Check [Debian restore and access records](DEBIAN_SIGNED_REVIEW.md) against
   a separately pinned baseline. Review a single [interrupted response](RESPONSE_INCIDENT.md)
   against signed evidence before and after the append.

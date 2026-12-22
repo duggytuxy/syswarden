@@ -122,7 +122,7 @@ def _lineage(repository, track, scope):
         raise ValueError("wrong release transition")
 
 
-def _support(repository, support, binding_sha256, release, commit):
+def _support(repository, support, binding_sha256, release, commit, rechecks=None):
     """Keep the original track, delivery plan and source SBOM independently bound."""
     observed = delivery.identity._ObservedFiles()
     observed.directory(support, {"binding.json", "track.json", release_gate.SBOM_NAME}, set())
@@ -147,6 +147,8 @@ def _support(repository, support, binding_sha256, release, commit):
         release_gate.validate_sbom(copy)
     _modules(repository, commit)
     observed.recheck()
+    if rechecks is not None:
+        rechecks.append(observed.recheck)
     return binding, (len(sbom), binding["sbom_sha256"])
 
 
@@ -179,18 +181,19 @@ def _entries(release, objects):
 
 
 def inventory(repository, directory, support, *, binding_sha256, release, commit,
-              family, installation, installed_release=None, compare_archives=False):
+              family, installation, installed_release=None, compare_archives=False, rechecks=None):
     """Derive the same immutable object set for all six package selections."""
     delivery.identity.identity_coordinates(release)
     if type(commit) is not str or not delivery.identity.COMMIT.fullmatch(commit) or commit == "0" * 40:
         raise ValueError("invalid commit")
     _selection(release, installation, installed_release)
     with delivery.v5_package_payload._private_root(support):
-        binding, sbom = _support(repository, support, binding_sha256, release, commit)
+        binding, sbom = _support(repository, support, binding_sha256, release, commit, rechecks)
     catalog = hashlib.sha256(delivery._committed(repository, commit, CATALOG)).hexdigest()
     result, objects = delivery._review(
         repository, directory, release=release, commit=commit, plan_sha256=binding["plan_sha256"],
         family=family, installation=installation, catalog_sha256=catalog, compare_archives=compare_archives,
+        rechecks=rechecks,
     )
     schema = "syswarden-origin-preview/v1"
     if compare_archives:
@@ -268,7 +271,73 @@ def _retained_sources(repository, releases):
         _version_at(repository, prior.commit, prior.release)
 
 
-def restore(*, origin, channel_sha256, previous, previous_sha256, earlier, **options):
+def _audit_history(stack, seen, releases, retained, installed_sha256, options):
+    """Rebuild each checkpoint inventory from a separate approved archive review."""
+    if len(retained) != len(releases) - 1:
+        raise ValueError("one review per earlier release required")
+    installed = options.get("installed_release")
+    installation = options["installation"]
+    _selection(options["release"], installation, installed)
+    if installation == "fresh":
+        if installed_sha256 is not None:
+            raise ValueError("unexpected installed package")
+    else:
+        delivery._require_pin(installed_sha256)
+        if installed not in {record.release for record in releases[:-1]}:
+            raise ValueError("installed release missing from retained history")
+
+    source = None
+    audits = []
+    rechecks = []
+    package_hashes = set()
+    inputs = [*retained, (options["directory"], options["support"], options["binding_sha256"])]
+    for record, (snapshot, support, pin) in zip(releases, inputs, strict=True):
+        snapshot, support = Path(snapshot), Path(support)
+        for path in (snapshot, support):
+            if not path.is_absolute():
+                raise ValueError("absolute review paths required")
+            _, info = stack.enter_context(delivery.v5_package_payload._private_root(path))
+            key = info.st_dev, info.st_ino
+            if key in seen:
+                raise ValueError("each release requires separate review inputs")
+            seen.add(key)
+        # A previous release supplies evidence only. Keep the requested
+        # selection exclusively on the current record.
+        review = options if record == releases[-1] else dict(
+            repository=options["repository"], directory=snapshot, support=support,
+            binding_sha256=pin, commit=record.commit, release=record.release,
+            family=options["family"], installation="fresh",
+        )
+        # Schedule the target last so edits during an earlier version's
+        # final inspection also invalidate the selection.
+        report = _candidate(record, review | {"compare_archives": True, "rechecks": rechecks})
+        if report["schema"] != "syswarden-origin-archive-preview/v1":
+            raise ValueError("archive review missing")
+        assets = {item["filename"]: item["sha256"] for item in report["objects"]}
+        coordinates = delivery.identity.identity_coordinates(record.release)
+        for coordinate in coordinates:
+            digest = assets[coordinate.filename]
+            if digest in package_hashes:
+                raise ValueError("archive reused across coordinates")
+            package_hashes.add(digest)
+            if (record.release == installed and coordinate.package_name == installation
+                    and coordinate.family == options["family"]):
+                if digest != installed_sha256:
+                    raise ValueError("installed archive digest mismatch")
+                source = dict(release=installed, filename=coordinate.filename, sha256=digest)
+        audits.append(dict(release=record.release, binding_sha256=pin,
+                           manifest_sha256=assets[delivery.MANIFEST],
+                           signature_sha256=assets[delivery.SIGNATURE],
+                           updater_signature_verified=True, archives_compared=len(coordinates)))
+    if installation != "fresh" and source is None:
+        raise ValueError("installed package not verified")
+    for recheck in rechecks:
+        recheck()
+    return report | dict(archive_reviews=audits, installed_archive=source)
+
+
+def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
+             installed_sha256, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -294,14 +363,34 @@ def restore(*, origin, channel_sha256, previous, previous_sha256, earlier, **opt
             if digest != record.inventory_sha256:
                 raise ValueError("restored inventory differs from checkpoint")
         # A match to the historical bytes cannot replace the current review.
-        report = _candidate(current, options)
+        if retained is None:
+            report = _candidate(current, options)
+        else:
+            report = _audit_history(stack, seen, releases, retained, installed_sha256, options)
         tree.recheck()
-    report.update(schema="syswarden-origin-restore-preview/v1",
-                  checkpoint_sha256=[ivv.digest(channel.canonical(record)) for record in history],
+    if retained is None:
+        report.update(schema="syswarden-origin-restore-preview/v1", historical_signatures_rechecked=False)
+    else:
+        report.update(schema="syswarden-origin-archive-restore-preview/v1")
+    report.update(checkpoint_sha256=[ivv.digest(channel.canonical(record)) for record in history],
                   restored_releases=[dict(release=item.release, commit=item.commit,
-                                          inventory_sha256=item.inventory_sha256) for item in releases],
-                  historical_signatures_rechecked=False)
+                                          inventory_sha256=item.inventory_sha256) for item in releases])
     return _finish(start, history[-1], current, channel_sha256, report)
+
+
+def restore(*, origin, channel_sha256, previous, previous_sha256, earlier, **options):
+    """Check all restored bytes and repeat the target delivery review."""
+    return _restore(origin=origin, channel_sha256=channel_sha256, previous=previous,
+                    previous_sha256=previous_sha256, earlier=earlier, retained=None,
+                    installed_sha256=None, **options)
+
+
+def audit_restore(*, retained, installed_sha256=None, **options):
+    """Repeat updater authentication and archive review for every restored version."""
+    if (type(retained) is not list or len(retained) >= channel.MAX_RELEASES
+            or any(type(row) not in (tuple, list) or len(row) != 3 for row in retained)):
+        raise ValueError("invalid prior release review list")
+    return _restore(retained=retained, installed_sha256=installed_sha256, **options)
 
 
 class _Once(argparse.Action):
@@ -314,10 +403,11 @@ class _Once(argparse.Action):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="action", required=True)
-    checks = {"inventory": inventory, "rehearse": rehearse, "restore": restore}
+    checks = {"inventory": inventory, "rehearse": rehearse, "restore": restore, "audit-restore": audit_restore}
     for name in checks:
         mode = modes.add_parser(name, allow_abbrev=False)
-        add = partial(mode.add_argument, action=_Once) if name == "restore" else mode.add_argument
+        restoring = name in ("restore", "audit-restore")
+        add = partial(mode.add_argument, action=_Once) if restoring else mode.add_argument
         for directory in ("repository", "directory", "support"):
             add("--" + directory, type=Path, required=True)
         for field in ("binding-sha256", "release", "commit"):
@@ -328,10 +418,14 @@ def main() -> int:
         if name != "inventory":
             add("--origin", type=Path, required=True)
             add("--channel-sha256", required=True)
-        if name == "restore":
+        if restoring:
             add("--previous", type=Path, required=True)
             add("--previous-sha256", required=True)
             mode.add_argument("--earlier", action="append", nargs=2, metavar=("DIRECTORY", "SHA256"), default=[])
+        if name == "audit-restore":
+            add("--installed-sha256")
+            mode.add_argument("--retained", action="append", nargs=3,
+                              metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])
     rehearsal = modes.choices["rehearse"]
     state = rehearsal.add_mutually_exclusive_group(required=True)
     state.add_argument("--first", action="store_true")

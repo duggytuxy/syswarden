@@ -160,7 +160,8 @@ def review(repository: Path, directory: Path, *, release: str, commit: str,
 
 def _review(repository: Path, directory: Path, *, release: str, commit: str,
             plan_sha256: str, family: str, installation: str,
-            catalog_sha256: str | None = None, compare_archives: bool = False) -> tuple[dict, dict]:
+            catalog_sha256: str | None = None, compare_archives: bool = False,
+            rechecks=None) -> tuple[dict, dict]:
     """Return both the original report and exact asset pins from the same observation."""
     if type(compare_archives) is not bool:
         raise ValueError("invalid archive review option")
@@ -197,12 +198,20 @@ def _review(repository: Path, directory: Path, *, release: str, commit: str,
         else:
             import v5_archive_review
         v5_archive_review.compare(files, assets, packages, native, release)
+        schema = v5_archive_review.SCHEMA
+
+    def recheck():
         # Exports are outside the asset observer. Check their approved
         # contents again after decoding all six containers.
-        if trees != _check_payloads(files, directory / "payloads", plan, records, catalog_sha256):
+        if compare_archives and trees != _check_payloads(files, directory / "payloads", plan, records, catalog_sha256):
             raise ValueError("reviewed package exports changed")
-        schema = v5_archive_review.SCHEMA
-    files.recheck()
+        files.recheck()
+
+    recheck()
+    if rechecks is not None:
+        # A multi-version review repeats these checks after the last version.
+        # Retain hashes and metadata only, never archive or payload bytes.
+        rechecks.append(recheck)
     wanted = "syswarden-base" if installation == "fresh" else installation
     selected, = (p for p in packages if p["format"] == family and p["package"] == wanted)
     inventory = {path.name: (record["size"], record["sha256"])

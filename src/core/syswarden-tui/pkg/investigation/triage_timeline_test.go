@@ -1,0 +1,224 @@
+package investigation
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTriageTimelineCrossReader(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	raw := triageBytes(t, f)
+	opts, err := ParseTriageFilter([]string{"--timeline"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := opts.CoverageText(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, now)
+	if err != nil || !strings.Contains(text, triageCoverageTable) {
+		t.Fatal("missing source coverage", err)
+	}
+	// Core compares this same fixture to the authorized projection of
+	// the signed collector page. Match all fields and each visible ordinal.
+	var rows []struct {
+		Group, Event                         int
+		ReceivedAt, Receipt, Layer, Severity string
+	}
+	data, err := os.ReadFile(triageFixtureDir + "triage-timeline.json")
+	if err != nil || json.Unmarshal(data, &rows) != nil || len(rows) != len(f.Events) {
+		t.Fatal("invalid timeline fixture", err)
+	}
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	v.Key("i", now)
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for i, r := range rows {
+		want := fmt.Sprintf("%d %s %s %d %d %s %s", i+1, r.ReceivedAt, r.Receipt, r.Group, r.Event, r.Layer, r.Severity)
+		if got := strings.Join(strings.Fields(lines[len(lines)-len(rows)+i]), " "); got != want {
+			t.Fatal("standalone timeline differs from core", got, want)
+		}
+		e := f.Events[i]
+		if strings.Contains(text, e.EventRef) || strings.Contains(text, e.Bucket) || v.Selected(now) != e.EventRef {
+			t.Fatal("private key displayed or focus lost")
+		}
+		checkCoverageLayout(t, &v, now, "Newest receipts first", "Occurrence order unknown",
+			fmt.Sprintf("> %4d %s", i+1, r.ReceivedAt), r.Layer, r.Severity, "Gaps 1", "Deferred 1")
+		for _, size := range [][2]int{{120, 40}, {180, 60}} {
+			view := v.Lines(size[0], size[1], now)
+			if strings.Replace(strings.Join(view[:len(view)-2], "\n")+"\n", ">", " ", 1) != text {
+				t.Fatal("standalone and keyboard timelines disagree")
+			}
+		}
+		v.Key("enter", now)
+		checkCoverageLayout(t, &v, now, fmt.Sprintf("Group %d | %s", r.Group, r.Layer),
+			fmt.Sprintf("> %4d %s", r.Event, r.ReceivedAt))
+		v.Key("esc", now)
+		if v.Selected(now) != e.EventRef {
+			t.Fatal("return changed the selected event")
+		}
+		v.Key("j", now)
+	}
+	v.Key("esc", now)
+	checkCoverageLayout(t, &v, now, ">    1 L4")
+	v.Key("enter", now)
+	checkCoverageLayout(t, &v, now, ">    2 "+f.Events[3].ReceivedAt)
+}
+
+func TestTriageTimelineFocus(t *testing.T) {
+	f := keyboardTriage()
+	// Three nonadjacent receipts tie. One is one nanosecond newer.
+	f.Events[0].ReceivedAt = "2025-01-01T00:00:00.000000001Z"
+	f.Events[1].ReceivedAt = f.Events[2].ReceivedAt
+	f.Events[3].ReceivedAt = f.Events[2].ReceivedAt
+	now := time.Unix(f.At, 0)
+	var v TriageView
+	loadKeyboardTriage(t, &v, f, now)
+	keys := func(keys ...string) {
+		for _, key := range keys {
+			v.Key(key, now)
+		}
+	}
+	keys("enter", "j", "i")
+	checkCoverageLayout(t, &v, now, ">    3 2025-01-01T00:00:00Z", "partial/L4", "stale/L7")
+	keys("k")
+	if v.Selected(now) != f.Events[1].EventRef {
+		t.Fatal("tie order followed grouped positions")
+	}
+	keys("t", "enter", "o", "j", "esc")
+	checkCoverageLayout(t, &v, now, "Selection hidden", "L4/L7 only", "Events 3/6")
+	if v.Selected(now) != "" {
+		t.Fatal("filter or movement behind a summary rebound hidden selection")
+	}
+	f.Revision++
+	f.Events[0], f.Events[1] = f.Events[1], f.Events[0]
+	f.Events[0].ReceivedAt = "2024-12-30T00:00:00Z"
+	loadKeyboardTriage(t, &v, f, now)
+	keys("x")
+	checkCoverageLayout(t, &v, now, ">    6 2024-12-30T00:00:00Z")
+	if v.Selected(now) != f.Events[0].EventRef {
+		t.Fatal("reordered page lost the exact hidden event")
+	}
+	keys("u", "down", "x")
+	if v.Selected(now) != f.Events[3].EventRef {
+		t.Fatal("explicit move did not replace hidden selection")
+	}
+	keys("enter")
+	f.Events = f.Events[:3]
+	f.Revision++
+	loadKeyboardTriage(t, &v, f, now)
+	checkCoverageLayout(t, &v, now, "Timeline", "Events 3/3")
+	if v.page.expanded {
+		t.Fatal("removed receipt replaced inside an expanded group")
+	}
+	keys("7", "end", "up", "enter")
+	checkCoverageLayout(t, &v, now, "No matching events on this page.", "Gaps 2")
+	if v.Selected(now) != "" || strings.Contains(strings.Join(v.Lines(80, 24, now), "\n"), "Reporting") {
+		t.Fatal("empty v1 timeline leaked another selection or source counts")
+	}
+	keys("x", "end")
+	if v.Selected(now) != f.Events[0].EventRef {
+		t.Fatal("last receipt")
+	}
+	keys("home")
+	if v.Selected(now) != f.Events[1].EventRef {
+		t.Fatal("first receipt")
+	}
+}
+
+func TestTriageTimelineReceiptWindow(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	for _, k := range []string{"i", "end", "enter", "esc", "w"} {
+		v.Key(k, now)
+	}
+	checkCoverageLayout(t, &v, now, "Selection hidden", "Window 1m", "Events 3/4", "Deferred 1")
+	if v.Selected(now) != "" || strings.Contains(strings.Join(v.Lines(120, 40, now), "\n"), f.Events[3].ReceivedAt) {
+		t.Fatal("cutoff receipt remained visible")
+	}
+	for _, k := range []string{"f", "esc", "w", "r"} {
+		v.Key(k, now)
+	}
+	checkCoverageLayout(t, &v, now, "Events 1/4", "Gaps 1", "Deferred 1", ">    1 "+f.Events[3].ReceivedAt)
+	v.Key("enter", now)
+	checkCoverageLayout(t, &v, now, "Group 1 | L4 | high | Events 1", ">    1 "+f.Events[3].ReceivedAt)
+	v.Key("esc", now)
+	v.Key("x", now)
+	checkCoverageLayout(t, &v, now, ">    4 "+f.Events[3].ReceivedAt)
+	if v.Selected(now) != f.Events[3].EventRef {
+		t.Fatal("position changes lost the selected receipt")
+	}
+}
+
+func TestTriageTimelineInvalidation(t *testing.T) {
+	for _, reason := range []string{"expiry", "rollback", "replay", "revocation", "malformed hidden severity"} {
+		t.Run(reason, func(t *testing.T) {
+			f := coverageFixture(t)
+			now := time.Unix(f.At, 0)
+			var v TriageView
+			loadCoverage(t, &v, f, now)
+			v.Key("i", now)
+			v.Key("t", now)
+			v.Key("end", now)
+			switch reason {
+			case "expiry":
+				v.Lines(1, 1, time.Unix(f.Until, 0))
+			case "rollback":
+				v.Key("k", now.Add(-time.Nanosecond))
+			case "revocation":
+				v.Invalidate()
+			default:
+				if reason != "replay" {
+					f.Revision++
+					f.Events[1].Severity = "high\x1b[2J"
+				}
+				raw := triageBytes(t, f)
+				if v.ReplaceCoverage(raw, sha256.Sum256(raw), f.Scope, f.Selection, f.Revision, now) != ErrTriage {
+					t.Fatal("invalid replacement accepted")
+				}
+			}
+			v.Key("i", now)
+			if v.Selected(now) != "" || v.page.ordered != nil || len(v.Lines(80, 24, now)) != 1 {
+				t.Fatal("retained invalid timeline")
+			}
+		})
+	}
+}
+
+func TestTriageTimelineFullPage(t *testing.T) {
+	for _, grouped := range []bool{false, true} {
+		f := keyboardTriage()
+		setFullCoverage(&f)
+		e := f.Events[0]
+		e.Layer, e.Severity, e.Receipt = "not_applicable", "partial/informational", "stale"
+		f.Events = nil
+		for i := 1; i <= triageMaxEvents; i++ {
+			e.EventRef = fmt.Sprintf("%064x", i)
+			if !grouped {
+				e.Bucket = e.EventRef
+			}
+			f.Events = append(f.Events, e)
+		}
+		now := time.Unix(f.At+1, 0)
+		var v TriageView
+		loadCoverage(t, &v, f, now)
+		for _, key := range []string{"i", "u", "r", "end", "j"} {
+			v.Key(key, now)
+		}
+		checkCoverageLayout(t, &v, now, "Events 1024/1024", "Reporting 512/512", "> 1024 "+e.ReceivedAt, e.Layer, e.Severity)
+		if v.Selected(now) != e.EventRef {
+			t.Fatal("timeline lost last position")
+		}
+		v.Key("enter", now)
+		if grouped {
+			checkCoverageLayout(t, &v, now, "Group 1 |", "> 1024")
+		} else {
+			checkCoverageLayout(t, &v, now, "Group 1024 |", ">    1")
+		}
+	}
+}

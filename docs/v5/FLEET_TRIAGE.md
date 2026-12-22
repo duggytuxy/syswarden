@@ -17,6 +17,9 @@ It has no response controls or network client.
 The [source coverage view](FLEET_COVERAGE.md) requires its own v2 page
 and grant. The v1 example below remains valid without source disclosure.
 
+Press `i` to [compare receipt times across groups](FLEET_RECEIPT_TIMELINE.md).
+Enter opens the selected receipt in its group. Esc returns to the timeline.
+
 The standalone reader also supports a [private integrity comparison](INTEGRITY_PAGE.md#run-the-standalone-reader)
 with its own input and grant. It cannot combine that mode with a fleet
 selection or any event filter.
@@ -104,8 +107,9 @@ interval means no page. A report that has already expired counts as a gap.
 
 The command is available from source. It shares the terminal decoder,
 filters and counters. By default it expands every selected group in
-plain text and exits. Choose at most one of `--summary`, `--severity-gaps`
-or `--explain-filters` to display a table without receipt details.
+plain text and exits. Choose `--timeline` for individual receipts in
+newest-first order. For a table without receipt details, choose `--summary`,
+`--severity-gaps` or `--explain-filters`. These four modes are mutually exclusive.
 It is separate from the installed [live viewer](ALERT_NAVIGATION.md).
 
 Use a reviewed checkout, the project Go toolchain, an ordinary user and a

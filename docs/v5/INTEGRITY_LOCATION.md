@@ -6,15 +6,17 @@ under its former name. Reading the old descriptor still works. Even a
 perfect match on that descriptor says nothing about the replacement.
 
 The Linux AMD64 development components can now require the original
-directory to remain at one enrolled name under a trusted parent. No
-collector, scheduler, policy migration or installed command is enabled.
+directory to remain at its enrolled name and check every enrolled directory
+between it and a trusted descriptor. No collector, scheduler, policy migration
+or installed command is enabled.
 
 ## Choose the boundary
 
 Use descriptor-only `NewSession` and `NewMonitor` when the trusted object is
-the directory itself. If the entry under a parent matters, select both
-bound constructors below. A failed location check must never trigger an
-automatic fallback to descriptor-only operation.
+the directory itself. If the entry under a trusted parent matters, select
+both bound constructors below. When that parent's own name matters,
+[enroll the full path](#enroll-the-full-path). A failed check must never
+trigger an automatic fallback to a shorter path or a descriptor alone.
 
 1. Independently enroll the parent and child. Protect the mapping of root
    ID to parent identity and one exact child name. Verify the parent
@@ -46,6 +48,52 @@ no symlink, magic link or mount crossing. Checks compare device, inode,
 owner, group and mode. An ambiguous lookup fails closed. A concurrent change
 to directory metadata during the check can also invalidate the observation.
 
+## Enroll the full path
+
+Suppose the approved directory is `group/settings/approved`. Someone moves
+`group` aside, creates a new `group` and puts the original `settings` tree
+back under it. The approved path, inode, files and immediate parent can
+all match. The independently enrolled identity of `group` detects the move.
+
+Start from an independently trusted directory above `group`. Protect the
+following `LocationChain` as one private policy. Each entry must carry the
+`RootID` of the approved scope. Resolve each `Parent` from trusted enrollment
+before opening the session or monitor.
+
+| Entry | Parent identity | Name | Expected directory |
+| --- | --- | --- | --- |
+| 0 | Trusted directory | `group` | Entry 1's parent |
+| 1 | Original `group` | `settings` | Entry 2's parent |
+| 2 | Original `settings` | `approved` | Signed scope's root |
+
+Use `NewChainedSession` and `NewChainedMonitor` with that descriptor and
+chain in place of the single parent and location above. The approval
+and journal procedures stay the same. The signed record still covers the
+root and selection. Protect the chain separately and stop both components
+if enrollment changes. Never populate a missing entry from the current
+filesystem during recovery.
+
+- Supply 1 to 16 single names. The joined relative path can occupy up to
+  512 bytes including separators. Apply the
+  [capture rules](INTEGRITY_BASELINES.md#capture-boundaries) to each name.
+  Empty chains fail.
+- Each component keeps one duplicate of the starting descriptor and one
+  descriptor per enrolled name. Allow two further temporary descriptors
+  during path checks. Budget separately for file reads and watch setup.
+- Every lookup starts at the trusted descriptor. The component checks
+  intermediate names before and after resolving the approved directory.
+  The monitor repeats these checks even on idle polls and early scans.
+  Watches cover the selection under the approved root. Keep polling on
+  schedule even when no notification arrives.
+
+The [signed recovery test](../../src/core/syswarden-core/incident/integrity_chain_linux_amd64_test.go)
+records a match at sequence 4. A changed parent yields stale, invalidated
+and incomplete signals at 5 through 7. After independent restoration and
+restart, another stale signal precedes drift at 9. An authorized
+[history](INTEGRITY_HISTORY_REVIEW.md) retains all four intervening reports.
+The reports alone cannot identify which directory moved or when the file
+changed. The test also rejects reuse of the earlier matching file rows.
+
 ## Handle loss of coverage
 
 | Point | Result | Operator response |
@@ -54,7 +102,7 @@ to directory metadata during the check can also invalidate the observation.
 | Proposal or approval | A detected loss consumes the challenge and stops the session | Preserve the predecessor and the refusal. Start a new session only after independent verification. |
 | Poll, including an idle poll | The monitor stops. No file rows, comparison digest, package attribution or next deadline are released | Preserve any acknowledged cursor. A lost directory cannot establish a missing file or a match. |
 | Journal interruption | The audit may contain a prefix of the signals. An audit failure releases no usable position | Stop, preserve the original bytes and reconcile the [journal](JOURNAL_STORAGE.md) against the independent checkpoint. Never guess the next cursor. |
-| Reopening | A replacement cannot inherit approval. Restoration cannot revive a stopped monitor | Revalidate both identities, the approval and journal position. Start a fresh monitor and poll immediately. |
+| Reopening | A replacement cannot inherit approval. Restoration cannot revive a stopped monitor | Revalidate every enrolled identity, the approval and journal position. Start a fresh monitor and poll immediately. |
 
 After a detected move, a successful audit records `fim_stale`,
 `fim_invalidated` and `fim_incomplete`. A bounded drain also preserves an
@@ -63,7 +111,7 @@ comparison can report a match or drift. A [historical review](INTEGRITY_REVIEW.m
 of the same signed window retains the gap in either case. None of the loss
 records can stand in for a comparison.
 
-Both monitor modes reject a first observation earlier than the signed
+All monitor modes reject a first observation earlier than the signed
 proposal. The approval deadline limits the signing decision. It does not
 expire an accepted baseline. This lower bound does not establish the
 latest trustworthy time across boots.
@@ -91,20 +139,24 @@ for idle polls and still report a late start.
 The [capacity checks](../../src/core/syswarden-core/integrity/location_recovery_linux_amd64_test.go)
 limit the real journal to zero, one, two or three additional frames and
 compare the persisted bytes with the independently encoded prefix.
+The [chain checks](../../src/core/syswarden-core/integrity/location_chain_linux_amd64_test.go)
+exercise the length and depth ceilings, descriptor lifetime, symlinks,
+ancestor replacement during approval and polling, mode changes, early
+reconciliation and a full journal before the last loss report.
 
 ## Remaining acceptance
 
 | Issue and owner | Tested boundary | Still required |
 | --- | --- | --- |
 | [#225](https://github.com/duggytuxy/syswarden/issues/225) Journal | Exact recorded prefixes after reaching segment limits | Device failures, retention and power loss during synchronization |
-| [#226](https://github.com/duggytuxy/syswarden/issues/226) Baseline | Original approval and replacement, single-entry resolution, permission changes and refusal during movement | Protected enrollment, native ownership and mount boundary matrix |
+| [#226](https://github.com/duggytuxy/syswarden/issues/226) Baseline | Original approval, independent ancestor pins, permission changes and refusal during movement | Protected enrollment, native ownership and mount boundary matrix |
 | [#227](https://github.com/duggytuxy/syswarden/issues/227) Monitor | No coverage on detachment, deadline rescan, restart and clock floor | Installed scheduling, kernel queue loss and native package activity |
 | [#228](https://github.com/duggytuxy/syswarden/issues/228) Incident review | [Signed window](../../src/core/syswarden-core/incident/integrity_location_linux_amd64_test.go) retains loss across later matches and drift | Installed readers, export parity and live source correlation |
 | [#337](https://github.com/duggytuxy/syswarden/issues/337) Local protection | [Substitution tests](../../src/core/syswarden-core/integrity/location_linux_amd64_test.go) with a fixture owner able to modify temporary entries. Independent sibling contents survive. | Separate unprivileged identities, installed packages, MAC controls, reboot and unrelated service checks |
 
-The caller must protect parent ancestry, enrollment and the interval
-between the final check and durable commit. Sampling cannot detect every
-move followed by restoration between checks. A held descriptor prevents
-inode reuse during its lifetime only. Historical verification cannot
-prove continuous coverage or current filesystem state. Release IVV remains
-open.
+Protect enrollment, the starting descriptor and its ancestry. The caller
+must also protect the interval between the final check and durable commit.
+Sampling cannot detect every move followed by restoration between checks.
+A held descriptor prevents inode reuse during its lifetime only.
+Historical verification cannot prove continuous coverage or current
+filesystem state. Release IVV remains open.

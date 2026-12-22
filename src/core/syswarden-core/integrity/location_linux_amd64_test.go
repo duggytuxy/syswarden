@@ -29,7 +29,7 @@ func syntheticLocation(t *testing.T) (*os.Root, *os.File, Location, Scope) {
 
 func bindFixture(t *testing.T, parent *os.File, location Location, scope Scope) (*rootBinding, *os.File) {
 	t.Helper()
-	b, child, err := openLocation(parent, location, scope)
+	b, child, err := openLocation(parent, LocationChain{location}, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestLocationRejectsUnapprovedLookup(t *testing.T) {
 	r, parent, location, scope := syntheticLocation(t)
 	reject := func(dir *os.File, loc Location, s Scope) {
 		t.Helper()
-		if b, child, err := openLocation(dir, loc, s); err != ErrCaptureScope || b != nil || child != nil {
+		if b, child, err := openLocation(dir, LocationChain{loc}, s); err != ErrCaptureScope || b != nil || child != nil {
 			t.Fatal("invalid binding returned a descriptor or exposed a lookup error", err)
 		}
 	}
@@ -154,7 +154,7 @@ func TestLocationRejectsChangedEntry(t *testing.T) {
 				}
 				scope.Root = captureIdentity(st)
 			}
-			if reopened, dir, err := openLocation(parent, location, scope); err != ErrCaptureScope || reopened != nil || dir != nil {
+			if reopened, dir, err := openLocation(parent, LocationChain{location}, scope); err != ErrCaptureScope || reopened != nil || dir != nil {
 				t.Fatal("unapproved entry reopened", err)
 			}
 		})

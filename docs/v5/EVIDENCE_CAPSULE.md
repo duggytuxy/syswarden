@@ -152,3 +152,32 @@ tampering, truncation, cross-context checks, status refresh, rotation,
 revocation and incomplete disclosure. Independent implementation review,
 real custody and provisioning, end-to-end lineage checks, export
 authorization and protected IVV remain outstanding.
+
+## Verify a received file against local history
+
+Use [OfflineReview.VerifyReceived](../../src/core/syswarden-core/response/received_linux.go)
+on Linux AMD64 when the verifier already holds the original protected
+journal. Keep that journal separate from the incoming transfer.
+
+1. Authenticate the recipient and obtain permission to read both records.
+   Supply the original signed request, inspection, current trust and the
+   approval, journal head and capsule pins independently of the sender.
+2. Open the protected journal directory and a private copy of the received
+   capsule. Pass the capsule as a read-only regular file with one link,
+   mode 0600 and the verifier's effective owner and group. Supply the
+   assessment time independently. Keep both handles and inputs under
+   exclusive custody until the call returns.
+3. The reader checks the 1 KiB bound, reads from offset zero, checks the
+   digest, recovers the local attempt under its existing lock and verifies
+   the redacted projection. It checks the incoming bytes and metadata
+   again. The open file is the object being assessed. The reader does
+   not attest a pathname or change the file cursor.
+4. Interpret the two observation markers independently. The report remains
+   incomplete even when the signature verifies. A missing journal, expired
+   trust, wrong pin or capsule containing observation commitments yields
+   a zero report and the same refusal. Preserve the evidence privately and
+   reconcile the discrepancy before making any claim.
+
+This check never sends the file or publishes the journal. Keep operational
+custody, disclosure approval and recipient authentication in the protected
+process. A historical assessment grants no action or rollback authority.

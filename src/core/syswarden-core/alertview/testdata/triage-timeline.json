@@ -1,0 +1,6 @@
+[
+  {"Group":1,"Event":1,"ReceivedAt":"2026-01-01T00:00:01Z","Receipt":"present","Layer":"L4","Severity":"high"},
+  {"Group":2,"Event":1,"ReceivedAt":"2026-01-01T00:00:01Z","Receipt":"present","Layer":"L2","Severity":"unavailable"},
+  {"Group":3,"Event":1,"ReceivedAt":"2026-01-01T00:00:01Z","Receipt":"present","Layer":"L7","Severity":"partial/critical"},
+  {"Group":1,"Event":2,"ReceivedAt":"2025-12-31T23:59:02Z","Receipt":"stale","Layer":"L4","Severity":"high"}
+]

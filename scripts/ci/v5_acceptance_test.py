@@ -182,6 +182,83 @@ class PackagePathTests(unittest.TestCase):
                        "## Planned package paths", "| Identity | Format | Filename |", rows)
 
 
+class PrecisionTests(unittest.TestCase):
+    def setUp(self):
+        self.pairs = campaigns()
+        for pair in self.pairs:
+            for metrics in pair.values():
+                metrics["idle_cpu_percent"] = [2] * 10
+                metrics["rss_bytes"] = [1024] * 10
+        quantum = {name: 0.001 for name in wp.LIMITS}
+        quantum.update(binary_bytes=0, package_bytes=0, rss_bytes=1)
+        self.quanta = [{"baseline": dict(quantum), "candidate": dict(quantum)} for _ in self.pairs]
+
+    def raw(self):
+        return json.dumps({"campaigns": self.pairs, "quanta": self.quanta}).encode()
+
+    def test_exact_boundary_and_opposite_directions(self):
+        name = "loaded_cpu_percent"
+        set_metric(self.pairs, name, [10] * 3, [11] * 3)
+        set_metric(self.pairs, wp.THROUGHPUT, [200] * 3, [180] * 3)
+        report = wp.precision_preview(self.raw())
+        self.assertEqual(report["requires_review"], {})
+        self.assertEqual(report["repeat_for_precision"], {
+            name: ["stable regression"], wp.THROUGHPUT: ["stable regression"]})
+        self.assertEqual(report["metrics"][wp.THROUGHPUT]["median_delta"], "-20")
+        set_metric(self.pairs, name, [10] * 3, [12] * 3)
+        set_metric(self.pairs, wp.THROUGHPUT, [200] * 3, [80] * 3)
+        report = wp.precision_preview(self.raw())
+        self.assertEqual(report["requires_review"], evaluate(self.pairs))
+        self.assertEqual(report["repeat_for_precision"], {})
+
+    def test_known_failure_survives_measurement_uncertainty(self):
+        set_metric(self.pairs, wp.LATENCY, [1] * 3, [10.001] * 3)
+        tail = self.pairs[-1]["candidate"][wp.LATENCY]
+        tail[-2:] = [20, 91]
+        report = wp.precision_preview(self.raw())
+        self.assertEqual(report["requires_review"], {wp.LATENCY: ["median above ceiling"]})
+        self.assertEqual(report["repeat_for_precision"],
+                         {wp.LATENCY: ["median above ceiling", "p95 above ceiling"]})
+        values = report["metrics"][wp.LATENCY]["candidate"]
+        self.assertEqual((values["p95"], values["maximum"]), ("20", "91"))
+
+    def test_unequal_resolution_and_floor(self):
+        name = "disk_io_bytes_per_event"
+        set_metric(self.pairs, name, [0] * 3, [0] * 3)
+        self.quanta[1]["candidate"][name] = 0.25
+        report = wp.precision_preview(self.raw())
+        self.assertEqual(report["repeat_for_precision"], {name: ["stable regression"]})
+        values = report["metrics"][name]["candidate"]
+        self.assertEqual(values["near_zero"], [10, 10, 10])
+        self.assertEqual(values["quanta"], ["1/1000", "1/4", "1/1000"])
+
+    def test_no_default_precision_or_approximate_file_sizes(self):
+        for name, bad in (("rss_bytes", 0.25), ("package_bytes", 1), ("binary_bytes", -1),
+                          (wp.LATENCY, 0), (wp.THROUGHPUT, False), ("unknown", 1)):
+            side = self.quanta[1]["baseline"]
+            original = side.copy()
+            side[name] = bad
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                wp.precision_preview(self.raw())
+            self.quanta[1]["baseline"] = original
+        del self.quanta[1]["baseline"][wp.LATENCY]
+        with self.assertRaises(ValueError):
+            wp.precision_preview(self.raw())
+
+    def test_cli_precision_requires_repeat(self):
+        for value, code in ((9, 0), (10, 1), (12, 1), (0, 2)):
+            set_metric(self.pairs, wp.LATENCY, [1] * 3, [value] * 3)
+            out = io.StringIO()
+            with (self.subTest(value=value), mock.patch("sys.argv", ["test", "--precision"]),
+                  mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(self.raw()))),
+                  mock.patch("sys.stdout", out), mock.patch("sys.stderr", io.StringIO())):
+                self.assertEqual(wp.main(), code)
+                if code == 2:
+                    self.assertEqual(out.getvalue(), "")
+                else:
+                    self.assertIs(json.loads(out.getvalue())["budget_preview_only"], True)
+
+
 class AcceptanceTests(unittest.TestCase):
     def test_documented_contract(self):
         cells = wp.check_contract()

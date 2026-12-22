@@ -9,6 +9,14 @@ and prepares [WP02 shared schemas](https://github.com/duggytuxy/syswarden/issues
 It includes the explicitly requested BunkerWeb compatibility boundary. No new
 server campaign, paid resource or public v5 release is authorized by this text.
 
+For a local review, [verify parent directories](INTEGRITY_LOCATION.md),
+[follow receipt times across groups](FLEET_RECEIPT_TIMELINE.md) and
+[compare a received capsule](EVIDENCE_CAPSULE.md#verify-a-received-file-against-local-history)
+with the verifier's own journal. After restoring a package mirror,
+[check every retained archive](PACKAGE_ARCHIVE_RESTORE.md) before selecting
+an upgrade. The [precision check](PERFORMANCE_BUDGETS.md#check-measurement-precision)
+identifies observations that need another measurement.
+
 For interrupted work, compare [Debian recovery records](DEBIAN_SIGNED_REVIEW.md#compare-a-separately-approved-baseline),
 [response observations](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption)
 and [publisher handoffs](FEED_ACQUISITION.md) against independent records.

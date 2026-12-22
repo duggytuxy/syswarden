@@ -113,10 +113,17 @@ func NewMonitor(root *os.File, record BaselineRecord, log *journal.Segment, curs
 // trusted parent. The caller retains the parent and must keep the policy,
 // mount namespace and journal under exclusive custody. Close all monitors.
 func NewBoundMonitor(parent *os.File, location Location, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
-	return newMonitor(parent, &location, record, log, cursor)
+	return NewChainedMonitor(parent, LocationChain{location}, record, log, cursor)
 }
 
-func newMonitor(root *os.File, location *Location, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
+// NewChainedMonitor requires every enrolled directory to remain in place.
+// An empty chain cannot select descriptor-only mode. The same custody and
+// closure requirements apply as for NewBoundMonitor.
+func NewChainedMonitor(parent *os.File, chain LocationChain, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
+	return newMonitor(parent, &chain, record, log, cursor)
+}
+
+func newMonitor(root *os.File, chain *LocationChain, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
 	a := record.Authority
 	s, err := VerifyBaseline(record.Document, record.Signature, a, record.Before, record.Expected)
 	if err != nil {
@@ -130,8 +137,8 @@ func newMonitor(root *os.File, location *Location, record BaselineRecord, log *j
 	}
 	var dir *os.File
 	var binding *rootBinding
-	if location != nil {
-		binding, dir, err = openLocation(root, *location, a.Scope)
+	if chain != nil {
+		binding, dir, err = openLocation(root, *chain, a.Scope)
 		if err != nil {
 			return Monitor{}, err
 		}

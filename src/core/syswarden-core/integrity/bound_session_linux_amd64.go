@@ -21,11 +21,18 @@ type BoundSession struct {
 // enrolled root. Location is policy, never a path taken from a proposal.
 // The caller retains the parent descriptor and must close the session.
 func NewBoundSession(parent *os.File, location Location, authority Authority, before Head, log *journal.Segment, cursor contracts.JournalCursor) (BoundSession, error) {
+	return NewChainedSession(parent, LocationChain{location}, authority, before, log, cursor)
+}
+
+// NewChainedSession checks the complete enrolled path from a trusted
+// directory to the approved root. The caller retains the directory.
+// Keep enrollment stable and close the session on every exit.
+func NewChainedSession(parent *os.File, chain LocationChain, authority Authority, before Head, log *journal.Segment, cursor contracts.JournalCursor) (BoundSession, error) {
 	s, err := NewSession(authority, before, log, cursor)
 	if err != nil {
 		return BoundSession{}, err
 	}
-	binding, root, err := openLocation(parent, location, s.state.authority.Scope)
+	binding, root, err := openLocation(parent, chain, s.state.authority.Scope)
 	if err != nil {
 		return BoundSession{}, err
 	}

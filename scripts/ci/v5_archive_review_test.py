@@ -42,16 +42,17 @@ def _entries(family):
 def _containers(case, entries_for=_entries):
     for coordinate in case.coordinates:
         name = coordinate.package_name
+        version = coordinate.version
         entries = entries_for(coordinate.family)
         if coordinate.family == "deb":
-            signed = unsigned = tar.deb(entries, name)
+            signed = unsigned = tar.deb(entries, name, version)
         elif coordinate.family == "rpm":
-            unsigned = rpm.rpm_fixture(entries, name=name, signature=b"before")
-            signed = rpm.rpm_fixture(entries, name=name, signature=b"after")
+            unsigned = rpm.rpm_fixture(entries, name=name, version=version, signature=b"before")
+            signed = rpm.rpm_fixture(entries, name=name, version=version, signature=b"after")
         else:
             key = Path(case.keys["apk"]["public_key"]).name
             epoch = fixtures.SOURCE_DATE_EPOCH
-            signed = tar.apk(entries, name, key=key, epoch=epoch)
+            signed = tar.apk(entries, name, version, key=key, epoch=epoch)
             prefix = tar.apk_prefix(key, epoch, b"s" * 512)
             case.assertTrue(signed.startswith(prefix))
             unsigned = signed[len(prefix):]
@@ -81,12 +82,13 @@ class ArchiveFixture(DeliveryFixture):
     @classmethod
     def controls(cls, tree, coordinate):
         name = coordinate.package_name
+        version = coordinate.version
         if coordinate.family == "deb":
-            entries = tar.deb_controls(name)
+            entries = tar.deb_controls(name, version)
         elif coordinate.family == "rpm":
-            entries = [("rpm-header", stat.S_IFREG | 0o600, rpm.rpm_header(name=name))]
+            entries = [("rpm-header", stat.S_IFREG | 0o600, rpm.rpm_header(name=name, version=version))]
         else:
-            entries = tar.apk_controls(_entries("apk"), name)
+            entries = tar.apk_controls(_entries("apk"), name, version)
         (tree / "control").mkdir(mode=0o700)
         for path, mode, content in entries:
             target = tree / "control" / path

@@ -55,6 +55,13 @@ def inventory_entry(name: str, data: bytes, *, payload: bool = False) -> dict | 
     if (RETIRED.search(path) or FORBIDDEN.search(path)
             or re.search(rb"/telemetry/abuse(?:[._]|$)", path, re.I)):
         raise ValueError("retired product path")
+    if payload and name.startswith("control/"):
+        # Also screen the unescaped view of hooks and metadata before the
+        # literal fast path. RPM main headers contain binary fields. Preserve
+        # their non-text bytes as separators instead of dropping them.
+        if len(data) > 8 << 20:
+            raise ValueError("package control exceeds inventory limit")
+        _check_escaped(data.decode("utf-8", errors="surrogateescape"))
     lower = data.lower()
     if b"abuse" not in lower and b"/api/v2/report" not in lower:
         return None
@@ -100,6 +107,13 @@ def _export_character(match: re.Match) -> str:
     return chr(value) if value <= 0x10ffff else match.group()
 
 
+def _check_escaped(text: str) -> None:
+    # Inspect one additional view only. This is a bounded lexical check,
+    # not a parser for arbitrary encodings or a substitute for traffic tests.
+    if _EXPORT_MARKERS.search(_EXPORT_ESCAPE.sub(_export_character, text)):
+        raise ValueError("retired reporting marker")
+
+
 def check_text_export(name: str, data: bytes) -> None:
     """Screen a private text record without modifying or quoting any bytes."""
     if (type(name) is not str or not name.endswith((".log", ".config"))
@@ -116,10 +130,7 @@ def check_text_export(name: str, data: bytes) -> None:
             for char in text)):
         raise ValueError("empty or ambiguous text export")
     inventory_entry(name, data, payload=True)
-    # Inspect one additional view only. This is a bounded lexical check,
-    # not a parser for arbitrary encodings or a substitute for traffic tests.
-    if _EXPORT_MARKERS.search(_EXPORT_ESCAPE.sub(_export_character, text)):
-        raise ValueError("retired reporting marker in text export")
+    _check_escaped(text)
 
 
 def source_inventory() -> list[dict]:

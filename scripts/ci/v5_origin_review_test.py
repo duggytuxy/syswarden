@@ -17,9 +17,11 @@ from unittest.mock import patch
 
 if __package__:
     from . import v5_origin_review as origin
+    from .v5_archive_review_test import ArchiveFixture
     from .v5_delivery_review_test import DeliveryFixture, RELEASE, digest, encode, write
 else:
     import v5_origin_review as origin
+    from v5_archive_review_test import ArchiveFixture
     from v5_delivery_review_test import DeliveryFixture, RELEASE, digest, encode, write
 
 
@@ -32,6 +34,16 @@ def copied_inventory(directory):
                     url=f"https://syswarden.io/prod/linux/releases/{directory.name}/" + p.name)
                for p in sorted(directory.iterdir())]
     return digest(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode())
+
+
+def patch_source(root, commit, prior, version):
+    write(root / origin.UPDATER, f'var Version = "{version}"\n'.encode())
+    readme = root / "README.md"
+    write(readme, readme.read_bytes().replace(prior.encode(), version.encode()))
+    origin._git(root, "add", "README.md", origin.UPDATER)
+    tree = origin._git(root, "write-tree").decode().strip()
+    return origin._git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                       "commit-tree", tree, "-p", commit, "-m", f"Patch: {version}").decode().strip()
 
 
 class OriginFixture(DeliveryFixture):
@@ -118,13 +130,7 @@ class OriginRestoreTests(OriginFixture, unittest.TestCase):
         commit, trust = DeliveryFixture.make_source(root, key, RELEASE, "v4.10.4", "Upgrade")
         cls.commits = [commit]
         for prior, version in ((RELEASE, previous), (previous, release)):
-            write(root / origin.UPDATER, f'var Version = "{version}"\n'.encode())
-            readme = root / "README.md"
-            write(readme, readme.read_bytes().replace(prior.encode(), version.encode()))
-            origin._git(root, "add", "README.md", origin.UPDATER)
-            tree = origin._git(root, "write-tree").decode().strip()
-            commit = origin._git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                                 "commit-tree", tree, "-p", commit, "-m", f"{prefix}: {version}").decode().strip()
+            commit = patch_source(root, commit, prior, version)
             cls.commits.append(commit)
         return commit, trust
 
@@ -299,6 +305,192 @@ python3 -B scripts/ci/v5_origin_review.py restore \
                 patch.object(origin, "inventory", return_value={"inventory_sha256": self.current.inventory_sha256}), \
                 self.assertRaisesRegex(ValueError, "not current"):
             self.restore()
+
+
+class OriginAuditTests(ArchiveFixture, OriginFixture, unittest.TestCase):
+    """Two linked versions, twelve containers and an intervening renewal."""
+
+    release = "v5.00.1"
+    previous = RELEASE
+    prefix = "Patch"
+    installed = "syswarden-base-5.00.0-1.x86_64.rpm"
+
+    @classmethod
+    def make_source(cls, root, key, release, previous, prefix):
+        baseline, trust = DeliveryFixture.make_source(root, key, previous, "v4.10.4", "Upgrade")
+
+        class Earlier(ArchiveFixture):
+            commit = baseline
+            snapshot = cls.root / "baseline"
+            key = cls.key
+
+        Earlier.write_snapshot(trust)
+        cls.prior = Earlier
+        return patch_source(root, baseline, previous, release), trust
+
+    def setUp(self):
+        super().setUp()
+        self.origin.chmod(0o700)
+        work = self.origin.parent
+        self.snapshot_before = shutil.copytree(self.prior.snapshot, work / "earlier snapshot")
+        self.support_before = work / "earlier support"
+        self.support_before.mkdir(mode=0o700)
+        self.copy_before = shutil.copytree(self.snapshot_before / "assets", self.origin / RELEASE)
+        self.copy_before.chmod(0o700)
+        write(self.copy_before / SBOM, encode(self.sbom))
+        commit = self.prior.commit
+        track = self.track | dict(release=RELEASE, candidate_commit=commit, previous_version="v4.10.4",
+                                  transition_commit=commit, prefix="Upgrade",
+                                  transition_parent=origin._parent(self.repository, commit, "Upgrade"))
+        self.binding = dict(schema=origin.SCHEMA, commit=commit, release=RELEASE,
+                            track_sha256=write(self.support_before / "track.json", encode(track)),
+                            sbom_sha256=write(self.support_before / SBOM, encode(self.sbom)),
+                            plan_sha256=self.prior.pin,
+                            originating_transition=dict(commit=commit, prefix="Upgrade", previous_version="v4.10.4"))
+        self.prior_pin = write(self.support_before / "binding.json", encode(self.binding))
+        self.earliest = work / "first"
+        self.last = work / "renewal"
+        self.earliest.mkdir(mode=0o700)
+        self.last.mkdir(mode=0o700)
+        current = replace(self.first, sequence=3)
+        self.state = dict(origin=self.origin, channel_sha256=self.issue(current, self.latest), previous=self.last)
+        self.checkpoints()
+        self.options.update(family="rpm", installation="syswarden-base", installed_release=RELEASE,
+                            installed_sha256=digest((self.copy_before / self.installed).read_bytes()))
+
+    def checkpoints(self):
+        issued = self.first.issued_at - 1200
+        prior = origin.channel.Channel(RELEASE, self.prior.commit, copied_inventory(self.copy_before),
+                                       1, issued, issued + 300)
+        renewal = replace(prior, sequence=2, issued_at=issued + 300, expires_at=issued + 900)
+        self.state.update(earlier=[(self.earliest, self.issue(prior, self.earliest))],
+                          previous_sha256=self.issue(renewal, self.last))
+
+    def audit(self, **changes):
+        reviews = [(self.snapshot_before, self.support_before, self.prior_pin)]
+        return origin.audit_restore(**(self.options | self.state | dict(retained=reviews) | changes))
+
+    def test_documented_audit_rechecks_archives_once_per_release(self):
+        checkout = Path(__file__).resolve().parents[2]
+        guide = (checkout / "docs/v5/PACKAGE_ARCHIVE_RESTORE.md").read_text(encoding="utf-8")
+        procedure = r"""umask 077
+python3 -B scripts/ci/v5_origin_review.py audit-restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family rpm --installation syswarden-base --installed-release v5.00.0 \
+  --installed-sha256 "${INSTALLED_SHA256:?}" \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
+  --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" || exit 1
+"""
+        self.assertIn("```bash\n" + procedure + "```", guide)
+        env = {key: os.environ[key] for key in ("HOME", "PATH", "GOCACHE", "TMPDIR") if key in os.environ}
+        env.update(CANDIDATE_REPO=str(self.repository), SOURCE_COMMIT=self.commit,
+                   RELEASE_TAG=self.release, PRIVATE_SNAPSHOT=str(self.directory), REVIEW_SUPPORT=str(self.support),
+                   BINDING_SHA256=self.options["binding_sha256"], RESTORED_MIRROR=str(self.origin),
+                   CHANNEL_SHA256=self.state["channel_sha256"], FIRST_CHECKPOINT=str(self.earliest),
+                   FIRST_SHA256=self.state["earlier"][0][1], CHECKPOINT=str(self.last),
+                   PREVIOUS_SHA256=self.state["previous_sha256"], PRIOR_SNAPSHOT=str(self.snapshot_before),
+                   PRIOR_SUPPORT=str(self.support_before), PRIOR_BINDING_SHA256=self.prior_pin,
+                   INSTALLED_SHA256=self.options["installed_sha256"])
+
+        def run():
+            return subprocess.run(["bash", "-eu", "-c", procedure], cwd=checkout, env=env, capture_output=True,
+                                  text=True, timeout=420)
+
+        result = run()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        report = json.loads(result.stdout)
+        self.assertEqual(report["schema"], "syswarden-origin-archive-restore-preview/v1")
+        self.assertEqual(report["sequence"], 3)
+        self.assertEqual(report["installed_archive"], dict(release=RELEASE, filename=self.installed,
+                                                           sha256=env["INSTALLED_SHA256"]))
+        self.assertEqual(report["selected_url"], origin.BASE + self.release + "/syswarden-base-5.00.1-1.x86_64.rpm")
+        expected = []
+        for directory, pin in ((self.copy_before, self.prior_pin), (self.version, self.options["binding_sha256"])):
+            expected.append(dict(release=directory.name, binding_sha256=pin, archives_compared=6,
+                                 manifest_sha256=digest((directory / origin.delivery.MANIFEST).read_bytes()),
+                                 signature_sha256=digest((directory / origin.delivery.SIGNATURE).read_bytes()),
+                                 updater_signature_verified=True))
+        self.assertEqual(report["archive_reviews"], expected)
+        self.assertFalse(any(report[key] for key in ("publishing", "release_acceptance", "provenance_verified",
+                                                    "native_installation_acceptance", "native_signatures_rechecked")))
+        self.assertNotIn(str(self.root), result.stdout)
+        env["INSTALLED_SHA256"] = digest((self.copy_before / "syswarden-5.00.0-1.x86_64.rpm").read_bytes())
+        result = run()
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, "Offline package review failed. No release selected.\n")
+
+    def test_an_independently_repinned_history_still_requires_the_old_updater_signature(self):
+        for path in (self.snapshot_before / "assets", self.copy_before):
+            write(path / origin.delivery.SIGNATURE, b"A" * 86 + b"==\n")
+        self.checkpoints()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.audit()
+
+    def test_omitted_unselected_hook_remains_fatal_after_independent_export_approval(self):
+        name = "syswarden_5.00.0_x86_64.apk"
+        tree = self.snapshot_before / "payloads" / name
+        (tree / "control/.post-upgrade").unlink()
+        plan = self.snapshot_before / "review.json"
+        data = json.loads(plan.read_bytes())
+        item = data["payloads"][name]
+        reviewed = origin.delivery.v5_package_payload.review_payload(tree, item["executables"])
+        item["tree_sha256"] = reviewed["tree_sha256"]
+        self.binding["plan_sha256"] = write(plan, encode(data))
+        self.prior_pin = write(self.support_before / "binding.json", encode(self.binding))
+        with self.assertRaisesRegex(ValueError, "archive comparison failed"):
+            self.audit()
+
+    def test_refuse_gaps_ambiguous_installed_package_and_reused_reviews(self):
+        row = (self.snapshot_before, self.support_before, self.prior_pin)
+        for changes in (dict(retained=[]), dict(retained=None), dict(retained=[row] * 2),
+                        dict(retained=[(self.snapshot_before, self.snapshot_before, self.prior_pin)]),
+                        dict(retained=[(self.snapshot_before, self.support_before, self.options["binding_sha256"])]),
+                        dict(installed_release="v4.10.4", installation="syswarden"), dict(installed_sha256=None),
+                        dict(installation="fresh", installed_release=None)):
+            with self.subTest(fields=changes.keys()), self.assertRaises(ValueError):
+                self.audit(**changes)
+
+    def test_change_in_an_earlier_export_during_target_review_invalidates_the_result(self):
+        hook = self.snapshot_before / "payloads/syswarden_5.00.0_amd64.deb/control/prerm"
+        original = hook.read_bytes()
+
+        def intervene(assets, roots, release):
+            if release == self.release:
+                hook.write_bytes(original + b"\n# intervening edit\n")
+
+        with patch.object(origin.delivery, "_check_updater", side_effect=intervene), \
+                self.assertRaisesRegex(ValueError, "changed payload"):
+            self.audit()
+        self.assertNotEqual(hook.read_bytes(), original)
+
+    def test_target_change_during_final_recheck_of_an_earlier_release(self):
+        inspect = origin.delivery._check_payloads
+        hook = self.directory / "payloads/syswarden_5.00.1_amd64.deb/control/prerm"
+        track = self.support / "track.json"
+        for path, error in ((hook, ValueError), (track, origin.delivery.identity.IdentityEvidenceError)):
+            with self.subTest(target=path.name):
+                original = path.read_bytes()
+                target_seen = False
+
+                def intervene(files, directory, *args):
+                    nonlocal target_seen
+                    result = inspect(files, directory, *args)
+                    if directory == self.directory / "payloads":
+                        target_seen = True
+                    elif target_seen and directory == self.snapshot_before / "payloads":
+                        path.write_bytes(original + b"\n")
+                    return result
+
+                with patch.object(origin.delivery, "_check_updater"), \
+                        patch.object(origin.delivery, "_check_payloads", side_effect=intervene), \
+                        self.assertRaises(error):
+                    self.audit()
+                self.assertNotEqual(path.read_bytes(), original)
+                path.write_bytes(original)
 
 
 class OriginReviewTests(OriginFixture, unittest.TestCase):

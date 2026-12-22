@@ -19,7 +19,8 @@ approved state. A package name or an installation timestamp cannot explain it.
 
 For an enrolled name under a trusted parent, use the
 [location-bound monitor](INTEGRITY_LOCATION.md#handle-loss-of-coverage).
-Both modes reject a first scan earlier than the approved proposal.
+For several enrolled names, [check the entire path](INTEGRITY_LOCATION.md#enroll-the-full-path).
+All modes reject a first scan earlier than the approved proposal.
 
 1. Recover both protected baseline heads, the signed record and its independent
    historical authority. Obtain a trusted root descriptor and exclusive use of

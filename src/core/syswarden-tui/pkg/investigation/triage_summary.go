@@ -6,10 +6,11 @@ import (
 	"strings"
 )
 
-type triageSummaryMode uint8
+type triageMode uint8
 
 const (
-	showEvents triageSummaryMode = iota
+	showEvents triageMode = iota
+	showTimeline
 	showLayerSummary
 	showSeverityGaps
 	showFilterExplanation

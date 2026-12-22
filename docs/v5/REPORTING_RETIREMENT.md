@@ -97,6 +97,13 @@ tree against the actual members, including DEB and APK hooks and the raw
 RPM main header. It rejects a partial export even if its digest was
 approved separately. A byte comparison cannot establish runtime behavior.
 
+The [archive restore check](PACKAGE_ARCHIVE_RESTORE.md) repeats this
+comparison for every retained version. The export reader also screens
+DEB and APK controls and the binary RPM header for known markers after
+one pass over slash, hexadecimal, Unicode and percent escapes. It keeps
+the exact bytes for hashing. This does not interpret shell code, decode
+arbitrary encodings or establish that a hook ran.
+
 ## Outbound traffic and acceptance
 
 Use an isolated network namespace with synthetic v4 credentials. Prove

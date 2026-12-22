@@ -15,27 +15,58 @@ type Location struct {
 	RootID string `json:"-"`
 }
 
-// The monitor serializes checks and keeps the original child pinned so that
-// a replacement cannot reuse its inode while this binding is active.
+// LocationChain lists one to sixteen enrolled names starting at the trusted
+// directory. Each Parent identifies the directory containing Name. The next
+// Parent identifies that entry. The final entry must be the approved root.
+// Resolve the entire chain independently under the same root ID.
+type LocationChain []Location
+
+// Hold every intermediate directory to prevent inode reuse while active.
+// The caller holds the leaf separately for capture. Serialize all checks.
 type rootBinding struct {
-	parent   int
-	active   bool
-	location Location
-	root     Root
-	rootID   string
+	parent    int
+	active    bool
+	base      Root
+	ancestors []capturePin
+	name      string
+	root      Root
 }
 
-// openLocation borrows parent. The caller owns both the binding and the child.
-func openLocation(parent *os.File, location Location, scope Scope) (*rootBinding, *os.File, error) {
-	if _, err := scopeDigest(scope); err != nil || !validRoot(location.Parent) ||
-		!validatePaths([]string{location.Name}) || strings.Contains(location.Name, "/") {
+// Resolve each prefix from the trusted descriptor, never from a parent
+// that may already have moved. Do not follow an unverified directory.
+func openLocation(parent *os.File, chain LocationChain, scope Scope) (*rootBinding, *os.File, error) {
+	if _, err := scopeDigest(scope); err != nil || len(chain) == 0 || len(chain) > maxDepth {
 		return nil, nil, ErrCaptureScope
 	}
-	dir, _, err := duplicateRoot(parent)
+	names := make([]string, len(chain))
+	for i, entry := range chain {
+		if entry.RootID != scope.RootID || !validRoot(entry.Parent) || entry.Parent.Device != scope.Root.Device ||
+			!validatePaths([]string{entry.Name}) || strings.Contains(entry.Name, "/") {
+			return nil, nil, ErrCaptureScope
+		}
+		names[i] = entry.Name
+	}
+	name := strings.Join(names, "/")
+	if len(name) > maxPathBytes {
+		return nil, nil, ErrCaptureScope
+	}
+	dir, base, err := duplicateRoot(parent)
 	if err != nil {
 		return nil, nil, ErrCaptureScope
 	}
-	b := &rootBinding{parent: dir, active: true, location: location, root: scope.Root, rootID: scope.RootID}
+	b := &rootBinding{parent: dir, active: true, base: chain[0].Parent, name: name, root: scope.Root}
+	if captureIdentity(base) != b.base {
+		_ = b.close()
+		return nil, nil, ErrCaptureScope
+	}
+	for i := 1; i < len(chain); i++ {
+		p, err := b.pin(strings.Join(names[:i], "/"), chain[i].Parent)
+		if err != nil {
+			_ = b.close()
+			return nil, nil, ErrCaptureScope
+		}
+		b.ancestors = append(b.ancestors, p)
+	}
 	fd, err := b.resolve()
 	if err != nil {
 		_ = b.close()
@@ -44,27 +75,55 @@ func openLocation(parent *os.File, location Location, scope Scope) (*rootBinding
 	return b, os.NewFile(uintptr(fd), "integrity.root"), nil
 }
 
-// Check the parent's identity before resolving the name. Compare transient
-// metadata only within this lookup so earlier sibling changes are harmless.
+func (b *rootBinding) pin(name string, want Root) (capturePin, error) {
+	fd, err := openCapturePath(b.parent, name)
+	if err != nil {
+		return capturePin{}, ErrCaptureChanged
+	}
+	p := capturePin{name: name, fd: fd}
+	if unix.Fstat(fd, &p.st) != nil || p.st.Mode&unix.S_IFMT != unix.S_IFDIR ||
+		p.st.Nlink == 0 || captureIdentity(p.st) != want || !p.bound(b.parent) {
+		_ = unix.Close(fd)
+		return capturePin{}, ErrCaptureChanged
+	}
+	return p, nil
+}
+
+// Refresh transient metadata on each check so earlier sibling changes
+// are harmless. Recheck all names and held descriptors after resolving
+// the leaf. Its identity alone cannot rule out a substituted ancestor.
 func (b *rootBinding) resolve() (int, error) {
 	var base unix.Stat_t
-	if b == nil || !b.active || b.location.RootID != b.rootID ||
-		unix.Fstat(b.parent, &base) != nil || base.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		base.Nlink == 0 || captureIdentity(base) != b.location.Parent {
+	if b == nil || !b.active || unix.Fstat(b.parent, &base) != nil || base.Mode&unix.S_IFMT != unix.S_IFDIR ||
+		base.Nlink == 0 || captureIdentity(base) != b.base {
 		return -1, ErrCaptureChanged
 	}
-	fd, err := openCapturePath(b.parent, b.location.Name)
+	for i := range b.ancestors {
+		p := &b.ancestors[i]
+		var current unix.Stat_t
+		if unix.Fstat(p.fd, &current) != nil || current.Nlink == 0 || captureIdentity(current) != captureIdentity(p.st) {
+			return -1, ErrCaptureChanged
+		}
+		p.st = current
+		if !p.bound(b.parent) {
+			return -1, ErrCaptureChanged
+		}
+	}
+	leaf, err := b.pin(b.name, b.root)
 	if err != nil {
 		return -1, ErrCaptureChanged
 	}
-	p := capturePin{name: b.location.Name, fd: fd}
-	if unix.Fstat(fd, &p.st) != nil || p.st.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		p.st.Nlink == 0 || p.st.Dev != base.Dev || captureIdentity(p.st) != b.root ||
-		!p.bound(b.parent) || !sameCapture(b.parent, base) {
-		_ = unix.Close(fd)
+	for i := len(b.ancestors) - 1; i >= 0; i-- {
+		if !b.ancestors[i].bound(b.parent) {
+			_ = unix.Close(leaf.fd)
+			return -1, ErrCaptureChanged
+		}
+	}
+	if !sameCapture(b.parent, base) {
+		_ = unix.Close(leaf.fd)
 		return -1, ErrCaptureChanged
 	}
-	return fd, nil
+	return leaf.fd, nil
 }
 
 func (b *rootBinding) check() error {
@@ -80,8 +139,14 @@ func (b *rootBinding) close() error {
 		return nil
 	}
 	b.active = false
+	var err error
+	for _, p := range b.ancestors {
+		if unix.Close(p.fd) != nil {
+			err = ErrCaptureChanged
+		}
+	}
 	if unix.Close(b.parent) != nil {
 		return ErrCaptureChanged
 	}
-	return nil
+	return err
 }

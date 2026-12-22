@@ -145,3 +145,45 @@ Exit 0 means no arithmetic flag, 1 requires review and 2 indicates invalid
 input or contract drift. The calculator checks table consistency and numeric
 limits only. It cannot prove provenance, independence, measurement precision,
 whole-service peaks, recovery, capacity or release acceptance.
+
+## Check measurement precision
+
+Use the same three paired campaigns as for `--samples`. In private JSON,
+provide exactly two fields. Put the original pairs in `campaigns`. For
+`quanta`, supply three objects in the same order, each with a `baseline`
+and a `candidate` object. Each side gives one number per metric in the
+table above. Use the measured increment in the metric's own unit. When
+individual readings have different precision, use their largest increment
+for that side of the pair. Keep the underlying calibration separately.
+
+- Use zero only for the two exact file lengths, `binary_bytes` and
+  `package_bytes`. Give a positive integral step in bytes for RSS.
+- For other metrics use positive plain decimals with at most six fractional
+  places. For example, a clock step of one microsecond is `0.001` in a
+  milliseconds column. Never round missing precision to zero.
+- Keep the entire input within 64 KiB. Preserve the private measurements,
+  including failed attempts. This preview cannot verify collection or
+  provenance.
+
+```bash
+python3 -B scripts/ci/v5_acceptance.py --precision < "${PAIRED_MEASUREMENTS:?}"
+```
+
+The preview retains the original failures in `requires_review`. It
+repeats the calculations at both ends of a one-increment interval per
+reading, bounded below by zero. A lower candidate throughput is adverse.
+For every other metric a higher candidate reading is adverse. The baseline
+moves in the opposite direction. These extremes bound the median,
+nearest-rank percentile and the campaign vote. A change to any reason
+appears in `repeat_for_precision`, even if another reason still fails.
+
+For example, medians of 10 and 11 with increments of 0.001 give an exact
+10 percent increase for loaded CPU. The observed value alone clears the
+relative threshold. The adverse values 9.999 and 11.001 cross it. Repeat
+with greater precision or record uncertainty. Do not waive a failure.
+
+Read the minimum, maximum, median, p95 and signed median difference in
+native units. Exact rational strings avoid rounding. For each campaign
+`near_zero` counts observations at or below its increment. Exit 1 requires
+review or a repeat. Exit 2 indicates invalid input. Exit 0 means only that
+the supplied numbers cleared this preview.
