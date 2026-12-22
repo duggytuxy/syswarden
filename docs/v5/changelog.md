@@ -4,6 +4,18 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Check [Debian restore and access records](DEBIAN_SIGNED_REVIEW.md) against
+  a separately pinned baseline. Review a single [interrupted response](RESPONSE_INCIDENT.md)
+  against signed evidence before and after the append.
+- Preserve [feed retry limits](FEED_ACQUISITION.md) on recovery and verify
+  [missed publications](FLEET_FEED_REVIEW.md). Require a separate plan for
+  [country database recovery](COUNTRY_PROVIDER_REVIEW.md).
+- Report [observation losses](OPTIONAL_OBSERVATION.md) between drains and
+  [firewall observation gaps](ALERT_NAVIGATION.md) across delayed refreshes.
+  Check [shared tracking counters](SIGNATURE_INVENTORY.md) under concurrent
+  cleanup. Recheck [Wazuh configuration metadata](WAZUH_AGENT.md) before
+  confirming local registration.
+
 - Added an offline [source inventory](SOURCE_REVIEW.md) for a single
   proposed change and a [restore rehearsal](PACKAGE_ORIGIN_REHEARSAL.md)
   for retained releases. Check toolchain declarations and committed files

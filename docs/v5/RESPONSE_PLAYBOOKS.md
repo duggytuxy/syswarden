@@ -43,6 +43,12 @@ signature alone grants no permission. Recheck the incident revision, target
 and evidence under the operation lease immediately before any future change.
 If the object was replaced, stop and retain the evidence for review.
 
+If the writer loses an acknowledgement, keep the exact proposal and
+both redacted capsules for [signed recovery review](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption).
+An expired block still needs an independent cleanup check. An isolation
+rollback intent leaves the outcome open. A verified quarantine gives no
+permission to restore the artifact.
+
 ## Signed bytes and trust
 
 The v1 definition uses compact JSON in `Plan` declaration order with the

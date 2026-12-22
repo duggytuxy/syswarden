@@ -26,6 +26,7 @@ type OriginCheckpoint struct {
 	PublisherSHA256 string
 	Epoch, Revision uint64
 	Pending         FeedSource
+	ReservedAt      int64
 }
 
 // AcquisitionLedger must authenticate reads and atomically compare the
@@ -70,7 +71,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	source := lease.Source
 	previous, cache, ok := ledger.Read(source)
 	if !ok || previous.Revision == 0 || previous.Revision > math.MaxUint64-2 ||
-		previous.Pending != (FeedSource{}) || len(cache.Bytes) > v5.MaxFeedPartBytes {
+		previous.Pending != (FeedSource{}) || previous.ReservedAt != 0 || len(cache.Bytes) > v5.MaxFeedPartBytes {
 		return "", ErrUnavailable
 	}
 	// No mutable cache bytes are shared across ledger, clock and transport calls.
@@ -86,6 +87,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	pending := previous
 	pending.Revision++
 	pending.Pending = source
+	pending.ReservedAt = start
 	if ctx.Err() != nil || !ledger.Swap(source, previous, pending, state.Cache.clone()) {
 		return "", ErrUnavailable
 	}
@@ -127,6 +129,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	complete := pending
 	complete.Revision++
 	complete.Pending = FeedSource{}
+	complete.ReservedAt = 0
 	complete.Gate = next.Gate
 	expected := next.Cache.clone()
 	if !ledger.Swap(source, pending, complete, next.Cache) {
@@ -151,9 +154,44 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 // use this operation to clear a reservation, suspension or retry deadline.
 // An error after Swap requires reconciliation before another attempt.
 func HandoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected OriginCheckpoint, successor PublisherLease, clock func() int64) error {
+	if expected.Pending != (FeedSource{}) || expected.ReservedAt != 0 {
+		return ErrUnavailable
+	}
+	return handoffPublisher(ctx, ledger, expected, successor, clock, nil)
+}
+
+// InterruptedAttempt is an independently authenticated record of a terminal
+// HTTP response bound to the exact pending reservation. Include every retry
+// field even if the body was lost. A timeout is insufficient evidence.
+type InterruptedAttempt struct {
+	Reservation OriginCheckpoint
+	FinishedAt  int64
+	Status      int
+	Date        string
+	RetryAfter  []string
+}
+
+// RecoverInterruptedAcquisition requires an externally fenced former
+// publisher, a trusted attempt record and a successor authorized for the
+// pending source. Apply failure backoff and replace the owner atomically.
+// Never import interrupted bytes or clear a reservation on missing evidence.
+func RecoverInterruptedAcquisition(ctx context.Context, ledger AcquisitionLedger, record InterruptedAttempt, successor PublisherLease, clock func() int64) error {
+	pending := record.Reservation
+	// AcquireOnce increments a nonzero predecessor to reserve the attempt.
+	if pending.Revision < 2 || pending.Pending != successor.Source || pending.ReservedAt <= 0 ||
+		record.FinishedAt < pending.ReservedAt || record.Status < 200 || record.Status > 599 {
+		return ErrUnavailable
+	}
+	if len(record.RetryAfter) == 1 {
+		record.RetryAfter = []string{record.RetryAfter[0]}
+	}
+	return handoffPublisher(ctx, ledger, pending, successor, clock, &record)
+}
+
+func handoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected OriginCheckpoint, successor PublisherLease, clock func() int64, record *InterruptedAttempt) error {
 	source := successor.Source
 	if ctx == nil || ctx.Err() != nil || ledger == nil || clock == nil ||
-		expected.Pending != (FeedSource{}) || expected.Revision == 0 || expected.Revision > math.MaxUint64-3 ||
+		expected.Revision == 0 || expected.Revision > math.MaxUint64-3 ||
 		expected.Epoch == 0 || expected.Epoch == math.MaxUint64 || successor.Epoch != expected.Epoch+1 ||
 		!approvalPin(expected.PublisherSHA256) || expected.PublisherSHA256 == successor.PublisherSHA256 ||
 		!approvalPin(source.SourceSHA256) || !approvalPin(source.RepresentationSHA256) ||
@@ -164,7 +202,8 @@ func HandoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected Or
 	next.Epoch, next.PublisherSHA256 = successor.Epoch, successor.PublisherSHA256
 	next.Revision++
 	start := clock()
-	if !successor.current(next, start) || expected.Gate.CheckedAt < 0 || expected.Gate.CheckedAt > start {
+	if !successor.current(next, start) || expected.Gate.CheckedAt < 0 || expected.Gate.CheckedAt > start ||
+		(record != nil && record.FinishedAt > start) {
 		return ErrUnavailable
 	}
 	seen, cache, ok := ledger.Read(source)
@@ -176,10 +215,22 @@ func HandoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected Or
 	if at < start || !successor.current(next, at) || ctx.Err() != nil || !cache.same(snapshot) {
 		return ErrUnavailable
 	}
-	// The gate may be cooling down or suspended. Validate the selected
-	// cache independently without making any transport request.
 	state := Acquisition{Gate: next.Gate, Cache: snapshot}
-	if _, err := state.Plan(source, at); err != nil {
+	if record != nil {
+		// Check the original reservation against the old gate. Treat even
+		// a 200 as a failed transfer and retain the original observation.
+		plan, err := state.Plan(source, expected.ReservedAt)
+		if err != nil {
+			return ErrUnavailable
+		}
+		recovered, _ := plan.Finish(record.FinishedAt, FetchResponse{
+			Source: source, Failed: true, Status: record.Status, Date: record.Date, RetryAfter: record.RetryAfter,
+		}, VerifiedFeed{})
+		next.Gate, snapshot = recovered.Gate, recovered.Cache
+		next.Pending, next.ReservedAt = FeedSource{}, 0
+	} else if _, err := state.Plan(source, at); err != nil {
+		// A quiescent gate may be cooling down or suspended. Validate
+		// the selected cache separately before preserving the gate.
 		if err != ErrCoolingDown && err != ErrSuspended {
 			return ErrUnavailable
 		}

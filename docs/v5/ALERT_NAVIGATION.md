@@ -40,6 +40,14 @@ the same result advances the time alone. The count stops at `#999+`.
 Wider displays show the layers in input/ingress order. `layers changed`
 means the layer results changed while the overall status stayed the same.
 
+When a refresh arrives before a delayed expiry notification, the panel
+compares its completion time with the prior deadline. If the previous
+observation expired, both lines record the gap before showing the new
+results. For example, a match followed by another match after a long
+suspend shows `#2 was stale`. This indicates a gap in observation.
+It does not establish a firewall outage. An expiry already shown counts
+only once.
+
 A failed or timed-out check shows `unknown`. An observation becomes `stale`
 after 30 seconds even if a reader stalls. Both states hide the previous
 layers. A clock rollback clears the observation and shows `--:--:--Z`

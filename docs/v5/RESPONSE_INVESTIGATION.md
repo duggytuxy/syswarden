@@ -110,6 +110,11 @@ the exact approval deadline and the final record time. A review after
 expiry is historical. Revoked keys fail and `Record` refuses review receipts.
 The original journal and investigation encodings remain unchanged.
 
+For an incident-linked attempt with signed evidence on both sides of
+the interruption, follow the [signed recovery procedure](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption).
+It checks the original incident and exactly one proposed append before
+displaying the later history. A longer history needs separate review.
+
 ## Verify a redacted capsule offline
 
 Use [`OfflineReview.VerifyRedacted`](../../src/core/syswarden-core/response/offline_linux.go)
@@ -136,7 +141,7 @@ history and trust material private.
 This in-memory check authenticates the incident digest in the plan. It
 does not reconstruct the incident timeline, establish current protection,
 grant display access or return a receipt. Use the
-[linked review](RESPONSE_INCIDENT.md#investigate-a-lost-acknowledgement)
+[linked review](RESPONSE_INCIDENT.md#review-a-known-head)
 for the journal and peer selection. Never use offline verification to
 override a refused review.
 
@@ -166,7 +171,7 @@ survived power loss or authorize a retry.
 ## Check the selected evidence
 
 For a plan bound to the original journal evaluation, use the
-[linked incident review](RESPONSE_INCIDENT.md#investigate-a-lost-acknowledgement)
+[linked incident review](RESPONSE_INCIDENT.md#review-a-known-head)
 with a separate journal grant and the redacted capsule.
 
 1. Authorize a single viewer and attempt for the duration of the read.

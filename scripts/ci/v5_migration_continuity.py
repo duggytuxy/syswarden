@@ -1,0 +1,103 @@
+"""Compare retained Debian hardening, access and recovery records offline.
+
+The caller first verifies a signed campaign, an independent baseline pin and
+the complete history. No file in this profile authorizes an SSH policy change.
+"""
+
+from __future__ import annotations
+
+if __package__:
+    from . import v5_delivery_review as delivery
+    from . import v5_migration_history as history
+else:
+    import v5_delivery_review as delivery
+    import v5_migration_history as history
+
+
+SCHEMA = "syswarden.migration-review.v3"
+RESULT = "syswarden.migration-comparison.v3"
+_EXPORTS = ("hardening", "ssh_policy", "ssh_keys", "ssh_trust")
+_MAX_EXPORT = 1 << 20
+
+
+def _document(records, name, pin):
+    raw = records.read(name, delivery.gate.MAX_JSON_BYTES, pin)
+    return delivery.gate.decode_json(raw, "continuity record")
+
+
+def _baseline(records, initial, scope, used):
+    baseline = _document(records, "baseline.bin", scope["baseline_sha256"])
+    history._record(baseline, {
+        "schema": "syswarden.deb-hardening.v1", "profile": "DEB-13", "platform": "linux/amd64",
+        "host_sha256": scope["host_sha256"], "source_sha256": initial["deb_sha256"],
+        "config_sha256": initial["config_sha256"],
+        "unrelated_packages_sha256": initial["unrelated_packages_sha256"],
+        "unrelated_config_sha256": initial["unrelated_config_sha256"],
+        "ssh_hardening": "disabled", "hybrid_policy": "disabled",
+    }, "ssh_selection_declared", "route_sha256", "image_sha256", *(role + "_sha256" for role in _EXPORTS))
+    if type(baseline["ssh_selection_declared"]) is not bool:
+        raise ValueError("ambiguous SSH selection")
+    for role in (*_EXPORTS, "route", "image"):
+        history._distinct(baseline[role + "_sha256"], used)
+    records.read("route.bin", _MAX_EXPORT, baseline["route_sha256"])
+    return baseline
+
+
+def _recovery(records, facts, initial, scope, image):
+    original = dict(scope, image_sha256=image, source_sha256=initial["deb_sha256"],
+                    config_sha256=initial["config_sha256"])
+    manifest = _document(records, "backup-manifest.bin", facts["backup_sha256"])
+    history._record(manifest, dict(original, schema="syswarden.deb-backup.v1"))
+    proof = _document(records, "restore.bin", facts["restore_proof_sha256"])
+    history._record(proof, dict(
+        original, schema="syswarden.deb-restore-test.v1", backup_sha256=facts["backup_sha256"],
+        backup_verified_unix_ms=facts["backup_verified_unix_ms"],
+        restore_verified_unix_ms=facts["restore_verified_unix_ms"], restore_verified=True,
+    ))
+
+
+def _access(records, stage, receipt, expected, baseline, used, earliest, observed):
+    history._record(receipt, expected, "verified_unix_ms", "session_sha256")
+    history._time(receipt["verified_unix_ms"], earliest - 1, observed)
+    history._distinct(receipt["session_sha256"], used)
+    records.read(stage + ".session", _MAX_EXPORT, receipt["session_sha256"])
+    # Separate exports must match the independent pin even on interruption.
+    # Never infer the interrupted package state from a successful session.
+    for role in _EXPORTS:
+        records.read(stage + "." + role, _MAX_EXPORT, baseline[role + "_sha256"])
+
+
+def check_continuity(records, campaign, used: set[str]) -> None:
+    """Reserve new evidence roles before checking firewall samples."""
+    facts = campaign["history"]
+    initial = facts["observations"][0]
+    scope = {key: campaign[key] for key in ("host_sha256", "baseline_sha256")}
+    baseline = _baseline(records, initial, scope, used)
+    image = baseline["image_sha256"]
+    _recovery(records, facts, initial, scope, image)
+    common = dict(
+        scope, schema="syswarden.deb-access.v1", route_sha256=baseline["route_sha256"],
+        independent=True, fresh_authenticated=True, ssh_hardening="disabled",
+        ssh_selection_declared=baseline["ssh_selection_declared"], hybrid_policy="disabled",
+    )
+    preflight = _document(records, "ssh.bin", facts["independent_ssh_proof_sha256"])
+    verified = facts["independent_ssh_verified_unix_ms"]
+    _access(records, "preflight", preflight,
+            dict(common, stage="preflight", boot_sha256=initial["boot_sha256"]),
+            baseline, used, verified, verified)
+
+    pins = campaign["access_sha256"]
+    history._record(pins, {}, *history.STAGES)
+    for row in facts["observations"]:
+        stage = row["stage"]
+        history._distinct(pins[stage], used)
+        receipt = _document(records, stage + ".access", pins[stage])
+        expected = dict(common, stage=stage, boot_sha256=row["boot_sha256"],
+                        evidence_sha256=row["evidence_sha256"])
+        if stage in ("restored", "final_restore"):
+            expected["restored_image_sha256"] = image
+        _access(records, stage, receipt, expected, baseline, used,
+                row["earliest_unix_ms"], row["observed_unix_ms"])
+        if stage in history.V4_STAGES:
+            # Original v4 exports can contain historical settings. Compare exact bytes.
+            records.read(stage + ".config", _MAX_EXPORT, row["config_sha256"])

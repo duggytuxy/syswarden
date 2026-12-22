@@ -137,6 +137,18 @@ An apparently successful package exit can still leave an unresolved
 operation. Cancellation after dispatch may still leave a completed native
 transaction. After native success the installer allows up to 30 seconds for
 independent verification and recording even if cancellation was requested.
+During the same invocation, the final package inspection must also see
+the same configuration file metadata as the first registered observation.
+The comparison covers device, inode, owner, group, permissions, link count,
+size and modification and status change times. Access time can change on a
+read. The installer uses a metadata descriptor without reading configuration
+contents. It keeps these identifiers out of the v1 outcome.
+
+A changed file blocks confirmation even if the package version still
+matches. If this happens after installation, preserve both records for
+review. The command does not retry the package action. Two observations
+cannot establish uninterrupted custody or authenticate file contents.
+
 Inspect the records and package state before taking further action.
 
 The installer holds each new record open and checks its contents

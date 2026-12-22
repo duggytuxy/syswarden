@@ -30,8 +30,7 @@ type recoveryRecord struct {
 }
 
 func sameRecord(a, b unix.Stat_t) bool {
-	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid &&
-		a.Nlink == b.Nlink && a.Size == b.Size && a.Ctim == b.Ctim && a.Mtim == b.Mtim
+	return identityOf(a) == identityOf(b)
 }
 
 func openRecord(dir *os.File, name string) (*recoveryRecord, error) {

@@ -23,6 +23,21 @@ type Host struct {
 	Platform      string
 	Version       string
 	ConfigPresent bool
+	// Compare metadata only within one invocation. Never persist it in
+	// the public v1 result or use it to authorize changes to the agent.
+	config fileIdentity
+}
+
+type fileIdentity struct {
+	device, inode     uint64
+	mode, uid, gid    uint32
+	links             uint64
+	size              int64
+	changed, modified unix.Timespec
+}
+
+func identityOf(st unix.Stat_t) fileIdentity {
+	return fileIdentity{st.Dev, st.Ino, st.Mode, st.Uid, st.Gid, st.Nlink, st.Size, st.Ctim, st.Mtim}
 }
 
 type hostProbe struct {
@@ -148,6 +163,7 @@ func (p hostProbe) inspect(ctx context.Context, release string) (Host, error) {
 			return Host{}, errors.New("installed Wazuh agent configuration is missing or unsafe")
 		}
 		host.ConfigPresent = true
+		host.config = identityOf(st)
 	}
 	if err := ctx.Err(); err != nil {
 		return Host{}, err

@@ -152,8 +152,8 @@ func TestFirstInstallReviewScopeAndTime(t *testing.T) {
 			}
 		}
 	}
-	for _, host := range []Host{{Family: "deb"}, {Family: "apk", Platform: "alpine"}, {"deb", "rhel-10", "", false}, {"rpm", "ubuntu-24.04", "", false},
-		{"deb", "private-path", "", false}, {"deb", "debian-13", "", true}, {"deb", "debian-13", nativeVersion, false}} {
+	for _, host := range []Host{{Family: "deb"}, {Family: "apk", Platform: "alpine"}, {Family: "deb", Platform: "rhel-10", Version: "", ConfigPresent: false}, {Family: "rpm", Platform: "ubuntu-24.04", Version: "", ConfigPresent: false},
+		{Family: "deb", Platform: "private-path", Version: "", ConfigPresent: false}, {Family: "deb", Platform: "debian-13", Version: "", ConfigPresent: true}, {Family: "deb", Platform: "debian-13", Version: nativeVersion, ConfigPresent: false}} {
 		if _, err := makeReview(f.scope, host, f.clock); err == nil {
 			t.Fatalf("admitted host without verified absence %+v", host)
 		}
@@ -282,8 +282,8 @@ func TestFirstInstallRejectsStaleApproval(t *testing.T) {
 
 func TestFirstInstallPreservesExistingAgents(t *testing.T) {
 	for _, agent := range []Host{
-		{"deb", "debian-13", "4.14.2-1", true}, {"deb", "debian-13", nativeVersion, false},
-		{"deb", "debian-13", nativeVersion, true}, {"deb", "debian-13", "", true},
+		{Family: "deb", Platform: "debian-13", Version: "4.14.2-1", ConfigPresent: true}, {Family: "deb", Platform: "debian-13", Version: nativeVersion, ConfigPresent: false},
+		{Family: "deb", Platform: "debian-13", Version: nativeVersion, ConfigPresent: true}, {Family: "deb", Platform: "debian-13", Version: "", ConfigPresent: true},
 	} {
 		f := newFirstInstall(t, "deb")
 		f.host = agent

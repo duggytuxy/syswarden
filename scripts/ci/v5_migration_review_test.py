@@ -329,6 +329,146 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^private migration comparison failed$"):
             self.compare(**changes)
 
+    def prepare_continuity(self, *, declared=False):
+        """Create a fresh synthetic v3 campaign with separate per-stage exports."""
+        self.campaign.update(schema="syswarden.migration-review.v3", access_sha256={})
+        facts = self.campaign["history"]
+        initial = self.rows["initial"]
+        exports = {
+            "hardening": b"synthetic system hardening",
+            "ssh_policy": b"synthetic administrator policy with hybrid defaults",
+            "ssh_keys": b"synthetic public key inventory",
+            "ssh_trust": b"synthetic trust inventory",
+        }
+        selection = dict(ssh_selection_declared=declared, ssh_hardening="disabled", hybrid_policy="disabled")
+        route = self.retain("route.bin", b"synthetic independent route")
+        original = dict(source_sha256=initial["deb_sha256"], config_sha256=initial["config_sha256"],
+                        image_sha256=digest(b"synthetic backup image"))
+        baseline = dict(
+            original, **selection, schema="syswarden.deb-hardening.v1", profile="DEB-13", platform="linux/amd64",
+            route_sha256=route, host_sha256=self.campaign["host_sha256"],
+            unrelated_config_sha256=initial["unrelated_config_sha256"],
+            unrelated_packages_sha256=initial["unrelated_packages_sha256"],
+            **{name + "_sha256": digest(data) for name, data in exports.items()},
+        )
+        pin = self.retain("baseline.bin", encode(baseline))
+        self.inputs["baseline_sha256"] = self.campaign["baseline_sha256"] = pin
+        scope = dict(baseline_sha256=pin, host_sha256=self.campaign["host_sha256"])
+        manifest = dict(original, **scope, schema="syswarden.deb-backup.v1")
+        backup = facts["backup_sha256"] = self.retain("backup-manifest.bin", encode(manifest))
+        proof = dict(original, **scope, schema="syswarden.deb-restore-test.v1", backup_sha256=backup,
+                     backup_verified_unix_ms=facts["backup_verified_unix_ms"],
+                     restore_verified_unix_ms=facts["restore_verified_unix_ms"], restore_verified=True)
+        facts["restore_proof_sha256"] = self.retain("restore.bin", encode(proof))
+        for approval in (self.approval, self.repeat):
+            approval.update(baseline_sha256=pin, backup_sha256=backup)
+        for stage, row in (("preflight", initial), *self.rows.items()):
+            row["baseline_sha256"] = pin
+            for name, data in exports.items():
+                self.retain(stage + "." + name, data)
+            session = self.retain(stage + ".session", ("synthetic session " + stage).encode())
+            access = dict(scope, **selection, schema="syswarden.deb-access.v1", stage=stage, route_sha256=route,
+                          boot_sha256=row["boot_sha256"], fresh_authenticated=True, independent=True,
+                          session_sha256=session)
+            if stage == "preflight":
+                access["verified_unix_ms"] = facts["independent_ssh_verified_unix_ms"]
+                facts["independent_ssh_proof_sha256"] = self.retain("ssh.bin", encode(access))
+                continue
+            access.update(evidence_sha256=row["evidence_sha256"], verified_unix_ms=row["earliest_unix_ms"])
+            if stage in ("initial", "restored", "final_restore"):
+                self.retain(stage + ".config", b"synthetic:original config")
+            if stage in ("restored", "final_restore"):
+                row["restored_from_sha256"] = backup
+                access["restored_image_sha256"] = original["image_sha256"]
+            self.campaign["access_sha256"][stage] = self.retain(stage + ".access", encode(access))
+        self.sign()
+
+    def test_continuity_requires_independent_baseline_and_reviewer(self):
+        self.reject(baseline_sha256=self.campaign["baseline_sha256"])
+        self.prepare_continuity()
+        self.assertEqual(len(list(self.evidence.iterdir())), 104)
+        report = self.compare()
+        self.assertEqual(report["schema"], "syswarden.migration-comparison.v3")
+        self.assertEqual(report["access_records_compared"], 9)
+        self.assertEqual(report["cold_restores_compared"], 2)
+        self.assertTrue(report["review_signature_verified"] and report["preview_only"])
+        self.assertEqual(report["stages"][1], {"stage": "interrupted", "status": "interrupted"})
+        for key in ("ssh_policy_change_authorized", "ssh_negotiations_verified",
+                    "native_installation_acceptance", "release_acceptance"):
+            self.assertIs(report[key], False)
+        for name in ("baseline.bin", "route.bin", "recovered.session", "initial.ssh_policy", "restore.bin"):
+            self.assertNotIn(digest((self.evidence / name).read_bytes()).encode(), encode(report))
+        self.reject(baseline_sha256=None)
+        self.reject(trusted_key_sha256=None)
+        self.reject(baseline_sha256="b" * 64)
+        self.reject(revoked_key_sha256=(self.inputs["trusted_key_sha256"],))
+
+    def test_continuity_rejects_resigned_drift_and_replay(self):
+        self.prepare_continuity(declared=True)
+        self.assertEqual(self.compare()["reviewed_approvals"], 2)
+        for stage, key, value in (
+            ("initial", "ssh_selection_declared", False),
+            ("interrupted", "hybrid_policy", "prefer"),
+            ("recovered", "ssh_hardening", "cis"),
+            ("reloaded", "boot_sha256", self.rows["rebooted"]["boot_sha256"]),
+            ("rebooted", "fresh_authenticated", 1),
+            ("restored", "verified_unix_ms", self.rows["restored"]["observed_unix_ms"] + 1),
+            ("repeated", "evidence_sha256", self.rows["recovered"]["evidence_sha256"]),
+            ("final_restore", "restored_image_sha256", digest(b"other image")),
+        ):
+            with self.subTest(stage=stage, field=key):
+                name = stage + ".access"
+                raw = (self.evidence / name).read_bytes()
+                changed = json.loads(raw) | {key: value}
+                self.campaign["access_sha256"][stage] = self.retain(name, encode(changed))
+                self.sign()
+                self.reject()
+                self.campaign["access_sha256"][stage] = self.retain(name, raw)
+        for other in ("initial.session", "rebooted-ipv6-administrator.bin"):
+            with self.subTest(other=other):
+                replay = self.retain("repeated.session", (self.evidence / other).read_bytes())
+                receipt = json.loads((self.evidence / "repeated.access").read_bytes())
+                receipt["session_sha256"] = replay
+                self.campaign["access_sha256"]["repeated"] = self.retain("repeated.access", encode(receipt))
+                self.sign()
+                self.reject()
+
+    def test_continuity_requires_restore_proof_and_unchanged_exports(self):
+        self.prepare_continuity()
+        for name in ("preflight.ssh_trust", "interrupted.hardening", "rebooted.ssh_keys",
+                     "reloaded.ssh_policy", "final_restore.config"):
+            with self.subTest(name=name):
+                raw = (self.evidence / name).read_bytes()
+                self.retain(name, raw + b"!")
+                self.reject()
+                self.retain(name, raw)
+        proof = json.loads((self.evidence / "restore.bin").read_bytes())
+        for changes in (dict(restore_verified=False), dict(image_sha256=digest(b"other image")),
+                        dict(backup_verified_unix_ms=proof["restore_verified_unix_ms"])):
+            with self.subTest(field=next(iter(changes))):
+                pin = self.retain("restore.bin", encode(proof | changes))
+                self.campaign["history"]["restore_proof_sha256"] = pin
+                self.sign()
+                self.reject()
+
+    def test_continuity_rechecks_private_inputs_after_capture(self):
+        self.prepare_continuity()
+        path = self.evidence / "final_restore.ssh_policy"
+        data = path.read_bytes()
+        check = migration.build.check_build
+
+        def substitute(*args, **kwargs):
+            check(*args, **kwargs)
+            path.unlink()
+            self.retain(path.name, data)
+
+        with patch.object(migration.build, "check_build", side_effect=substitute) as checked:
+            self.reject()
+            checked.assert_called_once()
+        path.unlink()
+        path.symlink_to("initial.ssh_policy")
+        self.reject()
+
     def test_signed_review_and_redaction(self):
         report = self.compare()
         self.assertEqual(report["schema"], "syswarden.migration-comparison.v2")

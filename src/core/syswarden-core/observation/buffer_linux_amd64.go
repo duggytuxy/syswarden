@@ -62,10 +62,11 @@ type Buffer struct {
 }
 
 type bufferState struct {
-	mu      sync.Mutex
-	samples [BufferCapacity]Sample
-	head    uint64
-	status  BufferStatus
+	mu       sync.Mutex
+	samples  [BufferCapacity]Sample
+	head     uint64
+	status   BufferStatus
+	previous BufferStatus
 }
 
 // NewBuffer creates an empty stream expecting sequence 1.
@@ -143,6 +144,49 @@ func (b *Buffer) DrainWithStatus() ([]Sample, BufferStatus) {
 	s := b.state
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.drainLocked()
+}
+
+// Interval describes changes since the previous DrainInterval on this
+// stream, initially since creation. The deltas refer to reporting time,
+// not necessarily to the samples returned. Sequence gaps and producer
+// drops can overlap. Saturation makes all deltas lower bounds.
+type Interval struct {
+	Current           BufferStatus
+	SequenceGaps      uint64
+	ProducerDrops     uint64
+	DroppedFull       uint64
+	Invalid           uint64
+	DiscardedOnClose  uint64
+	ConsumedElsewhere uint64
+}
+
+// DrainInterval is a single shared subscription, including across Buffer
+// copies. Ordinary drains do not reset its baseline. Report every interval,
+// even when no samples are returned. Current.Degraded remains sticky.
+func (b *Buffer) DrainInterval() ([]Sample, Interval) {
+	if b == nil || b.state == nil {
+		return nil, Interval{Current: BufferStatus{Closed: true, Degraded: true}}
+	}
+	s := b.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last := s.previous
+	elsewhere := s.status.Consumed - last.Consumed
+	samples, now := s.drainLocked()
+	s.previous = now
+	return samples, Interval{
+		Current:           now,
+		SequenceGaps:      now.SequenceGaps - last.SequenceGaps,
+		ProducerDrops:     now.ProducerDrops - last.ProducerDrops,
+		DroppedFull:       now.DroppedFull - last.DroppedFull,
+		Invalid:           now.Invalid - last.Invalid,
+		DiscardedOnClose:  now.DiscardedOnClose - last.DiscardedOnClose,
+		ConsumedElsewhere: elsewhere,
+	}
+}
+
+func (s *bufferState) drainLocked() ([]Sample, BufferStatus) {
 	n := min(DrainLimit, s.status.Pending)
 	if s.status.Closed || n == 0 {
 		return nil, s.status.snapshot()

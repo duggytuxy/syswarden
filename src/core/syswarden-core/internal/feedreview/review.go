@@ -5,6 +5,7 @@ package feedreview
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -63,13 +64,25 @@ func PreviewSHA256(s Selection, wire []byte) (string, error) {
 	if err != nil {
 		return "", ErrUnavailable
 	}
-	return previewDigest(s, m, wire)
+	return previewDigest(s, m, wire, nil)
 }
 
-func previewDigest(s Selection, m v5.FeedSnapshot, wire []byte) (string, error) {
-	if !s.matches(m) {
+func previewDigest(s Selection, m v5.FeedSnapshot, wire []byte, history []SignedManifest) (string, error) {
+	domain := "syswarden.feed-preview.v1\x00"
+	prior := s
+	if len(history) > 0 {
+		var ok bool
+		prior, ok = s.follow(history)
+		if !ok {
+			return "", ErrUnavailable
+		}
+		domain = "syswarden.feed-catch-up.v1\x00"
+	}
+	if !prior.matches(m) {
 		return "", ErrUnavailable
 	}
+	// Sign the original local checkpoint. The final manifest recursively
+	// commits to the exact intervening documents through PreviousSHA256.
 	data, err := json.Marshal(struct {
 		Selection      Selection
 		ManifestSHA256 string
@@ -77,7 +90,7 @@ func previewDigest(s Selection, m v5.FeedSnapshot, wire []byte) (string, error) 
 	if err != nil {
 		return "", ErrUnavailable
 	}
-	return fingerprint(append([]byte("syswarden.feed-preview.v1\x00"), data...)), nil
+	return fingerprint(append([]byte(domain), data...)), nil
 }
 
 func (s Selection) matches(m v5.FeedSnapshot) bool {
@@ -95,16 +108,20 @@ func (s Selection) matches(m v5.FeedSnapshot) bool {
 	return s.IPv4 == (m.Parts[0].Family == "ipv4") && s.IPv6 == (m.Parts[len(m.Parts)-1].Family == "ipv6")
 }
 
+func verifyManifest(der [91]byte, wire, signature []byte) bool {
+	if len(signature) == 0 || len(signature) > 72 {
+		return false
+	}
+	pub, err := x509.ParsePKIXPublicKey(der[:])
+	key, ok := pub.(*ecdsa.PublicKey)
+	h := ManifestDigest(wire)
+	return err == nil && ok && key.Curve == elliptic.P256() && ecdsa.VerifyASN1(key, h[:], signature)
+}
+
 // FeedWindow already checked both keys against the membership registry.
 // Verify the signature before hashing any of the larger payloads.
 func (p Packet) verify(s Selection, m v5.FeedSnapshot) bool {
-	if len(p.Signature) == 0 || len(p.Signature) > 72 || len(p.Parts) != len(m.Parts) {
-		return false
-	}
-	pub, err := x509.ParsePKIXPublicKey(s.DistributionKey[:])
-	key, ok := pub.(*ecdsa.PublicKey)
-	h := ManifestDigest(p.Manifest)
-	if err != nil || !ok || !ecdsa.VerifyASN1(key, h[:], p.Signature) {
+	if len(p.Parts) != len(m.Parts) || !verifyManifest(s.DistributionKey, p.Manifest, p.Signature) {
 		return false
 	}
 	for i, part := range m.Parts {
@@ -129,6 +146,7 @@ type Grant struct {
 type View struct {
 	PreviewSHA256                        string
 	Revision, Generation                 uint64
+	Skipped                              int
 	At, Until                            time.Time
 	IPv4, IPv6                           bool
 	Fetched, Verified, Applied, Enforced string
@@ -175,6 +193,10 @@ func authorize(r *peerread.Reader, publisher, consumer peerread.Row, current fun
 // membership selection does not imply fresh peer telemetry. Repeated reads
 // of the same pending preview have no side effects.
 func Read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (Grant, error), p Packet) (View, error) {
+	return read(r, publisher, consumer, current, nil, p)
+}
+
+func read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (Grant, error), history []SignedManifest, p Packet) (View, error) {
 	first, err := authorize(r, publisher, consumer, current)
 	if err != nil {
 		return View{}, ErrUnavailable
@@ -184,7 +206,7 @@ func Read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (
 	if err != nil || m.ObservedAt > first.at.Unix() || m.ExpiresAt <= first.at.Unix() {
 		return View{}, ErrUnavailable
 	}
-	preview, err := previewDigest(s, m, p.Manifest)
+	preview, err := previewDigest(s, m, p.Manifest, history)
 	a := first.grant.Approval
 	if err != nil || a.ApprovedAt < m.ObservedAt ||
 		verifyApproval(a, preview, s.Revision, first.at, s.ApprovalKey) != nil || !p.verify(s, m) {
@@ -202,7 +224,7 @@ func Read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (
 	if !last.at.Before(until) {
 		return View{}, ErrUnavailable
 	}
-	return View{PreviewSHA256: preview, Revision: s.Revision, Generation: m.Generation, At: last.at, Until: until, IPv4: s.IPv4, IPv6: s.IPv6,
+	return View{PreviewSHA256: preview, Revision: s.Revision, Generation: m.Generation, Skipped: len(history), At: last.at, Until: until, IPv4: s.IPv4, IPv6: s.IPv6,
 		Fetched: "unknown", Verified: "signature_and_bytes", Applied: "unknown", Enforced: "unknown"}, nil
 }
 
