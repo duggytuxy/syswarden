@@ -12,13 +12,63 @@ const (
 	showEvents triageSummaryMode = iota
 	showLayerSummary
 	showSeverityGaps
+	showFilterExplanation
 )
 
-// Summarize only visible events. Source coverage and collector gaps always
-// refer to the full grant. Stale is a subset of Events, not another severity.
+func triageSummaryLayer(layer string) string {
+	if slices.Contains(exactTriageLayers(), layer) {
+		return layer
+	}
+	return "Uncertain"
+}
+
+// The decoder guarantees a common layer and severity within a group.
+// Count exclusions in order, then use the visible subset to account for
+// the window without comparing or parsing any timestamps a second time.
+func (p *triagePage) filterExplanation(lines []string, layers []string) []string {
+	type counts struct{ page, shown, byLayer, bySeverity, byStaleOnly int }
+	rows := make(map[string]counts, len(layers))
+	for _, g := range p.groups {
+		e := g.events[0]
+		layer := triageSummaryLayer(e.Layer)
+		r := rows[layer]
+		n := len(g.events)
+		r.page += n
+		switch {
+		case !p.options.acceptsLayer(e.Layer):
+			r.byLayer += n
+		case !p.options.acceptsSeverity(e.Severity):
+			r.bySeverity += n
+		case p.options.staleOnly:
+			r.byStaleOnly += n - g.stale
+		}
+		rows[layer] = r
+	}
+	for _, g := range p.visible {
+		layer := triageSummaryLayer(g.events[0].Layer)
+		r := rows[layer]
+		r.shown += len(g.events)
+		rows[layer] = r
+	}
+	const format = "%-10s %6v %6v %7v %9v %9v %10v %7v"
+	lines = append(lines, fmt.Sprintf(format, "Layer", "Page", "Shown", "Hidden", "By layer", "Severity", "Stale-only", "Window"))
+	for _, layer := range layers {
+		r := rows[layer]
+		hidden := r.page - r.shown
+		byWindow := hidden - r.byLayer - r.bySeverity - r.byStaleOnly
+		lines = append(lines, fmt.Sprintf(format, layer, r.page, r.shown, hidden, r.byLayer, r.bySeverity, r.byStaleOnly, byWindow))
+	}
+	return lines
+}
+
+// Only the explicit explanation includes hidden events by layer. Source
+// coverage and collector gaps always refer to the full grant.
 func (p *triagePage) summaryLines(lines []string) []string {
 	layers := triageLayers
 	layers[len(layers)-1] = "Uncertain"
+	if p.mode == showFilterExplanation {
+		return p.filterExplanation(lines, layers[:])
+	}
 	type totals struct {
 		events, stale, critical, high, medium, low, info, uncertain         int
 		partial, staleRating, missing, unavailable, rejected, notApplicable int
@@ -26,10 +76,7 @@ func (p *triagePage) summaryLines(lines []string) []string {
 	rows := make(map[string]totals, len(layers))
 	for _, g := range p.visible {
 		first := g.events[0]
-		layer := first.Layer
-		if !slices.Contains(exactTriageLayers(), layer) {
-			layer = "Uncertain"
-		}
+		layer := triageSummaryLayer(first.Layer)
 		row := rows[layer]
 		n := len(g.events)
 		row.events += n

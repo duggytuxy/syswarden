@@ -4,6 +4,16 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added an offline [source inventory](SOURCE_REVIEW.md) for a single
+  proposed change and a [restore rehearsal](PACKAGE_ORIGIN_REHEARSAL.md)
+  for retained releases. Check toolchain declarations and committed files
+  independently of local edits.
+- Explain [hidden alerts](FLEET_ALERT_SUMMARY.md) by the first excluding
+  filter. Review the [order of integrity signals](INTEGRITY_HISTORY_REVIEW.md)
+  between consecutive comparisons with separate permission. Compare
+  [redacted response checkpoints](RESPONSE_INVESTIGATION.md#compare-checkpoints-across-an-interruption)
+  after a restart.
+
 - Added [filtered fleet review and evidence continuity](EVIDENCE_CONTINUITY.md).
   Preserve file monitor gaps outside the selected comparisons, reject
   reused response evidence and verify redacted exports offline.

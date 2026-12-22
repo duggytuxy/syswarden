@@ -140,6 +140,29 @@ grant display access or return a receipt. Use the
 for the journal and peer selection. Never use offline verification to
 override a refused review.
 
+### Compare checkpoints across an interruption
+
+Use [`OfflineReview.VerifyRedactedProgress`](../../src/core/syswarden-core/response/progress_linux.go)
+when an independent observer retained the exact earlier history and its
+redacted capsule. Resolve both head pins and both capsule digests from
+protected storage. Use the same signed attempt, inspection, approval and
+current trust snapshot to verify both checkpoints. Keep the two histories
+and all pins private and immutable throughout the call.
+
+For example, preserve a pending attempt before a restart. After recovery,
+the history may include both application and verification. The earlier log
+must be a strict byte prefix of the later one. The first new record must
+be no earlier than the previous signature, even when the last record is
+newer. Equal Unix seconds are allowed because replay checks the order.
+A separately signed partial outcome on a different branch of this attempt
+cannot establish progress.
+
+The result is the later redacted report. Identical histories, a torn record,
+a replacement history or a key change that prevents verification under one
+current snapshot require independent reconciliation. Keep the previous
+checkpoint intact. This comparison cannot update it, prove that a write
+survived power loss or authorize a retry.
+
 ## Check the selected evidence
 
 For a plan bound to the original journal evaluation, use the

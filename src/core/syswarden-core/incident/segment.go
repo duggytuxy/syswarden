@@ -38,6 +38,7 @@ type Observation struct {
 type journalEntry struct {
 	Observation
 	previousSHA256 string
+	evidenceRef    string // Private, checked against the exact payload before use in integrity history.
 	repeated       bool   // An identical payload also appeared at another journal position.
 	payload        []byte // Owned by the verified scan and used only for input binding.
 }
@@ -79,7 +80,7 @@ func readSegment(s Segment, identity v5.NodeIdentity) ([]journalEntry, error) {
 			Format: event.Provenance.Format, Ref: ref, Sequence: record.Header.Sequence, SourceID: event.Provenance.SourceID,
 			ClockQuality: event.ClockQuality, ReceivedAt: event.ReceivedAt,
 			ObservedAt: event.ObservedAt, Code: event.ObservationCode,
-		}, previousSHA256: record.Header.PreviousSHA256, payload: record.Payload})
+		}, previousSHA256: record.Header.PreviousSHA256, evidenceRef: event.EvidenceRef.Value, payload: record.Payload})
 	}
 	return entries, nil
 }

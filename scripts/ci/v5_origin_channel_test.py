@@ -102,6 +102,36 @@ class OriginChannelTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     channel.check_transition(FIRST, invalid, 100)
 
+    def test_retention_replays_only_the_live_head_and_collapses_renewals(self):
+        latest = replace(NEXT, sequence=3, issued_at=301, expires_at=400)
+        history = [FIRST, RENEWAL]
+        self.assertEqual(channel.retained(history, latest, 301), [RENEWAL, latest])
+        self.assertEqual(channel.retained([*history, latest], latest, 301), [RENEWAL, latest])
+        for records in ([], [RENEWAL], [FIRST], [FIRST, FIRST, RENEWAL], history[::-1],
+                        [FIRST, replace(RENEWAL, commit="e" * 40)]):
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                channel.retained(records, latest, 301)
+        with self.assertRaises(ValueError):
+            channel.retained([*history, latest], latest, 400)
+
+    def test_retention_rejects_nonadjacent_reuse_and_excess_history(self):
+        history = [replace(FIRST, release=f"v5.00.{index}", sequence=index + 1,
+                           issued_at=100 + index, commit=f"{index + 1:040x}",
+                           inventory_sha256=f"{index + 1:064x}") for index in range(channel.MAX_RELEASES + 1)]
+        self.assertEqual(channel.retained(history[:-2], history[-2], 150), history[:-1])
+        for current in (history[-1], replace(history[2], commit=history[0].commit),
+                        replace(history[2], inventory_sha256=history[0].inventory_sha256)):
+            with self.subTest(current=current), self.assertRaises(ValueError):
+                channel.retained(history[:current.sequence - 1], current, 150)
+        renewals = [replace(FIRST, sequence=index + 1, issued_at=100 + index)
+                    for index in range(channel.MAX_CHECKPOINTS + 1)]
+        self.assertEqual(channel.retained(renewals[:-2], renewals[-2], 190), [renewals[-2]])
+        self.assertEqual(channel.retained(renewals[:-1], renewals[-2], 190), [renewals[-2]])
+        with self.assertRaises(ValueError):
+            channel.retained(renewals[:-1], renewals[-1], 190)
+        with self.assertRaises(ValueError):
+            channel.retained(renewals, renewals[-1], 190)
+
 
 if __name__ == "__main__":
     unittest.main()

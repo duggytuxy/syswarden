@@ -38,6 +38,44 @@ continuous coverage either. Each review retains the same whole-window
 counts, including a second stale signal before sequence 4. Count those
 totals once. Several signals can describe the same interruption.
 
+## Check signal order and baseline references
+
+When investigating a particular interval, request independent permission
+for `AllowTimeline` on every resolution. This discloses journal positions,
+signal codes and whether each signal names the selected approval. The
+permission covers only the intervals between selected comparisons.
+`AllowEdges` remains independent and covers outer counts only. Changing
+either permission during the operation discards the entire review.
+
+Read `Timeline[i]` alongside `Between[i]`. Its `After` and `Before` values
+are the two comparison sequences, both excluded. In the restart fixture
+the first interval has `After = 4`, `Before = 10` and `Omitted = 0`.
+
+| Sequence | Code | ReferencesBaseline |
+| --- | --- | --- |
+| 5 | `fim_overflow` | true |
+| 6 | `fim_invalidated` | true |
+| 7 | `fim_scan_only` | true |
+| 8 | `fim_incomplete` | true |
+| 9 | `fim_stale` | true |
+
+Use the journal sequence for order. Other records such as approval
+decisions can separate signals. A jump in sequence alone cannot establish
+loss. A true `ReferencesBaseline` means the signal's reported digest
+equals the verified approval record digest shared by both comparisons.
+A false value leaves that reference unverified. Keep the report in the
+interval totals and avoid attributing it to the selected files. Neither
+value establishes a cause, a duration or continuous monitoring.
+
+Check `Omitted` before using the last visible signal. Each interval shows
+the first 32 signals at most. With 34 reports the timeline shows 32 and
+counts two later reports as omitted. `Between[i]` still counts all 34.
+Replay verifies the entire signed window even when details are limited.
+A missing `Timeline` means permission was withheld. An empty `Signals` list
+with zero omissions means the interval recorded no signals. Keep ordered
+details private under the same deadline as the reviews. No signal timeline
+is included in the display frame, proof or export.
+
 ## Authorize one history
 
 1. Hold a stable private read lease over the publication, evidence and
@@ -87,7 +125,7 @@ Run from the repository root with the project Go toolchain.
 
 ```sh
 GOMAXPROCS=2 go test -p=1 -count=1 -race \
-  -run '^Test(PublishedIntegrityReviewAfterOverflow|PublishedIntegrityReviewRequiresBoundSignals|IntegrityProofBorrowedInputs|IncidentIntentRejectsTemporarySubstitution|IncidentReviewStopsAtChangedInput|ReviewEvidenceRejectsTemporarySubstitution)$' \
+  -run '^Test(IntegrityHistoryTimelineLimits|PublishedIntegrityReviewAfterOverflow|PublishedIntegrityReviewRequiresBoundSignals|IntegrityProofBorrowedInputs|IncidentIntentRejectsTemporarySubstitution|IncidentReviewStopsAtChangedInput|ReviewEvidenceRejectsTemporarySubstitution)$' \
   ./src/core/syswarden-core/incident ./src/core/syswarden-core/response
 ```
 
@@ -95,10 +133,10 @@ GOMAXPROCS=2 go test -p=1 -count=1 -race \
 
 | Issue | Component coverage | Still required |
 | --- | --- | --- |
-| #225 | Reject reused positions and skipped comparisons in one signed window. | Installed retention, storage failure and sustained load tests. |
-| #226 | Verify each original approval and reject changed evidence during signing and verification. | Installed renewal, revocation and key rotation. |
-| #227 | Locate reported gaps between a match, restart and drift. | Kernel loss, scan budgets and native package activity. |
-| #228 | Preserve contradictory and missing evidence for each selected comparison. | Live source correlation and independent consumer agreement. |
+| #225 | Reject reused positions and skipped comparisons. Preserve signal counts at and beyond the ordered detail limit. | Installed retention, storage failure and sustained load tests. |
+| #226 | Verify each original approval, reject changed evidence and distinguish signals naming a different record. | Installed renewal, revocation and key rotation. |
+| #227 | Locate ordered loss, canceled scan and restart reports between comparisons. | Kernel loss, scan budgets and native package activity. |
+| #228 | Bind each interval to consecutive reviews while preserving contradictory and missing evidence. | Live source correlation and independent consumer agreement. |
 | #229 | Check the exact native source inventory across selections. | Native capability and loss measurements. Optional eBPF remains deferred. |
 | #230 | Stop an intent on the first changed approval and preserve the ledger during rejected recovery. | Real write interruption, durable leases and power-loss recovery. |
 | #231 | Check incident review and recovery boundaries for block, isolation and quarantine. | Native effects, expiry, access preservation and authorized rollback. |

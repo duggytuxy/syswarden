@@ -16,6 +16,9 @@ current TOML editing and validation from activation, removal and owned recovery.
 The [managed feed source contract](FEED_SOURCES.md) covers Standard Data-Shield,
 pinned Custom feeds, No lists and replacement of a historical Critical selection.
 
+The [source and recovery review](SOURCE_REVIEW.md) connects an exact
+committed inventory to the checks to repeat after a change.
+
 ## Release assurance decision, November 4, 2026
 
 The owner has adopted **IVV (Integration, Verification and Validation)** for

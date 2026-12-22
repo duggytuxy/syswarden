@@ -138,10 +138,12 @@ func (v *TriageView) Key(key string, now time.Time) {
 		p.filter(p.focus())
 		return
 	}
-	if key == "o" || key == "g" {
+	if key == "o" || key == "g" || key == "f" {
 		mode := showLayerSummary
 		if key == "g" {
 			mode = showSeverityGaps
+		} else if key == "f" {
+			mode = showFilterExplanation
 		}
 		if p.mode == mode {
 			mode = showEvents
@@ -273,9 +275,12 @@ func (p *triagePage) header() []string {
 	if f.Coverage != nil {
 		lines = f.Coverage.appendLines(lines)
 	}
-	if p.mode == showSeverityGaps {
-		// Reuse the blank separator to fit all seven rows at 80x24.
+	// Reuse the blank separator to fit all seven rows at 80x24.
+	switch p.mode {
+	case showSeverityGaps:
 		lines[len(lines)-1] = "Severity gaps by layer | Stale counts ratings regardless of receipt age"
+	case showFilterExplanation:
+		lines[len(lines)-1] = "Filter explanation | Each hidden receipt counts under its first failed filter"
 	}
 	return lines
 }
@@ -297,13 +302,13 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	}
 	lines := p.header()
 	if p.mode != showEvents {
-		return append(p.summaryLines(lines), "o/g Views Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")
+		return append(p.summaryLines(lines), "o/g/f View Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")
 	}
 	if p.expanded && p.group >= 0 {
 		lines = p.eventLines(lines, height-2)
 	} else {
 		lines = p.groupLines(lines, width, height-2)
 	}
-	return append(lines, "Up/Down or k/j Move   Enter Events   Esc Groups   o Summary   g Severity gaps",
+	return append(lines, "Up/Down k/j Move Enter Events Esc Back o Summary g Rating gaps f Explain filters",
 		"2-7 Layer  u Uncertain  t L4/L7  s Severity  w Window  r Stale  x Reset filters")
 }

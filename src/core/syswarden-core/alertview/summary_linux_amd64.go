@@ -82,9 +82,9 @@ func ReadCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current f
 
 var summaryLayers = [...]string{"L2", "L3", "L4", "L5", "L6", "L7", "Uncertain"}
 
-func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input, query SummaryQuery, gaps *[7]SeverityGapCounts) (CoverageSummary, error) {
+func readSummaryPage(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input) (v5.CoverageTriage, error) {
 	if current == nil {
-		return CoverageSummary{}, ErrUnavailable
+		return v5.CoverageTriage{}, ErrUnavailable
 	}
 	data, err := ReadCoverageTriage(reader, rows, func() (CoverageGrant, error) {
 		g, err := current()
@@ -94,9 +94,20 @@ func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current f
 		return g.CoverageGrant, nil
 	}, fleet, inputs)
 	if err != nil {
-		return CoverageSummary{}, ErrUnavailable
+		return v5.CoverageTriage{}, ErrUnavailable
 	}
-	frame, err := v5.DecodeCoverageTriage(data)
+	return v5.DecodeCoverageTriage(data)
+}
+
+func summaryLayerIndex(layer string) int {
+	if i := slices.Index(summaryLayers[:6], layer); i >= 0 {
+		return i
+	}
+	return 6
+}
+
+func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input, query SummaryQuery, gaps *[7]SeverityGapCounts) (CoverageSummary, error) {
+	frame, err := readSummaryPage(reader, rows, current, fleet, inputs)
 	if err != nil {
 		return CoverageSummary{}, ErrUnavailable
 	}
@@ -105,11 +116,12 @@ func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current f
 		out.Rows[i].Layer = name
 	}
 	for _, event := range frame.Events {
-		i := slices.Index(summaryLayers[:6], event.Layer)
-		if i < 0 {
-			i = 6
+		i := summaryLayerIndex(event.Layer)
+		reason, err := query.firstExclusion(event, i == 6, frame.At)
+		if err != nil {
+			return CoverageSummary{}, ErrUnavailable
 		}
-		if !query.matches(event, i == 6, frame.At) {
+		if reason != included {
 			continue
 		}
 		row := &out.Rows[i]

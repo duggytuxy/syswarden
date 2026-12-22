@@ -35,6 +35,8 @@ func ParseTriageFilter(args []string) (TriageFilter, error) {
 			f.mode = showLayerSummary
 		case key == "--severity-gaps" && !assigned && f.mode == showEvents:
 			f.mode = showSeverityGaps
+		case key == "--explain-filters" && !assigned && f.mode == showEvents:
+			f.mode = showFilterExplanation
 		case key == "--l4-l7" && !assigned && !f.limited && f.layer == "":
 			f.limited = true
 		case key == "--layer" && !f.limited && f.layer == "" && slices.Contains(triageLayers[:], value):
@@ -132,31 +134,28 @@ func (f TriageFilter) summary() string {
 	return fmt.Sprintf("Severity %s | Receipts %s | Window %s", severity, receipts, windowLabel(f.window))
 }
 
-// A stale or partial rating stays uncertain even if its value is critical.
-// The wire decoder checks that layer and rating agree throughout the bucket.
-func (f TriageFilter) accepts(e triageEvent) bool {
+func (f TriageFilter) acceptsLayer(layer string) bool {
 	switch {
 	case f.limited:
-		if e.Layer != "L4" && e.Layer != "L7" {
-			return false
-		}
+		return layer == "L4" || layer == "L7"
 	case f.layer == "uncertain":
-		if slices.Contains(exactTriageLayers(), e.Layer) {
-			return false
-		}
-	case f.layer != "" && f.layer != e.Layer:
-		return false
+		return !slices.Contains(exactTriageLayers(), layer)
 	}
+	return f.layer == "" || f.layer == layer
+}
+
+// A stale or partial rating stays uncertain even if its value is critical.
+func (f TriageFilter) acceptsSeverity(severity string) bool {
 	if f.severity == "uncertain" {
-		return !slices.Contains(exactTriageSeverities(), e.Severity)
+		return !slices.Contains(exactTriageSeverities(), severity)
 	}
-	return f.severity == "" || f.severity == e.Severity
+	return f.severity == "" || f.severity == severity
 }
 
 // Use whole receipt seconds, including the complete assessment second.
 // The page clock, not the viewer clock, anchors the historical window.
 func (f TriageFilter) subset(g triageGroup, at int64) triageGroup {
-	if !f.accepts(g.events[0]) {
+	if !f.acceptsLayer(g.events[0].Layer) || !f.acceptsSeverity(g.events[0].Severity) {
 		return triageGroup{}
 	}
 	cutoff := int64(-1)

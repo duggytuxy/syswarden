@@ -7,6 +7,8 @@ Only a protected reviewer can authorize the input pins, clock and continuity sta
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -160,6 +162,22 @@ def _selection(release, installation, installed_release):
         raise ValueError("not a forward standard upgrade")
 
 
+def _object_names(release):
+    packages = {item.filename for item in delivery.identity.identity_coordinates(release)}
+    signatures = {name + ".asc" for name in packages if name.endswith(".deb")}
+    return packages | signatures | {delivery.MANIFEST, delivery.SIGNATURE, delivery.CHECKSUMS, release_gate.SBOM_NAME}
+
+
+def _entries(release, objects):
+    if objects.keys() != _object_names(release):
+        raise ValueError("missing or unexpected assets")
+    root = BASE + release + "/"
+    entries = [dict(filename=name, size=size, sha256=digest, url=root + name)
+               for name, (size, digest) in sorted(objects.items())]
+    wire = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return entries, ivv.digest(wire)
+
+
 def inventory(repository, directory, support, *, binding_sha256, release, commit,
               family, installation, installed_release=None, compare_archives=False):
     """Derive the same immutable object set for all six package selections."""
@@ -179,54 +197,37 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
         if result["schema"] != "syswarden-package-archive-result/v1":
             raise ValueError("archive comparison missing")
         schema = "syswarden-origin-archive-preview/v1"
-    names = {p["filename"] for p in result["packages"]}
-    signatures = {name + ".asc" for name in names if name.endswith(".deb")}
-    if set(objects) != names | signatures | {delivery.MANIFEST, delivery.SIGNATURE, delivery.CHECKSUMS}:
-        raise ValueError("missing reviewed assets")
+    if release_gate.SBOM_NAME in objects:
+        raise ValueError("unexpected delivery SBOM")
     objects[release_gate.SBOM_NAME] = sbom
+    entries, inventory_sha256 = _entries(release, objects)
     root = BASE + release + "/"
-    entries = [dict(filename=name, size=size, sha256=digest, url=root + name)
-               for name, (size, digest) in sorted(objects.items())]
-    wire = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("ascii")
     selected = result["selected"]
     return {
         "schema": schema, "release": release, "commit": commit,
-        "binding_sha256": binding_sha256, "inventory_sha256": ivv.digest(wire),
+        "binding_sha256": binding_sha256, "inventory_sha256": inventory_sha256,
         "objects": entries, "selected_url": root + selected,
         "verification_urls": [root + name for name in
                               (delivery.MANIFEST, delivery.SIGNATURE, delivery.CHECKSUMS, release_gate.SBOM_NAME)]
                              + ([root + selected + ".asc"] if family == "deb" else []),
         "guidance": result["guidance"], "updater_signature_verified": True,
-        "track": "intermediate-validation", "catalog_copies_checked": len(names),
+        "track": "intermediate-validation", "catalog_copies_checked": len(result["packages"]),
         "mirror_compared": False, "preview_only": True, "publishing": False,
         "native_signatures_rechecked": False, "native_installation_acceptance": False,
         "provenance_verified": False, "release_acceptance": False,
     }
 
 
-def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha256=None, **options):
-    """Resolve the candidate once. Never follow a locator supplied by a mirror."""
-    if type(first) is not bool or not (first and previous is None and previous_sha256 is None
-                                      or not first and previous is not None and previous_sha256 is not None):
-        raise ValueError("explicit bootstrap or complete previous pin required")
-    start = time.time_ns()
-    old = None
-    if not first:
-        try:
-            if previous.samefile(origin / "latest"):
-                raise ValueError("the previous record must be kept separately")
-        except OSError:
-            raise ValueError("channel or checkpoint unavailable") from None
-        old = channel.decode(files.read_discovery(previous, previous_sha256))
-    current = channel.decode(files.read_discovery(origin / "latest", channel_sha256))
-    channel.check_transition(old, current, start // 1_000_000_000)
+def _candidate(current, options):
     if (current.release, current.commit) != (options["release"], options["commit"]):
         raise ValueError("unexpected candidate")
     report = inventory(**options)
     if report["inventory_sha256"] != current.inventory_sha256:
         raise ValueError("unexpected channel inventory")
-    expected = {item["filename"]: (item["size"], item["sha256"]) for item in report["objects"]}
-    files.verify_directory(origin / current.release, expected)
+    return report
+
+
+def _finish(start, old, current, channel_sha256, report):
     end = time.time_ns()
     if end < start:
         raise ValueError("clock regressed")
@@ -235,27 +236,109 @@ def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha
                      "sequence": current.sequence, "expires_at": current.expires_at}
 
 
+def _checkpoint(path, pin, latest):
+    try:
+        if path.samefile(latest):
+            raise ValueError("the previous record must be kept separately")
+    except OSError:
+        raise ValueError("channel or checkpoint unavailable") from None
+    return channel.decode(files.read_discovery(path, pin))
+
+
+def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha256=None, **options):
+    """Resolve the candidate once. Never follow a locator supplied by a mirror."""
+    if type(first) is not bool or not (first and previous is None and previous_sha256 is None
+                                      or not first and previous is not None and previous_sha256 is not None):
+        raise ValueError("explicit bootstrap or complete previous pin required")
+    start = time.time_ns()
+    old = None if first else _checkpoint(previous, previous_sha256, origin / "latest")
+    current = channel.decode(files.read_discovery(origin / "latest", channel_sha256))
+    channel.check_transition(old, current, start // 1_000_000_000)
+    report = _candidate(current, options)
+    expected = {item["filename"]: (item["size"], item["sha256"]) for item in report["objects"]}
+    files.verify_directory(origin / current.release, expected)
+    return _finish(start, old, current, channel_sha256, report)
+
+
+def _retained_sources(repository, releases):
+    for prior, successor in zip(releases, releases[1:]):
+        parents = _git(repository, "rev-list", "--first-parent", "--max-count=1025", successor.commit)
+        if prior.commit.encode("ascii") not in parents.splitlines()[1:]:
+            raise ValueError("retained source outside first-parent history")
+        _version_at(repository, prior.commit, prior.release)
+
+
+def restore(*, origin, channel_sha256, previous, previous_sha256, earlier, **options):
+    """Compare a complete private restore against independent discovery checkpoints."""
+    if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
+        raise ValueError("invalid checkpoint count")
+    start = time.time_ns()
+    latest = origin / "latest"
+    history = []
+    seen = set()
+    with ExitStack() as stack:
+        stack.enter_context(delivery.v5_package_payload._private_root(origin))
+        raw = stack.enter_context(files.pinned_discovery(latest, channel_sha256, seen=seen))
+        current = channel.decode(raw)
+        for directory, pin in [*earlier, (previous, previous_sha256)]:
+            raw = stack.enter_context(files.pinned_discovery(Path(directory), pin, seen=seen))
+            history.append(channel.decode(raw))
+        releases = channel.retained(history, current, start // 1_000_000_000)
+        tree = delivery.identity._ObservedFiles()
+        tree.directory(origin, set(), {"latest"} | {record.release for record in releases})
+        _retained_sources(options["repository"], releases)
+        for record in releases:
+            directory = origin / record.release
+            measured = stack.enter_context(files.observe_directory(directory, _object_names(record.release)))
+            _, digest = _entries(record.release, measured)
+            if digest != record.inventory_sha256:
+                raise ValueError("restored inventory differs from checkpoint")
+        # A match to the historical bytes cannot replace the current review.
+        report = _candidate(current, options)
+        tree.recheck()
+    report.update(schema="syswarden-origin-restore-preview/v1",
+                  checkpoint_sha256=[ivv.digest(channel.canonical(record)) for record in history],
+                  restored_releases=[dict(release=item.release, commit=item.commit,
+                                          inventory_sha256=item.inventory_sha256) for item in releases],
+                  historical_signatures_rechecked=False)
+    return _finish(start, history[-1], current, channel_sha256, report)
+
+
+class _Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, "duplicate restore option")
+        setattr(namespace, self.dest, values)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="action", required=True)
-    for name in ("inventory", "rehearse"):
+    checks = {"inventory": inventory, "rehearse": rehearse, "restore": restore}
+    for name in checks:
         mode = modes.add_parser(name, allow_abbrev=False)
+        add = partial(mode.add_argument, action=_Once) if name == "restore" else mode.add_argument
         for directory in ("repository", "directory", "support"):
-            mode.add_argument("--" + directory, type=Path, required=True)
+            add("--" + directory, type=Path, required=True)
         for field in ("binding-sha256", "release", "commit"):
-            mode.add_argument("--" + field, required=True)
-        mode.add_argument("--family", choices=delivery.identity.FAMILIES, required=True)
-        mode.add_argument("--installation", choices=delivery.CHOICES, required=True)
-        mode.add_argument("--installed-release")
+            add("--" + field, required=True)
+        add("--family", choices=delivery.identity.FAMILIES, required=True)
+        add("--installation", choices=delivery.CHOICES, required=True)
+        add("--installed-release")
+        if name != "inventory":
+            add("--origin", type=Path, required=True)
+            add("--channel-sha256", required=True)
+        if name == "restore":
+            add("--previous", type=Path, required=True)
+            add("--previous-sha256", required=True)
+            mode.add_argument("--earlier", action="append", nargs=2, metavar=("DIRECTORY", "SHA256"), default=[])
     rehearsal = modes.choices["rehearse"]
-    rehearsal.add_argument("--origin", type=Path, required=True)
-    rehearsal.add_argument("--channel-sha256", required=True)
     state = rehearsal.add_mutually_exclusive_group(required=True)
     state.add_argument("--first", action="store_true")
     state.add_argument("--previous", type=Path)
     rehearsal.add_argument("--previous-sha256")
     options = vars(parser.parse_args())
-    check = inventory if options.pop("action") == "inventory" else rehearse
+    check = checks[options.pop("action")]
     try:
         report = check(**options)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):

@@ -16,12 +16,18 @@ import (
 // snapshots and signed journal replays performed under one read lease.
 const MaxIntegrityPoints = 4
 
+// MaxIntegrityTimelineSignals limits the ordered prefix per interval. A
+// full history has at most three intervals. All signals still count.
+const MaxIntegrityTimelineSignals = 32
+
 // IntegrityHistoryGrant authorizes the ordered selections and the intervals
-// between them. A collection of single-page grants is insufficient.
+// between them. Outer counts and ordered inner signals each need separate
+// permission. A collection of single-page grants is insufficient.
 type IntegrityHistoryGrant struct {
-	AllowEdges   bool                 `json:"-"`
-	AllowHistory bool                 `json:"-"`
-	Pages        []IntegrityPageGrant `json:"-"`
+	AllowEdges    bool                 `json:"-"`
+	AllowHistory  bool                 `json:"-"`
+	AllowTimeline bool                 `json:"-"`
+	Pages         []IntegrityPageGrant `json:"-"`
 }
 
 // IntegritySignals counts reported native monitor signals, never lost
@@ -40,14 +46,41 @@ type IntegrityWindowEdges struct {
 	Before, After IntegritySignals `json:"-"`
 }
 
+// IntegritySignal describes a native report at its authenticated position.
+// ReferencesBaseline means its reference equals the approved record digest.
+// A different reference says nothing about the validity of any other record.
+type IntegritySignal struct {
+	Sequence           uint64 `json:"-"`
+	Code               string `json:"-"`
+	ReferencesBaseline bool   `json:"-"`
+}
+
+// IntegritySignalTimeline covers the open interval between two verified
+// comparisons. Omitted counts later signals beyond the ordered prefix.
+type IntegritySignalTimeline struct {
+	After, Before uint64            `json:"-"`
+	Signals       []IntegritySignal `json:"-"`
+	Omitted       int               `json:"-"`
+}
+
+func (t *IntegritySignalTimeline) record(s IntegritySignal) {
+	if len(t.Signals) == MaxIntegrityTimelineSignals {
+		t.Omitted++
+		return
+	}
+	t.Signals = append(t.Signals, s)
+}
+
 // IntegrityHistory is private. Between[i] counts only signals strictly
-// between Reviews[i] and Reviews[i+1]. The reviews still carry the full
-// window totals. No comparison attests to the contents of a gap.
+// between Reviews[i] and Reviews[i+1]. Timeline[i], when authorized, covers
+// that same interval. The reviews still carry the full window totals.
+// No comparison attests to the contents of a gap.
 type IntegrityHistory struct {
-	Edges   *IntegrityWindowEdges `json:"-"` // nil without separate disclosure authority
-	Reviews []v5.IntegrityReview  `json:"-"`
-	Between []IntegritySignals    `json:"-"`
-	Until   int64                 `json:"-"`
+	Edges    *IntegrityWindowEdges     `json:"-"` // nil without separate disclosure authority
+	Timeline []IntegritySignalTimeline `json:"-"` // nil without separate disclosure authority
+	Reviews  []v5.IntegrityReview      `json:"-"`
+	Between  []IntegritySignals        `json:"-"`
+	Until    int64                     `json:"-"`
 }
 
 // ReviewIntegrityHistory requires two to four consecutive native comparisons
@@ -91,17 +124,17 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 	}
 
 	var grants []IntegrityPageGrant
-	var allowEdges bool
+	var allowEdges, allowTimeline bool
 	var last time.Time
 	refresh := func() bool {
 		next, err := resolve()
 		if err != nil || !next.AllowHistory || len(next.Pages) != len(saved) || !reflect.DeepEqual(points, saved) {
 			return false
 		}
-		if grants != nil && next.AllowEdges != allowEdges {
+		if grants != nil && (next.AllowEdges != allowEdges || next.AllowTimeline != allowTimeline) {
 			return false
 		}
-		allowEdges = next.AllowEdges
+		allowEdges, allowTimeline = next.AllowEdges, next.AllowTimeline
 		now := next.Pages[0].Permit.Now.UTC()
 		if now.Before(last) {
 			return false
@@ -157,6 +190,10 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 					return IntegrityHistory{}, ErrIntegrityRead
 				}
 				out.Between = append(out.Between, replay.between)
+				if allowTimeline {
+					replay.timeline.After, replay.timeline.Before = a.Sequence, b.Sequence
+					out.Timeline = append(out.Timeline, replay.timeline)
+				}
 			}
 			out.Until = min(out.Until, page.Until)
 		}
