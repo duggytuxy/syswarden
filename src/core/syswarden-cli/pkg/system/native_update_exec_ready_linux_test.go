@@ -9,15 +9,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
-func TestNativeUpdateInstallerExecChild(t *testing.T) {
-	if os.Getenv("SYSWARDEN_TEST_NATIVE_EXEC") != "1" {
-		t.Skip("separate controlled ELF child")
+// Keep the controlled exec on the startup thread. A Go test goroutine
+// can run on a different thread, in which case Linux retires the original
+// leader during exec. The observer must still reject non-live stat records.
+func init() {
+	if len(os.Args) != 2 || os.Args[1] != "-test.run=^TestNativeUpdateInstallerExecChild$" ||
+		os.Getenv("SYSWARDEN_TEST_NATIVE_EXEC") != "1" {
+		return
+	}
+	runtime.LockOSThread()
+	if syscall.Gettid() != os.Getpid() {
+		os.Exit(76)
 	}
 	gate := os.NewFile(3, "controlled-exec")
 	var token [1]byte
@@ -36,6 +45,41 @@ func TestNativeUpdateInstallerExecChild(t *testing.T) {
 	}
 	os.Exit(74)
 }
+
+func nativeUpdateExecCommand(t *testing.T, reader *os.File, target string) *exec.Cmd {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(executable, "-test.run=^TestNativeUpdateInstallerExecChild$") // #nosec G204 -- Execute the current test binary with a fixed helper entry and the private parent pipe, without a shell.
+	child.Env = append(os.Environ(), "SYSWARDEN_TEST_NATIVE_EXEC=1", "SYSWARDEN_TEST_NATIVE_TARGET="+target)
+	child.ExtraFiles = []*os.File{reader}
+	return child
+}
+
+// A child that reaches the testing harness missed the guarded startup path.
+// The parent also requires an explicit refusal for a wrong pipe token.
+func TestNativeUpdateInstallerExecChild(t *testing.T) {
+	if os.Getenv("SYSWARDEN_TEST_NATIVE_EXEC") == "1" {
+		t.Fatal("controlled exec missed startup guard")
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
+	if _, err := writer.Write([]byte("!")); err != nil {
+		t.Fatal(err)
+	}
+	child := nativeUpdateExecCommand(t, reader, "")
+	var exited *exec.ExitError
+	if err := child.Run(); !errors.As(err, &exited) || exited.ExitCode() != 71 {
+		t.Fatal("invalid token did not stop the child before target selection", err)
+	}
+}
+
 func nativeInstallerFixture(t *testing.T) (*nativeUpdateInstallerCustody, apkNativeProcess) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "installer")
@@ -78,13 +122,7 @@ func TestNativeUpdateInstallerWaitsForExactSameChildELFTransition(t *testing.T) 
 			t.Error(err)
 		}
 	}()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	child := exec.Command(executable, "-test.run=^TestNativeUpdateInstallerExecChild$") // #nosec G204 -- Execute the current test binary with a fixed helper entry and the private parent pipe, without a shell.
-	child.Env = append(os.Environ(), "SYSWARDEN_TEST_NATIVE_EXEC=1", "SYSWARDEN_TEST_NATIVE_TARGET="+held.path)
-	child.ExtraFiles = []*os.File{reader}
+	child := nativeUpdateExecCommand(t, reader, held.path)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
