@@ -321,6 +321,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	expected := before
 	expected.Version = nativeVersion
 	expected.ConfigPresent = true
+	expected.config = after.config
 	if err != nil || after != expected || final.Err() != nil || i.guard(final) != nil || i.checkStage(dir) != nil {
 		return errPending
 	}
@@ -339,7 +340,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	}
 	defer func() { _ = observed.file.Close() }()
 	// Recheck the stage and both records after the last external callback.
-	if i.guard(final) != nil || i.checkStage(dir) != nil || final.Err() != nil {
+	if i.recheckHost(final, after, dir) != nil {
 		return errPending
 	}
 	if !intent.matches(dir, raw) || !observed.matches(dir, result) || !intent.unchanged(dir) || final.Err() != nil {

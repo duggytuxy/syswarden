@@ -1,0 +1,150 @@
+package geoip
+
+import "testing"
+
+func recoveryPlan(mode string, previous, target MaxMindReview, at int64) MaxMindRecoveryPlan {
+	return MaxMindRecoveryPlan{
+		Mode: mode, PreviousPolicy: previous.Preview.PolicySHA256, NextPolicy: target.Preview.PolicySHA256,
+		PreviousReviewedAt: previous.ReviewedAt, TargetReviewedAt: target.ReviewedAt,
+		ValidFrom: at, ValidUntil: target.Generation.BuildEpoch + target.Policy.MaxAgeSeconds,
+	}
+}
+
+func TestMaxMindCountryRecoveryBindsReviewTimes(t *testing.T) {
+	for _, mode := range []string{"replace_expired", "rollback"} {
+		for _, changed := range []string{"previous", "target"} {
+			t.Run(mode+"/"+changed, func(t *testing.T) {
+				previous, target := syntheticMaxMindRefresh(t, "GeoIP2-Country")
+				at := previous.Generation.BuildEpoch + previous.Policy.MaxAgeSeconds
+				if mode == "rollback" {
+					previous, target = target, previous
+					at = previous.ReviewedAt + 10
+				}
+				plan := recoveryPlan(mode, previous, target, at)
+				if _, err := CompareMaxMindRecovery(previous, target, plan, at); err != nil {
+					t.Fatal(err)
+				}
+				edited := &previous
+				if changed == "target" {
+					edited = &target
+				}
+				edited.ReviewedAt++
+				edited.Preview.AgeSeconds++
+				// Policy digests cover the selection but omit the review clock.
+				if _, err := edited.Preview.Revalidate(edited.Generation, edited.Policy, edited.ReviewedAt, edited.ReviewedAt); err != nil {
+					t.Fatal("edited example was already internally inconsistent", err)
+				}
+				if got, err := CompareMaxMindRecovery(previous, target, plan, at); err == nil || got != (MaxMindRecovery{}) {
+					t.Fatal("independent plan accepted altered review chronology")
+				}
+			})
+		}
+	}
+}
+
+func TestMaxMindCountryRecovery(t *testing.T) {
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			older, newer := syntheticMaxMindRefresh(t, edition)
+			beforeExpiry := newer.ReviewedAt + 1
+			forward, err := CompareMaxMindRefresh(older, newer, beforeExpiry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rollback := recoveryPlan("rollback", newer, older, beforeExpiry)
+			at := rollback.ValidUntil - 1
+			got, err := CompareMaxMindRecovery(newer, older, rollback, at)
+			reverse := MaxMindRefresh{
+				PreviousPolicy: forward.NextPolicy, NextPolicy: forward.PreviousPolicy,
+				AllowIPv4: PrefixChanges{Added: 1}, BlockIPv4: PrefixChanges{Removed: 1}, BlockIPv6: PrefixChanges{Added: 1, Removed: 1},
+			}
+			if err != nil || got.Mode != "rollback" || got.Changes != reverse || got.ValidUntil != rollback.ValidUntil ||
+				got.TargetRemainingSeconds != 1 || got.PreviousAgeSeconds != at-newer.Generation.BuildEpoch {
+				t.Fatal("rollback lost the original deadline or direction", err)
+			}
+			at++
+			if got, err := CompareMaxMindRecovery(newer, older, rollback, at); err == nil || got != (MaxMindRecovery{}) {
+				t.Fatal("rollback renewed expired protection")
+			}
+			replace := recoveryPlan("replace_expired", older, newer, at)
+			got, err = CompareMaxMindRecovery(older, newer, replace, at)
+			if err != nil || got.Mode != "replace_expired" || got.Changes != forward || got.ValidUntil != replace.ValidUntil ||
+				got.TargetRemainingSeconds != 60 || got.PreviousAgeSeconds != older.Policy.MaxAgeSeconds {
+				t.Fatal("historical comparison did not preserve the deadline or prefix differences", err)
+			}
+			if _, err := CompareMaxMindRefresh(older, newer, at); err == nil {
+				t.Fatal("historical comparison renewed the old baseline")
+			}
+		})
+	}
+}
+
+func TestMaxMindCountryRejectsRecovery(t *testing.T) {
+	for _, fault := range []string{"missing mode", "wrong direction", "unpinned baseline", "unpinned target",
+		"clock rollback", "premature", "plan expired", "deadline extension", "baseline changed", "target changed",
+		"baseline expired at review", "same source", "changed policy", "changed limit", "outside review window",
+		"unreviewed rollback", "late rollback", "rollback to newer"} {
+		t.Run(fault, func(t *testing.T) {
+			old, next := syntheticMaxMindRefresh(t, "GeoIP2-Country")
+			at := old.Generation.BuildEpoch + old.Policy.MaxAgeSeconds
+			plan := recoveryPlan("replace_expired", old, next, at)
+			switch fault {
+			case "missing mode":
+				plan.Mode = ""
+			case "wrong direction":
+				old, next = next, old
+			case "unpinned baseline":
+				plan.PreviousPolicy[0] ^= 1
+			case "unpinned target":
+				plan.NextPolicy[0] ^= 1
+			case "clock rollback":
+				at--
+			case "premature":
+				plan.ValidFrom--
+			case "plan expired":
+				plan.ValidUntil = at
+			case "deadline extension":
+				plan.ValidUntil++
+			case "baseline changed":
+				old.Preview.Block.IPv4 = nil
+			case "target changed":
+				next.Preview.Allow.IPv6 = nil
+			case "baseline expired at review":
+				old.ReviewedAt = at
+				old.Preview.AgeSeconds = old.Policy.MaxAgeSeconds
+				plan.PreviousReviewedAt = old.ReviewedAt
+			case "same source", "changed policy", "changed limit", "outside review window":
+				switch fault {
+				case "same source":
+					next.Generation.DatabaseSHA256 = old.Generation.DatabaseSHA256
+				case "changed policy":
+					next.Policy.AllowCountries, next.Policy.BlockCountries = "de", "fr"
+				case "changed limit":
+					next.Policy.MaxAgeSeconds--
+				case "outside review window":
+					next.Generation.BuildEpoch += maxMindReviewAgeSeconds
+					at = next.Generation.BuildEpoch + 100
+				}
+				next = syntheticMaxMindReview(t, next.Generation, next.Policy)
+				plan = recoveryPlan("replace_expired", old, next, at)
+			case "unreviewed rollback", "late rollback":
+				old, next = next, old
+				at = old.ReviewedAt + 1
+				plan = recoveryPlan("rollback", old, next, at)
+				if fault == "unreviewed rollback" {
+					plan.ValidFrom = old.ReviewedAt - 1
+				} else {
+					next.ReviewedAt = at
+					next.Preview.AgeSeconds = at - next.Generation.BuildEpoch
+					plan.TargetReviewedAt = next.ReviewedAt
+				}
+			case "rollback to newer":
+				plan.Mode = "rollback"
+				plan.ValidFrom, at = next.ReviewedAt, next.ReviewedAt
+			}
+			if got, err := CompareMaxMindRecovery(old, next, plan, at); err == nil || got != (MaxMindRecovery{}) {
+				t.Fatal("invalid recovery disclosed partial counts or accepted a stale target")
+			}
+		})
+	}
+}

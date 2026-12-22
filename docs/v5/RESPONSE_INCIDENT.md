@@ -56,7 +56,7 @@ Resolve `RecoveryAccess` independently before and after the read under one
 immutable lease. Include the redacted capsule for the protected prefix and
 the exact proposed observation. The signed plan, approval, journal, current
 peer selection and disclosure grant must all verify. A restart can leave
-`Selection.History` empty for this diagnostic only. Any supplied receipt
+`Selection.History` empty for the two recovery checks. Any supplied receipt
 must still match the verified prefix. See the [two possible results](INCIDENT_GAPS.md#did-the-writer-finish-recording-the-observation).
 Do not fall back to the unlinked reader when verification fails.
 
@@ -66,6 +66,42 @@ to distinguish an unchanged prefix from a complete append. A partial write,
 unexpected record or head disagreement requires independent reconciliation.
 Do not retry an action, truncate a log or promote a review receipt into
 permission to append.
+
+## Check the signed observation after an interruption
+
+Suppose the writer stopped after recording a rollback result. The
+`proposed_present` diagnostic establishes that the expected record is
+there. To review what the evidence signer attested to on either side of
+that record, use
+[`IncidentReview.ReviewRecoveredAppend`](../../src/core/syswarden-core/response/linked_linux_amd64.go).
+It repeats the comparison under the log lock. An earlier diagnostic
+cannot substitute for that comparison.
+
+1. Keep the last acknowledged head and its redacted capsule as the prefix.
+   Obtain the exact proposed observation, expected next head and the digest
+   of the next redacted capsule from protected records outside the disputed
+   log. Obtain both capsules under the same current evidence trust snapshot.
+   Limit each to 1 KiB. If either is unavailable, stop the signed review.
+2. Obtain a fresh grant for the successor display. In
+   `RecoveredAppendAccess`, set `RecoveryAccess` to the authorized prefix
+   pins, proposal and review grant. Supply `NextHeadSHA256` and
+   `NextCapsuleSHA256` separately. Keep the prefix capsule in
+   `IncidentReview.Capsule`. Pass the next capsule to the method. Hold one
+   immutable lease across both grant lookups and both peer checks. Revoke
+   the grant on any change to the files or their custody.
+3. Expect exactly one matching append. Its observation time must be at
+   or after the prefix signature and at or before the successor signature.
+   The record chain orders events within a second. A signature dated after
+   the assessment, a fork with the same status, an extra record or a
+   changed grant prevents display. Preserve the bytes on refusal.
+4. Match the private frame to the independently authorized **successor**
+   row. For example, a failed rollback still shows `failed` and a missing
+   rollback confirmation. A successful rollback with withheld evidence
+   shows `rolled_back` and a redacted result. Check the actual host, access
+   and ownership separately. Neither display advances the protected head,
+   proves durable storage or authorizes another operation.
+
+## Review a known head
 
 With a verified head, obtain the current peer selection and a separate
 redacted review grant. Supply the original request, protected head,
@@ -113,14 +149,21 @@ heads, both evidence disclosures and refusal to append twice. This models
 process exit and short writes using synthetic observations. It does not
 simulate power loss during synchronization or validate real host changes.
 
+The [signed recovery tests](../../src/core/syswarden-core/response/append_review_linux_amd64_test.go)
+compare the private frame byte for byte with an independent review of the
+next head after a writer exits. They cover network expiry, rollback intent,
+success and failure, and quarantine verification. They also check refusal
+of a torn or conflicting log, incorrect journal anchor, substituted object,
+changed capsule, out-of-order signatures and revoked access.
+
 ## Remaining acceptance
 
 | Issue | Component evidence | Still required |
 | --- | --- | --- |
-| [#225](https://github.com/duggytuxy/syswarden/issues/225) | Locked signed window, receipt and truncation refusal | Native durability, retention and capacity tests |
-| [#228](https://github.com/duggytuxy/syswarden/issues/228) | Selected decision, timeline, substitutions and visible gaps | Live source correlation and independent quality checks |
-| [#230](https://github.com/duggytuxy/syswarden/issues/230) | Pending intent, grant changes and interrupted append reconciliation | Real write and sync interruption, lease integration and recovery access |
-| [#231](https://github.com/duggytuxy/syswarden/issues/231) | All three signed playbooks linked to the selected incident | Native effects, expiry, preserved access and authorized restoration |
-| [#232](https://github.com/duggytuxy/syswarden/issues/232) | Redacted capsule, current selection and two independent display adapters | Operational custody, installed readers and export privacy validation |
+| [#225](https://github.com/duggytuxy/syswarden/issues/225) | Locked signed window, receipt, truncation refusal and recovery against original anchors | Native durability, retention and capacity tests |
+| [#228](https://github.com/duggytuxy/syswarden/issues/228) | Selected decision, timeline, substitutions and visible gaps across restart | Live source correlation, independent quality checks and installed consumer agreement |
+| [#230](https://github.com/duggytuxy/syswarden/issues/230) | Pending intent, grant changes and comparison of one exact append against both protected heads | Real write and sync interruption, lease integration, head custody and recovery access |
+| [#231](https://github.com/duggytuxy/syswarden/issues/231) | All three signed playbooks linked to the selected incident through interrupted observations | Native effects, expiry, preserved access and authorized restoration |
+| [#232](https://github.com/duggytuxy/syswarden/issues/232) | Both redacted capsules, signature times, current selection and two independent display adapters | Operational custody, installed readers and export privacy validation |
 
 These checks contribute component evidence only. Release IVV remains open.

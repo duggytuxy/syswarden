@@ -5,24 +5,26 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
+type bundledPolicy struct {
+	service, action string
+	count, seconds  int
+	category        string
+	eligible        bool
+}
+
 // The expected digest is derived independently from the reviewed WP15
 // inventory with a default of five observations in sixty seconds.
-func TestBundledActionWindows(t *testing.T) {
-	detector := newProductionTestEngine(t)
-	type policy struct {
-		service, action string
-		count, seconds  int
-		category        string
-		eligible        bool
-	}
-	policies := make(map[string]policy)
+func bundledPolicies(t *testing.T, detector *Engine) map[string]bundledPolicy {
+	t.Helper()
+	policies := make(map[string]bundledPolicy)
 	add := func(r RuleDef) {
-		value := policy{r.Service, r.Action, r.Threshold, r.Window, r.RiskCategory, r.MetricEligible}
+		value := bundledPolicy{r.Service, r.Action, r.Threshold, r.Window, r.RiskCategory, r.MetricEligible}
 		if old, ok := policies[r.ID]; ok && old != value {
 			t.Fatal("inconsistent action within one rule", r.ID)
 		}
@@ -44,6 +46,12 @@ func TestBundledActionWindows(t *testing.T) {
 	if len(policies) != 78 || fmt.Sprintf("%x", h.Sum(nil)) != "ebe337a17f0d7c1ed24afdb340798a730f30ab17cc84950bda3ba10e7428a1ec" {
 		t.Fatal("review compiled action metadata against the WP15 inventory")
 	}
+	return policies
+}
+
+func TestBundledActionWindows(t *testing.T) {
+	detector := newProductionTestEngine(t)
+	policies := bundledPolicies(t, detector)
 	for _, id := range slices.Sorted(maps.Keys(policies)) {
 		p := policies[id]
 		if p.action != "track" {
@@ -99,6 +107,46 @@ func TestThresholdCleanupUsesEffectiveWindow(t *testing.T) {
 		e.collectThresholds()
 		if e.tracker != nil {
 			t.Fatal("empty tracker retained after cleanup")
+		}
+	})
+}
+
+// Share one tracker across all rules, sources and cleanup. Each worker
+// owns one key so that every decision has a deterministic expectation.
+func TestBundledTrackingIsolation(t *testing.T) {
+	policies := bundledPolicies(t, newProductionTestEngine(t))
+	synctest.Test(t, func(t *testing.T) {
+		var e Engine
+		var workers sync.WaitGroup
+		keys := 0
+		for id, p := range policies {
+			if p.action != "track" {
+				continue
+			}
+			for _, host := range []string{"192.0.2.41", "192.0.2.42", "2001:db8::41", "2001:db8::42"} {
+				keys++
+				workers.Go(func() {
+					for i := 1; i <= p.count*2+1; i++ {
+						if e.EvaluateThreshold(host, id, p.count, p.seconds) != (i%p.count == 0) {
+							t.Error("unexpected shared counter decision", id, host, i)
+						}
+					}
+				})
+			}
+		}
+		workers.Go(func() {
+			for range 4 {
+				e.collectThresholds()
+			}
+		})
+		workers.Wait()
+		if keys != 128 || len(e.tracker) != keys {
+			t.Fatal("counter collision or missing policy", keys, len(e.tracker))
+		}
+		for key, state := range e.tracker {
+			if len(state.events) != 1 || state.seconds != int64(policies[key.rule].seconds) {
+				t.Fatal("residual window mixed across keys", key)
+			}
 		}
 	})
 }

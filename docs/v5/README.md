@@ -9,6 +9,11 @@ and prepares [WP02 shared schemas](https://github.com/duggytuxy/syswarden/issues
 It includes the explicitly requested BunkerWeb compatibility boundary. No new
 server campaign, paid resource or public v5 release is authorized by this text.
 
+For interrupted work, compare [Debian recovery records](DEBIAN_SIGNED_REVIEW.md#compare-a-separately-approved-baseline),
+[response observations](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption)
+and [publisher handoffs](FEED_ACQUISITION.md) against independent records.
+A successful comparison alone cannot authorize a retry or a policy change.
+
 The [minimal native installation contract](MINIMAL_NATIVE_INSTALL.md) tracks
 issue #422, mandatory platform dependencies and preservation during updates.
 The [configuration lifecycle guide](CONFIGURATION_LIFECYCLE.md) distinguishes

@@ -101,6 +101,41 @@ Fetch, application and current enforcement each remain `unknown`.
 Discard the view at the earliest exclusive deadline. Missing telemetry
 cannot establish reachability. Repeating a review never commits a checkpoint.
 
+## Review a disconnected consumer
+
+For #233 and #455, the [catch-up reader](../../src/core/syswarden-core/internal/feedreview/catchup.go)
+can review the gap between a committed consumer checkpoint and a fresh
+target. Suppose one consumer holds generation 41 and another holds 43.
+For target 44 the first needs signed manifests 42 and 43 in order, then
+the complete 44 packet. The second uses ordinary review for 44. Each
+needs its own approval, even under the same registry and publisher.
+
+1. Confirm a nonzero local checkpoint. Obtain one to 32 intervening
+   canonical manifests with individual signatures, at most 4,096 bytes
+   and 72 signature bytes each. Do not fetch intermediate payloads.
+   A larger gap, missing link, publisher change or key rotation requires
+   separate reconciliation. Never reset the checkpoint to generation one.
+2. Use `CatchUpPreviewSHA256` to check consecutive generations, previous
+   digests, increasing observations and the unchanged local policy on
+   every link. A missed publication may have expired. Its observation
+   must still fall within the local selection interval. It supplies
+   history only and cannot refresh a source or a peer's status.
+3. Review the gap and target before independent approval. The digest uses
+   the `syswarden.feed-catch-up.v1` domain and the same encoding as the
+   ordinary preview. The selection retains the original checkpoint.
+   The signed target names its immediate predecessor, which in turn
+   binds the earlier history.
+4. `ReadCatchUp` rechecks the chain, the final signature and both selected
+   payloads under current approval and membership. Inspect `Skipped` for
+   the number of intervening manifests. Only the final packet receives
+   byte verification. Applied and enforced status remain unknown.
+
+The [two-consumer example](../../src/core/syswarden-core/internal/feedreview/catchup_test.go)
+uses synthetic signed documents and no live telemetry. The chain proves
+continuity from the supplied checkpoint. Establishing that the checkpoint
+survived restore and that the target is the latest publication still
+requires independent evidence.
+
 ## Reproduce the checks
 
 From the repository root with the workspace toolchain, run the focused
@@ -120,9 +155,9 @@ GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(Feed|ReviewEvidence)' \
 | --- | --- | --- |
 | #224 | Canonical manifest, counters, bounds and strict decoding | Other consumers, compatibility and export agreement |
 | #230 | Exact approval, different approver, expiry and changed preconditions | Durable execution, interruption, rollback and post-action proof |
-| #233 | Paired rows, revision, key separation and loss of authority | Live mutual authentication, enrollment, rotation and reconnect |
+| #233 | Paired rows, revision, key separation and isolated consumer histories | Live mutual authentication, enrollment, rotation, durable replay protection and reconnect |
 | #315 | Four scoped roles and a private, time-limited status view | Identity provider, server integration, UI, audit and capacity validation |
-| #455 | Signed byte verification, order, freshness and checkpoint continuity | Architecture approval, configuration, fetch and rate limits, fencing, storage, policy validation, activation and recovery |
+| #455 | Signed packet, bounded gap review and [interrupted acquisition model](FEED_ACQUISITION.md) | Architecture approval, configuration, transport, external fencing, storage, policy validation, activation and live recovery |
 
 Source redistribution rights and constituent changes require separate
 review. Native lifecycle checks, operator guidance and release IVV remain

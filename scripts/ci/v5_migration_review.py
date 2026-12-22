@@ -18,6 +18,7 @@ if __package__:
     from . import v5_deb_identity as deb
     from . import v5_delivery_review as delivery
     from . import v5_migration_build as build
+    from . import v5_migration_continuity as continuity
     from . import v5_migration_filter as firewall
     from . import v5_migration_history as history
     from . import v5_migration_records as private
@@ -27,6 +28,7 @@ else:
     import v5_deb_identity as deb
     import v5_delivery_review as delivery
     import v5_migration_build as build
+    import v5_migration_continuity as continuity
     import v5_migration_filter as firewall
     import v5_migration_history as history
     import v5_migration_records as private
@@ -35,6 +37,7 @@ else:
 
 SCHEMA = "syswarden.migration-review.v1"
 SIGNED = "syswarden.migration-review.v2"
+SIGNED_SCHEMAS = (SIGNED, continuity.SCHEMA)
 SOURCE = "syswarden_4.10.4_amd64.deb"
 TARGET = "syswarden_5.00.0_amd64.deb"
 MAX_RECORD_BYTES = 1 << 20
@@ -49,15 +52,16 @@ def _document(observed, path, pin):
 def _records(campaign):
     """Use only fixed local names. Never interpret a recorded path or command."""
     facts = campaign["history"]
-    pins = {
-        SOURCE: campaign["source_sha256"],
-        "baseline.bin": campaign["baseline_sha256"],
-        "approval.bin": facts["approval_sha256"],
-        "ssh.bin": facts["independent_ssh_proof_sha256"],
-        "backup-manifest.bin": facts["backup_sha256"],
-        "restore.bin": facts["restore_proof_sha256"],
-    }
-    if campaign["schema"] == SIGNED:
+    pins = {SOURCE: campaign["source_sha256"], "approval.bin": facts["approval_sha256"]}
+    if campaign["schema"] != continuity.SCHEMA:
+        # The continuity reader opens these four records as structured documents.
+        pins.update({
+            "baseline.bin": campaign["baseline_sha256"],
+            "ssh.bin": facts["independent_ssh_proof_sha256"],
+            "backup-manifest.bin": facts["backup_sha256"],
+            "restore.bin": facts["restore_proof_sha256"],
+        })
+    if campaign["schema"] in SIGNED_SCHEMAS:
         pins["repeat-approval.bin"] = campaign["repeat_approval_sha256"]
     for row in facts["observations"]:
         stage = row["stage"]
@@ -108,10 +112,10 @@ def _check_records(records, campaign, package):
             deb.check_source(raw)
         elif name.endswith((".log", ".config")):
             retirement.check_text_export(name, raw)
-        elif campaign["schema"] == SIGNED and name in ("approval.bin", "repeat-approval.bin"):
+        elif campaign["schema"] in SIGNED_SCHEMAS and name in ("approval.bin", "repeat-approval.bin"):
             approvals[name] = delivery.gate.decode_json(raw, "maintenance review")
         del raw
-    if campaign["schema"] == SIGNED:
+    if campaign["schema"] in SIGNED_SCHEMAS:
         _approvals(campaign, package, approvals)
 
 
@@ -136,7 +140,7 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
 
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
-            trusted_key_sha256, revoked_key_sha256):
+            trusted_key_sha256, revoked_key_sha256, baseline_sha256):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
@@ -144,8 +148,9 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
     if previous is not None and (not isinstance(previous, Path) or not previous.is_absolute()):
         raise ValueError("absolute checkpoint path required")
     signed = trusted_key_sha256 is not None
-    if not signed and revoked_key_sha256 != ():
-        raise ValueError("revocation checks require a reviewer pin")
+    hardened = baseline_sha256 is not None
+    if not signed and (revoked_key_sha256 != () or hardened):
+        raise ValueError("revocation and baseline checks require a reviewer pin")
     observed = delivery.identity._ObservedFiles()
     with delivery.v5_package_payload._private_root(evidence) as (fd, _):
         records = private.Records(fd)
@@ -154,9 +159,13 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                   "host_sha256", "baseline_sha256", "source_sha256", "history", "filters"}
         if signed:
             fields.add("repeat_approval_sha256")
+        if hardened:
+            fields.add("access_sha256")
         campaign = delivery.gate.exact_keys(delivery.gate.decode_json(raw, "campaign"), fields, "migration review")
-        if (campaign["schema"] != (SIGNED if signed else SCHEMA) or campaign["commit"] != commit
-                or campaign["binding_sha256"] != binding_sha256):
+        expected_schema = continuity.SCHEMA if hardened else SIGNED if signed else SCHEMA
+        if (campaign["schema"] != expected_schema or campaign["commit"] != commit
+                or campaign["binding_sha256"] != binding_sha256
+                or hardened and campaign["baseline_sha256"] != delivery._require_pin(baseline_sha256)):
             raise ValueError("wrong review scope")
         reserved = {evidence_sha256, binding_sha256, channel_sha256, campaign["inventory_sha256"]}
         if signed:
@@ -198,7 +207,10 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             history._distinct(campaign["repeat_approval_sha256"], pins)
             if campaign["repeat_approval_sha256"] in reserved:
                 raise ValueError("reused repeat approval")
-        firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins | reserved))
+        pins.update(reserved)
+        if hardened:
+            continuity.check_continuity(records, campaign, pins)
+        firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
         _check_records(records, campaign, package)
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
@@ -222,8 +234,11 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
     # Keep private host, configuration, boot and receipt identifiers out of
     # every result. The interrupted attempt remains visible on a full match.
     return {
-        "schema": "syswarden.migration-comparison.v2" if signed else "syswarden.migration-comparison.v1",
+        "schema": (continuity.RESULT if hardened else
+                   "syswarden.migration-comparison.v2" if signed else "syswarden.migration-comparison.v1"),
         **({"review_signature_verified": True, "reviewed_approvals": 2} if signed else {}),
+        **({"access_records_compared": len(history.STAGES) + 1, "cold_restores_compared": 2,
+            "ssh_policy_change_authorized": False, "ssh_negotiations_verified": False} if hardened else {}),
         "commit": commit,
         "source": history.SOURCE, "target": history.TARGET, "profile": "DEB-13",
         "package": TARGET, "package_sha256": package, "go_version": campaign["go_version"],
@@ -243,13 +258,15 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
 def review(*, repository: Path, directory: Path, support: Path, origin: Path, evidence: Path,
            evidence_sha256: str, binding_sha256: str, commit: str, channel_sha256: str,
            trusted_key_sha256: str | None = None, revoked_key_sha256: tuple[str, ...] = (),
+           baseline_sha256: str | None = None,
            first: bool = False, previous: Path | None = None, previous_sha256: str | None = None) -> dict:
     try:
         return _review(repository=repository, directory=directory, support=support, origin=origin,
                        evidence=evidence, evidence_sha256=evidence_sha256, binding_sha256=binding_sha256,
                        commit=commit, channel_sha256=channel_sha256, first=first,
                        previous=previous, previous_sha256=previous_sha256,
-                       trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256)
+                       trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
+                       baseline_sha256=baseline_sha256)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, OverflowError,
             subprocess.SubprocessError):
         raise ValueError("private migration comparison failed") from None
@@ -267,6 +284,7 @@ def main() -> int:
     for name in ("commit", "binding-sha256", "channel-sha256", "evidence-sha256"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--trusted-key-sha256")
+    parser.add_argument("--baseline-sha256", help="Require a signed v3 review of this independent baseline.")
     parser.add_argument("--revoked-key-sha256", action="append", default=[])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--first", action="store_true")

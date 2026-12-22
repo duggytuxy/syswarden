@@ -56,7 +56,7 @@ type reviewCase struct {
 
 // Use admitted members with no telemetry. The private view must never
 // promote the signed publisher statement into a claim of live enforcement.
-func (c *reviewCase) enroll(t *testing.T) {
+func (c *reviewCase) enroll(t *testing.T, otherConsumers ...v5.NodeIdentity) {
 	t.Helper()
 	s := c.grant.Selection
 	g := v5.NodeRegistryGeneration{Schema: v5.NodeRegistryGenerationSchema, GenerationID: "generation", AuthorityID: "registry", LineageID: "lineage", Policy: reviewRef("policy"), ClientTrust: reviewRef("bundle"), Administration: reviewRef("admin")}
@@ -65,6 +65,9 @@ func (c *reviewCase) enroll(t *testing.T) {
 		t.Fatal(err)
 	}
 	members := []v5.NodeAdmissionMember{{Identity: s.Publisher, Status: "active"}, {Identity: s.Consumer, Status: "active"}}
+	for _, id := range otherConsumers {
+		members = append(members, v5.NodeAdmissionMember{Identity: id, Status: "active"})
+	}
 	registry, err := v5.BuildNodeAdmissionRegistry("registry", v5.NodeAdmissionRegistryBinding{Registry: gr, Policy: g.Policy}, members)
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +96,7 @@ func (c *reviewCase) enroll(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.rows, err = c.reader.Refresh(t.Context())
-	if err != nil || len(c.rows) != 2 {
+	if err != nil || len(c.rows) != len(members) {
 		t.Fatal("missing peer selection", err)
 	}
 }
