@@ -42,6 +42,7 @@ type BufferStatus struct {
 	Consumed         uint64
 	DiscardedOnClose uint64
 	Saturated        bool // A counter or the sequence has reached its limit.
+	Sealed           bool // Input stopped. Queued samples can still be drained.
 	Closed           bool
 	Degraded         bool // Sticky for loss, invalid input or saturation.
 }
@@ -88,6 +89,22 @@ func (b *Buffer) lockOpen() *bufferState {
 	return s
 }
 
+// Seal stops input, including loss reports, while preserving pending samples.
+// Stop the producer and report its final losses first. Copies share the seal.
+// The returned counts describe the exact cutoff, even with concurrent drains.
+func (b *Buffer) Seal() BufferStatus {
+	if b == nil || b.state == nil {
+		return BufferStatus{Closed: true, Degraded: true}
+	}
+	s := b.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.status.Closed {
+		s.status.Sealed = true
+	}
+	return s.status.snapshot()
+}
+
 // Offer appends a valid sample if space permits. Invalid offers leave the
 // sequence unchanged. A full stream preserves queued samples and advances
 // its sequence so that the rejection cannot also become a sequence gap.
@@ -99,6 +116,9 @@ func (b *Buffer) Offer(sample Sample) bool {
 	defer s.mu.Unlock()
 
 	st := &s.status
+	if st.Sealed {
+		return false
+	}
 	if sample.Sequence <= st.LastSequence || sample.Kind < Process || sample.Kind > Authentication {
 		st.add(&st.Invalid, 1)
 		return false
@@ -124,6 +144,9 @@ func (b *Buffer) ReportLoss(n uint64) {
 		return
 	}
 	defer s.mu.Unlock()
+	if s.status.Sealed {
+		return
+	}
 	s.status.add(&s.status.ProducerDrops, n)
 }
 

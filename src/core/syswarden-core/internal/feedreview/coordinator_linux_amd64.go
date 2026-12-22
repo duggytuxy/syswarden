@@ -3,6 +3,8 @@ package feedreview
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"math"
 
 	v5 "syswarden-core/contracts/v5"
@@ -22,11 +24,20 @@ type PublisherLease struct {
 // scope. Only an external enrollment may initialize a checkpoint. Changing
 // publisher must retain the cooldown and resolve any pending request first.
 type OriginCheckpoint struct {
-	Gate            Cooldown
-	PublisherSHA256 string
-	Epoch, Revision uint64
-	Pending         FeedSource
-	ReservedAt      int64
+	Gate                Cooldown
+	PublisherSHA256     string
+	Epoch, Revision     uint64
+	Pending             FeedSource
+	ReservedAt          int64
+	ReservedCacheSHA256 [sha256.Size]byte
+}
+
+func (c OriginCheckpoint) quiescent() bool {
+	return c.Pending == (FeedSource{}) && c.ReservedAt == 0 && c.ReservedCacheSHA256 == [sha256.Size]byte{}
+}
+
+func (c *OriginCheckpoint) clearReservation() {
+	c.Pending, c.ReservedAt, c.ReservedCacheSHA256 = FeedSource{}, 0, [sha256.Size]byte{}
 }
 
 // AcquisitionLedger must authenticate reads and atomically compare the
@@ -59,6 +70,18 @@ func (c FeedCache) same(other FeedCache) bool {
 		c.LastModified == other.LastModified && bytes.Equal(c.Bytes, other.Bytes)
 }
 
+// Plan already checked the proof against the pending source and constrained
+// all metadata fields to single lines. Bind the actual bytes separately from
+// their claimed digest, including a damaged or missing object on a full fetch.
+func (p FetchAttempt) reservedCacheDigest() [sha256.Size]byte {
+	c := p.prior.Cache
+	h := sha256.New()
+	fmt.Fprintf(h, "syswarden.feed-reserved-cache.v1\n%s\n%d\n%d\n%s\n%s\n",
+		c.Proof.SHA256, c.Proof.ObservedAt, c.Proof.ExpiresAt, c.ETag, c.LastModified)
+	h.Write(c.Bytes)
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
 // AcquireOnce fences one attempt across competing sources and publisher
 // instances. Interrupted or uncertain writes require independent recovery.
 // A returned decision never authorizes activation or distribution.
@@ -71,7 +94,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	source := lease.Source
 	previous, cache, ok := ledger.Read(source)
 	if !ok || previous.Revision == 0 || previous.Revision > math.MaxUint64-2 ||
-		previous.Pending != (FeedSource{}) || previous.ReservedAt != 0 || len(cache.Bytes) > v5.MaxFeedPartBytes {
+		!previous.quiescent() || len(cache.Bytes) > v5.MaxFeedPartBytes {
 		return "", ErrUnavailable
 	}
 	// No mutable cache bytes are shared across ledger, clock and transport calls.
@@ -88,6 +111,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	pending.Revision++
 	pending.Pending = source
 	pending.ReservedAt = start
+	pending.ReservedCacheSHA256 = plan.reservedCacheDigest()
 	if ctx.Err() != nil || !ledger.Swap(source, previous, pending, state.Cache.clone()) {
 		return "", ErrUnavailable
 	}
@@ -128,8 +152,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	next, outcome := plan.Finish(end, response, proof)
 	complete := pending
 	complete.Revision++
-	complete.Pending = FeedSource{}
-	complete.ReservedAt = 0
+	complete.clearReservation()
 	complete.Gate = next.Gate
 	expected := next.Cache.clone()
 	if !ledger.Swap(source, pending, complete, next.Cache) {
@@ -154,7 +177,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 // use this operation to clear a reservation, suspension or retry deadline.
 // An error after Swap requires reconciliation before another attempt.
 func HandoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected OriginCheckpoint, successor PublisherLease, clock func() int64) error {
-	if expected.Pending != (FeedSource{}) || expected.ReservedAt != 0 {
+	if !expected.quiescent() {
 		return ErrUnavailable
 	}
 	return handoffPublisher(ctx, ledger, expected, successor, clock, nil)
@@ -220,14 +243,14 @@ func handoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected Or
 		// Check the original reservation against the old gate. Treat even
 		// a 200 as a failed transfer and retain the original observation.
 		plan, err := state.Plan(source, expected.ReservedAt)
-		if err != nil {
+		if err != nil || plan.reservedCacheDigest() != expected.ReservedCacheSHA256 {
 			return ErrUnavailable
 		}
 		recovered, _ := plan.Finish(record.FinishedAt, FetchResponse{
 			Source: source, Failed: true, Status: record.Status, Date: record.Date, RetryAfter: record.RetryAfter,
 		}, VerifiedFeed{})
 		next.Gate, snapshot = recovered.Gate, recovered.Cache
-		next.Pending, next.ReservedAt = FeedSource{}, 0
+		next.clearReservation()
 	} else if _, err := state.Plan(source, at); err != nil {
 		// A quiescent gate may be cooling down or suspended. Validate
 		// the selected cache separately before preserving the gate.

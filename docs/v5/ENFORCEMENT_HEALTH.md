@@ -67,6 +67,16 @@ only. A refresh never advances a source's last receipt or inserts a synthetic
 event. Redirected output and the incomplete-removal fallback keep their
 existing stream format. Use `audit` for a one-time report.
 
+Press `h` in interactive alerts to inspect [recent changes](ALERT_NAVIGATION.md#check-receipt-times-and-recent-changes).
+The local and forwarding histories each retain three transitions, including
+expiry and failed reads between screen updates. A new match after `stale`
+leaves the intervening period unverified. If another screen update overtakes
+a queued result, the viewer uses the local monotonic clock to check their
+order. A delayed result retains its original 30-second limit. A clock
+rollback clears both histories and invalidates outstanding probes while
+preserving the session counts. Opening Health performs no additional
+firewall read.
+
 ## Preserve evidence before intervention
 
 Keep the observation, configuration revision, service history and any
@@ -157,7 +167,7 @@ project toolchain. They use the [original vectors](../../testdata/contracts/v5-e
 and the [forwarding vectors](../../testdata/contracts/v5-enforcement-forward.json).
 
 ```sh
-GOMAXPROCS=2 go test -count=1 -p=1 -race -run 'Topology|Enforcement|Forward|AuditCallerDeadline' \
+GOMAXPROCS=2 go test -count=1 -p=1 -race -run 'AlertHealth|Topology|Enforcement|Forward|AuditCallerDeadline' \
   ./src/core/syswarden-cli/pkg/firewall ./src/core/syswarden-cli/cmd \
   ./src/core/syswarden-core/contracts/v5 ./src/core/syswarden-core/alertview \
   ./src/core/syswarden-tui/pkg/investigation

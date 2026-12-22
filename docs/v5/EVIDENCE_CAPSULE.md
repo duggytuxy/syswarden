@@ -181,3 +181,10 @@ journal. Keep that journal separate from the incoming transfer.
 This check never sends the file or publishes the journal. Keep operational
 custody, disclosure approval and recipient authentication in the protected
 process. A historical assessment grants no action or rollback authority.
+
+For an incident-linked attempt with a disputed append, follow the
+[two-file recovery procedure](RESPONSE_INCIDENT.md#review-two-received-capsule-files).
+It requires independent pins for both capsules and both transaction heads,
+the exact proposed observation, local incident replay and current display
+authority. Verifying two files separately cannot establish that the local
+log contains exactly one additional observation.

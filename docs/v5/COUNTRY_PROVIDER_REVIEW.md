@@ -80,16 +80,22 @@ Changes to edition or policy require a separate review.
 
 ## Review a recovery without renewing a database
 
-Use [`CompareMaxMindRecovery`](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64.go)
-only with independently retained, permitted review inputs. The recovery
-plan pins both policy digests in order and the original review times
+For retained inputs use [`CompareRetainedMaxMindRecovery`](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64.go).
+Supply a separate `MaxMindRetentionLimit` for each generation in order.
+Bind the exact reviewed generation digest to the earliest applicable
+deletion deadline for its database, derived records and private recovery
+copies. Obtain these limits independently before accessing retained data.
+The component cannot establish the license terms or enforce deletion.
+The underlying `CompareMaxMindRecovery` checks policy and freshness alone.
+
+The recovery plan pins both policy digests in order and the original review times
 (`PreviousReviewedAt` and `TargetReviewedAt`). The digests omit these
 times. Recording them separately prevents a matching edit to the reported
 age and review time from changing the apparent order. The UTC interval
 starts no earlier than the later review. The exclusive deadline
-cannot exceed target expiry or seven days from the previous build. Shorten
-it further for any earlier deletion requirement. If either input must
-already have been deleted, stop and obtain a new review.
+cannot exceed target expiry, seven days from the previous build or either
+deletion deadline. If the approved interval exceeds a retention limit,
+obtain a new review. The comparison never silently shortens the plan.
 
 | Mode | Required evidence |
 | --- | --- |
@@ -99,9 +105,11 @@ already have been deleted, stop and obtain a new review.
 Both modes preserve the same edition, country selections and age limit.
 Inspect the direction of the prefix changes, age of the previous build,
 remaining seconds on the target and the plan's separate deadline. For
-example, reverting to a build with one second left still leaves only one
-second. A successful comparison returns no installable sets. It cannot
-establish which generation is active, prove approval or extend retention.
+example, if the previous copy must be deleted in one second and the target
+in two, the comparison window lasts at most one second. Even a fresh target
+has at most two seconds left. A successful comparison returns no installable
+sets. It cannot establish which generation is active, prove approval or
+extend retention.
 
 ## Reproducing the component checks
 

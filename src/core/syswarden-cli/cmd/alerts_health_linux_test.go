@@ -1,0 +1,280 @@
+//go:build linux
+
+package cmd
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+)
+
+func deliverHealth(p *topologyPanel, now time.Time, input, ingress, forward string) {
+	r := unknownTopology(now)
+	r.Generation, r.Input, r.Ingress, r.forward = 1, input, ingress, forward
+	p.deliver(r, now, now)
+}
+
+func TestAlertHealthIndependentForwardChanges(t *testing.T) {
+	p := newTopologyPanel()
+	now := time.Date(2026, 9, 9, 0, 0, 0, 0, time.UTC)
+	for _, forward := range []string{"matched", "missing", "missing", "mismatch", "matched"} {
+		deliverHealth(p, now, "matched", "matched", forward)
+		now = now.Add(time.Second)
+	}
+	want := topologyHistory{
+		"2026-09-09 00:00:04 mismatch -> matched",
+		"2026-09-09 00:00:03 missing -> mismatch",
+		"2026-09-09 00:00:01 matched -> missing",
+	}
+	if p.changes != 0 || p.forwardChanges != 3 || p.forwardHistory != want {
+		t.Fatal("lost independent forward history before draw", p.forwardHistory)
+	}
+	for _, ingress := range []string{"matched", "missing", "mismatch", "matched"} {
+		deliverHealth(p, now, "mismatch", ingress, "matched")
+		now = now.Add(time.Second)
+	}
+	p.render(now)
+	if p.changes != 4 || p.forwardHistory != want || p.forwardChanges != 3 {
+		t.Fatal("local changes displaced forwarding evidence")
+	}
+	local := p.localHistory.lines("Local", p.changes)
+	if !strings.Contains(local, "earlier changes omitted") || !strings.Contains(local, "mismatch/missing -> mismatch/mismatch") ||
+		strings.Contains(local, "00:00:05") || strings.Contains(p.forwardHistory.lines("Forward", p.forwardChanges), "omitted") {
+		t.Fatal("lost local layer detail or misstated retention", local)
+	}
+}
+
+func TestAlertHealthGapAndRollback(t *testing.T) {
+	p := newTopologyPanel()
+	base := time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC)
+	deliverHealth(p, base, "matched", "matched", "missing")
+	// A delayed refresh overtakes expiry, then fails before the first draw.
+	next := base.Add(topologyAge)
+	deliverHealth(p, next, "matched", "matched", "missing")
+	later := next.Add(time.Second)
+	p.deliver(unknownTopology(later), later, later)
+	p.render(later)
+	if p.state != "unknown" || p.forwardState != "unknown" ||
+		strings.Contains(p.last, "matched") || strings.Contains(p.forwardLast, "missing") {
+		t.Fatal("historical state appeared current")
+	}
+	check := func(history topologyHistory, result string) {
+		t.Helper()
+		want := topologyHistory{
+			"2026-09-09 12:00:31 " + result + " -> unknown",
+			"2026-09-09 12:00:30 stale -> " + result,
+			"2026-09-09 12:00:30 " + result + " -> stale",
+		}
+		if history != want {
+			t.Fatalf("lost gap or refresh: %v", history)
+		}
+	}
+	check(p.localHistory, "matched/matched")
+	check(p.forwardHistory, "missing")
+	p.render(later.Add(topologyAge))
+	p.render(later.Add(topologyAge))
+	if p.changes != 4 || p.forwardChanges != 4 || !strings.HasSuffix(p.localHistory[0], "unknown -> stale") {
+		t.Fatal("repeated draw duplicated expiry or obscured failure")
+	}
+	p.render(base)
+	if p.localHistory != (topologyHistory{}) || p.forwardHistory != (topologyHistory{}) ||
+		p.changes != 5 || p.forwardChanges != 5 || !strings.Contains(p.localHistory.lines("Local", p.changes), "omitted") {
+		t.Fatal("rollback retained timing or erased change counts")
+	}
+}
+
+func TestAlertHealthDelayedDeliveryAfterDraw(t *testing.T) {
+	// Use a real local monotonic reading, then advance both clocks without
+	// sleeping. An unrelated redraw can overtake a queued observation.
+	base := time.Now()
+	p := newTopologyPanel()
+	deliverHealth(p, base, "matched", "matched", "matched")
+	deliverHealth(p, base.Add(time.Second), "mismatch", "matched", "missing")
+	local, forward := p.localHistory[0], p.forwardHistory[0]
+	checked := base.Add(2 * time.Second)
+	drawn := checked.Add(time.Second)
+	p.render(drawn)
+	deliverHealth(p, checked, "matched", "matched", "matched")
+	p.render(drawn)
+	if p.localHistory[1] != local || p.forwardHistory[1] != forward ||
+		p.changes != 2 || p.forwardChanges != 2 || p.state != "matched" || p.forwardState != "matched" {
+		t.Fatal("a later redraw erased queued changes")
+	}
+	p.render(checked.Add(topologyAge))
+	if p.state != "stale" || p.forwardState != "stale" {
+		t.Fatal("delivery time extended the original observation")
+	}
+	// A reply that already expired in the queue must not count as a
+	// recovery even if multiple deliveries are applied in one frame.
+	p.render(checked.Add(topologyAge + time.Second))
+	deliverHealth(p, checked.Add(time.Second), "matched", "matched", "matched")
+	if p.changes != 3 || p.forwardChanges != 3 || p.state != "stale" || p.forwardState != "stale" {
+		t.Fatal("an expired queued observation advertised a recovery")
+	}
+	p.render(drawn)
+	deliverHealth(p, checked, "matched", "matched", "matched")
+	if p.state != "unknown" || p.forwardState != "unknown" || p.localHistory != (topologyHistory{}) ||
+		p.forwardHistory != (topologyHistory{}) {
+		t.Fatal("a queued result survived clock invalidation")
+	}
+	deliverHealth(p, drawn.Add(time.Second), "matched", "matched", "missing")
+	if p.state != "matched" || p.forwardState != "missing" {
+		t.Fatal("a new probe could not replace the invalidated observation")
+	}
+	// Wall time alone cannot prove that the queued result predates the draw.
+	p.render(drawn.Add(3 * time.Second))
+	deliverHealth(p, drawn.Add(2*time.Second).Round(0), "matched", "matched", "matched")
+	if p.state != "unknown" || p.forwardState != "unknown" || p.sample.CapturedUnixMS != 0 {
+		t.Fatal("ambiguous time ordering exposed a match")
+	}
+}
+
+func TestAlertHealthNoticeOrderAtSameReceipt(t *testing.T) {
+	var pending []alertSourceStatus
+	monitor := newAlertSourceMonitor(func(s alertSourceStatus) { pending = append(pending, s) })
+	monitor.recordLiveEvent(time.Unix(1800000000, 0))
+	monitor.sourceNotice("synthetic notice")
+	v := newAlertReview()
+	q := newAlertUIQueue(t.Context(), tview.NewApplication())
+	view := tview.NewTextView()
+	display := q.sourceReporter("WAF", view, &v.lastWAF)
+	var out bytes.Buffer
+	report := newAlertTextStatusReporter(&out, "WAF")
+	// Deliver the equal-receipt updates out of order after the monitor lock.
+	for _, s := range []alertSourceStatus{pending[1], pending[0]} {
+		display(s)
+		report(s)
+		(<-q.updates).apply()
+	}
+	if !strings.Contains(view.GetText(false), "NOTICE") || strings.Contains(view.GetText(false), "synthetic") ||
+		strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "synthetic notice") {
+		t.Fatal("an older status hid the source notice or changed its disclosure")
+	}
+}
+
+func TestAlertHealthReceiptClocks(t *testing.T) {
+	v, p := newAlertReview(), newTopologyPanel()
+	q := newAlertUIQueue(t.Context(), tview.NewApplication())
+	wafStatus, kernelStatus := tview.NewTextView(), tview.NewTextView()
+	report := q.sourceReporter("WAF", wafStatus, &v.lastWAF)
+	monitor := newAlertSourceMonitor(report)
+	reviewKey(v, tcell.KeyRune, 'f')
+	reviewKey(v, tcell.KeyRune, 'h')
+	base := time.Date(2026, 9, 9, 23, 59, 59, 0, time.UTC)
+	v.renderHealth(p, base)
+	if !strings.Contains(v.health.GetText(false), "KERNEL none | WAF none") {
+		t.Fatal("empty session implied activity")
+	}
+	waf, ok := wafTerminalRow(`{"timestamp":"2020-01-01T12:00:00Z","action":"DETECTED","payload":"private"}`, alertPhaseLive, base)
+	if !ok {
+		t.Fatal("synthetic event rejected")
+	}
+	v.receive(waf)
+	monitor.recordLiveEvent(waf.received)
+	next := base.Add(time.Second)
+	kernel, ok := kernelTerminalRow("kernel: [SYSWARDEN-DROP] SRC=192.0.2.1", alertPhaseLive, next)
+	if !ok {
+		t.Fatal("synthetic kernel observation rejected")
+	}
+	v.receive(kernel)
+	q.sourceReporter("KERNEL", kernelStatus, &v.lastKernel)(alertSourceStatus{Following: true, LastLiveEvent: next})
+	later := next.Add(time.Second)
+	notice, ok := wafTerminalRow(`{"payload":"private"`, alertPhaseLive, later)
+	if ok {
+		t.Fatal("malformed record accepted")
+	}
+	for range alertReviewLimit {
+		v.receive(notice)
+	}
+	monitor.sourceNotice("private")
+	// A concurrent diagnostic snapshot can reach the queue out of order.
+	report(alertSourceStatus{Following: true, Notice: "private"})
+	for len(q.updates) != 0 {
+		(<-q.updates).apply()
+	}
+	if !strings.Contains(wafStatus.GetText(false), "NOTICE | Last 23:59:59 UTC") ||
+		!strings.Contains(kernelStatus.GetText(false), "Last 00:00:00 UTC") {
+		t.Fatal("late source diagnostic rewound the latest accepted receipt")
+	}
+	deliverHealth(p, later, "matched", "matched", "unknown")
+	p.render(later)
+	v.renderHealth(p, later)
+	got := v.health.GetText(false)
+	if !strings.Contains(got, "KERNEL 2026-09-10 00:00:00 | WAF 2026-09-09 23:59:59") ||
+		!strings.Contains(got, "NFT check start (UTC) 2026-09-10 00:00:01") ||
+		v.missed != 2 || v.count != alertReviewLimit || v.marker != nil || v.filter != "KERNEL" {
+		t.Fatal("hidden or displaced receipts lost their distinct times", got)
+	}
+	for _, value := range []string{"private", "192.0.2.1", "2020", "DETECTED"} {
+		if strings.Contains(got, value) {
+			t.Fatal("health disclosed row content")
+		}
+	}
+	p.render(base)
+	v.renderHealth(p, base)
+	if !strings.Contains(v.health.GetText(false), "KERNEL clock conflict") {
+		t.Fatal("future receipt looked current after clock rollback")
+	}
+	reviewKey(v, tcell.KeyRune, 'p')
+	if page, _ := v.pages.GetFrontPage(); page != "feed" || v.paused || v.count != 0 || v.missed != 2 || v.marker != nil {
+		t.Fatal("resume lost filter, gap or empty selection")
+	}
+}
+
+func TestAlertHealthReturnAndResize(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	v, p := newAlertReview(), newTopologyPanel()
+	now := time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC)
+	for _, state := range []string{"matched", "missing", "mismatch", "matched", "mismatch"} {
+		deliverHealth(p, now, state, state, state)
+		now = now.Add(time.Second)
+	}
+	for range 2 {
+		v.receive(terminalAlert{received: now, source: "KERNEL", code: "OBSERVATION"})
+	}
+	reviewKey(v, tcell.KeyRune, 'f')
+	reviewKey(v, tcell.KeyUp, 0)
+	reviewKey(v, tcell.KeyEnter, 0)
+	detail := v.detail.GetText(false)
+	reviewKey(v, tcell.KeyRune, 'h')
+	v.receive(terminalAlert{received: now, source: "WAF", code: "DETECTED"})
+	reviewKey(v, tcell.KeyRune, '?')
+	reviewKey(v, tcell.KeyEscape, 0)
+	for _, size := range [][2]int{{120, 40}, {80, 24}, {60, 24}, {150, 45}} {
+		width, height := size[0], size[1]
+		screen.SetSize(width, height)
+		screen.Clear()
+		p.render(now)
+		v.renderHealth(p, now)
+		v.pages.SetRect(1, 7, width-2, height-10)
+		v.pages.Draw(screen)
+		got := alertScreenText(screen)
+		for _, line := range strings.Split(v.health.GetText(false), "\n") {
+			if !strings.Contains(got, line) {
+				t.Fatalf("%dx%d clipped %q\n%s", width, height, line, got)
+			}
+		}
+		if strings.Count(got, "earlier changes omitted") != 2 || !strings.Contains(got, "h/Esc Back") {
+			t.Fatal("missing history limits or keyboard help")
+		}
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	if page, _ := v.pages.GetFrontPage(); page != "detail" || v.detail.GetText(false) != detail || v.count != 1 {
+		t.Fatal("health changed detail focus or pending count")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyRune, 'h')
+	reviewKey(v, tcell.KeyRune, 'h')
+	if page, _ := v.pages.GetFrontPage(); page != "feed" || !v.paused || v.filter != "KERNEL" {
+		t.Fatal("health changed filter or resumed without consent")
+	}
+	checkAlertSelection(t, v, "KERNEL", 2, 1)
+}

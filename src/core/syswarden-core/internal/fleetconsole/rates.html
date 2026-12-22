@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-Xv09+WDNZmi71Y54evXUkJkZ+E7OmaCI0Vgs8m6ZZWo='">
+<meta name="referrer" content="no-referrer">
+<title>Fleet coverage | SYSwarden</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --canvas: #f3f7fd; --panel: #fff; --text: #132945; --muted: #465e7d;
+  --blue: #0959bb; --tint: #e6f1ff; --line: #d3dfef; --notice: #88450a; --warn: #fff3dc;
+  --main: #1378e9; --other: #6356cf; --unknown: #d68719; --stale: #7993af;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #060f1d; --panel: #0e1c30; --text: #ecf5ff; --muted: #adc0d9;
+    --blue: #76c3ff; --tint: #122f52; --line: #263d59; --notice: #ffcd87; --warn: #352a20;
+    --main: #36acff; --other: #978aff; --unknown: #ffbc50; --stale: #758fae;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; color: var(--text); background: var(--canvas); font: 1rem/1.5 Outfit,system-ui,sans-serif }
+h1,h2,p,dd,dl { margin: 0 }
+h1 { font-size: clamp(1.7rem,3vw,2.4rem); line-height: 1.18; letter-spacing: -.045em }
+h2 { font-size: 1rem; line-height: 1.3; font-weight: 650 }
+time,dd,.value { font-variant-numeric: tabular-nums }
+em { color: var(--blue); font-style: normal }
+small,dt,footer,.hint { font-size: .875rem; color: var(--muted) }
+.layout { display: grid; grid-template-columns: 14rem minmax(0,1fr) }
+aside { border-right: 1px solid var(--line); background: var(--panel) }
+.rail { position: sticky; top: 0; display: flex; flex-direction: column; min-height: 100vh; padding: 0 .85rem 1rem }
+.brand,.bar,nav a,.toggle,.row,.context,.role { display: flex; align-items: center; gap: .7rem }
+.brand,.bar { min-height: 4.65rem; border-bottom: 1px solid var(--line) }
+.brand { font-size: 1.35rem; letter-spacing: -.05em; padding: .5rem .7rem }
+nav { flex: 1; padding: 2rem 0 }
+nav a,.toggle {
+  padding: .75rem; border-radius: .75rem; color: var(--muted); font-weight: 550; font-size: .95rem;
+  text-decoration: none; cursor: pointer; margin-bottom: .35rem; min-height: 2.85rem;
+}
+nav a:hover,.toggle:hover { background: var(--canvas); color: var(--text) }
+nav svg,.toggle svg,.role svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+nav a:focus-visible,.toggle:focus-within { outline: 3px solid var(--blue); outline-offset: 2px }
+.toggle input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%) }
+.toggle { border: 1px solid var(--line); margin-bottom: 0 }
+.menu { text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; color: var(--muted); margin: 1.9rem .75rem .7rem }
+.menu:first-child { margin-top: 0 }
+.layout:has(#compact:checked) { grid-template-columns: 5rem minmax(0,1fr) }
+.rail:has(#compact:checked) :is(.label,.menu) { display: none }
+.rail:has(#compact:checked) :is(a,.brand,.toggle) { justify-content: center; padding-inline: 0 }
+.rail:has(#compact:checked) .toggle svg { transform: scaleX(-1) }
+#identity,#roles { display: none }
+#identity:target,#roles:target { display: block }
+main:has(#identity:target,#roles:target) #overview { display: none }
+.layout:not(:has(#identity:target,#roles:target)) #home-link,
+.layout:has(#identity:target) #identity-link,.layout:has(#roles:target) #roles-link {
+  background: var(--tint); color: var(--blue)
+}
+.bar,.row { justify-content: space-between; flex-wrap: wrap }
+.bar { padding: .9rem clamp(1rem,3vw,3rem); background: var(--panel) }
+.role { font-size: .88rem; font-weight: 550 }
+main { max-width: 82rem; padding: clamp(1.3rem,3vw,3rem) clamp(1rem,3vw,3rem); margin: auto; overflow-wrap: anywhere }
+section:focus { outline: none }
+.context { flex-wrap: wrap; margin-bottom: .65rem }
+.scope,.quality { padding: .28rem .6rem; width: fit-content; border-radius: .5rem; color: var(--blue); background: var(--tint); font-size: .8rem; font-weight: 600 }
+.quality:not(.present) { background: var(--warn); color: var(--notice) }
+.grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,17.5rem),1fr)); gap: 1.2rem; margin: 2rem 0 }
+article,.sheet { padding: clamp(1rem,1.65vw,1.5rem); background: var(--panel); border: 1px solid var(--line); border-radius: 1.15rem }
+article { display: flex; flex-direction: column; container-type: inline-size }
+article .row { align-content: flex-start; min-height: 3.8rem; gap: .45rem }
+@container (max-width: 18rem) {
+  article .row { flex-direction: column; align-items: flex-start; justify-content: flex-start }
+}
+.ring { width: min(100%,11.2rem); margin: .7rem auto 1rem; aspect-ratio: 1; display: grid; place-items: center }
+.ring > * { grid-area: 1 / 1 }
+.ring svg { width: 100%; height: auto; transform: rotate(-90deg); fill: none; stroke-width: 9 }
+.matched { stroke: var(--main) }
+.other { stroke: var(--other) }
+.unknown { stroke: var(--unknown) }
+.stale { stroke: var(--stale) }
+.value { font-size: clamp(1.6rem,2.3vw,2.05rem); font-weight: 650; letter-spacing: -.04em }
+.value em { font-size: .72em; margin-left: .1rem }
+.empty { display: grid; place-items: center; min-height: 11.2rem; margin: .7rem 0 1rem; color: var(--muted) }
+.population { text-align: center; margin-bottom: 1.5rem; font-size: .97rem; font-weight: 550 }
+dl { margin-top: auto }
+dl div { display: flex; justify-content: space-between; gap: 1rem; padding: .52rem 0; border-top: 1px solid var(--line) }
+dd { font-weight: 550; font-size: .9rem }
+dt::before,.population.key::before {
+  content: ""; display: inline-block; background: var(--swatch); width: .6rem; height: .6rem;
+  border-radius: 50%; margin-inline-end: .55rem;
+}
+dt:not([class])::before { content: none }
+.key { --swatch: var(--main) }
+dt.other { --swatch: var(--other) }
+dt.unknown { --swatch: var(--unknown) }
+dt.stale { --swatch: var(--stale) }
+.sheet { margin: 1.5rem 0 }
+.sheet h2 { margin-bottom: .75rem }
+.sheet div { display: grid; grid-template-columns: minmax(9rem,1fr) 3fr; gap: .8rem; padding: 1rem 0; border-top: 1px solid var(--line) }
+.sheet p { color: var(--muted) }
+footer { border-top: 1px solid var(--line); padding-top: 1.2rem }
+footer p { margin-bottom: .45rem }
+@media (max-width: 48rem) {
+  .layout,.layout:has(#compact:checked) { display: block }
+  .rail { position: static; min-height: 0; padding: .6rem .9rem; display: grid; grid-template-columns: 1fr auto }
+  .brand { min-height: 3rem; padding: 0; border: 0 }
+  .rail:has(#compact:checked) .brand { justify-content: flex-start }
+  .rail:has(#compact:checked) .brand .label { display: inline }
+  nav { grid-row: 2; grid-column: 1 / -1; display: flex; gap: .3rem; padding: .55rem 0 0 }
+  nav a { justify-content: center; padding: .5rem .15rem; flex: 1; margin: 0; flex-direction: column; gap: .35rem; font-size: .82rem; text-align: center }
+  .toggle { min-width: 3rem }
+  nav .label { font-size: .79rem }
+  .menu,.toggle .label { display: none }
+  .bar { min-height: 0; padding-block: .7rem }
+  .grid { margin: 1.45rem 0 }
+  .sheet div { grid-template-columns: 1fr; gap: .4rem }
+}
+@media print {
+  aside,.bar { display: none }
+  .layout,.layout:has(#compact:checked),.grid { display: block }
+  article,.sheet { break-inside: avoid; margin: 1rem 0 }
+}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside>
+<div class="rail">
+<strong class="brand" aria-label="SYSwarden">
+<svg width="30" height="36" viewBox="-8 -8 116 138" aria-hidden="true">
+  <defs>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+    <linearGradient id="shieldGrad" x1="0" y1="0" x2="0" y2="100">
+      <stop offset="0%" stop-color="#00A3FF" />
+      <stop offset="100%" stop-color="#0055FF" />
+    </linearGradient>
+</defs>
+    <path d="M50 0 L100 20 V60 C100 90 75 110 50 120 C25 110 0 90 0 60 V20 L50 0 Z" fill="#161B22" stroke="url(#shieldGrad)" stroke-width="4" filter="url(#glow)"/>
+    <path d="M50 15 L85 30 V55 C85 75 65 90 50 100 C35 90 15 75 15 55 V30 L50 15 Z" fill="none" stroke="#00A3FF" stroke-width="1.5" opacity="0.5"/>
+    <path d="M35 45 L50 60 L35 75" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+    <line x1="55" y1="75" x2="70" y2="75" stroke="#00A3FF" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
+</svg>
+<span class="label">SYSwarden<em>.</em></span>
+</strong>
+<nav id="navigation" aria-label="Fleet console">
+<p class="menu">Fleet</p>
+<a id="home-link" href="#overview" aria-label="Overview" title="Overview">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+<span class="label">Overview</span></a>
+<p class="menu">Security</p>
+<a id="identity-link" href="#identity" aria-label="Sign-in and identity" title="Sign-in and identity">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h3m8-3v10m0-3h3m-3-4h2"/><circle cx="18" cy="8" r="3"/></svg>
+<span class="label">Sign-in &amp; identity</span></a>
+<a id="roles-link" href="#roles" aria-label="Roles and access" title="Roles and access">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z"/><path d="m8 12 3 3 5-6"/></svg>
+<span class="label">Roles &amp; access</span></a>
+</nav>
+<label class="toggle" title="Toggle icon-only navigation">
+<input id="compact" type="checkbox" aria-label="Icon-only navigation" aria-controls="navigation">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16m8-11-3 3 3 3"/></svg>
+<span class="label">Collapse sidebar</span>
+</label>
+</div>
+</aside>
+<div>
+<header class="bar">
+<small>Fleet console &nbsp; / &nbsp; Read-only preview</small>
+<span class="role"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/></svg>Role &middot; {{.Role}}</span>
+</header>
+<main>
+<section id="overview" tabindex="-1" aria-labelledby="overview-title">
+<div class="context"><h1 id="overview-title">Fleet overview</h1><p class="scope">{{.Group}}</p></div>
+<small>Measured at <time>{{.MeasuredAt}}</time></small>
+<div class="grid">
+{{range .Indicators}}
+<article>
+<div class="row"><h2>{{.Label}}</h2><span class="quality {{.Rate.State}}">{{if eq .Rate.State "present"}}Complete data{{else if eq .Rate.State "partial"}}Partial data{{else if eq .Rate.State "stale"}}Stale data{{else}}Insufficient data{{end}}</span></div>
+{{if .Rate.Value}}
+<div class="ring">
+<svg viewBox="0 0 100 100" aria-hidden="true">
+{{$total := .Eligible}}{{range .Sectors}}
+<circle cx="50" cy="50" r="44" class="{{.Class}}" pathLength="{{$total}}" stroke-dasharray="{{.Count}} {{.Gap}}" stroke-dashoffset="-{{.Offset}}"/>
+{{end}}
+</svg>
+<p class="value">{{.Rate.Value}}<em>%</em></p>
+</div>
+<p class="population key">{{.Matched}} of {{.Eligible}} eligible</p>
+{{else}}
+<p class="empty">Not available</p>
+<p class="population">{{.Eligible}} eligible</p>
+{{end}}
+<dl>
+{{if .Rate.Value}}
+<div><dt class="other">Other outcome</dt><dd>{{.Other.Value}}%</dd></div>
+<div><dt class="unknown">Unknown</dt><dd>{{.Unknown.Value}}%</dd></div>
+<div><dt class="stale">Stale</dt><dd>{{.Stale.Value}}%</dd></div>
+{{end}}
+<div><dt>Excluded</dt><dd>{{.Excluded}}</dd></div>
+<div><dt>Minimum sample</dt><dd>{{.Minimum}}</dd></div>
+</dl>
+</article>
+{{end}}
+</div>
+<footer>
+<p>Each indicator uses its own eligible population. Unknown and stale observations remain in the denominator. Rounded percentages may not add up to 100%.</p>
+<p>Historical snapshot reviewed at <time>{{.ReadAt}}</time>. A report alone cannot verify current protection.</p>
+</footer>
+</section>
+<section id="identity" tabindex="-1" aria-labelledby="identity-title">
+<div class="context"><h1 id="identity-title">Sign-in &amp; identity</h1><p class="scope">Policy preview</p></div>
+<p class="hint">This offline view accepts no credentials. It cannot enroll an account or start a session.</p>
+<div class="sheet">
+<h2>Identity sources</h2>
+<div><strong>Enterprise</strong><p>Use a named OIDC identity. Bind the account to the verified issuer and subject, independent of email or display name.</p></div>
+<div><strong>Standalone</strong><p>Use a separate account only when explicitly enabled. An identity provider outage never switches the sign-in method.</p></div>
+</div>
+<div class="sheet">
+<h2>Sign-in methods</h2>
+<div><strong>Password + TOTP</strong><p>Allow a time-based one-time password only for an explicitly authorized read-only account.</p></div>
+<div><strong>Passkey</strong><p>Require a verified WebAuthn sign-in with user verification. Privileged access requires recent strong authentication.</p></div>
+<div><strong>Security key</strong><p>Use a compatible FIDO2 key such as a YubiKey with user verification. A legacy OTP from the same key cannot authorize privileged access.</p></div>
+</div>
+<footer>Session limits include 15 minutes of inactivity and an absolute lifetime of 8 hours. Background refresh never counts as user activity.</footer>
+</section>
+<section id="roles" tabindex="-1" aria-labelledby="roles-title">
+<div class="context"><h1 id="roles-title">Roles &amp; access</h1><p class="scope">Policy preview</p></div>
+<p class="hint">Role-based access control (RBAC) applies to an explicit scope. Every read requires a fresh decision.</p>
+<div class="sheet">
+<h2>Role boundaries</h2>
+<div><strong>Read-only</strong><p>Inspect permitted indicators and redacted reports. Export requires separate permission.</p></div>
+<div><strong>Supervisor</strong><p>Review alerts, investigate drift and propose changes. Cannot approve or deploy a change.</p></div>
+<div><strong>Administrator</strong><p>Manage authorized identities and enrollment. Execute approved changes within scope. Cannot bypass independent review.</p></div>
+<div><strong>Approver</strong><p>Review an exact plan and its evidence. Cannot approve a personal request or open fleet indicators with this role alone.</p></div>
+</div>
+<footer>Only the scoped indicator read is implemented here. This offline view cannot grant roles, approve requests or change a host.</footer>
+</section>
+</main>
+</div>
+</div>
+</body>
+</html>

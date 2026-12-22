@@ -159,22 +159,26 @@ func writeTopologyAudit(w io.Writer, r topologyReceipt, now time.Time) {
 // or inserts repeated status messages as events. The bounded queue applies
 // backpressure while a previous draw is busy.
 type topologyPanel struct {
-	sample   topologyReceipt
-	started  time.Time
-	text     *tview.TextView
-	last     string
-	lastRead int64
-	width    int
-	state    string
-	summary  string
-	changes  int
-	change   string
+	sample        topologyReceipt
+	started       time.Time
+	text          *tview.TextView
+	last          string
+	lastDraw      time.Time
+	invalidatedAt time.Time
+	width         int
+	state         string
+	summary       string
+	changes       int
+	change        string
 
 	forwardText    *tview.TextView
 	forwardState   string
 	forwardChange  string
 	forwardLast    string
 	forwardChanges int
+
+	localResult                  string
+	localHistory, forwardHistory topologyHistory
 }
 
 func newTopologyPanel() *topologyPanel {
@@ -192,55 +196,80 @@ func newTopologyPanel() *topologyPanel {
 
 // Record each delivery even when the queue coalesces several into one draw.
 // Neither a new generation nor a different check time is a state change.
-func (p *topologyPanel) record(state string) {
+func (p *topologyPanel) record(state string, noticed time.Time) {
 	summary := p.sample.summary(state)
+	local := state
+	if state != "unknown" && state != "stale" {
+		local = p.sample.Input + "/" + p.sample.Ingress
+	}
 	if p.state != "" && p.summary != summary {
+		p.localHistory.push(noticed, p.localResult, local)
 		p.changes = min(p.changes+1, 1000)
 		p.change = "was " + p.state
 		if p.state == state {
 			p.change = "layers changed"
 		}
 	}
-	p.state, p.summary = state, summary
+	p.state, p.summary, p.localResult = state, summary, local
 	next := p.sample.forwardStatus(state)
 	if p.forwardState != "" && next != p.forwardState {
+		p.forwardHistory.push(noticed, p.forwardState, next)
 		p.forwardChanges = min(p.forwardChanges+1, 1000)
 		p.forwardChange = "was " + p.forwardState
 	}
 	p.forwardState = next
+	if p.sample.CapturedUnixMS == 0 {
+		// The clock is no longer usable for ordering the displayed changes.
+		// Preserve the session counts and disclose the missing history.
+		p.localHistory, p.forwardHistory = topologyHistory{}, topologyHistory{}
+	}
+}
+
+func (p *topologyPanel) statusAt(now time.Time) string {
+	// A stalled wall clock must not extend the local freshness budget.
+	if !p.started.IsZero() && now.Sub(p.started) >= topologyAge {
+		return "stale"
+	}
+	return p.sample.status(now)
 }
 
 // A fresh reply can overtake an expiry notification after a stalled
 // poll or suspend. Account for the previous deadline before replacing
 // either path, using the acquisition clock rather than the next draw.
 func (p *topologyPanel) deliver(r topologyReceipt, start, checked time.Time) {
-	if p.sample.CapturedUnixMS > 0 {
-		switch {
-		case checked.UnixMilli() < p.sample.CapturedUnixMS || checked.UnixMilli() < p.lastRead:
+	if r.CapturedUnixMS > 0 && start.Before(p.invalidatedAt) {
+		return // A draw invalidated this in-flight probe during a clock reset.
+	}
+	// A keyboard or source redraw can overtake the queued result. Only
+	// accept that ordering when both clocks retain monotonic readings
+	// (Round(0) strips them). Keep the original capture and expiry.
+	if checked.UnixMilli() < p.sample.CapturedUnixMS {
+		r, start = topologyReceipt{}, time.Time{}
+	} else if checked.UnixMilli() < p.lastDraw.UnixMilli() {
+		if checked != checked.Round(0) && p.lastDraw != p.lastDraw.Round(0) && checked.Before(p.lastDraw) {
+			checked = p.lastDraw
+		} else {
 			r, start = topologyReceipt{}, time.Time{}
-		case p.sample.status(checked) == "stale" || (!p.started.IsZero() && checked.Sub(p.started) >= topologyAge):
-			p.record("stale")
 		}
 	}
+	if p.sample.CapturedUnixMS > 0 && p.statusAt(checked) == "stale" {
+		p.record("stale", checked)
+	}
 	p.sample, p.started = r, start
-	p.record(r.status(checked))
+	p.record(p.statusAt(checked), checked)
 }
 
 func (p *topologyPanel) render(now time.Time) {
 	hasSample := p.state != "" || p.sample.CapturedUnixMS > 0
 	if now.UTC().Year() < 1970 || now.UTC().Year() > 9999 ||
-		now.UnixMilli() < p.lastRead || p.sample.CapturedUnixMS > now.UnixMilli() {
+		now.UnixMilli() < p.lastDraw.UnixMilli() || p.sample.CapturedUnixMS > now.UnixMilli() {
 		p.sample = topologyReceipt{}
 		p.started = time.Time{}
+		p.invalidatedAt = now
 	}
-	p.lastRead = now.UnixMilli()
+	p.lastDraw = now
 	if hasSample {
-		state := p.sample.status(now)
-		// A stalled wall clock must not extend the local freshness budget.
-		if !p.started.IsZero() && now.Sub(p.started) >= topologyAge {
-			state = "stale"
-		}
-		p.record(state)
+		p.record(p.statusAt(now), now)
 	}
 	p.updateText()
 }

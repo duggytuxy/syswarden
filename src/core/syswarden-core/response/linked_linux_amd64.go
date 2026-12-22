@@ -191,12 +191,40 @@ func (r IncidentReview) ReviewRecoveredAppend(next []byte, current func() (Recov
 	if current == nil || len(next) == 0 || len(next) > capsule.MaxBytes {
 		return nil, ErrProjection
 	}
+	raw := bytes.Clone(next)
+	return r.reviewRecoveredAppend(raw, current, func() bool { return bytes.Equal(raw, next) })
+}
+
+// ReviewReceivedAppend borrows two independently authorized, read-only
+// capsule files for the acknowledged prefix and the proposed successor.
+// Leave IncidentReview.Capsule nil. Hold both files and all local evidence
+// under the same immutable lease through both grant and peer checks.
+func (r IncidentReview) ReviewReceivedAppend(prefix, next *os.File, current func() (RecoveredAppendAccess, error)) ([]byte, error) {
+	if current == nil || r.Capsule != nil || prefix == nil || next == nil {
+		return nil, ErrProjection
+	}
+	prior, first, ok := readReceived(prefix)
+	if !ok {
+		return nil, ErrProjection
+	}
+	raw, second, ok := readReceived(next)
+	if !ok || first.Dev == second.Dev && first.Ino == second.Ino {
+		return nil, ErrProjection
+	}
+	r.Capsule = prior
+	return r.reviewRecoveredAppend(raw, current, func() bool {
+		return sameReceived(prefix, prior, first) && sameReceived(next, raw, second)
+	})
+}
+
+// Both input forms use the same signed comparison. Check custody after
+// each resolver so a later lookup cannot undo an observed substitution.
+func (r IncidentReview) reviewRecoveredAppend(raw []byte, current func() (RecoveredAppendAccess, error), retained func() bool) ([]byte, error) {
 	snapshot, ok := r.frozen()
 	if !ok {
 		return nil, ErrProjection
 	}
-	raw := bytes.Clone(next)
-	sameInputs := func() bool { return bytes.Equal(raw, next) && snapshot.sameInputs(r) }
+	sameInputs := func() bool { return retained() && snapshot.sameInputs(r) }
 	a, err := current()
 	if err != nil || !sameInputs() || !nonzeroPin(a.NextHeadSHA256) || a.NextHeadSHA256 == a.HeadSHA256 ||
 		!nonzeroPin(a.NextCapsuleSHA256) || fingerprint(raw) != a.NextCapsuleSHA256 {

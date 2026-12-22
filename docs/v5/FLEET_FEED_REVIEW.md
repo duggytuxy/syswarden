@@ -40,10 +40,13 @@ of the latest checkpoint before accepting a restored authority.
 Keep the last accepted data during a transient failure only through the
 approved staleness deadline. Record expiry and withdraw only that source's
 claims. Preserve operator policy, overlapping sources and other integrations.
-Persist validators and retry deadlines per origin and credential scope.
-Reusing cached data on HTTP 304 cannot create a new observation. A valid
-server retry deadline takes precedence over local backoff. These choices
-still require implementation and recovery tests.
+Share retry deadlines across sources in one origin and credential scope.
+Keep validators specific to each source and representation. The
+[offline recovery model](FEED_ACQUISITION.md) compares the cache against
+the exact reservation before replacing an interrupted publisher. That
+comparison cannot authorize distribution. Reusing cached data on HTTP 304
+cannot create a new observation. Wait through both local backoff and any
+valid server retry deadline. Durable enforcement still requires testing.
 
 ## What the offline reader checks
 

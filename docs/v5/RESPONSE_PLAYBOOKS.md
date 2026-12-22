@@ -45,6 +45,8 @@ If the object was replaced, stop and retain the evidence for review.
 
 If the writer loses an acknowledgement, keep the exact proposal and
 both redacted capsules for [signed recovery review](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption).
+For [received files](RESPONSE_INCIDENT.md#review-two-received-capsule-files),
+use the original signed playbook and independently pinned object identity.
 An expired block still needs an independent cleanup check. An isolation
 rollback intent leaves the outcome open. A verified quarantine gives no
 permission to restore the artifact.

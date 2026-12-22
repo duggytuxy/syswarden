@@ -130,6 +130,26 @@ the system to match a failed comparison.
    Check for nine access comparisons, two cold restore comparisons and the
    interrupted attempt. Do not retry with a weaker profile on refusal.
 
+### Compare the administrator selection
+
+For a separate administrator check, add both values in one option to
+the v3 command above. Get the choice and the SHA-256 of the effective
+SSH policy export independently of the submitted campaign.
+
+~~~sh
+--ssh-expectation undeclared "${EXPECTED_SSH_POLICY_SHA256:?}"
+~~~
+
+Use `disabled` instead of `undeclared` only for an explicitly disabled
+selection. Two choices may produce identical effective settings. The reader
+requires both the exact choice and the export digest to match the separately
+approved baseline, then compares it with all nine access records, including
+the interruption and both cold returns. A missing value, repeated option,
+mismatch or older profile produces no comparison. Omitting the option keeps
+the existing review behavior. Record the invocation privately because the
+result intentionally omits the administrator pins. The check neither changes
+SSH settings nor verifies a live login or negotiated algorithms.
+
 ### Prepare the baseline and recovery records
 
 The [synthetic example](../../scripts/ci/v5_migration_review_test.py) in

@@ -66,13 +66,49 @@ not establish chronological order across sources or a durable event ID.
 | `k` or Up, `j` or Down | Move to the previous or next row. Selecting an older row pauses the display. |
 | Home, End, Page Up, Page Down | Navigate the displayed rows. End keeps a paused view paused. |
 | Enter | Pause and inspect the selected row, including its full validated IP and context when available. |
-| Escape | Return from details to the same selection, or close help. |
+| `h` | Pause the feed and open Health from the feed or details. Press again to go back. |
+| Escape | Return from Health or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
 | `c` | Clear both filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Check receipt times and recent changes
+
+Press `h` even if the current filter matches nothing. The status lines and
+pending counts keep updating. Escape returns to the same paused view,
+selection and filters. Press `p` to follow new arrivals again.
+
+Compare the UTC date and time of the draw with the last accepted kernel
+and WAF receipts. Both times cover the whole session, including hidden and
+pending rows. A malformed record or follower diagnostic cannot advance a
+receipt. The viewer orders status updates separately for each follower,
+so a late update with the same receipt time cannot hide a newer notice.
+`none` means the source has supplied no accepted record. A receipt
+ahead of the display clock shows `clock conflict`. Neither follower supplies
+a heartbeat, so a long silence alone cannot establish a collection gap.
+
+The NFT check start is separate from both receipt times. Below it, Health
+shows up to three changes per path, newest first. Local pairs use
+input/ingress order. A forwarding change cannot displace a local change or
+increase its count. The times mark when the viewer noticed each change.
+For example, one delayed refresh can reveal both lines at the same time.
+
+```text
+Forward
+2026-09-09 12:00:30 stale -> missing
+2026-09-09 12:00:30 matched -> stale
+```
+
+In this synthetic example the previous observation expired before the
+viewer learned that the forwarding chain was missing. The two lines cannot
+establish when the chain disappeared or how packets were handled. Check
+the current status above the history. `earlier changes omitted` marks a
+full history that displaced older changes or a clock reset that cleared
+them. The test for [bounded history and navigation](../../src/core/syswarden-cli/cmd/alerts_health_linux_test.go)
+uses synthetic observations and simulated terminals.
 
 ## Follow related activity
 

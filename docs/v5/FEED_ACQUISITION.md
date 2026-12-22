@@ -75,10 +75,13 @@ publisher must hold the lease through completion.
 
 1. Read the shared revision and the source cache together. Verify the
    local conditions. Never initialize missing state inside this operation.
-2. Atomically replace that exact revision with the pending source, the
-   planning time in `ReservedAt` and the same cache. Read both back before
-   transport. Reevaluate the validators if the clock advanced during
-   the write.
+2. Record the pending source, the planning time in `ReservedAt` and
+   `ReservedCacheSHA256` with the same cache in one revision change.
+   The digest covers the proof digest, observation and expiry times, both
+   validators and the actual bytes, even if they are damaged or missing.
+   The pending source binds the scope and representation. Read back the
+   reservation and cache before transport. Reevaluate the validators if
+   the clock advanced during the write.
 3. Issue one transport request. A cancelled request still needs a recorded
    backoff. Preserve retry headers even on partial reads.
 4. Commit the new gate and selected cache together against the reservation.
@@ -122,11 +125,18 @@ identifies that terminal response. The whole origin still waits until
    all retry fields. Require a successor lease for that exact source and
    the next epoch. Never infer the outcome from cache bytes or elapsed time.
 3. Use `RecoverInterruptedAcquisition` for one compare-and-swap. It checks
-   the old gate at reservation time and records a failure at completion.
-   It preserves the previous proof and bytes even for a 200. A 304 or 412
-   drops the unconfirmed validators. Long or ambiguous delays still suspend
-   automatic attempts.
-4. Read back the owner, epoch, cache and cooldown before scheduling. If
+   the old gate at reservation time and compares the stored cache with
+   the independently authenticated reservation. A missing digest or a
+   change to the proof, bytes or either validator blocks recovery. Even a
+   valid older backup can fail this check. Reconcile the original state
+   independently and keep the origin blocked if it cannot be established.
+   Never manufacture a missing digest from the current cache.
+4. On a match, recovery records a failure at completion. It preserves the
+   previous proof and bytes even for a 200. A 304 or 412 drops the
+   unconfirmed validators. Long or ambiguous delays still suspend automatic
+   attempts. An initially missing or damaged object remains ineligible
+   for conditional reuse. The new checkpoint clears all reservation fields.
+5. Read back the owner, epoch, cache and cooldown before scheduling. If
    acknowledgement fails, reconcile that exact revision before proceeding.
    Never run a second transfer against a stale receipt.
 

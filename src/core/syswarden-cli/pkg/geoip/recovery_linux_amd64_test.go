@@ -10,6 +10,58 @@ func recoveryPlan(mode string, previous, target MaxMindReview, at int64) MaxMind
 	}
 }
 
+func TestMaxMindCountryRecoveryRetentionLimits(t *testing.T) {
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		for _, mode := range []string{"replace_expired", "rollback"} {
+			t.Run(edition+"/"+mode, func(t *testing.T) {
+				previous, target := syntheticMaxMindRefresh(t, edition)
+				at := previous.Generation.BuildEpoch + previous.Policy.MaxAgeSeconds
+				if mode == "rollback" {
+					previous, target = target, previous
+					at = previous.ReviewedAt + 1
+				}
+				plan := recoveryPlan(mode, previous, target, at)
+				want, err := CompareMaxMindRecovery(previous, target, plan, at)
+				if err != nil || want.TargetRemainingSeconds < 3 {
+					t.Fatal("invalid baseline comparison", err)
+				}
+				a := MaxMindRetentionLimit{GenerationSHA256: previous.Policy.GenerationSHA256, DeleteBy: plan.ValidUntil}
+				b := MaxMindRetentionLimit{GenerationSHA256: target.Policy.GenerationSHA256, DeleteBy: plan.ValidUntil + 1}
+				if got, err := CompareRetainedMaxMindRecovery(previous, target, plan, a, b, at); err != nil || got != want {
+					t.Fatal("valid retention evidence changed the comparison", err)
+				}
+				reject := func(p MaxMindRecoveryPlan, old, next MaxMindRetentionLimit, now int64) {
+					t.Helper()
+					if got, err := CompareRetainedMaxMindRecovery(previous, target, p, old, next, now); err == nil || got != (MaxMindRecovery{}) {
+						t.Fatal("invalid retention or recovery evidence exposed a comparison")
+					}
+				}
+				reject(plan, b, a, at)
+				reject(plan, MaxMindRetentionLimit{}, b, at)
+				reject(plan, a, MaxMindRetentionLimit{}, at)
+				changed := plan
+				changed.NextPolicy[0] ^= 1
+				reject(changed, a, b, at)
+				for _, limit := range []*MaxMindRetentionLimit{&a, &b} {
+					original := *limit
+					for _, deadline := range []int64{0, at - 1, at, at + 1} {
+						limit.DeleteBy = deadline
+						reject(plan, a, b, at)
+					}
+					*limit = original
+				}
+				// Only a separately shortened plan can respect these limits.
+				a.DeleteBy, b.DeleteBy = at+1, at+2
+				plan.ValidUntil, want.ValidUntil, want.TargetRemainingSeconds = at+1, at+1, 2
+				if got, err := CompareRetainedMaxMindRecovery(previous, target, plan, a, b, at); err != nil || got != want {
+					t.Fatal("comparison deadline and target lifetime were conflated", err)
+				}
+				reject(plan, a, b, at+1)
+			})
+		}
+	}
+}
+
 func TestMaxMindCountryRecoveryBindsReviewTimes(t *testing.T) {
 	for _, mode := range []string{"replace_expired", "rollback"} {
 		for _, changed := range []string{"previous", "target"} {

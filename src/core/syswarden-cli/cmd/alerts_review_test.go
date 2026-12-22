@@ -283,8 +283,17 @@ func runAlertReviewLiveStatus(t *testing.T, width int) {
 	waitForFrame("Rows 1")
 	app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 	waitForFrame("Session row 1")
+	app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'h', tcell.ModNone))
+	waitForFrame("Health | Drawn")
 	close(more)
 	frame := waitForFrame("KERNEL SOURCE: ERROR")
+	for _, want := range []string{"h/Esc Back", "PAUSED", "Pending 128/128", "Missed 2", "No retained changes", "WAF SOURCE: LIVE CONNECTING"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("health page missing %q\n%s", want, frame)
+		}
+	}
+	app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	frame = waitForFrame("Session row 1")
 	for _, want := range []string{"Session row 1", "PAUSED", "Missed 2", "Pending 128/128", "WAF SOURCE: LIVE CONNECTING", "f Source i IP c All", "Ctrl+C Exit"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("paused frame missing %q\n%s", want, frame)

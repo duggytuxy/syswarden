@@ -101,6 +101,31 @@ cannot substitute for that comparison.
    and ownership separately. Neither display advances the protected head,
    proves durable storage or authorizes another operation.
 
+### Review two received capsule files
+
+When both redacted capsules arrive as files, use
+[`IncidentReview.ReviewReceivedAppend`](../../src/core/syswarden-core/response/linked_linux_amd64.go).
+It checks the same single observation and returns the same private
+successor display. Keep the local transaction log, signed event journal,
+original replay plan, approval, trust and independent pins under separate
+custody from the transfer.
+
+1. Authorize both file reads before calling the reader. Open two distinct
+   private copies under the [received file rules](EVIDENCE_CAPSULE.md#verify-a-received-file-against-local-history).
+   Leave `IncidentReview.Capsule` nil. Pass the prefix file first, the
+   successor file second and the current `RecoveredAppendAccess` resolver
+   last. Neither file provides a grant.
+2. Keep the same lease throughout. The reader compares the bytes and file
+   metadata after each of the two grant checks and two peer checks. It
+   leaves both handles open and preserves their offsets. Only access time
+   is excluded from the metadata comparison because reading may update it.
+3. Keep the original incident requirements even when an expected source
+   was missing. A replay that drops that requirement can yield the same
+   verdict and hide a gap. Its digest no longer matches the signed plan.
+   A changed journal anchor, incomplete publication, changed file or
+   withdrawn grant also leaves the reviewer without a frame. Preserve
+   both files and reconcile the local history independently.
+
 ## Review a known head
 
 With a verified head, obtain the current peer selection and a separate
@@ -150,11 +175,17 @@ process exit and short writes using synthetic observations. It does not
 simulate power loss during synchronization or validate real host changes.
 
 The [signed recovery tests](../../src/core/syswarden-core/response/append_review_linux_amd64_test.go)
-compare the private frame byte for byte with an independent review of the
-next head after a writer exits. They cover network expiry, rollback intent,
-success and failure, and quarantine verification. They also check refusal
+compare the private frames from memory and received files byte for byte
+with an independent review of the next head after a writer exits. They
+cover network expiry, rollback intent, success and failure, and
+quarantine verification. They also check refusal
 of a torn or conflicting log, incorrect journal anchor, substituted object,
 changed capsule, out-of-order signatures and revoked access.
+
+The [received file tests](../../src/core/syswarden-core/response/received_append_linux_amd64_test.go)
+also truncate the segment and checkpoint separately, replay a decision
+with a missing source omitted and change each file during authorization.
+The reader returns no partial display in any of these cases.
 
 ## Remaining acceptance
 

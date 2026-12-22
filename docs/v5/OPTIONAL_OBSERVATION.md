@@ -74,6 +74,21 @@ authorized assessments without running the diagnostic on a viewer read.
 A missing assessment contributes to the missing peer count. It cannot
 establish an observed native state or an enabled optional sensor.
 
+## Stop input before a final drain
+
+For an orderly shutdown of a synthetic stream, stop the producer, deliver
+its last loss report and call `Seal`. A copy of the buffer shares that
+cutoff. The seal returns cumulative counters and prevents further offers
+and loss reports. Producers still running after this point cannot rely on
+these counters to measure late output.
+
+Use a single `DrainInterval` reader until `Current.Pending` reaches zero.
+Keep the final interval even for an empty queue. A full stream needs at most
+eight batches of 32. Check for other consumers and saturation before using
+the totals. Then call `Close`. Closing early still counts all discarded
+samples and closing without a seal retains the previous behavior. Neither
+operation establishes current sensor coverage.
+
 ## Inspect losses between drains
 
 Use `DrainInterval` for one logical subscription per synthetic stream.

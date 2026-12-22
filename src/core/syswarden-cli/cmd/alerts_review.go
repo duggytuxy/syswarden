@@ -123,6 +123,7 @@ const alertReviewHelp = `Local alerts | Keyboard help
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
+h            Pause for receipt times and firewall changes
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 i            Toggle selected IP (+IP)          c  Clear filters
@@ -140,9 +141,12 @@ An empty display does not establish source or host health.`
 type alertReview struct {
 	table                 *tview.Table
 	status, detail        *tview.TextView
+	health                *tview.TextView
+	lastKernel, lastWAF   time.Time
 	statusWidth           int
 	pages                 *tview.Pages
 	beforeHelp            string
+	beforeHealth          string
 	marker                *tview.TableCell
 	selected              uint64
 	filter, address       string
@@ -159,6 +163,7 @@ func newAlertReview() *alertReview {
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 1),
 		status: tview.NewTextView().SetWrap(false),
 		detail: tview.NewTextView(),
+		health: tview.NewTextView().SetWrap(false),
 	}
 	v.resetTable()
 	v.table.SetSelectionChangedFunc(v.selectRow)
@@ -194,6 +199,7 @@ func newAlertReview() *alertReview {
 	v.pages = tview.NewPages().
 		AddPage("feed", v.table, true, true).
 		AddPage("detail", v.detail, true, false).
+		AddPage("health", v.health, true, false).
 		AddPage("help", tview.NewTextView().SetText(alertReviewHelp), true, false)
 	v.updateStatus()
 	return v
@@ -363,8 +369,22 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	if event.Key() == tcell.KeyEscape {
 		if page == "help" {
 			v.pages.SwitchToPage(v.beforeHelp)
+		} else if page == "health" {
+			v.pages.SwitchToPage(v.beforeHealth)
 		} else {
 			v.pages.SwitchToPage("feed")
+		}
+		return nil
+	}
+	if page != "help" && event.Key() == tcell.KeyRune && event.Rune() == 'h' {
+		if page == "health" {
+			v.pages.SwitchToPage(v.beforeHealth)
+		} else {
+			v.paused = true
+			v.beforeHealth = page
+			v.updateStatus()
+			v.health.ScrollToBeginning()
+			v.pages.SwitchToPage("health")
 		}
 		return nil
 	}

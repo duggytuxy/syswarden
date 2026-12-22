@@ -67,12 +67,19 @@ def _access(records, stage, receipt, expected, baseline, used, earliest, observe
         records.read(stage + "." + role, _MAX_EXPORT, baseline[role + "_sha256"])
 
 
-def check_continuity(records, campaign, used: set[str]) -> None:
+def check_continuity(records, campaign, used: set[str], *,
+                     ssh_expectation: tuple[str, str] | None = None) -> None:
     """Reserve new evidence roles before checking firewall samples."""
     facts = campaign["history"]
     initial = facts["observations"][0]
     scope = {key: campaign[key] for key in ("host_sha256", "baseline_sha256")}
     baseline = _baseline(records, initial, scope, used)
+    if ssh_expectation is not None:
+        # The independent operator record distinguishes an absent choice
+        # from explicit disablement even when both yield identical exports.
+        selection = "disabled" if baseline["ssh_selection_declared"] else "undeclared"
+        if ssh_expectation != (selection, baseline["ssh_policy_sha256"]):
+            raise ValueError("unexpected administrator SSH baseline")
     image = baseline["image_sha256"]
     _recovery(records, facts, initial, scope, image)
     common = dict(
