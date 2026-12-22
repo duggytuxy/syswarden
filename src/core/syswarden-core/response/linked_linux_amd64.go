@@ -129,7 +129,7 @@ func (r IncidentReview) Read(current func() (IncidentAccess, error)) ([]byte, er
 	if err != nil || !sameInputs() {
 		return nil, ErrProjection
 	}
-	proof, alert, err := snapshot.verify(a, nil, sameInputs, func() bool {
+	proof, alert, err := snapshot.verify(a, reviewChecks{sameInputs: sameInputs}, func() bool {
 		last, err := current()
 		return err == nil && last == a
 	})
@@ -165,7 +165,7 @@ func (r IncidentReview) InspectAcknowledgement(current func() (RecoveryAccess, e
 		return "", ErrProjection
 	}
 	probe := appendProbe{proposed: a.Proposed}
-	_, _, err = snapshot.verify(a.IncidentAccess, &probe, sameInputs, func() bool {
+	_, _, err = snapshot.verify(a.IncidentAccess, reviewChecks{sameInputs: sameInputs, probe: &probe}, func() bool {
 		last, err := current()
 		return err == nil && last == a
 	})
@@ -175,14 +175,56 @@ func (r IncidentReview) InspectAcknowledgement(current func() (RecoveryAccess, e
 	return probe.state, nil
 }
 
-func (r IncidentReview) verify(a IncidentAccess, probe *appendProbe, sameInputs, unchanged func() bool) (responseProof, incident.AlertExplanation, error) {
+// RecoveredAppendAccess authorizes a private display of the successor.
+// RecoveryAccess pins the acknowledged prefix and the proposed observation.
+// Obtain both successor pins independently of the disputed file and capsule.
+type RecoveredAppendAccess struct {
+	RecoveryAccess                    `json:"-"`
+	NextHeadSHA256, NextCapsuleSHA256 string `json:"-"`
+}
+
+// ReviewRecoveredAppend requires a signed redacted capsule for each side of
+// exactly one interrupted append. Keep the prefix capsule in IncidentReview.
+// Any retained receipt must describe the prefix. The frame describes only
+// the successor and cannot advance the protected head or authorize a retry.
+func (r IncidentReview) ReviewRecoveredAppend(next []byte, current func() (RecoveredAppendAccess, error)) ([]byte, error) {
+	if current == nil || len(next) == 0 || len(next) > capsule.MaxBytes {
+		return nil, ErrProjection
+	}
+	snapshot, ok := r.frozen()
+	if !ok {
+		return nil, ErrProjection
+	}
+	raw := bytes.Clone(next)
+	sameInputs := func() bool { return bytes.Equal(raw, next) && snapshot.sameInputs(r) }
+	a, err := current()
+	if err != nil || !sameInputs() || !nonzeroPin(a.NextHeadSHA256) || a.NextHeadSHA256 == a.HeadSHA256 ||
+		!nonzeroPin(a.NextCapsuleSHA256) || fingerprint(raw) != a.NextCapsuleSHA256 {
+		return nil, ErrProjection
+	}
+	checks := reviewChecks{
+		sameInputs: sameInputs,
+		probe:      &appendProbe{proposed: a.Proposed},
+		successor:  &signedSuccessor{head: a.NextHeadSHA256, raw: raw},
+	}
+	proof, alert, err := snapshot.verify(a.IncidentAccess, checks, func() bool {
+		last, err := current()
+		return err == nil && last == a
+	})
+	if err != nil {
+		return nil, ErrProjection
+	}
+	return json.Marshal(incidentFrame(proof, alert))
+}
+
+func (r IncidentReview) verify(a IncidentAccess, checks reviewChecks, unchanged func() bool) (responseProof, incident.AlertExplanation, error) {
 	key := r.Basis.Trust.Source.Authority.PublicKey
 	if a.Disclosure != RedactedOnly || bytes.Equal(key, r.Trust.Root) || bytes.Equal(key, r.Trust.Snapshot.Signer) ||
 		a.PlanSHA256 != r.Request.Trust.PlanSHA256 || a.IncidentSHA256 != r.Request.Trust.Expected.IncidentSHA256 {
 		return responseProof{}, incident.AlertExplanation{}, ErrProjection
 	}
 	var alert incident.AlertExplanation
-	replay := func(receipt Receipt) bool {
+	checks.replay = func(receipt Receipt) bool {
 		if receipt.PlanDigest() != a.PlanSHA256 {
 			return false
 		}
@@ -191,9 +233,9 @@ func (r IncidentReview) verify(a IncidentAccess, probe *appendProbe, sameInputs,
 			return false
 		}
 		alert = explanation
-		return unchanged() && sameInputs()
+		return unchanged() && checks.sameInputs()
 	}
-	proof, err := reviewProof(r.Directory, r.Reader, r.Selection, a.ReviewAccess, r.Request, r.Trust, r.Capsule, reviewChecks{sameInputs: sameInputs, probe: probe, replay: replay})
+	proof, err := reviewProof(r.Directory, r.Reader, r.Selection, a.ReviewAccess, r.Request, r.Trust, r.Capsule, checks)
 	if err != nil || proof.Complete {
 		return responseProof{}, incident.AlertExplanation{}, ErrProjection
 	}

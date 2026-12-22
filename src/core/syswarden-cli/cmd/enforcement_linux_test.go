@@ -360,3 +360,62 @@ func TestTopologyRequiresCoherentWallClock(t *testing.T) {
 		}
 	}
 }
+
+func TestTopologyDeliveryAccountsForOvertakenExpiry(t *testing.T) {
+	base := time.Unix(1800000000, 0)
+	for _, tc := range []struct {
+		name         string
+		age, elapsed time.Duration
+		changes      int
+	}{
+		{"fresh", topologyAge - time.Millisecond, topologyAge - time.Millisecond, 0},
+		{"exact boundary", topologyAge, topologyAge, 2},
+		{"suspend", time.Hour, time.Second, 2},
+		{"stalled wall clock", time.Second, topologyAge, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTopologyPanel()
+			r := topologyReceipt{CapturedUnixMS: base.UnixMilli(), Generation: 10, Input: "matched", Ingress: "matched", forward: "missing"}
+			p.deliver(r, base.Add(tc.age-tc.elapsed), base)
+			now := base.Add(tc.age)
+			r.CapturedUnixMS = now.UnixMilli()
+			r.Generation++
+			p.deliver(r, now, now)
+			p.render(now)
+			if p.changes != tc.changes || p.forwardChanges != tc.changes || p.state != "matched" || p.forwardState != "missing" {
+				t.Fatal("incorrect expiry history", p.changes, p.forwardChanges)
+			}
+			if tc.changes > 0 && (p.change != "was stale" || p.forwardChange != "was stale") {
+				t.Fatal("lost gap")
+			}
+		})
+	}
+}
+
+func TestTopologyDeliveryKeepsIndependentTransitions(t *testing.T) {
+	p := newTopologyPanel()
+	base := time.Unix(1800000000, 0)
+	r := topologyReceipt{CapturedUnixMS: base.UnixMilli(), Generation: 10, Input: "matched", Ingress: "matched", forward: "mismatch"}
+	p.deliver(r, base, base)
+	now := base.Add(topologyAge)
+	p.render(now)
+	r.CapturedUnixMS = now.UnixMilli()
+	r.forward = "matched"
+	p.deliver(r, now, now)
+	p.render(now)
+	if p.changes != 2 || p.forwardChanges != 2 {
+		t.Fatal("expiry counted twice")
+	}
+	r.CapturedUnixMS++
+	r.forward = "missing"
+	now = now.Add(time.Millisecond)
+	p.deliver(r, now, now)
+	if p.changes != 2 || p.forwardChanges != 3 {
+		t.Fatal("forwarding changed local history")
+	}
+	r.CapturedUnixMS = base.UnixMilli()
+	p.deliver(r, base, base)
+	if p.state != "unknown" || p.forwardState != "unknown" || p.sample.CapturedUnixMS != 0 {
+		t.Fatal("rollback retained a match")
+	}
+}

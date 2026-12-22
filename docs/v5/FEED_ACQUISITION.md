@@ -75,9 +75,10 @@ publisher must hold the lease through completion.
 
 1. Read the shared revision and the source cache together. Verify the
    local conditions. Never initialize missing state inside this operation.
-2. Atomically replace that exact revision with a pending reservation and
-   the same cache. Read both back before transport. Reevaluate the
-   validators if the clock advanced during the write.
+2. Atomically replace that exact revision with the pending source, the
+   planning time in `ReservedAt` and the same cache. Read both back before
+   transport. Reevaluate the validators if the clock advanced during
+   the write.
 3. Issue one transport request. A cancelled request still needs a recorded
    backoff. Preserve retry headers even on partial reads.
 4. Commit the new gate and selected cache together against the reservation.
@@ -91,9 +92,7 @@ all publishers, retains pending state on interruption and cannot roll back
 to a previously valid revision. A process-local mutex cannot provide these
 properties across machines.
 
-## Evidence still needed
-
-### Change the publisher without resetting the origin
+## Change the publisher without resetting the origin
 
 First fence the previous publisher outside this component. Supply the
 independently authenticated, quiescent checkpoint and the new publisher
@@ -106,6 +105,37 @@ After a refused or interrupted write, read back authoritative state before
 retrying. A lost acknowledgement can leave the successor committed. An old
 checkpoint cannot repeat the transfer. The in-memory test ledger models
 atomic updates only. It cannot provide durable storage or external fencing.
+
+### Recover a pending response after interruption
+
+Suppose a publisher records a reservation, receives a 429 with a two-minute
+delay at 12:00 UTC and loses the final ledger write. At 12:00:20, the
+replacement can recover the attempt only if an independent trusted record
+identifies that terminal response. The whole origin still waits until
+12:02 UTC. A new lease alone leaves the pending reservation in place.
+
+1. Fence the former publisher and confirm the authoritative revision.
+   Keep the reservation blocked if the response is unknown, the original
+   reservation time is missing or the clock is unreliable.
+2. Authenticate the complete `InterruptedAttempt` independently. It binds
+   the reservation, completion time, terminal HTTP status, server date and
+   all retry fields. Require a successor lease for that exact source and
+   the next epoch. Never infer the outcome from cache bytes or elapsed time.
+3. Use `RecoverInterruptedAcquisition` for one compare-and-swap. It checks
+   the old gate at reservation time and records a failure at completion.
+   It preserves the previous proof and bytes even for a 200. A 304 or 412
+   drops the unconfirmed validators. Long or ambiguous delays still suspend
+   automatic attempts.
+4. Read back the owner, epoch, cache and cooldown before scheduling. If
+   acknowledgement fails, reconcile that exact revision before proceeding.
+   Never run a second transfer against a stale receipt.
+
+The [recovery tests](../../src/core/syswarden-core/internal/feedreview/recovery_linux_amd64_test.go)
+inject the receipt and ledger. A live implementation must establish who
+can attest a terminal response, ensure completeness of its retry fields
+and preserve that record independently of the publisher.
+
+## Evidence still needed
 
 Run the Linux AMD64 examples from the workspace root.
 

@@ -210,6 +210,22 @@ func (p *topologyPanel) record(state string) {
 	p.forwardState = next
 }
 
+// A fresh reply can overtake an expiry notification after a stalled
+// poll or suspend. Account for the previous deadline before replacing
+// either path, using the acquisition clock rather than the next draw.
+func (p *topologyPanel) deliver(r topologyReceipt, start, checked time.Time) {
+	if p.sample.CapturedUnixMS > 0 {
+		switch {
+		case checked.UnixMilli() < p.sample.CapturedUnixMS || checked.UnixMilli() < p.lastRead:
+			r, start = topologyReceipt{}, time.Time{}
+		case p.sample.status(checked) == "stale" || (!p.started.IsZero() && checked.Sub(p.started) >= topologyAge):
+			p.record("stale")
+		}
+	}
+	p.sample, p.started = r, start
+	p.record(r.status(checked))
+}
+
 func (p *topologyPanel) render(now time.Time) {
 	hasSample := p.state != "" || p.sample.CapturedUnixMS > 0
 	if now.UTC().Year() < 1970 || now.UTC().Year() > 9999 ||
@@ -357,8 +373,7 @@ func (p *topologyPanel) watch(ctx context.Context, queue *alertUIQueue, read top
 			expiry = time.After(topologyAge - checked.Sub(start))
 		}
 		if !queue.enqueue(true, func() {
-			p.sample, p.started = r, start
-			p.record(r.status(checked))
+			p.deliver(r, start, checked)
 		}) {
 			return
 		}

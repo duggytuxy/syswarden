@@ -76,12 +76,38 @@ entry and add a block entry under the same policy choices. A split can
 change prefix counts without changing the address set. These are counts
 of entries, never address or traffic estimates. Compare the returned
 policy digests with both records. A refusal returns no partial counts.
-Handle rollback or changes to policy through a separate review.
+Changes to edition or policy require a separate review.
+
+## Review a recovery without renewing a database
+
+Use [`CompareMaxMindRecovery`](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64.go)
+only with independently retained, permitted review inputs. The recovery
+plan pins both policy digests in order and the original review times
+(`PreviousReviewedAt` and `TargetReviewedAt`). The digests omit these
+times. Recording them separately prevents a matching edit to the reported
+age and review time from changing the apparent order. The UTC interval
+starts no earlier than the later review. The exclusive deadline
+cannot exceed target expiry or seven days from the previous build. Shorten
+it further for any earlier deletion requirement. If either input must
+already have been deleted, stop and obtain a new review.
+
+| Mode | Required evidence |
+| --- | --- |
+| `replace_expired` | Start at or after baseline expiry. Recheck the old data at its original valid review time for comparison only. Require a later build, reviewed no earlier than the baseline and still fresh now. |
+| `rollback` | Require an older build reviewed no later than the current one. Recheck both at the present time. An expired rollback target is ineligible. |
+
+Both modes preserve the same edition, country selections and age limit.
+Inspect the direction of the prefix changes, age of the previous build,
+remaining seconds on the target and the plan's separate deadline. For
+example, reverting to a build with one second left still leaves only one
+second. A successful comparison returns no installable sets. It cannot
+establish which generation is active, prove approval or extend retention.
 
 ## Reproducing the component checks
 
 From `src/core/syswarden-cli`, use the
-[synthetic tests and benchmark](../../src/core/syswarden-cli/pkg/geoip/maxmind_linux_amd64_test.go).
+[synthetic tests and benchmark](../../src/core/syswarden-cli/pkg/geoip/maxmind_linux_amd64_test.go)
+and the [recovery cases](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64_test.go).
 
 ```sh
 GOMAXPROCS=2 go test -p 1 ./pkg/geoip -run '^TestMaxMindCountry'

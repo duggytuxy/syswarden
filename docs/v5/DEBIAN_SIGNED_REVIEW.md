@@ -5,6 +5,8 @@ reviewer when one attempt was interrupted and a later attempt repeated the
 upgrade. The first approval ends after the first restore. A repeat requires
 a new decision that identifies the observed restore. A reviewer can attest
 to the retained decisions but cannot issue either decision through this tool.
+The [v3 procedure](#compare-a-separately-approved-baseline) adds a separate
+hardening and recovery baseline to the v2 checks below.
 
 ## Assemble the private copy
 
@@ -97,6 +99,87 @@ commit and digests with independent pins. The v1 reader remains available
 for historical comparison without reviewer trust. It cannot satisfy a v2
 request. Neither result authorizes a host change or publication.
 
+## Compare a separately approved baseline
+
+Use v3 for a Debian 13 rehearsal that must preserve existing system hardening,
+the independent administrative route and SSH policy. This profile covers
+an [undeclared or disabled SSH choice](SSH_SELECTION.md) and disabled
+[hybrid policy selection](SSH_HYBRID_REVIEW.md). The reader requires unchanged
+policy exports, including stronger platform defaults. A deliberate change, an
+exception or a missing observation requires separate review. Never change
+the system to match a failed comparison.
+
+1. Before maintenance, independently approve the exact private `baseline.bin`
+   bytes, including the backup image digest. Retain the SHA-256 pin under
+   separate custody from the reviewer key and campaign. Verify the actual
+   image, complete restore procedure and recovery access independently.
+   Keep the image, credentials and private keys outside the review directory.
+2. Collect the records below in a fresh private directory. Preserve the
+   original v1 and v2 records unchanged. Use the same ownership and mode
+   requirements as v2. Require exactly 104 files. New JSON documents are
+   UTF-8 objects of at most 128 KiB with exact keys. Other new files are
+   nonempty and at most 1 MiB each. Use lowercase SHA-256 of exact bytes.
+3. Keep the two decision formats and time limits above. Use campaign schema
+   `syswarden.migration-review.v3` and add `access_sha256`, an object mapping
+   each of the [eight stage names](DEBIAN_MIGRATION_REVIEW.md#read-the-sequence)
+   to its `<stage>.access` digest. Obtain independent approval for this
+   campaign and a fresh reviewer seal over its digest and exact candidate.
+4. Run the signed command above with the additional argument
+   `--baseline-sha256 "${BASELINE_SHA256:?}"`. Require both independent pins,
+   the signed review checks and schema `syswarden.migration-comparison.v3`.
+   Check for nine access comparisons, two cold restore comparisons and the
+   interrupted attempt. Do not retry with a weaker profile on refusal.
+
+### Prepare the baseline and recovery records
+
+The [synthetic example](../../scripts/ci/v5_migration_review_test.py) in
+`prepare_continuity` shows the exact object shapes. Four of the original
+47 filenames now require structured JSON. Keep their digest fields in
+the campaign and history. The [reader](../../scripts/ci/v5_migration_continuity.py)
+also checks 57 additional files.
+
+| File | Required contents |
+| --- | --- |
+| `baseline.bin` | Schema `syswarden.deb-hardening.v1`, profile `DEB-13`, platform `linux/amd64`, `host_sha256`, `source_sha256` for the published DEB, initial `config_sha256`, `unrelated_packages_sha256`, `unrelated_config_sha256`, `image_sha256`, `route_sha256`, the four export digests and three selection fields below |
+| `backup-manifest.bin` | Schema `syswarden.deb-backup.v1` with `host_sha256`, `baseline_sha256`, `source_sha256`, `config_sha256` and `image_sha256` matching the original state |
+| `restore.bin` | Schema `syswarden.deb-restore-test.v1` with the same five digests, the manifest's `backup_sha256`, history times `backup_verified_unix_ms` and `restore_verified_unix_ms`, and `restore_verified` set to true |
+| `ssh.bin` | Preflight access receipt as described below |
+| `route.bin` | Approved private description of the independent administrative route |
+| `initial.config`, `restored.config`, `final_restore.config` | Exact original v4 configuration export at each observation. Preserve historical settings byte for byte. |
+
+### Compare each access observation
+
+Use `preflight` and all eight stages, including `interrupted`. Retain
+`<stage>.hardening`, `<stage>.ssh_policy`, `<stage>.ssh_keys` and
+`<stage>.ssh_trust` at each observation. Record the effective hardening
+controls, effective SSH policy, public key inventory and trust inventory
+using reproducible exports. Each file must match its own baseline digest
+named with the same suffix plus `_sha256`. Keep timestamps and session data
+in separate records. Reject drift even if the later restore matches.
+
+Use `ssh.bin` for preflight and `<stage>.access` for each history stage.
+Every receipt uses schema `syswarden.deb-access.v1` with `stage`,
+`host_sha256`, `baseline_sha256`, `route_sha256`, `boot_sha256`,
+`verified_unix_ms`, `session_sha256`, the three selection fields and
+both `independent` and `fresh_authenticated` set to true. Require a distinct
+original `<stage>.session` record for each receipt. Never substitute a
+firewall check, another session or a decision. Preflight uses the initial
+boot and the exact history SSH verification time. Each later receipt adds
+the stage log's `evidence_sha256` and must match its boot and inclusive
+time window. Both restored stages also require `restored_image_sha256`.
+
+The baseline and every receipt require `ssh_hardening` and `hybrid_policy`
+set to `disabled`. Set `ssh_selection_declared` to false for an absent choice
+or true for explicitly disabled SSH hardening. Keep it unchanged throughout.
+These are comparison fields. They introduce no TOML option or SSH consent.
+
+Retain every failed attempt privately. If the inventory or a file changes
+during review, recover a complete copy from trusted originals, keep it
+unchanged and repeat the check. The reader compares bytes and recorded claims.
+It cannot establish independent collection, atomic capture, actual backup
+usability, fresh authentication, negotiated algorithms or installed behavior.
+Verify these separately before any native or release decision.
+
 ## Reproduce the component checks
 
 ```bash
@@ -119,12 +202,14 @@ establish present packet filtering.
 | #224 | Versioned campaign and result schemas prevent silent fallback to an unsigned review. | Test other producers and consumers against the original records. |
 | #230 | Separate maintenance decisions cover recovery and repeat. Ordinary response review rejects changed inputs. | Exercise real operator decisions, interruption, rollback and safe retries on installed systems. |
 | #232 | An Ed25519 seal binds the campaign to its channel. Response review checks the capsule and trust data again. | Qualify independent capsule production, key rotation and verifier distribution. |
-| #235 | The DEB reader checks the original four hooks and candidate three-hook profile separately. | Execute native upgrades, recovery, both restores and all removal paths. |
-| #236 | The reviewed commit, six archives and three embedded build records must agree. | Complete the selected IVV matrix, protected acceptance and public asset verification. |
+| #235 | Both profiles check predecessor and candidate hook sets. V3 compares the original configuration at both cold returns and checks the approved image digest against the backup and restore records. | Execute native upgrades, recovery, both restores and all removal paths. |
+| #236 | The signed v3 campaign binds the separate baseline to the reviewed commit, six archives and three embedded build records. | Complete the selected IVV matrix, protected acceptance and public asset verification. |
 | #252 | The reader screens eight logs and four configuration exports for malformed text and escaped markers. | Check installed migration, runtime, network and removal behavior. |
 | #264 | The approved source, headers and binaries must agree on one Go patch. Evaluation builds stay separate. | Compare eligible toolchains across the full performance, compatibility, security and native matrix before adoption. |
+| #265 | V3 checks an independently pinned Debian 13 baseline against nine hardening and administrative access observations. | Reproduce the approved native baseline, exercise recovery access and verify the restored installation. |
 | #266 | Review time must fall inside the discovery interval. Renewal requires the independent prior checkpoint. | Test the public origin, continuity, availability and recovery at cutover. |
 | #267 | The guide separates private candidate verification from public download instructions. | Update canonical guidance, wiki and stable references after verified publication. |
-| #337 | Both readers check privately owned single-link records through one directory descriptor and recheck all entries. | Exercise local interference across deployed systems, mounts and restarts. |
+| #337 | The reader rechecks private single-link files and rejects session reuse across stages and evidence roles. | Exercise distinct unprivileged identities across deployed systems, mounts and restarts. |
 | #376 | The CLI rechecks every interface in the selected firewalld zone through reconciliation. | Verify native container traffic, reload, reboot and preservation of administrator policy. |
 | #451 | Failed inventory reads degrade diagnostics. Live collection rejects stale, late and expired claims. | Verify real packet outcomes, independent services, authorized repair and post-reboot behavior. |
+| #454 | V3 requires unchanged SSH selection, effective policy, public key and trust exports while optional hybrid policy stays disabled. | Test actual client and server capabilities, negotiations, separate authentication results and native policy preservation. |

@@ -71,12 +71,15 @@ func TestInspectSupportedHosts(t *testing.T) {
 		want          Host
 	}{
 		{debianOS, dpkgRow, Host{Family: "deb", Platform: "debian-13"}},
-		{"ID='ubuntu'\nVERSION_ID=24.04", dpkgRow + debAgent, Host{"deb", "ubuntu-24.04", "5.0.0-1", true}},
-		{"ID=almalinux\nVERSION_ID=10.1", rpmRow + rpmAgent, Host{"rpm", "almalinux-10", "5.0.0-1", true}},
+		{"ID='ubuntu'\nVERSION_ID=24.04", dpkgRow + debAgent, Host{Family: "deb", Platform: "ubuntu-24.04", Version: "5.0.0-1", ConfigPresent: true}},
+		{"ID=almalinux\nVERSION_ID=10.1", rpmRow + rpmAgent, Host{Family: "rpm", Platform: "almalinux-10", Version: "5.0.0-1", ConfigPresent: true}},
 		{"ID=\"rhel\"\nVERSION_ID=10", rpmRow, Host{Family: "rpm", Platform: "rhel-10"}},
 		{debianOS, dpkgRow + "other\tall\tinstall ok installed\t\xc3\xa9\n" + strings.Replace(debAgent, "5.0.0-1", "4.14.2-2", 1),
-			Host{"deb", "debian-13", "4.14.2-2", true}},
+			Host{Family: "deb", Platform: "debian-13", Version: "4.14.2-2", ConfigPresent: true}},
 	} {
+		if tc.want.ConfigPresent {
+			tc.want.config = fileIdentity{mode: unix.S_IFREG | 0640, size: 128, links: 1}
+		}
 		got, err := fakeHostProbe(t, tc.inventory, tc.want.ConfigPresent).inspect(t.Context(), tc.os)
 		if err != nil || got != tc.want {
 			t.Errorf("host = %+v, %v, want %+v", got, err, tc.want)
@@ -208,4 +211,77 @@ func TestProbeRejectsUnsafeMetadataAndResidue(t *testing.T) {
 			t.Errorf("accepted unsafe configuration %+v", st)
 		}
 	}
+}
+
+func TestRegistrationRequiresStableConfigurationMetadata(t *testing.T) {
+	for name, change := range map[string]func(*unix.Stat_t){
+		"device":      func(st *unix.Stat_t) { st.Dev++ },
+		"replacement": func(st *unix.Stat_t) { st.Ino++ },
+		"mode":        func(st *unix.Stat_t) { st.Mode = unix.S_IFREG | 0600 },
+		"group":       func(st *unix.Stat_t) { st.Gid++ },
+		"size":        func(st *unix.Stat_t) { st.Size++ },
+		"change":      func(st *unix.Stat_t) { st.Ctim.Nsec++ },
+		"edit":        func(st *unix.Stat_t) { st.Mtim.Nsec++ },
+		"read only":   func(st *unix.Stat_t) { st.Atim.Nsec++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFirstInstall(t, "deb")
+			p := fakeHostProbe(t, dpkgRow+debAgent, true)
+			original := p.configStat
+			calls := 0
+			p.configStat = func(st *unix.Stat_t) error {
+				if err := original(st); err != nil {
+					return err
+				}
+				calls++
+				if calls > 1 {
+					change(st)
+				}
+				return nil
+			}
+			f.engine.inspect = func(ctx context.Context) (Host, error) { return p.inspect(ctx, debianOS) }
+			text, err := f.attempt(t.Context(), "")
+			if calls != 2 || len(f.calls) != 0 {
+				t.Fatal("wrong number of observations or package action")
+			}
+			if name == "read only" {
+				if err != nil || text == "" {
+					t.Fatal("read changed identity", err)
+				}
+			} else if !errors.Is(err, errStale) || text != "" {
+				t.Fatal("accepted changed configuration", err)
+			}
+			f.assertFiles()
+		})
+	}
+}
+
+func TestAgentOutcomeKeepsFileMetadataPrivate(t *testing.T) {
+	f := newFirstInstall(t, "rpm")
+	before := f.host
+	before.Version, before.ConfigPresent = nativeVersion, true
+	want, err := outcome(f.token, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.config = fileIdentity{device: 10, inode: 20, size: 30}
+	got, err := outcome(f.token, before)
+	if err != nil || string(got) != string(want) {
+		t.Fatal("file identity changed the v1 outcome")
+	}
+	inspect := f.engine.inspect
+	var observations uint64
+	f.engine.inspect = func(ctx context.Context) (Host, error) {
+		h, err := inspect(ctx)
+		if h.ConfigPresent {
+			observations++
+			h.config.inode = observations
+		}
+		return h, err
+	}
+	text, err := f.attempt(t.Context(), f.token)
+	if !errors.Is(err, errPending) || strings.Contains(text, " installed.") || observations != 2 || !slices.Equal(f.calls, []string{"check", "apply"}) {
+		t.Fatal("changed configuration reported as stable or native action retried", err, observations, f.calls)
+	}
+	f.assertFiles(intentName, outcomeName)
 }

@@ -328,30 +328,37 @@ func BenchmarkMaxMindCountryPreview(b *testing.B) {
 	}
 }
 
-func TestMaxMindCountryRefresh(t *testing.T) {
-	g, p := syntheticMaxMind(t, "GeoLite2-Country")
-	review := func(gen MaxMindCountryGeneration, policy MaxMindCountryPolicy) MaxMindReview {
-		t.Helper()
-		var err error
-		policy.GenerationSHA256, err = gen.Digest()
-		if err != nil {
-			t.Fatal(err)
-		}
-		at := gen.BuildEpoch + 100
-		preview, err := PreviewMaxMindCountryPolicy(gen, policy, at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return MaxMindReview{gen, policy, preview, at}
+func syntheticMaxMindReview(t *testing.T, gen MaxMindCountryGeneration, policy MaxMindCountryPolicy) MaxMindReview {
+	t.Helper()
+	var err error
+	policy.GenerationSHA256, err = gen.Digest()
+	if err != nil {
+		t.Fatal(err)
 	}
-	previous := review(g, p)
+	at := gen.BuildEpoch + 100
+	preview, err := PreviewMaxMindCountryPolicy(gen, policy, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return MaxMindReview{gen, policy, preview, at}
+}
+
+func syntheticMaxMindRefresh(t *testing.T, edition string) (MaxMindReview, MaxMindReview) {
+	t.Helper()
+	g, p := syntheticMaxMind(t, edition)
+	previous := syntheticMaxMindReview(t, g, p)
 	g.BuildEpoch += 60
 	g.DatabaseSHA256 = sha256.Sum256([]byte("next synthetic source"))
 	g.Networks = slices.Clone(g.Networks)
 	g.Networks[4].Country = "DE"
 	g.Networks[3].Network = netip.MustParsePrefix("2400:4::/32")
 	p.AllowCountries = "fr"
-	next := review(g, p)
+	return previous, syntheticMaxMindReview(t, g, p)
+}
+
+func TestMaxMindCountryRefresh(t *testing.T) {
+	previous, next := syntheticMaxMindRefresh(t, "GeoLite2-Country")
+	g, p := next.Generation, next.Policy
 	now := next.ReviewedAt + 1
 	got, err := CompareMaxMindRefresh(previous, next, now)
 	want := MaxMindRefresh{
@@ -370,10 +377,10 @@ func TestMaxMindCountryRefresh(t *testing.T) {
 				a, b = b, a
 			case "same build":
 				data.BuildEpoch = previous.Generation.BuildEpoch
-				b = review(data, selection)
+				b = syntheticMaxMindReview(t, data, selection)
 			case "same file":
 				data.DatabaseSHA256 = previous.Generation.DatabaseSHA256
-				b = review(data, selection)
+				b = syntheticMaxMindReview(t, data, selection)
 			case "expired old":
 				at = previous.Generation.BuildEpoch + p.MaxAgeSeconds
 			case "edited old":
@@ -382,10 +389,10 @@ func TestMaxMindCountryRefresh(t *testing.T) {
 				b.Preview.Block.IPv6 = nil
 			case "policy":
 				selection.BlockCountries, selection.AllowCountries = "fr", "de"
-				b = review(data, selection)
+				b = syntheticMaxMindReview(t, data, selection)
 			case "freshness":
 				selection.MaxAgeSeconds++
-				b = review(data, selection)
+				b = syntheticMaxMindReview(t, data, selection)
 			case "clock":
 				at = b.ReviewedAt - 1
 			}

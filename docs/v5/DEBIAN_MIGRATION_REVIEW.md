@@ -1,8 +1,11 @@
 # Review a Debian migration rehearsal offline
 
-This page describes the v1 comparison. For independent reviewer verification
-and separate consent for a repeat, use the [v2 instructions](DEBIAN_SIGNED_REVIEW.md).
-Both paths require the published predecessor and the full candidate profile.
+This page describes the v1 comparison. Use the [signed review](DEBIAN_SIGNED_REVIEW.md)
+for separate consent to repeat the upgrade. Choose its
+[v3 procedure](DEBIAN_SIGNED_REVIEW.md#compare-a-separately-approved-baseline)
+to compare retained hardening, administrative access and both cold restores
+against a separate baseline pin. All three profiles require the published
+predecessor and the full candidate profile.
 
 Use this check to answer a narrow question. Do the retained records of a
 hardened Debian 13 rehearsal describe the same upgrade, binaries and
@@ -38,6 +41,9 @@ originals separately. Work on private copies outside Git and hosted CI.
 The reader compares commitments and recorded decisions. It cannot infer
 who authorized a change, authenticate a machine from a digest, prove an
 SSH session worked or reconstruct packet outcomes from opaque files.
+The v1 and v2 comparisons treat the baseline, access, backup and restore
+prerequisites as opaque files. Their results cannot establish v3 continuity.
+Keep historical records intact when preparing a new review.
 
 ## Keep the evidence together
 

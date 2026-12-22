@@ -101,12 +101,18 @@ func ReviewEvidence(directory *os.File, reader *peerread.Reader, selection Selec
 	return json.Marshal(p)
 }
 
-// Both checks run inside the same pair of peer authorization checks. Only
+// All checks run inside the same pair of peer authorization checks. Only
 // incident recovery may inspect an append beyond the protected head.
 type reviewChecks struct {
 	sameInputs func() bool
 	probe      *appendProbe
+	successor  *signedSuccessor
 	replay     func(Receipt) bool
+}
+
+type signedSuccessor struct {
+	head string
+	raw  []byte
 }
 
 func reviewProof(directory *os.File, reader *peerread.Reader, selection Selection, access ReviewAccess, request Request, trust capsule.Trust, raw []byte, checks reviewChecks) (responseProof, error) {
@@ -135,7 +141,26 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 		return responseProof{}, ErrProjection
 	}
 	report, err := verifyReview(receipt, request, trust, raw, access.Disclosure, start.Unix())
-	if err != nil || checks.replay != nil && !checks.replay(receipt) {
+	if err != nil {
+		return responseProof{}, ErrProjection
+	}
+	// Reconstruct the successor from the exact observation matched under
+	// the log lock. A second read could observe a different suffix.
+	if next := checks.successor; next != nil {
+		probe := checks.probe
+		if access.Disclosure != RedactedOnly || probe == nil || probe.state != ProposedPresent || probe.proposed.At < report.SignedAt {
+			return responseProof{}, ErrProjection
+		}
+		receipt, _, err = advance(receipt, probe.proposed)
+		if err != nil || receipt.Head() != next.head {
+			return responseProof{}, ErrProjection
+		}
+		report, err = verifyReview(receipt, request, trust, next.raw, RedactedOnly, start.Unix())
+		if err != nil {
+			return responseProof{}, ErrProjection
+		}
+	}
+	if checks.replay != nil && !checks.replay(receipt) {
 		return responseProof{}, ErrProjection
 	}
 	// Disk and signature checks may outlive the reader's original grant.

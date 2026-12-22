@@ -289,12 +289,18 @@ type MaxMindRefresh struct {
 // CompareMaxMindRefresh compares a forward database refresh under unchanged
 // operator choices. A rollback or policy change needs separate review.
 func CompareMaxMindRefresh(previous, next MaxMindReview, now int64) (MaxMindRefresh, error) {
-	if next.ReviewedAt < previous.ReviewedAt || next.Generation.BuildEpoch <= previous.Generation.BuildEpoch ||
-		next.Generation.DatabaseSHA256 == previous.Generation.DatabaseSHA256 ||
+	if next.ReviewedAt < previous.ReviewedAt || next.Generation.BuildEpoch <= previous.Generation.BuildEpoch {
+		return MaxMindRefresh{}, errors.New("inconsistent MaxMind country refresh")
+	}
+	return compareMaxMindPolicies(previous, next, now, now)
+}
+
+func compareMaxMindPolicies(previous, next MaxMindReview, previousAt, now int64) (MaxMindRefresh, error) {
+	if next.Generation.DatabaseSHA256 == previous.Generation.DatabaseSHA256 ||
 		previous.Policy.Edition != next.Policy.Edition || previous.Policy.MaxAgeSeconds != next.Policy.MaxAgeSeconds {
 		return MaxMindRefresh{}, errors.New("inconsistent MaxMind country refresh")
 	}
-	a, err := previous.Preview.Revalidate(previous.Generation, previous.Policy, previous.ReviewedAt, now)
+	a, err := previous.Preview.Revalidate(previous.Generation, previous.Policy, previous.ReviewedAt, previousAt)
 	if err != nil {
 		return MaxMindRefresh{}, err
 	}

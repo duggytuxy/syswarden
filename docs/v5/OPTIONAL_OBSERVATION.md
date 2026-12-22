@@ -74,6 +74,22 @@ authorized assessments without running the diagnostic on a viewer read.
 A missing assessment contributes to the missing peer count. It cannot
 establish an observed native state or an enabled optional sensor.
 
+## Inspect losses between drains
+
+Use `DrainInterval` for one logical subscription per synthetic stream.
+It removes at most 32 samples and reports changes since the previous
+interval, starting at stream creation. Copies share the same baseline.
+`ConsumedElsewhere` counts samples taken by ordinary drains between
+intervals. A second interval consumer would advance the same baseline.
+
+Keep the interval even if it has no samples. It can contain new producer
+drops, invalid offers, sequence gaps, full queue drops or the final discard
+on close. Reporting time can differ from the affected event time. Never
+sum producer drops with sequence gaps. Once counters saturate, differences
+are lower bounds. A quiet interval cannot clear cumulative degradation.
+Starting a new buffer starts a distinct stream and cannot close a prior gap.
+These in-memory diagnostics cannot certify native sensor coverage.
+
 ## Measurements and limits
 
 One native Linux AMD64 development run used Go 1.26.12, two Go workers
