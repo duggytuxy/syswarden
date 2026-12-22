@@ -156,6 +156,68 @@ or unavailable record requires fresh independent authorization. The tool
 never writes the checkpoint. A restored download copy cannot authorize an
 installed package rollback.
 
+## Restore a complete history
+
+Use `restore` on a separate, quiescent copy to check the retained releases
+together. A single `rehearse` comparison only checks the selected version.
+Keep the original backup and all independent checkpoints outside the copy.
+Authenticate the last accepted checkpoint and every earlier pin separately.
+Restoring both the mirror and its trusted pins from the same old backup
+can hide a rollback.
+
+This example uses a synthetic upgrade of the full Debian package from
+`v5.00.1` to `v5.00.2`. Set the source, binding, support and snapshot inputs
+above for the target. Prepare the following directories with mode 0700.
+
+| Input | Contents |
+| --- | --- |
+| `FIRST_CHECKPOINT`, `FIRST_SHA256` | Sequence 1 for `v5.00.0`, only `channel.json` and its separately approved digest |
+| `CHECKPOINT`, `PREVIOUS_SHA256` | Last accepted sequence 2 for `v5.00.1`, only `channel.json` and its separately approved digest |
+| `RESTORED_MIRROR` | Only `latest/` and the three version directories, with twelve objects per version |
+| `CHANNEL_SHA256` | Independent pin of the live sequence 3 record in the copy's `latest/channel.json` |
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_origin_review.py restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family deb --installation syswarden --installed-release v5.00.1 \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" || exit 1
+```
+
+Supply one `--earlier DIRECTORY SHA256` pair for every checkpoint before
+`--previous`, starting at sequence 1 in order. Include all renewals. Only
+`--earlier` may repeat. Spell every option in full. Keep each checkpoint
+in a different directory, separate from the copy's `latest/`. For
+an exact repeat after sequence 3 has independently been accepted, move
+sequence 2 to a second `--earlier` pair and use a separate checkpoint of
+sequence 3 as `--previous`.
+An expired historical record can establish continuity. The selected
+record must still be live when the comparison finishes.
+
+Restore supports sequences 1 through 64 and up to eight distinct releases,
+including the selected version. At sequence 64 only an exact replay remains
+possible. Each earlier source must have its
+declared version and occur within 1,024 first-parent steps of its
+successor. Use complete, trusted source history without grafts. A renewal
+keeps the original source and inventory. The reader hashes each distinct
+directory against the original inventory and repeats the current delivery
+review. It holds every checkpoint and the restored directories open and
+checks for observed file changes through that review. It does
+not create an atomic snapshot or reauthenticate historical signatures.
+
+On success, compare `checkpoint_sha256` in order and each entry in
+`restored_releases` with the independent records. The example checks 36
+objects. Only the current release supplies a selection. If a checkpoint
+is missing, a bound is exceeded or any byte differs, stop. Keep the
+independent history intact, recover the original inputs in a separate
+directory and repeat the entire check. Never truncate the history,
+reissue a digest from the suspect copy or use `--first` to recover.
+This procedure cannot advance a checkpoint or authorize a downgrade.
+
 ## Reproduce the checks
 
 ```bash
@@ -175,7 +237,7 @@ a live repository. A matching copy is intermediate engineering evidence.
 | Issue | Exercised here | Still required |
 | --- | --- | --- |
 | #221 | Single source lineage, version transition, no approval by preview | Reviewed release impact, LTS scope and protected IVV |
-| #235 | Identity retention across a generation and one patch, recovery of a copied inventory | Native migration, interruption, rollback, removal and reinstall |
+| #235 | Standard identity retention, first-parent source continuity and repeat restore | Native migration, interruption, rollback, removal and reinstall |
 | #236 | Commit, classification, source SBOM, catalogs and authenticated updater inventory | Independent provenance, protected producer and signed release acceptance |
-| #266 | Single discovery read, monotonic checkpoint and complete local restore | Storage and routing approval, retention, caches, outages and live downloads |
-| #267 | Copyable offline procedures and immutable verification URLs | Full wiki and site inventory, native examples and coordinated publication |
+| #266 | Single discovery read, checkpoint sequence and local comparison of every retained version | Storage and routing approval, durable retention, caches, outages and live downloads |
+| #267 | Offline restore command exercised on three synthetic releases and immutable verification URLs | Full wiki and site inventory, native examples and coordinated publication |

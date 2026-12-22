@@ -6,6 +6,7 @@ observed changes during a read but cannot provide an atomic snapshot.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -34,7 +35,7 @@ def _inventory(root, metadata, expected, maximum):
             if name not in expected or name in records:
                 raise ValueError
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
-            size = expected[name][0]
+            size = expected[name]
             if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o7022
                     or info.st_uid != metadata.st_uid or info.st_dev != metadata.st_dev
                     or info.st_nlink != 1 or not 0 < info.st_size <= maximum
@@ -46,52 +47,90 @@ def _inventory(root, metadata, expected, maximum):
     return records
 
 
-def _verify(path, expected, *, discovery):
-    try:
-        if (not isinstance(path, Path) or not path.is_absolute()
-                or type(expected) is not dict or not 0 < len(expected) <= MAX_ENTRIES):
-            raise ValueError
-        expected = expected.copy()
-        maximum = MAX_DISCOVERY_BYTES if discovery else MAX_FILE_BYTES
-        for name, pin in expected.items():
-            if (type(name) is not str or not _NAME.fullmatch(name)
-                    or type(pin) is not tuple or len(pin) != 2):
-                raise ValueError
-            size, digest = pin
-            if (not discovery and (type(size) is not int or not 0 < size <= maximum)
-                    or type(digest) is not str or not _PIN.fullmatch(digest) or digest == "0" * 64):
-                raise ValueError
-
-        result = bytearray()
-        with _private_root(path) as (root, metadata):
-            before = _inventory(root, metadata, expected, maximum)
-            for name, info in before.items():
-                with _opened(root, name, info) as fd:
-                    checksum = hashlib.sha256()
-                    remaining = info.st_size
-                    while remaining:
-                        chunk = os.read(fd, min(remaining, 1 << 20))
-                        if not chunk:
-                            raise ValueError
-                        checksum.update(chunk)
-                        if discovery:
-                            result.extend(chunk)
-                        remaining -= len(chunk)
-                    if os.read(fd, 1) or checksum.hexdigest() != expected[name][1]:
+@contextmanager
+def _observe(path, sizes, *, discovery, seen=None):
+    """Keep directory bindings open until the caller finishes the comparison."""
+    if (not isinstance(path, Path) or not path.is_absolute()
+            or not 0 < len(sizes) <= MAX_ENTRIES
+            or any(type(name) is not str or not _NAME.fullmatch(name) for name in sizes)):
+        raise ValueError("invalid origin path or file list")
+    maximum = MAX_DISCOVERY_BYTES if discovery else MAX_FILE_BYTES
+    result = bytearray()
+    measured = {}
+    with _private_root(path) as (root, metadata):
+        if seen is not None:
+            identity = (metadata.st_dev, metadata.st_ino)
+            if identity in seen:
+                raise ValueError("each discovery record needs a separate directory")
+            seen.add(identity)
+        before = _inventory(root, metadata, sizes, maximum)
+        for name, info in before.items():
+            with _opened(root, name, info) as fd:
+                checksum = hashlib.sha256()
+                remaining = info.st_size
+                while remaining:
+                    chunk = os.read(fd, min(remaining, 1 << 20))
+                    if not chunk:
                         raise ValueError
-            after = _inventory(root, metadata, expected, maximum)
-            if any(_stamp(info) != _stamp(after[name]) for name, info in before.items()):
-                raise ValueError
-        return bytes(result)
-    except (OSError, ValueError, TypeError, OverflowError):
-        raise ValueError("origin inventory rejected") from None
+                    checksum.update(chunk)
+                    if discovery:
+                        result.extend(chunk)
+                    remaining -= len(chunk)
+                if os.read(fd, 1):
+                    raise ValueError
+                measured[name] = (info.st_size, checksum.hexdigest())
+        yield measured, bytes(result)
+        after = _inventory(root, metadata, sizes, maximum)
+        if any(_stamp(info) != _stamp(after[name]) for name, info in before.items()):
+            raise ValueError("origin files changed")
+
+
+@contextmanager
+def observe_directory(path: Path, names: set[str]):
+    """Measure fixed names for comparison against an independently pinned inventory."""
+    if type(names) is not set or not 0 < len(names) <= MAX_ENTRIES:
+        raise ValueError("invalid origin file list")
+    with _observe(path, dict.fromkeys(names), discovery=False) as (measured, _):
+        yield measured
+
+
+@contextmanager
+def pinned_discovery(path: Path, expected_sha256: str, *, seen=None):
+    """Resolve once and check for observed changes through the end of a restore."""
+    if (type(expected_sha256) is not str or not _PIN.fullmatch(expected_sha256)
+            or expected_sha256 == "0" * 64):
+        raise ValueError("invalid discovery digest")
+    with _observe(path, {"channel.json": None}, discovery=True, seen=seen) as (measured, result):
+        if measured["channel.json"][1] != expected_sha256:
+            raise ValueError("unexpected discovery digest")
+        yield result
 
 
 def verify_directory(path: Path, expected: dict[str, tuple[int, str]]) -> None:
     """Check exact basenames, byte counts and SHA-256 digests in a private directory."""
-    _verify(path, expected, discovery=False)
+    try:
+        if type(expected) is not dict or not 0 < len(expected) <= MAX_ENTRIES:
+            raise ValueError
+        expected = expected.copy()
+        for pin in expected.values():
+            if type(pin) is not tuple or len(pin) != 2:
+                raise ValueError
+            size, digest = pin
+            if (type(size) is not int or not 0 < size <= MAX_FILE_BYTES
+                    or type(digest) is not str or not _PIN.fullmatch(digest) or digest == "0" * 64):
+                raise ValueError
+        sizes = {name: pin[0] for name, pin in expected.items()}
+        with _observe(path, sizes, discovery=False) as (measured, _):
+            if measured != expected:
+                raise ValueError
+    except (OSError, ValueError, TypeError, OverflowError):
+        raise ValueError("origin inventory rejected") from None
 
 
 def read_discovery(path: Path, expected_sha256: str) -> bytes:
     """Return the pinned bytes of channel.json, the sole file in its directory."""
-    return _verify(path, {"channel.json": (None, expected_sha256)}, discovery=True)
+    try:
+        with pinned_discovery(path, expected_sha256) as data:
+            return data
+    except (OSError, ValueError, TypeError, OverflowError):
+        raise ValueError("origin inventory rejected") from None

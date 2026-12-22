@@ -3,6 +3,10 @@
 For a [layer and severity summary](FLEET_ALERT_SUMMARY.md#summarize-the-visible-alerts),
 press *o* or pass the optional summary flag to the source reader. The
 summary counts each visible receipt and leaves peer coverage unchanged.
+If fewer observations appear than expected, press `f` or pass
+`--explain-filters` to [review exclusions by layer](FLEET_ALERT_SUMMARY.md#explain-an-empty-selection).
+The table counts receipts on the authorized page. Collection gaps remain
+visible even when every receipt is hidden.
 
 A sensor can send several observations while a collector is unreachable.
 A file of alerts alone cannot tell an operator whether protection is working.
@@ -99,8 +103,10 @@ interval means no page. A report that has already expired counts as a gap.
 ## Run the standalone reader
 
 The command is available from source. It shares the terminal decoder,
-filters and counters. It expands every selected group in plain text and
-exits. It is separate from the installed [live viewer](ALERT_NAVIGATION.md).
+filters and counters. By default it expands every selected group in
+plain text and exits. Choose at most one of `--summary`, `--severity-gaps`
+or `--explain-filters` to display a table without receipt details.
+It is separate from the installed [live viewer](ALERT_NAVIGATION.md).
 
 Use a reviewed checkout, the project Go toolchain, an ordinary user and a
 private terminal. A trusted launcher must have already checked current

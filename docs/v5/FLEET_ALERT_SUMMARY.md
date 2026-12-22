@@ -61,7 +61,7 @@ appears under `u`. An exact L4 observation with a partial severity appears
 under `4`. Neither selection requires an IP address.
 
 The fleet line shows the active layer selection. The same keys work in the
-event list, details and both summary tables.
+event list, details and all three tables.
 
 * Press the active number or `u` again to show all layers while keeping
   the other filters.
@@ -88,6 +88,45 @@ The equivalent keys from a fresh page are `4`, `s` twice, `w` twice,
 one high rating. Shortening the window to one minute excludes that
 receipt at the cutoff. The collector gap and deferred assessment remain
 visible even when no events match.
+
+## Explain an empty selection
+
+Press `f` to see which filter first excluded each receipt on this page.
+The last four columns show the order of the checks, regardless of the order
+in which you set the filters. An observation can fail several checks and
+counts only once. **Page** equals **Shown** plus **Hidden**. The four
+exclusion columns add up to **Hidden**. With no filters, every receipt
+on the page is shown.
+
+On the four-event fixture, press `t`, `s` twice, `r`, `w` and `f`. The
+standalone equivalent uses a privately delivered v2 page and grant.
+
+```sh
+"$build_dir/syswarden-triage" --trusted-fd=3 --coverage --explain-filters \
+  --l4-l7 --severity=high --stale-only --window=1m \
+  < "${PRIVATE_PAGE:?}" 3< "${PRIVATE_GRANT:?}"
+```
+
+| Layer | Page | Shown | Hidden | By layer | Severity | Stale-only | Window |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L2 | 1 | 0 | 1 | 1 | 0 | 0 | 0 |
+| L4 | 2 | 0 | 2 | 0 | 0 | 1 | 1 |
+| L7 | 1 | 0 | 1 | 0 | 1 | 0 | 0 |
+
+The other four rows are zero. The L2 receipt fails the layer check.
+The L7 rating is partial and fails the exact severity check. Of the two
+high L4 receipts, one is fresh and fails **Stale-only**. The stale one
+falls in the excluded cutoff second. Press `w` again to widen the window
+to five minutes. That receipt moves from **Window** to **Shown**. The
+collector gap and the missing assessment remain visible throughout.
+This table cannot explain events absent from the authorized page or
+establish that a source was healthy.
+
+Use `o`, `g` or `f` to switch tables. Press the active key again or Esc to
+return. Press `x` to clear the filters. A selected receipt can regain
+focus across a refresh while it remains authorized on the replacement
+page. For v1, omit `--coverage` and use the matching v1 grant. Only v2
+includes the source table.
 
 ## Investigate uncertain severity
 
@@ -157,6 +196,26 @@ of the full verified page. These permissions grant no export or response
 authority. Terminal readers continue to require their own private page
 and descriptor grants.
 
+### Authorize counts outside the filter
+
+The [explanation reader](../../src/core/syswarden-core/alertview/filter_explanation_linux_amd64.go)
+can reveal activity in layers that an ordinary filtered result omits.
+Before calling `ReadFilterExplanation`, establish that this audience
+may see the excluded counts for the full selected population and the
+exact query. Supply `FilterExplanationGrant` with `AllowFilterExplanation`
+and all the ordinary filtered summary permissions. Choose at least one
+filter and leave `SeverityGaps` false. Keep both authorization checks under
+one stable read lease. A change to a hidden observation, membership,
+source grant or query invalidates the read.
+
+The result carries page-wide coverage, deadlines, the query and seven
+rows of receipt counts. It omits individual timestamps, identifiers and
+ratings. Keep these operational counts private. They are unsuitable for
+headline KPIs. Enforce expiry and revoke the entire result on loss of
+access. An ordinary filtered grant alone cannot disclose the breakdown.
+The local readers already require permission to see every receipt on the
+page and perform the comparison offline.
+
 ## Compare signed observations
 
 The [comparison API](../../src/core/syswarden-core/incident/integrity_pair_linux_amd64.go)
@@ -197,19 +256,19 @@ an acknowledgement diagnostic alone.
 
 | Issue | Component result | Outstanding work |
 | --- | --- | --- |
-| #223 | Require independent approval for the precise filters and any severity breakdown. | Review audience, repeated queries and role boundaries with the deployed identity provider. |
-| #224 | Preserve both canonical page formats and keep qualified layer and severity claims separate from exact values. | Verify compatibility with other consumers and released schema migrations. |
+| #223 | Require separate permission for excluded counts on the exact authorized population and filter. | Review audience, repeated queries and role boundaries with the deployed identity provider. |
+| #224 | Reconcile overlapping exclusions and qualified values against the same fixture without changing either page format. | Verify compatibility with other consumers and released schema migrations. |
 | #225 | Replay two independent proofs against one authenticated journal window and require increasing sequence numbers. | Verify sustained load, retention and storage interruption on installed systems. |
 | #226 | Require the same independently approved baseline, node epoch and file count for both comparisons. | Exercise approval renewal, revocation and key rotation through an installed lifecycle. |
 | #227 | Compare the first match after restart with later drift without hiding missed observations. | Measure real kernel drops, scan budgets and native package activity. |
 | #228 | Bind both observations to the same incident and keep conflicting or missing evidence on each side. | Correlate live inputs and validate agreement across installed consumers. |
 | #229 | Keep expired native assessments and deferred observation separate from event counts. | Assess native loss and kernel support in the deployment matrix. Optional eBPF remains deferred. |
 | #231 | Reject changed plans, evidence and signer inputs during intent and acknowledgement checks. | Exercise actual effects, access preservation, expiry, rollback and power loss for all three playbooks. |
-| #233 | Recheck peer membership and refuse filtered counts when the peer revision or even a hidden event changes. | Verify mutual authentication, re-enrollment, key rotation and network partitions. |
-| #234 | Select one layer from any triage view and restore the prior selection after L4/L7 review and refresh. | Measure installed accessibility, keyboard behavior and end-to-end rendering latency. |
+| #233 | Recheck membership and hidden inputs for the explanation and preserve collector gaps when an assessment expires. | Verify mutual authentication, re-enrollment, key rotation and network partitions. |
+| #234 | Explain excluded receipts at three terminal sizes and restore the selected event through filter changes and refresh. | Measure installed accessibility, keyboard behavior and end-to-end rendering latency. |
 | #242 | Exercise 156 benign cases across 78 rules and correct two CMS prefix collisions. | Qualify the broader corpus, attribution, false positives and enforcement under an approved test plan. |
-| #255 | Combine exact or uncertain layers with severity, receipt age and window filters while preserving source gaps. | Validate live ingestion, the full taxonomy and sustained eight-hour behavior. |
-| #315 | Return the authorized query with the matching counts, withholding individual identifiers and receipt times. | Integrate the service, account roles, browser, audit trail and load tests. |
+| #255 | Attribute each hidden receipt to one filter in the standalone and terminal readers, with page-wide gaps still visible. | Validate live ingestion, the full taxonomy and sustained eight-hour behavior. |
+| #315 | Return the approved filter and exclusion counts without disclosing individual identifiers, receipt times or ratings. | Integrate the service, account roles, browser, audit trail and load tests. |
 | #453 | Preview both country policy directions against one pinned, decoded generation. | Authenticate and decode licensed MMDB data, then test updates, activation and rollback. |
 | #454 | Check per-hop SSH offers and reported negotiation, separating key exchange from authentication. | Collect trusted evidence, validate client compatibility and test activation and access recovery. |
 | #455 | Model conditional reads, retained content and shared retry limits without network access. | Verify publisher fencing, persistent checkpoints, live transport and authorized activation. |

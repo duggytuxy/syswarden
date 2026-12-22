@@ -14,7 +14,33 @@ CFG = ROOT / "scripts/ci/package_native_removal_admission.cfg"
 HELPER = ROOT / "scripts/ci/package_native_removal_admission.sh"
 
 
+def policy_snapshot(directory):
+    # Reading the fixture can itself update atime, including across a second
+    # boundary. Compare identity and write-related metadata at full precision.
+    records = []
+    for path in sorted(directory.iterdir()):
+        info = path.lstat()
+        records.append((path.name, info.st_dev, info.st_ino, info.st_nlink, info.st_mode,
+                        info.st_uid, info.st_gid, info.st_size, info.st_mtime_ns,
+                        info.st_ctime_ns, path.read_bytes()))
+    return records
+
+
 class NativeRemovalAdmissionTests(unittest.TestCase):
+    def test_policy_snapshot_detects_same_second_timestamp_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "policy"
+            path.write_bytes(CFG.read_bytes())
+            start = 1_700_000_000_000_000_000
+            os.utime(path, ns=(start, start))
+            before = policy_snapshot(directory)
+            # The first snapshot read may have changed the access time.
+            self.assertEqual(before, policy_snapshot(directory))
+            os.utime(path, ns=(start, start + 100_000_000))
+            self.assertNotEqual(before, policy_snapshot(directory))
+
+
     def test_exact_guard_is_read_only_and_modified_policy_is_preserved(self):
         for condition in ("absent", "exact", "changed", "symlink", "hardlink", "unsafe-mode"):
             with self.subTest(condition=condition), tempfile.TemporaryDirectory() as temporary:
@@ -34,7 +60,7 @@ class NativeRemovalAdmissionTests(unittest.TestCase):
                     os.link(name, directory / "administrator")
                 elif condition == "unsafe-mode":
                     name.chmod(0o666)
-                before = [(p.name, p.lstat(), p.read_bytes()) for p in directory.iterdir()]
+                before = policy_snapshot(directory)
                 helper = HELPER.read_text().replace("/etc", str(root / "etc"))
                 helper = helper.replace("= 0:0", f"= {os.getuid()}:{os.getgid()}")
                 for phase in ("before", "remove"):
@@ -44,7 +70,7 @@ class NativeRemovalAdmissionTests(unittest.TestCase):
                         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
                     )
                     self.assertEqual(result.returncode == 0, condition == "exact" or condition == "absent" and phase == "before", result.stderr)
-                    after = [(p.name, p.lstat(), p.read_bytes()) for p in directory.iterdir()]
+                    after = policy_snapshot(directory)
                     self.assertEqual(before, after)
 
     def test_both_builders_install_only_deb_payload_and_guard_before_effects(self):

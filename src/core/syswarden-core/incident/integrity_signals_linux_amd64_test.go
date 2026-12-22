@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -142,6 +143,121 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 			t.Fatal("equal counts concealed a different source inventory")
 		}
 	})
+}
+
+func TestIntegrityHistoryTimelineLimits(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := reviewFixture{dir: reviewDirectory(t)}
+	start := replaySegmentFixture(t).Context.Anchor.Cursor
+	const limit = MaxIntegrityTimelineSignals
+	// Twelve frames through the second comparison, two more comparisons
+	// and two intervals of canceled scans at and beyond the detail limit.
+	limits := journal.Limits{MaxBytes: 1 << 20, MaxFrames: 12 + 2 + limit + (limit + 2)}
+	log, err := journal.CreateSegment(f.dir, reviewSegmentName, start, limits)
+	must(err)
+	defer func() { _ = log.Close() }()
+	root, other := reviewDirectory(t), reviewDirectory(t)
+	for _, dir := range []*os.File{root, other} {
+		must(os.WriteFile(filepath.Join(dir.Name(), "private.conf"), []byte("original"), 0600))
+	}
+	approved, cursor := approvedFixture(t, root, log, start)
+	open := func(dir *os.File, record integrity.BaselineRecord, at v5.JournalCursor) integrity.Monitor {
+		t.Helper()
+		m, err := integrity.NewMonitor(dir, record, log, at)
+		must(err)
+		t.Cleanup(func() { _ = m.Close() })
+		return m
+	}
+	match := func(m integrity.Monitor) integrity.Observation {
+		t.Helper()
+		obs, err := m.Reconcile(t.Context(), approved.Expected, nil)
+		must(err)
+		if !obs.Complete || obs.ScanOnly || len(obs.Changes) != 0 {
+			t.Fatal("expected an observed match")
+		}
+		return obs
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	incomplete := func(m integrity.Monitor, head integrity.Head) v5.JournalCursor {
+		t.Helper()
+		obs, err := m.Reconcile(ctx, head, nil)
+		if !errors.Is(err, context.Canceled) || obs.Complete {
+			t.Fatal("expected an incomplete scan", err)
+		}
+		return obs.Cursor
+	}
+	m := open(root, approved, cursor)
+	first := match(m)
+	cursor = incomplete(m, approved.Expected)
+	must(m.Close())
+
+	// A second approval names another root in the same journal. Its two
+	// decisions are not coverage signals. Its canceled scan contributes
+	// three reports but no comparison.
+	second, cursor := approvedFixture(t, other, log, cursor)
+	m = open(other, second, cursor)
+	cursor = incomplete(m, second.Expected)
+	must(m.Close())
+	m = open(root, approved, cursor)
+	comparisons := []integrity.Observation{first, match(m)}
+	for _, count := range []int{limit, limit + 2} {
+		for range count {
+			incomplete(m, approved.Expected)
+		}
+		comparisons = append(comparisons, match(m))
+	}
+	must(m.Close())
+	trust, entries := publishReviewSegment(t, log, start, comparisons[3].Cursor, limits, limits.MaxFrames)
+	f.plan.Trust = trust
+	var proofs []proofExample
+	from := entries[1].Ref
+	for _, obs := range comparisons {
+		to := entries[obs.Cursor.NextSequence-2].Ref
+		f.evidence = IntegrityEvidence{Approval: approved, Files: obs.PrivateFiles()}
+		proofs = append(proofs, newProofExample(t, f.selectReviewEvent(t, from, to)))
+		from = to
+	}
+	points, grant := historySelection(proofs...)
+	grant.AllowTimeline, grant.AllowEdges = true, true
+	got, err := ReviewIntegrityHistory(points, func() (IntegrityHistoryGrant, error) { return grant, nil })
+	must(err)
+	want := []IntegritySignals{{Stale: 2, ScanOnly: 1, Incomplete: 2}, {Incomplete: limit}, {Incomplete: limit + 2}}
+	if len(got.Timeline) != 3 || !slices.Equal(got.Between, want) ||
+		got.Edges == nil || *got.Edges != (IntegrityWindowEdges{Before: IntegritySignals{Stale: 1}}) {
+		t.Fatal("bounded disclosure lost or reclassified coverage signals")
+	}
+	mixed := []IntegritySignal{
+		{Sequence: 5, Code: "fim_incomplete", ReferencesBaseline: true},
+		{Sequence: 8, Code: "fim_stale"},
+		{Sequence: 9, Code: "fim_scan_only"},
+		{Sequence: 10, Code: "fim_incomplete"},
+		{Sequence: 11, Code: "fim_stale", ReferencesBaseline: true},
+	}
+	if !slices.Equal(got.Timeline[0].Signals, mixed) || got.Timeline[0].Omitted != 0 {
+		t.Fatal("another approval was attributed to the selected baseline")
+	}
+	for i, interval := range got.Timeline {
+		if interval.After != comparisons[i].Cursor.NextSequence-1 || interval.Before != comparisons[i+1].Cursor.NextSequence-1 {
+			t.Fatal("incorrect interval boundary", i)
+		}
+		if i == 0 {
+			continue
+		}
+		if len(interval.Signals) != limit || interval.Omitted+limit != want[i].Incomplete {
+			t.Fatal("incorrect prefix or omitted count", i)
+		}
+		for j, signal := range interval.Signals {
+			if signal != (IntegritySignal{Sequence: interval.After + uint64(j) + 1, Code: "fim_incomplete", ReferencesBaseline: true}) {
+				t.Fatal("unexpected signal inside the bounded prefix", i, j)
+			}
+		}
+	}
 }
 
 func TestPublishedIntegrityReviewRequiresBoundSignals(t *testing.T) {

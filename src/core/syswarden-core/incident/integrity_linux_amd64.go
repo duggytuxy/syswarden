@@ -154,6 +154,7 @@ type integrityReplay struct {
 	v5.IntegrityReview
 	previous      uint64
 	between       IntegritySignals
+	timeline      IntegritySignalTimeline
 	before, after IntegritySignals
 }
 
@@ -213,13 +214,21 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 		countSignal(&review, code)
 		if selected != nil {
 			countSignal(&after, code)
-		} else {
-			if e.Code.Value == "fim_match" || e.Code.Value == "fim_drift" {
-				replay.previous = seq
-				interval = v5.IntegrityReview{}
-			} else {
-				countSignal(&interval, code)
-			}
+			continue
+		}
+		if e.Code.Value == "fim_match" || e.Code.Value == "fim_drift" {
+			replay.previous = seq
+			interval = v5.IntegrityReview{}
+			replay.timeline = IntegritySignalTimeline{}
+			continue
+		}
+		if code != "" && replay.previous != 0 {
+			countSignal(&interval, code)
+			// VerifyCoverageSignal checked the complete native event at
+			// this cursor. Keep checking and counting beyond the limit.
+			replay.timeline.record(IntegritySignal{
+				Sequence: seq, Code: code, ReferencesBaseline: e.evidenceRef == evidence.Approval.Expected.RecordSHA256,
+			})
 		}
 	}
 	if selected == nil {

@@ -17,6 +17,8 @@ else:
 
 SCHEMA = "syswarden-origin-channel/v1"
 MAX_BYTES = 4096
+MAX_CHECKPOINTS = 64
+MAX_RELEASES = 8
 
 
 @dataclass(frozen=True)
@@ -73,11 +75,8 @@ def decode(raw: bytes) -> Channel:
     return channel
 
 
-def check_transition(previous: Channel | None, candidate: Channel, now: int) -> None:
-    """Check a live candidate against the last accepted record, which may have expired."""
+def _check_sequence(previous: Channel | None, candidate: Channel) -> None:
     version = _validate(candidate)
-    if type(now) is not int or not candidate.issued_at <= now < candidate.expires_at:
-        raise ValueError("channel is not current")
     if previous is None:
         if candidate.sequence != 1:
             raise ValueError("first channel sequence must be one")
@@ -94,3 +93,33 @@ def check_transition(previous: Channel | None, candidate: Channel, now: int) -> 
             raise ValueError("existing release changed its commit or inventory")
     elif candidate.commit == previous.commit or candidate.inventory_sha256 == previous.inventory_sha256:
         raise ValueError("new release reused the prior commit or inventory")
+
+
+def check_transition(previous: Channel | None, candidate: Channel, now: int) -> None:
+    """Check a live candidate against the last accepted record, which may have expired."""
+    _check_sequence(previous, candidate)
+    if type(now) is not int or not candidate.issued_at <= now < candidate.expires_at:
+        raise ValueError("channel is not current")
+
+
+def retained(history: list[Channel], candidate: Channel, now: int) -> list[Channel]:
+    """Check every checkpoint from sequence one and retain one binding per release."""
+    if type(history) is not list or not 1 <= len(history) <= MAX_CHECKPOINTS:
+        raise ValueError("missing or excessive channel history")
+    previous = None
+    for record in history:
+        # Expired checkpoints prove continuity only. Replay is valid solely
+        # for the live candidate, never as an extra historical checkpoint.
+        _check_sequence(previous, record)
+        if record == previous:
+            raise ValueError("duplicate checkpoint")
+        previous = record
+    check_transition(previous, candidate, now)
+    if candidate.sequence > MAX_CHECKPOINTS:
+        raise ValueError("the resulting history exceeds the restore bound")
+    releases = {item.release: item for item in [*history, candidate]}
+    if (len(releases) > MAX_RELEASES
+            or len({item.commit for item in releases.values()}) != len(releases)
+            or len({item.inventory_sha256 for item in releases.values()}) != len(releases)):
+        raise ValueError("excessive or reused release bindings")
+    return list(releases.values())

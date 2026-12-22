@@ -10,17 +10,28 @@ import (
 	"time"
 )
 
-func checkIntegrityHistory(t *testing.T, examples ...proofExample) {
-	t.Helper()
+func historySelection(examples ...proofExample) ([]IntegrityPoint, IntegrityHistoryGrant) {
 	var points []IntegrityPoint
 	grant := IntegrityHistoryGrant{AllowHistory: true}
-	now := examples[0].grant.Now
+	var now time.Time
+	for _, e := range examples {
+		if e.grant.Now.After(now) {
+			now = e.grant.Now
+		}
+	}
 	for _, e := range examples {
 		points = append(points, IntegrityPoint{Publication: e.publication, Proof: e.wire, Trust: e.trust})
 		g := e.pageGrant()
 		g.Permit.Now = now
 		grant.Pages = append(grant.Pages, g)
 	}
+	return points, grant
+}
+
+func checkIntegrityHistory(t *testing.T, examples ...proofExample) {
+	t.Helper()
+	points, grant := historySelection(examples...)
+	now := grant.Pages[0].Permit.Now
 	grant.Pages[1].ValidUntil = now.Unix() + 8
 	// A different ordering of the same required source set is valid.
 	sources := slices.Clone(points[1].Publication.Plan.RequiredNativeSources)
@@ -32,7 +43,7 @@ func checkIntegrityHistory(t *testing.T, examples ...proofExample) {
 		return grant, nil
 	})
 	want := []IntegritySignals{{Stale: 1, Overflow: 1, Invalidated: 1, ScanOnly: 1, Incomplete: 1}, {}}
-	if err != nil || history.Edges != nil || len(history.Reviews) != 3 || !slices.Equal(history.Between, want) ||
+	if err != nil || history.Edges != nil || history.Timeline != nil || len(history.Reviews) != 3 || !slices.Equal(history.Between, want) ||
 		history.Until != grant.Pages[1].ValidUntil || history.Reviews[0].Sequence != 4 ||
 		history.Reviews[1].Sequence != 10 || history.Reviews[2].Sequence != 11 || history.Reviews[2].Content != 1 {
 		t.Fatal("lost order, gap or display deadline", err)
@@ -59,7 +70,7 @@ func checkIntegrityHistory(t *testing.T, examples ...proofExample) {
 				before = want[0]
 				before.Stale++
 			}
-			if err != nil || got.Edges == nil || got.Edges.Before != before || got.Edges.After != (IntegritySignals{Incomplete: 1}) ||
+			if err != nil || got.Edges == nil || got.Timeline != nil || got.Edges.Before != before || got.Edges.After != (IntegritySignals{Incomplete: 1}) ||
 				!slices.Equal(got.Between, want[start:]) || got.Until != history.Until {
 				t.Fatal("edge signals lost, duplicated or included in the wrong interval", got.Edges, err)
 			}
@@ -69,12 +80,39 @@ func checkIntegrityHistory(t *testing.T, examples ...proofExample) {
 		}
 	})
 
-	for _, name := range []string{"omitted middle", "edges revoked", "edges added", "reversed", "duplicate", "pages only", "one", "too many", "revoked", "expired", "grant reuse", "proof reuse", "bad middle signature"} {
+	t.Run("authorize ordered signals separately", func(t *testing.T) {
+		g := grant
+		g.AllowTimeline = true
+		got, err := ReviewIntegrityHistory(points, func() (IntegrityHistoryGrant, error) { return g, nil })
+		if err != nil || got.Edges != nil || len(got.Timeline) != 2 || !slices.Equal(got.Reviews, history.Reviews) ||
+			!slices.Equal(got.Between, want) || got.Until != history.Until {
+			t.Fatal("timeline changed the authorized history", err)
+		}
+		first, second := got.Timeline[0], got.Timeline[1]
+		if first.After != 4 || first.Before != 10 || first.Omitted != 0 || len(first.Signals) != 5 ||
+			second.After != 10 || second.Before != 11 || second.Omitted != 0 || len(second.Signals) != 0 {
+			t.Fatal("timeline crossed a comparison boundary")
+		}
+		for i, code := range []string{"fim_overflow", "fim_invalidated", "fim_scan_only", "fim_incomplete", "fim_stale"} {
+			if first.Signals[i] != (IntegritySignal{Sequence: uint64(5 + i), Code: code, ReferencesBaseline: true}) {
+				t.Fatal("signal lost its position or approval reference", i)
+			}
+		}
+		for _, value := range []any{g, got, first, first.Signals[0]} {
+			if raw, err := json.Marshal(value); err != nil || string(raw) != "{}" {
+				t.Fatal("serialized private timeline")
+			}
+		}
+	})
+
+	for _, name := range []string{"omitted middle", "edges revoked", "edges added", "timeline revoked", "timeline added",
+		"reversed", "duplicate", "pages only", "one", "too many", "revoked", "expired", "grant reuse", "proof reuse", "bad middle signature"} {
 		t.Run(name, func(t *testing.T) {
 			in, g := slices.Clone(points), grant
 			in[1].Proof = bytes.Clone(points[1].Proof)
 			g.Pages = slices.Clone(grant.Pages)
 			g.AllowEdges = name == "edges revoked"
+			g.AllowTimeline = name != "timeline added"
 			switch name {
 			case "omitted middle":
 				in = slices.Delete(in, 1, 2)
@@ -101,6 +139,8 @@ func checkIntegrityHistory(t *testing.T, examples ...proofExample) {
 					switch name {
 					case "edges added", "edges revoked":
 						g.AllowEdges = !g.AllowEdges
+					case "timeline added", "timeline revoked":
+						g.AllowTimeline = !g.AllowTimeline
 					case "expired":
 						for i := range g.Pages {
 							g.Pages[i].Permit.Now = now.Add(8 * time.Second)
@@ -115,7 +155,7 @@ func checkIntegrityHistory(t *testing.T, examples ...proofExample) {
 				}
 				return g, nil
 			})
-			if err != ErrIntegrityRead || got.Reviews != nil || got.Edges != nil || got.Between != nil || got.Until != 0 {
+			if err != ErrIntegrityRead || got.Reviews != nil || got.Edges != nil || got.Timeline != nil || got.Between != nil || got.Until != 0 {
 				t.Fatal("disclosed partial or unauthorized history")
 			}
 		})

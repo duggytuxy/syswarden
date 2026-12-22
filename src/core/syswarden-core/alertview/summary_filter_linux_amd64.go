@@ -29,6 +29,10 @@ type FilteredSummaryGrant struct {
 	Query                SummaryQuery `json:"-"`
 }
 
+func (g FilteredSummaryGrant) allows(query SummaryQuery) bool {
+	return g.AllowFilteredSummary && g.Query == query && (!query.SeverityGaps || g.AllowSeverityGaps)
+}
+
 // FilteredSummary retains the applied query. Only Rows and SeverityGaps
 // reflect it. Peer health, coverage and deadlines describe the full page.
 type FilteredSummary struct {
@@ -50,7 +54,7 @@ func ReadFilteredSummary(reader *peerread.Reader, rows []peerread.Row, current f
 	}
 	summary, err := readCoverageSummary(reader, rows, func() (SummaryGrant, error) {
 		g, err := current()
-		if err != nil || !g.AllowFilteredSummary || g.Query != query || query.SeverityGaps && !g.AllowSeverityGaps {
+		if err != nil || !g.allows(query) {
 			return SummaryGrant{}, ErrUnavailable
 		}
 		return g.SummaryGrant, nil
@@ -80,36 +84,54 @@ func (q SummaryQuery) valid() bool {
 	return false
 }
 
-func (q SummaryQuery) matches(e v5.TriageEvent, uncertainLayer bool, at int64) bool {
+type filterExclusion uint8
+
+const (
+	included filterExclusion = iota
+	byLayer
+	bySeverity
+	byStaleOnly
+	byWindow
+)
+
+// Keep the order fixed for all queries, even when several filters exclude
+// the same receipt. Both aggregate readers use this exact predicate.
+func (q SummaryQuery) firstExclusion(e v5.TriageEvent, uncertainLayer bool, at int64) (filterExclusion, error) {
 	switch q.Layer {
 	case "uncertain":
 		if !uncertainLayer {
-			return false
+			return byLayer, nil
 		}
 	case "L4/L7":
 		if e.Layer != "L4" && e.Layer != "L7" {
-			return false
+			return byLayer, nil
 		}
 	default:
 		if q.Layer != "" && q.Layer != e.Layer {
-			return false
+			return byLayer, nil
 		}
 	}
 	if q.Severity == "uncertain" {
 		if slices.Contains(summaryRatings[:], e.Severity) {
-			return false
+			return bySeverity, nil
 		}
 	} else if q.Severity != "" && q.Severity != e.Severity {
-		return false
+		return bySeverity, nil
 	}
 	if q.StaleOnly && e.Receipt != v5.Stale {
-		return false
+		return byStaleOnly, nil
 	}
 	if q.Window == 0 {
-		return true
+		return included, nil
 	}
 	// DecodeCoverageTriage checked the canonical receipt timestamp. Include
 	// the entire assessment second and exclude the entire cutoff second.
 	receipt, err := time.Parse(time.RFC3339Nano, e.ReceivedAt)
-	return err == nil && receipt.Unix() > at-int64(q.Window/time.Second)
+	if err != nil {
+		return included, ErrUnavailable
+	}
+	if receipt.Unix() <= at-int64(q.Window/time.Second) {
+		return byWindow, nil
+	}
+	return included, nil
 }

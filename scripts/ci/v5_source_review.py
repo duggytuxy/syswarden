@@ -1,0 +1,197 @@
+"""Rehearse the source inventory for one proposed main-line change, offline."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+if __package__:
+    from . import retired_reporting_inventory as retirement, v5_acceptance
+else:
+    import retired_reporting_inventory as retirement
+    import v5_acceptance
+
+
+MODULES = frozenset({
+    "go.work", "scripts/gosecscan/go.mod", "scripts/versionctl/go.mod",
+    "src/core/syswarden-cli/go.mod", "src/core/syswarden-core/go.mod",
+    "src/core/syswarden-tui/go.mod",
+})
+# Count the declarations as well as their values. Dropping one from a job
+# must not make the remaining pins appear consistent.
+WORKFLOWS = {
+    f".github/workflows/{name}.yml": count for name, count in {
+        "auto-versioning": 1, "candidate-update-bundle": 1,
+        "native-release-evidence": 1, "package": 1, "release-ivv": 1,
+        "release-ivv-v4101": 1, "release-ivv-v4102": 1,
+        "release-ivv-v4103": 1, "release-ivv-v4104": 1,
+        "release-manager": 3, "release-qualification": 2, "security-audit": 4,
+    }.items()
+}
+BUILDER = "build_packages.sh"
+MAX_FILES = 10_000
+MAX_BYTES = 128 << 20
+MAX_FILE = 8 << 20
+MAX_COMMIT = 1 << 20
+
+
+def _git(repository, *args, data=None):
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
+        cwd=repository, check=True, input=data, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, timeout=60,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1",
+             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+    ).stdout
+
+
+def _inventory(repository, commit):
+    raw = _git(repository, "ls-tree", "--full-tree", "-rlz", commit)
+    if not raw.endswith(b"\0") or not 1 <= raw.count(b"\0") <= MAX_FILES:
+        raise ValueError("invalid tree size")
+    entries = {}
+    total = 0
+    for row in raw[:-1].split(b"\0"):
+        header, name = row.decode("utf-8").split("\t", 1)
+        mode, kind, oid, size = header.split()
+        if (mode not in ("100644", "100755") or kind != "blob"
+                or not re.fullmatch("[0-9a-f]{40}", oid) or not size.isdecimal()
+                or not name or not name.isprintable() or name in entries):
+            raise ValueError("invalid source entry")
+        total += int(size)
+        if int(size) > MAX_FILE or total > MAX_BYTES:
+            raise ValueError("source exceeds review budget")
+        entries[name] = (mode, oid, int(size))
+    return entries
+
+
+def _blobs(repository, entries):
+    # Object IDs come only from the bounded tree above. No checkout, filters,
+    # package scripts, candidate tools or untrusted filenames are executed.
+    request = "".join(oid + "\n" for _, oid, _ in entries.values()).encode()
+    data = _git(repository, "cat-file", "--batch", data=request)
+    offset = 0
+    for name, (mode, oid, size) in entries.items():
+        header = f"{oid} blob {size}\n".encode()
+        start = offset + len(header)
+        end = start + size
+        if data[offset:start] != header or data[end:end + 1] != b"\n":
+            raise ValueError("incomplete blob inventory")
+        yield name, mode, data[start:end]
+        offset = end + 1
+    if offset != len(data):
+        raise ValueError("unexpected blob data")
+
+
+def _toolchain(name, data, version):
+    if name in MODULES:
+        directives = [line.split() for line in data.splitlines()
+                      if line.split()[:1] in ([b"go"], [b"toolchain"])]
+        if directives != [[b"go", version]]:
+            raise ValueError("unexpected module pin")
+    elif name == BUILDER:
+        if (re.findall(rb"\bGOTOOLCHAIN=go(\S+)", data) != [version]
+                or re.findall(rb"go version go(\S+) linux/amd64", data) != [version]):
+            raise ValueError("unexpected local builder pin")
+    elif name in WORKFLOWS:
+        # Recognize the repository's exact three-line form. Count every
+        # reference, including ones without a version input.
+        lines = data.splitlines()
+        setup = [i for i, line in enumerate(lines) if b"actions/setup-go" in line.lower()]
+        pins = [i for i, line in enumerate(lines) if b"go-version" in line.lower()]
+        if len(setup) != WORKFLOWS[name] or pins != [i + 2 for i in setup]:
+            raise ValueError("unexpected workflow pins")
+        for i in setup:
+            if (not re.fullmatch(rb"        uses: actions/setup-go@[0-9a-f]{40}(?: # .*)?", lines[i])
+                    or lines[i + 1] != b"        with:"
+                    or lines[i + 2] != b"          go-version: '" + version + b"'"):
+                raise ValueError("unexpected setup step")
+        if name.endswith("/package.yml") and re.findall(rb'go env GOVERSION\)" == "go([^"]+)"', data) != [version]:
+            raise ValueError("unexpected builder version check")
+    elif (Path(name).name in ("go.mod", "go.work")
+          or (name.startswith(".github/workflows/")
+              and (b"go-version" in data.lower() or b"actions/setup-go" in data.lower()))):
+        raise ValueError("unreviewed toolchain input")
+
+
+def _digest(items):
+    return hashlib.sha256(json.dumps(items, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def review(repository: Path, base: str, candidate: str, go_version: str) -> dict:
+    """Compare exact Git objects. An external reviewer must authenticate both pins."""
+    if (not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (base, candidate))
+            or not re.fullmatch(r"1\.(?:26|27)\.(?:0|[1-9][0-9]?)", go_version)):
+        raise ValueError("invalid review pins")
+    for oid in (base, candidate):
+        if (_git(repository, "cat-file", "-t", oid) != b"commit\n"
+                or int(_git(repository, "cat-file", "-s", oid)) > MAX_COMMIT):
+            raise ValueError("expected a bounded commit")
+    v5_acceptance.check_source_commit(repository, candidate)
+    header = _git(repository, "cat-file", "commit", candidate).partition(b"\n\n")[0]
+    parents = [line for line in header.splitlines() if line.startswith(b"parent ")]
+    if parents != [b"parent " + base.encode()]:
+        raise ValueError("not a direct main-line successor")
+
+    before = _inventory(repository, base)
+    entries = _inventory(repository, candidate)
+    if any(Path(name).name.lower() == "agents.md" for name in entries):
+        raise ValueError("local instructions in candidate")
+    if not (MODULES | WORKFLOWS.keys() | {BUILDER}) <= entries.keys():
+        raise ValueError("missing toolchain input")
+    content = {}
+    retained = []
+    for name, mode, data in _blobs(repository, entries):
+        _toolchain(name, data, go_version.encode())
+        entry = retirement.inventory_entry(name, data)
+        if entry:
+            retained.append(entry)
+        content[name] = (mode, hashlib.sha256(data).hexdigest())
+
+    # A rename is a removal and an addition. A mode-only change also matters.
+    changed = {}
+    for name in sorted(before.keys() | entries.keys()):
+        old, new = before.get(name), entries.get(name)
+        if old != new:
+            changed[name] = (old, new)
+    if not changed:
+        raise ValueError("no change to review")
+    counts = Counter("added" if old is None else "removed" if new is None else "modified"
+                     for old, new in changed.values())
+    return {
+        "schema": "syswarden.source-review.v1", "purpose": "impact-review-only",
+        "base": base, "candidate": candidate, "go_version": go_version,
+        "files": len(entries), "content_sha256": _digest(content),
+        "changes": dict(counts), "changes_sha256": _digest(changed),
+        "retained_by_role": dict(Counter(entry["purpose"] for entry in retained)),
+        "retained_sha256": _digest(retained),
+        "toolchain_inputs_changed": bool(changed.keys() & (MODULES | WORKFLOWS.keys() | {BUILDER})),
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for option in ("repository", "base", "candidate", "go-version"):
+        parser.add_argument("--" + option, action="append", required=True)
+    inputs = vars(parser.parse_args(argv))
+    try:
+        if any(len(values) != 1 for values in inputs.values()):
+            raise ValueError("ambiguous review inputs")
+        args = {key: values[0] for key, values in inputs.items()}
+        args["repository"] = Path(args["repository"])
+        result = review(**args)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Source review refused. Preserve the previous inventory.", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
