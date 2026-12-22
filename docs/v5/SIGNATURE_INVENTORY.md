@@ -70,7 +70,7 @@ window was shorter or longer. Long custom windows can hold observations
 longer. Measure retention under representative load before rollout.
 
 ~~~sh
-GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(BundledActionWindows|BundledTrackingIsolation|ThresholdCleanupUsesEffectiveWindow)$' ./src/core/syswarden-core/engine
+GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(BundledActionWindows|BundledTrackingIsolation|BundledTrackingSharedKey|ThresholdCleanupUsesEffectiveWindow)$' ./src/core/syswarden-core/engine
 ~~~
 
 `TestBundledTrackingIsolation` shares a tracker across all 32 tracking
@@ -82,6 +82,13 @@ for every remaining event. The test runs on a virtual clock.
 These checks cover compiled policy and counter behavior. A positive
 matcher test, a trusted source decision and an enforced packet outcome
 require separate evidence. The inventory status stays unchanged.
+
+`TestBundledTrackingSharedKey` also puts four concurrent writers on
+the same counter for every tracking rule. Two bursts of one event short
+of three full thresholds overlap cleanup under a virtual clock. Each burst
+must produce two decisions. The remainder triggers at the exact inclusive
+boundary and expires one second past it. These are counter tests only.
+They measure neither detection quality nor packet handling.
 
 ## Benign controls
 

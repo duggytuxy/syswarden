@@ -150,3 +150,55 @@ func TestBundledTrackingIsolation(t *testing.T) {
 		}
 	})
 }
+
+// Writers sharing a key must produce exactly one decision per complete
+// threshold. Arrival order is deliberately unspecified within each second.
+func TestBundledTrackingSharedKey(t *testing.T) {
+	policies := bundledPolicies(t, newProductionTestEngine(t))
+	for _, id := range slices.Sorted(maps.Keys(policies)) {
+		p := policies[id]
+		if p.action != "track" {
+			continue
+		}
+		t.Run(id, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var e Engine
+				const source = "2001:db8::17"
+				evaluate := func() bool { return e.EvaluateThreshold(source, id, p.count, p.seconds) }
+				burst := func() {
+					decisions := make(chan bool, 3*p.count-1)
+					var writers sync.WaitGroup
+					for i := range 4 {
+						writers.Go(func() {
+							for j := i; j < cap(decisions); j += 4 {
+								decisions <- evaluate()
+							}
+						})
+					}
+					writers.Go(e.collectThresholds)
+					writers.Wait()
+					close(decisions)
+					triggered := 0
+					for yes := range decisions {
+						if yes {
+							triggered++
+						}
+					}
+					if triggered != 2 {
+						t.Fatal("unexpected decisions", triggered)
+					}
+				}
+				burst()
+				time.Sleep(time.Duration(p.seconds) * time.Second)
+				if !evaluate() {
+					t.Fatal("lost the partial window at its inclusive boundary")
+				}
+				burst()
+				time.Sleep(time.Duration(p.seconds+1) * time.Second)
+				if evaluate() {
+					t.Fatal("expired shared window triggered")
+				}
+			})
+		})
+	}
+}

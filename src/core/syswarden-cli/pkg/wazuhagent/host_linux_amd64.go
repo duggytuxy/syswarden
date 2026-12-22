@@ -25,7 +25,19 @@ type Host struct {
 	ConfigPresent bool
 	// Compare metadata only within one invocation. Never persist it in
 	// the public v1 result or use it to authorize changes to the agent.
-	config fileIdentity
+	config configIdentity
+}
+
+// Directory timestamps and sizes can change when an unrelated entry changes.
+// Compare the location, ownership and permissions of each directory instead.
+type directoryIdentity struct {
+	device, inode  uint64
+	mode, uid, gid uint32
+}
+
+type configIdentity struct {
+	fileIdentity
+	tree, etc directoryIdentity
 }
 
 type fileIdentity struct {
@@ -42,7 +54,7 @@ func identityOf(st unix.Stat_t) fileIdentity {
 
 type hostProbe struct {
 	lstat      func(string, *unix.Stat_t) error
-	configStat func(*unix.Stat_t) error
+	configStat func(string) (configIdentity, error)
 	run        func(*exec.Cmd) error
 }
 
@@ -124,17 +136,65 @@ func identifyHost(raw string) (Host, error) {
 	}
 }
 
-// The service can write the etc directory. Pin a metadata-only descriptor
-// without following any links. Presence here grants no authority to edit.
-func statAgentConfig(st *unix.Stat_t) error {
-	fd, err := unix.Openat2(unix.AT_FDCWD, "/var/ossec/etc/ossec.conf", &unix.OpenHow{
-		Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
-	})
-	if err != nil {
-		return err
+func configIdentityOf(tree, etc, file unix.Stat_t) configIdentity {
+	directory := func(st unix.Stat_t) directoryIdentity {
+		return directoryIdentity{st.Dev, st.Ino, st.Mode, st.Uid, st.Gid}
 	}
-	defer func() { _ = unix.Close(fd) }()
-	return unix.Fstat(fd, st)
+	return configIdentity{identityOf(file), directory(tree), directory(etc)}
+}
+
+func openConfigMetadata(parent int, name string, directory bool, st *unix.Stat_t) (int, error) {
+	how := unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS}
+	if directory {
+		how.Flags |= unix.O_DIRECTORY
+	}
+	fd, err := unix.Openat2(parent, name, &how)
+	if err != nil {
+		return -1, err
+	}
+	if err := unix.Fstat(fd, st); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+// The service can write the etc directory. Hold all three metadata-only
+// descriptors until the names have been checked again in reverse order.
+// Never read the contents or infer ownership from this observation.
+func statAgentConfig(root string) (configIdentity, error) {
+	var tree, etc, file unix.Stat_t
+	treeFD, err := openConfigMetadata(unix.AT_FDCWD, root, true, &tree)
+	if err != nil {
+		return configIdentity{}, err
+	}
+	defer func() { _ = unix.Close(treeFD) }()
+	etcFD, err := openConfigMetadata(treeFD, "etc", true, &etc)
+	if err != nil {
+		return configIdentity{}, err
+	}
+	defer func() { _ = unix.Close(etcFD) }()
+	fileFD, err := openConfigMetadata(etcFD, "ossec.conf", false, &file)
+	if err != nil {
+		return configIdentity{}, err
+	}
+	defer func() { _ = unix.Close(fileFD) }()
+
+	var namedTree, namedEtc, namedFile unix.Stat_t
+	if err := unix.Fstatat(etcFD, "ossec.conf", &namedFile, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return configIdentity{}, err
+	}
+	if err := unix.Fstatat(treeFD, "etc", &namedEtc, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return configIdentity{}, err
+	}
+	if err := unix.Fstatat(unix.AT_FDCWD, root, &namedTree, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return configIdentity{}, err
+	}
+	observed := configIdentityOf(tree, etc, file)
+	if observed != configIdentityOf(namedTree, namedEtc, namedFile) {
+		return configIdentity{}, errStale
+	}
+	return observed, nil
 }
 
 func (p hostProbe) inspect(ctx context.Context, release string) (Host, error) {
@@ -158,12 +218,18 @@ func (p hostProbe) inspect(ctx context.Context, release string) (Host, error) {
 			return Host{}, errors.New("cannot establish absence of an existing Wazuh tree")
 		}
 	} else {
-		if !p.trusted("/var/ossec", unix.S_IFDIR) || p.configStat(&st) != nil || st.Uid != 0 ||
-			st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0422 != 0400 || st.Nlink != 1 || st.Size <= 0 {
+		if !p.trusted("/var/ossec", unix.S_IFDIR) {
+			return Host{}, errors.New("untrusted Wazuh agent directory")
+		}
+		config, err := p.configStat("/var/ossec")
+		if err != nil || config.tree.uid != 0 || config.tree.mode&0022 != 0 ||
+			config.tree.mode&unix.S_IFMT != unix.S_IFDIR || config.etc.mode&unix.S_IFMT != unix.S_IFDIR ||
+			config.uid != 0 || config.mode&unix.S_IFMT != unix.S_IFREG || config.mode&0422 != 0400 ||
+			config.links != 1 || config.size <= 0 {
 			return Host{}, errors.New("installed Wazuh agent configuration is missing or unsafe")
 		}
 		host.ConfigPresent = true
-		host.config = identityOf(st)
+		host.config = config
 	}
 	if err := ctx.Err(); err != nil {
 		return Host{}, err

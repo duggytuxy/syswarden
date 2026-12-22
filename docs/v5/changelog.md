@@ -4,6 +4,19 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Render three [fleet indicators](FLEET_CONSOLE.md) for a single authorized
+  selection. Check the effective role and session before rendering exact
+  chart sectors. Keep the measurement age independent of the report age.
+  Inspect local and forwarding history in the [alert view](ALERT_NAVIGATION.md).
+- Compare [received evidence after interruption](RESPONSE_INCIDENT.md) and
+  [administrator SSH choices](DEBIAN_SIGNED_REVIEW.md#compare-the-administrator-selection)
+  with independently retained inputs. Stop [observation input](OPTIONAL_OBSERVATION.md)
+  before draining. Exercise concurrent decisions for the same
+  [tracking rule](SIGNATURE_INVENTORY.md).
+- Bind [feed recovery](FEED_ACQUISITION.md) to retained cache state,
+  check [country database retention](COUNTRY_PROVIDER_REVIEW.md) per
+  generation and verify [Wazuh configuration parents](WAZUH_AGENT.md).
+
 - Detect changes to [enrolled parent directories](INTEGRITY_LOCATION.md)
   before approval and during monitoring. Retain the gap across a restart.
 - Navigate [receipts across groups](FLEET_RECEIPT_TIMELINE.md) in the

@@ -128,7 +128,9 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 	review := newAlertReview()
 	panel := newTopologyPanel()
 	app.SetBeforeDrawFunc(func(tcell.Screen) bool {
-		panel.render(time.Now())
+		now := time.Now()
+		panel.render(now)
+		review.renderHealth(panel, now)
 		return false
 	})
 	kernelStatus := tview.NewTextView().
@@ -150,7 +152,7 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 		SetBorders(0, 0, 0, 0, 0, 0).
 		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorGreen).
 		AddText("Enter View p Pause f Source i IP c All ? Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
-		AddText("Reported observations do not verify enforcement.", false, tview.AlignLeft, tcell.ColorGray)
+		AddText("h Health | Observations do not verify enforcement.", false, tview.AlignLeft, tcell.ColorGray)
 
 	frame.SetBorder(true).
 		SetBorderColor(tcell.ColorBlue).
@@ -232,6 +234,23 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 	return err
 }
 
+// Use the follower's acceptance decision for both displays. Only the safe
+// label and receipt time cross the UI queue, never a raw diagnostic.
+func (queue *alertUIQueue) sourceReporter(source string, view *tview.TextView, last *time.Time) func(alertSourceStatus) {
+	var applied uint64 // Owned by the application loop.
+	return func(status alertSourceStatus) {
+		display, received, sequence := alertTerminalStatus(source, status), status.LastLiveEvent, status.sequence
+		queue.enqueue(true, func() {
+			if sequence < applied || received.Before(*last) {
+				return
+			}
+			applied = sequence
+			*last = received
+			view.SetText(display)
+		})
+	}
+}
+
 func StreamKernelLogs(ctx context.Context, queue *alertUIQueue, review *alertReview, statusView *tview.TextView) {
 	runKernelSource(
 		ctx,
@@ -242,10 +261,7 @@ func StreamKernelLogs(ctx context.Context, queue *alertUIQueue, review *alertRev
 			}
 			return queue.enqueue(false, func() { review.receive(display) })
 		},
-		func(status alertSourceStatus) {
-			display := alertTerminalStatus("KERNEL", status)
-			queue.enqueue(true, func() { statusView.SetText(display) })
-		},
+		queue.sourceReporter("KERNEL", statusView, &review.lastKernel),
 	)
 }
 
@@ -256,10 +272,7 @@ func streamWAF(ctx context.Context, queue *alertUIQueue, review *alertReview, st
 			display, ok := wafTerminalRow(line, phase, received)
 			return queue.enqueue(!ok, func() { review.receive(display) }) && ok
 		},
-		func(status alertSourceStatus) {
-			display := alertTerminalStatus("WAF", status)
-			queue.enqueue(true, func() { statusView.SetText(display) })
-		},
+		queue.sourceReporter("WAF", statusView, &review.lastWAF),
 	)
 }
 

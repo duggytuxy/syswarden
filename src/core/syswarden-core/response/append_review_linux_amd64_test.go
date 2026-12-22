@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -60,10 +61,22 @@ func recoveredAppendFixture(t *testing.T, kind string, event Event, prior ...Eve
 	return c
 }
 
+func (c recoveredAppendCase) received(t *testing.T) (IncidentReview, *os.File, *os.File) {
+	t.Helper()
+	v := c.view
+	v.Capsule = nil
+	return v, receivedFixture(t, c.view.Capsule), receivedFixture(t, c.raw)
+}
+
 func (c recoveredAppendCase) refuse(t *testing.T) {
 	t.Helper()
-	if raw, err := c.view.ReviewRecoveredAppend(c.raw, func() (RecoveredAppendAccess, error) { return c.access, nil }); err != ErrProjection || raw != nil {
+	current := func() (RecoveredAppendAccess, error) { return c.access, nil }
+	if raw, err := c.view.ReviewRecoveredAppend(c.raw, current); err != ErrProjection || raw != nil {
 		t.Fatal("released an unproven successor", err)
+	}
+	v, prefix, next := c.received(t)
+	if raw, err := v.ReviewReceivedAppend(prefix, next, current); err != ErrProjection || raw != nil {
+		t.Fatal("released an unproven received successor", err)
 	}
 }
 
@@ -103,17 +116,39 @@ func TestRecoveredAppendMatchesIndependentReview(t *testing.T) {
 				f.Lines[5] != "Sources missing 1 / Contradictions 0 / Degraded true" {
 				t.Fatal("unexpected successor history or missing source", err)
 			}
+			received, priorFile, nextFile := c.received(t)
+			received.Directory = v.Directory
+			for _, file := range []*os.File{priorFile, nextFile} {
+				if _, err := file.Seek(7, io.SeekStart); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, retained := range []Receipt{prefix, {}} {
 				v.Selection.History = retained
 				calls := 0
-				got, err := v.ReviewRecoveredAppend(c.raw, func() (RecoveredAppendAccess, error) { calls++; return g, nil })
+				current := func() (RecoveredAppendAccess, error) { calls++; return g, nil }
+				got, err := v.ReviewRecoveredAppend(c.raw, current)
 				if err != nil || calls != 2 || !bytes.Equal(got, want) {
 					t.Fatal("recovered display disagrees with independent review", err)
+				}
+				received.Selection.History = retained
+				calls = 0
+				frame, err := received.ReviewReceivedAppend(priorFile, nextFile, current)
+				if err != nil || calls != 2 || !bytes.Equal(frame, want) {
+					t.Fatal("received display disagrees with independent review", err)
 				}
 				for _, secret := range [][]byte{c.key.Seed(), []byte(g.Proposed.EvidenceSHA256), []byte(g.NextHeadSHA256), []byte(g.NextCapsuleSHA256)} {
 					if bytes.Contains(got, secret) {
 						t.Fatal("private recovery evidence disclosed")
 					}
+				}
+			}
+			for file, original := range map[*os.File][]byte{priorFile: c.view.Capsule, nextFile: c.raw} {
+				if at, err := file.Seek(0, io.SeekCurrent); err != nil || at != 7 {
+					t.Fatal("review moved or closed a received file", err)
+				}
+				if data, err := os.ReadFile(file.Name()); err != nil || !bytes.Equal(data, original) {
+					t.Fatal("review changed a received capsule", err)
 				}
 			}
 		})
@@ -146,8 +181,14 @@ func TestRecoveredAppendRequiresExactSuffix(t *testing.T) {
 			t.Fatal(err)
 		}
 		if bytes.Equal(data, complete) {
-			if _, err := v.ReviewRecoveredAppend(c.raw, func() (RecoveredAppendAccess, error) { return c.access, nil }); err != nil {
+			current := func() (RecoveredAppendAccess, error) { return c.access, nil }
+			want, err := v.ReviewRecoveredAppend(c.raw, current)
+			if err != nil || len(want) == 0 {
 				t.Fatal("matching append refused", err)
+			}
+			received, prefix, next := c.received(t)
+			if got, err := received.ReviewReceivedAppend(prefix, next, current); err != nil || !bytes.Equal(got, want) {
+				t.Fatal("received capsules disagreed on the matching append", err)
 			}
 		} else {
 			c.refuse(t)
@@ -227,7 +268,7 @@ func TestRecoveredAppendRechecksAuthority(t *testing.T) {
 			now := c.next.at + 10
 			v.Reader, v.Selection.Peer = reviewReader(t, c.next.plan.Identity, func() time.Time { return time.Unix(now, 0) })
 			calls := 0
-			data, err := v.ReviewRecoveredAppend(c.raw, func() (RecoveredAppendAccess, error) {
+			current := func() (RecoveredAppendAccess, error) {
 				calls++
 				if calls == 2 {
 					switch change {
@@ -246,9 +287,17 @@ func TestRecoveredAppendRechecksAuthority(t *testing.T) {
 					}
 				}
 				return g, nil
-			})
+			}
+			data, err := v.ReviewRecoveredAppend(c.raw, current)
 			if calls != 2 || err != ErrProjection || data != nil {
 				t.Fatal("changed authority released a display", err)
+			}
+			v, prefix, next := c.received(t)
+			g, calls, now = c.access, 0, c.next.at+10
+			v.Reader, v.Selection.Peer = reviewReader(t, c.next.plan.Identity, func() time.Time { return time.Unix(now, 0) })
+			data, err = v.ReviewReceivedAppend(prefix, next, current)
+			if calls != 2 || err != ErrProjection || data != nil {
+				t.Fatal("changed authority released a received display", err)
 			}
 		})
 	}

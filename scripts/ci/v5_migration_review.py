@@ -140,7 +140,7 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
 
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
-            trusted_key_sha256, revoked_key_sha256, baseline_sha256):
+            trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
@@ -149,6 +149,12 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         raise ValueError("absolute checkpoint path required")
     signed = trusted_key_sha256 is not None
     hardened = baseline_sha256 is not None
+    if ssh_expectation is not None:
+        if (not hardened or type(ssh_expectation) is not tuple or len(ssh_expectation) != 2
+                or type(ssh_expectation[0]) is not str or ssh_expectation[0] not in ("undeclared", "disabled")
+                or type(ssh_expectation[1]) is not str):
+            raise ValueError("invalid SSH expectation")
+        delivery._require_pin(ssh_expectation[1])
     if not signed and (revoked_key_sha256 != () or hardened):
         raise ValueError("revocation and baseline checks require a reviewer pin")
     observed = delivery.identity._ObservedFiles()
@@ -209,7 +215,7 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                 raise ValueError("reused repeat approval")
         pins.update(reserved)
         if hardened:
-            continuity.check_continuity(records, campaign, pins)
+            continuity.check_continuity(records, campaign, pins, ssh_expectation=ssh_expectation)
         firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
         _check_records(records, campaign, package)
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
@@ -258,7 +264,7 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
 def review(*, repository: Path, directory: Path, support: Path, origin: Path, evidence: Path,
            evidence_sha256: str, binding_sha256: str, commit: str, channel_sha256: str,
            trusted_key_sha256: str | None = None, revoked_key_sha256: tuple[str, ...] = (),
-           baseline_sha256: str | None = None,
+           baseline_sha256: str | None = None, ssh_expectation: tuple[str, str] | None = None,
            first: bool = False, previous: Path | None = None, previous_sha256: str | None = None) -> dict:
     try:
         return _review(repository=repository, directory=directory, support=support, origin=origin,
@@ -266,7 +272,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        commit=commit, channel_sha256=channel_sha256, first=first,
                        previous=previous, previous_sha256=previous_sha256,
                        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
-                       baseline_sha256=baseline_sha256)
+                       baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, OverflowError,
             subprocess.SubprocessError):
         raise ValueError("private migration comparison failed") from None
@@ -285,12 +291,19 @@ def main() -> int:
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--trusted-key-sha256")
     parser.add_argument("--baseline-sha256", help="Require a signed v3 review of this independent baseline.")
+    parser.add_argument("--ssh-expectation", nargs=2, action="append", metavar=("SELECTION", "SHA256"),
+                        help="Require a v3 baseline matching the independent undeclared or disabled choice and SSH policy digest.")
     parser.add_argument("--revoked-key-sha256", action="append", default=[])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--first", action="store_true")
     mode.add_argument("--previous", type=Path)
     parser.add_argument("--previous-sha256")
     options = vars(parser.parse_args())
+    expected = options["ssh_expectation"]
+    if expected is not None:
+        if len(expected) != 1:
+            parser.error("repeated SSH expectation")
+        options["ssh_expectation"] = tuple(expected[0])
     options["revoked_key_sha256"] = tuple(options["revoked_key_sha256"])
     try:
         report = review(**options)

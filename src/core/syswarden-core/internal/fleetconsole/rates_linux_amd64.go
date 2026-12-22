@@ -1,0 +1,71 @@
+// Package fleetconsole renders the offline, read-only fleet rate panel.
+// It has no listener, authentication provider or node credentials.
+package fleetconsole
+
+import (
+	"bytes"
+	_ "embed"
+	"html/template"
+	"time"
+
+	v5 "syswarden-core/contracts/v5"
+)
+
+//go:embed rates.html
+var ratesHTML string
+
+var ratesPage = template.Must(template.New("rates").Parse(ratesHTML))
+
+// RenderRates returns a complete private document or no bytes. The caller
+// supplies fresh, independently resolved grants and contexts on every read.
+// Never cache a successful render or use it to authorize an operation.
+func RenderRates(view v5.FleetStateView, now time.Time, reports []v5.FleetNodeRateReport, grant v5.FleetRateGrant, access Access) ([]byte, error) {
+	role, ok := access.authorize(now, grant)
+	if !ok {
+		return nil, v5.ErrFleetRatePanel
+	}
+	panel, err := v5.ReadFleetRatePanel(view, now, reports, grant)
+	if err != nil {
+		return nil, err
+	}
+	return render(panel, role)
+}
+
+type indicator struct {
+	Label   string
+	Sectors []sector
+	v5.FleetRateCard
+}
+
+func render(panel v5.FleetRatePanel, role string) ([]byte, error) {
+	group := map[string]string{
+		"all": "All servers", "internal": "Internal", "external": "External",
+		"needs_classification": "Needs classification",
+	}[panel.Group]
+	if group == "" {
+		return nil, v5.ErrFleetRatePanel
+	}
+	data := struct {
+		Group, MeasuredAt, ReadAt, Role string
+		Indicators                      [3]indicator
+	}{
+		group, panel.MeasuredAt, panel.ReadAt, role,
+		[3]indicator{
+			{Label: "Reporting coverage", FleetRateCard: panel.Reporting},
+			{Label: "Verified protection", FleetRateCard: panel.Protection},
+			{Label: "Policy conformity", FleetRateCard: panel.Conformity},
+		},
+	}
+	for i := range data.Indicators {
+		arcs, valid := sectors(data.Indicators[i].FleetRateCard)
+		if !valid {
+			return nil, v5.ErrFleetRatePanel
+		}
+		data.Indicators[i].Sectors = arcs
+	}
+	var out bytes.Buffer
+	if err := ratesPage.Execute(&out, data); err != nil {
+		return nil, v5.ErrFleetRatePanel
+	}
+	return out.Bytes(), nil
+}

@@ -23,6 +23,14 @@ const (
 	rpmAgent = "wazuh-agent\tx86_64\t0\t5.0.0-1\n"
 )
 
+func fixtureConfigIdentity(file unix.Stat_t) configIdentity {
+	return configIdentityOf(unix.Stat_t{Mode: unix.S_IFDIR | 0755}, unix.Stat_t{Mode: unix.S_IFDIR | 0770}, file)
+}
+
+func fixtureConfigFile() unix.Stat_t {
+	return unix.Stat_t{Mode: unix.S_IFREG | 0640, Size: 128, Nlink: 1}
+}
+
 func fakeHostProbe(t *testing.T, inventory string, tree bool) hostProbe {
 	t.Helper()
 	return hostProbe{
@@ -40,12 +48,11 @@ func fakeHostProbe(t *testing.T, inventory string, tree bool) hostProbe {
 			}
 			return nil
 		},
-		configStat: func(st *unix.Stat_t) error {
-			if !tree {
+		configStat: func(root string) (configIdentity, error) {
+			if !tree || root != "/var/ossec" {
 				t.Fatal("unexpected configuration lookup")
 			}
-			*st = unix.Stat_t{Mode: unix.S_IFREG | 0640, Size: 128, Nlink: 1}
-			return nil
+			return fixtureConfigIdentity(fixtureConfigFile()), nil
 		},
 		run: func(cmd *exec.Cmd) error {
 			expected := []string{"/usr/bin/dpkg-query", "--no-pager", "--show",
@@ -78,7 +85,7 @@ func TestInspectSupportedHosts(t *testing.T) {
 			Host{Family: "deb", Platform: "debian-13", Version: "4.14.2-2", ConfigPresent: true}},
 	} {
 		if tc.want.ConfigPresent {
-			tc.want.config = fileIdentity{mode: unix.S_IFREG | 0640, size: 128, links: 1}
+			tc.want.config = fixtureConfigIdentity(fixtureConfigFile())
 		}
 		got, err := fakeHostProbe(t, tc.inventory, tc.want.ConfigPresent).inspect(t.Context(), tc.os)
 		if err != nil || got != tc.want {
@@ -189,7 +196,7 @@ func TestProbeRejectsUnsafeMetadataAndResidue(t *testing.T) {
 	}
 	for _, statErr := range []error{unix.EACCES, unix.ENOENT, unix.ELOOP} {
 		p := fakeHostProbe(t, dpkgRow+debAgent, true)
-		p.configStat = func(*unix.Stat_t) error { return statErr }
+		p.configStat = func(string) (configIdentity, error) { return configIdentity{}, statErr }
 		if _, err := p.inspect(t.Context(), debianOS); err == nil {
 			t.Errorf("accepted unavailable configuration after %v", statErr)
 		}
@@ -203,9 +210,8 @@ func TestProbeRejectsUnsafeMetadataAndResidue(t *testing.T) {
 		{Mode: unix.S_IFLNK | 0640, Size: 1, Nlink: 1},
 	} {
 		p := fakeHostProbe(t, dpkgRow+debAgent, true)
-		p.configStat = func(out *unix.Stat_t) error {
-			*out = st
-			return nil
+		p.configStat = func(string) (configIdentity, error) {
+			return fixtureConfigIdentity(st), nil
 		}
 		if _, err := p.inspect(t.Context(), debianOS); err == nil {
 			t.Errorf("accepted unsafe configuration %+v", st)
@@ -227,17 +233,14 @@ func TestRegistrationRequiresStableConfigurationMetadata(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFirstInstall(t, "deb")
 			p := fakeHostProbe(t, dpkgRow+debAgent, true)
-			original := p.configStat
 			calls := 0
-			p.configStat = func(st *unix.Stat_t) error {
-				if err := original(st); err != nil {
-					return err
-				}
+			p.configStat = func(string) (configIdentity, error) {
+				st := fixtureConfigFile()
 				calls++
 				if calls > 1 {
-					change(st)
+					change(&st)
 				}
-				return nil
+				return fixtureConfigIdentity(st), nil
 			}
 			f.engine.inspect = func(ctx context.Context) (Host, error) { return p.inspect(ctx, debianOS) }
 			text, err := f.attempt(t.Context(), "")
@@ -264,7 +267,11 @@ func TestAgentOutcomeKeepsFileMetadataPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before.config = fileIdentity{device: 10, inode: 20, size: 30}
+	before.config = configIdentity{
+		fileIdentity: fileIdentity{device: 10, inode: 20, size: 30},
+		tree:         directoryIdentity{device: 11, inode: 21},
+		etc:          directoryIdentity{device: 12, inode: 22},
+	}
 	got, err := outcome(f.token, before)
 	if err != nil || string(got) != string(want) {
 		t.Fatal("file identity changed the v1 outcome")

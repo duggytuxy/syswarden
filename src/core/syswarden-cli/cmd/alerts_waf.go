@@ -51,6 +51,7 @@ type alertRow struct {
 }
 
 type alertSourceStatus struct {
+	sequence      uint64
 	Following     bool
 	LastLiveEvent time.Time
 	Notice        string
@@ -76,6 +77,9 @@ func newAlertSourceMonitor(report func(alertSourceStatus)) *alertSourceMonitor {
 func (monitor *alertSourceMonitor) update(change func(*alertSourceStatus)) {
 	monitor.mu.Lock()
 	change(&monitor.status)
+	// Receipt time cannot order a notice and the record it follows. Number
+	// snapshots under the lock before the two pipe readers publish them.
+	monitor.status.sequence++
 	status := monitor.status
 	monitor.mu.Unlock()
 	monitor.report(status)
@@ -358,11 +362,16 @@ func formatAlertSourceStatus(source string, status alertSourceStatus) string {
 
 func newAlertTextStatusReporter(writer io.Writer, source string) func(alertSourceStatus) {
 	var mu sync.Mutex
+	var applied uint64
 	lastKey := ""
 	return func(status alertSourceStatus) {
 		key := fmt.Sprintf("%t|%s|%s", status.Following, status.Notice, status.TerminalError)
 		mu.Lock()
 		defer mu.Unlock()
+		if status.sequence < applied {
+			return
+		}
+		applied = status.sequence
 		if key == lastKey {
 			return
 		}

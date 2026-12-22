@@ -10,6 +10,11 @@ import (
 func interruptedAttempt(t *testing.T) (*testLedger, PublisherLease, InterruptedAttempt, PublisherLease) {
 	t.Helper()
 	l, owner := leaseFixture()
+	return interruptTransfer(t, l, owner)
+}
+
+func interruptTransfer(t *testing.T, l *testLedger, owner PublisherLease) (*testLedger, PublisherLease, InterruptedAttempt, PublisherLease) {
+	t.Helper()
 	l.failWrite = 2
 	var record InterruptedAttempt
 	outcome, err := AcquireOnce(t.Context(), l, owner, fixedClock, func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
@@ -26,6 +31,96 @@ func interruptedAttempt(t *testing.T) (*testLedger, PublisherLease, InterruptedA
 	next.Epoch++
 	next.PublisherSHA256 = reviewRef("replacement").SHA256
 	return l, owner, record, next
+}
+
+func TestFeedAcquireRecoveryBindsReservedCache(t *testing.T) {
+	for name, edit := range map[string]func(*FeedCache){
+		"missing":     func(c *FeedCache) { *c = FeedCache{} },
+		"lost bytes":  func(c *FeedCache) { c.Bytes = nil },
+		"corrupt":     func(c *FeedCache) { c.Bytes[0] ^= 1 },
+		"proof":       func(c *FeedCache) { c.Proof.SHA256 = fingerprint([]byte("other")) },
+		"observation": func(c *FeedCache) { c.Proof.ObservedAt++ },
+		"expiry":      func(c *FeedCache) { c.Proof.ExpiresAt++ },
+		"tag":         func(c *FeedCache) { c.ETag = `"another"` },
+		"date":        func(c *FeedCache) { c.LastModified = acquisitionDate(acquisitionNow - 1) },
+		"restored": func(c *FeedCache) {
+			c.Bytes = []byte("prior generation")
+			c.Proof.SHA256 = fingerprint(c.Bytes)
+			c.Proof.ObservedAt--
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, _, record, next := interruptedAttempt(t)
+			original := l.caches[next.Source]
+			changed := original.clone()
+			edit(&changed)
+			// A new fetch could be planned from this state.
+			// It cannot stand in for the cache that was actually reserved.
+			acquisitionPlan(t, Acquisition{Gate: l.checkpoint.Gate, Cache: changed}, next.Source, acquisitionNow)
+			l.caches[next.Source] = changed.clone()
+			writes := l.writes
+			if err := RecoverInterruptedAcquisition(t.Context(), l, record, next, fixedClock); !errors.Is(err, ErrUnavailable) ||
+				l.writes != writes || l.checkpoint != record.Reservation || !changed.same(l.caches[next.Source]) {
+				t.Fatal("changed cache released the pending transfer")
+			}
+			l.caches[next.Source] = original.clone()
+			if err := RecoverInterruptedAcquisition(t.Context(), l, record, next, fixedClock); err != nil ||
+				!l.checkpoint.quiescent() || !original.same(l.caches[next.Source]) || l.checkpoint.Gate.RetryAt != acquisitionNow+120 {
+				t.Fatal("exact cache failed recovery or lost backoff", err)
+			}
+		})
+	}
+}
+
+func TestFeedAcquireRecoveryBindsUnconditionalRequest(t *testing.T) {
+	for _, name := range []string{"initial", "lost", "damaged", "expired"} {
+		t.Run(name, func(t *testing.T) {
+			l, owner := leaseFixture()
+			c := l.caches[owner.Source].clone()
+			switch name {
+			case "initial":
+				c = FeedCache{}
+			case "lost":
+				c.Bytes = nil
+			case "damaged":
+				c.Bytes[0] ^= 1
+			case "expired":
+				c.Proof.ExpiresAt = acquisitionNow
+			}
+			l.caches[owner.Source] = c.clone()
+			_, _, record, next := interruptTransfer(t, l, owner)
+			if err := RecoverInterruptedAcquisition(t.Context(), l, record, next, fixedClock); err != nil ||
+				!l.checkpoint.quiescent() || !c.same(l.caches[owner.Source]) {
+				t.Fatal("recovery changed the reserved cache", err)
+			}
+			state := Acquisition{Gate: l.checkpoint.Gate, Cache: l.caches[owner.Source]}
+			if acquisitionPlan(t, state, next.Source, acquisitionNow+120).Conditions() != (Conditions{}) {
+				t.Fatal("recovery made unverified cache eligible for conditional reuse")
+			}
+		})
+	}
+}
+
+func TestFeedAcquireRejectsIncompleteReservation(t *testing.T) {
+	l, owner, record, next := interruptedAttempt(t)
+	l.checkpoint.ReservedCacheSHA256 = OriginCheckpoint{}.ReservedCacheSHA256
+	record.Reservation = l.checkpoint
+	if !errors.Is(RecoverInterruptedAcquisition(t.Context(), l, record, next, fixedClock), ErrUnavailable) {
+		t.Fatal("missing cache binding accepted")
+	}
+	l.checkpoint.clearReservation()
+	l.checkpoint.ReservedCacheSHA256[0] = 1
+	writes := l.writes
+	if !errors.Is(HandoffPublisher(t.Context(), l, l.checkpoint, next, fixedClock), ErrUnavailable) {
+		t.Fatal("partial reservation permitted handoff")
+	}
+	_, err := AcquireOnce(t.Context(), l, owner, fixedClock, func(context.Context, FeedSource, Conditions) (FetchResponse, VerifiedFeed) {
+		t.Fatal("partial reservation permitted transport")
+		return FetchResponse{}, VerifiedFeed{}
+	})
+	if !errors.Is(err, ErrUnavailable) || writes != l.writes {
+		t.Fatal("partial reservation allowed a new attempt")
+	}
 }
 
 func TestFeedAcquireRecoverInterruptedHandoff(t *testing.T) {

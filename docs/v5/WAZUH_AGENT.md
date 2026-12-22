@@ -137,17 +137,27 @@ An apparently successful package exit can still leave an unresolved
 operation. Cancellation after dispatch may still leave a completed native
 transaction. After native success the installer allows up to 30 seconds for
 independent verification and recording even if cancellation was requested.
-During the same invocation, the final package inspection must also see
-the same configuration file metadata as the first registered observation.
-The comparison covers device, inode, owner, group, permissions, link count,
-size and modification and status change times. Access time can change on a
-read. The installer uses a metadata descriptor without reading configuration
-contents. It keeps these identifiers out of the v1 outcome.
+During the same invocation, the final package inspection must see the
+same configuration file and parent directories as the first registered
+observation. This applies to an existing agent and to a new installation.
+Each inspection opens metadata descriptors for `/var/ossec`, its `etc`
+directory and `ossec.conf` without following symbolic links. It rechecks
+the names while all three descriptors are held. No configuration contents
+are read. These identifiers stay out of the v1 outcome.
 
-A changed file blocks confirmation even if the package version still
-matches. If this happens after installation, preserve both records for
-review. The command does not retry the package action. Two observations
-cannot establish uninterrupted custody or authenticate file contents.
+The comparison covers device, inode, owner, group and permissions for
+all three entries. For the file it also checks link count, size and
+modification and status change times. Reading a file or adding unrelated
+directory entries can leave the observation valid. Replacing the outer
+directory can block confirmation even when the file and its immediate
+parent stay together. If this happens after installation, preserve both
+records for review. The command does not retry the package action.
+
+The [directory checks](../../src/core/syswarden-cli/pkg/wazuhagent/config_path_linux_amd64_test.go)
+use a temporary filesystem tree and simulated package actions. They do
+not demonstrate separate service identities or permissions on an installed
+system. Two observations cannot establish uninterrupted custody or
+authenticate configuration contents.
 
 Inspect the records and package state before taking further action.
 
@@ -201,5 +211,5 @@ live manager. No row below grants release IVV acceptance.
 | #235 | Preserve earlier integration choices without granting installation. | Rehearse upgrades and recovery with existing agents. |
 | #236 | Exercise the exact candidate against DEB and RPM packages. | Complete native IVV and protected release acceptance. |
 | #267 | Distinguish vendor package staging from SYSwarden delivery. | Align public guidance with verified published assets. |
-| #337 | Refuse linked archives, ambiguous state and lock contention. | Extend unprivileged tampering and restart trials. |
+| #337 | Refuse linked paths and changed configuration directories, ambiguous state and lock contention. | Extend unprivileged tampering and restart trials. |
 | #541 | Add explicit TOML selection, preview and first install. | Verify enrollment, connectivity, both inputs and separate uninstall, remove and purge after reload and reboot. |

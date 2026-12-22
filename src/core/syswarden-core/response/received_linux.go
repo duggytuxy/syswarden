@@ -29,11 +29,15 @@ func (v OfflineReview) VerifyReceived(directory, incoming *os.File, now int64) (
 	if err != nil || report.Complete {
 		return capsule.Report{}, ErrProjection
 	}
-	again, last, ok := readReceived(incoming)
-	if !ok || first != last || !bytes.Equal(raw, again) {
+	if !sameReceived(incoming, raw, first) {
 		return capsule.Report{}, ErrProjection
 	}
 	return report, nil
+}
+
+func sameReceived(file *os.File, raw []byte, first unix.Stat_t) bool {
+	again, last, ok := readReceived(file)
+	return ok && first == last && bytes.Equal(raw, again)
 }
 
 // Read at offset zero without consuming the caller's cursor. A size check

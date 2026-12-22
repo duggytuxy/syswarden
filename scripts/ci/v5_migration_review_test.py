@@ -403,6 +403,43 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
         self.reject(baseline_sha256="b" * 64)
         self.reject(revoked_key_sha256=(self.inputs["trusted_key_sha256"],))
 
+    def test_continuity_requires_independent_ssh_selection_and_policy_together(self):
+        pin = digest(b"synthetic administrator policy with hybrid defaults")
+        self.reject(ssh_expectation=("disabled", pin))
+        self.prepare_continuity(declared=True)
+        self.assertEqual(self.compare(ssh_expectation=("disabled", pin)), self.compare())
+        for invalid in (("undeclared", pin), ("disabled", digest(b"other")), ("disabled", "bad"),
+                        ("enabled", pin), ("disabled",), ("disabled", pin, pin), (), False, (False, pin)):
+            with self.subTest(value=invalid):
+                self.reject(ssh_expectation=invalid)
+
+    def test_continuity_cli_keeps_ssh_expectation_private(self):
+        self.prepare_continuity()
+        pin = digest(b"synthetic administrator policy with hybrid defaults")
+        args = ["migration", "--first"]
+        for key, value in self.inputs.items():
+            if key != "first":
+                args.extend(["--" + key.replace("_", "-"), str(value)])
+        option = ["--ssh-expectation", "undeclared", pin]
+        for extra, code in ((option, 0), (["--ssh-expectation", "disabled", pin], 1),
+                            (option + option, 2), (option[:-1], 2)):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", args + extra), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                if code == 2:
+                    with self.assertRaises(SystemExit) as refused:
+                        migration.main()
+                    self.assertEqual(refused.exception.code, 2)
+                else:
+                    self.assertEqual(migration.main(), code)
+            self.assertNotIn(pin, out.getvalue() + err.getvalue())
+            if code:
+                self.assertEqual(out.getvalue(), "")
+            else:
+                report = json.loads(out.getvalue())
+                self.assertEqual(report["access_records_compared"], 9)
+                self.assertIs(report["ssh_policy_change_authorized"], False)
+                self.assertIs(report["ssh_negotiations_verified"], False)
+
     def test_continuity_rejects_resigned_drift_and_replay(self):
         self.prepare_continuity(declared=True)
         self.assertEqual(self.compare()["reviewed_approvals"], 2)
