@@ -324,3 +324,39 @@ func TestTopologyTransitionLimitAndClockInvalidation(t *testing.T) {
 		}
 	})
 }
+
+func TestTopologyRequiresCoherentWallClock(t *testing.T) {
+	read := func(context.Context) (firewall.FirewallStructure, error) {
+		return firewall.FirewallStructure{Generation: 1, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
+	}
+	if got := observeTopology(t.Context(), read, nil); got != (topologyReceipt{}) {
+		t.Fatal("missing clock supplied a receipt")
+	}
+	var buf bytes.Buffer
+	writeFirewallAudit(t.Context(), &buf, read, nil)
+	if strings.Count(buf.String(), "unknown") != 2 || strings.Contains(buf.String(), "TOPOLOGY ") {
+		t.Fatal("missing clock produced a receipt or obscured a gap", buf.String())
+	}
+	start := time.Unix(12345, 600)
+	for _, test := range []struct {
+		start, end time.Time
+		want       string
+	}{
+		{start, start.Add(-time.Nanosecond), "unknown"},
+		{start, start.Add(topologyTimeout), "unknown"},
+		{start, start.Add(topologyTimeout - time.Nanosecond), "matched"},
+		{time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), "unknown"},
+	} {
+		n := 0
+		got := observeTopology(t.Context(), read, func() time.Time {
+			n++
+			if n == 1 {
+				return test.start
+			}
+			return test.end
+		})
+		if state := got.status(test.start); state != test.want || got.forwardStatus(state) != test.want {
+			t.Fatalf("inconsistent local or forward result for %v: %+v", test, got)
+		}
+	}
+}

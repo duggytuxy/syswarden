@@ -2349,6 +2349,9 @@ func reattestLinuxWrapperPlan(plan *linuxWrapperReconciliationPlan) error {
 					currentZone.name,
 				)
 			}
+			if !slices.Equal(currentZone.sources, plan.firewalldPortZone.sources) {
+				return fmt.Errorf("source bindings in firewalld port zone %q changed after preflight", currentZone.name)
+			}
 			if !slices.Equal(currentZone.interfaces, plan.firewalldPortZone.interfaces) {
 				return fmt.Errorf("interface bindings in firewalld port zone %q changed after preflight", currentZone.name)
 			}
@@ -2567,6 +2570,10 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 		plan.expectedState = pendingOwned
 	}
 
+	// Only runtime changes actually performed and verified by this
+	// transaction may change the source list for the final inspection.
+	finalPlan := *plan
+	finalPlan.firewalldPortZone.sources = slices.Clone(plan.firewalldPortZone.sources)
 	var errs []error
 	for key, rule := range previous {
 		if _, deferred := deferredOwned[key]; deferred {
@@ -2585,9 +2592,13 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 			path = cleanupPaths[rule.backend]
 		}
 		for _, permanent := range linuxWrapperRuleScopes(rule) {
-			if _, removeErr := removeLinuxWrapperRule(rule, path, permanent); removeErr != nil {
+			removed, removeErr := removeLinuxWrapperRule(rule, path, permanent)
+			if removeErr != nil {
 				errs = append(errs, removeErr)
 				break
+			}
+			if removed && !permanent {
+				finalPlan.firewalldPortZone.observeSourceChange(rule, false)
 			}
 		}
 	}
@@ -2600,6 +2611,9 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 			if ensureErr != nil {
 				errs = append(errs, ensureErr)
 				break
+			}
+			if added && !permanent {
+				finalPlan.firewalldPortZone.observeSourceChange(rule, true)
 			}
 			if _, mustAdd := mustAddEveryScope[key]; mustAdd && !added {
 				errs = append(errs, fmt.Errorf(
@@ -2645,7 +2659,7 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	if err := reattestLinuxWrapperPlan(plan); err != nil {
+	if err := reattestLinuxWrapperPlan(&finalPlan); err != nil {
 		return fmt.Errorf("reinspect compatibility wrappers after reconciliation: %w", err)
 	}
 	if !sameLinuxWrapperRules(pendingOwned, finalOwned) {

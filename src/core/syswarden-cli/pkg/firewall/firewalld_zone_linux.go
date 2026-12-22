@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -30,11 +31,12 @@ func parseFirewalldPortInterfaces(value string) ([]string, error) {
 }
 
 // A firewalld port permission applies to every interface in the selected
-// zone. Pin its complete membership for this transaction, even when only
+// zone and to sources bound to it. Pin both lists for this transaction, even when only
 // one interface was needed to select the zone.
 type firewalldZoneBinding struct {
 	name       string
 	interfaces []string
+	sources    []string
 }
 
 // resolveFirewalldPortZone selects a zone only from explicit API interface
@@ -47,6 +49,8 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 	}
 	interfaceZones := make(map[string][]string)
 	interfaceBindings := make(map[string]string)
+	sourceZones := make(map[string][]string)
+	headers := make(map[string]bool)
 	currentZone := ""
 	for lineNumber, line := range strings.Split(string(output), "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -58,7 +62,12 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 				return firewalldZoneBinding{}, fmt.Errorf("active firewalld zone detail at line %d has no zone header", lineNumber+1)
 			}
 			fields := strings.Fields(trimmed)
-			if len(fields) > 1 && fields[0] == "interfaces:" {
+			switch fields[0] {
+			case "sources:":
+				// Compare firewalld's opaque tokens, including ipset references.
+				// None are used as command arguments or to choose a zone.
+				sourceZones[currentZone] = append(sourceZones[currentZone], fields[1:]...)
+			case "interfaces:":
 				for _, name := range fields[1:] {
 					canonical, err := canonicalInterfaceName(name)
 					if err != nil {
@@ -70,6 +79,8 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 					interfaceBindings[canonical] = currentZone
 					interfaceZones[currentZone] = append(interfaceZones[currentZone], canonical)
 				}
+			default:
+				return firewalldZoneBinding{}, fmt.Errorf("unrecognized active firewalld zone detail at line %d", lineNumber+1)
 			}
 			continue
 		}
@@ -87,11 +98,17 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 			return firewalldZoneBinding{}, fmt.Errorf("active firewalld zone line %d: %w", lineNumber+1, err)
 		}
 		currentZone = fields[0]
+		if headers[currentZone] {
+			return firewalldZoneBinding{}, fmt.Errorf("duplicate active firewalld zone at line %d", lineNumber+1)
+		}
+		headers[currentZone] = true
 	}
 	binding := func(zone string) firewalldZoneBinding {
 		names := interfaceZones[zone]
 		sort.Strings(names)
-		return firewalldZoneBinding{name: zone, interfaces: names}
+		sources := sourceZones[zone]
+		sort.Strings(sources)
+		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources}
 	}
 	if len(selectedInterfaces) > 0 {
 		selectedZones := make(map[string]struct{})
@@ -128,4 +145,16 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 		return binding(zone), nil
 	}
 	return firewalldZoneBinding{}, fmt.Errorf("firewalld active zone resolution failed")
+}
+
+func (z *firewalldZoneBinding) observeSourceChange(rule linuxWrapperRule, added bool) {
+	if rule.backend != "firewalld" || rule.kind != "source" || rule.zone != z.name {
+		return
+	}
+	index, found := slices.BinarySearch(z.sources, rule.value)
+	if added && !found {
+		z.sources = slices.Insert(z.sources, index, rule.value)
+	} else if !added && found {
+		z.sources = slices.Delete(z.sources, index, index+1)
+	}
 }

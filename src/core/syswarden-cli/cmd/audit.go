@@ -32,7 +32,10 @@ func init() { rootCmd.AddCommand(auditCmd) }
 // operator lines. Forwarding has an independent result within that read.
 func writeFirewallAudit(ctx context.Context, w io.Writer, read topologyProbe, clock func() time.Time) {
 	sample := observeTopology(ctx, read, clock)
-	now := clock()
+	var now time.Time
+	if clock != nil {
+		now = clock()
+	}
 	writeTopologyAudit(w, sample, now)
 	fmt.Fprintln(w, "NFT FORWARD (docker_protect):", sample.forwardStatus(sample.status(now)))
 	fmt.Fprintln(w, "Forwarding structure only. Container reachability and packet outcomes remain unverified.")

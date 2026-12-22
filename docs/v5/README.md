@@ -485,3 +485,6 @@ separately exercises `syswarden uninstall` without native package registration.
 It requires preserved independent protection, exact private recovery inventory
 and a real OpenRC restart. It does not replace native remove/purge or fresh
 installation qualification.
+
+The [evidence continuity guide](EVIDENCE_CONTINUITY.md) links the development
+checks for filtered alerts, signed history, response and operator handoffs.

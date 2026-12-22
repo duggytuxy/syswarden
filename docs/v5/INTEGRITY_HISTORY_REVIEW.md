@@ -17,6 +17,21 @@ monitor. The journal contains three consecutive file comparisons.
 | 10 | Match | One overflow, one invalidation, one scan-only signal, one incomplete scan and one stale signal |
 | 11 | One content change | None recorded |
 
+A canceled reconciliation at sequence 12 contributes a second incomplete
+scan to the whole window. The ordinary history leaves the two outer
+intervals undisclosed. To distinguish an unobserved tail from a reported
+gap, obtain independent permission to set `AllowEdges` on every resolution.
+A change in either direction invalidates the entire operation.
+
+With that permission, `Edges.Before` counts signals strictly before the first
+selection and `Edges.After` counts those strictly after the last selection.
+For 4, 10 and 11, one stale signal precedes the selection and one incomplete
+scan follows it. For 10 and 11, all five signals formerly between 4 and 10
+move into the leading count. Other comparisons may exist outside the
+selection. These totals do not disclose their contents. An absent `Edges`
+value means the counts were withheld. An empty count only describes what
+this authenticated window recorded.
+
 The first two matches cannot establish what the file contained during
 the interruption. The absence of a signal between 10 and 11 cannot prove
 continuous coverage either. Each review retains the same whole-window

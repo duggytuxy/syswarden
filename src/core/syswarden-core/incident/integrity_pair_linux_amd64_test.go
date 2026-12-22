@@ -23,7 +23,7 @@ func checkIntegrityPair(t *testing.T, examples [2]proofExample) {
 	calls := 0
 	pair, err := CompareIntegrityPoints(points, func() (IntegrityPairGrant, error) { calls++; return grant, nil })
 	if err != nil || calls < 3 || pair.Until != now.Unix()+9 || pair.Earlier.Sequence != 10 || pair.Later.Sequence != 11 ||
-		pair.Earlier.Changed != 0 || pair.Later.Content != 1 || pair.Earlier.Incomplete != 1 || pair.Later.Overflow != 1 {
+		pair.Earlier.Changed != 0 || pair.Later.Content != 1 || pair.Earlier.Incomplete != 2 || pair.Later.Overflow != 1 {
 		t.Fatal("wrong signed comparison", err)
 	}
 	for _, v := range []any{pair, grant, points[0]} {

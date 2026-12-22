@@ -183,3 +183,55 @@ func TestBufferConcurrentAccess(t *testing.T) {
 		t.Fatalf("inconsistent final accounting %+v", st)
 	}
 }
+
+func TestDrainWithStatusPreservesIndependentLoss(t *testing.T) {
+	for _, b := range []*Buffer{nil, {}} {
+		if batch, status := b.DrainWithStatus(); batch != nil || status != b.Status() || !status.Closed {
+			t.Fatal("invalid buffer reported a live batch")
+		}
+	}
+	b := NewBuffer()
+	for i := uint64(2); i <= BufferCapacity+2; i++ {
+		b.Offer(Sample{i, File})
+	}
+	b.ReportLoss(1)
+	batch, status := b.DrainWithStatus()
+	if len(batch) != DrainLimit || status != b.Status() || status.Pending != BufferCapacity-DrainLimit ||
+		status.Consumed != DrainLimit || status.DroppedFull != 1 || status.SequenceGaps != 1 ||
+		status.ProducerDrops != 1 || !status.Degraded {
+		t.Fatalf("batch and loss counters disagree: %+v", status)
+	}
+	b.Close()
+	if rest, final := b.DrainWithStatus(); rest != nil || !final.Closed || final != b.Status() ||
+		final.DiscardedOnClose != status.Pending || status.Closed || batch[0].Sequence != 2 {
+		t.Fatal("close changed an earlier batch or lost discard evidence")
+	}
+}
+
+func TestDrainWithStatusConcurrentReaders(t *testing.T) {
+	b := NewBuffer()
+	for seq := uint64(1); seq <= BufferCapacity; seq++ {
+		b.Offer(Sample{seq, Authentication})
+	}
+	ready := make(chan struct{})
+	done := make(chan uint64, BufferCapacity/DrainLimit)
+	for range BufferCapacity / DrainLimit {
+		go func() {
+			<-ready
+			batch, st := b.DrainWithStatus()
+			if len(batch) != DrainLimit || batch[DrainLimit-1].Sequence != st.Consumed ||
+				st.Pending+st.Consumed != BufferCapacity || st.Degraded {
+				t.Errorf("inconsistent read %+v", st)
+			}
+			done <- st.Consumed
+		}()
+	}
+	close(ready)
+	seen := map[uint64]bool{}
+	for range BufferCapacity / DrainLimit {
+		seen[<-done] = true
+	}
+	if len(seen) != BufferCapacity/DrainLimit || b.Status().Pending != 0 {
+		t.Fatal("readers shared a consumption snapshot")
+	}
+}

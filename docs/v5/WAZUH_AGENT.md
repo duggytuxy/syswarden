@@ -98,12 +98,24 @@ The last command without an approval inspects local state and prints the
 package, source, digest, effects and expiry for an absent agent. Before
 printing an approval token it repeats the host, policy, prerequisite,
 staging and expiry checks and looks for concurrent recovery records.
-Review the plan privately. A matching installed agent with a configuration
-file produces an observation only. An unresolved record blocks another attempt. The approval
-binds the effective policy, host configuration identity, inactive state,
-platform and archive to the current ten-minute UTC interval. If anything
-changes or the interval ends, review again. Set `REVIEWED_SHA256` manually
-to the **plan** digest from that review.
+Review the plan privately. The approval binds the effective policy, host
+configuration identity, inactive state, platform and archive to the current
+ten-minute UTC interval. Set `REVIEWED_SHA256` manually to the **plan** digest
+from that review.
+
+The installer and native guard reject backward steps they observe on the
+wall clock before dispatch, even within one interval. Each command checks
+its own samples. It cannot detect a clock change between commands or one
+that disappears between samples. If the clock changes, the interval ends
+or the plan changes, check time synchronization and review again. If a
+request already exists, follow the recovery steps below before any retry.
+
+A matching installed agent with a configuration file produces an observation
+only. Before reporting it, the command repeats the package and policy checks
+and verifies that the private directory is still absent or still the same
+directory. A completed request and result must remain identical through
+these checks. Cancellation, newly appearing records or unresolved records
+prevent confirmation. Existing installations require no staging directory.
 
 ```sh
 sudo syswarden config install-wazuh-agent --approve-plan "${REVIEWED_SHA256:?}"
@@ -122,7 +134,12 @@ that a remote identity directory has no conflicting account.
 ## Inspect the outcome
 
 An apparently successful package exit can still leave an unresolved
-operation. The installer holds each new record open and checks its contents
+operation. Cancellation after dispatch may still leave a completed native
+transaction. After native success the installer allows up to 30 seconds for
+independent verification and recording even if cancellation was requested.
+Inspect the records and package state before taking further action.
+
+The installer holds each new record open and checks its contents
 and file identity. Replacing the request with an identical copy can stop
 dispatch. The installer rereads the request before writing the result and
 checks the directory and both records after its final policy check.

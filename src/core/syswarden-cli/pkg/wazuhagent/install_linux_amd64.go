@@ -73,6 +73,12 @@ func makeReview(scope Scope, host Host, now time.Time) (review, error) {
 	return review{"syswarden.wazuh-agent-install.v1", scope, host.Platform, host.Family, "wazuh-agent", nativeVersion, a, now.Truncate(10 * time.Minute).Add(10 * time.Minute).Unix()}, nil
 }
 
+// UTC strips Go's process-local monotonic reading. Compare wall times at
+// full precision because a backward step can leave the plan digest unchanged.
+func (r review) currentSince(previous, now time.Time) bool {
+	return !now.UTC().Before(previous.UTC()) && now.Unix() < r.ValidUntil
+}
+
 // These records belong to the administrator's private recovery folder. They
 // survive package removal and never authorize another operation or a rollback.
 func retain(dir *os.File, name string, raw []byte) (*recoveryRecord, error) {
@@ -125,12 +131,72 @@ func Install(ctx context.Context, w io.Writer, scope Scope, approval string, gua
 	return (installer{InspectHost, guard, openStage, snapshot, checkPristine, runNative, time.Now}).execute(ctx, w, scope, approval)
 }
 
+// Only an independently installed agent may be observed without a stage.
+// In that case the stage must remain absent through the second inspection.
+func (i installer) checkStage(dir *os.File) error {
+	active, err := i.stage()
+	if err != nil {
+		if dir == nil && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if dir == nil {
+		_ = active.Close()
+		return errStale
+	}
+	a, e1 := dir.Stat()
+	b, e2 := active.Stat()
+	closeErr := active.Close()
+	if e1 != nil || e2 != nil || closeErr != nil || !os.SameFile(a, b) {
+		return errStale
+	}
+	return nil
+}
+
+func (i installer) recheckHost(ctx context.Context, before Host, dir *os.File) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := i.guard(ctx); err != nil {
+		return err
+	}
+	if err := i.checkStage(dir); err != nil {
+		return err
+	}
+	live, err := i.inspect(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || live != before {
+		return errStale
+	}
+	if before.Version == "" {
+		if err := i.pristine(live.Family); err != nil {
+			return err
+		}
+	}
+	if err := i.guard(ctx); err != nil {
+		return err
+	}
+	if err := i.checkStage(dir); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approval string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := i.guard(ctx); err != nil {
 		return err
 	}
 	before, err := i.inspect(ctx)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if before.Version != "" {
@@ -143,10 +209,13 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		dir, err := i.stage()
 		if err == nil {
 			defer func() { _ = dir.Close() }()
-			if err := verifyRecords(dir, before, scope); err != nil {
-				return err
-			}
 		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := verifyRecords(dir, before, scope, func() error { return i.recheckHost(ctx, before, dir) }); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(w, "Wazuh agent 5.0.0-1 is already registered locally. Ownership, service health, enrollment and log delivery remain unverified. No change applied.")
@@ -155,7 +224,8 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	if err := i.pristine(before.Family); err != nil {
 		return err
 	}
-	plan, err := makeReview(scope, before, i.now())
+	previous := i.now()
+	plan, err := makeReview(scope, before, previous)
 	if err != nil {
 		return err
 	}
@@ -185,47 +255,20 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	if approval != "" && approval != digest {
 		return errStale
 	}
-	checkStage := func() error {
-		active, err := i.stage()
-		if err != nil {
-			return err
-		}
-		a, e1 := dir.Stat()
-		b, e2 := active.Stat()
-		closeErr := active.Close()
-		if e1 != nil || e2 != nil || closeErr != nil || !os.SameFile(a, b) {
+	checkReview := func() error {
+		now := i.now()
+		current, err := makeReview(scope, before, now)
+		if err != nil || current != plan || !plan.currentSince(previous, now) {
 			return errStale
 		}
-		return nil
+		previous = now
+		return ctx.Err()
 	}
 	check := func() error {
-		if err := ctx.Err(); err != nil {
+		if err := i.recheckHost(ctx, before, dir); err != nil {
 			return err
 		}
-		if err := i.guard(ctx); err != nil {
-			return err
-		}
-		if err := checkStage(); err != nil {
-			return err
-		}
-		live, err := i.inspect(ctx)
-		if err != nil || live != before {
-			return errStale
-		}
-		if err := i.pristine(live.Family); err != nil {
-			return err
-		}
-		if err := i.guard(ctx); err != nil {
-			return err
-		}
-		if err := checkStage(); err != nil {
-			return err
-		}
-		current, err := makeReview(scope, live, i.now())
-		if err != nil || current != plan {
-			return errStale
-		}
-		return ctx.Err()
+		return checkReview()
 	}
 	if err := check(); err != nil {
 		return err
@@ -261,11 +304,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		if !dispatchStageCurrent(dir, intent, raw, i.stage) {
 			return errPending
 		}
-		now, err := makeReview(scope, before, i.now())
-		if err != nil || now != plan || ctx.Err() != nil {
-			return errStale
-		}
-		return nil
+		return checkReview()
 	}
 	if err := confirm(); err != nil {
 		return errors.Join(errPending, err)
@@ -282,7 +321,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	expected := before
 	expected.Version = nativeVersion
 	expected.ConfigPresent = true
-	if err != nil || after != expected || final.Err() != nil || i.guard(final) != nil || checkStage() != nil {
+	if err != nil || after != expected || final.Err() != nil || i.guard(final) != nil || i.checkStage(dir) != nil {
 		return errPending
 	}
 	// A successful native exit cannot complete a different request. Do not
@@ -300,7 +339,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	}
 	defer func() { _ = observed.file.Close() }()
 	// Recheck the stage and both records after the last external callback.
-	if i.guard(final) != nil || checkStage() != nil || final.Err() != nil {
+	if i.guard(final) != nil || i.checkStage(dir) != nil || final.Err() != nil {
 		return errPending
 	}
 	if !intent.matches(dir, raw) || !observed.matches(dir, result) || !intent.unchanged(dir) || final.Err() != nil {

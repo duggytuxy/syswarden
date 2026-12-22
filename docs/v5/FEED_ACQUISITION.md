@@ -93,6 +93,20 @@ properties across machines.
 
 ## Evidence still needed
 
+### Change the publisher without resetting the origin
+
+First fence the previous publisher outside this component. Supply the
+independently authenticated, quiescent checkpoint and the new publisher
+lease to `HandoffPublisher`. The replacement must have a different identity
+and the immediately following epoch in the same scope. The ledger advances
+one revision and retains the cache, cooldown and any suspension. No
+request is made. A pending attempt requires reconciliation before handoff.
+
+After a refused or interrupted write, read back authoritative state before
+retrying. A lost acknowledgement can leave the successor committed. An old
+checkpoint cannot repeat the transfer. The in-memory test ledger models
+atomic updates only. It cannot provide durable storage or external fencing.
+
 Run the Linux AMD64 examples from the workspace root.
 
 ```sh
@@ -102,7 +116,7 @@ GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^TestFeedAcqui' \
 
 The [coordinator tests](../../src/core/syswarden-core/internal/feedreview/coordinator_linux_amd64_test.go)
 race 16 callers on the same initial revision. A loopback HTTP server counts
-two real requests across a 429, competing sources, simulated replacement
+two real requests across a 429, competing sources, an atomic test-ledger handoff
 and a retry at the exact 120-second deadline. An in-memory test ledger
 models interrupted writes and a missing acknowledgement. A live publisher
 still requires authenticated durable checkpoints, cross-process fencing,

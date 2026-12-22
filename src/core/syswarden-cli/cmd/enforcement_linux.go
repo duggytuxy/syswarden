@@ -48,6 +48,9 @@ func unknownTopology(started time.Time) topologyReceipt {
 func observeTopology(parent context.Context, read topologyProbe, now func() time.Time) topologyReceipt {
 	// Charge acquisition time to the freshness budget. A failed refresh
 	// immediately replaces previous matches with an explicit unknown.
+	if now == nil {
+		return topologyReceipt{}
+	}
 	started := now()
 	r := unknownTopology(started)
 	if r.CapturedUnixMS == 0 || read == nil || parent == nil || parent.Err() != nil {
@@ -66,7 +69,7 @@ func observeTopology(parent context.Context, read topologyProbe, now func() time
 	end := now()
 	if err != nil || sample.Generation == 0 || !topologyLayer(sample.Input) || !topologyLayer(sample.Ingress) ||
 		(sample.Input == "missing" && sample.Forward != "missing") ||
-		expired() || end.UnixMilli() < r.CapturedUnixMS || end.Sub(started) >= topologyTimeout {
+		expired() || !withinProbeBudget(started, end) {
 		return r
 	}
 	r.Generation, r.Input, r.Ingress = sample.Generation, sample.Input, sample.Ingress
@@ -74,6 +77,15 @@ func observeTopology(parent context.Context, read topologyProbe, now func() time
 		r.forward = sample.Forward
 	}
 	return r
+}
+
+// A monotonic reading can stay in budget over a wall-clock correction or
+// suspend. The exported receipts use wall time, so require both intervals.
+func withinProbeBudget(start, end time.Time) bool {
+	elapsed := end.Sub(start)
+	wall := end.UTC().Sub(start.UTC())
+	return end.UTC().Year() <= 9999 && wall >= 0 && wall < topologyTimeout &&
+		elapsed >= 0 && elapsed < topologyTimeout
 }
 
 func (r topologyReceipt) status(now time.Time) string {
@@ -336,7 +348,7 @@ func (p *topologyPanel) watch(ctx context.Context, queue *alertUIQueue, read top
 		start, checked := started, time.Now()
 		if checked.UnixMilli() < lastWall || r.CapturedUnixMS > checked.UnixMilli() {
 			r, start = topologyReceipt{}, time.Time{}
-		} else if checked.Sub(start) >= topologyTimeout {
+		} else if !withinProbeBudget(start, checked) {
 			r = unknownTopology(start)
 		}
 		lastWall = checked.UnixMilli()

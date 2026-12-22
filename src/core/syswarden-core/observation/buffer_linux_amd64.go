@@ -128,14 +128,24 @@ func (b *Buffer) ReportLoss(n uint64) {
 
 // Drain returns up to DrainLimit oldest samples in caller-owned storage.
 func (b *Buffer) Drain() []Sample {
-	s := b.lockOpen()
-	if s == nil {
-		return nil
+	batch, _ := b.DrainWithStatus()
+	return batch
+}
+
+// DrainWithStatus returns a private batch and the cumulative counters at the
+// same instant, including the consumption of that batch. A producer can
+// report loss immediately afterwards. Never infer a gap-free interval from
+// two independently timed calls to Drain and Status.
+func (b *Buffer) DrainWithStatus() ([]Sample, BufferStatus) {
+	if b == nil || b.state == nil {
+		return nil, BufferStatus{Closed: true, Degraded: true}
 	}
+	s := b.state
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := min(DrainLimit, s.status.Pending)
-	if n == 0 {
-		return nil
+	if s.status.Closed || n == 0 {
+		return nil, s.status.snapshot()
 	}
 	out := make([]Sample, n)
 	for i := range out {
@@ -145,7 +155,7 @@ func (b *Buffer) Drain() []Sample {
 	}
 	s.status.Pending -= n
 	s.status.add(&s.status.Consumed, n)
-	return out
+	return out, s.status.snapshot()
 }
 
 // Status returns a consistent snapshot, including after Close.
@@ -156,7 +166,10 @@ func (b *Buffer) Status() BufferStatus {
 	s := b.state
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.status
+	return s.status.snapshot()
+}
+
+func (st BufferStatus) snapshot() BufferStatus {
 	st.Degraded = st.Saturated || st.SequenceGaps != 0 || st.ProducerDrops != 0 ||
 		st.DroppedFull != 0 || st.Invalid != 0 || st.DiscardedOnClose != 0
 	return st

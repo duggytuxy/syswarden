@@ -19,6 +19,7 @@ const MaxIntegrityPoints = 4
 // IntegrityHistoryGrant authorizes the ordered selections and the intervals
 // between them. A collection of single-page grants is insufficient.
 type IntegrityHistoryGrant struct {
+	AllowEdges   bool                 `json:"-"`
 	AllowHistory bool                 `json:"-"`
 	Pages        []IntegrityPageGrant `json:"-"`
 }
@@ -33,13 +34,20 @@ func integritySignals(r v5.IntegrityReview) IntegritySignals {
 	return IntegritySignals{r.Stale, r.Overflow, r.Invalidated, r.ScanOnly, r.Incomplete}
 }
 
+// IntegrityWindowEdges describes signals in the same authenticated window
+// outside the selection. Counts can span other, unreviewed comparisons.
+type IntegrityWindowEdges struct {
+	Before, After IntegritySignals `json:"-"`
+}
+
 // IntegrityHistory is private. Between[i] counts only signals strictly
 // between Reviews[i] and Reviews[i+1]. The reviews still carry the full
 // window totals. No comparison attests to the contents of a gap.
 type IntegrityHistory struct {
-	Reviews []v5.IntegrityReview `json:"-"`
-	Between []IntegritySignals   `json:"-"`
-	Until   int64                `json:"-"`
+	Edges   *IntegrityWindowEdges `json:"-"` // nil without separate disclosure authority
+	Reviews []v5.IntegrityReview  `json:"-"`
+	Between []IntegritySignals    `json:"-"`
+	Until   int64                 `json:"-"`
 }
 
 // ReviewIntegrityHistory requires two to four consecutive native comparisons
@@ -83,12 +91,17 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 	}
 
 	var grants []IntegrityPageGrant
+	var allowEdges bool
 	var last time.Time
 	refresh := func() bool {
 		next, err := resolve()
 		if err != nil || !next.AllowHistory || len(next.Pages) != len(saved) || !reflect.DeepEqual(points, saved) {
 			return false
 		}
+		if grants != nil && next.AllowEdges != allowEdges {
+			return false
+		}
+		allowEdges = next.AllowEdges
 		now := next.Pages[0].Permit.Now.UTC()
 		if now.Before(last) {
 			return false
@@ -146,6 +159,14 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 				out.Between = append(out.Between, replay.between)
 			}
 			out.Until = min(out.Until, page.Until)
+		}
+		if consecutive && allowEdges {
+			if i == 0 {
+				out.Edges = &IntegrityWindowEdges{Before: replay.before}
+			}
+			if i == len(saved)-1 {
+				out.Edges.After = replay.after
+			}
 		}
 		out.Reviews = append(out.Reviews, page.Review)
 	}

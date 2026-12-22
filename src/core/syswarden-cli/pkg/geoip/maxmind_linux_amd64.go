@@ -266,3 +266,63 @@ func (p MaxMindCountryPreview) Revalidate(g MaxMindCountryGeneration, policy Max
 func (s MaxMindCountrySet) equal(other MaxMindCountrySet) bool {
 	return slices.Equal(s.Countries, other.Countries) && slices.Equal(s.IPv4, other.IPv4) && slices.Equal(s.IPv6, other.IPv6)
 }
+
+// MaxMindReview binds a saved candidate to independently retained inputs.
+// Hold these inputs immutable while comparing generations.
+type MaxMindReview struct {
+	Generation MaxMindCountryGeneration
+	Policy     MaxMindCountryPolicy
+	Preview    MaxMindCountryPreview
+	ReviewedAt int64
+}
+
+// PrefixChanges counts exact prefix entries. A split can change the counts
+// without changing address coverage.
+type PrefixChanges struct{ Added, Removed int }
+
+// MaxMindRefresh is an offline comparison with no activation authority.
+type MaxMindRefresh struct {
+	PreviousPolicy, NextPolicy                 [sha256.Size]byte
+	AllowIPv4, AllowIPv6, BlockIPv4, BlockIPv6 PrefixChanges
+}
+
+// CompareMaxMindRefresh compares a forward database refresh under unchanged
+// operator choices. A rollback or policy change needs separate review.
+func CompareMaxMindRefresh(previous, next MaxMindReview, now int64) (MaxMindRefresh, error) {
+	if next.ReviewedAt < previous.ReviewedAt || next.Generation.BuildEpoch <= previous.Generation.BuildEpoch ||
+		next.Generation.DatabaseSHA256 == previous.Generation.DatabaseSHA256 ||
+		previous.Policy.Edition != next.Policy.Edition || previous.Policy.MaxAgeSeconds != next.Policy.MaxAgeSeconds {
+		return MaxMindRefresh{}, errors.New("inconsistent MaxMind country refresh")
+	}
+	a, err := previous.Preview.Revalidate(previous.Generation, previous.Policy, previous.ReviewedAt, now)
+	if err != nil {
+		return MaxMindRefresh{}, err
+	}
+	b, err := next.Preview.Revalidate(next.Generation, next.Policy, next.ReviewedAt, now)
+	if err != nil {
+		return MaxMindRefresh{}, err
+	}
+	if !slices.Equal(a.Allow.Countries, b.Allow.Countries) || !slices.Equal(a.Block.Countries, b.Block.Countries) {
+		return MaxMindRefresh{}, errors.New("MaxMind country selection changed during refresh")
+	}
+	return MaxMindRefresh{
+		PreviousPolicy: a.PolicySHA256, NextPolicy: b.PolicySHA256,
+		AllowIPv4: prefixChanges(a.Allow.IPv4, b.Allow.IPv4), AllowIPv6: prefixChanges(a.Allow.IPv6, b.Allow.IPv6),
+		BlockIPv4: prefixChanges(a.Block.IPv4, b.Block.IPv4), BlockIPv6: prefixChanges(a.Block.IPv6, b.Block.IPv6),
+	}, nil
+}
+
+func prefixChanges(before, after []string) PrefixChanges {
+	// Both selections have already passed uniqueness and size checks.
+	old := make(map[string]struct{}, len(before))
+	for _, p := range before {
+		old[p] = struct{}{}
+	}
+	common := 0
+	for _, p := range after {
+		if _, ok := old[p]; ok {
+			common++
+		}
+	}
+	return PrefixChanges{Added: len(after) - common, Removed: len(before) - common}
+}

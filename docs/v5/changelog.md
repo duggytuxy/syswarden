@@ -4,6 +4,13 @@ This is an unreleased major-version work record. Implementation, native
 validation and final IVV acceptance remain in progress. It does not change
 the published stable version or grant migration or merge approval.
 
+- Added [filtered fleet review and evidence continuity](EVIDENCE_CONTINUITY.md).
+  Preserve file monitor gaps outside the selected comparisons, reject
+  reused response evidence and verify redacted exports offline.
+- Recheck firewalld source bindings and firewall observation clocks. Compare
+  country database generations before expiry, preserve feed cooldowns across
+  publisher handoff and recheck Wazuh installation state and time.
+
 - Added an authorized [severity breakdown](FLEET_ALERT_SUMMARY.md#investigate-uncertain-severity)
   and private [consecutive file history](INTEGRITY_HISTORY_REVIEW.md).
   Recheck evidence and signing inputs across authorization callbacks.

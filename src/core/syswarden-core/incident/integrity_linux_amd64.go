@@ -152,8 +152,9 @@ func readIntegrityPublication(directory *os.File, name string, access IntegrityA
 // preceding native comparison. Ordinary reviews retain whole-window totals.
 type integrityReplay struct {
 	v5.IntegrityReview
-	previous uint64
-	between  IntegritySignals
+	previous      uint64
+	between       IntegritySignals
+	before, after IntegritySignals
 }
 
 func (in Input) integrityFrame(event v5.IncidentRecordReference, selection string, evidence IntegrityEvidence) (*integrityReplay, error) {
@@ -181,7 +182,7 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 		return nil, ErrUnboundClaim
 	}
 	var replay integrityReplay
-	var interval v5.IntegrityReview
+	var interval, after v5.IntegrityReview
 	var selected *journalEntry
 	var cursor v5.JournalCursor
 	for i := range entries {
@@ -201,6 +202,7 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 		at := in.Segment.Context.Anchor.Cursor
 		at.NextSequence, at.PreviousSHA256 = seq, e.previousSHA256
 		if e.Ref == event {
+			replay.before = integritySignals(review)
 			selected, cursor = e, at
 			continue
 		}
@@ -209,7 +211,9 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 			return nil, ErrIntegrityRead
 		}
 		countSignal(&review, code)
-		if selected == nil {
+		if selected != nil {
+			countSignal(&after, code)
+		} else {
 			if e.Code.Value == "fim_match" || e.Code.Value == "fim_drift" {
 				replay.previous = seq
 				interval = v5.IntegrityReview{}
@@ -241,6 +245,7 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 			review.Metadata++
 		}
 	}
+	replay.after = integritySignals(after)
 	replay.IntegrityReview, replay.between = review, integritySignals(interval)
 	return &replay, nil
 }

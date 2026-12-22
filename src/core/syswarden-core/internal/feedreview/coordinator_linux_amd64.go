@@ -144,3 +144,57 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	}
 	return outcome, nil
 }
+
+// HandoffPublisher commits an independently approved replacement against
+// the exact quiescent origin checkpoint. The caller must fence the former
+// publisher and authenticate both the checkpoint and successor lease. Never
+// use this operation to clear a reservation, suspension or retry deadline.
+// An error after Swap requires reconciliation before another attempt.
+func HandoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected OriginCheckpoint, successor PublisherLease, clock func() int64) error {
+	source := successor.Source
+	if ctx == nil || ctx.Err() != nil || ledger == nil || clock == nil ||
+		expected.Pending != (FeedSource{}) || expected.Revision == 0 || expected.Revision > math.MaxUint64-3 ||
+		expected.Epoch == 0 || expected.Epoch == math.MaxUint64 || successor.Epoch != expected.Epoch+1 ||
+		!approvalPin(expected.PublisherSHA256) || expected.PublisherSHA256 == successor.PublisherSHA256 ||
+		!approvalPin(source.SourceSHA256) || !approvalPin(source.RepresentationSHA256) ||
+		!approvalPin(source.Scope.OriginSHA256) || !approvalPin(source.Scope.CredentialScopeSHA256) {
+		return ErrUnavailable
+	}
+	next := expected
+	next.Epoch, next.PublisherSHA256 = successor.Epoch, successor.PublisherSHA256
+	next.Revision++
+	start := clock()
+	if !successor.current(next, start) || expected.Gate.CheckedAt < 0 || expected.Gate.CheckedAt > start {
+		return ErrUnavailable
+	}
+	seen, cache, ok := ledger.Read(source)
+	if !ok || seen != expected || len(cache.Bytes) > v5.MaxFeedPartBytes {
+		return ErrUnavailable
+	}
+	snapshot := cache.clone()
+	at := clock()
+	if at < start || !successor.current(next, at) || ctx.Err() != nil || !cache.same(snapshot) {
+		return ErrUnavailable
+	}
+	// The gate may be cooling down or suspended. Validate the selected
+	// cache independently without making any transport request.
+	state := Acquisition{Gate: next.Gate, Cache: snapshot}
+	if _, err := state.Plan(source, at); err != nil {
+		if err != ErrCoolingDown && err != ErrSuspended {
+			return ErrUnavailable
+		}
+		state.Gate = Cooldown{Scope: next.Gate.Scope}
+		if _, err := state.Plan(source, at); err != nil {
+			return ErrUnavailable
+		}
+	}
+	if !ledger.Swap(source, expected, next, snapshot.clone()) {
+		return ErrUnavailable
+	}
+	final, stored, ok := ledger.Read(source)
+	end := clock()
+	if !ok || final != next || end < at || !successor.current(next, end) || ctx.Err() != nil || !stored.same(snapshot) {
+		return ErrUnavailable
+	}
+	return nil
+}

@@ -101,13 +101,8 @@ func newReview(t *testing.T, kind string, disclosure Disclosure, events ...Event
 	return signedReview(t, d, q, r, disclosure)
 }
 
-func signedReview(t *testing.T, d *os.File, q Request, r Receipt, disclosure Disclosure) reviewCase {
+func reviewSigningTrust(t *testing.T, e capsule.Evidence, at int64) (capsule.Trust, ed25519.PrivateKey) {
 	t.Helper()
-	e, err := r.Evidence(disclosure == RedactedOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := r.at + 10
 	root, rootKey := testKey(t)
 	signer, private := testKey(t)
 	snap := capsule.Snapshot{Identity: e.Identity, Scope: e.Scope, Signer: signer, Generation: 1, NotBefore: testStart,
@@ -117,6 +112,17 @@ func signedReview(t *testing.T, d *os.File, q Request, r Receipt, disclosure Dis
 		t.Fatal(err)
 	}
 	trust := capsule.Trust{Root: root, Snapshot: snap, SnapshotSHA256: fingerprint(message), Signature: ed25519.Sign(rootKey, message)}
+	return trust, private
+}
+
+func signedReview(t *testing.T, d *os.File, q Request, r Receipt, disclosure Disclosure) reviewCase {
+	t.Helper()
+	e, err := r.Evidence(disclosure == RedactedOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := r.at + 10
+	trust, private := reviewSigningTrust(t, e, at)
 	raw, err := capsule.Sign(e, trust, r.at+1, private)
 	if err != nil {
 		t.Fatal(err)
