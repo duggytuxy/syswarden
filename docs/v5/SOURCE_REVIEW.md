@@ -65,3 +65,52 @@ do not sandbox Git or make an untrusted repository safe.
    including the administrator's effective configuration, separately.
 4. Keep release acceptance with the protected IVV process. This report
    grants no signing, publication, installation or rollback authority.
+
+## Compare a squash merge with the reviewed change
+
+A squash changes the commit ID. Pin the reviewed PR head, the actual
+merge and its first parent from the protected repository. Check signatures
+separately. Use a complete local clone without grafts.
+
+```bash
+python3 -B scripts/ci/v5_source_review.py \
+  --repository "${REVIEW_REPOSITORY:?}" \
+  --base "${PRE_MERGE_MAIN:?}" \
+  --candidate "${MERGED_COMMIT:?}" \
+  --reviewed-head "${REVIEWED_PR_HEAD:?}" \
+  --go-version 1.26.12
+```
+
+The reviewed branch may have several commits. It must include the exact
+base in its history. The merge must have that base as its only parent.
+A different file mode, path, addition or deletion changes the tree and
+stops the comparison. The report keeps both commit IDs and the shared
+tree. Rerun the merge checks and verify publication at the merged ID.
+An equal tree cannot carry over a binary attestation or an IVV decision.
+
+## Check a compiler trial and its return
+
+Use a disposable local clone and three independently chosen commit IDs.
+The trial must be a direct child of the baseline. Its only changes must
+be the exact compiler pins and their builder messages. The return must
+be a direct child of the trial with the original tree, including file
+modes. This narrow comparison refuses dependency edits even if the return
+would undo them. Review a combined update in a separate impact plan.
+
+```bash
+python3 -B scripts/ci/v5_source_review.py \
+  --repository "${REVIEW_REPOSITORY:?}" \
+  --base "${BASELINE_COMMIT:?}" \
+  --candidate "${TRIAL_COMMIT:?}" \
+  --go-version "${REVIEWED_GO_PATCH:?}" \
+  --baseline-go-version 1.26.12 \
+  --rollback "${RETURN_COMMIT:?}"
+```
+
+Check the two distinct change digests and the restored tree. A missing
+input, stale setup step, temporary unrelated edit or incomplete return
+requires new review. Preserve all three records and the failure. No command
+here downloads a compiler or modifies Git. Version strings alone establish
+neither patch support nor dependency compatibility. Verify the approved
+toolchain archives, compare protocol and [resource measurements](PERFORMANCE_BUDGETS.md),
+and exercise actual package rollback separately before adopting a patch.

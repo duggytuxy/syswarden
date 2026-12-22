@@ -41,14 +41,17 @@ func (f TriageFilter) text(raw []byte, expected [32]byte, scope, selection strin
 		p.options = f
 		p.filter("")
 	}
+	lines := p.header()
+	if p.mode == showTimeline {
+		lines = p.timelineLines(lines, 120, 0)
+	} else if p.mode != showEvents {
+		lines = p.summaryLines(lines)
+	}
 	var out strings.Builder
-	for _, line := range p.header() {
+	for _, line := range lines {
 		out.WriteString(line + "\n")
 	}
 	if p.mode != showEvents {
-		for _, line := range p.summaryLines(nil) {
-			out.WriteString(line + "\n")
-		}
 		return out.String(), nil
 	}
 	if len(p.visible) == 0 {

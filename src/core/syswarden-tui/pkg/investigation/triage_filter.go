@@ -11,7 +11,7 @@ import (
 // shows every receipt. A filter never grants access to source coverage.
 type TriageFilter struct {
 	limited, staleOnly bool
-	mode               triageSummaryMode
+	mode               triageMode
 	layer, severity    string
 	window             time.Duration
 }
@@ -31,6 +31,8 @@ func ParseTriageFilter(args []string) (TriageFilter, error) {
 	for _, arg := range args {
 		key, value, assigned := strings.Cut(arg, "=")
 		switch {
+		case key == "--timeline" && !assigned && f.mode == showEvents:
+			f.mode = showTimeline
 		case key == "--summary" && !assigned && f.mode == showEvents:
 			f.mode = showLayerSummary
 		case key == "--severity-gaps" && !assigned && f.mode == showEvents:

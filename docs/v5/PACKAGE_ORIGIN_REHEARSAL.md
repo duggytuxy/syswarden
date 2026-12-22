@@ -10,6 +10,10 @@ directory. It cannot change a channel, fetch a file, run a package hook,
 install software or approve a release. The URLs are proposals. Existing
 v4 clients still need their published assets.
 
+To recheck the updater signature and all six archives for every retained
+version, use the [archive restore procedure](PACKAGE_ARCHIVE_RESTORE.md).
+It also compares the installed package's original digest for a v5 upgrade.
+
 Perform the [member comparison](PACKAGE_ARCHIVE_REVIEW.md) separately
 against the same delivery snapshot, commit and plan before relying on
 export coverage. A faithful mirror can still reproduce a package whose

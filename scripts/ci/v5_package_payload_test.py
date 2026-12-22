@@ -115,6 +115,19 @@ class PackagePayloadTests(unittest.TestCase):
             self.reject()
             self.binary(name, ELF)
 
+    def test_controls_screen_escaped_markers_including_binary_rpm_headers(self):
+        for name, value in (("postinst", rb"\x2Fapi\x2Fv2\x2Freport"),
+                            (".pre-upgrade", b"%2fapi%2fv2%2freport"),
+                            ("rpm-header", b"\xff\0" + rb"\/api\/v2\/report" + b"\0\xff"),
+                            ("control", rb"Enable\u0041b" + b"use"),
+                            (".PKGINFO", b"".join(b"%%%02x" % char for char in SETTING))):
+            with self.subTest(name=name):
+                path = self.write("control/" + name, value)
+                self.reject()
+                path.write_bytes(b"\xff\0" + rb"\/api\/v2\/reporting" + b"\0\xff")
+                self.assertEqual(self.review()["control_files"], 1)
+                path.unlink()
+
     def test_packaged_link_targets_are_literal(self):
         launcher = self.root / "usr/local/bin/syswarden"
         launcher.parent.mkdir(parents=True)

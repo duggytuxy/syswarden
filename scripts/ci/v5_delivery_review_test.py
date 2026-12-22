@@ -121,6 +121,12 @@ class DeliveryFixture:
         subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", cls.key], check=True)
         public = subprocess.check_output(["openssl", "pkey", "-in", cls.key, "-pubout", "-outform", "DER"])
         cls.commit, trust = cls.make_source(cls.repository, public[-32:], cls.release, cls.previous, cls.prefix)
+        cls.write_snapshot(trust)
+        # A local worktree edit must never replace a committed source input.
+        (cls.repository / delivery.ROOTS).write_bytes(b"{}\n")
+
+    @classmethod
+    def write_snapshot(cls, trust):
         summary, packages = cls.bundle()
         headers = write(cls.snapshot / "headers.json", summary)
         assets = cls.snapshot / "assets"
@@ -163,8 +169,6 @@ class DeliveryFixture:
             schema=delivery.SCHEMA, release=cls.release, commit=cls.commit,
             headers_sha256=headers, trust_sha256=trust, manifest_sha256=manifest,
             payloads=payloads)))
-        # A local worktree edit must never replace a committed source input.
-        (cls.repository / delivery.ROOTS).write_bytes(b"{}\n")
 
     def setUp(self):
         private = tempfile.TemporaryDirectory(dir=self.root)

@@ -1,0 +1,69 @@
+package response
+
+import (
+	"bytes"
+	"os"
+
+	"golang.org/x/sys/unix"
+	"syswarden-core/capsule"
+)
+
+// VerifyReceived checks a separately received redacted capsule against the
+// verifier's own private journal. Borrow both open handles under independent
+// read authorization. The caller must protect the inputs, supply the current
+// assessment time and keep custody for the entire call. Neither path names
+// nor remote bytes select the journal slot, keys, expected head or approval.
+func (v OfflineReview) VerifyReceived(directory, incoming *os.File, now int64) (capsule.Report, error) {
+	if directory == nil || incoming == nil || !nonzeroPin(v.CapsuleSHA256) {
+		return capsule.Report{}, ErrProjection
+	}
+	raw, first, ok := readReceived(incoming)
+	if !ok || fingerprint(raw) != v.CapsuleSHA256 {
+		return capsule.Report{}, ErrProjection
+	}
+	receipt, err := RecoverReviewed(directory, v.Request, v.ApprovalSHA256, v.HeadSHA256, now)
+	if err != nil {
+		return capsule.Report{}, ErrProjection
+	}
+	report, err := verifyReview(receipt, v.Request, v.Trust, raw, RedactedOnly, now)
+	if err != nil || report.Complete {
+		return capsule.Report{}, ErrProjection
+	}
+	again, last, ok := readReceived(incoming)
+	if !ok || first != last || !bytes.Equal(raw, again) {
+		return capsule.Report{}, ErrProjection
+	}
+	return report, nil
+}
+
+// Read at offset zero without consuming the caller's cursor. A size check
+// precedes the bounded read. One extra byte detects growth or a false EOF.
+func readReceived(file *os.File) ([]byte, unix.Stat_t, bool) {
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return nil, unix.Stat_t{}, false
+	}
+	var info unix.Stat_t
+	var data []byte
+	err = conn.Control(func(fd uintptr) {
+		flags, e := unix.FcntlInt(fd, unix.F_GETFL, 0)
+		if e != nil || flags&(unix.O_ACCMODE|unix.O_PATH) != unix.O_RDONLY ||
+			unix.Fstat(int(fd), &info) != nil || !trusted(info, unix.S_IFREG|0600) ||
+			info.Nlink != 1 || info.Size <= 0 || info.Size > capsule.MaxBytes {
+			return
+		}
+		block := make([]byte, info.Size+1)
+		n, e := unix.Pread(int(fd), block, 0)
+		var after unix.Stat_t
+		if e != nil || int64(n) != info.Size || unix.Fstat(int(fd), &after) != nil {
+			return
+		}
+		// Reading can itself update atime. Retain the identity, mode,
+		// size and modification and status times across both reads.
+		info.Atim, after.Atim = unix.Timespec{}, unix.Timespec{}
+		if after == info {
+			data = block[:n]
+		}
+	})
+	return data, info, err == nil && len(data) > 0
+}

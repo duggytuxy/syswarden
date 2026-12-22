@@ -124,20 +124,27 @@ def _digest(items):
     return hashlib.sha256(json.dumps(items, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _commit(repository, oid):
+    if (not re.fullmatch(r"[0-9a-f]{40}", oid)
+            or _git(repository, "cat-file", "-t", oid) != b"commit\n"
+            or int(_git(repository, "cat-file", "-s", oid)) > MAX_COMMIT):
+        raise ValueError("expected a bounded commit")
+    header = _git(repository, "cat-file", "commit", oid).partition(b"\n\n")[0]
+    tree, *lines = header.splitlines()
+    if not re.fullmatch(rb"tree [0-9a-f]{40}", tree):
+        raise ValueError("missing commit tree")
+    return tree[5:].decode(), [line[7:].decode() for line in lines if line.startswith(b"parent ")]
+
+
 def review(repository: Path, base: str, candidate: str, go_version: str) -> dict:
     """Compare exact Git objects. An external reviewer must authenticate both pins."""
-    if (not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (base, candidate))
-            or not re.fullmatch(r"1\.(?:26|27)\.(?:0|[1-9][0-9]?)", go_version)):
+    if not re.fullmatch(r"1\.(?:26|27)\.(?:0|[1-9][0-9]?)", go_version):
         raise ValueError("invalid review pins")
-    for oid in (base, candidate):
-        if (_git(repository, "cat-file", "-t", oid) != b"commit\n"
-                or int(_git(repository, "cat-file", "-s", oid)) > MAX_COMMIT):
-            raise ValueError("expected a bounded commit")
-    v5_acceptance.check_source_commit(repository, candidate)
-    header = _git(repository, "cat-file", "commit", candidate).partition(b"\n\n")[0]
-    parents = [line for line in header.splitlines() if line.startswith(b"parent ")]
-    if parents != [b"parent " + base.encode()]:
+    _commit(repository, base)
+    _, parents = _commit(repository, candidate)
+    if parents != [base]:
         raise ValueError("not a direct main-line successor")
+    v5_acceptance.check_source_commit(repository, candidate)
 
     before = _inventory(repository, base)
     entries = _inventory(repository, candidate)
@@ -175,17 +182,92 @@ def review(repository: Path, base: str, candidate: str, go_version: str) -> dict
     }
 
 
+def compare_squash(repository, base, candidate, go_version, reviewed_head):
+    """Match reviewed source to a squash merge, without transferring build evidence."""
+    if reviewed_head in (base, candidate):
+        raise ValueError("expected a distinct reviewed commit")
+    reviewed_tree, _ = _commit(repository, reviewed_head)
+    merged_tree, _ = _commit(repository, candidate)
+    if merged_tree != reviewed_tree:
+        raise ValueError("merge changed the reviewed tree")
+    _commit(repository, base)
+    # A same-tree descendant of the merge is not a pre-merge head.
+    if _git(repository, "merge-base", "--all", candidate, reviewed_head) != base.encode() + b"\n":
+        raise ValueError("unexpected review lineage")
+    report = review(repository, base, candidate, go_version)
+    return {
+        "schema": "syswarden.squash-review.v1", "release_acceptance": False,
+        "reviewed_head": reviewed_head, "tree": merged_tree, "merged": report,
+    }
+
+
+def _repin(name, data, old, new):
+    """Produce the only allowed source edits for a compiler-only comparison."""
+    _toolchain(name, data, old)
+    if name in MODULES:
+        return re.sub(rb"(?m)^go " + re.escape(old) + rb"$", b"go " + new, data)
+    if name == BUILDER:
+        for label in (b"GOTOOLCHAIN=go", b"go version go", b"Go "):
+            data = data.replace(label + old, label + new)
+        return data
+    data = data.replace(b"go-version: '" + old + b"'", b"go-version: '" + new + b"'")
+    return data.replace(b'go env GOVERSION)" == "go' + old + b'"',
+                        b'go env GOVERSION)" == "go' + new + b'"')
+
+
+def compare_return(repository, base, candidate, go_version, baseline_go_version, rollback):
+    """Check a compiler-only trial and an exact source restoration on one line."""
+    if baseline_go_version == go_version:
+        raise ValueError("unchanged compiler")
+    trial = review(repository, base, candidate, go_version)
+    restored = review(repository, candidate, rollback, baseline_go_version)
+    original, _ = _commit(repository, base)
+    returned, _ = _commit(repository, rollback)
+    if original != returned:
+        raise ValueError("incomplete source restoration")
+
+    files = MODULES | WORKFLOWS.keys() | {BUILDER}
+    before, during = _inventory(repository, base), _inventory(repository, candidate)
+    changed = {n for n in before.keys() | during.keys() if before.get(n) != during.get(n)}
+    if changed != files:
+        raise ValueError("expected a compiler-only transition")
+    def declarations(entries):
+        return {name: (mode, data) for name, mode, data in
+                _blobs(repository, {n: entries[n] for n in sorted(files)})}
+
+    expected = {
+        name: (mode, _repin(name, data, baseline_go_version.encode(), go_version.encode()))
+        for name, (mode, data) in declarations(before).items()
+    }
+    if declarations(during) != expected:
+        raise ValueError("unexpected changes outside compiler pins")
+    return {
+        "schema": "syswarden.toolchain-return.v1", "release_acceptance": False,
+        "restored_tree": returned, "trial": trial, "restored": restored,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for option in ("repository", "base", "candidate", "go-version"):
         parser.add_argument("--" + option, action="append", required=True)
-    inputs = vars(parser.parse_args(argv))
+    for option in ("reviewed-head", "baseline-go-version", "rollback"):
+        parser.add_argument("--" + option, action="append", default=[])
+    inputs = {k: v for k, v in vars(parser.parse_args(argv)).items() if v}
     try:
         if any(len(values) != 1 for values in inputs.values()):
             raise ValueError("ambiguous review inputs")
         args = {key: values[0] for key, values in inputs.items()}
         args["repository"] = Path(args["repository"])
-        result = review(**args)
+        optional = args.keys() & {"reviewed_head", "baseline_go_version", "rollback"}
+        if not optional:
+            result = review(**args)
+        elif optional == {"reviewed_head"}:
+            result = compare_squash(**args)
+        elif optional == {"rollback", "baseline_go_version"}:
+            result = compare_return(**args)
+        else:
+            raise ValueError("incomplete or conflicting review modes")
     except (OSError, ValueError, subprocess.SubprocessError):
         print("Source review refused. Preserve the previous inventory.", file=sys.stderr)
         return 1

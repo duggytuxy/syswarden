@@ -198,24 +198,41 @@ def regressed(name, baseline, candidate):
     return 10 * median(candidate) > 11 * median(baseline)
 
 
-def preview(data):
+def _read(data):
     if len(data) > 65536:
         raise ValueError("sample document exceeds 64 KiB")
-    pairs = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object,
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object,
                        parse_int=number, parse_float=number, parse_constant=number)
-    if not isinstance(pairs, list) or len(pairs) != CAMPAIGNS:
+
+
+def _pairs(value):
+    if not isinstance(value, list) or len(value) != CAMPAIGNS:
         raise ValueError("expected three paired campaigns")
-    for pair in pairs:
+    for pair in value:
         if not isinstance(pair, dict) or pair.keys() != {"baseline", "candidate"}:
             raise ValueError("expected baseline and candidate only")
+    return value
 
+
+def preview(data):
+    return _assess(_pairs(_read(data)))
+
+
+def _assess(pairs, quanta=None, *, adverse=False):
     review = {}
     for name, limit in LIMITS.items():
         before, after = [], []
         votes = 0
-        for pair in pairs:
+        for index, pair in enumerate(pairs):
             baseline = samples(pair["baseline"], name)
             candidate = samples(pair["candidate"], name)
+            if quanta is not None:
+                # The median, order statistic and majority tests are monotone
+                # in each side. Move the two sides in opposite directions.
+                sign = 1 if adverse != (name == THROUGHPUT) else -1
+                floor = Fraction(0)
+                baseline = [max(floor, v - sign * quanta[index]["baseline"][name]) for v in baseline]
+                candidate = [max(floor, v + sign * quanta[index]["candidate"][name]) for v in candidate]
             votes += regressed(name, baseline, candidate)
             before.extend(baseline)
             after.extend(candidate)
@@ -237,10 +254,53 @@ def preview(data):
     return review
 
 
+def precision_preview(data):
+    """Report every decision sensitive to one measurement increment per reading."""
+    record = _read(data)
+    if not isinstance(record, dict) or record.keys() != {"campaigns", "quanta"}:
+        raise ValueError("expected paired samples and measurement increments")
+    pairs, quanta = _pairs(record["campaigns"]), _pairs(record["quanta"])
+    observed = _assess(pairs)
+    for pair in quanta:
+        for side in pair.values():
+            if not isinstance(side, dict) or side.keys() != LIMITS.keys():
+                raise ValueError("incomplete resolution inventory")
+            for name, value in side.items():
+                if (not isinstance(value, Fraction)
+                        or (name in {"binary_bytes", "package_bytes"} and value != 0)
+                        or (name not in {"binary_bytes", "package_bytes"} and value <= 0)
+                        or (name == "rss_bytes" and value.denominator != 1)):
+                    raise ValueError("unexpected measurement increment")
+    favorable = _assess(pairs, quanta)
+    adverse = _assess(pairs, quanta, adverse=True)
+    uncertain = {}
+    metrics = {}
+    for name in LIMITS:
+        changed = sorted(set(adverse.get(name, [])) - set(favorable.get(name, [])))
+        if changed:
+            uncertain[name] = changed
+        sides = {}
+        for side in ("baseline", "candidate"):
+            values = [v for pair in pairs for v in pair[side][name]]
+            increments = [q[side][name] for q in quanta]
+            sides[side] = {
+                "minimum": str(min(values)), "maximum": str(max(values)),
+                "median": str(median(values)), "p95": str(sorted(values)[(95 * len(values) - 1) // 100]),
+                "quanta": list(map(str, increments)),
+                "near_zero": [sum(v <= q for v in pair[side][name])
+                              for pair, q in zip(pairs, increments, strict=True)],
+            }
+        sides["median_delta"] = str(Fraction(sides["candidate"]["median"]) - Fraction(sides["baseline"]["median"]))
+        metrics[name] = sides
+    return {"budget_preview_only": True, "requires_review": observed,
+            "repeat_for_precision": uncertain, "metrics": metrics}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--samples", action="store_true", help="read three numeric pairs from stdin")
+    mode.add_argument("--precision", action="store_true", help="check paired samples and instrument resolution")
     mode.add_argument("--matrix", action="store_true", help="list proposed native cells as JSON")
     mode.add_argument("--source-commit", metavar="SHA",
                       help="check the standard package Git tree only, without accepting release evidence")
@@ -266,6 +326,10 @@ def main():
         if args.matrix:
             print(json.dumps({"proposed_cells": cells}, indent=2))
             return 0
+        if args.precision:
+            assessment = precision_preview(sys.stdin.buffer.read(65537))
+            print(json.dumps(assessment, sort_keys=True))
+            return int(bool(assessment["requires_review"] or assessment["repeat_for_precision"]))
         if args.samples:
             review = preview(sys.stdin.buffer.read(65537))
             print(json.dumps({"budget_preview_only": True, "requires_review": review}, sort_keys=True))

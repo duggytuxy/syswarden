@@ -31,10 +31,10 @@ def _header(region, values):
             + struct.pack(">IIiI", region, 7, -16 * count, 16))
 
 
-def rpm_header(*, scriptlet=b"exit 0", compressor="gzip", name="syswarden"):
+def rpm_header(*, scriptlet=b"exit 0", compressor="gzip", name="syswarden", version="5.00.0"):
     """Build the exact main header to include in a synthetic private tree."""
     return _header(63, [
-        (1000, name.encode()), (1001, b"5.00.0"), (1002, b"1"), (1021, b"linux"),
+        (1000, name.encode()), (1001, version.encode()), (1002, b"1"), (1021, b"linux"),
         (1022, b"x86_64"), (1023, scriptlet), (1124, b"cpio"), (1125, compressor.encode()),
     ])
 
@@ -58,10 +58,12 @@ def _package(cpio, *, signature=b"fixture", **options):
             + rpm_header(**options) + gzip.compress(cpio, mtime=0))
 
 
-def rpm_fixture(entries, *, scriptlet=b"exit 0", compressor="gzip", name="syswarden", signature=b"fixture"):
+def rpm_fixture(entries, *, scriptlet=b"exit 0", compressor="gzip", name="syswarden", signature=b"fixture",
+                version="5.00.0"):
     """Accept an iterable of (relative path, full mode, literal bytes) records."""
     archive = b"".join(_entry(*entry, inode=i) for i, entry in enumerate(entries, 1))
-    return _package(archive + TRAILER, scriptlet=scriptlet, compressor=compressor, name=name, signature=signature)
+    return _package(archive + TRAILER, scriptlet=scriptlet, compressor=compressor, name=name,
+                    signature=signature, version=version)
 
 
 def _read(wire):

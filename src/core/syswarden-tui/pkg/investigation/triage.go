@@ -21,7 +21,9 @@ type triagePage struct {
 	matches, stale  int
 	group, event    int
 	expanded        bool
-	mode            triageSummaryMode
+	timeline        bool
+	ordered         []triagePosition
+	mode            triageMode
 	options         TriageFilter
 	totalStale      int
 	hidden          string
@@ -67,7 +69,8 @@ func (v *TriageView) replace(raw []byte, expected [32]byte, scope, selection str
 		return ErrTriage
 	}
 	v.scope, v.revision, v.assessed = scope, revision, f.At
-	p := triagePage{frame: f, groups: groups, options: v.page.options, expanded: v.page.expanded, mode: v.page.mode}
+	p := triagePage{frame: f, groups: groups, options: v.page.options, expanded: v.page.expanded,
+		mode: v.page.mode, timeline: v.page.timeline}
 	p.filter(v.page.focus())
 	v.page = p
 	return nil
@@ -92,6 +95,7 @@ func (v *TriageView) Selected(now time.Time) string {
 // Match the exact event, even when its bucket remains visible but the
 // selected receipt falls outside the window. Keep authorized bucket order.
 func (p *triagePage) filter(key string) {
+	p.ordered = nil
 	p.visible = p.visible[:0]
 	p.matches, p.stale, p.totalStale = 0, 0, 0
 	p.group, p.event, p.hidden = -1, 0, ""
@@ -155,6 +159,15 @@ func (v *TriageView) Key(key string, now time.Time) {
 		if key == "esc" {
 			p.mode = showEvents
 		}
+		return
+	}
+	inTimeline := p.timeline && (!p.expanded || p.group < 0)
+	if key == "i" {
+		p.timeline, p.expanded = !inTimeline, false
+		return
+	}
+	if inTimeline {
+		p.timelineKey(key)
 		return
 	}
 	switch key {
@@ -304,11 +317,14 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	if p.mode != showEvents {
 		return append(p.summaryLines(lines), "o/g/f View Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")
 	}
+	move := "Up/Down k/j Move Enter Events Esc Back o Summary g Rating gaps f Explain filters"
 	if p.expanded && p.group >= 0 {
 		lines = p.eventLines(lines, height-2)
+	} else if p.timeline {
+		lines = p.timelineLines(lines, width, height-2)
+		move = "Up/Down k/j Move Enter Events Esc Back Home/End First/Last o/g/f View"
 	} else {
 		lines = p.groupLines(lines, width, height-2)
 	}
-	return append(lines, "Up/Down k/j Move Enter Events Esc Back o Summary g Rating gaps f Explain filters",
-		"2-7 Layer  u Uncertain  t L4/L7  s Severity  w Window  r Stale  x Reset filters")
+	return append(lines, move, "2-7 Layer u Uncertain t L4/L7 s Severity w Window r Stale x Reset i Timeline")
 }
