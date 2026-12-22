@@ -174,7 +174,7 @@ func groupTriage(f triageFrame) ([]triageGroup, error) {
 	for _, e := range f.Events {
 		if !triageDigest(e.EventRef) || seen[e.EventRef] || !triageDigest(e.Bucket) ||
 			e.Receipt != "present" && e.Receipt != "stale" ||
-			!triageField(e.Layer, "L2", "L3", "L4", "L5", "L6", "L7") ||
+			!triageField(e.Layer, exactTriageLayers()...) ||
 			!triageField(e.Severity, exactTriageSeverities()...) ||
 			len(e.ReceivedAt) > len(time.RFC3339Nano) {
 			return nil, ErrTriage

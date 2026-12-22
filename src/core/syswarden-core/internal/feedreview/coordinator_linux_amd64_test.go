@@ -129,14 +129,14 @@ func TestFeedAcquireOneRequestAcrossSources(t *testing.T) {
 	if !<-done || requests.Load() != 1 {
 		t.Fatal("first cooldown missing")
 	}
-	// Model external replacement after quiescence. It must inherit the gate.
-	ledger.checkpoint.PublisherSHA256 = reviewRef("replacement").SHA256
-	ledger.checkpoint.Epoch++
-	ledger.checkpoint.Revision++
+	other.PublisherSHA256 = reviewRef("replacement").SHA256
+	other.Epoch++
+	if err := HandoffPublisher(t.Context(), ledger, ledger.checkpoint, other, fixedClock); err != nil {
+		t.Fatal("publisher handoff failed", err)
+	}
 	if _, err := AcquireOnce(t.Context(), ledger, owner, func() int64 { return acquisitionNow + 120 }, fetch); err == nil {
 		t.Fatal("former publisher retained access")
 	}
-	other.PublisherSHA256, other.Epoch = ledger.checkpoint.PublisherSHA256, ledger.checkpoint.Epoch
 	if _, err := AcquireOnce(t.Context(), ledger, other, func() int64 { return acquisitionNow + 119 }, fetch); !errors.Is(err, ErrCoolingDown) || requests.Load() != 1 {
 		t.Fatal("replacement bypassed cooldown")
 	}
@@ -302,5 +302,71 @@ func TestFeedAcquireSimultaneousPlans(t *testing.T) {
 	finished.Wait()
 	if requests.Load() != 1 || successes.Load() != 1 || l.checkpoint.Revision != 10 || l.checkpoint.Pending != (FeedSource{}) {
 		t.Fatal("multiple requests escaped the shared reservation")
+	}
+}
+
+func TestFeedAcquirePublisherHandoff(t *testing.T) {
+	for _, fault := range []string{"suspended", "malformed gate", "pending", "lost revision", "same owner", "skipped epoch", "foreign scope", "overflow", "expired", "clock rollback", "changed cache", "write failure", "lost receipt"} {
+		t.Run(fault, func(t *testing.T) {
+			l, lease := leaseFixture()
+			lease.PublisherSHA256 = reviewRef("next").SHA256
+			lease.Epoch++
+			calls := 0
+			clock := func() int64 {
+				calls++
+				if fault == "clock rollback" && calls == 2 {
+					return acquisitionNow - 1
+				}
+				return acquisitionNow
+			}
+			switch fault {
+			case "malformed gate":
+				l.checkpoint.Gate.RetryAt = acquisitionNow + 1
+			case "suspended":
+				l.checkpoint.Gate.Suspended = true
+			case "pending":
+				l.checkpoint.Pending = lease.Source
+			case "same owner":
+				lease.PublisherSHA256 = l.checkpoint.PublisherSHA256
+			case "skipped epoch":
+				lease.Epoch++
+			case "foreign scope":
+				lease.Source.Scope.OriginSHA256 = reviewRef("other").SHA256
+			case "overflow":
+				l.checkpoint.Revision = math.MaxUint64 - 2
+			case "expired":
+				lease.ExpiresAt = acquisitionNow
+			case "changed cache":
+				c := l.caches[lease.Source]
+				c.Proof.Source.SourceSHA256 = reviewRef("foreign").SHA256
+				l.caches[lease.Source] = c
+			case "write failure":
+				l.failWrite = 1
+			case "lost receipt":
+				l.failRead = 2
+			}
+			before := l.checkpoint
+			cache := l.caches[lease.Source].clone()
+			expected := before
+			if fault == "lost revision" {
+				expected.Revision--
+			}
+			err := HandoffPublisher(t.Context(), l, expected, lease, clock)
+			if (err == nil) != (fault == "suspended") || !cache.same(l.caches[lease.Source]) {
+				t.Fatal("wrong authority or changed cache", err)
+			}
+			want := before
+			if fault == "suspended" || fault == "lost receipt" {
+				want.Epoch++
+				want.Revision++
+				want.PublisherSHA256 = lease.PublisherSHA256
+				if HandoffPublisher(t.Context(), l, expected, lease, fixedClock) == nil {
+					t.Fatal("stale handoff replayed")
+				}
+			}
+			if l.checkpoint != want {
+				t.Fatal("unexpected checkpoint transition")
+			}
+		})
 	}
 }

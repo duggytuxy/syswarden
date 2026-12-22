@@ -71,10 +71,16 @@ func (r *recoveryRecord) matches(dir *os.File, expected []byte) bool {
 	return err == nil && bytes.Equal(raw, expected)
 }
 
-// Reopening a completed pair does not grant package ownership. A crash,
-// mismatched request or changed configuration requires independent review.
-func verifyRecords(dir *os.File, host Host, scope Scope) error {
-	if !recorded(dir, intentName) && !recorded(dir, outcomeName) {
+// Hold both records through the host and policy recheck. An observation
+// grants no package ownership and cannot hide a new or interrupted request.
+func verifyRecords(dir *os.File, host Host, scope Scope, recheck func() error) error {
+	if dir == nil || (!recorded(dir, intentName) && !recorded(dir, outcomeName)) {
+		if err := recheck(); err != nil {
+			return err
+		}
+		if dir != nil && (recorded(dir, intentName) || recorded(dir, outcomeName)) {
+			return errPending
+		}
 		return nil
 	}
 	intent, err := openRecord(dir, intentName)
@@ -106,6 +112,12 @@ func verifyRecords(dir *os.File, host Host, scope Scope) error {
 	defer func() { _ = result.file.Close() }()
 	expected, err := outcome(digest, host)
 	if err != nil || !result.matches(dir, expected) || !intent.unchanged(dir) {
+		return errPending
+	}
+	if err := recheck(); err != nil {
+		return err
+	}
+	if !intent.matches(dir, raw) || !result.matches(dir, expected) || !intent.unchanged(dir) {
 		return errPending
 	}
 	return nil

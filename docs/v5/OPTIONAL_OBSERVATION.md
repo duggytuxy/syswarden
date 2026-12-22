@@ -54,6 +54,11 @@ accepts a sequence number starting at one and a category only. It retains
 256 pending samples and drains at most 32 per call. Callers must bound the
 number of streams, retained batches and inspection frequency.
 
+Use `DrainWithStatus` to read samples and their cumulative loss counters in
+one critical section. The consumed count includes that batch. The remaining
+queue length describes the same instant, even with multiple readers. Do
+not add cumulative snapshots across batches. Later losses can still occur.
+
 - A full queue rejects the new sample and advances the valid sequence.
   A duplicate, backward sequence or unknown category increments `Invalid`
   without moving the sequence.

@@ -135,7 +135,8 @@ const (
 )
 
 // Observation must come from an authenticated verifier for this exact
-// attempt. A failed operation may have effects. Never infer absence from it.
+// attempt. Pin a fresh verifier record for each event, even when the state
+// is unchanged. A failed operation may have effects. Never infer absence from it.
 type Observation struct {
 	ApprovalUntil               int64 // Reserved for the initial durable intent.
 	Event                       Event
@@ -146,6 +147,10 @@ type Observation struct {
 	AccessPreserved             bool
 }
 
+type observationPins struct {
+	previous, evidence, state, ownership string
+}
+
 // Receipt exposes immutable historical facts, never current enforcement.
 type Receipt struct {
 	intentAt, deadline           int64
@@ -154,6 +159,7 @@ type Receipt struct {
 	phase                        Event
 	at                           int64
 	observed, rollback           Observation
+	pins                         [5]observationPins
 	reviewOnly                   bool
 }
 
@@ -171,6 +177,36 @@ func (r Receipt) State() string {
 	}
 }
 
+// The longest v1 path after intent has five records, from application
+// through verification, expiry, rollback intent and a result. Rebuild the
+// set on every replay. Preserve unplanned state and ownership pins too.
+// Neither the inspected state nor the owner can attest the inspection.
+func (r *Receipt) rememberEvidence(o Observation) bool {
+	pin := o.EvidenceSHA256
+	p := &r.plan
+	switch pin {
+	case o.StateSHA256, o.OwnershipSHA256, r.approvalHash, r.planHash, r.head,
+		p.IncidentSHA256, p.PolicySHA256, p.CatalogSHA256,
+		p.Scope.TargetSHA256, p.OwnershipSHA256, p.PreconditionsSHA256, p.BeforeSHA256,
+		p.AfterSHA256, p.VerificationSHA256, p.RollbackSHA256,
+		p.Artifact.BaselineSHA256, p.Artifact.ContentSHA256, p.Artifact.MetadataSHA256,
+		p.Artifact.EvidenceSHA256, p.Artifact.RecoverySHA256,
+		p.Access.SSHSHA256, p.Access.ConsoleRecoverySHA256, p.Access.HASHA256,
+		p.Access.ExclusionsSHA256, p.Access.LocalExpirySHA256:
+		return false
+	}
+	for i, seen := range r.pins {
+		if seen.previous == pin || seen.evidence == pin || seen.state == pin || seen.ownership == pin {
+			return false
+		}
+		if seen.evidence == "" {
+			r.pins[i] = observationPins{previous: r.head, evidence: pin, state: o.StateSHA256, ownership: o.OwnershipSHA256}
+			return true
+		}
+	}
+	return false
+}
+
 func (r Receipt) step(o Observation) (Receipt, error) {
 	p := r.plan
 	if o.PlanSHA256 != r.planHash || o.PreviousSHA256 != r.head || o.At < r.at || o.At <= 0 || o.At > maxPlanTime ||
@@ -180,7 +216,7 @@ func (r Receipt) step(o Observation) (Receipt, error) {
 	safe := o.AccessPreserved && o.OwnershipSHA256 == p.OwnershipSHA256
 	matched := safe && o.StateSHA256 == p.AfterSHA256
 	expired := p.EffectExpiresAt != 0 && o.At >= p.EffectExpiresAt
-	if o.Event != started && o.ApprovalUntil != 0 {
+	if o.Event != started && (o.ApprovalUntil != 0 || !r.rememberEvidence(o)) {
 		return Receipt{}, ErrTransition
 	}
 	switch o.Event {
@@ -196,7 +232,7 @@ func (r Receipt) step(o Observation) (Receipt, error) {
 		}
 		r.observed = o
 	case Verified:
-		if r.phase != Applied || !matched || expired || o.EvidenceSHA256 == r.observed.EvidenceSHA256 {
+		if r.phase != Applied || !matched || expired {
 			return Receipt{}, ErrTransition
 		}
 		r.observed = o
@@ -213,8 +249,7 @@ func (r Receipt) step(o Observation) (Receipt, error) {
 		}
 		r.rollback = o
 	case RolledBack:
-		if r.phase != RollbackStarted || !safe || o.StateSHA256 != p.BeforeSHA256 ||
-			o.EvidenceSHA256 == r.rollback.EvidenceSHA256 {
+		if r.phase != RollbackStarted || !safe || o.StateSHA256 != p.BeforeSHA256 {
 			return Receipt{}, ErrTransition
 		}
 		r.rollback = o

@@ -56,6 +56,19 @@ A quarantine cannot authorize its own restore. A separate approval and an
 unoccupied, independently checked destination are required. No restoration
 is implemented here.
 
+For every observation after intent, supply the digest of a fresh verifier
+record bound to that attempt and previous head. Two checks may find the
+same state. They still require separate evidence. Recording, restart replay
+and acknowledgement diagnosis refuse the plan or approval digest, any
+digest pinned in the plan, any preceding head and any earlier observation
+digest from the attempt. This includes the original artifact evidence and
+network access checks. Current and earlier state and ownership digests
+cannot serve as verifier evidence, even when a partial, failed or expired
+attempt records an unexpected state or owner. Distinct digests alone
+cannot establish that the verifier checked the right object. Preserve any
+conflicting history exactly and reconcile it independently. Do not repair
+it by changing a digest.
+
 ## Storage and recovery boundary
 
 Use a private local directory with mode `0700`, owned by the effective user
@@ -96,6 +109,36 @@ checks the signatures at the original inspection time, the recorded start,
 the exact approval deadline and the final record time. A review after
 expiry is historical. Revoked keys fail and `Record` refuses review receipts.
 The original journal and investigation encodings remain unchanged.
+
+## Verify a redacted capsule offline
+
+Use [`OfflineReview.VerifyRedacted`](../../src/core/syswarden-core/response/offline_linux.go)
+when the independent verifier already holds the private attempt history.
+Authorize that read separately. Transfer only the authorized
+[capsule](EVIDENCE_CAPSULE.md), keeping the signed request, inspection,
+history and trust material private.
+
+1. Resolve the original request, current trust and the independent approval,
+   head and capsule pins. Supply trusted current Unix seconds. A sender's
+   capsule cannot establish these inputs.
+2. Limit the history to 16 KiB and the capsule to 1 KiB before reading.
+   Keep both immutable. Supply the entire canonical attempt log through
+   its final newline. The verifier checks the signed playbook and approval
+   at the original inspection time, replays every transition and checks
+   the exact head, approval deadline and redacted projection. The evidence
+   signature must cover the final observation and cannot predate it.
+3. Inspect the returned observation and rollback markers separately.
+   A pending attempt has no observation. A failed rollback has no confirmed
+   result. Neither absence can be described as a withheld observation.
+   A successful check returns an authentic, incomplete report. On error
+   discard the zero report and preserve the original bytes.
+
+This in-memory check authenticates the incident digest in the plan. It
+does not reconstruct the incident timeline, establish current protection,
+grant display access or return a receipt. Use the
+[linked review](RESPONSE_INCIDENT.md#investigate-a-lost-acknowledgement)
+for the journal and peer selection. Never use offline verification to
+override a refused review.
 
 ## Check the selected evidence
 
@@ -200,6 +243,12 @@ child exits after appending and synchronizing the observation, before
 the parent gets its receipt. The parent checks the exact file bytes,
 refuses the previous head and verifies the independently computed next
 head. This covers that process boundary only.
+
+The [offline tests](../../src/core/syswarden-core/response/offline_linux_test.go)
+use synthetic histories for all three playbooks. They cover stale evidence
+after restart, a signed rollback claim that reuses the application record,
+incorrect disclosure markers and a signature issued before verification.
+These cases leave the installed export path and live observations untested.
 
 | Issue | Component result | Still required |
 | --- | --- | --- |

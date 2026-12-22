@@ -10,9 +10,19 @@ func RecoverReviewed(directory *os.File, request Request, approvalHash, expected
 }
 
 func recoverReviewed(directory *os.File, request Request, approvalHash, expectedHead string, now int64, probe *appendProbe) (Receipt, error) {
+	if probe != nil && (probe.proposed.At > now || probe.proposed.Event == started) {
+		return Receipt{}, ErrHistory
+	}
+	return reviewHistory(request, approvalHash, expectedHead, now, func(base Receipt) (Receipt, error) {
+		return accessLog(directory, base, nil, probe)
+	})
+}
+
+// Both local recovery and offline review require the same signed inputs,
+// inspection time and exact protected head. Neither can issue a writer receipt.
+func reviewHistory(request Request, approvalHash, expectedHead string, now int64, read func(Receipt) (Receipt, error)) (Receipt, error) {
 	at := request.Inspection.ObservedAt
-	if now <= 0 || now > maxPlanTime || at > now || !nonzeroPin(approvalHash) || !nonzeroPin(expectedHead) ||
-		probe != nil && (probe.proposed.At > now || probe.proposed.Event == started) {
+	if now <= 0 || now > maxPlanTime || at > now || !nonzeroPin(approvalHash) || !nonzeroPin(expectedHead) {
 		return Receipt{}, ErrHistory
 	}
 	base, err := request.authorize(at)
@@ -23,7 +33,7 @@ func recoverReviewed(directory *os.File, request Request, approvalHash, expected
 		return Receipt{}, ErrHistory
 	}
 	base.head = expectedHead
-	r, err := accessLog(directory, base, nil, probe)
+	r, err := read(base)
 	if err != nil {
 		return Receipt{}, err
 	}

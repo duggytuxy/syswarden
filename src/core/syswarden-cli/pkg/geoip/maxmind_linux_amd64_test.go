@@ -327,3 +327,71 @@ func BenchmarkMaxMindCountryPreview(b *testing.B) {
 		})
 	}
 }
+
+func TestMaxMindCountryRefresh(t *testing.T) {
+	g, p := syntheticMaxMind(t, "GeoLite2-Country")
+	review := func(gen MaxMindCountryGeneration, policy MaxMindCountryPolicy) MaxMindReview {
+		t.Helper()
+		var err error
+		policy.GenerationSHA256, err = gen.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := gen.BuildEpoch + 100
+		preview, err := PreviewMaxMindCountryPolicy(gen, policy, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return MaxMindReview{gen, policy, preview, at}
+	}
+	previous := review(g, p)
+	g.BuildEpoch += 60
+	g.DatabaseSHA256 = sha256.Sum256([]byte("next synthetic source"))
+	g.Networks = slices.Clone(g.Networks)
+	g.Networks[4].Country = "DE"
+	g.Networks[3].Network = netip.MustParsePrefix("2400:4::/32")
+	p.AllowCountries = "fr"
+	next := review(g, p)
+	now := next.ReviewedAt + 1
+	got, err := CompareMaxMindRefresh(previous, next, now)
+	want := MaxMindRefresh{
+		PreviousPolicy: previous.Preview.PolicySHA256, NextPolicy: next.Preview.PolicySHA256,
+		AllowIPv4: PrefixChanges{Removed: 1}, BlockIPv4: PrefixChanges{Added: 1}, BlockIPv6: PrefixChanges{Removed: 1, Added: 1},
+	}
+	if err != nil || got != want {
+		t.Fatalf("incorrect refresh counts %+v %v", got, err)
+	}
+	for _, name := range []string{"backward", "same build", "same file", "expired old", "edited old", "edited new", "policy", "freshness", "clock"} {
+		t.Run(name, func(t *testing.T) {
+			a, b, at := previous, next, now
+			data, selection := g, p
+			switch name {
+			case "backward":
+				a, b = b, a
+			case "same build":
+				data.BuildEpoch = previous.Generation.BuildEpoch
+				b = review(data, selection)
+			case "same file":
+				data.DatabaseSHA256 = previous.Generation.DatabaseSHA256
+				b = review(data, selection)
+			case "expired old":
+				at = previous.Generation.BuildEpoch + p.MaxAgeSeconds
+			case "edited old":
+				a.Preview.UnlocatedIPv4++
+			case "edited new":
+				b.Preview.Block.IPv6 = nil
+			case "policy":
+				selection.BlockCountries, selection.AllowCountries = "fr", "de"
+				b = review(data, selection)
+			case "freshness":
+				selection.MaxAgeSeconds++
+				b = review(data, selection)
+			case "clock":
+				at = b.ReviewedAt - 1
+			}
+			if diff, err := CompareMaxMindRefresh(a, b, at); err == nil || diff != (MaxMindRefresh{}) {
+				t.Fatal("released partial or unverifiable refresh")
+			}
+		})
+	}
+}

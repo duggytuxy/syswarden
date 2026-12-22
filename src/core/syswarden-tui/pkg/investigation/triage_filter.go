@@ -12,11 +12,12 @@ import (
 type TriageFilter struct {
 	limited, staleOnly bool
 	mode               triageSummaryMode
-	severity           string
+	layer, severity    string
 	window             time.Duration
 }
 
-// Preserve the distinction between an exact rating and all other states.
+// Only exact classifications and ratings match a named layer or severity.
+var triageLayers = [...]string{"L2", "L3", "L4", "L5", "L6", "L7", "uncertain"}
 var triageSeverities = [...]string{"", "critical", "high", "medium", "low", "informational", "uncertain"}
 var triageWindows = [...]time.Duration{0, time.Minute, 5 * time.Minute, time.Hour, 24 * time.Hour}
 
@@ -34,8 +35,10 @@ func ParseTriageFilter(args []string) (TriageFilter, error) {
 			f.mode = showLayerSummary
 		case key == "--severity-gaps" && !assigned && f.mode == showEvents:
 			f.mode = showSeverityGaps
-		case key == "--l4-l7" && !assigned && !f.limited:
+		case key == "--l4-l7" && !assigned && !f.limited && f.layer == "":
 			f.limited = true
+		case key == "--layer" && !f.limited && f.layer == "" && slices.Contains(triageLayers[:], value):
+			f.layer = value
 		case key == "--stale-only" && !assigned && !f.staleOnly:
 			f.staleOnly = true
 		case key == "--severity" && f.severity == "" && slices.Contains(triageSeverities[1:], value):
@@ -61,6 +64,10 @@ func exactTriageSeverities() []string {
 	return triageSeverities[1 : len(triageSeverities)-1]
 }
 
+func exactTriageLayers() []string {
+	return triageLayers[:len(triageLayers)-1]
+}
+
 func windowLabel(d time.Duration) string {
 	if d == 0 {
 		return "all"
@@ -74,7 +81,17 @@ func windowLabel(d time.Duration) string {
 func (f *TriageFilter) key(key string) bool {
 	switch key {
 	case "t":
+		// A second press restores the previous layer selection.
 		f.limited = !f.limited
+	case "2", "3", "4", "5", "6", "7", "u":
+		layer := "L" + key
+		if key == "u" {
+			layer = "uncertain"
+		}
+		if !f.limited && f.layer == layer {
+			layer = ""
+		}
+		f.limited, f.layer = false, layer
 	case "r":
 		f.staleOnly = !f.staleOnly
 	case "s":
@@ -91,6 +108,19 @@ func (f *TriageFilter) key(key string) bool {
 	return true
 }
 
+func (f TriageFilter) layerLabel() string {
+	switch {
+	case f.limited:
+		return "L4/L7 only"
+	case f.layer == "":
+		return "All layers"
+	case f.layer == "uncertain":
+		return "Uncertain layers only"
+	default:
+		return f.layer + " only"
+	}
+}
+
 func (f TriageFilter) summary() string {
 	severity, receipts := f.severity, "all"
 	if severity == "" {
@@ -105,7 +135,16 @@ func (f TriageFilter) summary() string {
 // A stale or partial rating stays uncertain even if its value is critical.
 // The wire decoder checks that layer and rating agree throughout the bucket.
 func (f TriageFilter) accepts(e triageEvent) bool {
-	if f.limited && e.Layer != "L4" && e.Layer != "L7" {
+	switch {
+	case f.limited:
+		if e.Layer != "L4" && e.Layer != "L7" {
+			return false
+		}
+	case f.layer == "uncertain":
+		if slices.Contains(exactTriageLayers(), e.Layer) {
+			return false
+		}
+	case f.layer != "" && f.layer != e.Layer:
 		return false
 	}
 	if f.severity == "uncertain" {

@@ -34,12 +34,15 @@ groups, zero effective/permitted/inheritable/ambient capabilities, and
 child can perform ordinary I/O, rather than accepting a globally broken process
 as proof of security.
 
-The 132 mandatory cases cover:
+The gate requires 146 named cases in addition to the parent test.
 
 - Protected launch configuration: 19 named cases (one group and 18 subcases)
   exercise valid root-owned input, unsafe descriptor/metadata/ACL/type/size, altered
   bytes, incorrect digests and service identity. These privileged fixture mutations
   test rejection; they do not assert that ordinary users can modify root-owned data.
+- The private fleet registry accounts for 14 cases. The group contains 12
+  access and mutation probes plus a verified read of the original generation,
+  checkpoint and encoded snapshot after all refusals.
 - Reading, opening for overwrite/append/truncation, unlinking, replacement by
   rename, hard-linking, chmod and chown against policy, custody, anchor, segment
   and checkpoint files: 45 cases.
@@ -54,9 +57,9 @@ The 132 mandatory cases cover:
   unlink, rename, hardlink, chmod, chown, entry creation, symlink insertion and
   directory substitution. The child belongs to the endpoint group but cannot write
   its directory or become its owner.
-- Reads, overwrite/append/truncate opens, unlink, rename, hardlink, chmod and
-  chown against the private endpoint ownership receipt: nine cases. Endpoint
-  group membership cannot read or alter the service-owned `0600` receipt.
+- Nine cases cover reads, overwrite/append/truncate opens, unlink, rename,
+  hardlink, chmod and chown against the endpoint ownership receipt. Group
+  membership grants no read or write access to the service-owned `0600` bytes.
 - Actual client/listener denial of all six framed operations for that ungranted group
   member, plus one connection refusal with a different primary group and no
   supplementary groups: seven cases. The socket remains `0660`, directory `0750`;
@@ -96,11 +99,32 @@ The 132 mandatory cases cover:
   deliberately refused partial states.
 
 The test exposes its harness ancestors so their permissions cannot accidentally
-provide the protection attributed to product resource directories. Access probes
-must fail with an actual permission error, not a missing file or unrelated error.
-Protected bytes, inode identity, modes, owner/group, link counts, modification and
-change times, and directory inventories are compared after each mutation attempt.
+provide the protection attributed to product resource directories. The private
+storage probes, including every hardlink attempt under a `0700` directory,
+require a permission error. Missing targets and incidental errors fail the test.
+After each refusal the parent compares protected bytes, inode identity, modes,
+owner/group, link counts, modification and change times, and directory inventories.
 Access times are excluded because verification itself reads the files.
+
+The endpoint group can search the `0750` listener directory. The
+`endpoint-hardlink` and `endpoint-owner-hardlink` cases each use a fresh listener
+and private pin. The child first confirms that it can reach the target. It then
+reports the actual link result without changing `fs.protected_hardlinks`.
+
+- On `EACCES` or `EPERM`, the parent verifies that the alias is absent, the
+  evidence is unchanged and the endpoint still passes its identity checks. The
+  fixture owner then creates a control link in a parent-owned directory.
+- If Linux permits a link, the parent uses that alias for the refusal check.
+  The child must also be denied read access through a receipt alias. Any other
+  syscall error fails the case.
+
+In both cases the alias must identify the original device and inode. Only the
+target's link count (one to two) and inode change time may change. The server
+must reject the endpoint before accepting a peer, report the error again at
+close and refuse restart. The socket, receipt, pin, alias and private journal
+state must survive unchanged. This tests safe refusal. A group member able to
+create a link can still interrupt availability. The authorized resume, commit
+and reopen checks run against a separate, intact listener.
 
 The existing required **Code Hygiene** job executes this dedicated gate, feeding
 its result into **Security Audit**. The report verifier requires every named case
@@ -135,8 +159,8 @@ storage cases also refuse listing or changing permissions on the state root and
 verify its unchanged metadata. That root supplies an additional traversal boundary;
 these process cases do not independently prove leaf permissions through an
 accessible parent. The earlier direct storage probes still expose their ancestors
-to test leaf protection separately. The [launch-record follow-up](AUTHORITY_LAUNCH.md) adds 19 in-process cases for a
-132-case gate, with no new child process or timeout change. The service now receives
+to test leaf protection separately. The [launch-record follow-up](AUTHORITY_LAUNCH.md)
+adds 19 in-process cases with no new child process or timeout change. The service now receives
 a root-owned read-only launch descriptor and independently supplied digest; clients
 inherit neither it nor protected storage descriptors. Both client identities are
 denied access to its private path and its complete inventory remains unchanged.
@@ -266,15 +290,15 @@ Keep implementation, CI success, native acceptance and residual risk explicit.
 An open coverage item stays open until the matching behavior and evidence exist.
 
 The [process entry point](AUTHORITY_PROCESS.md) shares its startup/readiness/drain
-runner with the existing non-root service fixture. The gate stays at 132 cases
-with no additional child processes or timeout change. Standalone executable
+runner with the existing non-root service fixture. It needs no additional child
+processes or timeout change. Standalone executable
 installation and native service-manager signal handling remain outside this proof.
 
 The [standalone executable assurance](AUTHORITY_EXECUTABLE_ASSURANCE.md) adds a
 separate mandatory 296-case campaign against the actual built authority binary,
 with exact-byte binding, kernel identity observations, separate client operations,
-direct signal shutdown, crash preservation and stale restart refusal. The existing
-132-case gate remains unchanged. This is component evidence, not installed-service
+direct signal shutdown, crash preservation and stale restart refusal. The
+cross-UID gate remains separate. This is component evidence, not installed-service
 isolation or native acceptance. Stable remains v4.10.4 and BunkerWeb is independent.
 
 The standalone command now rejects retained real/effective/saved privileges,
@@ -311,15 +335,15 @@ The [immutable launch snapshot](AUTHORITY_LAUNCH_SNAPSHOT.md) now freezes the ex
 approved record before descriptor handoff. Both real startup paths reject missing
 seals with a correct digest; the normal lifecycle survives removal of the source
 inode. The 296-case executable gate includes 21 snapshot cases and four actual
-startup refusals. All 132 independent cross-UID cases remain mandatory. Kernel
+startup refusals. All independent cross-UID cases remain mandatory. Kernel
 support and native deployment policy still require distribution-level IVV.
 
 [Protected runtime-directory acquisition](AUTHORITY_RUNTIME_INPUTS.md) now binds
 fixed state and endpoint entries to the identities in the independently approved
 launch record. Separate trusted parents preserve private storage and group-facing
 endpoint traversal. Forty-one adversarial acquisition cases and real-program
-lifecycle coverage contribute to the mandatory executable campaign. The existing
-132 cross-UID controls remain separate. Trusted parent discovery, account creation,
+lifecycle coverage contribute to the mandatory executable campaign. The
+cross-UID controls remain separate. Trusted parent discovery, account creation,
 installed service policy and native IVV remain open.
 
 The [bounded readiness monitor](AUTHORITY_READINESS_MONITOR.md) now supplies the
@@ -339,7 +363,7 @@ independently approved launcher to the four-resource launch bundle. The five hel
 resources remain valid after caller-parent closure and source replacement; late
 or partial acquisition failure releases all acquired handles. Its 25 acquisition
 cases and actual handoff are mandatory within the 296-case executable campaign,
-normally and under race. The independent 132-case cross-UID gate remains required.
+normally and under race. The independent cross-UID gate remains required.
 This inactive component neither provisions nor starts an installed service and
 preserves BunkerWeb's independent API and HA behavior.
 
@@ -348,7 +372,7 @@ acquisition and pinned process creation. Temporary resources close after handoff
 caller parents remain borrowed. A non-null child is always retained, and a later
 handoff/cleanup error remains visible through readiness, exit observation and
 final close. Its 17 startup cases remain mandatory within the 296-case real-program campaign,
-normally and under race. The separate 132-case cross-UID gate remains unchanged.
+normally and under race. The separate cross-UID gate remains required.
 This is inactive library composition, not installed supervision or fleet enrollment.
 
 [Child lifecycle orchestration](AUTHORITY_CHILD_LIFECYCLE.md) now connects bounded
@@ -356,6 +380,6 @@ readiness, ongoing exit observation, one graceful stop request and bounded drain
 Its outcome keeps readiness, stop, reaped state and handle closure separate; a
 lost exit observation leaves the child owned and unclosed. The mandatory campaign
 requires 296 cases, including lifecycle fault decisions and actual child/client
-operation, normally and under race. The independent 132-case separate-UID gate
+operation, normally and under race. The independent cross-UID gate
 remains required. This inactive library does not install a supervisor or establish
 native acceptance; BunkerWeb remains independent.

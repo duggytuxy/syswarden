@@ -65,7 +65,7 @@ func ReadSeverityGaps(reader *peerread.Reader, rows []peerread.Row, current func
 			return SummaryGrant{}, ErrUnavailable
 		}
 		return g.SummaryGrant, nil
-	}, fleet, inputs, &result.SeverityGaps)
+	}, fleet, inputs, SummaryQuery{}, &result.SeverityGaps)
 	if err != nil {
 		return SeverityGapSummary{}, ErrUnavailable
 	}
@@ -77,10 +77,12 @@ func ReadSeverityGaps(reader *peerread.Reader, rows []peerread.Row, current func
 // receipt times inside the authorized read boundary. Count individual events,
 // not correlation buckets. Staleness and classification are independent.
 func ReadCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input) (CoverageSummary, error) {
-	return readCoverageSummary(reader, rows, current, fleet, inputs, nil)
+	return readCoverageSummary(reader, rows, current, fleet, inputs, SummaryQuery{}, nil)
 }
 
-func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input, gaps *[7]SeverityGapCounts) (CoverageSummary, error) {
+var summaryLayers = [...]string{"L2", "L3", "L4", "L5", "L6", "L7", "Uncertain"}
+
+func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current func() (SummaryGrant, error), fleet v5.FleetStateView, inputs []Input, query SummaryQuery, gaps *[7]SeverityGapCounts) (CoverageSummary, error) {
 	if current == nil {
 		return CoverageSummary{}, ErrUnavailable
 	}
@@ -99,14 +101,16 @@ func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current f
 		return CoverageSummary{}, ErrUnavailable
 	}
 	out := CoverageSummary{At: frame.At, Until: frame.Until, Group: frame.Group, Peers: frame.Peers, Gaps: frame.Gaps, Coverage: frame.Coverage}
-	layers := [...]string{"L2", "L3", "L4", "L5", "L6", "L7", "Uncertain"}
-	for i, name := range layers {
+	for i, name := range summaryLayers {
 		out.Rows[i].Layer = name
 	}
 	for _, event := range frame.Events {
-		i := slices.Index(layers[:6], event.Layer)
+		i := slices.Index(summaryLayers[:6], event.Layer)
 		if i < 0 {
 			i = 6
+		}
+		if !query.matches(event, i == 6, frame.At) {
+			continue
 		}
 		row := &out.Rows[i]
 		row.Events++

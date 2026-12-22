@@ -63,6 +63,21 @@ original digest fails the check. Success returns a new copy with the
 current age. A clock rollback before the review or any mismatch discards
 both directions. The caller still has to protect the inputs and clock.
 
+## Compare a database refresh
+
+Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`
+values under the same edition, maximum age and normalized selections.
+Both must still be fresh when compared. The next database needs a different
+digest, a later build and a review time no earlier than the first.
+
+Inspect added and removed entries separately for IPv4 and IPv6 in each
+direction. Moving a prefix from France to Germany can remove an allow
+entry and add a block entry under the same policy choices. A split can
+change prefix counts without changing the address set. These are counts
+of entries, never address or traffic estimates. Compare the returned
+policy digests with both records. A refusal returns no partial counts.
+Handle rollback or changes to policy through a separate review.
+
 ## Reproducing the component checks
 
 From `src/core/syswarden-cli`, use the

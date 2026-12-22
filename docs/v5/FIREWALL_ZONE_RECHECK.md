@@ -23,14 +23,22 @@ container bindings. Check the transaction outcome before retrying.
 
 ## Verification scope
 
-For issue #376, the CLI compares the zone name and sorted interface names
-from preflight at each transaction and reconciliation check. A bridge joining
+For issue #376, the CLI compares the zone name, interface names and source
+bindings from preflight at each transaction and reconciliation check.
+Review source networks, MAC addresses and IP set names alongside interfaces.
+Source bindings never select a zone. Unrecognized detail lines or repeated
+zone headers stop the operation.
+
+If the API uses the trusted zone, a planned LAN source addition or removal
+can change that same zone. Only a verified runtime change made by this
+transaction adjusts the final comparison. Other bindings must still match. A bridge joining
 the selected zone triggers refusal even if the configured interface stays put.
 The comparison ignores name order. With explicit API selection, a separate
 zone can appear if the interface bindings remain unambiguous.
 
 `TestFirewalldZoneInterfaceDrift_SW_FW_001` uses local doubles. These checks
 cover one transaction. They cannot detect changes that revert between checks,
-device replacement under the same name, or changes to source bindings. Native
+device replacement under the same name, or membership changes inside an
+IP set whose name stays the same. Native
 RHEL-family boot, firewalld reload, NetworkManager behavior and real partner
 IPv4 and IPv6 traffic still require separate validation.

@@ -71,13 +71,17 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 	must(files.WriteFile("private.conf", []byte("modified"), 0600))
 	drift, err := restarted.Reconcile(t.Context(), approved.Expected, nil)
 	must(err)
+	trailing, err := restarted.Reconcile(ctx, approved.Expected, nil)
+	if !errors.Is(err, context.Canceled) || trailing.Complete || trailing.Cursor.NextSequence != drift.Cursor.NextSequence+1 {
+		t.Fatal("canceled trailing scan did not record one incomplete comparison", err)
+	}
 	must(restarted.Close())
 	if !drift.Complete || !slices.Equal(drift.Changes, []integrity.Change{{Content: true}}) {
 		t.Fatal("later reconciliation missed the change")
 	}
 	codes := []string{"baseline_proposed", "baseline_approved", "fim_stale", "fim_match", "fim_overflow",
-		"fim_invalidated", "fim_scan_only", "fim_incomplete", "fim_stale", "fim_match", "fim_drift"}
-	trust, entries := publishReviewSegment(t, log, start, drift.Cursor, limits, len(codes))
+		"fim_invalidated", "fim_scan_only", "fim_incomplete", "fim_stale", "fim_match", "fim_drift", "fim_incomplete"}
+	trust, entries := publishReviewSegment(t, log, start, trailing.Cursor, limits, len(codes))
 	for i, entry := range entries {
 		if entry.Code != (v5.Field{State: v5.Present, Value: codes[i]}) {
 			t.Fatalf("unexpected event at sequence %d", i+1)
@@ -97,7 +101,7 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 			IncidentSHA256:  reviewDigest("incident", start.Identity.ClusterID, start.Identity.NodeID, start.Identity.Epoch, selected.plan.Expected[0].IncidentID),
 			SelectionSHA256: selected.access.SelectionSHA256, Sequence: seq, Manager: "unknown",
 			Files: 1, Changed: len(obs.Changes), Content: len(obs.Changes),
-			Stale: 2, Overflow: 1, Invalidated: 1, ScanOnly: 1, Incomplete: 1,
+			Stale: 2, Overflow: 1, Invalidated: 1, ScanOnly: 1, Incomplete: 2,
 			Supporting: 1, Contradicting: 1, Hypotheses: 1, Unresolved: 2, MissingClaims: 1, MissingSources: 1,
 		})
 		must(err)
@@ -105,7 +109,7 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 			bytes.Contains(example.wire, []byte("private.conf")) || bytes.Contains(example.wire, []byte("Window signals")) {
 			t.Fatal("redacted proof or historical comparison changed after recovery")
 		}
-		for _, signal := range []string{"overflow=1", "invalidated=1", "scan-only=1", "incomplete=1"} {
+		for _, signal := range []string{"overflow=1", "invalidated=1", "scan-only=1", "incomplete=2"} {
 			altered := bytes.Replace(result.Frame, []byte(signal), []byte(strings.TrimSuffix(signal, "1")+"0"), 1)
 			if VerifyIntegrityReview(altered, selected.dir, reviewSegmentName, selected.access, selected.plan, selected.evidence) == nil {
 				t.Fatal("omitted signal verified", signal)

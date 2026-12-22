@@ -17,7 +17,8 @@ const (
 // Summarize only visible events. Source coverage and collector gaps always
 // refer to the full grant. Stale is a subset of Events, not another severity.
 func (p *triagePage) summaryLines(lines []string) []string {
-	layers := [...]string{"L2", "L3", "L4", "L5", "L6", "L7", "Uncertain"}
+	layers := triageLayers
+	layers[len(layers)-1] = "Uncertain"
 	type totals struct {
 		events, stale, critical, high, medium, low, info, uncertain         int
 		partial, staleRating, missing, unavailable, rejected, notApplicable int
@@ -26,7 +27,7 @@ func (p *triagePage) summaryLines(lines []string) []string {
 	for _, g := range p.visible {
 		first := g.events[0]
 		layer := first.Layer
-		if !slices.Contains(layers[:6], layer) {
+		if !slices.Contains(exactTriageLayers(), layer) {
 			layer = "Uncertain"
 		}
 		row := rows[layer]

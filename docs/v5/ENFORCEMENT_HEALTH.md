@@ -13,6 +13,11 @@ For retained evidence, see the [Debian migration comparison](DEBIAN_MIGRATION_RE
 It compares topology and packet records at four historical observations.
 Always measure present protection on the running host.
 
+The reader checks elapsed time and UTC wall time against its acquisition
+budget. A backward clock step or an expired read invalidates both local and
+forwarding results. A missing clock produces no portable receipt. Retry with
+a new observation after confirming the host clock.
+
 ## Inspect the local machine
 
 These commands target a development build with this change. Use an existing

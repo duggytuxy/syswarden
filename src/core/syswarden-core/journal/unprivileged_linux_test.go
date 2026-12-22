@@ -143,18 +143,19 @@ func TestLocalUnprivilegedBoundary(t *testing.T) {
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Removing a hard link does not restore the original inode change time.
+	// Keep both probes separate from the listener for the authorized round trip.
+	for _, probe := range []struct{ name, entry string }{
+		{"endpoint-hardlink", AuthoritySocketName},
+		{"endpoint-owner-hardlink", AuthorityEndpointRecordName},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			testEndpointHardlinkBoundary(t, work, canary, f.config, probe.entry)
+			requireAdversarialSnapshot(t, before, dirs)
+		})
+	}
 	endpointPath := filepath.Join(work, "endpoint")
-	if err := os.Mkdir(endpointPath, 0750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chown(endpointPath, 0, adversaryID); err != nil {
-		t.Fatal(err)
-	}
-	endpoint, err := openFixtureDirectory(endpointPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = endpoint.Close() }()
+	endpoint := crossUIDEndpointDirectory(t, endpointPath)
 	limits := testTransportLimits()
 	limits.MaxPeersPerUID = 1
 	limits.ReadTimeout = MaxAuthorityIOTimeout
@@ -166,7 +167,7 @@ func TestLocalUnprivilegedBoundary(t *testing.T) {
 	if err = unix.Lstat(endpointName, &socketBefore); err != nil {
 		t.Fatal(err)
 	}
-	for _, attack := range []string{"unlink", "rename", "hardlink", "chmod", "chown", "create", "symlink", "replace-directory"} {
+	for _, attack := range []string{"unlink", "rename", "chmod", "chown", "create", "symlink", "replace-directory"} {
 		t.Run("endpoint-"+attack, func(t *testing.T) {
 			target := endpointName
 			if attack == "create" || attack == "symlink" || attack == "replace-directory" {
@@ -180,7 +181,7 @@ func TestLocalUnprivilegedBoundary(t *testing.T) {
 			requireAdversarialSnapshot(t, before, dirs)
 		})
 	}
-	for _, attack := range []string{"read", "overwrite", "append", "truncate", "unlink", "rename", "hardlink", "chmod", "chown"} {
+	for _, attack := range []string{"read", "overwrite", "append", "truncate", "unlink", "rename", "chmod", "chown"} {
 		t.Run("endpoint-owner-"+attack, func(t *testing.T) {
 			name := filepath.Join(endpointPath, AuthorityEndpointRecordName)
 			before := adversarialSnapshot(t, []string{name})
@@ -302,7 +303,7 @@ func requireAdversarialSnapshot(t *testing.T, before map[string]adversarialFileS
 	}
 }
 
-func runAdversary(t *testing.T, canary, attack, target string, serve func(*exec.Cmd), extraFiles ...*os.File) {
+func runAdversary(t *testing.T, canary, attack, target string, serve func(*exec.Cmd), extraFiles ...*os.File) string {
 	t.Helper()
 	cmd := exec.Command("/proc/self/exe", "-test.run=^TestLocalUnprivilegedChild$", "-test.timeout=10s")
 	cmd.Dir = "/"
@@ -328,6 +329,7 @@ func runAdversary(t *testing.T, canary, attack, target string, serve func(*exec.
 	if !strings.Contains(output.String(), "cross-UID attacker completed") {
 		t.Fatal("attacker did not execute its assertions")
 	}
+	return output.String()
 }
 
 func TestLocalUnprivilegedChild(t *testing.T) {
@@ -485,6 +487,40 @@ func TestLocalUnprivilegedChild(t *testing.T) {
 		err = unix.Rename(filepath.Join(os.Getenv("SYSWARDEN_CROSS_UID_CANARY"), "probe"), target)
 	case "hardlink":
 		err = unix.Link(target, filepath.Join(os.Getenv("SYSWARDEN_CROSS_UID_CANARY"), "alias"))
+	case "endpoint-hardlink":
+		// The endpoint group can search this directory. A hidden ancestor
+		// must never count as a kernel refusal of the link itself.
+		if target != AuthoritySocketName && target != AuthorityEndpointRecordName {
+			t.Fatal("invalid endpoint fixture")
+		}
+		if filepath.Base(canary.Name()) != "attacker" {
+			t.Fatal("invalid canary directory")
+		}
+		work, openErr := os.OpenRoot(filepath.Dir(canary.Name()))
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		defer func() { _ = work.Close() }()
+		entry := filepath.Join("endpoint-"+target, target)
+		if _, err := work.Lstat(entry); err != nil {
+			t.Fatal("endpoint target was unreachable", err)
+		}
+		aliasName := endpointLinkAlias(target)
+		err = work.Link(entry, filepath.Join("attacker", aliasName))
+		if err == nil {
+			if target == AuthorityEndpointRecordName {
+				if f, err := canary.Open(aliasName); err == nil {
+					_ = f.Close()
+					t.Fatal("endpoint receipt readable through alias")
+				} else if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
+					t.Fatal("unexpected receipt alias open error", err)
+				}
+			}
+			println(endpointLinkCreated)
+			println("cross-UID attacker completed")
+			return
+		}
+		println(endpointLinkDenied)
 	case "chmod":
 		err = unix.Chmod(target, 0666)
 	case "chown":

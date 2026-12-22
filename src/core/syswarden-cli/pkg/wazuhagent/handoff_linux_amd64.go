@@ -24,6 +24,19 @@ const GuardArgument = "__syswarden-wazuh-first-install-v1"
 
 var errGuard = errors.New("Wazuh native lock or handoff failed, inspect the private request before recovery")
 
+// Both confirmations use the installer's last accepted wall time and check
+// the same deadline. A backward step during lock inspection must invalidate
+// authorization even when the clock remains ahead of the initial review.
+func confirmNativeLock(confirm func() error, ownsLock func() bool) error {
+	if err := confirm(); err != nil {
+		return err
+	}
+	if !ownsLock() {
+		return errGuard
+	}
+	return confirm()
+}
+
 func transact(ctx context.Context, plan review, archive *os.File, confirm func() error) error {
 	if ctx.Err() != nil || !sealed(archive) || confirm == nil {
 		return errGuard
@@ -53,7 +66,11 @@ func transact(ctx context.Context, plan review, archive *os.File, confirm func()
 		var ready [65]byte
 		n, err := parent.Read(ready[:])
 		raw, digest, encodeErr := plan.encode()
-		if err != nil || encodeErr != nil || string(ready[:n]) != digest || confirm() != nil || !guardOwnsLock(plan.Family, cmd.Process.Pid) || ctx.Err() != nil || time.Now().Unix() >= plan.ValidUntil {
+		if err != nil || encodeErr != nil || string(ready[:n]) != digest {
+			return false
+		}
+		ownsLock := func() bool { return guardOwnsLock(plan.Family, cmd.Process.Pid) }
+		if confirmNativeLock(confirm, ownsLock) != nil || ctx.Err() != nil {
 			return false
 		}
 		written, err := parent.Write(raw)
@@ -247,7 +264,8 @@ func RunGuard() error {
 	if err != nil || checkPristine(request.Family) != nil {
 		return errGuard
 	}
-	expected, err := makeReview(request.Scope, observed, time.Now())
+	reviewedAt := time.Now()
+	expected, err := makeReview(request.Scope, observed, reviewedAt)
 	if err != nil || expected != request {
 		return errGuard
 	}
@@ -270,7 +288,7 @@ func RunGuard() error {
 	if _, err = unix.FcntlInt(lock.Fd(), unix.F_SETFD, 0); err != nil {
 		return errGuard
 	}
-	if ctx.Err() != nil || time.Now().Unix() >= request.ValidUntil {
+	if ctx.Err() != nil || !request.currentSince(reviewedAt, time.Now()) {
 		return errGuard
 	}
 	if request.Family == "deb" {
