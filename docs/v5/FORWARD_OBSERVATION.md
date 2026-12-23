@@ -66,7 +66,10 @@ policies share the following order.
    check before this state rule.
 4. Recognize optional IPv4 and IPv6 source checks in GeoIP, ASN and strict
    allow order. The strict allow pair can be unscoped or share the same
-   selection of up to 32 distinct incoming interfaces. If input still
+   selection of up to 32 distinct incoming interfaces. The reader checks
+   each selector independently. IPv4 and IPv6 can list the same devices
+   in different orders. Duplicates, extra conditions, a substituted device
+   or a selector on only one family produce a `mismatch`. If input still
    references the strict allow sets, both forwarding rules must be present.
 5. When the strict pair names interfaces and ingress matches its profile,
    compare the forwarding selection with the devices of `ingress_frontline`
@@ -93,7 +96,7 @@ conditions, reordered checks or extra rules prevent a match. The
 [synthetic tests](../../src/core/syswarden-cli/pkg/firewall/enforcement_forward_linux_test.go)
 cover current and older layouts, scoped selectors, changed verdicts and
 malformed counters. `TestEnforcementForwardIngressAgreement` checks both
-families against the ingress devices through the read-only observer,
+families in different device orders through the read-only observer,
 including an independent forwarding observation when ingress disappears.
 
 The chain name alone says nothing about running services. A match establishes

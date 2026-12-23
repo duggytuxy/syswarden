@@ -147,6 +147,12 @@ func TestEnforcementForwardScopedStrictAllow(t *testing.T) {
 	}{
 		{"single", "iifname", "matched", "sw0", "sw0"},
 		{"multiple", "iifname", "matched", pair, pair},
+		{"reordered", "iifname", "matched", pair, map[string]any{"set": []any{"sw1", "sw0"}}},
+		{"substitution", "iifname", "mismatch", pair, map[string]any{"set": []any{"sw1", "sw2"}}},
+		{"extra field", "iifname", "mismatch", pair, map[string]any{"set": []any{"sw1", "sw0"}, "other": true}},
+		{"second duplicate", "iifname", "mismatch", pair, duplicate},
+		{"unscoped IPv4", "iifname", "mismatch", nil, pair},
+		{"unscoped IPv6", "iifname", "mismatch", pair, nil},
 		{"different bindings", "iifname", "mismatch", "sw0", "sw1"},
 		{"egress", "oifname", "mismatch", "sw0", "sw0"},
 		{"malformed", "iifname", "mismatch", "bad/name", "bad/name"},
@@ -160,6 +166,9 @@ func TestEnforcementForwardScopedStrictAllow(t *testing.T) {
 			}
 			rules := topo.rules["docker_protect"]
 			for i, right := range []any{tc.v4, tc.v6} {
+				if right == nil {
+					continue
+				}
 				rule := rules[len(rules)-2+i]
 				selector := map[string]any{"match": map[string]any{
 					"op": "==", "left": map[string]any{"meta": map[string]any{"key": tc.key}}, "right": right,
@@ -199,10 +208,14 @@ func TestEnforcementForwardIngressAgreement(t *testing.T) {
 			}
 			doc.NFTables[1]["table"].(map[string]any)["handle"] = 2
 			if tc.selector != nil {
-				selector := map[string]any{"match": map[string]any{
-					"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": tc.selector,
-				}}
 				for _, ordinal := range []int{17, 18} {
+					right := tc.selector
+					if _, multiple := right.(map[string]any); multiple && ordinal == 18 {
+						right = map[string]any{"set": []any{"sw1", "sw0"}}
+					}
+					selector := map[string]any{"match": map[string]any{
+						"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": right,
+					}}
 					rule := nftRuleAt(t, doc, "docker_protect", ordinal)
 					rule["expr"] = append([]any{selector}, rule["expr"].([]any)...)
 				}

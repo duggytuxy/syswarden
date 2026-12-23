@@ -16,19 +16,17 @@ import (
 // Vendor scripts can reuse an existing account or replace an old service
 // definition even on first install. Neither case is part of this grant.
 func checkPristine(family string) error {
+	if err := checkAgentUnits("/", 0); err != nil {
+		return err
+	}
 	var st unix.Stat_t
 	for _, path := range []string{
 		"/etc/init.d/ossec", "/etc/init.d/wazuh-agent", "/etc/rc.d/init.d/wazuh-agent",
-		"/etc/systemd/system/wazuh-agent.service", "/etc/systemd/system/wazuh-agent.service.d",
-		"/etc/systemd/system/multi-user.target.wants/wazuh-agent.service",
-		"/run/systemd/system/wazuh-agent.service", "/run/systemd/system/wazuh-agent.service.d",
-		"/usr/lib/systemd/system/wazuh-agent.service", "/usr/lib/systemd/system/wazuh-agent.service.d",
-		"/usr/local/lib/systemd/system/wazuh-agent.service", "/usr/local/lib/systemd/system/wazuh-agent.service.d",
 		"/etc/default/wazuh-agent", "/etc/sysconfig/wazuh-agent", "/etc/wazuh-manager",
 		"/usr/share/doc/wazuh-agent", "/usr/share/lintian/overrides/wazuh-agent",
 	} {
 		if !errors.Is(unix.Lstat(path, &st), unix.ENOENT) {
-			return errors.New("existing or unreadable Wazuh service state requires independent review")
+			return errAgentServiceState
 		}
 	}
 	_, userErr := user.Lookup("wazuh")

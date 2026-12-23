@@ -52,6 +52,24 @@ func (pin IncidentPins) match(q Request, basis incident.ResponseBasis) (incident
 	return review, nil
 }
 
+// Both intent admission and the later read-only check require stable
+// borrowed inputs and the same publication around the authority lookups.
+func watchIncident(q Request, basis incident.ResponseBasis) (Request, incident.ResponseBasis, func() bool) {
+	original, source := q, basis
+	q, basis, ok := freezeIncident(q, basis)
+	if !ok {
+		return Request{}, incident.ResponseBasis{}, nil
+	}
+	publication, err := journal.ObservePublication(basis.Directory, basis.Name)
+	if err != nil {
+		return Request{}, incident.ResponseBasis{}, nil
+	}
+	return q, basis, func() bool {
+		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source) &&
+			publication.Matches(basis.Directory, basis.Name)
+	}
+}
+
 // BeginForIncident adds an authenticated journal precondition to Begin.
 // Under one exclusive lease, resolve current pins and time before and after
 // replay. An incomplete read or changed grant must not create an intent.
@@ -60,18 +78,9 @@ func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasi
 	if current == nil {
 		return Receipt{}, ErrApproval
 	}
-	original, source := q, basis
-	q, basis, ok := freezeIncident(q, basis)
-	if !ok {
+	q, basis, sameInputs := watchIncident(q, basis)
+	if sameInputs == nil {
 		return Receipt{}, ErrApproval
-	}
-	publication, err := journal.ObservePublication(basis.Directory, basis.Name)
-	if err != nil {
-		return Receipt{}, ErrApproval
-	}
-	sameInputs := func() bool {
-		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source) &&
-			publication.Matches(basis.Directory, basis.Name)
 	}
 	pins, start, err := current()
 	if err != nil || !sameInputs() {
@@ -271,9 +280,13 @@ func (r IncidentReview) reviewRecoveredAppend(raw []byte, current func() (Recove
 	return json.Marshal(incidentFrame(proof, alert))
 }
 
-func (r IncidentReview) verify(a IncidentAccess, checks reviewChecks, unchanged func() bool) (responseProof, incident.AlertExplanation, error) {
+func (r IncidentReview) separateJournalSigner() bool {
 	key := r.Basis.Trust.Source.Authority.PublicKey
-	if a.Disclosure != RedactedOnly || bytes.Equal(key, r.Trust.Root) || bytes.Equal(key, r.Trust.Snapshot.Signer) ||
+	return !bytes.Equal(key, r.Trust.Root) && !bytes.Equal(key, r.Trust.Snapshot.Signer)
+}
+
+func (r IncidentReview) verify(a IncidentAccess, checks reviewChecks, unchanged func() bool) (responseProof, incident.AlertExplanation, error) {
+	if a.Disclosure != RedactedOnly || !r.separateJournalSigner() ||
 		a.PlanSHA256 != r.Request.Trust.PlanSHA256 || a.IncidentSHA256 != r.Request.Trust.Expected.IncidentSHA256 {
 		return responseProof{}, incident.AlertExplanation{}, ErrProjection
 	}
@@ -306,19 +319,26 @@ func displayField(f v5.Field) string {
 	return f.State + "/" + f.Value
 }
 
+// Offline comparison and the two private display adapters must explain
+// the same selected decision and preserve the same coverage limitations.
+func incidentExplanation(a incident.AlertExplanation) []string {
+	return []string{
+		"Journal sequence " + a.Observation.Sequence + " / Clock " + a.Observation.ClockQuality,
+		"Receipt UTC " + a.Observation.ReceivedAt,
+		"Evaluation UTC " + a.EvaluatedAt,
+		"Decision " + displayField(a.Verdict) + " / Severity " + displayField(a.DecisionSeverity),
+		fmt.Sprintf("Evaluations %d / Unbound %d / Missing claims %d", a.Evaluations, a.Unbound, a.MissingClaims),
+		fmt.Sprintf("Sources missing %d / Contradictions %d / Degraded %t", a.MissingSources, a.Contradicting, a.Degraded),
+	}
+}
+
 func incidentFrame(p responseProof, a incident.AlertExplanation) IncidentFrame {
 	subject := fingerprint([]byte(strings.Join([]string{"syswarden.response-subject.v1", p.Scope, p.Cluster, p.Node, p.Epoch, p.Incident,
 		p.Action, p.Attempt, p.Head, p.History, strconv.FormatInt(p.EffectUntil, 10)}, "\x00")))
 	return IncidentFrame{Schema: "syswarden.response-incident.v1", Scope: p.Scope, Subject: subject, Revision: p.Revision, At: p.At, Until: p.Until,
-		Lines: []string{
-			"Journal sequence " + a.Observation.Sequence + " / Clock " + a.Observation.ClockQuality,
-			"Receipt UTC " + a.Observation.ReceivedAt,
-			"Evaluation UTC " + a.EvaluatedAt,
-			"Decision " + displayField(a.Verdict) + " / Severity " + displayField(a.DecisionSeverity),
-			fmt.Sprintf("Evaluations %d / Unbound %d / Missing claims %d", a.Evaluations, a.Unbound, a.MissingClaims),
-			fmt.Sprintf("Sources missing %d / Contradictions %d / Degraded %t", a.MissingSources, a.Contradicting, a.Degraded),
-			"Playbook " + p.Kind,
-			"History " + p.History + " / Observation " + p.Observation + " / Rollback " + p.Rollback,
+		Lines: append(incidentExplanation(a),
+			"Playbook "+p.Kind,
+			"History "+p.History+" / Observation "+p.Observation+" / Rollback "+p.Rollback,
 			"Redacted evidence / Completeness unknown / Current protection unverified",
-		}}
+		)}
 }

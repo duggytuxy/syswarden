@@ -198,3 +198,68 @@ func TestAlertPanelEmptyAndMissing(t *testing.T) {
 		t.Fatal("lost missing assessments", err)
 	}
 }
+
+func TestObservationContextHasSeparatePermission(t *testing.T) {
+	data, access, now := alertFixture(t)
+	render := func() string {
+		t.Helper()
+		out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) { return access, now, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if strings.Contains(render(), `href="#observations"`) {
+		t.Fatal("context disclosed on timeline grant")
+	}
+	access.Grant.ReadContext = true
+	html := render()
+	for _, field := range []string{`id="observations"`, `href="#observations"`, "Receipt groups</dt><dd>3", "Groups with multiple receipts</dt><dd>1", "Groups with tied endpoints</dt><dd>3", "Groups with arrivals inside</dt><dd>0", "Observation &amp; context", "Receipt timeline", "partial/critical"} {
+		if !strings.Contains(html, field) {
+			t.Fatal("missing", field)
+		}
+	}
+	if strings.Count(html, "Tied</small><span class=\"scope\">2</span>") != 3 {
+		t.Fatal("wrong tie counts")
+	}
+	frame, err := v5.DecodeCoverageTriage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{frame.Selection, frame.Scope, frame.Events[0].Bucket, frame.Events[0].EventRef, "<script", "<form", "https:", "http:", "ZgotmplZ"} {
+		if strings.Contains(html, field) {
+			t.Fatal("context leaked an identifier or external content")
+		}
+	}
+	for _, mutate := range []func(*AlertAccess){
+		func(a *AlertAccess) { a.Grant.ReadContext = false },
+		func(a *AlertAccess) { a.Grant.ReadGrouping = false },
+		func(a *AlertAccess) { a.Grant.ReadTimeline = false },
+		func(a *AlertAccess) { a.Grant.ReadCoverage = false },
+		func(a *AlertAccess) { a.Grant.Page.Selection = "other" },
+		func(a *AlertAccess) { a.Session.Revoked = true },
+	} {
+		calls := 0
+		out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) {
+			calls++
+			a := access
+			if calls == 2 {
+				mutate(&a)
+			}
+			return a, now, nil
+		})
+		if calls != 2 || err != alertview.ErrUnavailable || out != nil {
+			t.Fatal("context leaked on changed grant")
+		}
+	}
+	frame.Events = []v5.TriageEvent{}
+	data, err = v5.EncodeCoverageTriage(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access.Grant.Page.SHA256 = sha256.Sum256(data)
+	empty := render()
+	if strings.Count(empty, "No receipts on this page.") != 2 || !strings.Contains(empty, "Receipt groups</dt><dd>0") {
+		t.Fatal("empty context")
+	}
+}

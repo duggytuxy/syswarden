@@ -33,16 +33,55 @@ type MaxMindRetentionLimit struct {
 	DeleteBy         int64
 }
 
+func (l MaxMindRetentionLimit) permits(p MaxMindCountryPolicy, now int64) bool {
+	return now > 0 && now < l.DeleteBy && l.GenerationSHA256 != [sha256.Size]byte{} &&
+		l.GenerationSHA256 == p.GenerationSHA256
+}
+
+// MaxMindRetainedRefresh distinguishes prefix churn from exact address
+// membership changes. Both clocks are relative to the supplied review time.
+type MaxMindRetainedRefresh struct {
+	Prefixes                                   MaxMindRefresh
+	AllowIPv4, AllowIPv6, BlockIPv4, BlockIPv6 AddressChanges
+	ComparisonRemainingSeconds                 int64
+	TargetRemainingSeconds                     int64
+}
+
+// CompareRetainedMaxMindRefresh checks independent deletion limits before
+// examining either retained projection. Both inputs must stay immutable
+// throughout the review. The result cannot install or renew either policy.
+func CompareRetainedMaxMindRefresh(previous, target MaxMindReview,
+	previousLimit, targetLimit MaxMindRetentionLimit, now int64) (MaxMindRetainedRefresh, error) {
+	if !previousLimit.permits(previous.Policy, now) || !targetLimit.permits(target.Policy, now) {
+		return MaxMindRetainedRefresh{}, errors.New("invalid MaxMind refresh retention limits")
+	}
+	prefixes, err := CompareMaxMindRefresh(previous, target, now)
+	if err != nil {
+		return MaxMindRetainedRefresh{}, err
+	}
+	remaining := func(review MaxMindReview, limit MaxMindRetentionLimit) int64 {
+		return min(review.Policy.MaxAgeSeconds-(now-review.Generation.BuildEpoch), limit.DeleteBy-now)
+	}
+	targetLeft := remaining(target, targetLimit)
+	a, b := previous.Preview, target.Preview
+	return MaxMindRetainedRefresh{
+		Prefixes:                   prefixes,
+		AllowIPv4:                  addressChanges(a.Allow.IPv4, b.Allow.IPv4),
+		AllowIPv6:                  addressChanges(a.Allow.IPv6, b.Allow.IPv6),
+		BlockIPv4:                  addressChanges(a.Block.IPv4, b.Block.IPv4),
+		BlockIPv6:                  addressChanges(a.Block.IPv6, b.Block.IPv6),
+		ComparisonRemainingSeconds: min(remaining(previous, previousLimit), targetLeft),
+		TargetRemainingSeconds:     targetLeft,
+	}, nil
+}
+
 // CompareRetainedMaxMindRecovery checks both limits before examining any
 // records. A plan must fit in the permitted interval as originally approved.
 // The remaining target lifetime cannot extend past its deletion deadline.
 func CompareRetainedMaxMindRecovery(previous, target MaxMindReview, plan MaxMindRecoveryPlan,
 	previousLimit, targetLimit MaxMindRetentionLimit, now int64) (MaxMindRecovery, error) {
 	deadline := min(previousLimit.DeleteBy, targetLimit.DeleteBy)
-	if previousLimit.GenerationSHA256 == [sha256.Size]byte{} || targetLimit.GenerationSHA256 == [sha256.Size]byte{} ||
-		previousLimit.GenerationSHA256 != previous.Policy.GenerationSHA256 ||
-		targetLimit.GenerationSHA256 != target.Policy.GenerationSHA256 ||
-		now <= 0 || now >= deadline || plan.ValidUntil > deadline {
+	if !previousLimit.permits(previous.Policy, now) || !targetLimit.permits(target.Policy, now) || plan.ValidUntil > deadline {
 		return MaxMindRecovery{}, errors.New("invalid MaxMind recovery retention limits")
 	}
 	result, err := CompareMaxMindRecovery(previous, target, plan, now)

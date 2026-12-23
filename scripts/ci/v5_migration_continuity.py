@@ -67,10 +67,25 @@ def _access(records, stage, receipt, expected, baseline, used, earliest, observe
         records.read(stage + "." + role, _MAX_EXPORT, baseline[role + "_sha256"])
 
 
+def _unrelated_exports(records, baseline, expectation):
+    # History already checks these two roles at all eight stages. Also
+    # require the original bytes, including preflight and interruption.
+    roles = ("unrelated_packages", "unrelated_config")
+    if expectation != tuple(baseline[role + "_sha256"] for role in roles):
+        raise ValueError("unexpected unrelated package or configuration baseline")
+    compared = 0
+    for stage in ("preflight", *history.STAGES):
+        for role, pin in zip(roles, expectation, strict=True):
+            records.read(stage + "." + role, _MAX_EXPORT, pin)
+            compared += 1
+    return compared
+
+
 def check_continuity(records, campaign, used: set[str], *,
                      ssh_expectation: tuple[str, str] | None = None,
-                     recovery_expectation: tuple[str, str] | None = None) -> None:
-    """Reserve new evidence roles before checking firewall samples."""
+                     recovery_expectation: tuple[str, str] | None = None,
+                     unrelated_expectation: tuple[str, str] | None = None) -> int:
+    """Reserve evidence roles and count optional unrelated exports checked."""
     facts = campaign["history"]
     initial = facts["observations"][0]
     scope = {key: campaign[key] for key in ("host_sha256", "baseline_sha256")}
@@ -84,6 +99,9 @@ def check_continuity(records, campaign, used: set[str], *,
     image = baseline["image_sha256"]
     if recovery_expectation is not None and recovery_expectation != (image, baseline["route_sha256"]):
         raise ValueError("unexpected recovery image or access route")
+    compared = 0
+    if unrelated_expectation is not None:
+        compared = _unrelated_exports(records, baseline, unrelated_expectation)
     _recovery(records, facts, initial, scope, image)
     common = dict(
         scope, schema="syswarden.deb-access.v1", route_sha256=baseline["route_sha256"],
@@ -111,3 +129,4 @@ def check_continuity(records, campaign, used: set[str], *,
         if stage in history.V4_STAGES:
             # Original v4 exports can contain historical settings. Compare exact bytes.
             records.read(stage + ".config", _MAX_EXPORT, row["config_sha256"])
+    return compared

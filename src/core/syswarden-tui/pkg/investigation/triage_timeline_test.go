@@ -376,3 +376,47 @@ func TestTimelineDetailWalkFollowsFilteredReceipts(t *testing.T) {
 		t.Fatal("kept expired receipt")
 	}
 }
+
+func TestTimelineContextTracksOnlyVisibleReceipts(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	keys := func(keys ...string) {
+		for _, k := range keys {
+			v.Key(k, now)
+		}
+	}
+	keys("i", "home", "enter", "c")
+	checkCoverageLayout(t, &v, now, "Observation and context | Group 1", "Receipts 2 | Stale 1", "Inside 0 | Tied at either endpoint 2")
+	keys("n")
+	checkCoverageLayout(t, &v, now, "Group 2 | Event 1", "unavailable", "Receipts 1 | Stale 0", "Inside 0 | Tied at either endpoint 2")
+	keys("4")
+	checkCoverageLayout(t, &v, now, "Selection hidden")
+	if v.Selected(now) != "" || strings.Contains(strings.Join(v.Lines(80, 24, now), " "), "Other visible groups") {
+		t.Fatal("hidden context disclosed")
+	}
+	keys("x", "b", "4")
+	checkCoverageLayout(t, &v, now, "Receipts 2 | Stale 1", "Inside 0 | Tied at either endpoint 0")
+	keys("x", "esc")
+	checkCoverageLayout(t, &v, now, "Timeline receipt 1 of 4", "c Context")
+	keys("c")
+	f.Events[1].ReceivedAt = "2026-01-01T00:00:00.999999999Z"
+	f.Revision++
+	loadCoverage(t, &v, f, now)
+	checkCoverageLayout(t, &v, now, "Group 1 | Event 1", "Inside 1 | Tied at either endpoint 1")
+	for _, s := range []string{f.Scope, f.Selection, f.Events[0].EventRef, f.Events[0].Bucket} {
+		if strings.Contains(strings.Join(v.Lines(120, 40, now), " "), s) {
+			t.Fatal("identifier exposed")
+		}
+	}
+	f.Events = f.Events[1:]
+	f.Revision++
+	loadCoverage(t, &v, f, now)
+	if v.page.mode != showEvents || v.page.expanded {
+		t.Fatal("replaced receipt silently rebound context")
+	}
+	keys("enter", "c")
+	checkCoverageLayout(t, &v, now, "Observation and context")
+	checkCoverageLayout(t, &v, time.Unix(f.Until, 0), "Fleet triage unavailable")
+}

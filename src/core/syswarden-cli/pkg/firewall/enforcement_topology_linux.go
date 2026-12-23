@@ -65,10 +65,26 @@ func parseEnforcementTopology(target nftTableTarget, entries []any) (enforcement
 	return topo, nil
 }
 
+// The same generated set declarations apply to local and forwarded paths.
+// The topology parser already checked the name, table, family and handle.
+func matchesEnforcementSet(set map[string]any, name, suffix string) bool {
+	kind := "ipv4_addr"
+	if suffix == "6" {
+		kind = "ipv6_addr"
+	}
+	switch name {
+	case "banned_ips":
+		return len(set) == 6 && set["type"] == kind && reflect.DeepEqual(set["flags"], []any{"interval", "timeout"})
+	case "syswarden_whitelist_ports":
+		return len(set) == 6 && reflect.DeepEqual(set["type"], []any{kind, "inet_service"}) && reflect.DeepEqual(set["flags"], []any{"interval"})
+	default:
+		return len(set) == 7 && set["type"] == kind && set["auto-merge"] == true && reflect.DeepEqual(set["flags"], []any{"interval"})
+	}
+}
+
 func (topo enforcementTopology) matches(family, chain string, raw []byte) (bool, error) {
-	for name, kind := range map[string]string{"banned_ips": "ipv4_addr", "banned_ips6": "ipv6_addr"} {
-		set := topo.sets[name]
-		if len(set) != 6 || set["type"] != kind || !reflect.DeepEqual(set["flags"], []any{"interval", "timeout"}) {
+	for _, suffix := range []string{"", "6"} {
+		if !matchesEnforcementSet(topo.sets["banned_ips"+suffix], "banned_ips", suffix) {
 			return false, nil
 		}
 	}
@@ -140,18 +156,32 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 	if input {
 		take(match(map[string]any{"meta": map[string]any{"key": "iifname"}}, "lo"), accept)
 	}
-	// A referenced allowlist without a declaration is an incomplete read.
-	for _, f := range families {
-		name := "syswarden_whitelist" + f.suffix
-		if take(match(payload(f.protocol, "saddr"), "@"+name), accept) && topo.sets[name] == nil {
-			return false, errEnforcementUnavailable
+	// Older profiles can omit an entire exception pair. A reference
+	// without its declaration is an incomplete read.
+	for _, name := range []string{"syswarden_whitelist", "syswarden_whitelist_ports"} {
+		references := 0
+		for _, f := range families {
+			left := payload(f.protocol, "saddr")
+			if name == "syswarden_whitelist_ports" {
+				left = map[string]any{"concat": []any{left, payload("tcp", "dport")}}
+			}
+			set := topo.sets[name+f.suffix]
+			if !take(match(left, "@"+name+f.suffix), accept) {
+				if set != nil {
+					return false, nil
+				}
+				continue
+			}
+			if set == nil {
+				return false, errEnforcementUnavailable
+			}
+			if !matchesEnforcementSet(set, name, f.suffix) {
+				return false, nil
+			}
+			references++
 		}
-	}
-	for _, f := range families {
-		name := "syswarden_whitelist_ports" + f.suffix
-		pair := []any{payload(f.protocol, "saddr"), payload("tcp", "dport")}
-		if take(match(map[string]any{"concat": pair}, "@"+name), accept) && topo.sets[name] == nil {
-			return false, errEnforcementUnavailable
+		if references != 0 && references != len(families) {
+			return false, nil
 		}
 	}
 	for _, f := range families {

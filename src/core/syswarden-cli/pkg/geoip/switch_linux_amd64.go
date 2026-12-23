@@ -25,8 +25,7 @@ type MaxMindSwitch struct {
 // for the same countries, including Select("") for a disabled direction.
 // Check the deletion limit before reading any retained projection.
 func CompareEmbeddedMaxMind(allow, block Selection, candidate MaxMindReview, limit MaxMindRetentionLimit, now int64) (MaxMindSwitch, error) {
-	if now <= 0 || now >= limit.DeleteBy || limit.GenerationSHA256 == [sha256.Size]byte{} ||
-		limit.GenerationSHA256 != candidate.Policy.GenerationSHA256 {
+	if !limit.permits(candidate.Policy, now) {
 		return MaxMindSwitch{}, errors.New("invalid MaxMind switch retention limit")
 	}
 	p := candidate.Policy

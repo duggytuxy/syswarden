@@ -92,15 +92,24 @@ reads the negotiated exchange and host key method from the client connection.
 Missing metadata, a substituted or repeated session, contradictory offers
 or an inconsistent daemon dump invalidate the entire result.
 
-The [local handshake test](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_controller_linux_amd64_test.go)
-authenticates with ephemeral keys using two anonymous Unix socket pairs.
-One connection negotiates a classical exchange and the other a hybrid one.
-The test models the offers and daemon dumps from fixture settings. It
-checks the actual library negotiations, including refusal of a required
-route with a classical hop. No forwarding occurs. Client signature evidence
-remains unavailable. The caller must establish that each supplied client is
-the fresh controller connection for that hop. The signed access receipt
-format and the ordinary controller command are unchanged.
+The [local handshake tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_controller_linux_amd64_test.go)
+use ephemeral keys and anonymous Unix sockets. The forwarding test opens
+two nested SSH `direct-tcpip` channels. Each receiving fixture checks the
+requested destination and runs the next server directly on that channel.
+No TCP listener, external endpoint or installed daemon is involved.
+
+The three authenticated transports pass a required review when all three
+negotiate hybrid KEX. A classical middle hop fails that review even with a
+hybrid destination and appears as a fallback in preference mode. Refusing
+the second forwarding request leaves the route incomplete and produces
+no review. The tests compare the session digest on both ends and check
+the verified classical client signature at each fixture server.
+
+Offers and daemon dumps are modeled from fixture settings. The controller
+still lacks the server's client signature evidence. The caller must
+establish that each supplied client is the fresh connection for that hop.
+The signed access receipt format and ordinary controller command are
+unchanged. This exercise adds no multi-hop capability to that command.
 
 ## Guidance and remaining controls
 

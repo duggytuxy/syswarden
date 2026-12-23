@@ -106,6 +106,16 @@ creation. Once creation begins, synchronization must finish. The next
 publication must match the complete predecessor anchor even when another
 valid checkpoint names the same event cursor.
 
+Keep the ordered list, authority keys and anchors immutable during rotation.
+The writer retains a bounded copy and compares it with the original before
+creation. It also checks the directory and every authenticated segment and
+checkpoint again after the last cancellation check. Replacing an earlier
+file with an identical copy can leave the inventory counts unchanged.
+The [rotation tests](../../src/core/syswarden-core/journal/rotation_linux_test.go)
+show that the identity change still stops creation. Preserve all copies,
+reconcile the retained interval and obtain fresh authority on refusal.
+Metadata sampling cannot detect every change between checks.
+
 Use a separately trusted [continuity store](JOURNAL_CONTINUITY.md) and obtain
 fresh authority before each operation. The initial `CreateSegment` primitive
 does not check retained history. Never use it to bypass a refused rotation.

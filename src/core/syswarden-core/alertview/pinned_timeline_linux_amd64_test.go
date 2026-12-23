@@ -48,3 +48,43 @@ func TestPinnedTimelineRequiresCanonicalCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestPinnedContextBindsBothViews(t *testing.T) {
+	c, g := coverageFixture(t)
+	data, page := c.readCoverage(t, g)
+	now := time.Unix(page.At, 0)
+	pin := TimelinePin{sha256.Sum256(data), page.Scope, page.Selection, page.Group, page.Revision}
+	timeline, windows, err := ReadPinnedContext(data, pin, now)
+	old, oldErr := ReadPinnedTimeline(data, pin, now)
+	if err != nil || oldErr != nil || !reflect.DeepEqual(old, timeline) || len(windows) == 0 {
+		t.Fatal("mismatched timeline or context", err)
+	}
+	for _, row := range timeline.Rows {
+		group := windows[row.Group-1]
+		if group.Layer != row.Layer || group.Severity != row.Severity || group.Group != row.Group ||
+			row.ReceivedAt.Before(group.First) || row.ReceivedAt.After(group.Last) || row.Event > group.Count {
+			t.Fatal("crossed a group or time boundary")
+		}
+	}
+	reject := func(b []byte, p TimelinePin, at time.Time) {
+		t.Helper()
+		got, rows, err := ReadPinnedContext(b, p, at)
+		if err != ErrUnavailable || !reflect.DeepEqual(got, ReceiptTimeline{}) || rows != nil {
+			t.Fatal("partial disclosure")
+		}
+	}
+	reject(data, pin, now.Add(-time.Nanosecond))
+	reject(data, pin, time.Unix(page.Until, 0))
+	reject(append(bytes.Clone(data), ' '), pin, now)
+	for _, mutate := range []func(*TimelinePin){
+		func(p *TimelinePin) { p.SHA256[0]++ },
+		func(p *TimelinePin) { p.Selection += "x" },
+		func(p *TimelinePin) { p.Group += "x" },
+		func(p *TimelinePin) { p.Scope += "x" },
+		func(p *TimelinePin) { p.Revision++ },
+	} {
+		other := pin
+		mutate(&other)
+		reject(data, other, now)
+	}
+}

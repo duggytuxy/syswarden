@@ -249,3 +249,82 @@ func TestJournalRotationInterruptedAfterAppend(t *testing.T) {
 		t.Fatal("interruption lost acknowledged frames")
 	}
 }
+
+// Model a change by a noncooperating writer between authenticated reads
+// or after the allocation scan. Keep the fixture deterministic on ext4.
+type rotationContext struct {
+	context.Context
+	calls    int
+	changeAt int
+	change   func()
+}
+
+func (c *rotationContext) Err() error {
+	c.calls++
+	if c.calls == c.changeAt {
+		c.change()
+	}
+	return c.Context.Err()
+}
+
+func TestJournalRotationRechecksRetainedHistory(t *testing.T) {
+	for stage, at := range map[string]int{"between reads": 3, "after inventory": 4} {
+		for _, change := range []string{"segment", "checkpoint", "signer", "head"} {
+			t.Run(stage+"/"+change, func(t *testing.T) {
+				dir, path := testDirectory(t)
+				first := create(t, dir, testLimits())
+				appendEvent(t, first)
+				a := sealForRotation(t, first, initialAnchor())
+				next, err := CreateNextSegment(t.Context(), dir, otherName, []RetainedSegment{a}, testLimits())
+				if err != nil {
+					t.Fatal(err)
+				}
+				appendEvent(t, next)
+				b := sealForRotation(t, next, a.Trust.ExpectedNext)
+				history := []RetainedSegment{a, b}
+				history[0].Trust.Source.Authority.PublicKey = bytes.Clone(a.Trust.Source.Authority.PublicKey)
+				entry := a.Name
+				if change == "checkpoint" {
+					entry += ".checkpoint"
+				}
+				target := filepath.Join(path, entry)
+				data := readFile(t, target)
+				saved := filepath.Join(t.TempDir(), "original")
+				ctx := &rotationContext{Context: t.Context(), changeAt: at, change: func() {
+					switch change {
+					case "signer":
+						history[0].Trust.Source.Authority.PublicKey[0] ^= 1
+					case "head":
+						history[1].Trust.ExpectedNext = a.Trust.ExpectedNext
+					default:
+						if err := os.Rename(target, saved); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(target, data, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}}
+				s, err := CreateNextSegment(ctx, dir, thirdSegment, history, testLimits())
+				if s != nil {
+					_ = s.Close()
+					t.Fatal("rotation accepted changed history")
+				}
+				if ctx.calls < at || err == nil {
+					t.Fatal("missed rotation boundary", ctx.calls, err)
+				}
+				if _, err := os.Lstat(filepath.Join(path, thirdSegment)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("rotation created a successor", err)
+				}
+				if (change == "segment" || change == "checkpoint") && !bytes.Equal(readFile(t, saved), data) {
+					t.Fatal("original publication changed")
+				}
+				for _, member := range []RetainedSegment{a, b} {
+					if _, err := ExportPublishedSegment(dir, member.Name, member.Trust); err != nil {
+						t.Fatal("retained history no longer verifies", err)
+					}
+				}
+			})
+		}
+	}
+}

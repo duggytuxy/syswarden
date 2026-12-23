@@ -14,6 +14,7 @@ const (
 	showLayerSummary
 	showSeverityGaps
 	showFilterExplanation
+	showReceiptContext
 )
 
 func triageSummaryLayer(layer string) string {

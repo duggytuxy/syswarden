@@ -1,11 +1,16 @@
 package journal
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"math"
 	"os"
+	"reflect"
+	"slices"
 
+	"golang.org/x/sys/unix"
 	contracts "syswarden-core/contracts/v5"
 )
 
@@ -27,6 +32,17 @@ func CreateNextSegment(ctx context.Context, directory *os.File, name string, his
 	if ctx == nil || len(history) == 0 || len(history) > rotationSegments {
 		return nil, ErrInvalidOptions
 	}
+	// Keep the head used for creation and the inputs used for verification
+	// together, even if a cancellation check refreshes caller-owned buffers.
+	original := history
+	history = slices.Clone(history)
+	for i := range history {
+		key := &history[i].Trust.Source.Authority.PublicKey
+		if len(*key) != ed25519.PublicKeySize {
+			return nil, ErrRotationHistory
+		}
+		*key = bytes.Clone(*key)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -47,6 +63,9 @@ func CreateNextSegment(ctx context.Context, directory *os.File, name string, his
 	if err = verifyRotation(ctx, dir, name, history, limits); err != nil {
 		return nil, errors.Join(err, dir.Close())
 	}
+	if !reflect.DeepEqual(history, original) {
+		return nil, errors.Join(ErrRotationHistory, dir.Close())
+	}
 	s, err := openSegmentLocked(dir, name, head.Cursor, limits, true)
 	if err != nil {
 		return nil, errors.Join(err, dir.Close())
@@ -57,6 +76,12 @@ func CreateNextSegment(ctx context.Context, directory *os.File, name string, his
 }
 
 func verifyRotation(ctx context.Context, dir *os.File, name string, history []RetainedSegment, limits Limits) error {
+	fd := int(dir.Fd())
+	var before unix.Stat_t
+	if err := unix.Fstat(fd, &before); err != nil || !privateDirectory(before) {
+		return errors.Join(ErrUnsafeStorage, err)
+	}
+	files := make(map[string]unix.Stat_t, 2*len(history))
 	seen := map[string]bool{name: true}
 	for i, entry := range history {
 		if seen[entry.Name] || !validName(entry.Name) ||
@@ -77,10 +102,13 @@ func verifyRotation(ctx context.Context, dir *os.File, name string, history []Re
 		}
 		// Reuse the complete verification path. The file is borrowed only for
 		// this iteration and no receipt is released during a rotation.
-		_, err = s.exportPublication(entry.Trust)
+		publication, err := s.exportPublication(entry.Trust)
 		if err = errors.Join(err, s.file.Close()); err != nil {
 			return err
 		}
+		_, checkpoint := checkpointNames(entry.Name)
+		files[entry.Name] = s.stamp
+		files[checkpoint] = publication.checkpointStamp
 	}
 	// Inspect allocation after reading history, as close to O_EXCL as possible.
 	// All required names were opened once. Count equality excludes extras.
@@ -94,5 +122,17 @@ func verifyRotation(ctx context.Context, dir *os.File, name string, history []Re
 	if capacity.Pressure {
 		return ErrFull
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The allocation scan alone cannot tell a replacement from the pair
+	// authenticated earlier. Require those exact identities through the
+	// last cancellation check, with no pending publication alongside them.
+	for _, entry := range history {
+		pending, _ := checkpointNames(entry.Name)
+		if err := requireAbsent(dir, pending); err != nil {
+			return errors.Join(ErrRotationHistory, err)
+		}
+	}
+	return unchangedRotation(fd, before, files)
 }

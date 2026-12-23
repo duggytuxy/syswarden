@@ -107,6 +107,23 @@ Storing both the second and its count can use more memory for sparse
 windows. The number of distinct active source and rule pairs remains
 uncapped.
 
+After a burst, a few pending counters can keep a large tracking map alive.
+At periodic cleanup, the engine copies live windows into a smaller map if
+the peak reached 4,096 keys and at most one eighth remain. It counts keys
+retired by threshold crossings as well as expiry. No active window is
+evicted to meet a size target. The next peak starts at the live count.
+
+`TestThresholdSparseCleanup` checks that all 512 remaining windows out of
+4,096 still trigger at their original inclusive boundary. The synthetic
+benchmark times the locked cleanup pass at 4,096 and 65,536 keys with one
+eighth still active. Setup is outside the measurement. Allocations during
+cleanup cannot establish steady-state memory use or event-to-block latency.
+
+~~~sh
+GOMAXPROCS=1 go test -p=1 -count=1 -run '^TestThresholdSparseCleanup$' \
+  -bench '^BenchmarkThresholdSparseCleanup$' -benchmem -benchtime=10x ./src/core/syswarden-core/engine
+~~~
+
 ## Benign controls
 
 Run the [ordinary event controls](../../src/core/syswarden-core/engine/benign_catalog_test.go)

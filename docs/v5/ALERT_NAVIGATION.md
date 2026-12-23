@@ -77,7 +77,8 @@ not establish chronological order across sources or a durable event ID.
 | `p` | Pause the display or resume following the newest matching row. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
-| `c` | Clear both filters and show all retained rows. |
+| `s` | Toggle the selected WAF service or kernel context. Open details to inspect the exact filter key. |
+| `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
 
@@ -124,12 +125,26 @@ to narrow the results to one source. Press `i` again to remove just the
 address filter, even if the table has no matches. A shared address does
 not prove a common incident or identity.
 
+Press `s` to match the selected context exactly. The `+CTX` marker can
+appear alongside `+IP`. A WAF key includes its case-sensitive service
+label. A kernel key includes the module and a complete destination port,
+protocol or both. For example, `KERNEL DROP PORT: 22 PROTO: TCP` excludes
+UDP receipts and rows without a protocol, even if the table shows the
+same port. Inspect **Filter key** in details before comparing rows.
+A missing service, incomplete kernel field or unavailable key cannot
+start a filter.
+
+All active filters must match. Switching to kernel only while filtering
+by a WAF service shows no matches. Press `s` again to remove just the
+context, including from an empty view. The [filter tests](../../src/core/syswarden-cli/cmd/alerts_filter_test.go)
+cover paused selection, pending counts and independent removal.
+
 Filters apply only on the feed. Escape returns from details or help.
 Filtering preserves a paused selection by its session row number when
 it still matches. Otherwise the newest match is selected. With no matches
 there is no confirmation or detail action. Press `c` to return to the
-entire window. Neither filter changes collection, source diagnostics,
-the structure check, the text stream or the pending queue.
+entire window. Filtering leaves collection, source diagnostics,
+the structure check, the text stream and the pending queue unchanged.
 
 ## Account for missing rows
 
@@ -216,7 +231,7 @@ Press Enter on a visible row to pause and inspect it. Use `b` for the
 previous visible row or `n` for the next one without closing the details.
 The first line gives the position in the filtered window. The session row
 below it identifies the original receipt. Movement stops at either edge.
-Source and address filters remain active. New arrivals stay in the pending
+Source, address and context filters remain active. New arrivals stay in the pending
 buffer, where overflow can still occur.
 
 Esc returns to the selected row. Press `p` to resume following the newest

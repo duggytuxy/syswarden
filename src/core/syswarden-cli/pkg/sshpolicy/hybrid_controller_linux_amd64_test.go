@@ -4,10 +4,12 @@ package sshpolicy
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +24,7 @@ type controllerStream struct{ *os.File }
 func (controllerStream) LocalAddr() net.Addr  { return &net.UnixAddr{Net: "unix"} }
 func (controllerStream) RemoteAddr() net.Addr { return &net.UnixAddr{Net: "unix"} }
 
-// Use the actual controller authentication routine on a local socket pair.
-// No TCP connection, listener, external command or persistent key is needed.
-func controllerHandshake(t *testing.T, method string) HybridControllerHop {
+func controllerSockets(t *testing.T) [2]net.Conn {
 	t.Helper()
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
@@ -39,14 +39,28 @@ func controllerHandshake(t *testing.T, method string) HybridControllerHop {
 		}
 		ends[i] = conn
 	}
+	return ends
+}
+
+func controllerHandshake(t *testing.T, method string) HybridControllerHop {
+	t.Helper()
+	hop, _ := controllerHandshakeOn(t, controllerSockets(t), "192.0.2.1:22", method)
+	return hop
+}
+
+// Use the actual controller authentication routine on either the outer
+// socket pair or a forwarded channel. No listener or persistent keys.
+func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method string) (HybridControllerHop, <-chan ssh.NewChannel) {
+	t.Helper()
 	host := sshProbeSigner(t)
 	key, clientKey := sshProbeIdentity(t)
 	peer, _, signer, err := prepareSSHAccessPeer(sshAccessPeer{
-		Address: "192.0.2.1:22", User: "administrator", HostKey: host.PublicKey().Marshal(), Identity: key,
+		Address: address, User: "administrator", HostKey: host.PublicKey().Marshal(), Identity: key,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	var verified string
 	server := &ssh.ServerConfig{
 		Config: ssh.Config{KeyExchanges: []string{method}},
 		PublicKeyCallback: func(meta ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
@@ -55,20 +69,37 @@ func controllerHandshake(t *testing.T, method string) HybridControllerHop {
 			}
 			return nil, nil
 		},
+		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey, p *ssh.Permissions, algorithm string) (*ssh.Permissions, error) {
+			verified = algorithm
+			return p, nil
+		},
 	}
 	server.AddHostKey(host)
-	ready := make(chan error, 1)
+	type accepted struct {
+		conn     *ssh.ServerConn
+		channels <-chan ssh.NewChannel
+		err      error
+	}
+	ready := make(chan accepted, 1)
 	go func() {
-		_, _, _, err := ssh.NewServerConn(ends[1], server)
-		ready <- err
+		conn, channels, requests, err := ssh.NewServerConn(ends[1], server)
+		ready <- accepted{conn, channels, err}
+		if err == nil {
+			ssh.DiscardRequests(requests)
+		}
 	}()
 	client, digest, err := authenticateSSHAccess(ends[0], peer, signer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	if err := <-ready; err != nil {
-		t.Fatal(err)
+	remote := <-ready
+	if remote.err != nil {
+		t.Fatal(remote.err)
+	}
+	t.Cleanup(func() { _ = remote.conn.Close() })
+	if verified != ssh.KeyAlgoED25519 || digestBytes(remote.conn.SessionID()) != digest {
+		t.Fatal("server authentication record does not match the controller session")
 	}
 	// Model independently collected offers and effective daemon settings
 	// from the fixture configuration. Only the negotiation is observed.
@@ -80,6 +111,119 @@ func controllerHandshake(t *testing.T, method string) HybridControllerHop {
 		Client: client, SessionSHA256: digest, ClientOffer: c.KeyExchanges,
 		Server:       hybridLists(s.KeyExchanges...),
 		ServerConfig: []byte("port 22\naddressfamily any\nkexalgorithms " + strings.Join(s.KeyExchanges, ",") + "\n"),
+	}, remote.channels
+}
+
+// The next fixture server consumes the actual direct-tcpip channel.
+// The outer socket pair bounds all reads and writes in the chain.
+type controllerChannel struct{ ssh.Channel }
+
+func (controllerChannel) LocalAddr() net.Addr              { return &net.UnixAddr{Net: "unix"} }
+func (controllerChannel) RemoteAddr() net.Addr             { return &net.UnixAddr{Net: "unix"} }
+func (controllerChannel) SetDeadline(time.Time) error      { return errors.ErrUnsupported }
+func (controllerChannel) SetReadDeadline(time.Time) error  { return errors.ErrUnsupported }
+func (controllerChannel) SetWriteDeadline(time.Time) error { return errors.ErrUnsupported }
+
+func controllerForward(t *testing.T, hop HybridControllerHop, channels <-chan ssh.NewChannel, address string, allow bool) [2]net.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	result := make(chan dialResult, 1)
+	go func() {
+		conn, err := hop.Client.DialContext(ctx, "tcp", address)
+		result <- dialResult{conn, err}
+	}()
+	var incoming ssh.NewChannel
+	select {
+	case incoming = <-channels:
+	case <-ctx.Done():
+		t.Fatal("no forwarding request")
+	}
+	var destination struct {
+		Host       string
+		Port       uint32
+		Origin     string
+		OriginPort uint32
+	}
+	if incoming == nil || incoming.ChannelType() != "direct-tcpip" ||
+		ssh.Unmarshal(incoming.ExtraData(), &destination) != nil ||
+		net.JoinHostPort(destination.Host, strconv.FormatUint(uint64(destination.Port), 10)) != address {
+		t.Fatal("unexpected forwarding request")
+	}
+	if !allow {
+		if err := incoming.Reject(ssh.Prohibited, "forwarding disabled"); err != nil {
+			t.Fatal(err)
+		}
+		dial := <-result
+		var refused *ssh.OpenChannelError
+		if dial.conn != nil || !errors.As(dial.err, &refused) || refused.Reason != ssh.Prohibited {
+			t.Fatal("expected explicit forwarding refusal", dial.err)
+		}
+		return [2]net.Conn{}
+	}
+	channel, requests, err := incoming.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go ssh.DiscardRequests(requests)
+	dial := <-result
+	if dial.err != nil {
+		t.Fatal(dial.err)
+	}
+	return [2]net.Conn{dial.conn, controllerChannel{channel}}
+}
+
+func TestHybridControllerForwardedNegotiations(t *testing.T) {
+	route := []HybridTransport{{"entry", HybridController}, {"middle", HybridController}, {"target", HybridController}}
+	addresses := []string{"192.0.2.1:22", "192.0.2.2:22", "192.0.2.3:22"}
+	for _, scenario := range []string{"hybrid", "classical middle", "forward denied"} {
+		t.Run(scenario, func(t *testing.T) {
+			hops := make(map[string]HybridControllerHop)
+			ends := controllerSockets(t)
+			for i, transport := range route {
+				method := testMLKEM
+				if i == 1 && scenario == "classical middle" {
+					method = testClassical
+				}
+				hop, channels := controllerHandshakeOn(t, ends, addresses[i], method)
+				hops[transport.ID] = hop
+				if i == len(route)-1 {
+					break
+				}
+				allow := i != 1 || scenario != "forward denied"
+				ends = controllerForward(t, hop, channels, addresses[i+1], allow)
+				if !allow {
+					if got, err := AssessHybridController(HybridRequireKEX, route, hops); got != nil || !errors.Is(err, ErrHybridEvidence) {
+						t.Fatal("partial route returned a review", got, err)
+					}
+					return
+				}
+			}
+			got, err := AssessHybridController(HybridRequireKEX, route, hops)
+			if len(got) != 3 || got[0].KEX != KEXHybrid || got[2].KEX != KEXHybrid {
+				t.Fatal("missing hybrid entry or destination", got, err)
+			}
+			for _, review := range got {
+				if review.ServerAuthentication != HybridAuthClassical || review.ClientAuthentication != HybridAuthUnavailable {
+					t.Fatal("server fixture evidence leaked into the controller review")
+				}
+			}
+			if scenario == "classical middle" {
+				if !errors.Is(err, ErrHybridKEXPolicy) || got[1].KEX != KEXClassical {
+					t.Fatal("required route ignored a classical middle hop", got, err)
+				}
+				got, err = AssessHybridController(HybridPreferKEX, route, hops)
+				if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
+					t.Fatal("classical fallback missing", got, err)
+				}
+			} else if err != nil || got[1].KEX != KEXHybrid {
+				t.Fatal("complete hybrid route refused", got, err)
+			}
+		})
 	}
 }
 

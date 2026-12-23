@@ -56,6 +56,15 @@ NFT STRUCTURE: degraded | input matched, ingress missing
 The [native reader](NATIVE_ENFORCEMENT.md) checks both address families
 in the input and ingress chains. A `missing` layer denotes an absent table.
 A `mismatch` denotes a present table whose required structure differs.
+For example, the generated source and TCP port exceptions precede the
+dynamic drops. Input and ingress each require paired IPv4 and IPv6 rules
+for every declared exception group. The [local reader](../../src/core/syswarden-cli/pkg/firewall/enforcement_topology_linux.go)
+checks each set's address family, port type where applicable, interval
+flags and merge setting. A missing rule or altered declaration produces
+a mismatch on that path. A reference with no declaration leaves the read
+`unknown`. Older profiles can omit an entire exception group, so check the
+expected configuration separately. These checks do not read set members.
+
 Optional VPN, detection, country, ASN and hardening modules are not prerequisites
 for these checks. A match does not attest optional layers, selected policy
 mode, exact device coverage, administrator rules or container forwarding.

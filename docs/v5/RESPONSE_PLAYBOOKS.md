@@ -52,6 +52,17 @@ reconcile the publication and obtain a fresh inspection before starting a
 new review. The [intent tests](../../src/core/syswarden-core/response/linked_linux_amd64_test.go)
 exercise both lookups without applying any host changes.
 
+An acknowledged intent can become stale while it is pending. For the
+[pending check](RESPONSE_INVESTIGATION.md#recheck-a-pending-incident),
+resolve the complete plan again under the exclusive lease. Verify the
+address and control owner for a block, all five access checks for both
+network plans and the exact object, metadata, evidence and recovery copy
+for quarantine. A replacement object can have the same content and a
+valid target digest of its own. Its identity must still match the approved
+plan. The [typed checks](../../src/core/syswarden-core/response/pending_linux_amd64_test.go)
+use synthetic inputs. Installed identity checks at the point of effect
+remain open.
+
 If the writer loses an acknowledgement, keep the exact proposal and
 both redacted capsules for [signed recovery review](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption).
 For [received files](RESPONSE_INCIDENT.md#review-two-received-capsule-files),

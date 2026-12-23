@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-bv1ALAog4DUYcdETfFNqUB3OvdW68jzdSf9g5q25psc='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-R//I+FcHXGV/t5hgp9jOTlY+YmVv4Zk4p2TSTb6K/yc='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Inventory}}Asset inventory{{else if .Alerts}}Alert receipts{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -50,10 +50,11 @@ nav a:focus-visible,.toggle:focus-within { outline: 3px solid var(--blue); outli
 .rail:has(#compact:checked) :is(.label,.menu) { display: none }
 .rail:has(#compact:checked) :is(a,.brand,.toggle) { justify-content: center; padding-inline: 0 }
 .rail:has(#compact:checked) .toggle svg { transform: scaleX(-1) }
-#identity,#roles { display: none }
-#identity:target,#roles:target { display: block }
-main:has(#identity:target,#roles:target) #overview { display: none }
-.layout:not(:has(#identity:target,#roles:target)) #home-link,
+#identity,#roles,#observations { display: none }
+#identity:target,#roles:target,#observations:target { display: block }
+main:has(#identity:target,#roles:target,#observations:target) #overview { display: none }
+.layout:not(:has(#identity:target,#roles:target,#observations:target)) #home-link,
+.layout:has(#observations:target) #observations-link,
 .layout:has(#identity:target) #identity-link,.layout:has(#roles:target) #roles-link {
   background: var(--tint); color: var(--blue)
 }
@@ -123,7 +124,10 @@ tr:hover { background: var(--tint) }
 .impact.critical { box-shadow: inset 0 0 0 1px currentColor }
 .impact.unknown { color: var(--muted); background: var(--canvas) }
 .detail { display: block; font-size: .85em; color: var(--muted) }
-.assets tbody th { color: var(--blue); white-space: nowrap }
+.windows time { display: block; font-size: .85rem; color: var(--muted) }
+.windows th,.windows td { padding-inline: .85rem }
+.windows .quality { display: inline-block; font-variant-numeric: tabular-nums }
+.windows tbody th,.assets tbody th { color: var(--blue); white-space: nowrap }
 @media screen and (max-width: 72rem) {
   table,tbody,tr { display: block }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
@@ -131,6 +135,7 @@ tr:hover { background: var(--tint) }
   td,th { padding: 0; border-top: 0 }
   td small { display: block; margin-bottom: .15rem; font-size: .78rem }
   .received,tbody th { grid-column: 1 / -1 }
+  .windows th,.windows td { padding: 0 }
 }
 @media (max-width: 48rem) {
   .layout,.layout:has(#compact:checked) { display: block }
@@ -143,6 +148,8 @@ tr:hover { background: var(--tint) }
   .toggle { min-width: 3rem }
   nav .label { font-size: .79rem }
   .menu,.toggle .label { display: none }
+  nav:has(#observations-link) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .rail:has(#compact:checked) nav:has(#observations-link) { grid-template-columns: repeat(4,minmax(0,1fr)) }
   .bar { min-height: 0; padding-block: .7rem }
   .grid { margin: 1.45rem 0 }
   .sheet div { grid-template-columns: 1fr; gap: .4rem }
@@ -203,7 +210,10 @@ tr:hover { background: var(--tint) }
 {{else if .Alerts}}
 <a id="home-link" href="#overview" aria-label="Alerts" title="Alerts">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-7 7v4l-2 3h18l-2-3v-4a7 7 0 0 0-7-7ZM10 21h4"/></svg>
-<span class="label">Alerts</span></a>
+<span class="label">Alerts</span></a>{{if .Alerts.Context}}
+<a id="observations-link" href="#observations" aria-label="Observation and context" title="Observation and context">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6 10h2l2-4 2 8 2-4"/></svg>
+<span class="label">Observation &amp; context</span></a>{{end}}
 {{else}}
 <a id="home-link" href="#overview" aria-label="Overview" title="Overview">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
@@ -344,7 +354,42 @@ tr:hover { background: var(--tint) }
 </footer>
 {{end}}
 </section>
-<section id="identity" tabindex="-1" aria-labelledby="identity-title">
+{{if and .Alerts .Alerts.Context}}<section id="observations" tabindex="-1" aria-labelledby="observations-title">
+<div class="context"><h1 id="observations-title">Observation &amp; context</h1><p class="scope">{{.Group}}</p></div>
+<small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
+{{with .Alerts.Context}}
+<dl class="metrics">
+<div><dt>Receipt groups</dt><dd>{{len .Windows}}</dd></div>
+<div><dt>Groups with multiple receipts</dt><dd>{{.Repeated}}</dd></div>
+<div><dt>Groups with arrivals inside</dt><dd>{{.WithOverlap}}</dd></div>
+<div><dt>Groups with tied endpoints</dt><dd>{{.WithTies}}</dd></div>
+</dl>
+<section class="records windows" aria-labelledby="windows-title">
+<h2 id="windows-title">Receipt windows by group</h2>
+<p class="hint">Each window runs from the first to the last receipt in the group. Inside and Tied count arrivals from other groups.</p>
+{{if .Windows}}<table aria-labelledby="windows-title">
+<thead><tr><th scope="col">Group</th><th scope="col">Layer</th><th scope="col">Severity</th><th scope="col">First and last (UTC)</th><th scope="col">Receipts</th><th scope="col">Stale</th><th scope="col">Inside</th><th scope="col">Tied</th></tr></thead>
+<tbody>{{range .Windows}}<tr>
+<th scope="row">#{{.Group}}</th>
+<td><small aria-hidden="true">Layer</small>{{.Layer}}</td>
+<td><small aria-hidden="true">Severity</small>{{.Severity}}</td>
+<td class="received"><small aria-hidden="true">First and last (UTC)</small><time>{{.First.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time>{{if eq .First .Last}}<span class="detail">One instant</span>{{else}}<time>{{.Last.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time>{{end}}</td>
+<td><small aria-hidden="true">Receipts</small>{{.Count}}</td>
+<td><small aria-hidden="true">Stale</small>{{if .Stale}}<span class="quality stale">{{.Stale}}</span>{{else}}0{{end}}</td>
+<td><small aria-hidden="true">Inside</small>{{.Between}}</td>
+<td><small aria-hidden="true">Tied</small><span class="scope">{{.Tied}}</span></td>
+</tr>{{end}}</tbody></table>
+{{else}}<p>No receipts on this page.</p>{{end}}
+</section>
+{{end}}
+<section class="sheet" aria-labelledby="bounds-title">
+<h2 id="bounds-title">How to read these counts</h2>
+<div><strong>Inside</strong><p>Another group reported after the first receipt and before the last. One arrival can fall inside several windows.</p></div>
+<div><strong>Tied</strong><p>Another group reported at the exact first or last instant. Equal times tell us nothing about the order of events.</p></div>
+</section>
+<footer>Collector gaps ({{.Alerts.Gaps}}) · Missing assessments ({{.Alerts.Missing}}). These counts apply to the whole page. Overlap alone cannot establish a common cause or current protection.</footer>
+</section>
+{{end}}<section id="identity" tabindex="-1" aria-labelledby="identity-title">
 <div class="context"><h1 id="identity-title">Sign-in &amp; identity</h1><p class="scope">Policy preview</p></div>
 <p class="hint">This offline view accepts no credentials. It cannot enroll an account or start a session.</p>
 <div class="sheet">

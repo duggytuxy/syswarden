@@ -189,6 +189,69 @@ func TestEnforcementGeneratedLayouts(t *testing.T) {
 	}
 }
 
+func TestEnforcementLocalExceptionPairs(t *testing.T) {
+	fixture := fixtureNFTCurrentFiles(t)[0]
+	for _, path := range []struct {
+		command, wantInput, wantIngress string
+		wire                            []byte
+	}{
+		{enforcementInput, "mismatch", "matched", fixture.InetJSON},
+		{enforcementIngress, "matched", "mismatch", fixture.NetdevJSON},
+	} {
+		for _, name := range []string{"syswarden_whitelist", "syswarden_whitelist6", "syswarden_whitelist_ports", "syswarden_whitelist_ports6"} {
+			for _, fault := range []string{"type", "flags", "extra", "removed rule", "removed family"} {
+				t.Run(path.command+"/"+name+"/"+fault, func(t *testing.T) {
+					f := newEnforcementFixture(t)
+					var doc mutableNFTVerificationDocument
+					if err := json.Unmarshal(path.wire, &doc); err != nil {
+						t.Fatal(err)
+					}
+					for _, entry := range doc.NFTables {
+						if set, ok := entry["set"].(map[string]any); ok {
+							delete(set, "elem")
+						}
+						if table, ok := entry["table"].(map[string]any); ok {
+							table["handle"] = 1
+							if path.command == enforcementInput {
+								table["handle"] = 2
+							}
+						}
+					}
+					check := func(input, ingress string) {
+						t.Helper()
+						f.output[path.command] = string(marshalMutableNFTVerificationFixture(t, doc))
+						f.check(t.Context(), 7, input, ingress)
+					}
+					check("matched", "matched")
+					doc.NFTables = slices.DeleteFunc(doc.NFTables, func(entry map[string]any) bool {
+						set, _ := entry["set"].(map[string]any)
+						if set["name"] == name {
+							switch fault {
+							case "type":
+								set["type"] = "inet_service"
+							case "flags":
+								set["flags"] = []any{"timeout"}
+							case "extra":
+								set["other"] = true
+							case "removed family":
+								return true
+							}
+						}
+						rule, _ := entry["rule"].(map[string]any)
+						expr, _ := rule["expr"].([]any)
+						if len(expr) != 2 || fault != "removed rule" && fault != "removed family" {
+							return false
+						}
+						match, _ := expr[0].(map[string]any)["match"].(map[string]any)
+						return match["right"] == "@"+name
+					})
+					check(path.wantInput, path.wantIngress)
+				})
+			}
+		}
+	}
+}
+
 func withEnforcementControlPlane(t *testing.T, raw, family string) string {
 	t.Helper()
 	table, base, err := ipv6ControlPlaneTarget(family)
