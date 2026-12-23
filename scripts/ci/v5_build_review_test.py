@@ -54,7 +54,7 @@ class BuildReviewTests(sources.SourceFixture):
         raw = json.dumps(self.metadata[label]).encode()
         return review.build.verifier.VerifierProcessResult(0, raw, b"")
 
-    def stage(self, role, commit, version):
+    def stage(self, role, commit, version, *, static_apk=False):
         root = self.directory / role
         root.mkdir(mode=0o700)
         binaries = root / "opt/syswarden/bin"
@@ -62,12 +62,14 @@ class BuildReviewTests(sources.SourceFixture):
         pins = {}
         for name in fixtures.NAMES:
             label = role + "/" + name
-            data = fixtures.elf(label)
+            data = fixtures.elf(label, static_apk=static_apk)
             path = binaries / name
             path.write_bytes(data)
             path.chmod(0o750)
             pins[name] = hashlib.sha256(data).hexdigest()
             settings = {**fixtures.SETTINGS, "vcs.revision": commit}
+            if static_apk:
+                settings["-buildmode"] = "exe"
             self.metadata[label] = {
                 "Path": name, "Main": {"Path": name}, "GoVersion": "go" + version,
                 "Settings": [{"Key": key, "Value": value} for key, value in settings.items()],
@@ -86,14 +88,14 @@ class BuildReviewTests(sources.SourceFixture):
         self.stage("candidate", self.merge, "1.26.12")
         self.args = ["--candidate", self.merge, "--go-version", "1.26.12"]
 
-    def trial(self):
+    def trial(self, *, static_apk=False):
         self.pins(b"1.27.1")
         trial = self.commit(self.base)
         self.pins(b"1.26.12")
         restored = self.commit(trial)
-        self.stage("baseline", self.base, "1.26.12")
-        self.stage("trial", trial, "1.27.1")
-        self.stage("restored", restored, "1.26.12")
+        self.stage("baseline", self.base, "1.26.12", static_apk=static_apk)
+        self.stage("trial", trial, "1.27.1", static_apk=static_apk)
+        self.stage("restored", restored, "1.26.12", static_apk=static_apk)
         self.args = ["--candidate", trial, "--go-version", "1.27.1",
                      "--baseline-go-version", "1.26.12", "--rollback", restored]
 
@@ -133,6 +135,8 @@ class BuildReviewTests(sources.SourceFixture):
         self.assertNotIn(str(self.directory), out.getvalue())
         record = json.loads(out.getvalue())
         schema = "syswarden.rebuild-review.v1" if "--rebuilds" in extra else "syswarden.build-review.v1"
+        if "--static-apk" in extra:
+            schema = "syswarden.static-apk-rebuild-review.v1"
         self.assertEqual(record["schema"], schema)
         self.assertEqual(record["plan_sha256"], hashlib.sha256(data).hexdigest())
         for field in ("toolchain_accepted", "release_acceptance", "publishing"):
@@ -195,6 +199,37 @@ class BuildReviewTests(sources.SourceFixture):
                 with mock.patch.dict(pins, {name: hashlib.sha256(changed).hexdigest()}):
                     self.run_review(*self.repeat_args(), reject=True)
             path.write_bytes(data)
+
+    def test_static_trial_compares_both_exports_through_return(self):
+        self.trial(static_apk=True)
+        self.repeat()
+        options = self.repeat_args()
+        self.run_review("--static-apk", reject=True)
+        self.run_review("--static-apk", "--static-apk", *options, reject=True)
+        self.run_review(*options, reject=True)
+        self.assertEqual(self.reads, [])
+        report = self.run_review("--static-apk", *options)
+        self.assertEqual(report["executable_format"], "static-apk")
+        self.assertEqual((report["executables_compared"], report["matching_pairs"]), (18, 9))
+        self.assertEqual(self.reads, list(self.metadata) * 2)
+        self.assertEqual([row["go_version"] for row in report["stages"]],
+                         ["go1.26.12", "go1.27.1", "go1.26.12"])
+        self.metadata["restored/syswarden-tui"]["GoVersion"] = "go1.27.1"
+        self.run_review("--static-apk", *options, reject=True)
+
+    def test_retired_reporting_in_repeated_static_trial_blocks_return(self):
+        self.trial(static_apk=True)
+        name = "syswarden-core"
+        label = "trial/" + name
+        path = self.directory / "trial/opt/syswarden/bin" / name
+        marker = "Report" + "AbuseAsync"
+        data = fixtures.elf(label + marker, static_apk=True)
+        self.metadata[label + marker] = self.metadata[label]
+        self.plan["stages"]["trial"]["executables"][name] = hashlib.sha256(data).hexdigest()
+        path.write_bytes(data)
+        self.repeat()
+        self.run_review("--static-apk", *self.repeat_args(), reject=True)
+        self.assertEqual(self.reads, ["baseline/" + binary for binary in fixtures.NAMES])
 
     def test_replacement_during_rebuild_withholds_both_results(self):
         self.candidate()

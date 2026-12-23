@@ -164,6 +164,37 @@ or unavailable record requires fresh independent authorization. The tool
 never writes the checkpoint. A restored download copy cannot authorize an
 installed package rollback.
 
+## Compare the mirror with two builds
+
+Use the [paired export layout](SOURCE_REVIEW.md#compare-a-second-build)
+for the exact candidate and its single parent `BUILD_BASE`. Prepare two
+private PIE exports for DEB and RPM, and two separate static exports for
+APK. Each has one `candidate` stage. Supply four absolute directories and
+the four independently approved digests of their `builds.json` files.
+The example selects a fresh Debian package for an approved first sequence.
+For an existing channel replace `--first` with both checkpoint options above.
+
+```bash
+python3 -B scripts/ci/v5_origin_review.py rehearse \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --directory "${PRIVATE_SNAPSHOT:?}" --support "${REVIEW_SUPPORT:?}" \
+  --binding-sha256 "${BINDING_SHA256:?}" --release "${RELEASE_TAG:?}" \
+  --origin "${MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --family deb --installation fresh --first --build-base "${BUILD_BASE:?}" \
+  --pie-builds "${PIE_EXPORT:?}" "${PIE_SHA256:?}" "${PIE_REBUILD:?}" "${PIE_REBUILD_SHA256:?}" \
+  --apk-builds "${APK_EXPORT:?}" "${APK_SHA256:?}" "${APK_REBUILD:?}" "${APK_REBUILD_SHA256:?}"
+```
+
+Require a zero exit status and `syswarden-origin-rebuild-preview/v1`.
+Check the source inventory, four plan digests, six matching binary pairs
+and 18 archive comparisons under `rebuilds`. This mode checks the header
+compiler and source epoch, decodes all six archives and repeats the private
+input checks after mirror comparison. A mismatch in an unselected package
+also stops the preview. Keep the prior checkpoint and investigate the
+originals on refusal. A simpler inventory or mirror preview cannot supply
+this evidence. Independent provenance, native signature verification,
+installed behavior, rollback and protected IVV remain separate checks.
+
 ## Check one patch against the previous checkpoint
 
 This offline example uses synthetic versions. The installation and the

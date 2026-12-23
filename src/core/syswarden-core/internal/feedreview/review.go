@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/netip"
+	"slices"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -34,6 +36,8 @@ type Selection struct {
 	PreviousGeneration                           uint64
 	PreviousSHA256                               string
 	PreviousObservedAt                           int64
+	// Omit the field for the original review without local exclusions.
+	ProtectedSHA256 string `json:",omitempty"`
 }
 
 // Packet is borrowed immutable input. Parts follow manifest order.
@@ -94,6 +98,9 @@ func previewDigest(s Selection, m v5.FeedSnapshot, wire []byte, history []Signed
 }
 
 func (s Selection) matches(m v5.FeedSnapshot) bool {
+	if s.ProtectedSHA256 != "" && !approvalPin(s.ProtectedSHA256) {
+		return false
+	}
 	if s.Publisher != m.Publisher || s.Consumer.Validate() != nil || s.Consumer == s.Publisher ||
 		s.Scope != m.Scope || s.Revision == 0 || s.Revision == math.MaxUint64 || s.PeerRevision == 0 || s.Epoch != m.Epoch ||
 		s.SourceSHA256 != m.SourceSHA256 || s.ConfigSHA256 != m.ConfigSHA256 ||
@@ -120,7 +127,7 @@ func verifyManifest(der [91]byte, wire, signature []byte) bool {
 
 // FeedWindow already checked both keys against the membership registry.
 // Verify the signature before hashing any of the larger payloads.
-func (p Packet) verify(s Selection, m v5.FeedSnapshot) bool {
+func (p Packet) verify(s Selection, m v5.FeedSnapshot, protected []netip.Prefix) bool {
 	if len(p.Parts) != len(m.Parts) || !verifyManifest(s.DistributionKey, p.Manifest, p.Signature) {
 		return false
 	}
@@ -129,7 +136,7 @@ func (p Packet) verify(s Selection, m v5.FeedSnapshot) bool {
 			return false
 		}
 	}
-	return validFeedNetworks(m.Parts, p.Parts, maxFeedNetworks)
+	return validFeedNetworks(m.Parts, p.Parts, maxFeedNetworks, protected)
 }
 
 // Grant comes from trusted local state. Resolve current role membership,
@@ -139,6 +146,9 @@ type Grant struct {
 	Viewer    Actor
 	Selection Selection
 	Approval  Approval
+	// Local consumer exclusions must come from the trusted resolver.
+	// Keep them immutable during review and out of serialized records.
+	Protected []netip.Prefix `json:"-"`
 }
 
 // View covers one authorized pair at one instant. The UI must discard it
@@ -150,6 +160,7 @@ type View struct {
 	At, Until                            time.Time
 	IPv4, IPv6                           bool
 	Fetched, Verified, Applied, Enforced string
+	ProtectedOverlap                     string
 }
 
 func (g Grant) canRead() bool {
@@ -182,8 +193,14 @@ func authorize(r *peerread.Reader, publisher, consumer peerread.Row, current fun
 	if err != nil || !g.canRead() || !pok || !sok || pub.Identity != s.Publisher || sub.Identity != s.Consumer {
 		return window{}, ErrUnavailable
 	}
+	// FeedWindow consults the peer authority and the clock. A resolver
+	// may reuse its storage in either callback, even on the final read.
+	borrowed := g.Protected
+	if !g.checkProtected() {
+		return window{}, ErrUnavailable
+	}
 	at, until, err := r.FeedWindow(publisher, consumer, s.Scope, s.PeerRevision, s.DistributionKey, s.ApprovalKey)
-	if err != nil || at.Unix() < s.ValidFrom || at.Unix() >= s.ValidUntil {
+	if err != nil || !slices.Equal(borrowed, g.Protected) || at.Unix() < s.ValidFrom || at.Unix() >= s.ValidUntil {
 		return window{}, ErrUnavailable
 	}
 	return window{grant: g, at: at, until: until}, nil
@@ -209,7 +226,7 @@ func read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (
 	preview, err := previewDigest(s, m, p.Manifest, history)
 	a := first.grant.Approval
 	if err != nil || a.ApprovedAt < m.ObservedAt ||
-		verifyApproval(a, preview, s.Revision, first.at, s.ApprovalKey) != nil || !p.verify(s, m) {
+		verifyApproval(a, preview, s.Revision, first.at, s.ApprovalKey) != nil || !p.verify(s, m, first.grant.Protected) {
 		return View{}, ErrUnavailable
 	}
 	last, err := authorize(r, publisher, consumer, current)
@@ -224,8 +241,12 @@ func read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (
 	if !last.at.Before(until) {
 		return View{}, ErrUnavailable
 	}
+	overlap := "not_checked"
+	if s.ProtectedSHA256 != "" {
+		overlap = "disjoint"
+	}
 	return View{PreviewSHA256: preview, Revision: s.Revision, Generation: m.Generation, Skipped: len(history), At: last.at, Until: until, IPv4: s.IPv4, IPv6: s.IPv6,
-		Fetched: "unknown", Verified: "signature_and_bytes", Applied: "unknown", Enforced: "unknown"}, nil
+		Fetched: "unknown", Verified: "signature_and_bytes", Applied: "unknown", Enforced: "unknown", ProtectedOverlap: overlap}, nil
 }
 
 func sameApproval(a, b Approval) bool {

@@ -250,10 +250,23 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 		st.failed = true
 		return Observation{}, err
 	}
-	out.Stale = st.due.wall.IsZero() || start.late(st.due)
 	if !scheduled && !st.retry && !start.reached(st.due) && !out.Hints.Dirty && !out.Hints.Invalidated && !out.Hints.Overflow {
-		return out, nil
+		// Draining hints and checking the journal can consume the rest of
+		// the interval. Keep the final clock sample even on an idle return.
+		ready := scanInstant(st.now())
+		if ready.reversed(start) {
+			out.Stale = true
+			out.NextScan = time.Time{}
+			st.failed = true
+			return st.publish(out, ready.wall, ErrStale)
+		}
+		st.last = ready
+		if !ready.reached(st.due) {
+			return out, nil
+		}
+		start = ready
 	}
+	out.Stale = st.due.wall.IsZero() || start.late(st.due)
 	if out.Hints.Invalidated || out.Hints.Overflow {
 		if err := st.dropWatch(); err != nil {
 			st.failed = true

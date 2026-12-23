@@ -44,6 +44,25 @@ func sameReceived(file *os.File, raw []byte, first unix.Stat_t) bool {
 	return ok && first == last && bytes.Equal(raw, again)
 }
 
+// Borrow one private transfer or two distinct files for a signed append.
+// The caller chooses the review mode before reading any transferred bytes.
+func watchReceived(prefix, next *os.File) ([]byte, []byte, func() bool) {
+	prior, first, ok := readReceived(prefix)
+	if !ok {
+		return nil, nil, nil
+	}
+	if next == nil {
+		return prior, nil, func() bool { return sameReceived(prefix, prior, first) }
+	}
+	raw, second, ok := readReceived(next)
+	if !ok || first.Dev == second.Dev && first.Ino == second.Ino {
+		return nil, nil, nil
+	}
+	return prior, raw, func() bool {
+		return sameReceived(prefix, prior, first) && sameReceived(next, raw, second)
+	}
+}
+
 // Read at offset zero without consuming the caller's cursor. A size check
 // precedes the bounded read. One extra byte detects growth or a false EOF.
 func readReceived(file *os.File) ([]byte, unix.Stat_t, bool) {

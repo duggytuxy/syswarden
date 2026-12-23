@@ -420,3 +420,49 @@ func TestTimelineContextTracksOnlyVisibleReceipts(t *testing.T) {
 	checkCoverageLayout(t, &v, now, "Observation and context")
 	checkCoverageLayout(t, &v, time.Unix(f.Until, 0), "Fleet triage unavailable")
 }
+
+func TestTimelineContextMovesWithinFilteredGroup(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	keys := func(keys ...string) {
+		for _, key := range keys {
+			v.Key(key, now)
+		}
+	}
+	keys("i", "home", "enter", "c", "down", "j")
+	checkCoverageLayout(t, &v, now, "Up/Down Newer/older in group", "Group 1 | Event 2", "Selected receipt (UTC) "+f.Events[3].ReceivedAt)
+	if v.Selected(now) != f.Events[3].EventRef {
+		t.Fatal("crossed group at edge")
+	}
+	keys("w", "up")
+	checkCoverageLayout(t, &v, now, "Selection hidden")
+	if v.Selected(now) != "" {
+		t.Fatal("selected hidden receipt")
+	}
+	keys("x", "k", "up")
+	checkCoverageLayout(t, &v, now, "Group 1 | Event 1", "Selected receipt (UTC) "+f.Events[0].ReceivedAt)
+	keys("n", "down")
+	checkCoverageLayout(t, &v, now, "Group 2 | Event 1")
+	keys("b")
+	f.Events[3].ReceivedAt = "2026-01-01T00:00:01.000000001Z"
+	f.Revision++
+	loadCoverage(t, &v, f, now)
+	keys("down")
+	if v.Selected(now) != f.Events[0].EventRef {
+		t.Fatal("moved to a newer receipt with Down")
+	}
+	keys("up")
+	checkCoverageLayout(t, &v, now, "Selected receipt (UTC) "+f.Events[3].ReceivedAt)
+	keys("down")
+	f.Events[3].ReceivedAt = f.Events[0].ReceivedAt
+	f.Revision++
+	loadCoverage(t, &v, f, now)
+	keys("j")
+	if v.Selected(now) != f.Events[3].EventRef {
+		t.Fatal("lost order on tie")
+	}
+	keys("esc", "esc")
+	checkCoverageLayout(t, &v, now, "Timeline")
+}

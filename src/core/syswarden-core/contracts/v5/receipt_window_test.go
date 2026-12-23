@@ -81,3 +81,41 @@ func TestReceiptWindowPopulation(t *testing.T) {
 		t.Fatal("coverage mismatch disclosed windows")
 	}
 }
+
+func TestVisibleReceiptWindowsKeepOriginalOrder(t *testing.T) {
+	f := coverageTriageExample()
+	base := f.Events[0]
+	f.Events = nil
+	for i, b := range []int{1, 2, 3, 1, 3, 1} {
+		e := base
+		e.EventRef = fmt.Sprintf("%064x", i+1)
+		e.Bucket = fmt.Sprintf("%064x", b)
+		e.ReceivedAt = time.Unix(1, int64(i)).UTC().Format(time.RFC3339Nano)
+		if i == 0 || i == 4 {
+			e.Receipt = Stale
+		}
+		f.Events = append(f.Events, e)
+	}
+	for _, mask := range [][]bool{nil, {}, make([]bool, 5), make([]bool, 7)} {
+		if got, err := f.VisibleReceiptWindows(mask); err != ErrInvalidTriage || got != nil {
+			t.Fatal("failed open with incomplete mask")
+		}
+	}
+	if got, err := f.VisibleReceiptWindows(make([]bool, 6)); err != nil || len(got) != 0 {
+		t.Fatal("no matches leaked a group")
+	}
+	mask := []bool{false, false, true, true, true, true}
+	rows, err := f.VisibleReceiptWindows(mask)
+	if err != nil || len(rows) != 2 {
+		t.Fatal(err)
+	}
+	for i, w := range rows {
+		if w.Group != i+1 || w.Count != 2 || w.Stale != i || w.Between != 1 || w.Tied != 0 || w.First.Nanosecond() != 3-i || w.Last.Nanosecond() != 5-i {
+			t.Fatalf("included a hidden receipt or reordered groups: %+v", w)
+		}
+	}
+	f.Events[0].Bucket = ""
+	if got, err := f.VisibleReceiptWindows(mask); err != ErrInvalidTriage || got != nil {
+		t.Fatal("skipped validation of excluded event")
+	}
+}

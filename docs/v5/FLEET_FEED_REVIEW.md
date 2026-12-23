@@ -64,6 +64,7 @@ chosen representation, its constituents and approved validation policy.
 | Canonical manifest | 4,096 bytes, no alternate encodings or unknown fields |
 | Payloads | One or two parts, IPv4 before IPv6, at most 8 MiB each |
 | Network entries | At most 250,000 across all parts, with at most 43 bytes per entry before the newline |
+| Local exclusions | Up to 4,096 protected prefixes for one consumer, supplied separately from the packet |
 | Publication | At most 24 hours, shortened by local policy |
 | Approval | At most 300 seconds, starting at or after observation |
 | Peer review | At most 90 seconds from the last refresh, limited by the grant |
@@ -116,6 +117,41 @@ A successful view identifies the preview and reports `signature_and_bytes`.
 Fetch, application and current enforcement each remain `unknown`.
 Discard the view at the earliest exclusive deadline. Missing telemetry
 cannot establish reachability. Repeating a review never commits a checkpoint.
+
+## Check a consumer's protected networks
+
+For either an ordinary or a catch-up review, the trusted local resolver
+can supply the consumer's independently reviewed exclusions. For example,
+one protected host within a proposed block range must prevent the whole
+packet from passing that review. The reader never removes an address from
+signed data, changes a rule or advances the checkpoint.
+
+1. Prepare one to 4,096 canonical prefixes, ordered numerically with IPv4
+   before IPv6. Use /32 or /128 for a single address. Private networks
+   are valid local exclusions. Reject host bits, mapped IPv4 addresses,
+   duplicates and overlaps. Keep the list private.
+2. Use [`ProtectedNetworksSHA256`](../../src/core/syswarden-core/internal/feedreview/protected.go)
+   to pin this exact list in `Selection.ProtectedSHA256` before approval.
+   The digest covers `syswarden.feed-protected.v1`, one zero byte and
+   each canonical CIDR followed by LF. The pin is part of the consumer's
+   approval. Changing it requires a new review. The publisher cannot
+   supply the local exclusions.
+3. Return the same list in `Grant.Protected` on both authority reads.
+   The reader compares the local pin on each read and checks every
+   final payload against the exclusions in a single ordered pass.
+   Missing, substituted or unpinned data and intersections in either
+   family discard the entire view, including on catch-up.
+4. Inspect `ProtectedOverlap`. A value of `disjoint` covers only the
+   supplied exclusions. With both the pin and list absent, the original
+   byte review remains available and reports `not_checked`. An explicit
+   empty list fails review. Neither state establishes policy activation.
+
+The [synthetic checks](../../src/core/syswarden-core/internal/feedreview/protected_test.go)
+cover a feed containing a protected host and a local range containing a
+feed entry. The view omits local addresses and the exclusion digest.
+Verify that the local list is complete, including administrative access,
+peer paths and other exceptions, before considering deployment. This
+component does not inventory host configuration or inspect live traffic.
 
 ## Review a disconnected consumer
 
@@ -173,8 +209,13 @@ GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(Feed|ReviewEvidence)' \
 | #230 | Exact approval, different approver, expiry and changed preconditions | Durable execution, interruption, rollback and post-action proof |
 | #233 | Paired rows, revision, key separation and isolated consumer histories | Live mutual authentication, enrollment, rotation, durable replay protection and reconnect |
 | #315 | Four scoped roles and a private, time-limited status view | Identity provider, server integration, UI, audit and capacity validation |
-| #455 | Signed packet, bounded gap review and [interrupted acquisition model](FEED_ACQUISITION.md) | Architecture approval, configuration, transport, external fencing, storage, policy validation, activation and live recovery |
+| #455 | Signed packet, local exclusion comparison, bounded gap review and [interrupted acquisition model](FEED_ACQUISITION.md) | Architecture approval, configuration, transport, external fencing, storage, complete host policy validation, activation and live recovery |
 
 Source redistribution rights and constituent changes require separate
 review. Native lifecycle checks, operator guidance and release IVV remain
 open. These examples make no production or fleet capacity claim.
+
+Keep the supplied exclusions stable until review returns. A resolver
+that reuses a list during the peer or time checks invalidates that read,
+including the final authorization. Discard the result and obtain the
+current selection and approval again.

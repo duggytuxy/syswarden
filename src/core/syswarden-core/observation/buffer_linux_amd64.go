@@ -213,8 +213,8 @@ func (b *Buffer) DrainWithStatus() ([]Sample, BufferStatus) {
 	return s.drainLocked()
 }
 
-// Interval describes changes since the previous DrainInterval on this
-// stream, initially since creation. The deltas refer to reporting time,
+// Interval describes changes since the subscription's previous read,
+// initially since stream creation. The deltas refer to reporting time,
 // not necessarily to the samples returned. Sequence gaps and producer
 // drops can overlap. Saturation makes all deltas lower bounds.
 type Interval struct {
@@ -237,18 +237,22 @@ func (b *Buffer) DrainInterval() ([]Sample, Interval) {
 	s := b.state
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	last := s.previous
-	elsewhere := s.status.Consumed - last.Consumed
+	change := changesSince(s.previous, s.status)
 	samples, now := s.drainLocked()
 	s.previous = now
-	return samples, Interval{
-		Current:           now,
+	change.Current = now
+	return samples, change
+}
+
+// Calculate the changes before consuming any samples for this subscription.
+func changesSince(last, now BufferStatus) Interval {
+	return Interval{
 		SequenceGaps:      now.SequenceGaps - last.SequenceGaps,
 		ProducerDrops:     now.ProducerDrops - last.ProducerDrops,
 		DroppedFull:       now.DroppedFull - last.DroppedFull,
 		Invalid:           now.Invalid - last.Invalid,
 		DiscardedOnClose:  now.DiscardedOnClose - last.DiscardedOnClose,
-		ConsumedElsewhere: elsewhere,
+		ConsumedElsewhere: now.Consumed - last.Consumed,
 	}
 }
 

@@ -16,12 +16,14 @@ if __package__:
     from . import v5_delivery_review as delivery
     from . import v5_migration_build as build
     from . import v5_package_payload as payloads
+    from . import v5_source_review as sources
 else:
     import native_package_identity_evidence as identity
     import native_package_signature_gate as gate
     import v5_delivery_review as delivery
     import v5_migration_build as build
     import v5_package_payload as payloads
+    import v5_source_review as sources
 
 
 def _scope(source):
@@ -86,7 +88,7 @@ def _read_plan(observed, directory, plan_sha256, base, expected, now_ms):
     return _plan(raw, base, expected, now_ms)
 
 
-def _inspect(repository, observed, directory, stages, expected, seen):
+def _inspect(repository, observed, directory, stages, expected, seen, static_apk):
     results = {}
     for role, (commit, compiler) in expected.items():
         stage = stages[role]
@@ -113,21 +115,29 @@ def _inspect(repository, observed, directory, stages, expected, seen):
                 "migration_matches": entry["matches"] if entry else 0,
             }
         build.check_build(repository, commit, payload, stage["executables"], compiler,
+                          static_apk=static_apk,
                           source_date_epoch=stage["source_date_epoch"], attempted_ms=stage["built_unix_ms"])
     return results
 
 
 def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *,
-            rebuilds: Path | None = None, rebuilds_sha256: str | None = None) -> dict:
+            rebuilds: Path | None = None, rebuilds_sha256: str | None = None,
+            static_apk: bool = False, rechecks=None, archive_epoch: int | None = None) -> dict:
     """Compare one or two independently pinned exports against the same source."""
     if (rebuilds is None) != (rebuilds_sha256 is None):
         raise ValueError("incomplete second build review")
+    if type(static_apk) is not bool or static_apk and rebuilds is None:
+        raise ValueError("static APK review requires a second export")
     start = time.time_ns()
     now_ms = start // 1_000_000
     base, expected = _scope(source)
     directory = directory.absolute()
     observed = identity._ObservedFiles()
     stages = _read_plan(observed, directory, plan_sha256, base, expected, now_ms)
+    if archive_epoch is not None and (
+            type(archive_epoch) is not int or "candidate" not in stages
+            or stages["candidate"]["source_date_epoch"] != archive_epoch):
+        raise ValueError("archive source epoch differs from the build")
     if rebuilds is not None:
         rebuilds = rebuilds.absolute()
         if directory.samefile(rebuilds) or plan_sha256 == rebuilds_sha256:
@@ -141,13 +151,15 @@ def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *
                 raise ValueError("inconsistent rebuild evidence")
 
     seen = set()
-    binaries = _inspect(repository, observed, directory, stages, expected, seen)
+    binaries = _inspect(repository, observed, directory, stages, expected, seen, static_apk)
     if rebuilds is not None:
-        if _inspect(repository, observed, rebuilds, repeated, expected, seen) != binaries:
+        if _inspect(repository, observed, rebuilds, repeated, expected, seen, static_apk) != binaries:
             raise ValueError("rebuild comparison failed")
 
     # Include both exports in the final sweep after the last inspection.
     observed.recheck()
+    if rechecks is not None:
+        rechecks.append(observed.recheck)
     if time.time_ns() < start:
         raise ValueError("review clock rolled back")
     result = {
@@ -164,4 +176,52 @@ def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *
                       package_signatures_verified=False, native_lifecycle_verified=False)
         for stage in result["stages"]:
             stage["binaries"] = binaries[stage["role"]]
+        if static_apk:
+            result.update(schema="syswarden.static-apk-rebuild-review.v1", executable_format="static-apk")
     return result
+
+
+def compare_origin(repository, headers, payloads, base, pie_builds, apk_builds, *, rechecks):
+    """Compare the exact headers and executable pins already checked by the archive reader."""
+    roots = {}
+    pins = set()
+    for profile, values in (("pie", pie_builds), ("static-apk", apk_builds)):
+        if (not isinstance(values, (list, tuple)) or len(values) != 4
+                or any(type(value) is not str for value in values)):
+            raise ValueError("two exports per profile required")
+        first, pin, second, repeat_pin = values
+        if not Path(first).is_absolute() or not Path(second).is_absolute():
+            raise ValueError("absolute build paths required")
+        roots[profile] = (Path(first), pin, Path(second), repeat_pin)
+        pins.update((delivery._require_pin(pin), delivery._require_pin(repeat_pin)))
+    if len(pins) != 4 or type(base) is not str:
+        raise ValueError("four separate build pins and source parent required")
+
+    if "go" + headers["go_version"] != build.BASELINE:
+        raise ValueError("unexpected archive build")
+    source = sources.review(repository, base, headers["release_sha"], build.BASELINE[2:])
+    epoch = headers["native_signatures"]["source_date_epoch"]
+    profiles = {}
+    pairs = 0
+    for profile, (first, pin, second, repeat_pin) in roots.items():
+        result = compare(repository, source, first, pin, rebuilds=second,
+                         rebuilds_sha256=repeat_pin, static_apk=profile == "static-apk",
+                         rechecks=rechecks, archive_epoch=epoch)
+        stage, = result["stages"]
+        profiles[profile] = {
+            "plan_sha256": pin, "rebuild_plan_sha256": repeat_pin, "binaries": stage["binaries"],
+        }
+        pairs += result["matching_pairs"]
+    by_family = {}
+    for item in identity.identity_coordinates(headers["release"]):
+        profile = "static-apk" if item.family == "apk" else "pie"
+        binaries = profiles[profile]["binaries"]
+        expected = {name: data["sha256"] for name, data in binaries.items()}
+        if payloads[item.filename]["executables"] != expected:
+            raise ValueError("archive differs from paired builds")
+        by_family[item.family] = by_family.get(item.family, 0) + len(expected)
+    return {
+        "source": source, "source_date_epoch": epoch, "profiles": profiles, "matching_pairs": pairs,
+        "archive_executables_by_family": by_family, "archive_executables_compared": sum(by_family.values()),
+        "toolchain_accepted": False, "native_lifecycle_verified": False,
+    }

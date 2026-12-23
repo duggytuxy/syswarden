@@ -144,6 +144,33 @@ are lower bounds. A quiet interval cannot clear cumulative degradation.
 Starting a new buffer starts a distinct stream and cannot close a prior gap.
 These in-memory diagnostics cannot certify native sensor coverage.
 
+## Monitor loss without taking samples
+
+Use [`buffer.Monitor()`](../../src/core/syswarden-core/observation/monitor_linux_amd64.go)
+for each independent observer. Call `Poll()` on that handle for cumulative
+status and interval counts. The first call covers the stream since creation,
+including an already closed stream. Later calls report changes since that
+handle's last poll. Copies share a baseline. Create separate monitors for
+readers that poll at different rates. Polling neither removes samples nor
+advances the draining subscriber. All drained samples count as
+`ConsumedElsewhere`. Drop the handle when finished.
+
+Read `Current.Accounting()` alongside `Current.Degraded`.
+
+| Accounting | Interpretation |
+| --- | --- |
+| `collecting` | Input remains open. A quiet interval cannot prove complete coverage. |
+| `missing_final` | Input stopped without both final totals, or the monitor is unavailable. Check `FinalKnown` and `FinalLossKnown`. |
+| `draining` | Both producer totals arrived and samples remain queued. |
+| `reported` | Both totals arrived and the queue is empty. Check drops and discards even in this state. |
+| `lower_bound` | A counter or sequence saturated. Inspect the final flags separately. |
+
+For example, the producer can report three drops and the monitor can see
+three missing positions. Keep both counts separate. A later close with
+one pending sample adds a discard. The [monitor tests](../../src/core/syswarden-core/observation/monitor_linux_amd64_test.go)
+exercise independent readers and concurrent drains using synthetic input.
+No monitor loads a sensor or verifies native fallback.
+
 ## Measurements and limits
 
 One native Linux AMD64 development run used Go 1.26.12, two Go workers

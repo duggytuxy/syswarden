@@ -140,8 +140,11 @@ Only for a genuine first observation, replace both previous options with
 A successful command emits one private `syswarden.rpm-migration-comparison.v1`
 result. Check its commit, sequence, digests and stage statuses. Expect six
 archives, three build records, two controller returns, 147 retained records
-beyond the four review
-files and four historical filter samples. The workspace, five module
+beyond the four review files and four historical filter samples. Compare
+the three executable digests across both RPM identities. The reader
+refuses drift even for an upgrade retaining the full package and rechecks
+all six files after examining the evidence. Inspect both original builds
+before retrying. The workspace, five module
 directives and compiled programs must agree on `go1.26.12` or a separately
 evaluated exact `go1.27.x` patch. Native signatures, current protection,
 toolchain acceptance, installation and publication remain separate decisions.

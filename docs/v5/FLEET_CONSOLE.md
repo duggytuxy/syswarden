@@ -258,3 +258,16 @@ Collector gaps and missing assessments remain page-wide.
 
 The view runs offline. It cannot issue commands, change an account,
 verify current enforcement or attribute a shared cause.
+
+### Inspect receipts from one group
+
+In **Observation & context**, open **Receipts in repeated groups**.
+Tab to a group and press Enter to expand its history. Each entry repeats
+the event number from Alerts, its UTC receipt time and its recorded
+freshness. The newest receipt appears first. Equal times preserve the
+original page order. The numbers are local to this snapshot.
+
+Only groups with at least two receipts appear in this list. If none
+qualify, the list is absent. Expanding a group uses data already present
+in the authorized document. It sends no request and extends no lease.
+Discard the document at expiry or revocation.

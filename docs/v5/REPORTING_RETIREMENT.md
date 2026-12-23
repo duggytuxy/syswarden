@@ -135,3 +135,10 @@ The paired report counts matches per executable without quoting the
 bytes. Reconcile each count with the reviewed migration paths. A lexical
 match cannot establish whether a code path executes. Keep the separate
 package inventory, installed configuration and outbound traffic checks.
+
+Repeat this screen on both static Alpine exports with `--static-apk`.
+Include the compiler trial and return when evaluating a toolchain.
+The [combined mirror check](PACKAGE_ORIGIN_REHEARSAL.md#compare-the-mirror-with-two-builds)
+links each profile's counts to the executable bytes in both package
+identities. Investigate even a matching pair if either copy contains
+a forbidden marker. A clean native PIE pair cannot cover the Alpine files.

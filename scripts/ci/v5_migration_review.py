@@ -132,6 +132,22 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
     selected = plan["payloads"][target]
     if selected["archive_sha256"] != package["sha256"]:
         raise ValueError("wrong reviewed package")
+    # Both standard identities use the same staged executables. A different
+    # base payload invalidates the package set even for a full upgrade.
+    coordinates = delivery.identity.identity_coordinates(history.TARGET)
+    full, = (item for item in coordinates if item.filename == target and item.package_name == "syswarden")
+    base, = (item for item in coordinates if item.family == full.family and item.package_name == "syswarden-base")
+    if plan["payloads"][base.filename]["executables"] != selected["executables"]:
+        raise ValueError("migration package identities disagree on executables")
+    # Keep both exports in the migration observer through its final sweep.
+    # Archive decoding alone ends before the history and evidence checks.
+    for package_id in (full, base):
+        binaries = directory / "payloads" / package_id.filename / "opt/syswarden/bin"
+        observed.directory(binaries, set(build.BINARIES), set())
+        for name in build.BINARIES:
+            record = observed.record(binaries / name, delivery.v5_package_payload.MAX_BINARY_BYTES)
+            if record["sha256"] != selected["executables"][name]:
+                raise ValueError("migration executable differs from the reviewed export")
     headers = _document(observed, directory / "headers.json", plan["headers_sha256"])
     if "go" + headers["go_version"] != campaign["go_version"]:
         raise ValueError("header toolchain differs from the reviewed build")

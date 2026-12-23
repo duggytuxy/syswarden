@@ -238,18 +238,12 @@ func (r IncidentReview) ReviewReceivedAppend(prefix, next *os.File, current func
 	if current == nil || r.Capsule != nil || prefix == nil || next == nil {
 		return nil, ErrProjection
 	}
-	prior, first, ok := readReceived(prefix)
-	if !ok {
-		return nil, ErrProjection
-	}
-	raw, second, ok := readReceived(next)
-	if !ok || first.Dev == second.Dev && first.Ino == second.Ino {
+	prior, raw, retained := watchReceived(prefix, next)
+	if retained == nil {
 		return nil, ErrProjection
 	}
 	r.Capsule = prior
-	return r.reviewRecoveredAppend(raw, current, func() bool {
-		return sameReceived(prefix, prior, first) && sameReceived(next, raw, second)
-	})
+	return r.reviewRecoveredAppend(raw, current, retained)
 }
 
 // Both input forms use the same signed comparison. Check custody after

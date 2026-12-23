@@ -202,3 +202,35 @@ It requires independent pins for both capsules and both transaction heads,
 the exact proposed observation, local incident replay and current display
 authority. Verifying two files separately cannot establish that the local
 log contains exactly one additional observation.
+
+## Compare one disputed append offline
+
+An authorized recipient who lost an append receipt can use
+[`OfflineReview.VerifyReceivedAppend`](../../src/core/syswarden-core/response/offline_incident_linux_amd64.go)
+without opening a display session. Keep the signed journal, replay plan,
+transaction log and both private, read-only capsule files under exclusive
+custody. The files must be distinct and each must satisfy the 1 KiB bound
+and access requirements above.
+
+1. Supply the acknowledged prefix head, approval and capsule digests in
+   `OfflineReview`. Obtain the exact proposed observation, successor head
+   and successor capsule digests independently of the disputed log and
+   transfers. Return them with the incident pins in `OfflineAppendPins`.
+   The authorization provider checks access to both records and supplies
+   current pins and time before and after replay.
+2. The verifier compares the acknowledged prefix with the local log under
+   one lock. It requires exactly one additional observation matching the
+   proposal. The proposal must fall between the two capsule signing times,
+   including either endpoint. Both redacted signatures must verify under
+   the same current trust. The verifier replays the selected incident and
+   checks both open files again before releasing a result.
+3. Keep the successor's historical status, evidence report and explanation
+   private. They issue no receipt or authority to act. A missing pin,
+   changed transfer, torn suffix or other mismatch withholds all three.
+   Preserve the records and investigate independently. Never retry a
+   disputed append on the strength of this comparison.
+
+The [offline append tests](../../src/core/syswarden-core/response/offline_append_linux_amd64_test.go)
+discard the in-memory receipt and compare five synthetic histories against
+independent successor reviews. Installed recipient access and protected key
+custody still require separate validation.

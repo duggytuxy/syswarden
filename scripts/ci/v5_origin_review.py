@@ -188,7 +188,8 @@ def _entries(release, objects):
 
 
 def inventory(repository, directory, support, *, binding_sha256, release, commit,
-              family, installation, installed_release=None, compare_archives=False, rechecks=None):
+              family, installation, installed_release=None, compare_archives=False, rechecks=None,
+              build_exports=None):
     """Derive the same immutable object set for all six package selections."""
     delivery.identity.identity_coordinates(release)
     if type(commit) is not str or not delivery.identity.COMMIT.fullmatch(commit) or commit == "0" * 40:
@@ -200,13 +201,17 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
     result, objects = delivery._review(
         repository, directory, release=release, commit=commit, plan_sha256=binding["plan_sha256"],
         family=family, installation=installation, catalog_sha256=catalog, compare_archives=compare_archives,
-        rechecks=rechecks,
+        rechecks=rechecks, build_exports=build_exports,
     )
     schema = "syswarden-origin-preview/v1"
+    extra = {}
     if compare_archives:
         if result["schema"] != "syswarden-package-archive-result/v1":
             raise ValueError("archive comparison missing")
         schema = "syswarden-origin-archive-preview/v1"
+        if build_exports is not None:
+            schema = "syswarden-origin-rebuild-preview/v1"
+            extra["rebuilds"] = result["rebuilds"]
     if release_gate.SBOM_NAME in objects:
         raise ValueError("unexpected delivery SBOM")
     objects[release_gate.SBOM_NAME] = sbom
@@ -214,7 +219,7 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
     root = BASE + release + "/"
     selected = result["selected"]
     return {
-        "schema": schema, "release": release, "commit": commit,
+        **extra, "schema": schema, "release": release, "commit": commit,
         "binding_sha256": binding_sha256, "inventory_sha256": inventory_sha256,
         "objects": entries, "selected_url": root + selected,
         "verification_urls": [root + name for name in _verification_names(selected, family)],
@@ -253,7 +258,8 @@ def _checkpoint(stack, path, pin, latest):
     return channel.decode(stack.enter_context(files.pinned_discovery(path, pin)))
 
 
-def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha256=None, **options):
+def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha256=None,
+             build_base=None, pie_builds=None, apk_builds=None, **options):
     """Resolve the candidate once. Never follow a locator supplied by a mirror."""
     if type(first) is not bool or not (first and previous is None and previous_sha256 is None
                                       or not first and previous is not None and previous_sha256 is not None):
@@ -267,6 +273,11 @@ def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha
         current = channel.decode(files.read_discovery(latest, channel_sha256))
         channel.check_transition(old, current, start // 1_000_000_000)
         rechecks = []
+        exports = (build_base, pie_builds, apk_builds)
+        if any(value is not None for value in exports):
+            if any(value is None for value in exports):
+                raise ValueError("complete source and build selections required")
+            options.update(compare_archives=True, build_exports=exports)
         report = _candidate(current, options | {"rechecks": rechecks})
         if old is not None and current.release != old.release:
             _retained_sources(options["repository"], [old, current])
@@ -435,12 +446,17 @@ def audit_restore(*, retained, installed_sha256=None, **options):
 class _Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
-            raise argparse.ArgumentError(self, "duplicate review option")
+            parser.exit(2, "Rejected duplicate review option.\n")
         setattr(namespace, self.dest, True if self.nargs == 0 else values)
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid offline package review arguments.\n")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="action", required=True)
     checks = {"inventory": inventory, "rehearse": rehearse, "restore": restore, "audit-restore": audit_restore}
     for name in checks:
@@ -471,6 +487,10 @@ def main() -> int:
     state.add_argument("--first", action=_Once, nargs=0, default=argparse.SUPPRESS)
     state.add_argument("--previous", action=_Once, type=Path)
     rehearsal.add_argument("--previous-sha256", action=_Once)
+    rehearsal.add_argument("--build-base", action=_Once, help="exact parent of the candidate for paired builds")
+    for profile in ("pie", "apk"):
+        rehearsal.add_argument("--" + profile + "-builds", action=_Once, nargs=4,
+                               metavar=("EXPORT", "SHA256", "REBUILD", "SHA256"))
     options = vars(parser.parse_args())
     check = checks[options.pop("action")]
     try:

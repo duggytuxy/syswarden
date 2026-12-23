@@ -181,3 +181,75 @@ func TestTriageTimelineRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestReadReceiptContextBindsFilteredPage(t *testing.T) {
+	c, g := coverageFixture(t)
+	_, frame := c.readCoverage(t, g)
+	for _, sample := range []struct {
+		query  SummaryQuery
+		counts []int
+		ties   int
+	}{
+		{SummaryQuery{}, []int{2, 1, 1}, 2},
+		{SummaryQuery{Window: time.Minute}, []int{1, 1, 1}, 2},
+		{SummaryQuery{StaleOnly: true}, []int{1}, 0},
+		{SummaryQuery{Layer: "L4"}, []int{2}, 0},
+		{SummaryQuery{Layer: "L5"}, nil, 0},
+	} {
+		calls := 0
+		read := func() (ContextGrant, error) {
+			calls++
+			return ContextGrant{TimelineGrant{g, true, sample.query}, true}, nil
+		}
+		got, groups, err := ReadReceiptContext(c.reader, c.rows, read, c.fleet, c.inputs, sample.query)
+		if err != nil || calls != 2 || got.Query != sample.query || got.Coverage != frame.Coverage || got.Gaps != frame.Gaps || got.Until != frame.Until || len(groups) != len(sample.counts) {
+			t.Fatal("wrong filtered context", sample.query, err, calls, groups)
+		}
+		for i, w := range groups {
+			if w.Group != i+1 || w.Count != sample.counts[i] || w.Tied != sample.ties || w.Between != 0 {
+				t.Fatal("hidden or mismatched context", sample.query, w)
+			}
+		}
+		for _, row := range got.Rows {
+			window := groups[row.Group-1]
+			if row.ReceivedAt.Before(window.First) || row.ReceivedAt.After(window.Last) || row.Event > window.Count || row.Layer != window.Layer {
+				t.Fatal("row does not belong to visible group")
+			}
+		}
+	}
+}
+
+func TestReadReceiptContextRefusesPartialAccess(t *testing.T) {
+	for _, step := range []int{1, 2} {
+		for _, change := range []string{"context", "timeline", "scope", "assessment", "expiry", "error"} {
+			c, g := coverageFixture(t)
+			q := SummaryQuery{Layer: "L4"}
+			calls := 0
+			current := func() (ContextGrant, error) {
+				calls++
+				a := ContextGrant{TimelineGrant{g, true, q}, true}
+				if calls == step {
+					switch change {
+					case "context":
+						a.AllowContext = false
+					case "timeline":
+						a.AllowTimeline = false
+					case "scope":
+						a.Query.Layer = "L7"
+					case "assessment":
+						a.Reports[0].ValidUntil = instant
+					case "expiry":
+						c.now = g.Page.ValidUntil
+					case "error":
+						return a, ErrInvalidView
+					}
+				}
+				return a, nil
+			}
+			view, groups, err := ReadReceiptContext(c.reader, c.rows, current, c.fleet, c.inputs, q)
+			if err != ErrUnavailable || !reflect.DeepEqual(view, ReceiptTimeline{}) || groups != nil {
+				t.Fatal("partial context", change, step, err)
+			}
+		}
+	}
+}

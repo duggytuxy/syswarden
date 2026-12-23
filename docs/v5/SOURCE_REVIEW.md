@@ -189,8 +189,8 @@ The completion times must increase in this order. All nine binaries need
 distinct digests because their identities include the module and commit.
 The reader compares the source declarations, pinned bytes, ELF layout,
 Go version, module, target, build flags and clean Git metadata. This
-profile covers Linux AMD64 v1 PIE builds with CGO disabled and trimmed
-paths. Static Alpine binaries require separate package checks.
+default profile covers Linux AMD64 v1 PIE builds with CGO disabled and
+trimmed paths. Use the paired static profile below for Alpine.
 
 A successful `syswarden.build-review.v1` record contains the source report,
 plan digest, ordered stages and count of executables compared. A final
@@ -246,3 +246,19 @@ An incomplete stage, a repeated plan, a changed executable or an
 observed replacement during comparison stops the review. Preserve both
 sets privately and investigate before retrying. Record package signatures,
 native lifecycle results and release acceptance separately.
+
+## Compare the Alpine outputs
+
+Repeat the two-export command with `--static-apk` and two independently
+pinned static exports. Use only the executables from the Alpine staging
+tree. The same three stages apply to a compiler trial and its return.
+Require `syswarden.static-apk-rebuild-review.v1` and `static-apk` in
+`executable_format`. The reader checks Linux AMD64 ET_EXEC headers,
+rejects dynamic or interpreter segments and requires Go build mode `exe`.
+The default PIE and static readers reject each other's outputs.
+
+For an actual candidate at the development baseline, use the
+[combined mirror check](PACKAGE_ORIGIN_REHEARSAL.md#compare-the-mirror-with-two-builds)
+to compare both pairs with the six archives. Record separate counts per
+format. This preview cannot approve a compiler change or validate how
+the binaries behave after installation.

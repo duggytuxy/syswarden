@@ -128,6 +128,10 @@ If the checkpoint is missing, recover the trusted copy before continuing.
 The reader verifies the updater signature and compares all six archives
 before selecting the full DEB. It compares all three exported executables
 by digest, ELF layout and embedded Go settings without running them.
+Both DEB identities must carry the same three executable digests. The
+final evidence check rereads all six files and rejects replacements.
+If the base package differs, stop and inspect the original builds and
+both archives. This check grants no authority to switch identities.
 The source epoch in the header record must match the candidate commit.
 The workspace, five module directives, header reader and binaries must
 agree on the Go version. The current baseline is `go1.26.12`. An exact

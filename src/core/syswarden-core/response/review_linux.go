@@ -148,18 +148,11 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 	if err != nil {
 		return responseProof{}, ErrProjection
 	}
-	// Reconstruct the successor from the exact observation matched under
-	// the log lock. A second read could observe a different suffix.
 	if next := checks.successor; next != nil {
-		probe := checks.probe
-		if access.Disclosure != RedactedOnly || probe == nil || probe.state != ProposedPresent || probe.proposed.At < report.SignedAt {
+		if access.Disclosure != RedactedOnly {
 			return responseProof{}, ErrProjection
 		}
-		receipt, _, err = advance(receipt, probe.proposed)
-		if err != nil || receipt.Head() != next.head {
-			return responseProof{}, ErrProjection
-		}
-		report, err = verifyReview(receipt, request, trust, next.raw, RedactedOnly, start.Unix())
+		receipt, report, err = next.verify(receipt, report, checks.probe, request, trust, start.Unix())
 		if err != nil {
 			return responseProof{}, ErrProjection
 		}
@@ -176,6 +169,24 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 		return responseProof{}, ErrProjection
 	}
 	return projectProof(access, receipt, report, end.Unix(), until), nil
+}
+
+// Reconstruct the successor from the exact observation matched under
+// the log lock. A second read could observe a different suffix. Both
+// the offline recipient and the private display require this ordering.
+func (next signedSuccessor) verify(prior Receipt, before capsule.Report, probe *appendProbe, request Request, trust capsule.Trust, at int64) (Receipt, capsule.Report, error) {
+	if probe == nil || probe.state != ProposedPresent || probe.proposed.At < before.SignedAt {
+		return Receipt{}, capsule.Report{}, ErrProjection
+	}
+	receipt, _, err := advance(prior, probe.proposed)
+	if err != nil || receipt.Head() != next.head {
+		return Receipt{}, capsule.Report{}, ErrProjection
+	}
+	report, err := verifyReview(receipt, request, trust, next.raw, RedactedOnly, at)
+	if err != nil || report.Complete {
+		return Receipt{}, capsule.Report{}, ErrProjection
+	}
+	return receipt, report, nil
 }
 
 func verifyReview(r Receipt, q Request, trust capsule.Trust, raw []byte, disclosure Disclosure, at int64) (capsule.Report, error) {

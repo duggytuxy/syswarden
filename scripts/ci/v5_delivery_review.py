@@ -161,9 +161,10 @@ def review(repository: Path, directory: Path, *, release: str, commit: str,
 def _review(repository: Path, directory: Path, *, release: str, commit: str,
             plan_sha256: str, family: str, installation: str,
             catalog_sha256: str | None = None, compare_archives: bool = False,
-            rechecks=None) -> tuple[dict, dict]:
+            rechecks=None, build_exports=None) -> tuple[dict, dict]:
     """Return both the original report and exact asset pins from the same observation."""
-    if type(compare_archives) is not bool:
+    if type(compare_archives) is not bool or build_exports is not None and (
+            not compare_archives or rechecks is None or type(build_exports) is not tuple or len(build_exports) != 3):
         raise ValueError("invalid archive review option")
     if family not in identity.FAMILIES or installation not in CHOICES:
         raise ValueError("unknown platform or installation identity")
@@ -183,7 +184,8 @@ def _review(repository: Path, directory: Path, *, release: str, commit: str,
         raise ValueError("wrong delivery review scope")
     summary = files.read(directory / "headers.json", gate.MAX_JSON_BYTES)
     records = v5_package_records.review_records(summary, plan["headers_sha256"], release, commit)
-    native = gate.decode_json(summary, "reviewed headers")["native_signatures"]
+    headers = gate.decode_json(summary, "reviewed headers")
+    native = headers["native_signatures"]
     roots, guidance = _check_sources(repository, commit, release, plan["trust_sha256"])
     assets = directory / "assets"
     signature = _check_assets(files, assets, records, native, plan["manifest_sha256"])
@@ -192,6 +194,7 @@ def _review(repository: Path, directory: Path, *, release: str, commit: str,
     packages = [{**path, **record, "payload": tree}
                 for path, record, tree in zip(paths, records, trees, strict=True)]
     schema = "syswarden-package-delivery-result/v1"
+    extra = {}
     if compare_archives:
         if __package__:
             from . import v5_archive_review
@@ -199,6 +202,14 @@ def _review(repository: Path, directory: Path, *, release: str, commit: str,
             import v5_archive_review
         v5_archive_review.compare(files, assets, packages, native, release)
         schema = v5_archive_review.SCHEMA
+        if build_exports is not None:
+            if __package__:
+                from . import v5_build_review
+            else:
+                import v5_build_review
+            extra["rebuilds"] = v5_build_review.compare_origin(
+                repository, headers, plan["payloads"], *build_exports, rechecks=rechecks,
+            )
 
     def recheck():
         # Exports are outside the asset observer. Check their approved
@@ -217,7 +228,7 @@ def _review(repository: Path, directory: Path, *, release: str, commit: str,
     inventory = {path.name: (record["size"], record["sha256"])
                  for path, (_, _, record) in files.files.items() if path.parent == assets}
     return {
-        "schema": schema, "release": release, "commit": commit,
+        **extra, "schema": schema, "release": release, "commit": commit,
         "review_sha256": plan_sha256, "manifest_sha256": plan["manifest_sha256"],
         "signature_sha256": signature, "installation": installation, "selected": selected["filename"],
         "packages": packages, "guidance": guidance, "updater_signature_verified": True,

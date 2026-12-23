@@ -122,6 +122,36 @@ this is deliberately a historical read, not a new durability acknowledgement.
 The lower-level `OpenSealedSegment` remains a verifier of caller-supplied
 checkpoint bytes, not a validator of this on-disk publication inventory.
 
+## Keep a published pair under custody
+
+After publication or a successful published reopen, the handle retains the
+verified checkpoint bundle (at most 4,172 bytes), its file identity and
+metadata, and the segment digest. Later snapshots and repeated freezes
+compare the segment bytes and reread the checkpoint. A replacement with
+identical bytes still invalidates that handle. A missing checkpoint, changed
+access boundary or new pending entry also stops the read. Preserve both
+files and investigate before opening a fresh handle. File identity is bound
+for the lifetime of the handle. Reopening authenticates the current pair
+against independently supplied trust and cannot establish that the same
+files were present before the interruption.
+
+Direct and custodial continuity commits recheck the same pair after
+resynchronization and again after appending the anchor. Budget for these
+extra segment reads. A failure at the last check can leave a complete anchor
+on disk without an acknowledged head. Preserve the ledger, any pending
+custody intent and the independently protected prior head. Reconcile them
+before deciding whether the transition committed. Do not retry the append.
+An ordinary reopen with the prior head refuses the extra record. For a
+single complete local tail, [review the recovery plan](JOURNAL_RECOVERY.md)
+against the independently held state. Replacing a checkpoint after review,
+even with the original bytes, requires a fresh plan and approval. A pending
+[custody intent](JOURNAL_CUSTODY.md) requires its own recovery procedure.
+
+The [published handle tests](../../src/core/syswarden-core/journal/published_handle_linux_test.go)
+exercise checkpoint replacement at both boundaries and after restart. The
+checks sample storage under the directory lock and still require exclusive
+custody.
+
 ## Limits and validation
 
 Tests cover freeze/append races, wrong or stale cursors, unfrozen/historical

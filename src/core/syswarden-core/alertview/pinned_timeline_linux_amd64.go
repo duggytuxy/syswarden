@@ -34,15 +34,7 @@ func ReadPinnedContext(data []byte, pin TimelinePin, now time.Time) (ReceiptTime
 	if err != nil {
 		return ReceiptTimeline{}, nil, err
 	}
-	timeline, err := receiptTimeline(frame, SummaryQuery{})
-	if err != nil {
-		return ReceiptTimeline{}, nil, ErrUnavailable
-	}
-	windows, err := frame.ReceiptWindows()
-	if err != nil {
-		return ReceiptTimeline{}, nil, ErrUnavailable
-	}
-	return timeline, windows, nil
+	return receiptContext(frame, SummaryQuery{})
 }
 
 func readPinnedCoverage(data []byte, pin TimelinePin, now time.Time) (v5.CoverageTriage, error) {

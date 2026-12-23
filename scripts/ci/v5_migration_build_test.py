@@ -25,11 +25,11 @@ SETTINGS = {
 }
 
 
-def elf(name):
+def elf(name, *, static_apk=False):
     # Only the fixed headers and an identifying label. No machine code.
     header = bytearray(64)
     header[:7] = b"\x7fELF\x02\x01\x01"
-    struct.pack_into("<HHIQQ", header, 16, 3, 62, 1, 0x1078, 64)
+    struct.pack_into("<HHIQQ", header, 16, 2 if static_apk else 3, 62, 1, 0x1078, 64)
     struct.pack_into("<HHH", header, 52, 64, 56, 1)
     size = 120 + len(name)
     return bytes(header) + struct.pack("<IIQQQQQQ", 1, 5, 0, 0x1000, 0, size, size, 4096) + name.encode()
@@ -99,13 +99,38 @@ class MigrationBuildTests(unittest.TestCase):
             raw = json.dumps(self.metadata[name]).encode()
         return build.verifier.VerifierProcessResult(0, raw, b"")
 
-    def check(self, version=BASELINE, commit=COMMIT):
+    def check(self, version=BASELINE, commit=COMMIT, *, static_apk=False):
         return build.check_build(self.root, commit, self.root, self.pins, version,
+                                 static_apk=static_apk,
                                  attempted_ms=1700000000000, source_date_epoch=1700000000)
 
     def reject(self, *args, **kwargs):
         with self.assertRaisesRegex(ValueError, "^migration build binding rejected$"):
             self.check(*args, **kwargs)
+
+    def test_static_profile_requires_exec_headers_no_loader_and_exe_metadata(self):
+        self.reject(static_apk=True)
+        self.reject(static_apk=1)
+        self.assertEqual(self.observed, [])
+        for name in NAMES:
+            self.write(name, elf(name, static_apk=True))
+        self.reject()
+        self.reject(static_apk=True)
+        for name in NAMES:
+            for setting in self.metadata[name]["Settings"]:
+                if setting["Key"] == "-buildmode":
+                    setting["Value"] = "exe"
+        self.check(static_apk=True)
+        self.assertEqual(self.observed[-3:], list(NAMES))
+        for kind in (2, 3):
+            with self.subTest(segment=kind):
+                header = bytearray(elf(NAMES[0], static_apk=True))
+                struct.pack_into("<H", header, 56, 2)
+                header[120:120] = struct.pack("<IIQQQQQQ", kind, 4, 0, 0, 0, 1, 1, 1)
+                self.write(NAMES[0], header)
+                self.observed.clear()
+                self.reject(static_apk=True)
+                self.assertEqual(self.observed, [])
 
     def test_attempt_cannot_predate_source(self):
         for at in (1699999999999, True, 253402300800000):
@@ -223,11 +248,11 @@ class MigrationBuildTests(unittest.TestCase):
     def test_mutation_of_earlier_binary_during_later_inspection(self):
         inspect = build._check_metadata
 
-        def mutate(fd, name, *args):
+        def mutate(fd, name, *args, **kwargs):
             if name == NAMES[-1]:
                 path = self.binaries / NAMES[0]
                 path.write_bytes(path.read_bytes() + b"changed")
-            inspect(fd, name, *args)
+            inspect(fd, name, *args, **kwargs)
 
         with patch.object(build, "_check_metadata", side_effect=mutate):
             self.reject()
