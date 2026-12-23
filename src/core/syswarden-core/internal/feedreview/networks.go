@@ -10,16 +10,43 @@ import (
 
 const maxFeedNetworks = 250000
 
+// FeedEntryRange counts canonical entries, not individual addresses.
+// Both endpoints are inclusive.
+type FeedEntryRange struct{ Min, Max int }
+
+// FeedEntryLimits is an optional local condition on the complete target.
+// A configured policy must cover every selected family. The combined
+// packet ceiling still applies even when both individual ranges pass.
+type FeedEntryLimits struct{ IPv4, IPv6 FeedEntryRange }
+
+func (l FeedEntryLimits) valid(ipv4, ipv6 bool) bool {
+	if l == (FeedEntryLimits{}) {
+		return true
+	}
+	valid := func(r FeedEntryRange, selected bool) bool {
+		if !selected {
+			return r == (FeedEntryRange{})
+		}
+		return r.Min > 0 && r.Min <= r.Max && r.Max <= maxFeedNetworks
+	}
+	return valid(l.IPv4, ipv4) && valid(l.IPv6, ipv6) && l.IPv4.Min+l.IPv6.Min <= maxFeedNetworks
+}
+
 // Require one LF-terminated, numerically ordered sequence per family. Check
 // the total count before parsing any lines. Size, digest, family order and
 // nonempty parts have already been checked by the signed packet reader.
-func validFeedNetworks(parts []v5.FeedPart, data [][]byte, remaining int, protected []netip.Prefix) bool {
+func (l FeedEntryLimits) validFeedNetworks(parts []v5.FeedPart, data [][]byte, remaining int, protected []netip.Prefix) bool {
 	if len(data) == 0 || len(parts) != len(data) {
 		return false
 	}
-	for _, body := range data {
-		remaining -= bytes.Count(body, []byte{'\n'})
-		if len(body) == 0 || remaining < 0 {
+	for i, body := range data {
+		count := bytes.Count(body, []byte{'\n'})
+		remaining -= count
+		bounds := l.IPv4
+		if parts[i].Family == "ipv6" {
+			bounds = l.IPv6
+		}
+		if len(body) == 0 || remaining < 0 || l != (FeedEntryLimits{}) && (count < bounds.Min || count > bounds.Max) {
 			return false
 		}
 	}

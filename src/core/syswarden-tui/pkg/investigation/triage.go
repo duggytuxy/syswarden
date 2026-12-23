@@ -159,6 +159,10 @@ func (v *TriageView) Key(key string, now time.Time) {
 			if p.group >= 0 {
 				p.stepWithinContext(key == "down" || key == "j")
 			}
+		case "home", "end":
+			if p.group >= 0 {
+				p.contextEdge(key == "end")
+			}
 		case "b", "n":
 			if p.timeline && p.group >= 0 {
 				p.stepDetail(key == "n")

@@ -51,6 +51,45 @@ func TestFirewalldProtectedInterfaceZoneSelection_SW_FW_001(t *testing.T) {
 	}
 }
 
+func TestFirewalldSelectedZoneSourceUniqueness(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "firewall-cmd")
+	writeRootedExecutableTestFile(t, command, []byte(statefulFirewalldWrapperTestScript))
+	const selected = "public\n  interfaces: sw0\n  sources: ipset:clients 2001:db8::/64"
+	const bridge = "\ncontainer\n  interfaces: br-test\n  sources: ipset:other ipset:other"
+	for _, tc := range []struct {
+		name, zones string
+		explicit    bool
+		valid       bool
+	}{
+		{"implicit duplicate", selected + " ipset:clients", false, false},
+		{"explicit duplicate", selected + "\n  sources: 2001:db8::/64" + bridge, true, false},
+		{"distinct sources", selected, false, true},
+		{"independent bridge", selected + bridge, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := filepath.Join(t.TempDir(), "commands")
+			t.Setenv("SYSWARDEN_WRAPPER_LOG", commands)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", tc.zones)
+			var interfaces []string
+			if tc.explicit {
+				interfaces = []string{"sw0"}
+			}
+			got, err := resolveFirewalldPortZone(command, interfaces)
+			if string(readRootedTestFile(t, commands)) != "firewall-cmd --get-active-zones\n" {
+				t.Fatal("zone resolution went beyond reading the active bindings")
+			}
+			if tc.valid {
+				if err != nil || got.name != "public" || strings.Join(got.sources, " ") != "2001:db8::/64 ipset:clients" {
+					t.Fatal("distinct selected sources rejected", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "duplicate source binding") ||
+				got.name != "" || got.interfaces != nil || got.sources != nil {
+				t.Fatal("ambiguous source list produced a binding", err)
+			}
+		})
+	}
+}
+
 func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T) {
 	// The sixth probe is the final reinspection after the nft commit and the
 	// permanent/runtime port mutations. Earlier probes cover the same race at

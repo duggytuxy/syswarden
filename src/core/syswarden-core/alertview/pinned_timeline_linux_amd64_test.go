@@ -88,3 +88,45 @@ func TestPinnedContextBindsBothViews(t *testing.T) {
 		reject(data, other, now)
 	}
 }
+
+func TestPinnedFilteredReceiptParity(t *testing.T) {
+	c, g := coverageFixture(t)
+	data, frame := c.readCoverage(t, g)
+	now := time.Unix(frame.At, 0)
+	pin := TimelinePin{sha256.Sum256(data), frame.Scope, frame.Selection, frame.Group, frame.Revision}
+	for _, q := range []SummaryQuery{{Layer: "L4/L7"}, {Window: time.Minute}, {Severity: "uncertain"}, {Layer: "L3", StaleOnly: true}, {StaleOnly: true, Window: time.Hour}} {
+		grant := ContextGrant{TimelineGrant{g, true, q}, true}
+		live, expected, err := ReadReceiptContext(c.reader, c.rows, func() (ContextGrant, error) { return grant, nil }, c.fleet, c.inputs, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, windows, err := ReadPinnedFilteredContext(data, pin, now, q)
+		if err != nil || !reflect.DeepEqual(view, live) || !reflect.DeepEqual(windows, expected) {
+			t.Fatal("pinned context differs", q, err)
+		}
+		plain, err := ReadPinnedFilteredTimeline(data, pin, now, q)
+		if err != nil || !reflect.DeepEqual(plain, view) {
+			t.Fatal("pinned timeline differs", q, err)
+		}
+	}
+	reject := func(raw []byte, p TimelinePin, when time.Time, q SummaryQuery) {
+		t.Helper()
+		plain, e := ReadPinnedFilteredTimeline(raw, p, when, q)
+		got, windows, err := ReadPinnedFilteredContext(raw, p, when, q)
+		if e != ErrUnavailable || err != ErrUnavailable || !reflect.DeepEqual(got, ReceiptTimeline{}) || !reflect.DeepEqual(plain, got) || windows != nil {
+			t.Fatal("partial output on refusal")
+		}
+	}
+	for _, q := range []SummaryQuery{{}, {Layer: "L8"}, {StaleOnly: true, SeverityGaps: true}, {Window: time.Second}} {
+		reject(data, pin, now, q)
+	}
+	q := SummaryQuery{Layer: "L3"}
+	reject(data, pin, time.Unix(frame.Until, 0), q)
+	other := pin
+	other.Revision++
+	reject(data, other, now, q)
+	bad := append(bytes.Clone(data), ' ')
+	other = pin
+	other.SHA256 = sha256.Sum256(bad)
+	reject(bad, other, now, q)
+}

@@ -189,6 +189,48 @@ func TestEnforcementGeneratedLayouts(t *testing.T) {
 	}
 }
 
+func TestEnforcementIngressLoggingPair(t *testing.T) {
+	f := newEnforcementFixture(t)
+	var doc mutableNFTVerificationDocument
+	if err := json.Unmarshal(fixtureNFTCurrentFiles(t)[0].NetdevJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range doc.NFTables {
+		if set, ok := entry["set"].(map[string]any); ok {
+			delete(set, "elem")
+		}
+		if table, ok := entry["table"].(map[string]any); ok {
+			table["handle"] = 1
+		}
+	}
+	for _, missing := range []string{"", "@banned_ips", "@banned_ips6", "both", ""} {
+		next := doc
+		next.NFTables = slices.DeleteFunc(slices.Clone(doc.NFTables), func(entry map[string]any) bool {
+			rule, _ := entry["rule"].(map[string]any)
+			expr, _ := rule["expr"].([]any)
+			if rule["chain"] != "ingress_frontline" || len(expr) != 3 {
+				return false
+			}
+			first, _ := expr[0].(map[string]any)
+			match, _ := first["match"].(map[string]any)
+			right, _ := match["right"].(string)
+			return (right == "@banned_ips" || right == "@banned_ips6") && (right == missing || missing == "both")
+		})
+		want := "matched"
+		removed := 0
+		if missing == "both" {
+			removed = 2
+		} else if missing != "" {
+			removed, want = 1, "mismatch"
+		}
+		if len(doc.NFTables)-len(next.NFTables) != removed {
+			t.Fatal("unexpected generated logging profile")
+		}
+		f.output[enforcementIngress] = string(marshalMutableNFTVerificationFixture(t, next))
+		f.check(t.Context(), 7, "matched", want)
+	}
+}
+
 func TestEnforcementLocalExceptionPairs(t *testing.T) {
 	fixture := fixtureNFTCurrentFiles(t)[0]
 	for _, path := range []struct {

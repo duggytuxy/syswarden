@@ -184,6 +184,7 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 			return false, nil
 		}
 	}
+	logged := 0
 	for _, f := range families {
 		banned := match(payload(f.protocol, "saddr"), "@banned_ips"+f.suffix)
 		if input {
@@ -194,11 +195,18 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 		} else {
 			limit := map[string]any{"limit": map[string]any{"rate": json.Number("2"), "burst": json.Number("5"), "per": "second"}}
 			log := map[string]any{"log": map[string]any{"prefix": "[SYSWARDEN-WAF-BLOCK] "}}
-			take(banned, limit, log)
+			if take(banned, limit, log) {
+				logged++
+			}
 			if !take(banned, drop) {
 				return false, nil
 			}
 		}
+	}
+	// Recognize both paired ingress logging and layouts without logs.
+	// A single remaining log rule is inconsistent with either profile.
+	if logged != 0 && logged != len(families) {
+		return false, nil
 	}
 	for _, rule := range rules {
 		if legacyFail2banNFTContains(rule["expr"], map[string]bool{"@banned_ips": true}) {

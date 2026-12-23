@@ -318,3 +318,73 @@ func TestRepeatedGroupHistoryUsesVisibleReceiptOrder(t *testing.T) {
 		t.Fatal("singletons exposed a repeated group")
 	}
 }
+
+func TestAlertPanelFilteredLease(t *testing.T) {
+	data, access, now := alertFixture(t)
+	grant := &access.Grant
+	grant.Filtered, grant.ReadContext = true, true
+	grant.Query = alertview.SummaryQuery{Layer: "L4", Severity: "high", Window: 5 * time.Minute}
+	render := func() string {
+		t.Helper()
+		out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) { return access, now, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	page := render()
+	for _, label := range []string{"Layer L4", "Severity high", "Last 5 minutes", "Receipt filters"} {
+		if strings.Count(page, label) != 2 {
+			t.Fatal("filter missing on one tab", label)
+		}
+	}
+	for _, field := range []string{"Reporting 1 of 2 peers", "Collector gaps</dt><dd>1", "2 distinct times", "Peak of 1 per timestamp", "Receipts</dt><dd>2"} {
+		if !strings.Contains(page, field) {
+			t.Fatal("missing selection information", field)
+		}
+	}
+	if strings.Contains(page, "partial/critical") || strings.Contains(page, "Layer</small>L2") {
+		t.Fatal("excluded layer exposed")
+	}
+	grant.Query.StaleOnly = true
+	page = render()
+	if strings.Contains(page, "<details>") || strings.Contains(page, "<time>2026-01-01T00:00:01Z</time>") || !strings.Contains(page, "2025-12-31T23:59:02Z") || !strings.Contains(page, "Stale receipts only") {
+		t.Fatal("hidden receipt changed history")
+	}
+	grant.Query.Layer = "L3"
+	page = render()
+	if strings.Count(page, "No matching receipts") != 2 || strings.Contains(page, "2025-12-31T23:59:02Z") {
+		t.Fatal("empty selection revealed receipts")
+	}
+	grant.ReadContext = false
+	if page = render(); strings.Contains(page, "observations-title") || strings.Count(page, "Receipt filters") != 1 {
+		t.Fatal("timeline grant exposed context")
+	}
+	for _, change := range []func(*AlertGrant){
+		func(g *AlertGrant) { g.Query = alertview.SummaryQuery{} },
+		func(g *AlertGrant) { g.Filtered = false },
+		func(g *AlertGrant) { g.Query.Layer = "invalid" },
+		func(g *AlertGrant) { g.Query.SeverityGaps = true },
+		func(g *AlertGrant) { g.Query.Window = time.Second },
+	} {
+		out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) { a := access; change(&a.Grant); return a, now, nil })
+		if err != alertview.ErrUnavailable || out != nil {
+			t.Fatal("partial or invalid filter relaxed access")
+		}
+	}
+	for _, context := range []bool{false, true} {
+		grant.ReadContext = context
+		calls := 0
+		out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) {
+			calls++
+			a := access
+			if calls == 2 {
+				a.Grant.Query.Layer = "L4"
+			}
+			return a, now, nil
+		})
+		if calls != 2 || err != alertview.ErrUnavailable || out != nil {
+			t.Fatal("released bytes after scope changed")
+		}
+	}
+}

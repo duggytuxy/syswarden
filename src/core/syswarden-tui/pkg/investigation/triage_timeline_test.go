@@ -466,3 +466,39 @@ func TestTimelineContextMovesWithinFilteredGroup(t *testing.T) {
 	keys("esc", "esc")
 	checkCoverageLayout(t, &v, now, "Timeline")
 }
+
+func TestTimelineContextEdgesAndPeak(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	keys := func(sequence ...string) {
+		for _, key := range sequence {
+			v.Key(key, now)
+		}
+	}
+	loadCoverage(t, &v, f, now)
+	keys("enter", "c", "end")
+	checkCoverageLayout(t, &v, now, "Instants 2 | Peak 1", "Home/End Edges", "Group 1 | Event 2")
+	keys("w", "home", "end")
+	if v.Selected(now) != "" {
+		t.Fatal("moved from hidden focus")
+	}
+	keys("x", "home")
+	if v.Selected(now) != f.Events[0].EventRef {
+		t.Fatal("failed to return to newest receipt")
+	}
+	keys("w", "end")
+	checkCoverageLayout(t, &v, now, "Instants 1 | Peak 1", "Group 1 | Event 1")
+	keys("x")
+	f.Events[3].ReceivedAt = f.Events[0].ReceivedAt
+	f.Revision++
+	loadCoverage(t, &v, f, now)
+	keys("end")
+	checkCoverageLayout(t, &v, now, "Instants 1 | Peak 2", "Group 1 | Event 2")
+	keys("esc", "esc", "i", "home", "enter", "c", "end", "home")
+	checkCoverageLayout(t, &v, now, "Instants 1 | Peak 2", "Group 1 | Event 1")
+	keys("end")
+	if v.Selected(now) != f.Events[3].EventRef {
+		t.Fatal("group edge changed on tie")
+	}
+}

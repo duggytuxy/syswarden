@@ -153,6 +153,32 @@ Verify that the local list is complete, including administrative access,
 peer paths and other exceptions, before considering deployment. This
 component does not inventory host configuration or inspect live traffic.
 
+## Check unexpected changes in feed size
+
+The local approver can limit how many entries a target may contain in
+each address family. Derive a range from an independently trusted baseline
+and the change size the consumer can accept. For example, a reviewed IPv4
+range of 900 to 1,100 rejects 899 entries even if IPv6 grew enough to keep
+the total unchanged. Count one canonical address or prefix as one entry.
+Equal counts can still cover different addresses or much larger ranges.
+
+Set `Selection.EntryLimits` before computing the preview. For each selected
+family supply inclusive `Min` and `Max` values between 1 and 250,000.
+Leave both values zero for an unselected family. The combined minima must
+fit the 250,000 entry packet ceiling. That ceiling applies even when each
+part individually fits. Changing or removing the limits requires a new
+approval. With no ranges configured, the original preview encoding stays
+unchanged and the view reports `EntryLimits` as `not_checked`.
+
+The [reader](../../src/core/syswarden-core/internal/feedreview/networks.go)
+checks the complete signed target during direct review and catch-up.
+Intermediate manifests have no payload to count. A successful bounded
+review reports `within_limits`. A failed check withholds the entire view
+and leaves the consumer checkpoint unchanged. Investigate the source
+and composition before considering a revised range. The
+[regression cases](../../src/core/syswarden-core/internal/feedreview/networks_test.go)
+use synthetic packets and exercise both ends of each range.
+
 ## Review a disconnected consumer
 
 For #233 and #455, the [catch-up reader](../../src/core/syswarden-core/internal/feedreview/catchup.go)

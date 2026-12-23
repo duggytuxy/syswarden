@@ -72,12 +72,16 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 // filter can change while rows are pending. A session loss cannot be
 // reassigned to the current address or the incoming row.
 func (v *alertReview) renderGaps() {
-	window := func(label string, rows *[alertReviewLimit]terminalAlert, first, n int) (string, int, int) {
+	type summary struct {
+		line                    string
+		unique, missing, shared int
+	}
+	window := func(label string, rows *[alertReviewLimit]terminalAlert, first, n int) summary {
 		var total, matching alertSourceCounts
 		// Deduplicate across sources within this window only. Unknown
 		// addresses count as rows, never as a shared synthetic address.
-		seen := make(map[netip.Addr]struct{})
-		missing := 0
+		seen := make(map[netip.Addr]alertSourceCounts)
+		var result summary
 		for i := range n {
 			item := rows[(first+i)%alertReviewLimit]
 			total.add(item.source)
@@ -86,28 +90,39 @@ func (v *alertReview) renderGaps() {
 			}
 			matching.add(item.source)
 			if addr, err := netip.ParseAddr(item.ip); err == nil && addr.Zone() == "" {
-				seen[addr] = struct{}{}
+				sources := seen[addr]
+				sources.add(item.source)
+				seen[addr] = sources
 			} else {
-				missing++
+				result.missing++
 			}
 		}
-		return fmt.Sprintf("%-10s %20s %20s", label,
+		result.unique = len(seen)
+		for _, counts := range seen {
+			if counts.kernel != 0 && counts.waf != 0 {
+				result.shared++
+			}
+		}
+		result.line = fmt.Sprintf("%-10s %20s %20s", label,
 			fmt.Sprintf("%d/%d", matching.kernel, total.kernel),
-			fmt.Sprintf("%d/%d", matching.waf, total.waf)), len(seen), missing
+			fmt.Sprintf("%d/%d", matching.waf, total.waf))
+		return result
 	}
-	retained, retainedIPs, retainedMissing := window("Retained", &v.history, v.oldest, v.retained)
-	pending, pendingIPs, pendingMissing := window("Pending", &v.pending, v.first, v.count)
+	retained := window("Retained", &v.history, v.oldest, v.retained)
+	pending := window("Pending", &v.pending, v.first, v.count)
 	v.health.SetText(fmt.Sprintf("Rows and gaps by source | g/Esc Back | h Health\n"+
 		"Current filter matches / total rows in each window\n"+
 		"%-10s %20s %20s\n%s\n%s\n"+
 		"Unique IPs %d/%d | No IP rows %d/%d (retained/pending)\n"+
+		"IPs in both sources %d/%d (retained/pending)\n"+
 		"Session losses across all filters\n"+
-		"%-10s %20s %20s\n%-10s %20d %20d\n%-10s %20d %20d\n\n"+
+		"%-10s %20s %20s\n%-10s %20d %20d\n%-10s %20d %20d\n"+
 		"Missed rows left the pending buffer before resume.\n"+
 		"Evicted rows aged out of the retained window.\n"+
 		"Counts include JSON errors. Upstream loss is unknown.",
 		"", "KERNEL", "WAF",
-		retained, pending, retainedIPs, pendingIPs, retainedMissing, pendingMissing,
+		retained.line, pending.line, retained.unique, pending.unique, retained.missing, pending.missing,
+		retained.shared, pending.shared,
 		"", "KERNEL", "WAF",
 		"Missed", v.missedBy.kernel, v.missedBy.waf,
 		"Evicted", v.evictedBy.kernel, v.evictedBy.waf))

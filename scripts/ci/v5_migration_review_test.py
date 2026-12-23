@@ -460,6 +460,81 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
         self.reject(recovery_expectation=pair, trusted_key_sha256=None)
         self.reject(recovery_expectation=pair, ssh_expectation=("disabled", ssh[1]))
 
+    def prepare_access_inventory(self):
+        self.prepare_continuity()
+        route = b"synthetic independent route"
+        for stage in ("preflight", *self.rows):
+            self.retain(stage + ".route", route)
+        return dict(
+            access_inventory=(digest(b"synthetic system hardening"), digest(b"synthetic public key inventory"),
+                              digest(b"synthetic trust inventory")),
+            recovery_expectation=(digest(b"synthetic backup image"), digest(route)),
+            ssh_expectation=("undeclared", digest(b"synthetic administrator policy with hybrid defaults")),
+        )
+
+    def test_access_inventory_binds_hardening_and_every_recovery_route(self):
+        expected = self.prepare_access_inventory()
+        self.reject()  # Extra records cannot opt in or be silently ignored.
+        report = self.compare(**expected)
+        self.assertEqual(report["route_exports_compared"], 9)
+        self.assertEqual(report["access_records_compared"], 9)
+        self.assertEqual(report["cold_restores_compared"], 2)
+        for key in ("ssh_negotiations_verified", "ssh_policy_change_authorized",
+                    "native_installation_acceptance", "release_acceptance"):
+            self.assertIs(report[key], False)
+        for stage in ("preflight", *self.rows):
+            with self.subTest(stage=stage):
+                path = self.evidence / (stage + ".route")
+                original = path.read_bytes()
+                self.retain(path.name, original + b"changed")
+                self.reject(**expected)
+                self.retain(path.name, original)
+        both = self.compare(**expected, unrelated_expectation=self.prepare_unrelated_exports())
+        self.assertEqual((both["route_exports_compared"], both["unrelated_exports_compared"]), (9, 18))
+
+    def test_access_inventory_requires_independent_approval_and_originals(self):
+        expected = self.prepare_access_inventory()
+        values = expected["access_inventory"]
+        for missing in ("baseline_sha256", "trusted_key_sha256", "ssh_expectation", "recovery_expectation"):
+            with self.subTest(missing=missing):
+                self.reject(**(expected | {missing: None}))
+        for bad in (values[::-1], values[:2], (values[0], values[0], values[2]), list(values),
+                    (values[0], digest(b"other key inventory"), values[2]), (None, *values[1:])):
+            with self.subTest(pins=bad):
+                self.reject(**(expected | {"access_inventory": bad}))
+        path = self.evidence / "final_restore.route"
+        data = path.read_bytes()
+        check = migration.build.check_build
+
+        def substitute(*args, **kwargs):
+            check(*args, **kwargs)
+            path.unlink()
+            self.retain(path.name, data)
+
+        with patch.object(migration.build, "check_build", side_effect=substitute) as checked:
+            self.reject(**expected)
+            checked.assert_called_once()
+        path.unlink()
+        self.reject(**expected)
+        path.symlink_to("initial.route")
+        self.reject(**expected)
+
+    def test_access_inventory_cli_withholds_private_inputs(self):
+        expected = self.prepare_access_inventory()
+        args = ["migration", "--first"]
+        for key, value in self.inputs.items():
+            if key != "first":
+                args.extend(["--" + key.replace("_", "-"), str(value)])
+        args.extend(["--ssh-expectation", *expected["ssh_expectation"],
+                     "--recovery-expectation", *expected["recovery_expectation"]])
+        values = expected["access_inventory"]
+        option = ["--access-inventory", *values]
+        private = (*values, *expected["recovery_expectation"], expected["ssh_expectation"][1],
+                   "synthetic independent route", "final_restore.route")
+        for extra, code in ((option, 0), (option[:-1], 2), (option + option, 2),
+                            (["--access-inventory", *values[::-1]], 1)):
+            self.check_private_cli(args + extra, code, private)
+
     def prepare_unrelated_exports(self):
         packages = b"synthetic:other packages"
         config = b"synthetic:other config"

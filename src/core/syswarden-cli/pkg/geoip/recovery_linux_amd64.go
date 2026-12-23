@@ -18,11 +18,12 @@ type MaxMindRecoveryPlan struct {
 // MaxMindRecovery contains only differences and timing. It grants no
 // permission to install policy or retain a database.
 type MaxMindRecovery struct {
-	Mode                   string
-	Changes                MaxMindRefresh
-	PreviousAgeSeconds     int64
-	TargetRemainingSeconds int64
-	ValidUntil             int64
+	Mode                                       string
+	Changes                                    MaxMindRefresh
+	AllowIPv4, AllowIPv6, BlockIPv4, BlockIPv6 AddressChanges
+	PreviousAgeSeconds                         int64
+	TargetRemainingSeconds                     int64
+	ValidUntil                                 int64
 }
 
 // MaxMindRetentionLimit comes from the independent retention review for
@@ -129,8 +130,15 @@ func CompareMaxMindRecovery(previous, target MaxMindReview, plan MaxMindRecovery
 	if err != nil {
 		return MaxMindRecovery{}, err
 	}
+	// Both projections were revalidated above. Compare from current to
+	// target even for rollback, where the target is the older build.
+	a, b := previous.Preview, target.Preview
 	return MaxMindRecovery{
 		Mode: plan.Mode, Changes: changes, PreviousAgeSeconds: now - oldBuild,
+		AllowIPv4:              addressChanges(a.Allow.IPv4, b.Allow.IPv4),
+		AllowIPv6:              addressChanges(a.Allow.IPv6, b.Allow.IPv6),
+		BlockIPv4:              addressChanges(a.Block.IPv4, b.Block.IPv4),
+		BlockIPv6:              addressChanges(a.Block.IPv6, b.Block.IPv6),
 		TargetRemainingSeconds: ageLimit - (now - nextBuild), ValidUntil: plan.ValidUntil,
 	}, nil
 }

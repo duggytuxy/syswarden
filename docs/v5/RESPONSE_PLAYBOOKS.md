@@ -71,6 +71,21 @@ An expired block still needs an independent cleanup check. An isolation
 rollback intent leaves the outcome open. A verified quarantine gives no
 permission to restore the artifact.
 
+## Review a pending playbook after restart
+
+For a [lost pending receipt](RESPONSE_INVESTIGATION.md#review-after-losing-a-pending-receipt),
+compare the independently resolved plan and inspection with the signed
+original at both lookups. The result uses the same fixed change, access,
+approval and rollback instructions as the original preview. It keeps
+approval expiry separate from the effect deadline. A zero effect deadline
+for quarantine grants no restore permission.
+
+The [typed restart tests](../../src/core/syswarden-core/response/pending_restart_linux_amd64_test.go)
+change the owner, target, recovery safeguard or inspected state for each
+kind. Recomputing a target digest for a replacement still invalidates
+review. Preserve the signed plan privately for exact target comparison.
+The reminder excludes target identifiers and cannot authorize execution.
+
 ## Signed bytes and trust
 
 The v1 definition uses compact JSON in `Plan` declaration order with the

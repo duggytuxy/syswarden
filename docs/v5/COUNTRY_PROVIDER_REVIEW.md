@@ -135,7 +135,17 @@ obtain a new review. The comparison never silently shortens the plan.
 | `rollback` | Require an older build reviewed no later than the current one. Recheck both at the present time. An expired rollback target is ineligible. |
 
 Both modes preserve the same edition, country selections and age limit.
-Inspect the direction of the prefix changes, age of the previous build,
+Read `Changes` for added and removed prefixes. For exact address counts,
+inspect `AllowIPv4`, `AllowIPv6`, `BlockIPv4` and `BlockIPv6` on the
+recovery result. The decimal counts run from the previous policy to the
+target, including when rolling back to an older build. For example, a
+split into two prefixes covering the same IPv6 range changes the prefix
+counts but adds and removes zero addresses. A country reassignment can
+remove addresses from one direction and add them to the other. Do not
+sum the two directions to estimate distinct addresses. These totals
+describe country selection alone, before ASN or local exceptions.
+
+Inspect the age of the previous build,
 remaining seconds on the target and the plan's separate deadline. For
 example, if the previous copy must be deleted in one second and the target
 in two, the comparison window lasts at most one second. Even a fresh target

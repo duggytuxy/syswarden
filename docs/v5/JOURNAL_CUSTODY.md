@@ -85,9 +85,12 @@ sequenceDiagram
     C->>T: Prepare exact intent and read it back
     C->>J: Reverify, synchronize files and directory
     C->>A: Append derived anchor, synchronize and read back
+    C->>T: Compare pending state under both local locks
+    C->>A: Recheck the ledger
+    C->>J: Recheck the original publication
     C->>J: Close local journal descriptors
     C->>A: Close local anchor descriptors
-    C->>T: Compare pending intent, finish and read back
+    C->>T: Atomically compare and finish the intent, then read back
     C->>T: Close lease
     C-->>C: Return success only if every step succeeded
 ```
@@ -112,6 +115,23 @@ Any error returns a zero result. No phase is automatically retried and no stored
 bytes are removed, repaired, truncated or rolled back. A publication rejected
 before preparation leaves custody stable. An uncertain prepare can leave a
 pending intent even when no local append occurred.
+
+## Changes during the last custody lookup
+
+On resume the coordinator keeps the ledger locked until it has checked
+the protected state again and reread the local chain. During recovery
+inspection and application it reconstructs the exact plan after the last
+pending-state lookup under both local locks. A normal commit checks the
+ledger and original publication again at that boundary. Include these
+bounded reads in the operation budget.
+
+The [readback tests](../../src/core/syswarden-core/journal/custody_readback_linux_test.go)
+replace a ledger, segment or checkpoint with identical bytes or add a
+pending checkpoint during that lookup. A complete local append can remain
+on disk. Preserve it together with the original publication and pending
+intent. A stale plan cannot establish recovery. Investigate independently
+before requesting a new inspection. A trusted exclusive lease must still
+span local closure, atomic finish and final custody readback.
 
 ## Interrupted-operation matrix
 

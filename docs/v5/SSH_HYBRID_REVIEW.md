@@ -106,10 +106,37 @@ no review. The tests compare the session digest on both ends and check
 the verified classical client signature at each fixture server.
 
 Offers and daemon dumps are modeled from fixture settings. The controller
-still lacks the server's client signature evidence. The caller must
+alone lacks the server's client signature evidence. The caller must
 establish that each supplied client is the fresh connection for that hop.
 The signed access receipt format and ordinary controller command are
 unchanged. This exercise adds no multi-hop capability to that command.
+
+## Reconcile authentication on both ends
+
+Use `AssessHybridControllerWithServerEvidence` only with independently
+authenticated observations from each server. Supply the original controller
+inputs plus two maps keyed by the same opaque transport labels.
+
+* Pin the approved client public key for each transport in SSH wire format,
+  at most 16 KiB. Never supply a private key.
+* Record the server's session digest, negotiated exchange and host key
+  method. Capture the client public key digest and signature method from
+  successful public key verification. An offer or preliminary key lookup
+  does not establish authentication. Use lowercase SHA-256 over the session
+  identifier and the exact public key wire bytes respectively.
+
+The review rejects missing or mismatched observations across the entire
+route. It compares the verified client method with the same key restrictions
+as the controller. An accepted client method is classical. Neither a verified
+signature nor a hybrid exchange upgrades the other result. In the forwarded
+fixture, a classical middle hop still fails a required review even with all
+client signatures verified. An ordinary controller review continues to report
+the client method as unavailable.
+
+Review the independent recovery route with fresh observations and its own
+approved keys before considering any policy change. The comparison cannot
+authenticate its inputs, establish freshness across calls, verify revocation
+or prove future access. Keep the existing policy and recovery path on refusal.
 
 ## Guidance and remaining controls
 

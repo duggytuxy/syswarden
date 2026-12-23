@@ -186,6 +186,13 @@ other window. A row without a usable address counts separately, including
 a JSON error or a non-IP observation. Neither number counts people,
 incidents or active controls. The view shows counts only.
 
+**IPs in both sources** counts matching addresses seen in both the
+kernel and WAF rows of the same window. Several rows from one source
+alone contribute zero. A retained kernel row and a pending WAF row do
+not overlap until both are in the same window. Filtering to one source
+always gives zero. An overlap cannot identify a person or establish that
+both sources observed the same request.
+
 For example, consider this paused view filtered to one kernel address.
 
 ```text
@@ -193,6 +200,7 @@ For example, consider this paused view filtered to one kernel address.
 Retained             1/2     0/126
 Pending            32/64      0/64
 Unique IPs 1/1 | No IP rows 0/0 (retained/pending)
+IPs in both sources 0/0 (retained/pending)
 Session losses across all filters
                   KERNEL       WAF
 Missed                 2         1

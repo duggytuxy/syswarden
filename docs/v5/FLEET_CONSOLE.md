@@ -138,8 +138,8 @@ other page hidden in its markup.
    independently resolved digest, revision, group, scope and selection.
    Reject a superseded revision at the authority, including on reconnect.
 2. Call `fleetconsole.RenderAlerts` with the exact bytes and a trusted resolver.
-   The role needs explicit rights to the full receipt timeline, grouping
-   and source coverage. The same session assurance checks as the indicator
+   The role needs explicit rights to the selected receipts, grouping
+   and page-wide source coverage. The same session assurance checks as the indicator
    view apply. Approver alone confers no read access. The lease lasts at most
    90 seconds and can end sooner on page, session or policy expiry.
 3. Refresh the decision and clock when the renderer requests them again.
@@ -157,6 +157,22 @@ and one missing assessment. One optional diagnostic was deferred. Even an
 empty page retains the collector and source counts. The renderer exposes
 neither event keys nor the private grouping identifiers. It provides no
 acknowledgement action, export permission or browser sign-in.
+
+### Limit a dashboard to specific receipts
+
+The server selects the exact query in `AlertGrant.Query` and sets
+`Filtered` for a restricted view. Resolve both from the same authorized
+policy on every read. Do not copy filter values from an untrusted request.
+An incomplete combination withholds the page. A full receipt grant keeps
+the flag clear and requires an empty query.
+
+For example, select layer `L4/L7` with a five-minute window. The synthetic
+page then shows three receipts in two groups. Both tabs display the
+selection. Source coverage still includes both peers. A query with no
+matches keeps the same coverage and displays no receipt times or window
+details. Refer to the [filter rules](FLEET_ALERT_SUMMARY.md#authorize-a-filtered-aggregate)
+for supported values. A changed filter during rendering discards both
+tabs, even if the new query would show the same number of rows.
 
 ## Review an asset inventory
 
@@ -239,14 +255,14 @@ also applies when one page contains every asset.
 ## Review observations in context
 
 For the optional **Observation & context** tab, the server must grant
-`ReadContext` in addition to the complete timeline, grouping and coverage
+`ReadContext` in addition to the selected timeline, grouping and coverage
 permissions. The default timeline stays available to existing authorized
 readers without this tab. The renderer derives both views from one pinned
 v2 page and checks the session and grant again before returning the
 document. A scope, policy, permission or session change withholds both
 views. Revoke the document independently when the lease ends.
 
-Each group keeps its number from the unfiltered Alerts timeline. Check
+Each group keeps its number from the visible Alerts timeline. Check
 the first and last receipt times in UTC and the number of stale receipts.
 The four counters describe groups on the page, including groups with
 multiple receipts, groups with interior arrivals and groups with boundary

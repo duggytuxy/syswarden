@@ -145,7 +145,9 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 		return responseProof{}, ErrProjection
 	}
 	report, err := verifyReview(receipt, request, trust, raw, access.Disclosure, start.Unix())
-	if err != nil {
+	// A diagnostic must observe the same chronology as a signed successor,
+	// even when the proposed observation has not reached the local file.
+	if err != nil || checks.probe != nil && checks.probe.proposed.At < report.SignedAt {
 		return responseProof{}, ErrProjection
 	}
 	if next := checks.successor; next != nil {

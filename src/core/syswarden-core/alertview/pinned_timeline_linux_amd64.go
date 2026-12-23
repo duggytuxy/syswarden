@@ -37,6 +37,35 @@ func ReadPinnedContext(data []byte, pin TimelinePin, now time.Time) (ReceiptTime
 	return receiptContext(frame, SummaryQuery{})
 }
 
+// ReadPinnedFilteredTimeline and ReadPinnedFilteredContext are the
+// narrowed counterparts of the full-page readers. The caller must bind the
+// exact nonempty query and permissions to the same lease as the page pin.
+// Source coverage describes the authorized page, never the filtered subset.
+func ReadPinnedFilteredTimeline(data []byte, pin TimelinePin, now time.Time, query SummaryQuery) (ReceiptTimeline, error) {
+	frame, err := filteredCoverage(data, pin, now, query)
+	if err != nil {
+		return ReceiptTimeline{}, ErrUnavailable
+	}
+	return receiptTimeline(frame, query)
+}
+
+// ReadPinnedFilteredContext requires separate permission for group windows.
+// Both projections use one canonical page and one filter decision per event.
+func ReadPinnedFilteredContext(data []byte, pin TimelinePin, now time.Time, query SummaryQuery) (ReceiptTimeline, []v5.ReceiptWindow, error) {
+	frame, err := filteredCoverage(data, pin, now, query)
+	if err != nil {
+		return ReceiptTimeline{}, nil, ErrUnavailable
+	}
+	return receiptContext(frame, query)
+}
+
+func filteredCoverage(data []byte, pin TimelinePin, now time.Time, query SummaryQuery) (v5.CoverageTriage, error) {
+	if !query.valid() || query.SeverityGaps {
+		return v5.CoverageTriage{}, ErrUnavailable
+	}
+	return readPinnedCoverage(data, pin, now)
+}
+
 func readPinnedCoverage(data []byte, pin TimelinePin, now time.Time) (v5.CoverageTriage, error) {
 	if len(data) == 0 || len(data) > v5.MaxTriageBytes || sha256.Sum256(data) != pin.SHA256 {
 		return v5.CoverageTriage{}, ErrUnavailable

@@ -65,6 +65,15 @@ a mismatch on that path. A reference with no declaration leaves the read
 `unknown`. Older profiles can omit an entire exception group, so check the
 expected configuration separately. These checks do not read set members.
 
+On ingress, the current generator places a rate-limited log rule before
+each family's dynamic drop. A log rule for just one family produces an
+ingress `mismatch` even when both drops remain present. Check both rule
+pairs against the approved profile. The observer still recognizes layouts
+without either log rule. A match cannot establish log delivery or prove
+that a packet reached a drop. The
+[synthetic observer test](../../src/core/syswarden-cli/pkg/firewall/enforcement_linux_test.go)
+checks each partial pair and a subsequent complete observation.
+
 Optional VPN, detection, country, ASN and hardening modules are not prerequisites
 for these checks. A match does not attest optional layers, selected policy
 mode, exact device coverage, administrator rules or container forwarding.

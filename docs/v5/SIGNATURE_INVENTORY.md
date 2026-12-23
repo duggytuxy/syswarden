@@ -113,6 +113,16 @@ the peak reached 4,096 keys and at most one eighth remain. It counts keys
 retired by threshold crossings as well as expiry. No active window is
 evicted to meet a size target. The next peak starts at the live count.
 
+One long custom window can also retain storage for many expired seconds.
+If a single trim starts with at least 256 occupied seconds and leaves at
+most one eighth, the engine copies the surviving buckets into separate
+storage. This applies during admission and periodic cleanup. The rule's
+threshold and inclusive cutoff stay unchanged.
+`TestThresholdLongWindowReleasesExpiredBuckets` checks both paths with
+32 surviving seconds followed by another observation. The test verifies
+that the live buckets are independent of the old array. It does not
+measure when the allocator returns memory to the operating system.
+
 `TestThresholdSparseCleanup` checks that all 512 remaining windows out of
 4,096 still trigger at their original inclusive boundary. The synthetic
 benchmark times the locked cleanup pass at 4,096 and 65,536 keys with one

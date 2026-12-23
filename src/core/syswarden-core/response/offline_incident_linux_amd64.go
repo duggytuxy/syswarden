@@ -28,10 +28,36 @@ func (v OfflineReview) VerifyReceivedIncident(directory, incoming *os.File, basi
 	if current == nil {
 		return OfflineIncidentReport{}, ErrProjection
 	}
-	return v.verifyReceivedIncident(directory, incoming, nil, basis, func() (OfflineAppendPins, time.Time, error) {
+	return v.verifyReceivedIncident(directory, incoming, nil, basis, nil, func() (OfflineAppendPins, time.Time, error) {
 		pins, now, err := current()
 		return OfflineAppendPins{IncidentPins: pins}, now, err
 	})
+}
+
+// OfflineProposal identifies an independently retained observation for a
+// disputed write. Keep the proposal and its incident selection private.
+type OfflineProposal struct {
+	IncidentPins `json:"-"`
+	Proposed     Observation `json:"-"`
+}
+
+// InspectReceivedAcknowledgement uses only the signed acknowledged prefix.
+// The recipient must independently authorize the same private inputs as for
+// VerifyReceivedIncident and retain the exact proposal outside the log.
+// A byte match cannot sign a successor or establish that a host action ran.
+func (v OfflineReview) InspectReceivedAcknowledgement(directory, prefix *os.File, basis incident.ResponseBasis, current func() (OfflineProposal, time.Time, error)) (AppendState, error) {
+	if current == nil {
+		return "", ErrProjection
+	}
+	var diagnostic appendProbe
+	_, err := v.verifyReceivedIncident(directory, prefix, nil, basis, &diagnostic, func() (OfflineAppendPins, time.Time, error) {
+		pins, now, err := current()
+		return OfflineAppendPins{IncidentPins: pins.IncidentPins, Proposed: pins.Proposed}, now, err
+	})
+	if err != nil {
+		return "", ErrProjection
+	}
+	return diagnostic.state, nil
 }
 
 // OfflineAppendPins must come from protected local records outside the
@@ -50,10 +76,10 @@ func (v OfflineReview) VerifyReceivedAppend(directory, prefix, next *os.File, ba
 	if next == nil {
 		return OfflineIncidentReport{}, ErrProjection
 	}
-	return v.verifyReceivedIncident(directory, prefix, next, basis, current)
+	return v.verifyReceivedIncident(directory, prefix, next, basis, nil, current)
 }
 
-func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File, basis incident.ResponseBasis, current func() (OfflineAppendPins, time.Time, error)) (OfflineIncidentReport, error) {
+func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File, basis incident.ResponseBasis, diagnostic *appendProbe, current func() (OfflineAppendPins, time.Time, error)) (OfflineIncidentReport, error) {
 	if current == nil || directory == nil || incoming == nil || !nonzeroPin(v.CapsuleSHA256) {
 		return OfflineIncidentReport{}, ErrProjection
 	}
@@ -71,13 +97,15 @@ func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File
 	if err != nil || !same() || pins.PlanSHA256 != r.Request.Trust.PlanSHA256 || pins.IncidentSHA256 != r.Request.Trust.Expected.IncidentSHA256 {
 		return OfflineIncidentReport{}, ErrProjection
 	}
-	var probe *appendProbe
+	probe := diagnostic
 	if next != nil {
 		if !nonzeroPin(pins.NextHeadSHA256) || pins.NextHeadSHA256 == v.HeadSHA256 ||
 			!nonzeroPin(pins.NextCapsuleSHA256) || fingerprint(successor) != pins.NextCapsuleSHA256 {
 			return OfflineIncidentReport{}, ErrProjection
 		}
 		probe = &appendProbe{proposed: pins.Proposed}
+	} else if probe != nil {
+		probe.proposed = pins.Proposed
 	}
 	receipt, err := recoverReviewed(directory, r.Request, v.ApprovalSHA256, v.HeadSHA256, start.Unix(), probe)
 	if err != nil {
@@ -85,7 +113,7 @@ func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File
 	}
 	assessed := r.Capsule
 	report, err := verifyReview(receipt, r.Request, r.Trust, assessed, RedactedOnly, start.Unix())
-	if err != nil || report.Complete {
+	if err != nil || report.Complete || probe != nil && probe.proposed.At < report.SignedAt {
 		return OfflineIncidentReport{}, ErrProjection
 	}
 	if next != nil {

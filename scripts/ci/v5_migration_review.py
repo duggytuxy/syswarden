@@ -157,7 +157,7 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
-            unrelated_expectation):
+            unrelated_expectation, access_inventory):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
@@ -166,6 +166,10 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         raise ValueError("absolute checkpoint path required")
     signed = trusted_key_sha256 is not None
     hardened = baseline_sha256 is not None
+    if access_inventory is not None:
+        if (ssh_expectation is None or recovery_expectation is None or type(access_inventory) is not tuple
+                or len(access_inventory) != 3 or len({delivery._require_pin(pin) for pin in access_inventory}) != 3):
+            raise ValueError("complete and distinct access baseline pins required")
     if ssh_expectation is not None:
         if (not hardened or type(ssh_expectation) is not tuple or len(ssh_expectation) != 2
                 or type(ssh_expectation[0]) is not str or ssh_expectation[0] not in ("undeclared", "disabled")
@@ -239,11 +243,12 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             if campaign["repeat_approval_sha256"] in reserved:
                 raise ValueError("reused repeat approval")
         pins.update(reserved)
-        unrelated_count = 0
+        counts = {}
         if hardened:
-            unrelated_count = continuity.check_continuity(
+            counts = continuity.check_continuity(
                 records, campaign, pins, ssh_expectation=ssh_expectation,
                 recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
+                access_inventory=access_inventory,
             )
         firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
         _check_records(records, campaign, package)
@@ -274,7 +279,7 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         **({"review_signature_verified": True, "reviewed_approvals": 2} if signed else {}),
         **({"access_records_compared": len(history.STAGES) + 1, "cold_restores_compared": 2,
             "ssh_policy_change_authorized": False, "ssh_negotiations_verified": False} if hardened else {}),
-        **({"unrelated_exports_compared": unrelated_count} if unrelated_count else {}),
+        **counts,
         "commit": commit,
         "source": history.SOURCE, "target": history.TARGET, "profile": "DEB-13",
         "package": TARGET, "package_sha256": package, "go_version": campaign["go_version"],
@@ -297,6 +302,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            baseline_sha256: str | None = None, ssh_expectation: tuple[str, str] | None = None,
            recovery_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
+           access_inventory: tuple[str, str, str] | None = None,
            first: bool = False, previous: Path | None = None, previous_sha256: str | None = None) -> dict:
     try:
         return _review(repository=repository, directory=directory, support=support, origin=origin,
@@ -305,7 +311,8 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        previous=previous, previous_sha256=previous_sha256,
                        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
-                       recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation)
+                       recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
+                       access_inventory=access_inventory)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, OverflowError,
             subprocess.SubprocessError):
         raise ValueError("private migration comparison failed") from None
@@ -339,13 +346,16 @@ def main() -> int:
                         help="Require a signed v3 review matching the independent backup image and access route.")
     parser.add_argument("--unrelated-expectation", nargs=2, action=_Once, metavar=("PACKAGES_SHA256", "CONFIG_SHA256"),
                         help="Require signed v3 and compare unrelated package and configuration exports at each stage.")
+    parser.add_argument("--access-inventory", nargs=3, action=_Once,
+                        metavar=("HARDENING_SHA256", "KEYS_SHA256", "TRUST_SHA256"),
+                        help="Require SSH and recovery expectations and compare each signed v3 route export.")
     parser.add_argument("--revoked-key-sha256", action="append", default=[])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--first", action="store_true")
     mode.add_argument("--previous", type=Path, action=_Once)
     parser.add_argument("--previous-sha256", action=_Once)
     options = vars(parser.parse_args())
-    for name in ("ssh_expectation", "recovery_expectation", "unrelated_expectation"):
+    for name in ("ssh_expectation", "recovery_expectation", "unrelated_expectation", "access_inventory"):
         if options[name] is not None:
             options[name] = tuple(options[name])
     options["revoked_key_sha256"] = tuple(options["revoked_key_sha256"])

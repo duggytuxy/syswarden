@@ -119,3 +119,38 @@ func TestVisibleReceiptWindowsKeepOriginalOrder(t *testing.T) {
 		t.Fatal("skipped validation of excluded event")
 	}
 }
+
+func TestReceiptWindowDistinctInstants(t *testing.T) {
+	f := coverageTriageExample()
+	e := f.Events[0]
+	f.Events = nil
+	for i, value := range [][2]int{{1, 5}, {2, 5}, {1, 5}, {1, 8}, {1, 4}, {1, 4}, {2, 5}, {1, 5}} {
+		e.EventRef = fmt.Sprintf("%064x", i+1)
+		e.Bucket = fmt.Sprintf("%064x", value[0])
+		e.ReceivedAt = time.Unix(1, int64(value[1])).UTC().Format(time.RFC3339Nano)
+		f.Events = append(f.Events, e)
+	}
+	for _, sample := range []struct {
+		mask []bool
+		want [2][3]int
+	}{
+		{nil, [2][3]int{{6, 3, 3}, {2, 1, 2}}},
+		{[]bool{false, true, true, false, true, true, false, false}, [2][3]int{{3, 2, 2}, {1, 1, 1}}},
+	} {
+		var rows []ReceiptWindow
+		var err error
+		if sample.mask == nil {
+			rows, err = f.ReceiptWindows()
+		} else {
+			rows, err = f.VisibleReceiptWindows(sample.mask)
+		}
+		if err != nil || len(rows) != len(sample.want) {
+			t.Fatal("missing groups", err)
+		}
+		for i, row := range rows {
+			if [3]int{row.Count, row.Instants, row.Peak} != sample.want[i] {
+				t.Fatal("wrong visible population", row)
+			}
+		}
+	}
+}

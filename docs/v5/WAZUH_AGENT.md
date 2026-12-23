@@ -97,12 +97,20 @@ the unit itself, its dependency directories and both drop-in directories,
 The installer repeats this inspection during review and under the native
 package lock. It does not follow dependency links, load units or edit policy.
 
+Differently named links also require inspection. A unit alias or a direct
+dependency link whose destination ends in the agent unit name can become
+effective on installation. The reader examines the link text without opening
+the destination. It rejects a matching name even when the link is dangling.
+If an alias appears during the package test, the live install cannot start.
+Preserve the alias and review its owner and purpose independently.
+
 The check covers the standard administrator, runtime, local and vendor
 system unit directories, control and attached directories, transient units
 and generator output. A linked or writable directory, an unreadable
-inventory or more than 8,192 entries in one unit directory stops review.
+inventory, more than 8,192 entries in one directory or more than 32,768
+entries across unit roots and direct dependency directories stops review.
 Preserve any existing entries and investigate independently. Do not remove
-administrator policy to make the check pass. Review aliases, dependencies
+administrator policy to make the check pass. Review indirect aliases, dependencies
 inside unit files, global `service.d` settings, custom search paths and
 loaded service state separately.
 These filesystem observations cannot rule out concurrent privileged changes.
@@ -146,8 +154,11 @@ Only this separate activation can dispatch a live install. Ordinary policy
 activation, installation and reload cannot fulfill a pending request.
 The native tool tests a sealed copy of the exact archive. A guarded process
 checks the native lock and repeats the absence checks before live execution.
-After receiving authorization, it reopens the staging directory and verifies
-its identity, the original request and the absence of a result before dispatch.
+After receiving authorization, it repeats the service inventory under the
+native lock, reopens the staging directory and verifies its identity, the
+original request and the absence of a result before dispatch. A late alias
+leaves the request pending. A later clean inventory does not make it safe
+to replay the request. Follow the recovery procedure below.
 The model trusts the kernel, native tools, approved vendor scripts and the
 administrator. It cannot serialize unrelated privileged changes or prove
 that a remote identity directory has no conflicting account.

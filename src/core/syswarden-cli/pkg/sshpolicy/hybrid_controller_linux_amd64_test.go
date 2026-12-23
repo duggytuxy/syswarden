@@ -44,13 +44,13 @@ func controllerSockets(t *testing.T) [2]net.Conn {
 
 func controllerHandshake(t *testing.T, method string) HybridControllerHop {
 	t.Helper()
-	hop, _ := controllerHandshakeOn(t, controllerSockets(t), "192.0.2.1:22", method)
+	hop, _, _, _ := controllerHandshakeOn(t, controllerSockets(t), "192.0.2.1:22", method)
 	return hop
 }
 
 // Use the actual controller authentication routine on either the outer
 // socket pair or a forwarded channel. No listener or persistent keys.
-func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method string) (HybridControllerHop, <-chan ssh.NewChannel) {
+func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method string) (HybridControllerHop, <-chan ssh.NewChannel, []byte, HybridServerAuthentication) {
 	t.Helper()
 	host := sshProbeSigner(t)
 	key, clientKey := sshProbeIdentity(t)
@@ -60,7 +60,7 @@ func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	var verified string
+	var verified, verifiedKey string
 	server := &ssh.ServerConfig{
 		Config: ssh.Config{KeyExchanges: []string{method}},
 		PublicKeyCallback: func(meta ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
@@ -69,8 +69,9 @@ func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method strin
 			}
 			return nil, nil
 		},
-		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey, p *ssh.Permissions, algorithm string) (*ssh.Permissions, error) {
+		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey, p *ssh.Permissions, algorithm string) (*ssh.Permissions, error) {
 			verified = algorithm
+			verifiedKey = digestBytes(key.Marshal())
 			return p, nil
 		},
 	}
@@ -107,11 +108,16 @@ func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method strin
 	c.SetDefaults()
 	s := server.Config
 	s.SetDefaults()
+	negotiated := remote.conn.Conn.(ssh.AlgorithmsConnMetadata).Algorithms()
+	record := HybridServerAuthentication{
+		SessionSHA256: digestBytes(remote.conn.SessionID()), KeyExchange: negotiated.KeyExchange,
+		HostKey: negotiated.HostKey, ClientKeySHA256: verifiedKey, ClientSignature: verified,
+	}
 	return HybridControllerHop{
 		Client: client, SessionSHA256: digest, ClientOffer: c.KeyExchanges,
 		Server:       hybridLists(s.KeyExchanges...),
 		ServerConfig: []byte("port 22\naddressfamily any\nkexalgorithms " + strings.Join(s.KeyExchanges, ",") + "\n"),
-	}, remote.channels
+	}, remote.channels, clientKey.PublicKey().Marshal(), record
 }
 
 // The next fixture server consumes the actual direct-tcpip channel.
@@ -183,14 +189,17 @@ func TestHybridControllerForwardedNegotiations(t *testing.T) {
 	for _, scenario := range []string{"hybrid", "classical middle", "forward denied"} {
 		t.Run(scenario, func(t *testing.T) {
 			hops := make(map[string]HybridControllerHop)
+			keys := make(map[string][]byte)
+			servers := make(map[string]HybridServerAuthentication)
 			ends := controllerSockets(t)
 			for i, transport := range route {
 				method := testMLKEM
 				if i == 1 && scenario == "classical middle" {
 					method = testClassical
 				}
-				hop, channels := controllerHandshakeOn(t, ends, addresses[i], method)
+				hop, channels, key, server := controllerHandshakeOn(t, ends, addresses[i], method)
 				hops[transport.ID] = hop
+				keys[transport.ID], servers[transport.ID] = key, server
 				if i == len(route)-1 {
 					break
 				}
@@ -212,6 +221,15 @@ func TestHybridControllerForwardedNegotiations(t *testing.T) {
 					t.Fatal("server fixture evidence leaked into the controller review")
 				}
 			}
+			bound, boundErr := AssessHybridControllerWithServerEvidence(HybridRequireKEX, route, hops, keys, servers)
+			if !errors.Is(boundErr, err) || len(bound) != len(route) {
+				t.Fatal("authentication changed the key exchange decision", boundErr)
+			}
+			for i, review := range bound {
+				if review.KEX != got[i].KEX || review.ServerAuthentication != HybridAuthClassical || review.ClientAuthentication != HybridAuthClassical {
+					t.Fatal("incorrect authentication scope")
+				}
+			}
 			if scenario == "classical middle" {
 				if !errors.Is(err, ErrHybridKEXPolicy) || got[1].KEX != KEXClassical {
 					t.Fatal("required route ignored a classical middle hop", got, err)
@@ -225,6 +243,55 @@ func TestHybridControllerForwardedNegotiations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHybridControllerRejectsCrossSessionAuthentication(t *testing.T) {
+	route := []HybridTransport{{"entry", HybridController}, {"target", HybridController}}
+	hops := make(map[string]HybridControllerHop)
+	keys := make(map[string][]byte)
+	servers := make(map[string]HybridServerAuthentication)
+	for _, step := range route {
+		hops[step.ID], _, keys[step.ID], servers[step.ID] = controllerHandshakeOn(t, controllerSockets(t), "192.0.2.1:22", testMLKEM)
+	}
+	if got, err := AssessHybridControllerWithServerEvidence(HybridDisabled, route, nil, nil, nil); err != nil || got != nil {
+		t.Fatal("disabled policy requested evidence")
+	}
+	if got, err := AssessHybridControllerWithServerEvidence(HybridObserve, route, hops, keys, servers); err != nil ||
+		len(got) != 2 || got[0].ClientAuthentication != HybridAuthClassical || got[1].ClientAuthentication != HybridAuthClassical {
+		t.Fatal("valid independent observations refused", err)
+	}
+	check := func() {
+		t.Helper()
+		if got, err := AssessHybridControllerWithServerEvidence(HybridObserve, route, hops, keys, servers); !errors.Is(err, ErrHybridEvidence) || got != nil {
+			t.Fatal("invalid authentication evidence produced a review", got, err)
+		}
+	}
+	target := servers["target"]
+	keys["extra"] = keys["entry"]
+	check()
+	delete(keys, "extra")
+	delete(servers, "target")
+	check()
+	for _, mutate := range []func(*HybridServerAuthentication){
+		func(r *HybridServerAuthentication) { r.SessionSHA256 = servers["entry"].SessionSHA256 },
+		func(r *HybridServerAuthentication) { r.KeyExchange = testClassical },
+		func(r *HybridServerAuthentication) { r.HostKey = ssh.KeyAlgoECDSA256 },
+		func(r *HybridServerAuthentication) { r.ClientKeySHA256 = servers["entry"].ClientKeySHA256 },
+		func(r *HybridServerAuthentication) { r.ClientSignature = ssh.KeyAlgoRSASHA512 },
+		func(r *HybridServerAuthentication) { r.ClientSignature = "" },
+	} {
+		row := target
+		mutate(&row)
+		servers["target"] = row
+		check()
+	}
+	servers["target"] = target
+	keys["target"] = keys["entry"]
+	check()
+	keys["target"] = []byte("not a public key")
+	target.ClientKeySHA256 = digestBytes(keys["target"])
+	servers["target"] = target
+	check()
 }
 
 func TestHybridControllerNegotiations(t *testing.T) {

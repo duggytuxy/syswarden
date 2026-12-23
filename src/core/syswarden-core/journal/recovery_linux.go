@@ -246,6 +246,9 @@ type recoverySyncOps struct {
 	publication func(contracts.JournalCheckpointContext) (contracts.JournalCheckpointAnchor, error)
 	anchor      func() error
 	directory   func() error
+	// Only the coordinator has an independent custody lease. Its last
+	// pending-state check must precede the final locked storage comparison.
+	beforeReadback func() error
 }
 
 func (r *recoverySession) synchronize(approved string, ops recoverySyncOps) error {
@@ -265,6 +268,9 @@ func (r *recoverySession) synchronize(approved string, ops recoverySyncOps) erro
 	}
 	if err == nil {
 		err = ops.directory()
+	}
+	if err == nil && ops.beforeReadback != nil {
+		err = ops.beforeReadback()
 	}
 	if err == nil {
 		plan, err = r.plan()

@@ -8,9 +8,12 @@ import (
 // ReceiptWindow describes one group on a validated coverage page. Between
 // and Tied count receipts in OTHER groups, strictly inside the open interval
 // and exactly on either boundary respectively. A single instant has one
-// boundary. Overlapping windows must never be added as independent totals.
+// boundary. Instants counts distinct receipt timestamps within this group.
+// Peak counts its largest number of receipts at a single instant. Neither
+// value measures an event rate. Overlapping windows share observations.
 type ReceiptWindow struct {
 	Group, Count, Stale, Between, Tied int
+	Instants, Peak                     int
 	Layer, Severity                    string
 	First, Last                        time.Time
 }
@@ -101,8 +104,22 @@ func (t CoverageTriage) receiptWindows(visible []bool) ([]ReceiptWindow, error) 
 			w.Between = last.start - first.end
 		}
 	}
+	// A group may be interleaved with others at the same instant.
+	// Retain a single run per group, independent of order within a tie.
+	type run struct {
+		at    time.Time
+		count int
+	}
+	runs := make([]run, len(windows))
 	for _, a := range arrivals {
 		w := &windows[a.group]
+		r := &runs[a.group]
+		if r.count == 0 || !r.at.Equal(a.at) {
+			r.at, r.count = a.at, 0
+			w.Instants++
+		}
+		r.count++
+		w.Peak = max(w.Peak, r.count)
 		if a.at == w.First || a.at == w.Last {
 			w.Tied--
 		} else {

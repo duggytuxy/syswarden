@@ -29,6 +29,14 @@ Review source networks, MAC addresses and IP set names alongside interfaces.
 Source bindings never select a zone. Unrecognized detail lines or repeated
 zone headers stop the operation.
 
+The selected zone must report each source token exactly once. A repeated
+token on the same line or another source line stops the check, including
+when the CLI selected the only interface-bound zone. Check the original
+firewalld output before retrying. Do not remove a binding to resolve a
+duplicate report. The CLI compares opaque tokens and cannot detect two
+different names for the same network. A repeated source in a separate
+bridge zone does not change the selected zone's source list.
+
 If the API uses the trusted zone, a planned LAN source addition or removal
 can change that same zone. Only a verified runtime change made by this
 transaction adjusts the final comparison. Other bindings must still match. A bridge joining
@@ -36,7 +44,8 @@ the selected zone triggers refusal even if the configured interface stays put.
 The comparison ignores name order. With explicit API selection, a separate
 zone can appear if the interface bindings remain unambiguous.
 
-`TestFirewalldZoneInterfaceDrift_SW_FW_001` uses local doubles. These checks
+`TestFirewalldZoneInterfaceDrift_SW_FW_001` and
+`TestFirewalldSelectedZoneSourceUniqueness` use local doubles. These checks
 cover one transaction. They cannot detect changes that revert between checks,
 device replacement under the same name, or membership changes inside an
 IP set whose name stays the same. Native
