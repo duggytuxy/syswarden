@@ -88,6 +88,27 @@ directory or follow symlinks. Review possible service, account and policy
 changes from vendor scripts, including local and directory-backed identities.
 Check that service names and paths are unused and maintenance is exclusive.
 
+The [first-install check](../../src/core/syswarden-cli/pkg/wazuhagent/service_policy_linux_amd64.go)
+looks for existing systemd policy that could take effect when the agent
+unit appears. This includes a dangling `wazuh-agent.service` link under
+another unit's `.wants`, `.requires` or `.upholds` directory. It also checks
+the unit itself, its dependency directories and both drop-in directories,
+`wazuh-agent.service.d` and `wazuh-.service.d`.
+The installer repeats this inspection during review and under the native
+package lock. It does not follow dependency links, load units or edit policy.
+
+The check covers the standard administrator, runtime, local and vendor
+system unit directories, control and attached directories, transient units
+and generator output. A linked or writable directory, an unreadable
+inventory or more than 8,192 entries in one unit directory stops review.
+Preserve any existing entries and investigate independently. Do not remove
+administrator policy to make the check pass. Review aliases, dependencies
+inside unit files, global `service.d` settings, custom search paths and
+loaded service state separately.
+These filesystem observations cannot rule out concurrent privileged changes.
+The [component tests](../../src/core/syswarden-cli/pkg/wazuhagent/service_policy_linux_amd64_test.go)
+use temporary trees and simulated DEB and RPM actions.
+
 ```sh
 sudo syswarden config validate
 sudo syswarden config preview

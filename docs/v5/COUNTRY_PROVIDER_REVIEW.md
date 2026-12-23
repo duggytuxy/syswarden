@@ -96,6 +96,20 @@ of entries, never address or traffic estimates. Compare the returned
 policy digests with both records. A refusal returns no partial counts.
 Changes to edition or policy require a separate review.
 
+For retained records, use [`CompareRetainedMaxMindRefresh`](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64.go)
+with one independent deletion limit for each generation. Keep both inputs
+immutable throughout the comparison. The reader checks both limits before
+reviewing any records and reports exact address gains and losses alongside
+the prefix counts. For example, splitting an IPv6 /32 into two /33s adds
+two entries and removes one, with zero addresses added or removed.
+
+Read the two remaining times separately. The comparison ends when either
+generation reaches its freshness or deletion deadline. The target's own
+window can last longer. If the previous database must be deleted in one
+second and the target in three, with both builds fresh throughout, the
+two windows have one and three seconds left respectively. Neither interval
+grants retention rights or establishes which policy is active.
+
 ## Review a recovery without renewing a database
 
 For retained inputs use [`CompareRetainedMaxMindRecovery`](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64.go).

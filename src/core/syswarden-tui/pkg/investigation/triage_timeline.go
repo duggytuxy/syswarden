@@ -166,3 +166,39 @@ func (p *triagePage) stepDetail(next bool) {
 		p.group, p.event = p.ordered[i].group, p.ordered[i].event
 	}
 }
+
+// receiptContextLines only compares receipts left in the visible selection.
+// The full-page peer coverage in the header is independent of these counts.
+func (p *triagePage) receiptContextLines(lines []string) []string {
+	if p.hidden != "" || p.group < 0 {
+		return append(lines, "Selection hidden. Press x to reset filters or Esc to leave context.")
+	}
+	g := p.visible[p.group]
+	e := g.events[p.event]
+	inside, tied := 0, 0
+	for i, other := range p.visible {
+		if i == p.group {
+			continue
+		}
+		for _, at := range other.received {
+			switch {
+			case at.Equal(g.first) || at.Equal(g.last):
+				tied++
+			case at.After(g.first) && at.Before(g.last):
+				inside++
+			}
+		}
+	}
+	keys := "c/Esc Back  x Reset filters"
+	if p.timeline {
+		keys = "b Previous  n Next  " + keys
+	}
+	return append(lines,
+		fmt.Sprintf("Observation and context | Group %d | Event %d", p.group+1, p.event+1),
+		fmt.Sprintf("Layer %s | Severity %s | Receipt %s", e.Layer, e.Severity, e.Receipt),
+		fmt.Sprintf("Visible group | Receipts %d | Stale %d", len(g.events), g.stale),
+		g.receiptRange(),
+		fmt.Sprintf("Other visible groups | Inside %d | Tied at either endpoint %d", inside, tied),
+		"Equal times cannot establish order. Overlap cannot establish a shared cause.",
+		keys)
+}

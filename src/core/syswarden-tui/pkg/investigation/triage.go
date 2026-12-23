@@ -127,6 +127,9 @@ func (p *triagePage) filter(key string) {
 	if p.group < 0 && p.hidden == "" {
 		// Never silently rebind an expanded event to its replacement.
 		p.expanded = false
+		if p.mode == showReceiptContext {
+			p.mode = showEvents
+		}
 		if len(p.visible) > 0 {
 			p.group = 0
 		}
@@ -142,6 +145,21 @@ func (v *TriageView) Key(key string, now time.Time) {
 	p := &v.page
 	if p.options.key(key) {
 		p.filter(p.focus())
+		return
+	}
+	if key == "c" && p.mode == showEvents && p.group >= 0 && p.expanded {
+		p.mode = showReceiptContext
+		return
+	}
+	if p.mode == showReceiptContext {
+		switch key {
+		case "esc", "c":
+			p.mode = showEvents
+		case "b", "n":
+			if p.timeline && p.group >= 0 {
+				p.stepDetail(key == "n")
+			}
+		}
 		return
 	}
 	if key == "o" || key == "g" || key == "f" {
@@ -321,14 +339,18 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 		return []string{"SYSwarden | READ ONLY | Fleet triage unavailable"}
 	}
 	lines := p.header()
+	if p.mode == showReceiptContext {
+		return p.receiptContextLines(lines)
+	}
 	if p.mode != showEvents {
 		return append(p.summaryLines(lines), "o/g/f View Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")
 	}
 	move := "Up/Down k/j Move Enter Events Esc Back o Summary g Rating gaps f Explain filters"
 	if p.expanded && p.group >= 0 {
+		move = "Up/Down k/j Move  c Context  Esc Back  o/g/f Views"
 		if p.timeline {
 			lines = append(lines, fmt.Sprintf("Timeline receipt %d of %d | Newest first", p.timelineFocus()+1, p.matches))
-			move = "b Previous  n Next  Up/Down Within group  Esc Timeline  o/g/f Views"
+			move = "b Previous  n Next  Up/Down Within group  c Context  Esc Timeline  o/g/f Views"
 		}
 		lines = p.eventLines(lines, height-2)
 	} else if p.timeline {

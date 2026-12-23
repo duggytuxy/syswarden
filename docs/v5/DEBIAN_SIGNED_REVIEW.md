@@ -116,7 +116,9 @@ the system to match a failed comparison.
    Keep the image, credentials and private keys outside the review directory.
 2. Collect the records below in a fresh private directory. Preserve the
    original v1 and v2 records unchanged. Use the same ownership and mode
-   requirements as v2. Require exactly 104 files. New JSON documents are
+   requirements as v2. Require exactly 104 files, or 122 for the
+   [unrelated package and configuration comparison](#check-unrelated-packages-and-configuration).
+   New JSON documents are
    UTF-8 objects of at most 128 KiB with exact keys. Other new files are
    nonempty and at most 1 MiB each. Use lowercase SHA-256 of exact bytes.
 3. Keep the two decision formats and time limits above. Use campaign schema
@@ -149,6 +151,39 @@ mismatch or older profile produces no comparison. Omitting the option keeps
 the existing review behavior. Record the invocation privately because the
 result intentionally omits the administrator pins. The check neither changes
 SSH settings nor verifies a live login or negotiated algorithms.
+
+### Check unrelated packages and configuration
+
+The usual signed v3 comparison requires the unrelated package and
+configuration digest fields to agree across the baseline and history.
+For a rehearsal that requires the original exports, record their two
+SHA-256 values independently before maintenance and add this option once.
+
+```sh
+--unrelated-expectation "${UNRELATED_PACKAGES_SHA256:?}" "${UNRELATED_CONFIG_SHA256:?}"
+```
+
+Keep the command and its inputs private. Supply the package inventory pin
+first and the administrator configuration pin second. Each must match its
+own field in the independently approved baseline. This option works with
+both the SSH and recovery expectations. Keep the existing campaign, seals
+and historical records unchanged.
+
+Collect a separate, reproducible export of each inventory at preflight and
+at all eight stages, including the interruption and both cold returns. Set
+the scope in advance so that it excludes the product being migrated. Keep
+secrets and changing session metadata out of the exports. Retain all 18
+originals as `<stage>.unrelated_packages` and `<stage>.unrelated_config` in
+the same private copy. Each file must be nonempty and at most 1 MiB. Never
+reconstruct a missing observation by copying an earlier export.
+
+Require `unrelated_exports_compared` equal to 18 in the v3 result. An
+absent count means the additional comparison did not run. Missing records,
+byte changes, links, unexpected files or replacement during review prevent
+a result. Investigate any discrepancy before repeating the rehearsal.
+The comparison cannot establish when or how an export was collected or
+whether unrelated services kept working. Check effective behavior and
+restoration independently on the installed host.
 
 ### Prepare the baseline and recovery records
 

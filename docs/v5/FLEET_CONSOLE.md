@@ -235,3 +235,26 @@ Keep the query digest empty on existing full screen, print and CSV grants.
 A page grant cannot request the full inventory format or an export. Authorize
 the whole population separately for those operations. This distinction
 also applies when one page contains every asset.
+
+## Review observations in context
+
+For the optional **Observation & context** tab, the server must grant
+`ReadContext` in addition to the complete timeline, grouping and coverage
+permissions. The default timeline stays available to existing authorized
+readers without this tab. The renderer derives both views from one pinned
+v2 page and checks the session and grant again before returning the
+document. A scope, policy, permission or session change withholds both
+views. Revoke the document independently when the lease ends.
+
+Each group keeps its number from the unfiltered Alerts timeline. Check
+the first and last receipt times in UTC and the number of stale receipts.
+The four counters describe groups on the page, including groups with
+multiple receipts, groups with interior arrivals and groups with boundary
+ties. These categories overlap. **Inside** and **Tied** count individual
+arrivals from other groups using the
+[terminal rules](FLEET_RECEIPT_TIMELINE.md#compare-a-group-with-nearby-arrivals).
+The terminal may restrict the comparison to a smaller visible subset.
+Collector gaps and missing assessments remain page-wide.
+
+The view runs offline. It cannot issue commands, change an account,
+verify current enforcement or attribute a shared cause.

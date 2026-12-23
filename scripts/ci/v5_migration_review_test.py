@@ -460,6 +460,81 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
         self.reject(recovery_expectation=pair, trusted_key_sha256=None)
         self.reject(recovery_expectation=pair, ssh_expectation=("disabled", ssh[1]))
 
+    def prepare_unrelated_exports(self):
+        packages = b"synthetic:other packages"
+        config = b"synthetic:other config"
+        for stage in ("preflight", *self.rows):
+            self.retain(stage + ".unrelated_packages", packages)
+            self.retain(stage + ".unrelated_config", config)
+        return digest(packages), digest(config)
+
+    def test_unrelated_exports_cover_interruption_and_both_restores(self):
+        self.prepare_continuity()
+        self.assertNotIn("unrelated_exports_compared", self.compare())
+        pair = self.prepare_unrelated_exports()
+        self.assertEqual(len(list(self.evidence.iterdir())), 122)
+        self.reject()  # Extra evidence cannot silently select a stronger profile.
+        report = self.compare(unrelated_expectation=pair,
+                              recovery_expectation=(digest(b"synthetic backup image"),
+                                                    digest(b"synthetic independent route")),
+                              ssh_expectation=("undeclared", digest(b"synthetic administrator policy with hybrid defaults")))
+        self.assertEqual(report["unrelated_exports_compared"], 18)
+        self.assertEqual(report["cold_restores_compared"], 2)
+        self.assertEqual(report["stages"][1]["status"], "interrupted")
+        for key in ("native_installation_acceptance", "release_acceptance", "live_protection_verified"):
+            self.assertIs(report[key], False)
+        for pin in pair:
+            self.assertNotIn(pin, json.dumps(report))
+        for name in ("preflight.unrelated_config", "interrupted.unrelated_packages", "reloaded.unrelated_config",
+                     "rebooted.unrelated_packages", "restored.unrelated_config", "final_restore.unrelated_packages"):
+            with self.subTest(name=name):
+                original = (self.evidence / name).read_bytes()
+                self.retain(name, original + b"!")
+                self.reject(unrelated_expectation=pair)
+                self.retain(name, original)
+        (self.evidence / "repeated.unrelated_config").unlink()
+        self.reject(unrelated_expectation=pair)
+
+    def test_unrelated_exports_require_signed_baseline_and_original_files(self):
+        self.reject(unrelated_expectation=(digest(b"p"), digest(b"c")))
+        self.prepare_continuity()
+        pair = self.prepare_unrelated_exports()
+        self.reject(unrelated_expectation=pair, baseline_sha256=None)
+        self.reject(unrelated_expectation=pair, trusted_key_sha256=None)
+        for bad in (pair[::-1], (pair[0], pair[0]), (digest(b"other"), pair[1]), (pair[0],), list(pair), False):
+            with self.subTest(pair=bad):
+                self.reject(unrelated_expectation=bad)
+        path = self.evidence / "recovered.unrelated_packages"
+        data = path.read_bytes()
+        check = migration.build.check_build
+
+        def substitute(*args, **kwargs):
+            check(*args, **kwargs)
+            path.unlink()
+            self.retain(path.name, data)
+
+        with patch.object(migration.build, "check_build", side_effect=substitute) as checked:
+            self.reject(unrelated_expectation=pair)
+            checked.assert_called_once()
+        path.unlink()
+        path.hardlink_to(self.evidence / "initial.unrelated_packages")
+        self.reject(unrelated_expectation=pair)
+        path.unlink()
+        path.symlink_to("initial.unrelated_packages")
+        self.reject(unrelated_expectation=pair)
+
+    def test_unrelated_exports_cli_withholds_private_inventory(self):
+        self.prepare_continuity()
+        pins = self.prepare_unrelated_exports()
+        args = ["migration", "--first"]
+        for key, value in self.inputs.items():
+            if key != "first":
+                args.extend(["--" + key.replace("_", "-"), str(value)])
+        option = ["--unrelated-expectation", *pins]
+        for extra, code in ((option, 0), (option[:-1], 2), (option + option, 2),
+                            (["--unrelated-expectation", *pins[::-1]], 1)):
+            self.check_private_cli(args + extra, code, (*pins, "synthetic:other", "unrelated_packages"))
+
     def test_review_cli_refuses_ambiguous_evidence_inputs(self):
         self.prepare_continuity()
         image = digest(b"synthetic backup image")

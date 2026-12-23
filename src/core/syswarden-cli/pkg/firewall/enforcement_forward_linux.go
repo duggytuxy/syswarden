@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 )
 
@@ -93,9 +94,15 @@ func (topo enforcementTopology) forwardStatus() (string, map[string]bool) {
 	if len(rules) != 0 {
 		// Strict allow may apply to all interfaces or to one identical
 		// protected ingress selection in both address families.
-		selector, devices := forwardIngressSelector(rules[0])
-		scope = devices
-		for _, f := range families {
+		for i, f := range families {
+			// Check both complete selectors. The kernel can enumerate
+			// equivalent interface sets in different orders.
+			selector, devices := forwardIngressSelector(rules[0])
+			if i == 0 {
+				scope = devices
+			} else if !maps.Equal(scope, devices) {
+				return "mismatch", nil
+			}
 			expr := []any{match("!=", payload(f.protocol, "saddr"), "@syswarden_zt_allowed"+f.suffix), counter, drop}
 			if selector != nil {
 				expr = append([]any{selector}, expr...)
@@ -161,25 +168,14 @@ func forwardIngressSelector(rule map[string]any) (any, map[string]bool) {
 
 func (topo enforcementTopology) forwardSetStatus(required []string) string {
 	for _, name := range required {
-		for _, f := range []struct{ suffix, kind string }{{"", "ipv4_addr"}, {"6", "ipv6_addr"}} {
-			set := topo.sets[name+f.suffix]
+		for _, suffix := range []string{"", "6"} {
+			set := topo.sets[name+suffix]
 			if set == nil {
 				// A reference without its declaration is an incomplete read.
 				return enforcementUnknown
 			}
-			switch name {
-			case "banned_ips":
-				if len(set) != 6 || set["type"] != f.kind || !reflect.DeepEqual(set["flags"], []any{"interval", "timeout"}) {
-					return "mismatch"
-				}
-			case "syswarden_whitelist_ports":
-				if len(set) != 6 || !reflect.DeepEqual(set["type"], []any{f.kind, "inet_service"}) || !reflect.DeepEqual(set["flags"], []any{"interval"}) {
-					return "mismatch"
-				}
-			default:
-				if len(set) != 7 || set["type"] != f.kind || set["auto-merge"] != true || !reflect.DeepEqual(set["flags"], []any{"interval"}) {
-					return "mismatch"
-				}
+			if !matchesEnforcementSet(set, name, suffix) {
+				return "mismatch"
 			}
 		}
 	}

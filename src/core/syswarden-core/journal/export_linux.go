@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 
+	"golang.org/x/sys/unix"
 	contracts "syswarden-core/contracts/v5"
 )
 
@@ -53,9 +54,10 @@ func ExportPublishedSegment(directory *os.File, name string, trust contracts.Jou
 // All readers use the same authenticated scan and storage rechecks. Only
 // the digest-only receipt may leave through ExportPublishedSegment.
 type verifiedPublication struct {
-	window        PublishedWindow
-	receipt       []byte
-	receiptSHA256 string
+	window          PublishedWindow
+	receipt         []byte
+	receiptSHA256   string
+	checkpointStamp unix.Stat_t
 }
 
 func readPublished(directory *os.File, name string, trust contracts.JournalExportContext) (*verifiedPublication, error) {
@@ -110,8 +112,9 @@ func (s *Segment) exportPublication(trust contracts.JournalExportContext) (*veri
 		return nil, err
 	}
 	return &verifiedPublication{
-		window:        PublishedWindow{Data: data, Checkpoint: checkpoint, Signature: signature},
-		receipt:       receipt,
-		receiptSHA256: recoveryDigest(receipt),
+		window:          PublishedWindow{Data: data, Checkpoint: checkpoint, Signature: signature},
+		receipt:         receipt,
+		receiptSHA256:   recoveryDigest(receipt),
+		checkpointStamp: before,
 	}, nil
 }

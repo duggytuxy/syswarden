@@ -1,6 +1,63 @@
 package geoip
 
-import "testing"
+import (
+	"net/netip"
+	"testing"
+)
+
+func TestMaxMindCountryRetainedRefresh(t *testing.T) {
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			previous, next := syntheticMaxMindRefresh(t, edition)
+			// Split an unchanged IPv6 allowance and retain the other
+			// fixture changes, including the IPv4 move from allow to block.
+			g := next.Generation
+			g.Networks[0].Network = netip.MustParsePrefix("2400:2::/33")
+			g.Networks = append(g.Networks, MaxMindCountryNetwork{Network: netip.MustParsePrefix("2400:2:8000::/33"), Country: "FR"})
+			next = syntheticMaxMindReview(t, g, next.Policy)
+			now := next.ReviewedAt + 1
+			a := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, now + 1}
+			b := MaxMindRetentionLimit{next.Policy.GenerationSHA256, now + 3}
+			want := MaxMindRetainedRefresh{
+				Prefixes: MaxMindRefresh{
+					PreviousPolicy: previous.Preview.PolicySHA256, NextPolicy: next.Preview.PolicySHA256,
+					AllowIPv4: PrefixChanges{Removed: 1}, AllowIPv6: PrefixChanges{Added: 2, Removed: 1},
+					BlockIPv4: PrefixChanges{Added: 1}, BlockIPv6: PrefixChanges{Added: 1, Removed: 1},
+				},
+				AllowIPv4: AddressChanges{"0", "65536"}, AllowIPv6: AddressChanges{"0", "0"},
+				BlockIPv4: AddressChanges{"65536", "0"}, BlockIPv6: AddressChanges{"79228162514264337593543950336", "79228162514264337593543950336"},
+				ComparisonRemainingSeconds: 1, TargetRemainingSeconds: 3,
+			}
+			check := func(at int64) {
+				t.Helper()
+				if got, err := CompareRetainedMaxMindRefresh(previous, next, a, b, at); err != nil || got != want {
+					t.Fatal("incorrect retained refresh", got, err)
+				}
+			}
+			check(now)
+			reject := func(old, target MaxMindRetentionLimit, at int64) {
+				t.Helper()
+				if got, err := CompareRetainedMaxMindRefresh(previous, next, old, target, at); err == nil || got != (MaxMindRetainedRefresh{}) {
+					t.Fatal("unverified retained refresh exposed a result")
+				}
+			}
+			reject(b, a, now)
+			reject(a, b, 0)
+			reject(a, b, a.DeleteBy)
+			a.DeleteBy = next.Generation.BuildEpoch + next.Policy.MaxAgeSeconds + 1
+			want.ComparisonRemainingSeconds = 3
+			check(now)
+			reject(a, b, b.DeleteBy)
+			b.DeleteBy = a.DeleteBy
+			expiry := previous.Generation.BuildEpoch + previous.Policy.MaxAgeSeconds
+			want.ComparisonRemainingSeconds, want.TargetRemainingSeconds = 1, 61
+			check(expiry - 1)
+			reject(a, b, expiry)
+			next.Preview.Allow.IPv6[0] = "invalid"
+			reject(a, b, now)
+		})
+	}
+}
 
 func recoveryPlan(mode string, previous, target MaxMindReview, at int64) MaxMindRecoveryPlan {
 	return MaxMindRecoveryPlan{

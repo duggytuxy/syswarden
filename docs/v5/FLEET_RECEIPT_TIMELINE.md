@@ -80,7 +80,9 @@ cross-page lookup authority.
 ## Reproduce the component checks
 
 ```sh
-GOMAXPROCS=1 go test -mod=readonly -p=1 -count=1 -run '^TestTriageTimeline' \
+GOMAXPROCS=1 go test -mod=readonly -p=1 -count=1 -run '^Test(TriageTimeline|TimelineContext|PinnedContext|ReceiptWindow|ObservationContext)' \
+  ./src/core/syswarden-core/contracts/v5 \
+  ./src/core/syswarden-core/internal/fleetconsole \
   ./src/core/syswarden-core/alertview \
   ./src/core/syswarden-tui/pkg/investigation \
   ./src/core/syswarden-tui/cmd/syswarden-triage
@@ -129,3 +131,26 @@ A summary or hidden selection cannot be moved with these detail keys.
 Expiry removes the page even during navigation. This keyboard behavior
 belongs to the view component. The standalone text reader still emits a
 single historical report. Neither view changes policy or executes a response.
+
+## Compare a group with nearby arrivals
+
+The terminal compares receipts already disclosed to the authorized reader.
+The browser tab has a separate [permission](FLEET_CONSOLE.md#review-observations-in-context).
+From a group or the timeline, press Enter, then `c` to open **Observation
+and context**. The first and last receipt bound the visible group. Read
+the counts of other groups' receipts as follows.
+
+* **Inside** counts arrivals strictly after the first and before the last.
+* **Tied** counts arrivals at either boundary. A one-instant group has
+  one boundary and no interior. Multiple arrivals at that instant count
+  individually. Members of the focused group never count as other arrivals.
+
+In the four-receipt example, group 1 has two boundary ties and no interior
+arrivals. Press `4` to select L4 only. Both other groups disappear and
+the two counts drop to zero. Page-wide source coverage stays visible.
+A hidden selection shows no context. Reset with `x` to follow the same
+receipt if it still exists. In timeline context, `b` and `n` move between
+visible receipts. Press `c` or Esc to return to detail.
+
+Windows may overlap and their counts cannot be added to measure a fleet.
+Equal times provide no order and overlap does not establish a shared cause.

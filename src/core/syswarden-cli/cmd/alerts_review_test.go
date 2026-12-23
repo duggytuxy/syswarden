@@ -294,7 +294,7 @@ func runAlertReviewLiveStatus(t *testing.T, width int) {
 	}
 	app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
 	frame = waitForFrame("Session row 1")
-	for _, want := range []string{"Session row 1", "PAUSED", "Missed 2", "Pending 128/128", "WAF SOURCE: LIVE CONNECTING", "f Source i IP c All", "Ctrl+C Exit"} {
+	for _, want := range []string{"Session row 1", "PAUSED", "Missed 2", "Pending 128/128", "WAF SOURCE: LIVE CONNECTING", "f Source i IP c All", "Ctrl+C Exit", "s Context", "Enforcement unverified."} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("paused frame missing %q\n%s", want, frame)
 		}
@@ -382,7 +382,7 @@ func TestAlertDetailWalkKeepsFilteredWindow(t *testing.T) {
 		v.receive(terminalAlert{source: src, code: "DETECTED", ip: "192.0.2.1"})
 	}
 	v.receive(terminalAlert{source: "KERNEL", code: "OTHER", ip: "192.0.2.2"})
-	v.setFilter("KERNEL", "192.0.2.1")
+	v.setFilter("KERNEL", "192.0.2.1", "")
 	reviewKey(v, tcell.KeyEnter, 0)
 	check := func(row int, session uint64, keys string) {
 		t.Helper()

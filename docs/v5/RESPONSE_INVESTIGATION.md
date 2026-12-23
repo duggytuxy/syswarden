@@ -69,6 +69,32 @@ cannot establish that the verifier checked the right object. Preserve any
 conflicting history exactly and reconcile it independently. Do not repair
 it by changing a digest.
 
+## Recheck a pending incident
+
+Use [`RecheckPendingIncident`](../../src/core/syswarden-core/response/pending_linux_amd64.go)
+only for an acknowledged pending attempt under continuous exclusive custody.
+Keep the original request and inspection intact. Supply the original
+receipt and [incident inputs](RESPONSE_INCIDENT.md#prepare-a-proposal).
+Resolve a fresh `PendingInspection` before and after the locked reads.
+
+1. Recheck current authority, revocation, incident and plan pins, approval
+   digest and protected head. Independently resolve the exact typed plan,
+   target and current inspection. Copying these values from the original
+   proposal cannot establish the current state.
+2. Both assessments must agree within the current inspection's Unix second,
+   after or at the intent and strictly before its approval deadline. The
+   reader replays the original approval, log and signed incident. A later
+   observation, a review receipt or any changed input stops the check.
+3. Preserve the history on refusal and reconcile the independent head.
+   The [regressions](../../src/core/syswarden-core/response/pending_linux_amd64_test.go)
+   include a valid application recorded during the second lookup. The
+   reader preserves that observation and refuses the pending claim.
+
+Success records nothing and authorizes no effect or retry. A pending
+record alone cannot establish that an interrupted host action never ran.
+The caller still needs independent evidence, exclusive custody and native
+checks at the point of effect.
+
 ## Storage and recovery boundary
 
 Use a private local directory with mode `0700`, owned by the effective user

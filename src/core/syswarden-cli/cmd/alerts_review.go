@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ type terminalAlert struct {
 	number                    uint64
 	received, reported        time.Time
 	source, code, ip, context string
+	contextKey                string
 	color                     tcell.Color
 }
 
@@ -52,6 +55,55 @@ func kernelTerminalIP(line string) string {
 	return terminalAlertIP(value)
 }
 
+// A legacy parser fallback or partial field cannot group unrelated receipts.
+// Keep a protocol when present even if the table shows just the port.
+func kernelContextKey(line, label string) string {
+	var module, port, protocol string
+	for field := range strings.FieldsFuncSeq(line, func(r rune) bool { return r == ' ' || r == '\t' }) {
+		switch {
+		case strings.HasPrefix(field, "[SYSWARDEN-") || strings.HasPrefix(field, "[CATCH-ALL"):
+			if module != "" || len(field) > len("[SYSWARDEN-]")+32 || kernelModulePattern.FindString(field) != field {
+				return ""
+			}
+			module = field
+		case strings.HasPrefix(field, "DPT="):
+			value := field[len("DPT="):]
+			if len(value) > 5 || port != "" {
+				return ""
+			}
+			if _, err := strconv.ParseUint(value, 10, 16); err != nil {
+				return ""
+			}
+			port = "PORT: " + value
+		case strings.HasPrefix(field, "PROTO="):
+			value := field[len("PROTO="):]
+			if protocol != "" || len(value) > 12 || !alertKernelTarget.MatchString("PROTO: "+value) {
+				return ""
+			}
+			protocol = "PROTO: " + value
+		}
+	}
+	if module == "" || port == "" && protocol == "" {
+		return ""
+	}
+	name := strings.TrimSuffix(strings.TrimPrefix(module, "[SYSWARDEN-"), "]")
+	if module == "[CATCH-ALL]" {
+		name = "CATCH"
+	}
+	if !alertLabel.MatchString(name) || label != name+" "+cmp.Or(port, protocol) {
+		return ""
+	}
+	if module == "[CATCH-ALL]" {
+		// The display abbreviates this marker to CATCH, which is also
+		// a valid module name. Preserve the distinction when filtering.
+		label = "CATCH ALL " + cmp.Or(port, protocol)
+	}
+	if port != "" && protocol != "" {
+		label += " " + protocol
+	}
+	return "KERNEL " + label
+}
+
 func kernelTerminalRow(line string, phase alertStreamPhase, now time.Time) (terminalAlert, bool) {
 	row, ok := parseKernelAlertRow(line, phase, now)
 	if !ok {
@@ -66,7 +118,7 @@ func kernelTerminalRow(line string, phase alertStreamPhase, now time.Time) (term
 	}
 	// The kernel parser's historical BLOCKED label is not an enforcement receipt.
 	return terminalAlert{received: now, source: "KERNEL", code: "OBSERVATION",
-		ip: kernelTerminalIP(line), context: strings.Clone(label), color: tcell.ColorGray}, true
+		ip: kernelTerminalIP(line), context: strings.Clone(label), contextKey: kernelContextKey(line, label), color: tcell.ColorGray}, true
 }
 
 func wafTerminalRow(line string, phase alertStreamPhase, now time.Time) (terminalAlert, bool) {
@@ -82,8 +134,9 @@ func wafTerminalRow(line string, phase alertStreamPhase, now time.Time) (termina
 		// Unknown and missing codes use a legacy fallback in text mode.
 		item.code, item.color = "UNKNOWN", tcell.ColorGray
 	}
-	if alertLabel.MatchString(row.service) {
+	if alertLabel.MatchString(row.service) && row.service != "unavailable" {
 		item.context = strings.Clone(row.service)
+		item.contextKey = "WAF " + item.context
 	}
 	return item, true
 }
@@ -112,10 +165,10 @@ func (item terminalAlert) details() string {
 	}
 	return fmt.Sprintf("Session row %d | %s | READ ONLY\n\n"+
 		"Received: %s\nReported event time: %s\n"+
-		"Observation: %s\nSource IP: %s\nContext: %s\n\n"+
+		"Observation: %s\nSource IP: %s\nContext: %s\nFilter key: %s\n\n"+
 		"Severity and policy: unavailable\nEnforcement and current state: unverified",
 		item.number, item.source, item.received.UTC().Format(time.RFC3339),
-		reported, item.code, item.ip, item.context)
+		reported, item.code, item.ip, item.context, cmp.Or(item.contextKey, "unavailable"))
 }
 
 const alertReviewHelp = `Local alerts | Keyboard help
@@ -128,6 +181,7 @@ h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
+s            Toggle exact service or kernel context (+CTX)
 i            Toggle selected IP (+IP)          c  Clear filters
 ?            Toggle help       Ctrl+C       Stop both followers
 
@@ -153,6 +207,7 @@ type alertReview struct {
 	marker                *tview.TableCell
 	selected              uint64
 	filter, address       string
+	contextKey            string
 	history               [alertReviewLimit]terminalAlert
 	oldest, retained      int
 	paused                bool
@@ -198,7 +253,7 @@ func newAlertReview() *alertReview {
 	// ordinary mouse scrolling between size changes.
 	lastHeight := 0
 	v.table.SetDrawFunc(func(screen tcell.Screen, x, y, width, height int) (int, int, int, int) {
-		if (v.filter != "" || v.address != "") && v.table.GetRowCount() == 1 && height > 1 {
+		if (v.filter != "" || v.address != "" || v.contextKey != "") && v.table.GetRowCount() == 1 && height > 1 {
 			tview.Print(screen, "No matching rows. Press c to clear filters.",
 				x, y+1, width, tview.AlignLeft, tcell.ColorYellow)
 		}
@@ -234,14 +289,15 @@ func (v *alertReview) resetTable() {
 }
 
 func (v *alertReview) matches(item terminalAlert) bool {
-	return (v.filter == "" || item.source == v.filter) && (v.address == "" || item.ip == v.address)
+	return (v.filter == "" || item.source == v.filter) && (v.address == "" || item.ip == v.address) &&
+		(v.contextKey == "" || item.contextKey == v.contextKey)
 }
 
-func (v *alertReview) setFilter(source, address string) {
-	if v.filter == source && v.address == address {
+func (v *alertReview) setFilter(source, address, contextKey string) {
+	if v.filter == source && v.address == address && v.contextKey == contextKey {
 		return
 	}
-	v.filter, v.address = source, address
+	v.filter, v.address, v.contextKey = source, address, contextKey
 	v.resetTable()
 	selected := 0
 	for i := range v.retained {
@@ -268,12 +324,15 @@ func (v *alertReview) updateStatus() {
 	if v.address != "" {
 		source += "+IP"
 	}
+	if v.contextKey != "" {
+		source += "+CTX"
+	}
 	rows := v.table.GetRowCount() - 1
 	line := fmt.Sprintf("%s Filter %s Rows %d/%d Missed %d Pending %d/%d Evicted %d",
 		state, source, rows, v.retained, v.missed, v.count, alertReviewLimit, v.evicted)
 	if v.statusWidth > 0 && len(line) > v.statusWidth {
 		totals := fmt.Sprintf("%d/%d", rows, v.retained)
-		if v.filter == "" && v.address == "" {
+		if v.filter == "" && v.address == "" && v.contextKey == "" {
 			totals = fmt.Sprintf("Rows %d", rows)
 		}
 		line = fmt.Sprintf("%s %s %s Missed %d Pending %d/%d Evicted %d",
@@ -464,25 +523,34 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			case 'f':
 				switch v.filter {
 				case "":
-					v.setFilter("KERNEL", v.address)
+					v.setFilter("KERNEL", v.address, v.contextKey)
 				case "KERNEL":
-					v.setFilter("WAF", v.address)
+					v.setFilter("WAF", v.address, v.contextKey)
 				default:
-					v.setFilter("", v.address)
+					v.setFilter("", v.address, v.contextKey)
 				}
 				return nil
 			case 'i':
 				if v.address != "" {
-					v.setFilter(v.filter, "")
+					v.setFilter(v.filter, "", v.contextKey)
 				} else if v.marker != nil {
 					item, ok := v.marker.GetReference().(terminalAlert)
 					if ok && item.ip != "unavailable" && item.ip == terminalAlertIP(item.ip) {
-						v.setFilter(v.filter, item.ip)
+						v.setFilter(v.filter, item.ip, v.contextKey)
+					}
+				}
+				return nil
+			case 's':
+				if v.contextKey != "" {
+					v.setFilter(v.filter, v.address, "")
+				} else if v.marker != nil {
+					if item, ok := v.marker.GetReference().(terminalAlert); ok && item.contextKey != "" {
+						v.setFilter(v.filter, v.address, item.contextKey)
 					}
 				}
 				return nil
 			case 'c':
-				v.setFilter("", "")
+				v.setFilter("", "", "")
 				return nil
 			}
 		}

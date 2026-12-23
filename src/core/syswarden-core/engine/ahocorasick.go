@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"net/url"
 	"os"
@@ -53,6 +54,7 @@ type Engine struct {
 	defaultThreshold     int
 	defaultWindow        int
 	tracker              map[trackingKey]eventWindow
+	trackerPeak          int
 	trackerMu            sync.Mutex
 	ingressMu            sync.Mutex
 	ingressPending       map[[sha256.Size]byte]*ingressPair
@@ -1152,6 +1154,7 @@ func (e *Engine) EvaluateThreshold(ip string, ruleID string, customThreshold, cu
 	}
 	state.record(now)
 	e.tracker[key] = state
+	e.trackerPeak = max(e.trackerPeak, len(e.tracker))
 	return false
 }
 
@@ -1169,9 +1172,18 @@ func (e *Engine) collectThresholds() {
 			e.tracker[key] = state
 		}
 	}
-	// Release the high-water allocation after a burst of distinct sources.
-	if len(e.tracker) == 0 {
+	// A few long-lived windows can keep a large burst allocation alive.
+	// Rebuild only during cleanup after a large drop, including crossings
+	// that retired keys before this pass. Keep every live window intact.
+	switch live := len(e.tracker); {
+	case live == 0:
 		e.tracker = nil
+		e.trackerPeak = 0
+	case e.trackerPeak >= 4096 && live <= e.trackerPeak/8:
+		compact := make(map[trackingKey]eventWindow, live)
+		maps.Copy(compact, e.tracker)
+		e.tracker = compact
+		e.trackerPeak = live
 	}
 }
 

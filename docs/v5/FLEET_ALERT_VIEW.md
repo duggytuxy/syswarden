@@ -90,3 +90,18 @@ bytes. Authentication, durable replay protection, live revocation, browser and
 stream handling, field permissions, filters, operator workflows and the
 [fleet workload](FLEET_WORKLOAD.md) remain integration work. These component
 checks do not establish native or release IVV acceptance.
+
+## Bind receipt windows to an authorized page
+
+For a complete v2 timeline, `ReadPinnedContext` checks the same exact
+canonical bytes, viewer scope, selection, group, revision and time bounds
+as `ReadPinnedTimeline`. The caller must independently authorize the
+additional disclosure. A changed pin or expired page returns neither view.
+
+`CoverageTriage.ReceiptWindows` validates the frame before grouping.
+The group order follows first appearance, even if a later row arrived
+earlier. Layer and severity qualifiers survive unchanged. The result
+carries local positions and times without bucket or event fingerprints.
+Only compare positions inside one authorized selection. See the
+[window definitions](FLEET_RECEIPT_TIMELINE.md#compare-a-group-with-nearby-arrivals)
+and [viewer permissions](FLEET_CONSOLE.md#review-observations-in-context).

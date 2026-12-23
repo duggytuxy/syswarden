@@ -208,3 +208,117 @@ func TestAlertReviewFilterRejectsMissingAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertReviewContextFilter(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	waf := func(service string) terminalAlert {
+		t.Helper()
+		item, ok := wafTerminalRow(`{"ip":"2001:db8::8","action":"DETECTED","jail":"`+service+`"}`, alertPhaseLive, now)
+		if !ok {
+			t.Fatal("invalid WAF fixture")
+		}
+		return item
+	}
+	kernel := func(fields string) terminalAlert {
+		t.Helper()
+		item, ok := kernelTerminalRow("kernel: [SYSWARDEN-DROP] SRC=2001:db8::8 "+fields, alertPhaseLive, now)
+		if !ok {
+			t.Fatal("invalid kernel fixture")
+		}
+		return item
+	}
+	for _, tc := range []struct {
+		key                   string
+		match, other, invalid terminalAlert
+	}{
+		{"WAF sshd", waf("sshd"), waf("SSHD"), waf("unavailable")},
+		{"KERNEL DROP PORT: 22 PROTO: TCP", kernel("DPT=22 PROTO=TCP"), kernel("PROTO=UDP DPT=22"), kernel("DPT=22x PROTO=TCP")},
+		{"KERNEL DROP PROTO: ICMP", kernel("PROTO=ICMP"), kernel("PROTO=ICMPv6"), kernel("PROTO=ICMP PROTO=TCP")},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			v := newAlertReview()
+			press := func(c rune) { reviewKey(v, tcell.KeyRune, c) }
+			differentIP := tc.match
+			differentIP.ip = "192.0.2.8"
+			for _, row := range []terminalAlert{tc.match, tc.other, tc.invalid, differentIP, tc.match} {
+				v.receive(row)
+			}
+			press('s')
+			checkAlertSelection(t, v, tc.match.source, 3, 5)
+			reviewKey(v, tcell.KeyHome, 0)
+			press('i')
+			checkAlertSelection(t, v, tc.match.source, 2, 1)
+			if v.contextKey != tc.key || !v.paused || !strings.Contains(v.status.GetText(false), "ALL+IP+CTX") {
+				t.Fatal("missing selected context")
+			}
+			reviewKey(v, tcell.KeyEnter, 0)
+			press('n')
+			if text := v.detail.GetText(false); !strings.Contains(text, "Filter key: "+tc.key) || !strings.Contains(text, "Session row 5") {
+				t.Fatal("detail lost exact filter or receipt")
+			}
+			v.receive(tc.match)
+			v.receive(tc.other)
+			press('g')
+			v.renderGaps()
+			got := strings.Join(strings.Fields(v.health.GetText(false)), " ")
+			want := "Pending 1/2 0/0"
+			if tc.match.source == "WAF" {
+				want = "Pending 0/0 1/2"
+			}
+			if !strings.Contains(got, want) || strings.Contains(got, tc.key) {
+				t.Fatal("wrong filtered gap count or leaked detail", got)
+			}
+			press('p')
+			checkAlertSelection(t, v, tc.match.source, 3, 6)
+			press('f')
+			if tc.match.source == "KERNEL" {
+				press('f')
+			}
+			if v.marker != nil || v.contextKey != tc.key {
+				t.Fatal("incompatible source dropped a filter")
+			}
+			press('s')
+			if v.address != tc.match.ip || v.contextKey != "" || v.filter == "" {
+				t.Fatal("removing context from empty intersection changed other filters")
+			}
+			press('c')
+			checkAlertSelection(t, v, tc.other.source, 7, 7)
+			press('s')
+			press('c')
+			if v.contextKey != "" || v.filter != "" || v.address != "" {
+				t.Fatal("context remained active after clear")
+			}
+		})
+	}
+}
+
+func TestAlertReviewContextRejectsIncompleteFields(t *testing.T) {
+	v := newAlertReview()
+	reject := func(item terminalAlert) {
+		t.Helper()
+		v.receive(item)
+		reviewKey(v, tcell.KeyRune, 's')
+		if item.contextKey != "" || v.contextKey != "" || v.paused {
+			t.Fatal("incomplete context entered a filter")
+		}
+	}
+	now := time.Unix(1800000000, 0)
+	for _, line := range []string{
+		"SYSWARDEN-DROP DPT=22", "[SYSWARDEN-DROP] XDPT=22", "[SYSWARDEN-DROP] DPT=22 DPT=22",
+		"[SYSWARDEN-DROP] [CATCH-ALL] DPT=22", "[SYSWARDEN-DROP] DPT=65536",
+		"[SYSWARDEN-DROP] DPT=22 PROTO=TCP!", "[SYSWARDEN-DROP] PROTO=TCP DPT=bad",
+		"[SYSWARDEN-DROP] DPT=22\x1b[2J", "[SYSWARDEN-DROP]",
+	} {
+		item, _ := kernelTerminalRow(line, alertPhaseLive, now)
+		reject(item)
+	}
+	for _, line := range []string{`{"jail":"unavailable"}`, `{"jail":"bad label"}`, `{"jail":"\u001b[2J"}`, `{}`, `{`} {
+		item, _ := wafTerminalRow(line, alertPhaseLive, now)
+		reject(item)
+	}
+	first, _ := kernelTerminalRow("[CATCH-ALL] DPT=22", alertPhaseLive, now)
+	second, _ := kernelTerminalRow("[SYSWARDEN-CATCH] DPT=22", alertPhaseLive, now)
+	if first.contextKey == "" || second.contextKey == "" || first.contextKey == second.contextKey {
+		t.Fatal("abbreviated display labels merged distinct modules")
+	}
+}

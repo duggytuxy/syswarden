@@ -185,6 +185,17 @@ This check never sends the file or publishes the journal. Keep operational
 custody, disclosure approval and recipient authentication in the protected
 process. A historical assessment grants no action or rollback authority.
 
+To verify the selected decision as well, use the
+[offline incident comparison](RESPONSE_INCIDENT.md#compare-a-known-incident-offline).
+The recipient must hold an independently authorized signed journal and
+the original replay plan. A changed transfer, stale grant or expired
+evidence trust during replay leaves no assessment or explanation. If an
+approval expires during the comparison, the historical report reflects
+that expiry at the final assessment. The
+[recipient tests](../../src/core/syswarden-core/response/offline_incident_linux_amd64_test.go)
+also check that a pending attempt still reports a missing observation.
+Only the authorized capsule may cross the transfer boundary.
+
 For an incident-linked attempt with a disputed append, follow the
 [two-file recovery procedure](RESPONSE_INCIDENT.md#review-two-received-capsule-files).
 It requires independent pins for both capsules and both transaction heads,

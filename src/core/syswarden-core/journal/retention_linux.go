@@ -82,22 +82,29 @@ func inspectRotation(dir *os.File, next int64) (RotationCapacity, error) {
 	if err = unix.Fstatfs(fd, &fs); err != nil {
 		return RotationCapacity{}, err
 	}
-	for name, original := range files {
-		var current unix.Stat_t
-		if err = unix.Fstatat(fd, name, &current, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
-			!sameStamp(original, current) || original.Blocks != current.Blocks {
-			return RotationCapacity{}, errors.Join(ErrChanged, err)
-		}
-	}
-	var after unix.Stat_t
-	if err = unix.Fstat(fd, &after); err != nil || !sameStamp(before, after) || before.Blocks != after.Blocks {
-		return RotationCapacity{}, errors.Join(ErrChanged, err)
+	if err = unchangedRotation(fd, before, files); err != nil {
+		return RotationCapacity{}, err
 	}
 	report.Pressure, err = rotationPressure(report, next, fs)
 	if err != nil {
 		return RotationCapacity{}, err
 	}
 	return report, nil
+}
+
+func unchangedRotation(fd int, before unix.Stat_t, files map[string]unix.Stat_t) error {
+	for name, original := range files {
+		var current unix.Stat_t
+		if err := unix.Fstatat(fd, name, &current, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
+			!sameStamp(original, current) || original.Blocks != current.Blocks {
+			return errors.Join(ErrChanged, err)
+		}
+	}
+	var after unix.Stat_t
+	if err := unix.Fstat(fd, &after); err != nil || !sameStamp(before, after) || before.Blocks != after.Blocks {
+		return errors.Join(ErrChanged, err)
+	}
+	return nil
 }
 
 // A short positive read is not proof of completeness. At the limit one

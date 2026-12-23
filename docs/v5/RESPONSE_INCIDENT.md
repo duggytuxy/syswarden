@@ -126,6 +126,25 @@ custody from the transfer.
    withdrawn grant also leaves the reviewer without a frame. Preserve
    both files and reconcile the local history independently.
 
+## Compare a known incident offline
+
+A disconnected verifier with separately authorized local evidence can use
+[`OfflineReview.VerifyReceivedIncident`](../../src/core/syswarden-core/response/offline_incident_linux_amd64.go).
+Supply one [received redacted capsule](EVIDENCE_CAPSULE.md#verify-a-received-file-against-local-history),
+the local transaction directory and the original signed journal and replay
+inputs. Keep all three under one immutable lease. Resolve read permission,
+the independent plan and incident pins and trusted time on both lookups.
+Stop if current authority or time cannot be established offline.
+
+The private comparison returns the historical transaction state, capsule
+assessment and the same six explanation lines used by the incident view.
+It requires neither a peer connection nor a retained writer receipt.
+For example, dropping a missing source from the original replay plan can
+preserve the verdict while hiding a gap. The
+[offline tests](../../src/core/syswarden-core/response/offline_incident_linux_amd64_test.go)
+show that this substitution prevents the entire comparison. Keep the
+explanation private. It grants no display access, action or head update.
+
 ## Review a known head
 
 With a verified head, obtain the current peer selection and a separate

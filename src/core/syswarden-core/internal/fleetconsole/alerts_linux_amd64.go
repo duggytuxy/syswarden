@@ -21,7 +21,7 @@ type AlertGrant struct {
 	Page                                                    alertview.TimelinePin `json:"-"`
 	ValidFrom, ValidUntil                                   time.Time             `json:"-"`
 	Enabled, Revoked, AllowPasswordTOTP, RequireDeviceBound bool                  `json:"-"`
-	ReadTimeline, ReadGrouping, ReadCoverage                bool                  `json:"-"`
+	ReadTimeline, ReadGrouping, ReadCoverage, ReadContext   bool                  `json:"-"`
 }
 
 // AlertAccess comes from two independent server-side decisions. Never
@@ -48,7 +48,13 @@ func (a AlertAccess) authorize(now time.Time) (string, bool) {
 	return a.Session.readRole(now, g.Principal, g.SessionSHA256, g.Role, g.AllowPasswordTOTP, g.RequireDeviceBound)
 }
 
+type alertContext struct {
+	Windows                         []v5.ReceiptWindow
+	Repeated, WithOverlap, WithTies int
+}
+
 type alertPanel struct {
+	Context                                                        *alertContext
 	Peers, Gaps, Stale, Missing, Reporting, Deferred, NotRequested int
 	Rows                                                           []alertReceipt
 	Sources                                                        []alertSource
@@ -102,7 +108,13 @@ func RenderAlerts(data []byte, current func() (AlertAccess, time.Time, error)) (
 	if !ok {
 		return nil, alertview.ErrUnavailable
 	}
-	t, err := alertview.ReadPinnedTimeline(page, first.Grant.Page, start)
+	var t alertview.ReceiptTimeline
+	var windows []v5.ReceiptWindow
+	if first.Grant.ReadContext {
+		t, windows, err = alertview.ReadPinnedContext(page, first.Grant.Page, start)
+	} else {
+		t, err = alertview.ReadPinnedTimeline(page, first.Grant.Page, start)
+	}
 	if err != nil {
 		return nil, alertview.ErrUnavailable
 	}
@@ -110,6 +122,21 @@ func RenderAlerts(data []byte, current func() (AlertAccess, time.Time, error)) (
 		Group: groupName(t.Group), Role: role, Alerts: newAlertPanel(t),
 		MeasuredAt: time.Unix(t.At, 0).UTC().Format(time.RFC3339),
 		ReadAt:     start.Format(time.RFC3339Nano),
+	}
+	if first.Grant.ReadContext {
+		context := &alertContext{Windows: windows}
+		for _, w := range windows {
+			if w.Count > 1 {
+				context.Repeated++
+			}
+			if w.Between > 0 {
+				context.WithOverlap++
+			}
+			if w.Tied > 0 {
+				context.WithTies++
+			}
+		}
+		view.Alerts.Context = context
 	}
 	var out bytes.Buffer
 	if view.Group == "" || ratesPage.Execute(&out, view) != nil {

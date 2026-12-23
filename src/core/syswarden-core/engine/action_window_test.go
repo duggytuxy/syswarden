@@ -172,6 +172,83 @@ func TestThresholdWindowClockRollback(t *testing.T) {
 	}
 }
 
+func TestThresholdSparseCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var e Engine
+		const peak = 4096
+		const retained = peak / 8
+		record := func(i int) bool {
+			seconds := 60
+			if i < retained {
+				seconds = 3600
+			}
+			return e.EvaluateThreshold(fmt.Sprintf("2001:db8::%x", i+1), "synthetic", 2, seconds)
+		}
+		for i := range peak {
+			if record(i) {
+				t.Fatal("first observation triggered")
+			}
+		}
+		original := e.tracker
+		for i := peak / 2; i < peak; i++ {
+			if !record(i) {
+				t.Fatal("lost crossing before cleanup")
+			}
+		}
+		time.Sleep(60 * time.Second)
+		e.collectThresholds()
+		if len(e.tracker) != peak/2 || e.trackerPeak != peak {
+			t.Fatal("premature cleanup at the inclusive boundary")
+		}
+		time.Sleep(time.Second)
+		e.collectThresholds()
+		if len(e.tracker) != retained || e.trackerPeak != retained {
+			t.Fatal("incorrect live count or high-water mark")
+		}
+		clear(original)
+		time.Sleep((3600 - 61) * time.Second)
+		e.collectThresholds()
+		for i := range retained {
+			if !record(i) {
+				t.Fatal("lost live window during compaction", i)
+			}
+		}
+		e.collectThresholds()
+		if e.tracker != nil || e.trackerPeak != 0 || record(retained) {
+			t.Fatal("cleanup retained a completed or expired window")
+		}
+	})
+}
+
+func BenchmarkThresholdSparseCleanup(b *testing.B) {
+	for _, size := range []int{4096, 65536} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			keys := make([]trackingKey, size)
+			for i := range keys {
+				keys[i] = trackingKey{source: fmt.Sprintf("2001:db8::%x", i), rule: "synthetic"}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				e := Engine{tracker: make(map[trackingKey]eventWindow, size), trackerPeak: size}
+				now := time.Now().Unix()
+				for i, key := range keys {
+					second := now - 61
+					if i < size/8 {
+						second = now
+					}
+					e.tracker[key] = eventWindow{seconds: 60, events: []eventBucket{{second, 1}}, pending: 1}
+				}
+				b.StartTimer()
+				e.collectThresholds()
+				if len(e.tracker) != size/8 || e.trackerPeak != size/8 {
+					b.Fatal("incorrect sparse cleanup")
+				}
+			}
+		})
+	}
+}
+
 // Share one tracker across all rules, sources and cleanup. Each worker
 // owns one key so that every decision has a deterministic expectation.
 func TestBundledTrackingIsolation(t *testing.T) {
