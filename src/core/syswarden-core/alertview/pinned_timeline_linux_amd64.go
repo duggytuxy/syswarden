@@ -7,13 +7,39 @@ import (
 	v5 "syswarden-core/contracts/v5"
 )
 
-// TimelinePin identifies one complete private v2 page for a viewer already
-// authorized to see all receipts, grouping and coverage. Pin the canonical
-// bytes separately from the page. A digest by itself grants no access.
+// TimelinePin identifies one complete private v2 page. Pin the canonical
+// bytes separately from the page. Authorize the requested projection and
+// query independently. A digest by itself grants no access.
 type TimelinePin struct {
 	SHA256                  [sha256.Size]byte `json:"-"`
 	Scope, Selection, Group string            `json:"-"`
 	Revision                uint64            `json:"-"`
+}
+
+// ReadPinnedSummary counts the whole verified page without disclosing
+// event times, groups or keys. Require summary and page coverage rights.
+// Keep the private page inside the trusted reader for the entire lease.
+func ReadPinnedSummary(data []byte, pin TimelinePin, now time.Time) (CoverageSummary, error) {
+	frame, err := readPinnedCoverage(data, pin, now)
+	if err != nil {
+		return CoverageSummary{}, ErrUnavailable
+	}
+	return projectCoverageSummary(frame, SummaryQuery{}, nil)
+}
+
+// ReadPinnedFilteredSummary requires a grant for this exact nonempty query.
+// Never fall back to the full population. Only coverage and the original
+// expiry describe the whole page. Individual rating gaps remain private.
+func ReadPinnedFilteredSummary(data []byte, pin TimelinePin, now time.Time, query SummaryQuery) (FilteredSummary, error) {
+	frame, err := filteredCoverage(data, pin, now, query)
+	if err != nil {
+		return FilteredSummary{}, ErrUnavailable
+	}
+	summary, err := projectCoverageSummary(frame, query, nil)
+	if err != nil {
+		return FilteredSummary{}, ErrUnavailable
+	}
+	return FilteredSummary{CoverageSummary: summary, Query: query}, nil
 }
 
 // ReadPinnedTimeline uses the same ordering and redaction as a live

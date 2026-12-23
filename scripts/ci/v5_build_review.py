@@ -122,7 +122,8 @@ def _inspect(repository, observed, directory, stages, expected, seen, static_apk
 
 def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *,
             rebuilds: Path | None = None, rebuilds_sha256: str | None = None,
-            static_apk: bool = False, rechecks=None, archive_epoch: int | None = None) -> dict:
+            static_apk: bool = False, rechecks=None, archive_epoch: int | None = None,
+            build_before_ms: int | None = None) -> dict:
     """Compare one or two independently pinned exports against the same source."""
     if (rebuilds is None) != (rebuilds_sha256 is None):
         raise ValueError("incomplete second build review")
@@ -130,6 +131,11 @@ def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *
         raise ValueError("static APK review requires a second export")
     start = time.time_ns()
     now_ms = start // 1_000_000
+    if build_before_ms is not None:
+        if type(build_before_ms) is not int or not 0 < build_before_ms <= now_ms:
+            raise ValueError("invalid build deadline")
+        # Both exports must already exist before the first approval.
+        now_ms = build_before_ms - 1
     base, expected = _scope(source)
     directory = directory.absolute()
     observed = identity._ObservedFiles()
@@ -181,8 +187,8 @@ def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *
     return result
 
 
-def compare_origin(repository, headers, payloads, base, pie_builds, apk_builds, *, rechecks):
-    """Compare the exact headers and executable pins already checked by the archive reader."""
+def origin_exports(base, pie_builds, apk_builds):
+    """Validate independent selectors before matching them to a seal or archive."""
     roots = {}
     pins = set()
     for profile, values in (("pie", pie_builds), ("static-apk", apk_builds)):
@@ -196,7 +202,12 @@ def compare_origin(repository, headers, payloads, base, pie_builds, apk_builds, 
         pins.update((delivery._require_pin(pin), delivery._require_pin(repeat_pin)))
     if len(pins) != 4 or type(base) is not str:
         raise ValueError("four separate build pins and source parent required")
+    return roots
 
+
+def compare_origin(repository, headers, payloads, base, pie_builds, apk_builds, *, rechecks, build_before_ms=None):
+    """Compare the exact headers and executable pins already checked by the archive reader."""
+    roots = origin_exports(base, pie_builds, apk_builds)
     if "go" + headers["go_version"] != build.BASELINE:
         raise ValueError("unexpected archive build")
     source = sources.review(repository, base, headers["release_sha"], build.BASELINE[2:])
@@ -206,7 +217,7 @@ def compare_origin(repository, headers, payloads, base, pie_builds, apk_builds, 
     for profile, (first, pin, second, repeat_pin) in roots.items():
         result = compare(repository, source, first, pin, rebuilds=second,
                          rebuilds_sha256=repeat_pin, static_apk=profile == "static-apk",
-                         rechecks=rechecks, archive_epoch=epoch)
+                         rechecks=rechecks, archive_epoch=epoch, build_before_ms=build_before_ms)
         stage, = result["stages"]
         profiles[profile] = {
             "plan_sha256": pin, "rebuild_plan_sha256": repeat_pin, "binaries": stage["binaries"],

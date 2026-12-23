@@ -478,3 +478,73 @@ func TestAlertHealthSharedAddresses(t *testing.T) {
 	key('g')
 	check("0/0")
 }
+
+func TestAlertSourceStatsRespectWindows(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	now := time.Unix(1800000000, 0)
+	v := newAlertReview()
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	kernel := terminalAlert{received: now, source: "KERNEL", ip: "192.0.2.1", contextKey: "private-kernel"}
+	waf := terminalAlert{received: now, reported: now.Add(-time.Hour), source: "WAF", ip: "2001:db8::1", contextKey: "private-waf"}
+	bad, _ := wafTerminalRow(`{`, alertPhaseLive, now)
+	for _, row := range []terminalAlert{kernel, waf, bad, waf} {
+		v.receive(row)
+	}
+	reviewKey(v, tcell.KeyEnter, 0)
+	focus, detail := v.selected, v.detail.GetText(false)
+	key('o')
+	v.receive(bad)
+	for range alertReviewLimit / 2 {
+		v.receive(kernel)
+		v.receive(waf)
+	}
+	check := func(want ...string) {
+		t.Helper()
+		if !v.paused || !v.showStats {
+			t.Fatal("stats did not pause")
+		}
+		v.renderHealth(newTopologyPanel(), now)
+		for _, width := range []int{60, 80, 120} {
+			screen.SetSize(width, 24)
+			screen.Clear()
+			v.pages.SetRect(1, 7, width-2, 14)
+			v.pages.Draw(screen)
+			text := strings.Join(strings.Fields(alertScreenText(screen)), " ")
+			for _, s := range append(want, "Source times do not prove order or enforcement.") {
+				if !strings.Contains(text, s) {
+					t.Fatalf("missing %s at %d: %s", s, width, text)
+				}
+			}
+			for _, s := range []string{"private", waf.ip, kernel.ip, "JSON ERROR"} {
+				if strings.Contains(text, s) {
+					t.Fatal("row disclosed")
+				}
+			}
+		}
+	}
+	check("KERNEL 1 1 0 0 1 0 WAF 3 0 2 1 2 2", "KERNEL 64 64 0 0 64 0 WAF 64 0 64 0 64 64")
+	key('g')
+	key('h')
+	key('o')
+	key('?')
+	reviewKey(v, tcell.KeyEscape, 0)
+	check("WAF 3 0 2 1 2 2")
+	key('o')
+	if page, _ := v.pages.GetFrontPage(); page != "detail" || v.selected != focus || v.detail.GetText(false) != detail {
+		t.Fatal("detail changed")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('i')
+	key('o')
+	check("KERNEL 0 0 0 0 0 0 WAF 2 0 2 0 2 2")
+	key('p')
+	key('o')
+	check("WAF 64 0 64 0 64 64", "KERNEL 0 0 0 0 0 0 WAF 0 0 0 0 0 0")
+	if v.missed != 1 || v.evicted != 4 || v.count != 0 {
+		t.Fatal("loss accounting changed")
+	}
+}

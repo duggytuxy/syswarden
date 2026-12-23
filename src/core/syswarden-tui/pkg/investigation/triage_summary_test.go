@@ -159,3 +159,61 @@ func TestTriageSeverityGapTransitions(t *testing.T) {
 		t.Fatal("recovered an expired page")
 	}
 }
+
+func TestTriageSummaryReceiptJump(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	keys := func(ks ...string) {
+		for _, key := range ks {
+			v.Key(key, now)
+		}
+	}
+	original := v.Selected(now)
+	keys("o", "]", "]")
+	checkCoverageLayout(t, &v, now, ">L4", "[ ] L4", "Enter Latest receipt")
+	if original == "" || v.Selected(now) != original {
+		t.Fatal("cursor changed focus")
+	}
+	keys("]", "]", "enter")
+	checkCoverageLayout(t, &v, now, "Group 3", "Timeline receipt 3 of 4")
+	if v.Selected(now) != f.Events[2].EventRef {
+		t.Fatal("wrong layer")
+	}
+	keys("o", "[", "[", "r", "enter")
+	if v.Selected(now) != "" || v.page.mode != showLayerSummary {
+		t.Fatal("filter revived stale choice")
+	}
+	keys("[", "enter")
+	if v.Selected(now) != f.Events[3].EventRef {
+		t.Fatal("jump did not use filtered selection")
+	}
+	keys("o", "x", "2", "4", "s", "]", "enter")
+	if v.page.mode != showLayerSummary || v.page.summaryLayer != "" {
+		t.Fatal("picked from empty result")
+	}
+	keys("x", "[")
+	f.Events[1].Layer = "partial/L4"
+	f.Events[3].ReceivedAt = f.Events[0].ReceivedAt
+	f.Revision++
+	loadCoverage(t, &v, f, now)
+	keys("enter")
+	if v.page.mode != showLayerSummary || v.page.summaryLayer != "" {
+		t.Fatal("replacement inherited cursor")
+	}
+	keys("[")
+	checkCoverageLayout(t, &v, now, ">Uncertain", "[ ] Uncertain")
+	keys("enter")
+	if v.Selected(now) != f.Events[1].EventRef {
+		t.Fatal("qualified layer counted as exact")
+	}
+	keys("o", "]", "enter")
+	if v.Selected(now) != f.Events[0].EventRef {
+		t.Fatal("lost order on tie")
+	}
+	keys("o", "]")
+	if v.Selected(time.Unix(f.Until, 0)) != "" || v.page.summaryLayer != "" {
+		t.Fatal("expired choice retained")
+	}
+}

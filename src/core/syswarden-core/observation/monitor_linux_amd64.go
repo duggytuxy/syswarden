@@ -7,8 +7,9 @@ type Monitor struct {
 }
 
 type monitorCursor struct {
-	stream   *bufferState
-	previous BufferStatus // Protected by stream.mu, including across copies.
+	stream    *bufferState
+	previous  BufferStatus // Protected by stream.mu, including across copies.
+	handedOff bool
 }
 
 // Monitor creates an independent subscription, including after closure.
@@ -30,10 +31,50 @@ func (m Monitor) Poll() Interval {
 	s := m.cursor.stream
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.status.snapshot()
+	return m.pollLocked()
+}
+
+func (m Monitor) pollLocked() Interval {
+	now := m.cursor.stream.status.snapshot()
 	change := changesSince(m.cursor.previous, now)
 	m.cursor.previous, change.Current = now, now
 	return change
+}
+
+// ContinueMonitor reports the last interval of a closed subscription
+// and creates an independent monitor of this open replacement buffer.
+// Check the returned final accounting, including missing producer totals.
+// The first new poll counts from creation, never from the previous stream.
+// Copies of previous stay on the closed stream and can hand off only once.
+// A refusal consumes no interval and changes neither buffer.
+func (b *Buffer) ContinueMonitor(previous Monitor) (Monitor, Interval, bool) {
+	if previous.cursor == nil || b == nil || b.state == nil || previous.cursor.stream == b.state {
+		return Monitor{}, Interval{}, false
+	}
+	old := previous.cursor.stream
+	// Closure is irreversible. Only after establishing it can we lock
+	// both streams in the fixed order open then closed.
+	old.mu.Lock()
+	closed := old.status.Closed
+	old.mu.Unlock()
+	if !closed {
+		return Monitor{}, Interval{}, false
+	}
+	next := b.lockOpen()
+	if next == nil {
+		return Monitor{}, Interval{}, false
+	}
+	defer next.mu.Unlock()
+	if next.status.Sealed {
+		return Monitor{}, Interval{}, false
+	}
+	old.mu.Lock()
+	defer old.mu.Unlock()
+	if previous.cursor.handedOff {
+		return Monitor{}, Interval{}, false
+	}
+	previous.cursor.handedOff = true
+	return b.Monitor(), previous.pollLocked(), true
 }
 
 // Accounting describes final counter availability separately from loss.

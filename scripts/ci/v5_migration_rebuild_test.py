@@ -1,0 +1,264 @@
+"""Reconcile synthetic signed migration records, four exports and six archives."""
+
+import contextlib
+from dataclasses import replace
+import io
+import json
+from pathlib import Path
+import shlex
+import sys
+import unittest
+from unittest.mock import patch
+
+if __package__:
+    from . import v5_migration_review_test as signed
+    from . import v5_origin_build_test as builds
+else:
+    import v5_migration_review_test as signed
+    import v5_origin_build_test as builds
+
+
+migration = signed.migration
+
+
+class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, unittest.TestCase):
+    @staticmethod
+    def executable_bytes(binary, family):
+        data = builds.OriginBuildFixture.executable_bytes(binary, family)
+        if binary == "syswarden-cli":
+            data += b":abuse" + b"ipdb"
+        return data
+
+    def setUp(self):
+        super().setUp()
+        self.inputs.update(self.prepare_access_inventory(), unrelated_expectation=self.prepare_unrelated_exports())
+        self.inputs.update(self.builds)
+        impact = migration.rebuild.sources.review(self.repository, self.base, self.commit, "1.26.12")
+        self.scope = {key: impact[key] for key in ("base", "content_sha256", "changes_sha256")}
+        for profile, key in (("pie", "pie_builds"), ("static-apk", "apk_builds")):
+            self.scope[profile] = dict(plan_sha256=self.inputs[key][1], rebuild_plan_sha256=self.inputs[key][3])
+        self.campaign.update(schema="syswarden.deb-rebuild-review.v1", rebuilds=self.scope)
+        self.sign()
+
+    def test_signed_builds_preserve_interruption_and_both_cold_restores(self):
+        self.assertEqual(len(list(self.evidence.iterdir())), 131)
+        result = self.compare()
+        self.assertEqual(len(self.reads), 15)
+        self.assertEqual(result["schema"], "syswarden.deb-rebuild-comparison.v1")
+        self.assertEqual(result["source"], "v4.10.4")
+        self.assertEqual(result["stages"][1], {"stage": "interrupted", "status": "interrupted"})
+        self.assertTrue(result["review_signature_verified"])
+        self.assertEqual(result["reviewed_approvals"], 2)
+        self.assertEqual(result["cold_restores_compared"], 2)
+        self.assertEqual(result["route_exports_compared"], 9)
+        self.assertEqual(result["unrelated_exports_compared"], 18)
+        self.assertEqual(result["rebuilds"]["matching_pairs"], 6)
+        self.assertEqual(result["rebuilds"]["archive_executables_compared"], 18)
+        self.assertEqual(result["rebuilds"]["archive_executables_by_family"], dict(deb=6, rpm=6, apk=6))
+        (self.evidence / "final_restore.unrelated_packages").unlink()
+        self.reject()
+
+    def test_signed_review_rechecks_direct_parent_and_source_impact(self):
+        for field in ("base", "content_sha256", "changes_sha256"):
+            original = self.scope[field]
+            change = {}
+            if field == "base":
+                change["build_base"] = self.scope[field] = self.commit
+            else:
+                self.scope[field] = signed.digest(b"another source tree")
+            self.sign()
+            with self.subTest(field=field):
+                self.reads.clear()
+                self.reject(**change)
+                self.assertEqual(len(self.reads), 0 if field == "base" else 12)
+            self.scope[field] = original
+
+    def test_offline_impact_counts_cannot_authorize_release(self):
+        result = self.compare()
+        review = result["rebuilds"]
+        source = review["source"]
+        self.assertEqual(source["purpose"], "impact-review-only")
+        self.assertEqual(source["changes_sha256"], self.scope["changes_sha256"])
+        self.assertEqual(source["content_sha256"], self.scope["content_sha256"])
+        self.assertEqual(source["candidate"], self.commit)
+        self.assertTrue(source["changes"])
+        self.assertFalse(review["native_lifecycle_verified"] or review["provenance_verified"])
+        self.assertTrue(result["preview_only"])
+        for field in ("native_installation_acceptance", "release_acceptance", "toolchain_accepted",
+                      "native_signatures_rechecked", "publishing", "live_protection_verified"):
+            self.assertIs(result[field], False)
+
+    def test_downgrade_and_changed_plan_require_fresh_review(self):
+        with patch.object(migration.mirror, "rehearse") as mirror:
+            for field in (*self.builds, "trusted_key_sha256", "baseline_sha256", "access_inventory",
+                          "ssh_expectation", "recovery_expectation", "unrelated_expectation"):
+                with self.subTest(field=field):
+                    self.reject(**{field: None})
+            self.reject(**dict.fromkeys(self.builds))
+            self.reject(revoked_key_sha256=(self.inputs["trusted_key_sha256"],))
+            self.reject(pie_builds=self.inputs["apk_builds"], apk_builds=self.inputs["pie_builds"])
+            # Updating both the independent pin and campaign cannot reuse an old seal.
+            pin = self.scope["pie"]["plan_sha256"] = signed.digest(b"other build")
+            self.inputs["evidence_sha256"] = self.repin()
+            pie = self.inputs["pie_builds"]
+            self.reject(pie_builds=(pie[0], pin, *pie[2:]))
+            mirror.assert_not_called()
+        self.campaign.pop("rebuilds")
+        self.campaign["schema"] = "syswarden.migration-review.v3"
+        self.sign()
+        self.reject()
+        historical = self.compare(**dict.fromkeys(self.builds))
+        self.assertEqual(historical["schema"], "syswarden.migration-comparison.v3")
+        self.assertNotIn("rebuilds", historical)
+
+    def test_rebuilds_must_predate_first_approved_window(self):
+        directory = Path(self.inputs["apk_builds"][2])
+        plan = directory / "builds.json"
+        report = json.loads(plan.read_bytes())
+        stamp = self.approval["approved_unix_ms"]
+        for offset in (-1, 0, 1):
+            report["stages"]["candidate"]["built_unix_ms"] = stamp + offset
+            pin = self.scope["static-apk"]["rebuild_plan_sha256"] = signed.write(plan, signed.encode(report))
+            self.inputs["apk_builds"] = (*self.inputs["apk_builds"][:3], pin)
+            self.sign()
+            with self.subTest(offset=offset):
+                self.reads.clear()
+                if offset < 0:
+                    self.assertEqual(self.compare()["rebuilds"]["matching_pairs"], 6)
+                else:
+                    self.reject()
+                    self.assertEqual(len(self.reads), 6)
+
+    def test_retired_client_in_pinned_static_pair_stops_debian_history(self):
+        counts = self.compare()["rebuilds"]["migration_matches"]
+        expected = {"syswarden-cli": 1, "syswarden-core": 0, "syswarden-tui": 0}
+        self.assertEqual(counts, {"pie": expected, "static-apk": expected})
+        self.reads.clear()
+        marker = b":Report" + b"AbuseAsync"
+        builds_with_marker = self.inputs["apk_builds"] = self.pair("apk", marker)
+        self.scope["static-apk"].update(plan_sha256=builds_with_marker[1],
+                                        rebuild_plan_sha256=builds_with_marker[3])
+        self.sign()
+        self.reject()
+        # The static reader screens the executable before Go metadata or
+        # comparison with signed archives, even with matching plan digests.
+        self.assertEqual(len(self.reads), 6)
+        self.assertEqual({profile for profile, _ in self.reads}, {"pie"})
+
+    def test_trial_compiler_cannot_enter_baseline_migration(self):
+        self.campaign["go_version"] = "go1.27.1"
+        self.sign()
+        with patch.object(migration.mirror, "rehearse") as mirror:
+            self.reject()
+            mirror.assert_not_called()
+        self.campaign["go_version"] = "go1.26.12"
+        path = Path(self.inputs["apk_builds"][2]) / "builds.json"
+        plan = json.loads(path.read_bytes())
+        plan["stages"]["candidate"]["go_version"] = "go1.27.1"
+        pin = self.scope["static-apk"]["rebuild_plan_sha256"] = signed.write(path, signed.encode(plan))
+        self.inputs["apk_builds"] = (*self.inputs["apk_builds"][:3], pin)
+        self.sign()
+        self.reject()
+        self.assertEqual(len(self.reads), 6)
+
+    def test_equal_byte_replacement_during_history_invalidates_the_mirror_and_builds(self):
+        compare = migration.history.check_history
+        apk = Path(self.inputs["apk_builds"][2]) / "candidate/opt/syswarden/bin/syswarden-tui"
+        rpm, = self.version.glob("syswarden-base-*.rpm")
+        rpm_export = self.directory / "payloads" / rpm.name / "opt/syswarden/bin/syswarden-core"
+        for path in (apk, rpm, rpm_export, self.latest / "channel.json", self.support / "track.json"):
+            def substitute(*args, **kwargs):
+                stages = compare(*args, **kwargs)
+                copy = path.with_suffix(".copy")
+                copy.write_bytes(path.read_bytes())
+                copy.chmod(path.stat().st_mode & 0o777)
+                copy.replace(path)
+                return stages
+
+            with self.subTest(name=path.name), patch.object(migration.history, "check_history",
+                                                           side_effect=substitute) as intervention:
+                self.reads.clear()
+                self.reject()
+                intervention.assert_called_once()
+                self.assertEqual(len(self.reads), 15)
+
+    def test_paired_renewal_requires_a_fresh_seal_and_stable_previous_checkpoint(self):
+        previous = self.origin.parent / "checkpoint"
+        previous.mkdir(mode=0o700)
+        renewal = replace(self.first, sequence=2, issued_at=self.first.issued_at + 1)
+        self.inputs.update(first=False, previous=previous, previous_sha256=self.issue(self.first, previous),
+                           channel_sha256=self.issue(renewal, self.latest))
+        self.reject()
+        self.sign()
+        self.assertEqual(self.compare()["channel_sequence"], 2)
+        original = migration.history.check_history
+
+        def intervene(*args, **kwargs):
+            stages = original(*args, **kwargs)
+            path = previous / "channel.json"
+            copy = path.with_suffix(".copy")
+            copy.write_bytes(path.read_bytes())
+            copy.chmod(0o600)
+            copy.replace(path)
+            return stages
+
+        with patch.object(migration.history, "check_history", side_effect=intervene) as checked:
+            self.reject()
+            checked.assert_called_once()
+
+    def documented_args(self):
+        document = (builds.fixtures.REPO / "docs/v5/DEBIAN_SIGNED_REVIEW.md").read_text(encoding="utf-8")
+        block = document.split("## Bind paired builds to the signed migration\n", 1)[1]
+        command = block.split("```bash\n", 1)[1].split("\n```", 1)[0].replace("\\\n", " ")
+        words = shlex.split(command)
+        self.assertEqual(words[:3], ["python3", "-B", "scripts/ci/v5_migration_review.py"])
+        values = dict(CANDIDATE_REPO=self.repository, PRIVATE_SNAPSHOT=self.directory, REVIEW_SUPPORT=self.support,
+                      MIRROR=self.origin, MIGRATION_RECORDS=self.evidence, SOURCE_COMMIT=self.commit,
+                      EVIDENCE_SHA256=self.inputs["evidence_sha256"], BINDING_SHA256=self.inputs["binding_sha256"],
+                      CHANNEL_SHA256=self.channel_pin, REVIEWER_KEY_SHA256=self.inputs["trusted_key_sha256"],
+                      BASELINE_SHA256=self.inputs["baseline_sha256"], BUILD_BASE=self.base,
+                      EXPECTED_SSH_POLICY_SHA256=self.inputs["ssh_expectation"][1])
+        for key, names in (
+                ("recovery_expectation", ("IMAGE_SHA256", "ROUTE_SHA256")),
+                ("access_inventory", ("HARDENING_SHA256", "SSH_KEYS_SHA256", "SSH_TRUST_SHA256")),
+                ("unrelated_expectation", ("UNRELATED_PACKAGES_SHA256", "UNRELATED_CONFIG_SHA256")),
+                ("pie_builds", ("PIE_EXPORT", "PIE_SHA256", "PIE_REBUILD", "PIE_REBUILD_SHA256")),
+                ("apk_builds", ("APK_EXPORT", "APK_SHA256", "APK_REBUILD", "APK_REBUILD_SHA256")),
+        ):
+            values.update(zip(names, self.inputs[key], strict=True))
+        return [str(values[word[2:-3]]) if word.startswith("${") and word.endswith(":?}") else word
+                for word in words[2:]]
+
+    def test_documented_command_withholds_private_selectors_on_success_and_failure(self):
+        args = self.documented_args()
+        private = [str(self.root), str(self.evidence), self.inputs["trusted_key_sha256"],
+                   self.inputs["baseline_sha256"], self.inputs["ssh_expectation"][1],
+                   *self.inputs["recovery_expectation"], *self.inputs["access_inventory"],
+                   *self.inputs["unrelated_expectation"], *self.inputs["pie_builds"], *self.inputs["apk_builds"]]
+        for extra, code in (([], 0), (["--revoked-key-sha256", self.inputs["trusted_key_sha256"]], 1),
+                            (["--build-base", self.base], 2), (["--apk-builds", *self.inputs["apk_builds"]], 2),
+                            (["--pie-builds", *self.inputs["pie_builds"]], 2), (["--first"], 2)):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(extra=extra[:1]), patch.object(sys, "argv", args + extra), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                if code == 2:
+                    with self.assertRaises(SystemExit) as invalid:
+                        migration.main()
+                    self.assertEqual(invalid.exception.code, 2)
+                else:
+                    self.assertEqual(migration.main(), code)
+                if code:
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertTrue(err.getvalue())
+                else:
+                    self.assertEqual(err.getvalue(), "")
+                    result = json.loads(out.getvalue())
+                    self.assertEqual(result["schema"], "syswarden.deb-rebuild-comparison.v1")
+                    self.assertTrue(result["review_signature_verified"])
+                    self.assertEqual(result["rebuilds"]["archive_executables_compared"], 18)
+                for value in private:
+                    self.assertNotIn(value, out.getvalue() + err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

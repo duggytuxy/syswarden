@@ -171,6 +171,29 @@ one pending sample adds a discard. The [monitor tests](../../src/core/syswarden-
 exercise independent readers and concurrent drains using synthetic input.
 No monitor loads a sensor or verifies native fallback.
 
+### Replace a queue without losing the last interval
+
+Stop the old producer, report its final totals when available, drain
+pending samples and close the old buffer. Select an independently
+authorized replacement. While both buffers are still available in the
+same process, call `next.ContinueMonitor(previous)`. Keep the returned
+terminal interval with the old stream. Check the success flag before
+using either result.
+
+Only a closed source and a distinct open, unsealed target qualify.
+A refusal advances no interval. Copies of the previous monitor share
+one handoff and stay attached to the closed stream. An independent
+monitor retains its own interval. If copies poll concurrently, keep all
+their reports because a poll may have collected the last change first.
+
+The new monitor's first poll accounts for activity since creation of the
+replacement buffer, including early losses. Neither queue is drained by
+the handoff. Keep the two streams separate. Missing final totals, saturated
+counters and shutdown discards belong to the old stream even if the
+replacement begins with no loss. The [replacement tests](../../src/core/syswarden-core/observation/continuity_linux_amd64_test.go)
+exercise all three outcomes. This handoff cannot recover counters after
+process loss, authenticate either producer or close a coverage gap.
+
 ## Measurements and limits
 
 One native Linux AMD64 development run used Go 1.26.12, two Go workers

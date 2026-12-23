@@ -135,6 +135,34 @@ events reference the observation digest. No path, package name, raw message,
 operator identity, severity or enforcement verdict enters these fields.
 The common event still carries the node identity. Keep it private.
 
+## Replay a contiguous scan
+
+Start with the [recorded approval](INTEGRITY_BASELINES.md#replay-a-recorded-approval).
+Use [`AuditPosition.VerifyScan`](../../src/core/syswarden-core/integrity/audit_replay_linux_amd64.go)
+on one complete group at a time from the same exclusive producer. Retain
+the exact frame bytes, the independently authenticated end cursor for
+each group and the original signed baseline. Supply the private file
+rows for a completed comparison and independent package evidence when
+available. For an incomplete observation pass nil for both.
+
+Each group has up to four optional signals in order, followed by one
+terminal event. All timestamps must agree within that group. The first
+group after approval must report stale coverage. Inspect `Stale`,
+`Overflow`, `Invalidated` and `ScanOnly` even when `Complete` is true.
+An incomplete group can preserve a clock reversal warning without
+lowering the time bound on later comparisons. It has no file verdict.
+Use `Next` only after a successful read. Idle polls add no frames.
+
+A missing terminal event, changed protected head, reordered signal or
+intervening record stops this review. Preserve all bytes, including any
+partial group. Investigate the discontinuity separately and never skip
+to the next apparent match. The reader accepts at most two frames for
+approval and five per scan, with input budgets of 64 KiB and 160 KiB
+respectively. It neither observes live paths nor establishes service
+continuity. The [component tests](../../src/core/syswarden-core/integrity/audit_replay_linux_amd64_test.go)
+replay an interrupted scan, monitor restart, missed notifications and
+package-associated drift under one approved baseline.
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

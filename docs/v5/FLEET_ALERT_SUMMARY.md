@@ -13,6 +13,23 @@ the selection behind the summary. Severity, receipt window, stale receipts,
 L4/L7 and reset still work. An expired or revoked page cannot be restored by
 changing the view.
 
+Use `]` to select the first populated layer or `[` to start at the last.
+Move with the same keys. The `>` marker stops at the ends and skips empty
+layers. Enter opens the newest matching receipt in timeline detail.
+Tied receipts keep their original page order. Changing any filter or
+replacing the page clears the pending choice. Esc cancels the choice.
+These keys require the interactive view with receipt access.
+
+## Keep the full page in the trusted reader
+
+For totals alone, pin the complete v2 page independently. Verify the
+viewer may read the summary and the full source coverage. Use
+[`ReadPinnedSummary`](../../src/core/syswarden-core/alertview/pinned_timeline_linux_amd64.go)
+for a grant covering the whole page. For a narrower grant, use
+`ReadPinnedFilteredSummary` with its exact nonempty query. If the query
+fails, return no data. Retain the original expiry and recheck the grant
+before delivery. Treat even a single matching count as private.
+
 For the source-only reader, follow the [private delivery procedure](FLEET_TRIAGE.md)
 and pass the page and its independent grant on separate descriptors.
 The example requires the v2 grant that authorizes source coverage.

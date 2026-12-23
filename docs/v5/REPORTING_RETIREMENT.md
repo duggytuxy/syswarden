@@ -142,3 +142,10 @@ The [combined mirror check](PACKAGE_ORIGIN_REHEARSAL.md#compare-the-mirror-with-
 links each profile's counts to the executable bytes in both package
 identities. Investigate even a matching pair if either copy contains
 a forbidden marker. A clean native PIE pair cannot cover the Alpine files.
+
+In the [signed Debian comparison](DEBIAN_SIGNED_REVIEW.md#bind-paired-builds-to-the-signed-migration),
+compare `rebuilds.migration_matches` for `pie` and `static-apk` with the
+reviewed sources. The counts apply to each matching pair, without doubling
+the total for the repeat. A forbidden marker in either profile blocks a
+result even when the Debian history itself is clean. Preserve historical
+v4 configuration bytes for the two separate cold restore comparisons.

@@ -130,3 +130,46 @@ func TestPinnedFilteredReceiptParity(t *testing.T) {
 	other.SHA256 = sha256.Sum256(bad)
 	reject(bad, other, now, q)
 }
+
+func TestPinnedSummaryMatchesAuthorizedPages(t *testing.T) {
+	c, g := coverageFixture(t)
+	data, frame := c.readCoverage(t, g)
+	now := time.Unix(frame.At, 0)
+	pin := TimelinePin{sha256.Sum256(data), frame.Scope, frame.Selection, frame.Group, frame.Revision}
+	live, err := ReadCoverageSummary(c.reader, c.rows, func() (SummaryGrant, error) { return SummaryGrant{g, true}, nil }, c.fleet, c.inputs)
+	got, e := ReadPinnedSummary(data, pin, now)
+	if err != nil || e != nil || got != live || got.Rows[2].Events != 2 || got.Rows[5].Critical != 0 || got.Rows[5].Uncertain != 1 {
+		t.Fatal("wrong full page summary", err, e)
+	}
+	for _, q := range []SummaryQuery{{Layer: "L4/L7"}, {Window: time.Minute}, {Severity: "uncertain"}, {Layer: "L3", StaleOnly: true}, {StaleOnly: true, Window: time.Hour}} {
+		expected, err := ReadFilteredSummary(c.reader, c.rows, func() (FilteredSummaryGrant, error) { return filteredGrant(g, q), nil }, c.fleet, c.inputs, q)
+		got, e := ReadPinnedFilteredSummary(data, pin, now, q)
+		if e != nil || err != nil || got != expected || got.SeverityGaps != nil || got.Query != q || got.Coverage != frame.Coverage || got.Until != frame.Until {
+			t.Fatal("changed selection or coverage", q, e, err)
+		}
+	}
+	for _, q := range []SummaryQuery{{}, {Layer: "L8"}, {StaleOnly: true, SeverityGaps: true}, {Window: time.Second}} {
+		if got, e := ReadPinnedFilteredSummary(data, pin, now, q); e != ErrUnavailable || got != (FilteredSummary{}) {
+			t.Fatal("invalid selection returned data")
+		}
+	}
+	reject := func(raw []byte, p TimelinePin, at time.Time) {
+		t.Helper()
+		if got, e := ReadPinnedFilteredSummary(raw, p, at, SummaryQuery{Layer: "L3"}); e != ErrUnavailable || got != (FilteredSummary{}) {
+			t.Fatal("invalid empty selection")
+		}
+		if got, e := ReadPinnedSummary(raw, p, at); e != ErrUnavailable || got != (CoverageSummary{}) {
+			t.Fatal("invalid page")
+		}
+	}
+	reject(data, pin, time.Unix(frame.Until, 0))
+	reject(data, pin, now.Add(-time.Nanosecond))
+	bad := append(bytes.Clone(data), ' ')
+	reject(bad, pin, now)
+	other := pin
+	other.SHA256 = sha256.Sum256(bad)
+	reject(bad, other, now)
+	other = pin
+	other.Revision++
+	reject(data, other, now)
+}

@@ -28,6 +28,7 @@ type triagePage struct {
 	options         TriageFilter
 	totalStale      int
 	hidden          string
+	summaryLayer    string
 }
 
 // Invalidate drops disclosed data on revocation or disconnection. Session
@@ -97,6 +98,7 @@ func (v *TriageView) Selected(now time.Time) string {
 // selected receipt falls outside the window. Keep authorized bucket order.
 func (p *triagePage) filter(key string) {
 	p.ordered = nil
+	p.summaryLayer = ""
 	p.timelineRows = 0
 	p.visible = p.visible[:0]
 	p.matches, p.stale, p.totalStale = 0, 0, 0
@@ -170,7 +172,18 @@ func (v *TriageView) Key(key string, now time.Time) {
 		}
 		return
 	}
+	if p.mode == showLayerSummary {
+		switch key {
+		case "[", "]":
+			p.pickSummaryLayer(key == "]")
+			return
+		case "enter":
+			p.openSummaryLayer()
+			return
+		}
+	}
 	if key == "o" || key == "g" || key == "f" {
+		p.summaryLayer = ""
 		mode := showLayerSummary
 		if key == "g" {
 			mode = showSeverityGaps
@@ -185,6 +198,7 @@ func (v *TriageView) Key(key string, now time.Time) {
 	}
 	if p.mode != showEvents {
 		if key == "esc" {
+			p.summaryLayer = ""
 			p.mode = showEvents
 		}
 		return
@@ -349,6 +363,13 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	lines := p.header()
 	if p.mode == showReceiptContext {
 		return p.receiptContextLines(lines)
+	}
+	if p.mode == showLayerSummary {
+		hint := "[ ] Pick layer  Esc Back  2-7/u Layer  t L4/L7  s Sev w Window r Stale x Reset"
+		if p.summaryLayer != "" {
+			hint = "[ ] " + p.summaryLayer + "  Enter Latest receipt  Esc Back  2-7/u/t s/w/r Filters x Reset"
+		}
+		return append(p.summaryLines(lines), hint)
 	}
 	if p.mode != showEvents {
 		return append(p.summaryLines(lines), "o/g/f View Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")

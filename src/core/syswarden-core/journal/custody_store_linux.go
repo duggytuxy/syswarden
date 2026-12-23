@@ -303,8 +303,10 @@ func (l *fileCustodyLease) Prepare(intent CustodyIntent) error {
 	if intent == (CustodyIntent{}) || validateRestartState(next) != nil {
 		return ErrCustodyState
 	}
-	// Keep one record available for Finish after preparing this intent.
-	if l.tip.count > MaxCustodyRecords-2 {
+	// Reserve Prepare, one independent recovery decision and Finish.
+	// With just two slots, interruption after the anchor append would
+	// leave no way to record the approval required before completion.
+	if l.tip.count > MaxCustodyRecords-3 {
 		return ErrFull
 	}
 	return l.append(next, "prepare", "", "")

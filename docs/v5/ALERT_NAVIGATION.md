@@ -73,7 +73,8 @@ not establish chronological order across sources or a durable event ID.
 | Enter | Pause and inspect the selected row, including its full validated IP and context when available. |
 | `h` | Pause the feed and open Health from the feed or details. Press again to go back. |
 | `g` | Pause and inspect matching rows and gaps by source. Press again to go back. |
-| Escape | Return from Health, Gaps or help to the previous view, or from details to the selected row. |
+| `o` | Pause and count matching rows by source in the retained and pending windows. |
+| Escape | Return from Health, Gaps, Stats or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
@@ -81,6 +82,20 @@ not establish chronological order across sources or a durable event ID.
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Compare matching rows by source
+
+Press `o` for Stats. The top table counts matching rows still available for
+review. The lower table counts matching arrivals waiting while paused.
+Switch directly between Stats, Gaps (`g`) and Health (`h`). Press the active
+key again or Esc to return to the paused selection. Press `p` to resume.
+
+IPv4 and IPv6 count rows, including repeated addresses. No IP includes
+missing and unusable addresses. Context counts usable context filter
+keys. Reported counts records with a source timestamp. The tables omit
+address values and context keys. An eviction removes a row from its
+window. Check Gaps before interpreting changes. These counts establish
+neither traffic rates nor enforcement.
 
 ## Check receipt times and recent changes
 

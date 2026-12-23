@@ -195,6 +195,13 @@ originals on refusal. A simpler inventory or mirror preview cannot supply
 this evidence. Independent provenance, native signature verification,
 installed behavior, rollback and protected IVV remain separate checks.
 
+The [paired migration command](DEBIAN_SIGNED_REVIEW.md#bind-paired-builds-to-the-signed-migration)
+also checks the signed Debian history. It keeps discovery and the version
+directory under observation through the history and final input checks.
+Use a private, quiescent copy. Replacement of a checked file, even with
+identical bytes in an unselected package, can invalidate the comparison.
+These observations cannot guarantee an atomic snapshot.
+
 ## Check one patch against the previous checkpoint
 
 This offline example uses synthetic versions. The installation and the

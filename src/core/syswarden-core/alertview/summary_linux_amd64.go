@@ -111,6 +111,12 @@ func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current f
 	if err != nil {
 		return CoverageSummary{}, ErrUnavailable
 	}
+	return projectCoverageSummary(frame, query, gaps)
+}
+
+// Both reader paths must classify exactly the same validated events. Keep
+// uncertain layers and qualified ratings out of their exact counterparts.
+func projectCoverageSummary(frame v5.CoverageTriage, query SummaryQuery, gaps *[7]SeverityGapCounts) (CoverageSummary, error) {
 	out := CoverageSummary{At: frame.At, Until: frame.Until, Group: frame.Group, Peers: frame.Peers, Gaps: frame.Gaps, Coverage: frame.Coverage}
 	for i, name := range summaryLayers {
 		out.Rows[i].Layer = name

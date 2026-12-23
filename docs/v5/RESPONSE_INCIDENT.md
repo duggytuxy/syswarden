@@ -159,6 +159,23 @@ compare all three paths for each playbook. Omitting a required source or
 removing the selected decision withholds the entire reminder. A degraded
 incident remains degraded and supplies no independent action authority.
 
+## Compare the decision with a verified outcome
+
+Use the [inspection history comparison](EVIDENCE_CAPSULE.md#compare-a-complete-inspection-history)
+to review the same selected decision after verification or network rollback.
+Keep the original source requirements, evaluation, resolved records and
+signed journal under the same authorization as the private timeline.
+Compare all six explanation lines with the authorized incident view.
+Restoration of the owned state cannot repair a missing incident source
+or remove the degraded classification.
+
+The [recipient tests](../../src/core/syswarden-core/response/outcome_process_linux_amd64_test.go)
+run a separate verifier process for all three playbooks. It receives
+neither the displayed explanation nor an expected result. The parent
+compares a digest of its answer with the original explanation, timeline
+and capsule assessment. Dropping a required source or resolved record
+prevents the comparison even with an unchanged signed capsule.
+
 ## Review a known head
 
 With a verified head, obtain the current peer selection and a separate

@@ -69,6 +69,35 @@ cannot establish that the verifier checked the right object. Preserve any
 conflicting history exactly and reconcile it independently. Do not repair
 it by changing a digest.
 
+## Compare verified outcomes after restart
+
+For a new incident-linked attempt, retain the
+[typed inspections](RESPONSE_PLAYBOOKS.md#compare-typed-inspection-records)
+from the first application onward. Keep the original signed request,
+approval, initial inspection and independent baseline. Preserve each
+inspection and its digest separately from the transaction. Protect the
+acknowledged head after each append. Never recreate a missing inspection
+from the expected state or the transaction under review.
+
+After a restart, use the [private comparison](EVIDENCE_CAPSULE.md#compare-a-complete-inspection-history)
+with independently authorized local records. The verifier reconstructs
+the initial intent from the original approval and inspection time. It
+then rebuilds each transition from the retained checks and compares the
+result with the protected final head, local log and signed capsule.
+
+Read the timeline in order. A verified application describes the owned
+state at inspection. Only a separate rollback result showing the original
+owned state can confirm restoration. For a rolled back attempt,
+`RestoredAtOrAfterExpiry` compares that observation time with the original
+effect deadline. `EffectExpired` describes the later assessment time.
+Neither establishes when a live rule actually ceased to apply.
+
+An expired attempt, rollback intent or signed failure alone cannot pass
+this comparison. Preserve the uncertainty in the ordinary historical
+review and reconcile independently. Never retry an action from a refusal.
+The [synthetic tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
+also exercise a review that crosses the deadline after early restoration.
+
 ## Recheck a pending incident
 
 Use [`RecheckPendingIncident`](../../src/core/syswarden-core/response/pending_linux_amd64.go)

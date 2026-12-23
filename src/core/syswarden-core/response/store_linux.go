@@ -29,9 +29,15 @@ func Begin(directory *os.File, request Request, now int64) (Receipt, error) {
 	if err != nil {
 		return Receipt{}, err
 	}
-	first := Observation{ApprovalUntil: base.deadline, Event: started, At: now, PlanSHA256: base.planHash, StateSHA256: base.plan.BeforeSHA256,
-		EvidenceSHA256: base.approvalHash, OwnershipSHA256: base.plan.OwnershipSHA256, AccessPreserved: true}
+	first := base.intent(now)
 	return accessLog(directory, base, &first, nil)
+}
+
+// An independent outcome review starts from exactly the same approved
+// intent as the writer, without trusting the first record in the log.
+func (base Receipt) intent(now int64) Observation {
+	return Observation{ApprovalUntil: base.deadline, Event: started, At: now, PlanSHA256: base.planHash, StateSHA256: base.plan.BeforeSHA256,
+		EvidenceSHA256: base.approvalHash, OwnershipSHA256: base.plan.OwnershipSHA256, AccessPreserved: true}
 }
 
 // Record binds a new observation to the exact previously acknowledged head.

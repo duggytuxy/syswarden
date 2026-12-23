@@ -100,6 +100,18 @@ func TestIntegrityRetainedApprovalAndAudit(t *testing.T) {
 	if _, err = VerifyBaseline(doc, sig, f.auth, f.before, head); err != nil {
 		t.Fatal(err)
 	}
+	// The first attempt failed. Only the exact second proposal and
+	// approval from the authenticated publication can start a review.
+	record := BaselineRecord{Document: doc, Signature: sig, Authority: f.auth, Before: f.before, Expected: head}
+	before := start
+	before.NextSequence += 2
+	before.PreviousSHA256 = scan.Records[1].FrameSHA256
+	if _, err := VerifyBaselineAudit(record, before, cursor, snap.Data[scan.Records[2].Offset:]); err != nil {
+		t.Fatal("reopened approval did not match its signed record", err)
+	}
+	if _, err := VerifyBaselineAudit(record, start, before, snap.Data[:scan.Records[2].Offset]); err == nil {
+		t.Fatal("earlier refused proposal started a historical review")
+	}
 	trust := contracts.JournalExportContext{Source: ctx, ExpectedNext: next, MaxBytes: limits.MaxBytes, MaxFrames: limits.MaxFrames}
 	receipt, err := journal.ExportPublishedSegment(dir, auditSegmentName, trust)
 	if err != nil || !json.Valid(receipt) || contracts.VerifyJournalExport(receipt, snap.Data, raw, checkpointSig, trust) != nil {

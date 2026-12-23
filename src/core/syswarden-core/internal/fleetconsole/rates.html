@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-1kRTQnngAm55MvjsFzjnVa0D0lmHVo7vDcEPljtLbAQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-TsDMl2NY7Y9xtf0Hd4NJJ0QVelZQxPKWGjWE1CttMqE='">
 <meta name="referrer" content="no-referrer">
-<title>{{if .Inventory}}Asset inventory{{else if .Alerts}}Alert receipts{{else}}Fleet coverage{{end}} | SYSwarden</title>
+<title>{{if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -124,6 +124,17 @@ tr:hover { background: var(--tint) }
 .impact.critical { box-shadow: inset 0 0 0 1px currentColor }
 .impact.unknown { color: var(--muted); background: var(--canvas) }
 .detail { display: block; font-size: .85em; color: var(--muted) }
+.layers th,.layers td { padding: .8rem clamp(.35rem,.8vw,.9rem); font-variant-numeric: tabular-nums }
+.layers th:first-child { padding-left: 1.25rem }
+.layers tbody th { color: var(--blue) }
+.layer-count { display: flex; align-items: center; gap: .65rem; font-weight: 600 }
+.layer-count svg { width: clamp(4rem,8vw,9rem); height: .48rem; background: var(--line); border-radius: .4rem; fill: var(--main) }
+@media screen and (max-width: 72rem) {
+  .layers th,.layers td,.layers th:first-child { padding: 0 }
+  .layers tbody tr { grid-template-columns: repeat(auto-fit,minmax(min(100%,5.5rem),1fr)) }
+  .layers .distribution { grid-column: 1 / -1 }
+  .layer-count svg { width: min(80%,18rem) }
+}
 .receipt-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-top: 1.15rem }
 .receipt-filters .hint { flex-basis: 100%; margin: 0 }
 .history details { border-top: 1px solid var(--line); font-variant-numeric: tabular-nums }
@@ -293,17 +304,40 @@ tr:hover { background: var(--tint) }
 <p>Reviewed at <time>{{.ReadAt}}</time>. Private historical view{{if .Inventory.Print}} prepared for printing{{end}}.</p>
 </footer>
 {{else if .Alerts}}
-<div class="context"><h1 id="overview-title">Alerts</h1><p class="scope">{{.Group}}</p></div>
+<div class="context"><h1 id="overview-title">{{if .Alerts.Summary}}Alert summary{{else}}Alerts{{end}}</h1><p class="scope">{{.Group}}</p></div>
 <small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
 {{with .Alerts}}
 {{template "receipt-filters" .Filters}}
 <dl class="metrics">
-<div><dt>Receipts</dt><dd>{{len .Rows}}</dd></div>
+<div><dt>Receipts</dt><dd>{{.Total}}</dd></div>
 <div><dt>Stale receipts</dt><dd>{{.Stale}}</dd></div>
 <div><dt>Selected peers</dt><dd>{{.Peers}}</dd></div>
 <div><dt>Collector gaps</dt><dd>{{.Gaps}}</dd></div>
 <div><dt>Missing assessments</dt><dd>{{.Missing}}</dd></div>
 </dl>
+{{if .Summary}}
+<section class="records layers" aria-labelledby="layers-title">
+<h2 id="layers-title">Receipts by layer and severity</h2>
+{{if .Total}}<p class="hint">Bars show each layer's share of {{.Total}} matching {{if eq .Total 1}}receipt{{else}}receipts{{end}}. Stale receipts are included in each layer's total.</p>
+{{else}}<p class="hint">No matching receipts. Coverage still describes the full page.</p>{{end}}
+<table aria-labelledby="layers-title">
+<thead><tr><th scope="col">Layer</th><th scope="col">Receipts</th><th scope="col">Stale</th><th scope="col">Critical</th><th scope="col">High</th><th scope="col">Medium</th><th scope="col">Low</th><th scope="col">Info</th><th scope="col">Uncertain</th></tr></thead>
+<tbody>{{$total := .Total}}{{range .Summary}}<tr>
+<th scope="row">{{.Layer}}</th>
+<td class="distribution"><small aria-hidden="true">Receipts</small><span class="layer-count">
+{{if $total}}<svg aria-hidden="true" viewBox="0 0 {{$total}} 1" preserveAspectRatio="none"><rect width="{{.Events}}" height="1"/></svg>{{end}}{{.Events}}</span></td>
+<td><small aria-hidden="true">Stale</small>{{.Stale}}</td>
+<td><small aria-hidden="true">Critical</small>{{.Critical}}</td>
+<td><small aria-hidden="true">High</small>{{.High}}</td>
+<td><small aria-hidden="true">Medium</small>{{.Medium}}</td>
+<td><small aria-hidden="true">Low</small>{{.Low}}</td>
+<td><small aria-hidden="true">Info</small>{{.Informational}}</td>
+<td><small aria-hidden="true">Uncertain</small>{{.Uncertain}}</td>
+</tr>{{end}}</tbody>
+</table>
+<p class="hint">Uncertain includes incomplete or unavailable classifications. A partial rating never counts as an exact severity.</p>
+</section>
+{{else}}
 <section class="records" aria-labelledby="receipt-title">
 <h2 id="receipt-title">Receipt timeline</h2>
 <p class="hint">Newest receipts first. Arrival order does not establish when events occurred.</p>
@@ -319,6 +353,7 @@ tr:hover { background: var(--tint) }
 </table>
 {{else if $.Alerts.Filters}}<p>No matching receipts in this selection.</p>{{else}}<p>No receipts on this page.</p>{{end}}
 </section>
+{{end}}
 <section class="records" aria-labelledby="source-title">
 <h2 id="source-title">Source coverage</h2>
 <p class="hint">Reporting {{.Reporting}} of {{.Peers}} peers. Optional diagnostic deferred for {{.Deferred}}, not requested for {{.NotRequested}}. Missing assessments include collector gaps.</p>
@@ -332,7 +367,7 @@ tr:hover { background: var(--tint) }
 </table>
 </section>
 {{end}}
-<footer>Read at <time>{{.ReadAt}}</time>. Receipt groups describe sensor observations. They cannot establish a shared cause or prove current protection.</footer>
+<footer>Read at <time>{{.ReadAt}}</time>. {{if .Alerts.Summary}}Counts only. No individual receipt times or group histories are included.{{else}}Receipt groups describe sensor observations. They cannot establish a shared cause or prove current protection.{{end}}</footer>
 {{else}}
 <div class="context"><h1 id="overview-title">Fleet overview</h1><p class="scope">{{.Group}}</p></div>
 <small>Measured at <time>{{.MeasuredAt}}</time></small>
@@ -453,5 +488,5 @@ tr:hover { background: var(--tint) }
 </html>
 {{define "receipt-filters"}}{{if .}}<div class="receipt-filters">
 <strong>Receipt filters</strong>{{range .}}<span class="scope">{{.}}</span>{{end}}
-<p class="hint">Only matching receipts are shown. Peer and source coverage apply to the full page.</p>
+<p class="hint">Only matching receipts contribute to this view. Peer and source coverage apply to the full page.</p>
 </div>{{end}}{{end -}}
