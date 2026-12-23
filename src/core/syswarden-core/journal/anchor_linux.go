@@ -399,6 +399,9 @@ func (a *AnchorStore) commitPublished(expected contracts.JournalCheckpointAnchor
 	if err == nil {
 		err = a.appendAnchor(next)
 	}
+	if err == nil {
+		err = s.recheckBoundPublication()
+	}
 	err = errors.Join(err, s.Close())
 	if err != nil {
 		a.poisoned = true
@@ -453,6 +456,9 @@ func (s *Segment) synchronizePublication(context contracts.JournalCheckpointCont
 		err = requireAbsent(s.directory, pending)
 	}
 	err = errors.Join(err, file.Close())
+	if err == nil {
+		err = s.recheckBoundPublication()
+	}
 	if err != nil {
 		return contracts.JournalCheckpointAnchor{}, err
 	}

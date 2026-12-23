@@ -73,6 +73,14 @@ a gap even if the new scan succeeds. A scan consuming its whole interval
 is incomplete. Failed scans do not advance coverage. The next poll retries
 even without another hint.
 
+An otherwise idle poll checks the clocks again after draining notifications
+and verifying the journal writer. If either deadline arrived during that
+work, the same poll starts a comparison using the new time. A late start
+still records a gap. An idle return saves the last clock sample without
+renewing coverage. A clock reversal during the drain or across polls stops
+the monitor with stale, incomplete coverage. See the
+[drain boundary tests](../../src/core/syswarden-core/integrity/review_inputs_linux_amd64_test.go).
+
 A trusted scheduler can call `Reconcile` for one complete scan before the
 deadline even without a hint. For example, reserve five seconds by targeting
 `NextScan.Add(-5 * time.Second)`. Set the margin from measured scheduler,

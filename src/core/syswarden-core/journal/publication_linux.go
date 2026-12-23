@@ -34,6 +34,15 @@ type Publication struct {
 	Next           contracts.JournalCheckpointAnchor
 }
 
+// Keep the authenticated pair for the lifetime of a published handle.
+// The bundle is bounded and owned by the reader or publisher. A separately
+// supplied sealed segment has no on-disk checkpoint requirement.
+type publicationBinding struct {
+	bundle []byte
+	stamp  unix.Stat_t
+	digest [sha256.Size]byte
+}
+
 // Freeze verifies a snapshot and disables Append under the same mutex. A stale
 // expected cursor does not freeze the segment. Repeating Freeze is read-only.
 // The lock stays held for this handle's lifetime; no signature is made here.
@@ -199,6 +208,7 @@ func (s *Segment) publishCheckpoint(checkpoint, signature []byte, context contra
 		s.poisoned = true
 		return Publication{}, errors.Join(ErrCommitUncertain, err)
 	}
+	s.published = &publicationBinding{bundle: bundle, stamp: published, digest: sha256.Sum256(data.Data)}
 	return Publication{SegmentName: s.name, CheckpointName: final, Next: next}, nil
 }
 
@@ -340,6 +350,7 @@ func (s *Segment) readPublication(context contracts.JournalCheckpointContext) er
 	if err = s.recheckPublication(data, bundle, before); err != nil {
 		return err
 	}
+	s.published = &publicationBinding{bundle: bundle, stamp: before, digest: sha256.Sum256(data)}
 	s.receipt.End = scan.Cursor
 	s.receipt.Bytes = len(data)
 	s.receipt.Frames = len(scan.Records)
@@ -350,12 +361,33 @@ func (s *Segment) readPublication(context contracts.JournalCheckpointContext) er
 // Same-length rewrites need not change the observed timestamps. A new
 // pending entry after rename also makes the publication ambiguous.
 func (s *Segment) recheckPublication(data, bundle []byte, before unix.Stat_t) error {
-	pending, final := checkpointNames(s.name)
-	expected := sha256.Sum256(data)
-	current, err := s.prefixHash(len(data))
+	return s.checkPair(len(data), sha256.Sum256(data), bundle, before)
+}
+
+// Synchronization and anchor persistence can each outlive the last
+// authenticated read. Never acknowledge a different publication.
+func (s *Segment) recheckBoundPublication() error {
+	p := s.published
+	if p == nil {
+		return ErrCheckpointState
+	}
+	if err := s.checkPair(s.receipt.Bytes, p.digest, p.bundle, p.stamp); err != nil {
+		s.poisoned = true
+		return err
+	}
+	return nil
+}
+
+func (s *Segment) checkPair(size int, expected [sha256.Size]byte, bundle []byte, before unix.Stat_t) error {
+	current, err := s.prefixHash(size)
 	if err != nil || !bytes.Equal(current.Sum(nil), expected[:]) {
 		return errors.Join(ErrChanged, err)
 	}
+	return s.checkCheckpoint(bundle, before)
+}
+
+func (s *Segment) checkCheckpoint(bundle []byte, before unix.Stat_t) error {
+	pending, final := checkpointNames(s.name)
 	again, after, err := readCheckpointSnapshot(s.directory, final)
 	if err != nil || !sameStamp(before, after) || !bytes.Equal(again, bundle) {
 		return errors.Join(ErrChanged, err)

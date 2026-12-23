@@ -370,3 +370,72 @@ func TestAlertHealthGapsBySource(t *testing.T) {
 	key('g')
 	checkAlertSelection(t, v, "WAF", 128, 260)
 }
+
+func TestAlertHealthGapAddressCounts(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	now := time.Unix(1800000000, 0)
+	v := newAlertReview()
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	one, _ := kernelTerminalRow("[SYSWARDEN-DROP] SRC=2001:db8::8 DPT=22", alertPhaseLive, now)
+	same, _ := wafTerminalRow(`{"ip":"2001:0db8::8","jail":"service"}`, alertPhaseLive, now)
+	other, _ := wafTerminalRow(`{"ip":"192.0.2.9","jail":"service"}`, alertPhaseLive, now)
+	absent, _ := wafTerminalRow(`{"jail":"service"}`, alertPhaseLive, now)
+	bad, _ := wafTerminalRow(`{`, alertPhaseLive, now)
+	for _, row := range []terminalAlert{same, other, absent, bad, one} {
+		v.receive(row)
+	}
+	key('g')
+	v.receive(other) // Displaced from the pending window.
+	for range alertReviewLimit / 4 {
+		for _, row := range []terminalAlert{same, one, absent, bad} {
+			v.receive(row)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		if !v.showGaps || !v.paused {
+			t.Fatal("gap review lost its paused window")
+		}
+		v.renderHealth(newTopologyPanel(), now)
+		for _, width := range []int{120, 60, 80} {
+			screen.SetSize(width, 24)
+			screen.Clear()
+			v.pages.SetRect(1, 7, width-2, 14)
+			v.pages.Draw(screen)
+			frame := strings.Join(strings.Fields(alertScreenText(screen)), " ")
+			if !strings.Contains(frame, want+" (retained/pending)") || !strings.Contains(frame, "Upstream loss is unknown.") {
+				t.Fatalf("width %d missing summary or loss caveat in %s", width, frame)
+			}
+			for _, hidden := range []string{one.ip, other.ip, "service", "JSON ERROR"} {
+				if strings.Contains(frame, hidden) {
+					t.Fatal("gap summary disclosed row contents")
+				}
+			}
+		}
+	}
+	check("Unique IPs 2/1 | No IP rows 2/64")
+	key('g')
+	checkAlertSelection(t, v, "KERNEL", 5, 5)
+	key('i')
+	key('g')
+	check("Unique IPs 1/1 | No IP rows 0/0")
+	key('g')
+	key('c')
+	key('f')
+	key('f')
+	reviewKey(v, tcell.KeyHome, 0)
+	checkAlertSelection(t, v, "WAF", 4, 1)
+	key('s')
+	key('g')
+	check("Unique IPs 2/1 | No IP rows 1/32")
+	key('p')
+	key('g')
+	check("Unique IPs 1/0 | No IP rows 32/0")
+	if v.missed != 1 || v.evicted != 5 || v.count != 0 {
+		t.Fatal("summaries changed loss accounting")
+	}
+}

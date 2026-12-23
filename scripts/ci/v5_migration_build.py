@@ -78,12 +78,12 @@ def _source(repository, commit, go_version):
     return stamp, int(match[1]) * 1000
 
 
-def _check_elf(fd, size):
-    # Check ELF64, little endian, ET_DYN, EM_X86_64 and a file-backed executable
+def _check_elf(fd, size, *, static_apk=False):
+    # Check ELF64, little endian, the package type, EM_X86_64 and a file-backed executable
     # entry point. Go's build mode and OS must independently match below.
     header = os.pread(fd, 64, 0)
     if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01" or header[7] not in (0, 3)
-            or struct.unpack_from("<HHI", header, 16) != (3, 62, 1)):
+            or struct.unpack_from("<HHI", header, 16) != (2 if static_apk else 3, 62, 1)):
         raise ValueError
     entry, offset = struct.unpack_from("<QQ", header, 24)
     header_size, width, count = struct.unpack_from("<HHH", header, 52)
@@ -95,6 +95,8 @@ def _check_elf(fd, size):
         raise ValueError
     executable = False
     for kind, flags, start, address, _, length, memory, _ in struct.iter_unpack("<IIQQQQQQ", segments):
+        if static_apk and kind in (2, 3):  # PT_DYNAMIC or PT_INTERP
+            raise ValueError
         if kind == 1:  # PT_LOAD
             if length > memory or start + length > size:
                 raise ValueError
@@ -104,7 +106,7 @@ def _check_elf(fd, size):
         raise ValueError
 
 
-def _check_metadata(fd, name, go_version, commit, stamp):
+def _check_metadata(fd, name, go_version, commit, stamp, *, static_apk=False):
     # The bounded reader runs in another process. Keep our descriptor open
     # throughout the inspection and never give it a path from the archive.
     raw = _output(
@@ -119,7 +121,8 @@ def _check_metadata(fd, name, go_version, commit, stamp):
             or not isinstance(info.get("Settings"), list)):
         raise ValueError
     required = {
-        "-buildmode": "pie", "-compiler": "gc", "-trimpath": "true", "CGO_ENABLED": "0",
+        "-buildmode": "exe" if static_apk else "pie",
+        "-compiler": "gc", "-trimpath": "true", "CGO_ENABLED": "0",
         "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "vcs": "git",
         "vcs.revision": commit, "vcs.time": stamp, "vcs.modified": "false",
     }
@@ -135,7 +138,7 @@ def _check_metadata(fd, name, go_version, commit, stamp):
         raise ValueError
 
 
-def _check_payload(payload, pins, go_version, commit, stamp):
+def _check_payload(payload, pins, go_version, commit, stamp, *, static_apk=False):
     with files._private_root(payload) as (parent, root), ExitStack() as stack:
         def opened(directory, name, *, binary=False):
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -164,19 +167,20 @@ def _check_payload(payload, pins, go_version, commit, stamp):
                 remaining -= len(chunk)
             if os.read(fd, 1) or digest.hexdigest() != pins[name]:
                 raise ValueError
-            _check_elf(fd, info.st_size)
-            _check_metadata(fd, name, go_version, commit, stamp)
+            _check_elf(fd, info.st_size, static_apk=static_apk)
+            _check_metadata(fd, name, go_version, commit, stamp, static_apk=static_apk)
 
 
 def check_build(repository: Path, commit: str, payload: Path, executables: dict[str, str],
-                go_version: str, *, attempted_ms: int, source_date_epoch: int) -> None:
+                go_version: str, *, attempted_ms: int, source_date_epoch: int, static_apk: bool = False) -> None:
     """Check all three executables from one approved, quiescent package export."""
     try:
         if (not isinstance(repository, Path) or not isinstance(payload, Path)
                 or type(commit) is not str or not provenance.REVISION_PATTERN.fullmatch(commit)
                 or commit == "0" * 40 or type(go_version) is not str
                 or go_version != BASELINE and not EVALUATION.fullmatch(go_version)
-                or type(executables) is not dict or executables.keys() != set(BINARIES)):
+                or type(executables) is not dict or executables.keys() != set(BINARIES)
+                or type(static_apk) is not bool):
             raise ValueError
         pins = {name: delivery._require_pin(executables[name]) for name in BINARIES}
         stamp, committed_ms = _source(repository, commit, go_version)
@@ -186,6 +190,6 @@ def check_build(repository: Path, commit: str, payload: Path, executables: dict[
         # a trusted build clock, but an earlier migration attempt contradicts it.
         if type(attempted_ms) is not int or not 0 < committed_ms <= attempted_ms <= 253402300799999:
             raise ValueError
-        _check_payload(payload, pins, go_version, commit, stamp)
+        _check_payload(payload, pins, go_version, commit, stamp, static_apk=static_apk)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, OverflowError, subprocess.SubprocessError):
         raise ValueError("migration build binding rejected") from None

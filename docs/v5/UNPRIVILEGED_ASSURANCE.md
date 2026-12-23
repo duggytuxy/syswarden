@@ -108,7 +108,16 @@ The gate requires 152 named cases in addition to the parent test.
   [Endpoint recovery](ENDPOINT_RECOVERY.md) for missing production providers and
   deliberately refused partial states.
 
-The test exposes its harness ancestors so their permissions cannot accidentally
+The separate [published handle tests](../../src/core/syswarden-core/journal/published_handle_linux_test.go)
+let the fixture owner change checkpoint access, add a hard link, substitute
+a symbolic link, loosen directory permissions or introduce a pending link
+after a verified open. A subsequent freeze must withhold the snapshot and
+preserve the changed inventory. These checks supplement the 152 cases.
+They establish refusal after a change. They do not measure another user's
+ability to make the change or validate installed service identities and
+mandatory access controls.
+
+The mandatory test exposes its harness ancestors so their permissions cannot accidentally
 provide the protection attributed to product resource directories. The private
 storage probes, including every hardlink attempt under a `0700` directory,
 require a permission error. Missing targets and incidental errors fail the test.

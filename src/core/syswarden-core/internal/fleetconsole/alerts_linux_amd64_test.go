@@ -263,3 +263,58 @@ func TestObservationContextHasSeparatePermission(t *testing.T) {
 		t.Fatal("empty context")
 	}
 }
+
+func TestRepeatedGroupHistoryUsesVisibleReceiptOrder(t *testing.T) {
+	data, a, now := alertFixture(t)
+	render := func() string {
+		t.Helper()
+		out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) { return a, now, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if strings.Contains(render(), "<details>") {
+		t.Fatal("timeline permission exposed context")
+	}
+	a.Grant.ReadContext = true
+	f, err := v5.DecodeCoverageTriage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		at            string
+		first, second int
+	}{
+		{"2026-01-01T00:00:01.000000001Z", 2, 1},
+		{"2026-01-01T00:00:01Z", 1, 2},
+	} {
+		f.Events[3].ReceivedAt = sample.at
+		data, err = v5.EncodeCoverageTriage(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Grant.Page.SHA256 = sha256.Sum256(data)
+		page := render()
+		_, details, ok := strings.Cut(page, "<details>")
+		history, _, end := strings.Cut(details, "</details>")
+		if !ok || !end || strings.Count(page, "<details>") != 1 || strings.Count(history, "<li>") != 2 ||
+			!strings.Contains(history, "Group #1 · L4 · high") || !strings.Contains(history, "2 receipts · 1 stale") || !strings.Contains(history, sample.at) {
+			t.Fatal("unexpected repeated group population")
+		}
+		left := strings.Index(history, fmt.Sprintf("Event %d<", sample.first))
+		right := strings.Index(history, fmt.Sprintf("Event %d<", sample.second))
+		if left < 0 || left >= right {
+			t.Fatal("wrong order within group")
+		}
+	}
+	f.Events = f.Events[:3]
+	data, err = v5.EncodeCoverageTriage(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Grant.Page.SHA256 = sha256.Sum256(data)
+	if strings.Contains(render(), "Receipts in repeated groups") {
+		t.Fatal("singletons exposed a repeated group")
+	}
+}

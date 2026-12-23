@@ -179,13 +179,20 @@ the displaced row's source. An arriving kernel observation can therefore
 increase the WAF loss count. A JSON error contributes one WAF row even
 though it cannot advance the accepted receipt time.
 
+Read **Unique IPs** and **No IP rows** in retained/pending order. Both
+counts cover only matching rows. The same address in a kernel row and
+a WAF row counts once within that window. It can count again in the
+other window. A row without a usable address counts separately, including
+a JSON error or a non-IP observation. Neither number counts people,
+incidents or active controls. The view shows counts only.
+
 For example, consider this paused view filtered to one kernel address.
 
 ```text
                   KERNEL       WAF
 Retained             1/2     0/126
 Pending            32/64      0/64
-
+Unique IPs 1/1 | No IP rows 0/0 (retained/pending)
 Session losses across all filters
                   KERNEL       WAF
 Missed                 2         1

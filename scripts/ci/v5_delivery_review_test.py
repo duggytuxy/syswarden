@@ -97,6 +97,10 @@ class DeliveryFixture:
         return b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + binary.encode() + family.encode()
 
     @classmethod
+    def package_binary(cls, binary, coordinate):
+        return cls.executable_bytes(binary, coordinate.family)
+
+    @classmethod
     def bundle(cls):
         return synthetic_bundle(cls.release, cls.commit)
 
@@ -145,7 +149,7 @@ class DeliveryFixture:
             write(tree / "opt/syswarden/signatures.json", b'{"fixture":true}\n')
             binaries = {}
             for binary in ("syswarden-cli", "syswarden-core", "syswarden-tui"):
-                contents = cls.executable_bytes(binary, coordinate.family)
+                contents = cls.package_binary(binary, coordinate)
                 executable = tree / "opt/syswarden/bin" / binary
                 binaries[binary] = write(executable, contents)
                 executable.chmod(0o755)

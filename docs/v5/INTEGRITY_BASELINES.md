@@ -80,6 +80,21 @@ The end instant is exclusive. The decision uses the time recorded for the
 audit append. Synchronization may finish later. An audit failure releases no
 head and disables that session.
 
+Keep the current authority and review inputs under exclusive custody
+through each call. Immediately before recording a proposal or approval,
+the session compares the supplied path list and public key with its
+enrollment copies. Approval also compares the supplied document and
+signature with the bytes it verified. This catches a callback reusing a
+buffer during capture. It cannot detect a change restored between checks
+or make concurrent writes safe.
+
+If these comparisons fail, the session rejects the transition and clears
+the challenge across session copies. The independently protected head
+stays unchanged. Check the audit outcome, resolve authority again and
+obtain a fresh proposal and approval before retrying. The
+[review input tests](../../src/core/syswarden-core/integrity/review_inputs_linux_amd64_test.go)
+exercise both decision points.
+
 ### When journal custody changes
 
 Session creation, `Propose`, `Approve` and `Current` verify the

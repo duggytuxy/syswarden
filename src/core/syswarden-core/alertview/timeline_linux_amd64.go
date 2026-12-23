@@ -42,8 +42,44 @@ type ReceiptRow struct {
 // the viewer and the grant under one stable read lease. A summary permission
 // cannot disclose individual receipts, even when the query matches.
 func ReadReceiptTimeline(reader *peerread.Reader, rows []peerread.Row, current func() (TimelineGrant, error), fleet v5.FleetStateView, inputs []Input, query SummaryQuery) (ReceiptTimeline, error) {
-	if current == nil || query.SeverityGaps || query != (SummaryQuery{}) && !query.valid() {
+	frame, err := readTimelinePage(reader, rows, current, fleet, inputs, query)
+	if err != nil {
 		return ReceiptTimeline{}, ErrUnavailable
+	}
+	return receiptTimeline(frame, query)
+}
+
+// ContextGrant permits comparison across the receipts in one exact timeline
+// query. Permission to read a timeline alone does not grant this view.
+type ContextGrant struct {
+	TimelineGrant `json:"-"`
+	AllowContext  bool `json:"-"`
+}
+
+// ReadReceiptContext returns one timeline and its matching windows from a
+// single authorized coverage page. Resolve both permissions under the same
+// viewer lease before and after the read. Keep expiry and disconnect checks
+// in force at delivery, including for a query with no matching receipts.
+func ReadReceiptContext(reader *peerread.Reader, rows []peerread.Row, current func() (ContextGrant, error), fleet v5.FleetStateView, inputs []Input, query SummaryQuery) (ReceiptTimeline, []v5.ReceiptWindow, error) {
+	if current == nil {
+		return ReceiptTimeline{}, nil, ErrUnavailable
+	}
+	frame, err := readTimelinePage(reader, rows, func() (TimelineGrant, error) {
+		g, err := current()
+		if err != nil || !g.AllowContext {
+			return TimelineGrant{}, ErrUnavailable
+		}
+		return g.TimelineGrant, nil
+	}, fleet, inputs, query)
+	if err != nil {
+		return ReceiptTimeline{}, nil, ErrUnavailable
+	}
+	return receiptContext(frame, query)
+}
+
+func readTimelinePage(reader *peerread.Reader, rows []peerread.Row, current func() (TimelineGrant, error), fleet v5.FleetStateView, inputs []Input, query SummaryQuery) (v5.CoverageTriage, error) {
+	if current == nil || query.SeverityGaps || query != (SummaryQuery{}) && !query.valid() {
+		return v5.CoverageTriage{}, ErrUnavailable
 	}
 	data, err := ReadCoverageTriage(reader, rows, func() (CoverageGrant, error) {
 		g, err := current()
@@ -53,16 +89,33 @@ func ReadReceiptTimeline(reader *peerread.Reader, rows []peerread.Row, current f
 		return g.CoverageGrant, nil
 	}, fleet, inputs)
 	if err != nil {
-		return ReceiptTimeline{}, ErrUnavailable
+		return v5.CoverageTriage{}, ErrUnavailable
 	}
 	frame, err := v5.DecodeCoverageTriage(data)
 	if err != nil {
-		return ReceiptTimeline{}, ErrUnavailable
+		return v5.CoverageTriage{}, ErrUnavailable
 	}
-	return receiptTimeline(frame, query)
+	return frame, nil
 }
 
 func receiptTimeline(frame v5.CoverageTriage, query SummaryQuery) (ReceiptTimeline, error) {
+	return projectTimeline(frame, query, nil)
+}
+
+func receiptContext(frame v5.CoverageTriage, query SummaryQuery) (ReceiptTimeline, []v5.ReceiptWindow, error) {
+	visible := make([]bool, len(frame.Events))
+	timeline, err := projectTimeline(frame, query, visible)
+	if err != nil {
+		return ReceiptTimeline{}, nil, ErrUnavailable
+	}
+	windows, err := frame.VisibleReceiptWindows(visible)
+	if err != nil {
+		return ReceiptTimeline{}, nil, ErrUnavailable
+	}
+	return timeline, windows, nil
+}
+
+func projectTimeline(frame v5.CoverageTriage, query SummaryQuery, visible []bool) (ReceiptTimeline, error) {
 	out := ReceiptTimeline{
 		At: frame.At, Until: frame.Until, Group: frame.Group, Peers: frame.Peers, Gaps: frame.Gaps,
 		Coverage: frame.Coverage, Query: query, Rows: make([]ReceiptRow, 0),
@@ -72,7 +125,7 @@ func receiptTimeline(frame v5.CoverageTriage, query SummaryQuery) (ReceiptTimeli
 	type group struct{ number, visible int }
 	var groups []group
 	indices := make(map[string]int)
-	for _, e := range frame.Events {
+	for n, e := range frame.Events {
 		i, exists := indices[e.Bucket]
 		if !exists {
 			i = len(groups)
@@ -89,6 +142,9 @@ func receiptTimeline(frame v5.CoverageTriage, query SummaryQuery) (ReceiptTimeli
 		at, err := time.Parse(time.RFC3339Nano, e.ReceivedAt)
 		if err != nil {
 			return ReceiptTimeline{}, ErrUnavailable
+		}
+		if visible != nil {
+			visible[n] = true
 		}
 		groups[i].visible++
 		out.Rows = append(out.Rows, ReceiptRow{

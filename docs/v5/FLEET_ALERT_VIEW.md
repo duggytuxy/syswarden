@@ -105,3 +105,21 @@ carries local positions and times without bucket or event fingerprints.
 Only compare positions inside one authorized selection. See the
 [window definitions](FLEET_RECEIPT_TIMELINE.md#compare-a-group-with-nearby-arrivals)
 and [viewer permissions](FLEET_CONSOLE.md#review-observations-in-context).
+
+## Compare a filtered timeline under one lease
+
+Use `ReadReceiptContext` when an authenticated reader needs both receipt
+times and group comparisons. Resolve the exact query and the context,
+timeline, grouping and coverage permissions together on both grant reads.
+The reader evaluates every peer and event before applying the filter.
+Even an excluded event can shorten the page lifetime. A change to the
+viewer lease invalidates both results. Check the lease again at delivery.
+
+`CoverageTriage.VisibleReceiptWindows` takes one decision per event in
+original page order. Only the trusted reader constructs this mask. A nil
+or mismatched mask fails. An all-false mask yields no windows. The first
+appearance of a group on the original page fixes its relative order even
+when that first event is hidden. Remove empty groups and compact the
+numbers before matching the timeline. Only visible receipts set the time
+bounds and contribute to counts. Coverage and collector gaps describe all
+peers on the authorized page. Never compare positions across queries.

@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -71,30 +72,42 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 // filter can change while rows are pending. A session loss cannot be
 // reassigned to the current address or the incoming row.
 func (v *alertReview) renderGaps() {
-	window := func(label string, rows *[alertReviewLimit]terminalAlert, first, n int) string {
+	window := func(label string, rows *[alertReviewLimit]terminalAlert, first, n int) (string, int, int) {
 		var total, matching alertSourceCounts
+		// Deduplicate across sources within this window only. Unknown
+		// addresses count as rows, never as a shared synthetic address.
+		seen := make(map[netip.Addr]struct{})
+		missing := 0
 		for i := range n {
 			item := rows[(first+i)%alertReviewLimit]
 			total.add(item.source)
-			if v.matches(item) {
-				matching.add(item.source)
+			if !v.matches(item) {
+				continue
+			}
+			matching.add(item.source)
+			if addr, err := netip.ParseAddr(item.ip); err == nil && addr.Zone() == "" {
+				seen[addr] = struct{}{}
+			} else {
+				missing++
 			}
 		}
 		return fmt.Sprintf("%-10s %20s %20s", label,
 			fmt.Sprintf("%d/%d", matching.kernel, total.kernel),
-			fmt.Sprintf("%d/%d", matching.waf, total.waf))
+			fmt.Sprintf("%d/%d", matching.waf, total.waf)), len(seen), missing
 	}
+	retained, retainedIPs, retainedMissing := window("Retained", &v.history, v.oldest, v.retained)
+	pending, pendingIPs, pendingMissing := window("Pending", &v.pending, v.first, v.count)
 	v.health.SetText(fmt.Sprintf("Rows and gaps by source | g/Esc Back | h Health\n"+
 		"Current filter matches / total rows in each window\n"+
-		"%-10s %20s %20s\n%s\n%s\n\n"+
+		"%-10s %20s %20s\n%s\n%s\n"+
+		"Unique IPs %d/%d | No IP rows %d/%d (retained/pending)\n"+
 		"Session losses across all filters\n"+
 		"%-10s %20s %20s\n%-10s %20d %20d\n%-10s %20d %20d\n\n"+
 		"Missed rows left the pending buffer before resume.\n"+
 		"Evicted rows aged out of the retained window.\n"+
 		"Counts include JSON errors. Upstream loss is unknown.",
 		"", "KERNEL", "WAF",
-		window("Retained", &v.history, v.oldest, v.retained),
-		window("Pending", &v.pending, v.first, v.count),
+		retained, pending, retainedIPs, pendingIPs, retainedMissing, pendingMissing,
 		"", "KERNEL", "WAF",
 		"Missed", v.missedBy.kernel, v.missedBy.waf,
 		"Evicted", v.evictedBy.kernel, v.evictedBy.waf))

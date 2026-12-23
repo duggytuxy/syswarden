@@ -167,6 +167,25 @@ func (p *triagePage) stepDetail(next bool) {
 	}
 }
 
+// Skip other groups without changing the global timeline. Preserve page
+// order on ties and stay at the edge instead of selecting another group.
+func (p *triagePage) stepWithinContext(older bool) {
+	i := p.timelineFocus()
+	if i < 0 {
+		return
+	}
+	step := -1
+	if older {
+		step = 1
+	}
+	for j := i + step; j >= 0 && j < len(p.ordered); j += step {
+		if next := p.ordered[j]; next.group == p.group {
+			p.event = next.event
+			return
+		}
+	}
+}
+
 // receiptContextLines only compares receipts left in the visible selection.
 // The full-page peer coverage in the header is independent of these counts.
 func (p *triagePage) receiptContextLines(lines []string) []string {
@@ -189,7 +208,7 @@ func (p *triagePage) receiptContextLines(lines []string) []string {
 			}
 		}
 	}
-	keys := "c/Esc Back  x Reset filters"
+	keys := "Up/Down Newer/older in group  c/Esc Back  x Reset filters"
 	if p.timeline {
 		keys = "b Previous  n Next  " + keys
 	}
@@ -197,6 +216,7 @@ func (p *triagePage) receiptContextLines(lines []string) []string {
 		fmt.Sprintf("Observation and context | Group %d | Event %d", p.group+1, p.event+1),
 		fmt.Sprintf("Layer %s | Severity %s | Receipt %s", e.Layer, e.Severity, e.Receipt),
 		fmt.Sprintf("Visible group | Receipts %d | Stale %d", len(g.events), g.stale),
+		"Selected receipt (UTC) "+e.ReceivedAt,
 		g.receiptRange(),
 		fmt.Sprintf("Other visible groups | Inside %d | Tied at either endpoint %d", inside, tied),
 		"Equal times cannot establish order. Overlap cannot establish a shared cause.",

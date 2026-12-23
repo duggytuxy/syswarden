@@ -259,6 +259,8 @@ def main(argv=None):
     for option in ("reviewed-head", "baseline-go-version", "rollback", "builds", "builds-sha256",
                    "rebuilds", "rebuilds-sha256"):
         parser.add_argument("--" + option, action="append", default=[])
+    parser.add_argument("--static-apk", action="append_const", const=True, default=[],
+                        help="require two static Alpine exports instead of the default PIE pair")
     inputs = {k: v for k, v in vars(parser.parse_args(argv)).items() if v}
     try:
         if any(len(values) != 1 for values in inputs.values()):
@@ -269,9 +271,10 @@ def main(argv=None):
         digest = args.pop("builds_sha256", None)
         rebuilds = args.pop("rebuilds", None)
         second_digest = args.pop("rebuilds_sha256", None)
+        static_apk = args.pop("static_apk", False)
         if ((builds is None) != (digest is None) or builds == ""
                 or (rebuilds is None) != (second_digest is None) or rebuilds == ""
-                or rebuilds is not None and builds is None):
+                or rebuilds is not None and builds is None or static_apk and rebuilds is None):
             raise ValueError("incomplete build review")
         optional = args.keys() & {"reviewed_head", "baseline_go_version", "rollback"}
         if not optional:
@@ -289,6 +292,7 @@ def main(argv=None):
                 import v5_build_review
             result = v5_build_review.compare(
                 args["repository"], result, Path(builds), digest,
+                static_apk=static_apk,
                 rebuilds=Path(rebuilds) if rebuilds is not None else None, rebuilds_sha256=second_digest,
             )
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):

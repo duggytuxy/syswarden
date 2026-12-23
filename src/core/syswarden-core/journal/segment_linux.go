@@ -75,6 +75,7 @@ type Segment struct {
 	receipt          Receipt
 	appends          AppendAccounting
 	rotationAnchor   *contracts.JournalCheckpointAnchor
+	published        *publicationBinding
 	stamp            unix.Stat_t
 	prefixSHA256     [sha256.Size]byte
 	sealed, poisoned bool
@@ -469,6 +470,16 @@ func (s *Segment) snapshot() (Snapshot, error) {
 	if err != nil || len(scan.Records) != s.receipt.Frames {
 		s.poisoned = true
 		return Snapshot{}, errors.Join(ErrChanged, err)
+	}
+	if p := s.published; p != nil {
+		if sha256.Sum256(data) != p.digest {
+			s.poisoned = true
+			return Snapshot{}, ErrChanged
+		}
+		if err = s.checkCheckpoint(p.bundle, p.stamp); err != nil {
+			s.poisoned = true
+			return Snapshot{}, err
+		}
 	}
 	return Snapshot{Receipt: s.receipt, Data: data}, nil
 }

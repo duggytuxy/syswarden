@@ -278,6 +278,9 @@ func (c *custodySession) commitLocked(a *AnchorStore, s *Segment, context contra
 	if err == nil {
 		err = a.appendAnchor(intent.After)
 	}
+	if err == nil {
+		err = s.recheckBoundPublication()
+	}
 	if err != nil {
 		return contracts.JournalCheckpointAnchor{}, errors.Join(ErrCommitUncertain, err)
 	}

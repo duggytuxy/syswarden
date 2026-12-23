@@ -39,11 +39,11 @@ def _entries(family):
     return entries
 
 
-def _containers(case, entries_for=_entries):
+def _containers(case, entries_for=_entries, *, coordinate_entries=None):
     for coordinate in case.coordinates:
         name = coordinate.package_name
         version = coordinate.version
-        entries = entries_for(coordinate.family)
+        entries = coordinate_entries(coordinate) if coordinate_entries else entries_for(coordinate.family)
         if coordinate.family == "deb":
             signed = unsigned = tar.deb(entries, name, version)
         elif coordinate.family == "rpm":

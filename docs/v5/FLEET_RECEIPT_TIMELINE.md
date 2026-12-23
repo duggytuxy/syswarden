@@ -80,7 +80,7 @@ cross-page lookup authority.
 ## Reproduce the component checks
 
 ```sh
-GOMAXPROCS=1 go test -mod=readonly -p=1 -count=1 -run '^Test(TriageTimeline|TimelineContext|PinnedContext|ReceiptWindow|ObservationContext)' \
+GOMAXPROCS=1 go test -mod=readonly -p=1 -count=1 -run '^Test(TriageTimeline|TimelineContext|PinnedContext|ReceiptWindow|VisibleReceiptWindow|ReadReceiptContext|ObservationContext|RepeatedGroup)' \
   ./src/core/syswarden-core/contracts/v5 \
   ./src/core/syswarden-core/internal/fleetconsole \
   ./src/core/syswarden-core/alertview \
@@ -154,3 +154,17 @@ visible receipts. Press `c` or Esc to return to detail.
 
 Windows may overlap and their counts cannot be added to measure a fleet.
 Equal times provide no order and overlap does not establish a shared cause.
+
+## Follow one group in context
+
+For the example above, start at the newest receipt in group 1 and open
+context. Down or `j` moves directly to its stale receipt at 23:59:02 UTC,
+skipping the other two groups. Up or `k` returns to the newer one. The
+selected time includes fractional seconds when present. Equal times keep
+page order. Movement stops at the first and last visible receipts.
+
+The context view orders each group by receipt time even if its event
+numbers run in the opposite direction. Expanded event detail keeps page
+order. Use `b` and `n` from timeline context to move across groups.
+A filter that hides the selected receipt disables movement in context
+until you restore a visible selection. Expiry clears the whole view.

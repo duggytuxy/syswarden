@@ -45,6 +45,7 @@ func reviewRef(name string) v5.RateReference {
 }
 
 type reviewCase struct {
+	duringPeerRead        func()
 	now                   time.Time
 	reader                *peerread.Reader
 	rows                  []peerread.Row
@@ -87,7 +88,12 @@ func (c *reviewCase) enroll(t *testing.T, otherConsumers ...v5.NodeIdentity) {
 	for _, member := range members {
 		a.Peers = append(a.Peers, peerread.Peer{Member: v5.NodeStateInventoryMember{Identity: member.Identity}})
 	}
-	c.reader, err = peerread.New(func() (peerread.Authorization, error) { return a, nil }, func() time.Time { return c.now },
+	c.reader, err = peerread.New(func() (peerread.Authorization, error) { return a, nil }, func() time.Time {
+		if c.duringPeerRead != nil {
+			c.duringPeerRead()
+		}
+		return c.now
+	},
 		func(context.Context, v5.NodeIdentity) (peerread.Report, error) {
 			t.Error("unexpected remote read")
 			return peerread.Report{}, peerread.ErrDisconnected

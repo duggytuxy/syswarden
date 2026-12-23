@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-R//I+FcHXGV/t5hgp9jOTlY+YmVv4Zk4p2TSTb6K/yc='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-g+sR/v2efCBjhcIQXquEjtR/mcCVnsAsYJWbp8XqaWE='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Inventory}}Asset inventory{{else if .Alerts}}Alert receipts{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -124,6 +124,21 @@ tr:hover { background: var(--tint) }
 .impact.critical { box-shadow: inset 0 0 0 1px currentColor }
 .impact.unknown { color: var(--muted); background: var(--canvas) }
 .detail { display: block; font-size: .85em; color: var(--muted) }
+.history details { border-top: 1px solid var(--line); font-variant-numeric: tabular-nums }
+.history summary { padding: .95rem 1.25rem; cursor: pointer; color: var(--blue); font-weight: 600 }
+.history summary:hover,.history details[open] summary { background: var(--tint) }
+.history summary:focus-visible { outline: 3px solid var(--blue); outline-offset: -3px }
+.history summary span { display: inline-block; font-weight: 400; color: var(--muted); margin-left: .5rem }
+.history ol { margin: 0; padding: 0 1.25rem .4rem; list-style: none }
+.history li { display: grid; grid-template-columns: minmax(5rem,1fr) 3fr minmax(5rem,1fr); align-items: center; gap: .45rem; padding: .85rem 0 }
+.history li + li { border-top: 1px solid var(--line) }
+.history time { word-break: break-word; font-size: .92rem }
+.history .quality { justify-self: start }
+@media (max-width: 48rem) {
+  .history summary span { display: block; margin: .2rem 0 0 1rem }
+  .history li { grid-template-columns: 1fr auto }
+  .history time { grid-column: 1 / -1; grid-row: 2 }
+}
 .windows time { display: block; font-size: .85rem; color: var(--muted) }
 .windows th,.windows td { padding-inline: .85rem }
 .windows .quality { display: inline-block; font-variant-numeric: tabular-nums }
@@ -381,6 +396,16 @@ tr:hover { background: var(--tint) }
 </tr>{{end}}</tbody></table>
 {{else}}<p>No receipts on this page.</p>{{end}}
 </section>
+{{if .History}}<section class="records history" aria-labelledby="history-title">
+<h2 id="history-title">Receipts in repeated groups</h2>
+<p class="hint">Expand a group to review its receipts, newest first. Times are UTC. Event numbers match the Alerts tab.</p>
+{{range .History}}<details>
+<summary>Group #{{.Group}} · {{.Layer}} · {{.Severity}}<span>{{.Count}} receipts · {{.Stale}} stale</span></summary>
+<ol role="list">{{range .Rows}}
+<li><strong>Event {{.Event}}</strong><time>{{.ReceivedAt}}</time><span class="quality {{.Receipt}}">{{.Receipt}}</span></li>
+{{end}}</ol>
+</details>{{end}}
+</section>{{end}}
 {{end}}
 <section class="sheet" aria-labelledby="bounds-title">
 <h2 id="bounds-title">How to read these counts</h2>

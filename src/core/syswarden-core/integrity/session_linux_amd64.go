@@ -140,6 +140,14 @@ func (st *sessionState) observe(ctx context.Context, root *os.File) ([]File, err
 	return files, nil
 }
 
+// Scope paths and public key are the two slices borrowed from the current
+// authority. During capture a caller callback could reuse either buffer.
+// The session holds independent copies from the original enrollment.
+func (st *sessionState) sameAuthorityInputs(current Authority) bool {
+	return bytes.Equal(current.PublicKey, st.authority.PublicKey) &&
+		slices.Equal(current.Scope.Paths, st.authority.Scope.Paths)
+}
+
 // Propose captures an exact private review document without changing trust.
 // A second proposal invalidates the first. Starting again requires a new
 // observation and challenge. Resolve current authority before each proposal.
@@ -213,6 +221,9 @@ func (s Session) Propose(ctx context.Context, root *os.File, current Authority) 
 	if decision.Before(start) || !decision.Before(end) || !decision.Before(deadline) {
 		return nil, st.refuse("baseline_expired", ErrExpired)
 	}
+	if !st.sameAuthorityInputs(current) {
+		return nil, st.refuse("baseline_rejected", ErrApproval)
+	}
 	if err = st.recordAt(decision, "baseline_proposed", sha256.Sum256(doc)); err != nil {
 		return nil, err
 	}
@@ -269,6 +280,9 @@ func (s Session) Approve(ctx context.Context, root *os.File, document, signature
 	decision := st.now()
 	if decision.Before(from) || !decision.Before(until) || !decision.Before(st.deadline) {
 		return Head{}, st.refuse("baseline_expired", ErrExpired)
+	}
+	if !st.sameAuthorityInputs(current) || !bytes.Equal(document, st.pending) || !bytes.Equal(signature, sig) {
+		return Head{}, st.refuse("baseline_rejected", ErrApproval)
 	}
 	if err = st.recordAt(decision, "baseline_approved", recordDigest(st.pending, sig)); err != nil {
 		return Head{}, err

@@ -155,6 +155,10 @@ func (v *TriageView) Key(key string, now time.Time) {
 		switch key {
 		case "esc", "c":
 			p.mode = showEvents
+		case "up", "k", "down", "j":
+			if p.group >= 0 {
+				p.stepWithinContext(key == "down" || key == "j")
+			}
 		case "b", "n":
 			if p.timeline && p.group >= 0 {
 				p.stepDetail(key == "n")

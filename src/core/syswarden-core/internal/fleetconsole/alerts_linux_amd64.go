@@ -48,7 +48,13 @@ func (a AlertAccess) authorize(now time.Time) (string, bool) {
 	return a.Session.readRole(now, g.Principal, g.SessionSHA256, g.Role, g.AllowPasswordTOTP, g.RequireDeviceBound)
 }
 
+type receiptHistory struct {
+	v5.ReceiptWindow
+	Rows []alertReceipt
+}
+
 type alertContext struct {
+	History                         []receiptHistory
 	Windows                         []v5.ReceiptWindow
 	Repeated, WithOverlap, WithTies int
 }
@@ -134,6 +140,23 @@ func RenderAlerts(data []byte, current func() (AlertAccess, time.Time, error)) (
 			}
 			if w.Tied > 0 {
 				context.WithTies++
+			}
+		}
+		if context.Repeated > 0 {
+			// Index repeated groups once. Rows already carry the authorized
+			// order, including the original page order for equal timestamps.
+			index := make(map[int]int, context.Repeated)
+			for _, w := range windows {
+				if w.Count > 1 {
+					index[w.Group] = len(context.History)
+					context.History = append(context.History, receiptHistory{ReceiptWindow: w, Rows: make([]alertReceipt, 0, w.Count)})
+				}
+			}
+			for _, row := range view.Alerts.Rows {
+				if i, ok := index[row.Group]; ok {
+					history := &context.History[i]
+					history.Rows = append(history.Rows, row)
+				}
 			}
 		}
 		view.Alerts.Context = context

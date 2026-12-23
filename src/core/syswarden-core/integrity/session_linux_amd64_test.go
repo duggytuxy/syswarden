@@ -83,9 +83,9 @@ func (f *approvalFixture) observations(t *testing.T, want ...string) []contracts
 		}
 	}
 	events := make([]contracts.Event, len(want))
-	for i, r := range scan.Records {
-		e, err := contracts.DecodeEvent(r.Payload)
-		if err != nil || e.ObservationCode.Value != want[i] || e.Context.Attribution.State != contracts.Unavailable {
+	for i, expected := range want {
+		e, err := contracts.DecodeEvent(scan.Records[i].Payload)
+		if err != nil || e.ObservationCode.Value != expected || e.Context.Attribution.State != contracts.Unavailable {
 			t.Fatalf("unexpected observation at %d: %s %v", i, e.ObservationCode.Value, err)
 		}
 		events[i] = e

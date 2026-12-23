@@ -13,7 +13,7 @@ const maxFeedNetworks = 250000
 // Require one LF-terminated, numerically ordered sequence per family. Check
 // the total count before parsing any lines. Size, digest, family order and
 // nonempty parts have already been checked by the signed packet reader.
-func validFeedNetworks(parts []v5.FeedPart, data [][]byte, remaining int) bool {
+func validFeedNetworks(parts []v5.FeedPart, data [][]byte, remaining int, protected []netip.Prefix) bool {
 	if len(data) == 0 || len(parts) != len(data) {
 		return false
 	}
@@ -48,6 +48,17 @@ func validFeedNetworks(parts []v5.FeedPart, data [][]byte, remaining int) bool {
 			}
 			if err != nil || (previous.IsValid() && (!previous.Addr().Less(network.Addr()) || previous.Overlaps(network))) {
 				return false
+			}
+			// Both lists are disjoint and ordered across IPv4 then IPv6.
+			// Advance past exclusions only after proving no intersection.
+			for len(protected) != 0 {
+				if network.Overlaps(protected[0]) {
+					return false
+				}
+				if !protected[0].Addr().Less(network.Addr()) {
+					break
+				}
+				protected = protected[1:]
 			}
 			previous, body = network, rest
 		}

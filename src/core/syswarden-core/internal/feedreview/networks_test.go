@@ -55,10 +55,10 @@ func TestFeedNetworkBudget(t *testing.T) {
 	c := newReview(t)
 	// Combined count crosses the packet budget even though neither part does.
 	c.packet.Parts[0] = []byte("8.8.8.0/25\n8.8.8.128/25\n11.1.1.1\n")
-	if validFeedNetworks(c.manifest.Parts, c.packet.Parts, 4) {
+	if validFeedNetworks(c.manifest.Parts, c.packet.Parts, 4, nil) {
 		t.Fatal("excessive network count accepted")
 	}
-	if !validFeedNetworks(c.manifest.Parts, c.packet.Parts, 5) {
+	if !validFeedNetworks(c.manifest.Parts, c.packet.Parts, 5, nil) {
 		t.Fatal("disjoint adjacent prefixes or numeric address order rejected")
 	}
 }

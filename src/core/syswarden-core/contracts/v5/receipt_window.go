@@ -19,6 +19,21 @@ type ReceiptWindow struct {
 // or event reference. The caller must authorize the entire page, including
 // grouping, exact times and context. Receipt order cannot establish causation.
 func (t CoverageTriage) ReceiptWindows() ([]ReceiptWindow, error) {
+	return t.receiptWindows(nil)
+}
+
+// VisibleReceiptWindows compares only receipts selected by a trusted
+// reader after authorization of the complete page. The mask is indexed
+// by the original event order. A missing or partial selection must not
+// fall back to a full-page disclosure.
+func (t CoverageTriage) VisibleReceiptWindows(visible []bool) ([]ReceiptWindow, error) {
+	if visible == nil || len(visible) != len(t.Events) {
+		return nil, ErrInvalidTriage
+	}
+	return t.receiptWindows(visible)
+}
+
+func (t CoverageTriage) receiptWindows(visible []bool) ([]ReceiptWindow, error) {
 	if _, err := EncodeCoverageTriage(t); err != nil {
 		return nil, err
 	}
@@ -29,7 +44,7 @@ func (t CoverageTriage) ReceiptWindows() ([]ReceiptWindow, error) {
 	var windows []ReceiptWindow
 	indices := make(map[string]int)
 	arrivals := make([]arrival, 0, len(t.Events))
-	for _, e := range t.Events {
+	for n, e := range t.Events {
 		at, err := time.Parse(time.RFC3339Nano, e.ReceivedAt)
 		if err != nil {
 			return nil, ErrInvalidTriage
@@ -38,9 +53,17 @@ func (t CoverageTriage) ReceiptWindows() ([]ReceiptWindow, error) {
 		if !ok {
 			i = len(windows)
 			indices[e.Bucket] = i
-			windows = append(windows, ReceiptWindow{Group: i + 1, Layer: e.Layer, Severity: e.Severity, First: at, Last: at})
+			windows = append(windows, ReceiptWindow{Layer: e.Layer, Severity: e.Severity})
+		}
+		// Reserve the group's authorized position even when its first
+		// receipt is excluded. No hidden time contributes to a boundary.
+		if visible != nil && !visible[n] {
+			continue
 		}
 		w := &windows[i]
+		if w.Count == 0 {
+			w.First, w.Last = at, at
+		}
 		w.Count++
 		if e.Receipt == Stale {
 			w.Stale++
@@ -68,6 +91,9 @@ func (t CoverageTriage) ReceiptWindows() ([]ReceiptWindow, error) {
 	}
 	for i := range windows {
 		w := &windows[i]
+		if w.Count == 0 {
+			continue
+		}
 		first, last := bounds[w.First], bounds[w.Last]
 		w.Tied = first.end - first.start
 		if w.First != w.Last {
@@ -82,6 +108,10 @@ func (t CoverageTriage) ReceiptWindows() ([]ReceiptWindow, error) {
 		} else {
 			w.Between--
 		}
+	}
+	windows = slices.DeleteFunc(windows, func(w ReceiptWindow) bool { return w.Count == 0 })
+	for i := range windows {
+		windows[i].Group = i + 1
 	}
 	return windows, nil
 }
