@@ -1,6 +1,7 @@
 package network
 
 import (
+	"strings"
 	"syswarden-cli/pkg/system"
 	"testing"
 )
@@ -67,7 +68,7 @@ func TestStandardExcludesRetiredSourcesRegardlessOfLegacySelection(t *testing.T)
 			t.Fatal("matching Data-Shield quorum rejected", err)
 		}
 		for _, retired := range retiredOSINTFixtureSources() {
-			origins := append(append([]string(nil), system.ThreatIntelMirrors(choice)[:2]...), retired)
+			origins := append(append([]string(nil), independentStandardPair(choice)...), retired)
 			evidence.status.SourceOrigin, evidence.sourceIdentity = offlineQualificationSources(origins)
 			for _, quality := range []string{feedEvidenceOriginQuorum, feedEvidenceAuthenticatedUnion} {
 				evidence.status.EvidenceQuality = quality
@@ -93,5 +94,83 @@ func TestRetiredSupplementEntryPointCannotPublish(t *testing.T) {
 		if after[name] != value {
 			t.Fatal("retired entry point changed existing bytes or metadata", name)
 		}
+	}
+}
+
+const withdrawnStandardFixture = "https://bitbucket.org/duggytuxy/data-shield-ipv4-blocklist/raw/HEAD/prod_data-shield_ipv4_blocklist.txt"
+
+func TestStandardMirrorWithdrawal(t *testing.T) {
+	const retired = withdrawnStandardFixture
+	mirrors := system.ThreatIntelMirrors("1")
+	hosts := []string{"raw.githubusercontent.com", "cdn.jsdelivr.net", "gitlab.com", "codeberg.org"}
+	if len(mirrors) != len(hosts) {
+		t.Fatal("unexpected standard source count")
+	}
+	for i, mirror := range mirrors {
+		if !strings.HasPrefix(mirror, "https://"+hosts[i]+"/") {
+			t.Fatal("unexpected endpoint", i)
+		}
+	}
+	content := []byte("1.1.1.1/32\n")
+	evidence := dataShieldOfflineQualificationStatus("syswarden_threatintel.ipv4", content, "1")
+	for _, tc := range []struct {
+		sources []string
+		accept  bool
+	}{
+		{[]string{mirrors[0], mirrors[1]}, false},
+		{[]string{mirrors[0], retired}, false},
+		{[]string{mirrors[0], mirrors[1], retired}, false},
+		{[]string{mirrors[0], mirrors[2], retired}, true},
+		{[]string{mirrors[0], mirrors[2], retired + "?changed"}, false},
+		{[]string{mirrors[2], mirrors[3]}, true},
+		{mirrors, true},
+	} {
+		evidence.status.SourceOrigin, evidence.sourceIdentity = offlineQualificationSources(tc.sources)
+		if (validateManagedThreatIntelEvidence(evidence, "1", 4, false) == nil) != tc.accept {
+			t.Fatal("unexpected quorum for", tc.sources)
+		}
+	}
+}
+
+func TestWithdrawnStandardContributorCanBeReplaced(t *testing.T) {
+	base := t.TempDir()
+	target := feedFileTarget{directory: base, name: "syswarden_threatintel.ipv4"}
+	selection := combinedSelection4()
+	all := combinedIPv4Range(1, 100)
+	refresh := func(standard string) error {
+		client := customClient(t, combinedResponses(standard, all, ""), "")
+		return refreshCustomFeeds(t.Context(), client, selection, base)
+	}
+	if err := refresh(all); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := readFeedProvenance(target, ".ipv4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrors := system.ThreatIntelMirrors("1")
+	for _, old := range []string{withdrawnStandardFixture + "?changed", withdrawnStandardFixture} {
+		previous.SourceURL, previous.SourceIdentity = offlineQualificationSources([]string{mirrors[0], old})
+		previous.CombinedIPv4.Standard.SourceURL = previous.SourceURL
+		previous.CombinedIPv4.Standard.SourceIdentity = previous.SourceIdentity
+		err = publishFeedProvenance(target, ".ipv4", previous)
+		if (err == nil) != (old == withdrawnStandardFixture) {
+			t.Fatal("incorrect historical source binding", err)
+		}
+	}
+	read := testCustomReader(t, base)
+	_, prior, err := read(target.name)
+	if err != nil || selection.validateEvidence(prior, 4) == nil {
+		t.Fatal("historical record must be readable without qualifying for use", err)
+	}
+	if err := refresh(combinedIPv4Range(1, 16)); err == nil || !strings.Contains(err.Error(), "collapsed") {
+		t.Fatal("lost the Standard replacement limit", err)
+	}
+	if err := refresh(all); err != nil {
+		t.Fatal(err)
+	}
+	_, current, err := read(target.name)
+	if err != nil || strings.Contains(current.status.SourceOrigin, "bitbucket") || selection.validateEvidence(current, 4) != nil {
+		t.Fatal("replacement did not establish current evidence", err)
 	}
 }

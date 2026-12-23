@@ -336,3 +336,43 @@ func TestTimelinePagingUsesVisibleReceipts(t *testing.T) {
 		t.Fatal("expired page retained")
 	}
 }
+
+func TestTimelineDetailWalkFollowsFilteredReceipts(t *testing.T) {
+	f := keyboardTriage()
+	now := time.Unix(f.At, 0)
+	var v TriageView
+	loadKeyboardTriage(t, &v, f, now)
+	expect := func(n int, keys ...string) {
+		t.Helper()
+		for _, k := range keys {
+			v.Key(k, now)
+		}
+		if v.Selected(now) != f.Events[n].EventRef || !v.page.expanded || !v.page.timeline {
+			t.Fatal("lost receipt", n, keys)
+		}
+	}
+	expect(0, "t", "i", "home", "enter", "b")
+	expect(2, "n")
+	expect(5, "n", "n")
+	checkCoverageLayout(t, &v, now, "Timeline receipt 3 of 3", "b Previous", "n Next")
+	expect(2, "b")
+	expect(0, "up")
+	expect(2, "down")
+	expect(2, "g", "n", "esc")
+	v.Key("7", now)
+	v.Key("n", now)
+	if v.Selected(now) != "" {
+		t.Fatal("replaced hidden receipt")
+	}
+	expect(2, "x")
+	expect(5, "n")
+	v.Key("esc", now)
+	if v.page.expanded || !v.page.timeline || v.Selected(now) != f.Events[5].EventRef {
+		t.Fatal("return lost focus")
+	}
+	v.Key("enter", now)
+	v.Key("n", time.Unix(f.Until, 0))
+	if v.page.frame.Revision != 0 {
+		t.Fatal("kept expired receipt")
+	}
+}

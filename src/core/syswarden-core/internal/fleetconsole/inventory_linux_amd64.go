@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	InventoryScreen   = "inventory-screen"
-	InventoryCSV      = "inventory-csv"
-	InventoryPrint    = "inventory-print"
-	maxInventoryBytes = 8 << 20
+	InventoryPageScreen = "inventory-page"
+	InventoryScreen     = "inventory-screen"
+	InventoryCSV        = "inventory-csv"
+	InventoryPrint      = "inventory-print"
+	maxInventoryBytes   = 8 << 20
 )
 
 var ErrInventory = errors.New("fleet inventory unavailable")
@@ -24,7 +25,7 @@ var ErrInventory = errors.New("fleet inventory unavailable")
 // File production and delivery require separate checks outside this reader.
 type InventoryGrant struct {
 	Principal                                                 Principal         `json:"-"`
-	SessionSHA256, InventorySHA256                            [sha256.Size]byte `json:"-"`
+	SessionSHA256, InventorySHA256, QuerySHA256               [sha256.Size]byte `json:"-"`
 	Role, Format                                              string            `json:"-"`
 	Policy, Scope, Selection                                  v5.RateReference  `json:"-"`
 	ValidFrom, ValidUntil                                     time.Time         `json:"-"`
@@ -56,12 +57,15 @@ func (a InventoryAccess) authorize(data v5.AssetInventory, format string, now ti
 	}
 	// Even a read-only principal must step up to a user-verified
 	// phishing-resistant credential before a sensitive export.
-	if format != InventoryScreen && (!a.Session.PhishingResistant || !a.Session.UserVerified ||
+	if format != InventoryScreen && format != InventoryPageScreen && (!a.Session.PhishingResistant || !a.Session.UserVerified ||
 		now.Sub(a.Session.AuthenticatedAt) >= 5*time.Minute) {
 		return "", false
 	}
+	if (format == InventoryPageScreen) != (g.QuerySHA256 != [sha256.Size]byte{}) {
+		return "", false
+	}
 	switch format {
-	case InventoryScreen:
+	case InventoryScreen, InventoryPageScreen:
 	case InventoryCSV:
 		if !g.ExportCSV {
 			return "", false
@@ -80,6 +84,19 @@ func (a InventoryAccess) authorize(data v5.AssetInventory, format string, now ti
 // immutable selection. Resolve session and policy independently before and
 // after formatting. Do not retain, publish or serve the bytes on revocation.
 func RenderInventory(data v5.AssetInventory, format string, current func() (InventoryAccess, time.Time, error)) ([]byte, error) {
+	if format == InventoryPageScreen {
+		return nil, ErrInventory
+	}
+	return renderAssets(data, format, v5.AssetQuery{}, current)
+}
+
+// RenderInventoryPage renders only the authorized range, without embedding
+// other rows or turning a browsing decision into an export credential.
+func RenderInventoryPage(data v5.AssetInventory, query v5.AssetQuery, current func() (InventoryAccess, time.Time, error)) ([]byte, error) {
+	return renderAssets(data, InventoryPageScreen, query, current)
+}
+
+func renderAssets(data v5.AssetInventory, format string, query v5.AssetQuery, current func() (InventoryAccess, time.Time, error)) ([]byte, error) {
 	if current == nil {
 		return nil, ErrInventory
 	}
@@ -92,8 +109,19 @@ func RenderInventory(data v5.AssetInventory, format string, current func() (Inve
 	if !ok {
 		return nil, ErrInventory
 	}
+	assets := &assetPanel{Print: format == InventoryPrint}
+	if format == InventoryPageScreen {
+		page, err := data.Page(query, first.Grant.QuerySHA256)
+		if err != nil {
+			return nil, ErrInventory
+		}
+		assets.Rows = page.Rows
+		assets.Page = &page
+	} else {
+		assets.Rows = data.Rows()
+	}
 	panel := panelData{Group: groupName(data.Group()), Role: role, MeasuredAt: data.AssessedAt().UTC().Format(time.RFC3339Nano),
-		ReadAt: at.Format(time.RFC3339Nano), Inventory: &assetPanel{Rows: data.Rows(), Print: format == InventoryPrint}}
+		ReadAt: at.Format(time.RFC3339Nano), Inventory: assets}
 	if panel.Group == "" {
 		return nil, ErrInventory
 	}
@@ -120,6 +148,7 @@ func RenderInventory(data v5.AssetInventory, format string, current func() (Inve
 type assetPanel struct {
 	Rows  []v5.AssetRow
 	Print bool
+	Page  *v5.AssetPage
 }
 
 // Use only controlled labels and prefixed asset numbers. Never accept

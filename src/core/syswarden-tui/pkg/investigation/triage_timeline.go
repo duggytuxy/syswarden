@@ -149,3 +149,20 @@ func (p *triagePage) moveStale(forward bool) {
 		}
 	}
 }
+
+// Step between adjacent visible receipts while preserving the expanded
+// view. Up and Down continue to move within the current group.
+func (p *triagePage) stepDetail(next bool) {
+	i := p.timelineFocus()
+	if i < 0 {
+		return
+	}
+	if next {
+		i++
+	} else {
+		i--
+	}
+	if i >= 0 && i < len(p.ordered) {
+		p.group, p.event = p.ordered[i].group, p.ordered[i].event
+	}
+}

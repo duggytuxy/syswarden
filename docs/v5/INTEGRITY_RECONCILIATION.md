@@ -45,6 +45,24 @@ All modes reject a first scan earlier than the approved proposal.
    A partial append may have persisted earlier signals. Never infer coverage
    or retry a write from an uncertain position.
 
+### Interrupted journal handoff
+
+The monitor verifies the [active writer](JOURNAL_STORAGE.md#check-the-live-writer)
+when it opens and after draining hints, before an idle return or a new
+comparison. This check can read up to one segment of acknowledged data per
+poll. Include that cost in the polling budget. Each event append also checks
+the expected position and the stored bytes.
+
+If another producer advances the writer during a drain or a comparison,
+the monitor stops with `ErrAudit`. Every copy loses access to the cursor,
+next deadline and private file rows for that call. Closing or freezing the
+writer also invalidates an idle poll. A stopped monitor cannot account for
+further notifications. Record the interruption independently, close the
+monitor and reestablish the protected position before restarting.
+The [handoff tests](../../src/core/syswarden-core/integrity/writer_linux_amd64_test.go)
+reject a restart at the old cursor. From the independently known new
+position, the first scan records `fim_stale` before reporting file drift.
+
 ### Coverage budget
 
 The first poll always scans and reports a stale checkpoint. Restarts do not

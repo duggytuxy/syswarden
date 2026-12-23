@@ -29,7 +29,7 @@ func (c *customFeedCandidate) prepare(directory *os.Root) error {
 	policy := standardPublication()
 	policy.verified = true
 	policy.sameAuthority = func(previous feedProvenance) bool {
-		return validateDataShieldSnapshotSource(previous, mirrors) == nil
+		return validateDataShieldSnapshotSource(previous, mirrors, dataShieldHistory) == nil
 	}
 	standard, visible, exists, err := prepareCanonicalFeedPublicationInDirectory(directory, c.target, c.standard.feed, standardValidation(), policy)
 	if err != nil {
@@ -41,7 +41,7 @@ func (c *customFeedCandidate) prepare(directory *os.Root) error {
 	}
 	quorum.EvidenceQuality = feedEvidenceOriginQuorum
 	quorum.RetrievedAt = c.standard.retrievedAt
-	if err := validateDataShieldSnapshotSource(quorum, mirrors); err != nil {
+	if err := validateDataShieldSnapshotSource(quorum, mirrors, dataShieldConsumption); err != nil {
 		return err
 	}
 	if c.source.url == "" {
@@ -125,7 +125,7 @@ func validateCombinedProvenance(parent feedProvenance, target feedFileTarget) er
 		pair.Standard.AcceptedCount < standardValidation().minimumEntries {
 		return errors.New("combined IPv4 authority or time differs from its sources")
 	}
-	if err := validateDataShieldSnapshotSource(pair.Standard, system.ThreatIntelMirrors(config.ThreatListStandard)); err != nil {
+	if err := validateDataShieldSnapshotSource(pair.Standard, system.ThreatIntelMirrors(config.ThreatListStandard), dataShieldHistory); err != nil {
 		return err
 	}
 	if pair.Custom.AuthoritySHA256 == "" || (pair.Custom.EvidenceQuality != feedEvidencePinnedDigest && pair.Custom.EvidenceQuality != feedEvidenceSidecar) {
@@ -140,7 +140,7 @@ func validateCombinedSelection(e offlineQualificationFeedEvidence, source custom
 		e.sourceIdentity != pair.Standard.SourceIdentity || e.status.SourceOrigin != pair.Standard.SourceURL {
 		return errors.New("the selected Standard and Custom IPv4 sources have no matching combined commit")
 	}
-	if err := validateDataShieldSnapshotSource(pair.Standard, system.ThreatIntelMirrors(config.ThreatListStandard)); err != nil {
+	if err := validateDataShieldSnapshotSource(pair.Standard, system.ThreatIntelMirrors(config.ThreatListStandard), dataShieldConsumption); err != nil {
 		return err
 	}
 	custom, err := publicFeedProvenanceStatus(pair.Custom)

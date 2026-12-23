@@ -19,6 +19,9 @@ def required_tests() -> set[str]:
     cases.add(f"{ROOT_TEST}/fleet-registry")
     for case in ("read", "overwrite", "append", "truncate", "unlink", "rename", "hardlink", "chmod", "chown", "create", "symlink", "replace-directory", "verified-read-after-attacks"):
         cases.add(f"{ROOT_TEST}/fleet-registry/{case}")
+    cases.add(f"{ROOT_TEST}/active-writer")
+    for case in ("create-pending", "create-final", "symlink-pending", "symlink-final", "verified-reopen"):
+        cases.add(f"{ROOT_TEST}/active-writer/{case}")
     for resource in ("policy", "custody", "anchor", "segment", "checkpoint"):
         for attack in ("read", "overwrite", "append", "truncate", "unlink", "rename", "hardlink", "chmod", "chown"):
             cases.add(f"{ROOT_TEST}/{resource}/{attack}")

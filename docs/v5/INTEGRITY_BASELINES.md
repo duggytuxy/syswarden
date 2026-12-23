@@ -64,7 +64,8 @@ of its current name.
    changed authority, bad signature, cancellation or expiry stops approval.
    An ambiguous second proposal invalidates the first.
 5. On success, use `Current` to obtain the accepted head and acknowledged
-   journal position. Checkpoint the journal and commit the exact signed
+   journal position **before** freezing, closing or handing off the writer.
+   Checkpoint the journal and commit the exact signed
    record, head and journal continuity under the caller's independent
    compare-and-commit policy. Reconcile any uncertain outcome before reuse.
    A session accepts at most one transition. A replacement needs a new session.
@@ -78,6 +79,24 @@ The session checks the signed UTC window and a local elapsed-time deadline.
 The end instant is exclusive. The decision uses the time recorded for the
 audit append. Synchronization may finish later. An audit failure releases no
 head and disables that session.
+
+### When journal custody changes
+
+Session creation, `Propose`, `Approve` and `Current` verify the
+[active writer](JOURNAL_STORAGE.md#check-the-live-writer) at the exact
+expected position. Closing a bound session still permits `Current` while
+the caller retains that writer. A failed check returns `ErrAudit`, clears
+any pending challenge and stops every copy of the session. A refusal at
+this boundary can leave no new journal event.
+
+If custody changes after a successful approval, preserve the signed bytes
+and any acknowledged record. A failed `Current` releases neither head nor
+cursor and cannot undo the previous decision. Reconcile the journal and
+protected heads before deciding which record was committed. Never infer
+that a missing acknowledgement permits another submission.
+The [regression](../../src/core/syswarden-core/integrity/writer_linux_amd64_test.go)
+introduces a competing pending checkpoint before proposal, during review,
+during replacement capture and after approval.
 
 ## Capture boundaries
 

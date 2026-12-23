@@ -20,7 +20,21 @@ def complete_report():
 
 class CrossUIDEvidenceTests(unittest.TestCase):
     def test_complete(self):
-        self.assertEqual(gate.verify(encode(complete_report())), 146)
+        self.assertEqual(gate.verify(encode(complete_report())), 152)
+
+    def test_writer_requires_every_placement_and_reopen(self):
+        prefix = f"{gate.ROOT_TEST}/active-writer"
+        checks = {f"{prefix}/{op}-{entry}" for op in ("create", "symlink") for entry in ("pending", "final")}
+        checks.update((prefix, f"{prefix}/verified-reopen"))
+        self.assertEqual({name for name in gate.required_tests() if name.startswith(prefix)}, checks)
+        for check in checks:
+            for action in ("skip", "fail", "run"):
+                with self.subTest(check=check, action=action):
+                    events = complete_report()
+                    result = next(e for e in events if e.get("Test") == check and e["Action"] == "pass")
+                    result["Action"] = action
+                    with self.assertRaises(ValueError):
+                        gate.verify(encode(events))
 
     def test_missing_each_case(self):
         for test in gate.required_tests():

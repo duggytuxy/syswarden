@@ -123,6 +123,7 @@ const alertReviewHelp = `Local alerts | Keyboard help
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
+b / n        Previous / next visible row in detail view
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 p            Pause or follow the newest matching row
@@ -377,6 +378,29 @@ func (v *alertReview) focusRow(selected int) {
 	v.updateStatus()
 }
 
+// Only navigate the frozen, filtered table. Pending arrivals stay separate
+// until the operator explicitly resumes following the stream.
+func (v *alertReview) showDetail(step int) {
+	if v.marker == nil {
+		return
+	}
+	row, _ := v.table.GetSelection()
+	n := v.table.GetRowCount() - 1
+	if row < 1 || row > n || v.table.GetCell(row, 0) != v.marker || row+step < 1 || row+step > n {
+		return
+	}
+	target := row + step
+	item, ok := v.table.GetCell(target, 0).GetReference().(terminalAlert)
+	if !ok || !v.matches(item) {
+		return
+	}
+	v.paused = true
+	v.table.Select(target, 0)
+	v.updateStatus()
+	v.detail.SetText(fmt.Sprintf("Filtered row %d of %d | b Previous  n Next  Esc Back\n\n%s", target, n, item.details())).ScrollToBeginning()
+	v.pages.SwitchToPage("detail")
+}
+
 func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	page, _ := v.pages.GetFrontPage()
 	if event.Key() == tcell.KeyRune && event.Rune() == '?' {
@@ -424,6 +448,16 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
+	if page == "detail" && event.Key() == tcell.KeyRune {
+		switch event.Rune() {
+		case 'b':
+			v.showDetail(-1)
+			return nil
+		case 'n':
+			v.showDetail(1)
+			return nil
+		}
+	}
 	if page == "feed" {
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
@@ -456,14 +490,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			return nil
 		}
 		if event.Key() == tcell.KeyEnter {
-			item, ok := v.marker.GetReference().(terminalAlert)
-			if !ok {
-				return nil
-			}
-			v.paused = true
-			v.updateStatus()
-			v.detail.SetText(item.details()).ScrollToBeginning()
-			v.pages.SwitchToPage("detail")
+			v.showDetail(0)
 			return nil
 		}
 	}

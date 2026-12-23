@@ -53,19 +53,16 @@ func NewSession(authority Authority, before Head, log *journal.Segment, cursor c
 	if err := authority.check(before); err != nil {
 		return Session{}, err
 	}
-	if log == nil || cursor.Identity != authority.Scope.Identity {
-		return Session{}, ErrAudit
-	}
-	if _, err := contracts.ScanEventJournal(nil, contracts.JournalReadContext{Start: cursor, MaxBytes: 1, MaxFrames: 1}); err != nil {
-		return Session{}, errors.Join(ErrAudit, err)
+	if err := verifyAudit(log, cursor, authority.Scope.Identity); err != nil {
+		return Session{}, err
 	}
 	authority.Scope.Paths = slices.Clone(authority.Scope.Paths)
 	authority.PublicKey = bytes.Clone(authority.PublicKey)
 	return Session{&sessionState{authority: authority, head: before, log: log, cursor: cursor, now: time.Now}}, nil
 }
 
-// Current reports the last accepted head and the most recently acknowledged
-// journal position. An uncertain append precludes further use of this session.
+// Current reports the accepted head and position while the caller still
+// holds the same live writer. Read it before freezing or transferring custody.
 func (s Session) Current() (Head, contracts.JournalCursor, error) {
 	if s.state == nil {
 		return Head{}, contracts.JournalCursor{}, ErrAudit
@@ -73,10 +70,24 @@ func (s Session) Current() (Head, contracts.JournalCursor, error) {
 	st := s.state
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.failed {
-		return Head{}, contracts.JournalCursor{}, ErrAudit
+	if err := st.checkAudit(); err != nil {
+		return Head{}, contracts.JournalCursor{}, err
 	}
 	return st.head, st.cursor, nil
+}
+
+// Losing audit custody consumes any outstanding approval, including on a
+// read of Current. Never issue or accept a challenge on an old cursor.
+func (st *sessionState) checkAudit() error {
+	if st.failed {
+		return ErrAudit
+	}
+	if err := verifyAudit(st.log, st.cursor, st.authority.Scope.Identity); err != nil {
+		st.failed = true
+		st.pending = nil
+		return err
+	}
+	return nil
 }
 
 // This is the decision instant. Synchronization may finish later, but it
@@ -140,8 +151,8 @@ func (s Session) Propose(ctx context.Context, root *os.File, current Authority) 
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.failed {
-		return nil, ErrAudit
+	if err := st.checkAudit(); err != nil {
+		return nil, err
 	}
 	if st.stopped {
 		return nil, ErrCaptureChanged
@@ -221,8 +232,8 @@ func (s Session) Approve(ctx context.Context, root *os.File, document, signature
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.failed {
-		return Head{}, ErrAudit
+	if err := st.checkAudit(); err != nil {
+		return Head{}, err
 	}
 	if st.stopped {
 		return Head{}, ErrCaptureChanged

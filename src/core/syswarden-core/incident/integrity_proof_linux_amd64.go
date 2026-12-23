@@ -192,13 +192,17 @@ func (p IntegrityPublication) replay(grant IntegrityPermit, resolve IntegrityRes
 // its return value. Check the original inputs at every authorization boundary
 // so a later callback cannot restore a substitution and conceal the change.
 func (p IntegrityPublication) protectedResolver(resolve IntegrityResolver, t capsule.Trust, original, saved []byte) (IntegrityPublication, capsule.Trust, IntegrityResolver) {
-	source, trust, ok := p.pageSnapshot(t)
-	if resolve == nil || !ok {
+	if resolve == nil {
+		return IntegrityPublication{}, capsule.Trust{}, nil
+	}
+	source, trust, sameJournal := p.pageSnapshot(t)
+	if sameJournal == nil {
 		return IntegrityPublication{}, capsule.Trust{}, nil
 	}
 	current := func() (IntegrityPermit, error) {
 		grant, err := resolve()
-		if err != nil || subtle.ConstantTimeCompare(original, saved) != 1 || !reflect.DeepEqual(source, p) || !reflect.DeepEqual(trust, t) {
+		if err != nil || subtle.ConstantTimeCompare(original, saved) != 1 || !reflect.DeepEqual(source, p) ||
+			!reflect.DeepEqual(trust, t) || !sameJournal() {
 			return IntegrityPermit{}, ErrIntegrityRead
 		}
 		return grant, nil

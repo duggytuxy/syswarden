@@ -34,7 +34,7 @@ groups, zero effective/permitted/inheritable/ambient capabilities, and
 child can perform ordinary I/O, rather than accepting a globally broken process
 as proof of security.
 
-The gate requires 146 named cases in addition to the parent test.
+The gate requires 152 named cases in addition to the parent test.
 
 - Protected launch configuration: 19 named cases (one group and 18 subcases)
   exercise valid root-owned input, unsafe descriptor/metadata/ACL/type/size, altered
@@ -43,6 +43,16 @@ The gate requires 146 named cases in addition to the parent test.
 - The private fleet registry accounts for 14 cases. The group contains 12
   access and mutation probes plus a verified read of the original generation,
   checkpoint and encoded snapshot after all refusals.
+- The [active writer group](../../src/core/syswarden-core/journal/writer_unprivileged_linux_test.go)
+  accounts for six cases including its group result. Four probes attempt
+  exclusive creation or symbolic link placement at each of the exact pending
+  and final checkpoint names. The child must see the private directory,
+  inherit no descriptor into it and first place the same entry in its own
+  directory. Each attempt requires a permission denial, unchanged protected
+  bytes and metadata, and a verified live cursor. The last case requires an
+  authorized append, signed publication and byte-exact authenticated reopen.
+  Separate fixture-owner tests exercise successful placement and refusal
+  to create a writer beside either occupied name.
 - Reading, opening for overwrite/append/truncation, unlinking, replacement by
   rename, hard-linking, chmod and chown against policy, custody, anchor, segment
   and checkpoint files: 45 cases.

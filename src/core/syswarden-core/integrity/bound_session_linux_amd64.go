@@ -51,7 +51,8 @@ func (s BoundSession) Approve(ctx context.Context, document, signature []byte, c
 	return s.session.Approve(ctx, s.root, document, signature, current)
 }
 
-// Current remains available after Close for acknowledged audit positions.
+// Current remains available after Close while the caller retains exclusive
+// custody of the active journal writer at the acknowledged position.
 func (s BoundSession) Current() (Head, contracts.JournalCursor, error) {
 	return s.session.Current()
 }

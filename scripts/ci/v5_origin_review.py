@@ -244,13 +244,13 @@ def _finish(start, old, current, channel_sha256, report):
                      "sequence": current.sequence, "expires_at": current.expires_at}
 
 
-def _checkpoint(path, pin, latest):
+def _checkpoint(stack, path, pin, latest):
     try:
         if path.samefile(latest):
             raise ValueError("the previous record must be kept separately")
     except OSError:
         raise ValueError("channel or checkpoint unavailable") from None
-    return channel.decode(files.read_discovery(path, pin))
+    return channel.decode(stack.enter_context(files.pinned_discovery(path, pin)))
 
 
 def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha256=None, **options):
@@ -259,12 +259,21 @@ def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha
                                       or not first and previous is not None and previous_sha256 is not None):
         raise ValueError("explicit bootstrap or complete previous pin required")
     start = time.time_ns()
-    old = None if first else _checkpoint(previous, previous_sha256, origin / "latest")
-    current = channel.decode(files.read_discovery(origin / "latest", channel_sha256))
-    channel.check_transition(old, current, start // 1_000_000_000)
-    report = _candidate(current, options)
-    expected = {item["filename"]: (item["size"], item["sha256"]) for item in report["objects"]}
-    files.verify_directory(origin / current.release, expected)
+    latest = origin / "latest"
+    with ExitStack() as stack:
+        # Discovery can advance after resolution. The operator's independent
+        # checkpoint must stay unchanged while checking the pinned version.
+        old = None if first else _checkpoint(stack, previous, previous_sha256, latest)
+        current = channel.decode(files.read_discovery(latest, channel_sha256))
+        channel.check_transition(old, current, start // 1_000_000_000)
+        rechecks = []
+        report = _candidate(current, options | {"rechecks": rechecks})
+        if old is not None and current.release != old.release:
+            _retained_sources(options["repository"], [old, current])
+        expected = {item["filename"]: (item["size"], item["sha256"]) for item in report["objects"]}
+        files.verify_directory(origin / current.release, expected)
+        for recheck in rechecks:
+            recheck()
     return _finish(start, old, current, channel_sha256, report)
 
 
@@ -426,8 +435,8 @@ def audit_restore(*, retained, installed_sha256=None, **options):
 class _Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
-            raise argparse.ArgumentError(self, "duplicate restore option")
-        setattr(namespace, self.dest, values)
+            raise argparse.ArgumentError(self, "duplicate review option")
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
 
 
 def main() -> int:
@@ -437,7 +446,7 @@ def main() -> int:
     for name in checks:
         mode = modes.add_parser(name, allow_abbrev=False)
         restoring = name in ("restore", "audit-restore")
-        add = partial(mode.add_argument, action=_Once) if restoring else mode.add_argument
+        add = partial(mode.add_argument, action=_Once)
         for directory in ("repository", "directory", "support"):
             add("--" + directory, type=Path, required=True)
         for field in ("binding-sha256", "release", "commit"):
@@ -459,9 +468,9 @@ def main() -> int:
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])
     rehearsal = modes.choices["rehearse"]
     state = rehearsal.add_mutually_exclusive_group(required=True)
-    state.add_argument("--first", action="store_true")
-    state.add_argument("--previous", type=Path)
-    rehearsal.add_argument("--previous-sha256")
+    state.add_argument("--first", action=_Once, nargs=0, default=argparse.SUPPRESS)
+    state.add_argument("--previous", action=_Once, type=Path)
+    rehearsal.add_argument("--previous-sha256", action=_Once)
     options = vars(parser.parse_args())
     check = checks[options.pop("action")]
     try:

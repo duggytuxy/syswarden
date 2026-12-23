@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -96,6 +97,21 @@ class BuildReviewTests(sources.SourceFixture):
         self.args = ["--candidate", trial, "--go-version", "1.27.1",
                      "--baseline-go-version", "1.26.12", "--rollback", restored]
 
+    def repeat(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        self.second = shutil.copytree(self.directory, Path(private.name) / "repeat")
+        self.repeated = json.loads(json.dumps(self.plan))
+        for stage in self.repeated["stages"].values():
+            stage["built_unix_ms"] += 1000
+
+    def repeat_args(self):
+        raw = json.dumps(self.repeated).encode()
+        path = self.second / "builds.json"
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        return ("--rebuilds", str(self.second), "--rebuilds-sha256", hashlib.sha256(raw).hexdigest())
+
     def run_review(self, *extra, reject=False, raw=None, pin=None):
         data = json.dumps(self.plan).encode() if raw is None else raw
         path = self.directory / "builds.json"
@@ -116,11 +132,111 @@ class BuildReviewTests(sources.SourceFixture):
         self.assertEqual(err.getvalue(), "")
         self.assertNotIn(str(self.directory), out.getvalue())
         record = json.loads(out.getvalue())
-        self.assertEqual(record["schema"], "syswarden.build-review.v1")
+        schema = "syswarden.rebuild-review.v1" if "--rebuilds" in extra else "syswarden.build-review.v1"
+        self.assertEqual(record["schema"], schema)
         self.assertEqual(record["plan_sha256"], hashlib.sha256(data).hexdigest())
         for field in ("toolchain_accepted", "release_acceptance", "publishing"):
             self.assertIs(record[field], False)
         return record
+
+    def test_squash_rebuild_requires_two_exports_of_the_merged_commit(self):
+        self.candidate()
+        self.repeat()
+        args = ("--reviewed-head", self.head)
+        report = self.run_review(*args, *self.repeat_args())
+        self.assertEqual(report["stages"][0]["commit"], self.merge)
+        self.assertEqual(report["source"]["reviewed_head"], self.head)
+        self.assertEqual(self.reads, list(self.metadata) * 2)
+        stage = self.repeated["stages"]["candidate"]
+        for change in ({"commit": self.head}, {"source_date_epoch": 1699999999},
+                       {"built_unix_ms": self.plan["stages"]["candidate"]["built_unix_ms"]}):
+            with self.subTest(field=next(iter(change))), mock.patch.dict(stage, change):
+                self.run_review(*args, *self.repeat_args(), reject=True)
+        options = self.repeat_args()
+        for invalid in (options[:2], options[2:], options + options, options[:3] + ("b" * 64,),
+                        ("--rebuilds", str(self.directory), *options[2:])):
+            self.run_review(*args, *invalid, reject=True)
+        self.assertEqual(self.reads, list(self.metadata) * 2)
+
+    def test_rebuild_records_sizes_and_keeps_native_acceptance_separate(self):
+        self.candidate()
+        self.repeat()
+        original = self.run_review()
+        self.assertNotIn("matching_pairs", original)
+        options = self.repeat_args()
+        report = self.run_review(*options)
+        self.assertEqual(report["rebuild_plan_sha256"], options[-1])
+        self.assertNotEqual(report["rebuild_plan_sha256"], report["plan_sha256"])
+        self.assertEqual((report["executables_compared"], report["matching_pairs"]), (6, 3))
+        self.assertFalse(report["native_lifecycle_verified"])
+        self.assertFalse(report["package_signatures_verified"])
+        self.assertNotIn(str(self.second), json.dumps(report))
+        binaries = report["stages"][0]["binaries"]
+        self.assertEqual(set(binaries), set(fixtures.NAMES))
+        for name, row in binaries.items():
+            data = (self.second / "candidate/opt/syswarden/bin" / name).read_bytes()
+            self.assertEqual(row, {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                   "migration_matches": 0})
+
+    def test_trial_rebuild_requires_matching_bytes_in_all_three_stages(self):
+        self.trial()
+        self.repeat()
+        report = self.run_review(*self.repeat_args())
+        self.assertEqual((report["executables_compared"], report["matching_pairs"]), (18, 9))
+        self.assertEqual(self.reads, list(self.metadata) * 2)
+        for role, name in zip(("baseline", "trial", "restored"), fixtures.NAMES, strict=True):
+            path = self.second / role / "opt/syswarden/bin" / name
+            data = path.read_bytes()
+            changed = data[:-1] + b"!"
+            path.write_bytes(changed)
+            with self.subTest(role=role):
+                self.run_review(*self.repeat_args(), reject=True)
+                pins = self.repeated["stages"][role]["executables"]
+                with mock.patch.dict(pins, {name: hashlib.sha256(changed).hexdigest()}):
+                    self.run_review(*self.repeat_args(), reject=True)
+            path.write_bytes(data)
+
+    def test_replacement_during_rebuild_withholds_both_results(self):
+        self.candidate()
+        self.repeat()
+        check = review.build.check_build
+
+        def change(*args, **kwargs):
+            check(*args, **kwargs)
+            if args[2].parent == self.second:
+                path = self.directory / "candidate/opt/syswarden/bin/syswarden-cli"
+                replacement = path.with_suffix(".replacement")
+                shutil.copy2(path, replacement)
+                replacement.replace(path)
+
+        with mock.patch.object(review.build, "check_build", side_effect=change):
+            self.run_review(*self.repeat_args(), reject=True)
+        self.assertEqual(len(self.reads), 6)
+
+    def test_pinned_build_screen_rejects_retired_calls_and_limits_recognition(self):
+        self.candidate()
+        root = self.directory / "candidate/opt/syswarden/bin"
+        pins = self.plan["stages"]["candidate"]["executables"]
+
+        def append(name, marker):
+            label = "candidate/" + name
+            data = fixtures.elf(label + marker)
+            self.metadata[label + marker] = self.metadata[label]
+            (root / name).write_bytes(data)
+            pins[name] = hashlib.sha256(data).hexdigest()
+
+        key = "Abuse" + "APIKey"
+        for name in fixtures.NAMES:
+            append(name, "Report" + "AbuseAsync")
+            self.run_review(reject=True)
+            append(name, key)
+        self.run_review(reject=True)
+        append("syswarden-tui", "")
+        self.repeat()
+        report = self.run_review(*self.repeat_args())
+        counts = report["stages"][0]["binaries"]
+        self.assertEqual([counts[name]["migration_matches"] for name in fixtures.NAMES], [1, 1, 0])
+        self.assertNotIn(key, json.dumps(report))
 
     def test_candidate_and_squash_require_the_merged_build(self):
         self.candidate()

@@ -3,6 +3,7 @@ package journal
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -90,6 +91,16 @@ func checkpointNames(segmentName string) (string, string) {
 	return final + ".pending", final
 }
 
+// Both names must stay absent throughout the lifetime of an active writer.
+// Only a frozen handle can start a checkpoint publication.
+func requireUnpublished(directory *os.File, name string) error {
+	pending, final := checkpointNames(name)
+	if err := requireAbsent(directory, final); err != nil {
+		return err
+	}
+	return requireAbsent(directory, pending)
+}
+
 // Both paths are derived from a validated segment name, not caller path input.
 func requireAbsent(directory *os.File, name string) error {
 	var st unix.Stat_t
@@ -165,13 +176,10 @@ func (s *Segment) publishCheckpoint(checkpoint, signature []byte, context contra
 	if err != nil {
 		return Publication{}, err
 	}
+	if err = requireUnpublished(s.directory, s.name); err != nil {
+		return Publication{}, err
+	}
 	pending, final := checkpointNames(s.name)
-	if err = requireAbsent(s.directory, final); err != nil {
-		return Publication{}, err
-	}
-	if err = requireAbsent(s.directory, pending); err != nil {
-		return Publication{}, err
-	}
 	file, err := ops.create(pending)
 	if err != nil {
 		s.poisoned = true
@@ -179,7 +187,14 @@ func (s *Segment) publishCheckpoint(checkpoint, signature []byte, context contra
 	}
 	// After creation every failure is uncertain. Never unlink or retry a tail.
 	err = s.commitPublication(file, pending, final, bundle, ops)
+	var published unix.Stat_t
+	if err == nil {
+		published, err = attestEntry(s.directory, file, final)
+	}
 	err = errors.Join(err, file.Close())
+	if err == nil {
+		err = s.recheckPublication(data.Data, bundle, published)
+	}
 	if err != nil {
 		s.poisoned = true
 		return Publication{}, errors.Join(ErrCommitUncertain, err)
@@ -303,7 +318,7 @@ func (s *Segment) readPublication(context contracts.JournalCheckpointContext) er
 	if err := requireAbsent(s.directory, pending); err != nil {
 		return err
 	}
-	bundle, err := readCheckpointArtifact(s.directory, final)
+	bundle, before, err := readCheckpointSnapshot(s.directory, final)
 	if err != nil {
 		return err
 	}
@@ -322,8 +337,31 @@ func (s *Segment) readPublication(context contracts.JournalCheckpointContext) er
 	if err != nil {
 		return err
 	}
+	if err = s.recheckPublication(data, bundle, before); err != nil {
+		return err
+	}
 	s.receipt.End = scan.Cursor
 	s.receipt.Bytes = len(data)
 	s.receipt.Frames = len(scan.Records)
 	return nil
+}
+
+// Check the pair after publication, authenticated reopening and export.
+// Same-length rewrites need not change the observed timestamps. A new
+// pending entry after rename also makes the publication ambiguous.
+func (s *Segment) recheckPublication(data, bundle []byte, before unix.Stat_t) error {
+	pending, final := checkpointNames(s.name)
+	expected := sha256.Sum256(data)
+	current, err := s.prefixHash(len(data))
+	if err != nil || !bytes.Equal(current.Sum(nil), expected[:]) {
+		return errors.Join(ErrChanged, err)
+	}
+	again, after, err := readCheckpointSnapshot(s.directory, final)
+	if err != nil || !sameStamp(before, after) || !bytes.Equal(again, bundle) {
+		return errors.Join(ErrChanged, err)
+	}
+	if err = s.unchanged(); err != nil {
+		return err
+	}
+	return requireAbsent(s.directory, pending)
 }

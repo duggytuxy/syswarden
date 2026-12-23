@@ -24,7 +24,7 @@ func TestRetiredCriticalRequestsNeverReachTransport(t *testing.T) {
 		t.Fatal("retired feed reached HTTP transport")
 		return nil, errors.New("unexpected request")
 	})}
-	for _, active := range system.ThreatIntelMirrors("1") {
+	for _, active := range append(system.ThreatIntelMirrors("1"), withdrawnStandardFixture) {
 		if _, err := validateHTTPSFeedURL(active); err != nil {
 			t.Fatal("standard mirror refused", err)
 		}

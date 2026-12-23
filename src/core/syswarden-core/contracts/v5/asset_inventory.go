@@ -48,11 +48,13 @@ func (a AssetInventory) Matches(scope, policy, selection RateReference, pin [sha
 
 var assetAlias = regexp.MustCompile("^ASSET-[0-9]{4,8}$")
 
+var assetOS = member("unknown", "AlmaLinux", "Alpine", "Debian", "Fedora", "RHEL", "Rocky Linux", "Ubuntu", "Other Linux")
+var assetImpact = member("unknown", "low", "moderate", "high", "critical")
+
 func (t AssetTag) valid() bool {
-	impact := member("unknown", "low", "moderate", "high", "critical")
 	return len(t.Alias) <= 14 && assetAlias.MatchString(t.Alias) &&
-		member("unknown", "AlmaLinux", "Alpine", "Debian", "Fedora", "RHEL", "Rocky Linux", "Ubuntu", "Other Linux")(t.OS) &&
-		impact(t.Confidentiality) && impact(t.Integrity) && impact(t.Availability)
+		assetOS(t.OS) &&
+		assetImpact(t.Confidentiality) && assetImpact(t.Integrity) && assetImpact(t.Availability)
 }
 
 // ClassifyAssets requires exactly one privately assigned alias and reviewed
