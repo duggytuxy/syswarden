@@ -107,6 +107,23 @@ grant alone cannot authorize interval details.
 
 ## Protect the original evidence
 
+Take private read custody of each supplied journal directory before the
+first grant lookup. Two comparisons may use separate authorized copies
+of one signed window. Preserve both throughout the call. The history and
+pair readers check the original directory, segment and checkpoint metadata
+for every selection after every lookup, including the final joint grant.
+The page reader also checks its own pair. Proof authentication still
+precedes opening the journal for replay.
+
+For example, the last page can still be valid when the first page's
+checkpoint is replaced with an identical copy. The
+[continuity tests](../../src/core/syswarden-core/incident/integrity_continuity_linux_amd64_test.go)
+show why the reader withholds the entire selection, including authorized
+edge counts and ordered signals. Preserve both copies privately and
+resolve the complete selection again. The same refusal can occur after
+an unrelated write to the directory. Metadata cannot establish continuous
+custody between checks.
+
 Signing and private proof verification check the supplied buffers after
 each authorization callback. The [response reader](RESPONSE_INCIDENT.md)
 also checks the original inputs after each incident grant and peer lookup.

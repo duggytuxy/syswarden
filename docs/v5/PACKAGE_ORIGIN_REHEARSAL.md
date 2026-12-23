@@ -152,6 +152,10 @@ previous-record arguments with `--first`. Never use this option to bypass
 a lost checkpoint. Exact replay requires a still-current record. Renewal
 requires the next sequence, later issuance and unchanged version contents.
 A higher version also requires a different commit and inventory.
+For a version change the previous checkpoint must identify the declared
+source version within 1,024 first-parent steps of the target. Use complete
+history without grafts. A matching source tree on another branch cannot
+establish that relationship.
 
 If a transfer stops, keep the previous version and checkpoint intact.
 Restore a separate copy from the reviewed backup, rerun the comparison
@@ -159,6 +163,50 @@ and compare the inventory digest. Discard incomplete results. An outdated
 or unavailable record requires fresh independent authorization. The tool
 never writes the checkpoint. A restored download copy cannot authorize an
 installed package rollback.
+
+## Check one patch against the previous checkpoint
+
+This offline example uses synthetic versions. The installation and the
+separately approved sequence 1 checkpoint both refer to `v5.00.0`. The
+proposed sequence 2 refers to `v5.00.1`. Set the target variables and
+the prior checkpoint pair from the [independent inputs](#prepare-independent-inputs).
+Choose `FAMILY` and `INSTALLATION` from the machine's verified package
+record. These example rows cover all three formats.
+
+| `FAMILY` | `INSTALLATION` | Expected target filename |
+| --- | --- | --- |
+| `deb` | `syswarden` | `syswarden_5.00.1_amd64.deb` |
+| `rpm` | `syswarden-base` | `syswarden-base-5.00.1-1.x86_64.rpm` |
+| `apk` | `syswarden` | `syswarden_5.00.1_x86_64.apk` |
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_origin_review.py rehearse \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release v5.00.1 --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family "${FAMILY:?}" --installation "${INSTALLATION:?}" --installed-release v5.00.0 \
+  --origin "${MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" || exit 1
+```
+
+Specify each `inventory` or `rehearse` option once. Require exit status
+zero, sequence 2, the expected channel and inventory digests and both
+`mirror_compared` and `updater_signature_verified` set to true.
+Check `selected_url` and every `verification_urls` entry against the
+same proposed `https://syswarden.io/prod/linux/releases/v5.00.1/` path.
+Expect the manifest, its signature, checksums and SBOM for all three
+formats. DEB also needs the detached `.asc` signature.
+
+After resolving discovery once, the reader stays on that version even
+if `latest` advances. It keeps the independent checkpoint open and
+rechecks the delivery records, assets and source support files after
+reading the mirror. A changed checkpoint or failed comparison requires
+a fresh review using the independently approved originals. Discard
+partial output. This sequential check cannot establish an atomic snapshot,
+the identity of the installed archive or native compatibility. Use the
+[archive restore procedure](PACKAGE_ARCHIVE_RESTORE.md) to compare a
+retained package digest and a staged copy.
 
 ## Restore a complete history
 

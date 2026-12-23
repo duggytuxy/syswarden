@@ -107,6 +107,27 @@ Do not mutate inputs during a call. A lost grant, changed pin or clock
 rollback fails the operation. Neither operation advances a checkpoint,
 changes a baseline or authorizes a response.
 
+### Keep the original journal pair stable
+
+Obtain private read custody of the journal directory before calling
+`Sign`, `Verify` or `Page`. Each operation checks the directory, segment and
+checkpoint metadata before the first authorization lookup and again after
+each lookup. These checks do not open the files. Private verification and
+display authenticate the proof before opening the journal for replay.
+The [offline verifier](#verify-the-redacted-statement) needs no such access.
+
+Replacing a file with an identical copy can invalidate the operation even
+after a successful replay. A rejected operation releases no capsule, report,
+frame or digest. Preserve both originals and replacements privately. Resolve
+custody and current authority again before starting a fresh operation. Do
+not use the failure to infer corruption or a failed signature. Directory
+changes unrelated to the selected pair can also interrupt a review.
+
+The [replacement tests](../../src/core/syswarden-core/incident/integrity_continuity_linux_amd64_test.go)
+exercise every lookup during signing, verification and display. Metadata
+checks cannot detect every change between samples. Keep the underlying
+lease throughout, including for a [multi-page review](INTEGRITY_HISTORY_REVIEW.md).
+
 ## Wire and verifier inputs
 
 The [format](../../src/core/syswarden-core/capsule/integrity.go) is fixed at

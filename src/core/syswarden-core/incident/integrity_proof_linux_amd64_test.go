@@ -322,10 +322,21 @@ func TestIntegrityProofRejectBeforeReplay(t *testing.T) {
 		t.Fatal("untrusted proof reached private replay")
 	}
 	calls = 0
-	c.publication.Directory = nil
+	// A damaged but present publication passes metadata checks. Only the
+	// authenticated proof and second permit may reach the locked replay.
+	if err := fixtureRoot(t, c.publication.Directory).WriteFile(reviewSegmentName, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	got, err = c.publication.Verify(c.wire, check, c.trust)
 	denyIntegrityResult(t, got, err)
 	if calls != 2 {
 		t.Fatal("verified proof bypassed the original journal")
+	}
+	calls = 0
+	c.publication.Directory = nil
+	got, err = c.publication.Verify(c.wire, check, c.trust)
+	denyIntegrityResult(t, got, err)
+	if calls != 0 {
+		t.Fatal("requested authority without a journal handle")
 	}
 }

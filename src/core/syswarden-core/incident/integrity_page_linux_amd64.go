@@ -10,6 +10,7 @@ import (
 	"syswarden-core/capsule"
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/integrity"
+	"syswarden-core/journal"
 )
 
 // IntegrityPageGrant authorizes DisplayPrivate for one audience and exact
@@ -34,9 +35,10 @@ type IntegrityPageResult struct {
 	Digest [sha256.Size]byte `json:"-"`
 }
 
-// Bound each mutable input before taking a private copy. This lets us reject
-// a resolver that reuses a borrowed buffer, even after verification or replay.
-func (p IntegrityPublication) pageSnapshot(t capsule.Trust) (IntegrityPublication, capsule.Trust, bool) {
+// Bound each mutable input before taking a private copy. Under the caller's
+// private lease, capture journal metadata without opening either file. Check
+// it again after every resolver, including those after the locked replay.
+func (p IntegrityPublication) pageSnapshot(t capsule.Trust) (IntegrityPublication, capsule.Trust, func() bool) {
 	e := &p.Evidence
 	a := &e.Approval
 	in := p.Plan.input()
@@ -44,11 +46,11 @@ func (p IntegrityPublication) pageSnapshot(t capsule.Trust) (IntegrityPublicatio
 	if !p.separateKeys(t) || in.checkLimits() != nil || len(e.Files) > integrity.MaxFiles ||
 		len(a.Authority.Scope.Paths) > integrity.MaxFiles || len(a.Document) > integrity.MaxBaselineBytes ||
 		len(a.Signature) != ed25519.SignatureSize || len(t.Signature) != ed25519.SignatureSize {
-		return IntegrityPublication{}, capsule.Trust{}, false
+		return IntegrityPublication{}, capsule.Trust{}, nil
 	}
 	if w := e.Package; w != nil {
 		if len(w.Document) > integrity.MaxPackageStatementBytes || len(w.Signature) != ed25519.SignatureSize {
-			return IntegrityPublication{}, capsule.Trust{}, false
+			return IntegrityPublication{}, capsule.Trust{}, nil
 		}
 		witness := *w
 		witness.Document, witness.Signature = bytes.Clone(w.Document), bytes.Clone(w.Signature)
@@ -67,7 +69,12 @@ func (p IntegrityPublication) pageSnapshot(t capsule.Trust) (IntegrityPublicatio
 	for i := range e.Records {
 		e.Records[i].Data = bytes.Clone(e.Records[i].Data)
 	}
-	return p, t, true
+	dir, name := p.Directory, p.Name
+	id, err := journal.ObservePublication(dir, name)
+	if err != nil {
+		return IntegrityPublication{}, capsule.Trust{}, nil
+	}
+	return p, t, func() bool { return id.Matches(dir, name) }
 }
 
 // Page verifies a fresh display grant and the signed proof before reading
@@ -80,8 +87,8 @@ func (p IntegrityPublication) page(data []byte, resolve IntegrityPageResolver, t
 	if resolve == nil || len(data) == 0 || len(data) > capsule.MaxBytes {
 		return IntegrityPageResult{}, ErrIntegrityRead
 	}
-	source, trust, ok := p.pageSnapshot(t)
-	if !ok {
+	source, trust, sameJournal := p.pageSnapshot(t)
+	if sameJournal == nil {
 		return IntegrityPageResult{}, ErrIntegrityRead
 	}
 	proof := bytes.Clone(data)
@@ -91,7 +98,7 @@ func (p IntegrityPublication) page(data []byte, resolve IntegrityPageResolver, t
 		next, err := resolve()
 		if err != nil || !validDigest(next.ScopeSHA256) || next.ProofSHA256 != pin ||
 			next.Permit.Now.Unix() >= next.ValidUntil || next.ValidUntil > 253402300799 ||
-			!bytes.Equal(data, proof) || !reflect.DeepEqual(source, p) || !reflect.DeepEqual(trust, t) {
+			!bytes.Equal(data, proof) || !reflect.DeepEqual(source, p) || !reflect.DeepEqual(trust, t) || !sameJournal() {
 			return IntegrityPermit{}, ErrIntegrityRead
 		}
 		// IntegrityPermit.refresh compares the entire permit except for the

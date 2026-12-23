@@ -395,6 +395,21 @@ func TestAuthorityProcessChild(t *testing.T) {
 	}
 	// Only the service receives the root-owned launch descriptor and lifecycle pipes. No child receives
 	// a protected storage descriptor that could bypass its pathname permissions.
+	protected := append(append([]string{}, c.Paths...), c.StateDirectory, c.PinDirectory)
+	if mode != "service" {
+		protected = append(protected, c.LaunchPath)
+	}
+	requireNoInheritedStorage(t, protected)
+	if mode == "service" {
+		processServiceChild(t, c)
+	} else {
+		processClientChild(t, c, mode)
+	}
+	fmt.Println("isolated authority child verified")
+}
+
+func requireNoInheritedStorage(t *testing.T, protected []string) {
+	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
 		t.Fatal(err)
@@ -407,21 +422,12 @@ func TestAuthorityProcessChild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if mode != "service" && target == c.LaunchPath {
-			t.Fatal("client inherited launch configuration")
-		}
-		for _, path := range append(append([]string{}, c.Paths...), c.StateDirectory, c.PinDirectory) {
+		for _, path := range protected {
 			if target == path || strings.HasPrefix(target, path+"/") {
 				t.Fatal("inherited private storage descriptor")
 			}
 		}
 	}
-	if mode == "service" {
-		processServiceChild(t, c)
-	} else {
-		processClientChild(t, c, mode)
-	}
-	fmt.Println("isolated authority child verified")
 }
 func processServiceChild(t *testing.T, c processFixtureConfig) {
 	t.Helper()

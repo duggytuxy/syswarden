@@ -71,6 +71,14 @@ a mixed checksum format and a changed checksum file all fail. Match the
 to the six identities. Final acceptance must use the actual independently
 verified signed outputs and an immutable published inventory.
 
+For the #222 roadmap, record a [second build comparison](SOURCE_REVIEW.md#compare-a-second-build)
+separately from source review and native testing. Keep both plan digests,
+the exact commit, compiler and per-executable sizes and digests for every
+stage. A single build supplies no matching pair. When the impact plan
+requires reproducibility evidence, verify independent builders and their
+provenance as well as matching outputs. Reconcile the signed packages,
+native lifecycle and protected decision against that candidate separately.
+
 ## Evidence levels
 
 | Level | What it can establish | What it cannot establish alone |

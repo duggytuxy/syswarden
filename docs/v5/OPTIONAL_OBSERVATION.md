@@ -106,6 +106,28 @@ relying on a final count. Repeating the same cutoff before close is safe.
 If the producer cannot supply a position, use `Seal` and leave trailing
 loss unknown. Neither method authenticates the producer.
 
+### Reconcile the producer's final loss total
+
+If the stopped producer supplies both its last assigned position and its
+cumulative drop count for this stream, use `SealWithLoss` instead. It records
+both under one lock so a concurrent drain cannot see half of the report.
+The count includes earlier `ReportLoss` increments. Keep the two signals
+separate even when one can explain the other.
+
+For example, the last interval ended at position 4 with three reported
+drops. One further drop was reported before the producer stopped at 9 with
+seven drops in total. With no more offers, `SealWithLoss(9, 7)` makes the
+next interval show five new missing positions and four new producer drops.
+Keep that interval even if the queue is empty.
+
+Check the returned boolean. A decreasing count or position, conflicting
+seal, previous sequence-only seal or closed stream leaves all counters
+unchanged and returns false. Resolve the discrepancy with the producer.
+Repeating the same pair before close cannot double count. `FinalLossKnown`
+distinguishes a reported zero from an absent final total. A saturated
+counter still gives only a lower bound. If a counter resets, start a
+separate stream and leave the old stream's final loss unknown.
+
 ## Inspect losses between drains
 
 Use `DrainInterval` for one logical subscription per synthetic stream.

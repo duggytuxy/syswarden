@@ -112,14 +112,18 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 		return IntegrityHistory{}, ErrIntegrityRead
 	}
 	saved := make([]IntegrityPoint, len(points))
+	// Each point may use a separate authorized copy of the same signed
+	// window. Keep all copies stable even while reviewing another page.
+	journals := make([]func() bool, len(points))
 	for i, p := range points {
 		if len(p.Proof) == 0 || len(p.Proof) > capsule.MaxBytes {
 			return IntegrityHistory{}, ErrIntegrityRead
 		}
-		pub, trust, ok := p.Publication.pageSnapshot(p.Trust)
-		if !ok || i > 0 && !sameSources(saved[0].Publication.Plan.RequiredNativeSources, pub.Plan.RequiredNativeSources) {
+		pub, trust, sameJournal := p.Publication.pageSnapshot(p.Trust)
+		if sameJournal == nil || i > 0 && !sameSources(saved[0].Publication.Plan.RequiredNativeSources, pub.Plan.RequiredNativeSources) {
 			return IntegrityHistory{}, ErrIntegrityRead
 		}
+		journals[i] = sameJournal
 		saved[i] = IntegrityPoint{Publication: pub, Proof: bytes.Clone(p.Proof), Trust: trust}
 	}
 
@@ -140,7 +144,7 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 			return false
 		}
 		for i, g := range next.Pages {
-			if !now.Equal(g.Permit.Now.UTC()) || !g.Permit.current(saved[i].Trust, DisplayPrivate) ||
+			if !journals[i]() || !now.Equal(g.Permit.Now.UTC()) || !g.Permit.current(saved[i].Trust, DisplayPrivate) ||
 				now.Unix() >= g.ValidUntil || g.ProofSHA256 != proofSHA256(saved[i].Proof) {
 				return false
 			}

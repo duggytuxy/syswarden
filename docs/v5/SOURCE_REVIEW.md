@@ -199,3 +199,50 @@ creating an atomic snapshot. A refusal produces no report. Retain the
 failed evidence and repeat with a complete trusted export. The result
 does not authenticate the compiler, prove reproducibility, authorize
 publication or replace native rollback tests and protected IVV.
+
+## Compare a second build
+
+For an independent rebuild of the same revision, repeat the build in a
+separate clean workspace. Keep both sets of outputs, logs and plans under
+independent custody. Each export uses the directory layout and plan above.
+Record each actual completion time. Each second build must finish later
+than its first counterpart, with the same commit, source epoch, compiler
+and executable digests. A copy of the original output cannot establish
+reproducibility. Verify the builders, inputs and provenance separately.
+
+This example checks two builds of a squash merge. Set `PRIVATE_REBUILD_EXPORT`
+to the second export and `REVIEWED_REBUILD_SHA256` to its independently
+approved `builds.json` digest. The first export and both plans must
+identify the merged commit.
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_source_review.py \
+  --repository "${REVIEW_REPOSITORY:?}" \
+  --base "${PRE_MERGE_MAIN:?}" \
+  --candidate "${MERGED_COMMIT:?}" \
+  --reviewed-head "${REVIEWED_PR_HEAD:?}" \
+  --go-version 1.26.12 \
+  --builds "${PRIVATE_BUILD_EXPORT:?}" \
+  --builds-sha256 "${REVIEWED_PLAN_SHA256:?}" \
+  --rebuilds "${PRIVATE_REBUILD_EXPORT:?}" \
+  --rebuilds-sha256 "${REVIEWED_REBUILD_SHA256:?}" || exit 1
+```
+
+Require exit status zero and schema `syswarden.rebuild-review.v1`.
+Compare `plan_sha256` and `rebuild_plan_sha256` with the independent
+pins. A candidate has six inspected files and three `matching_pairs`.
+Each stage lists the size in bytes, SHA-256 and count of recognized
+[migration markers](REPORTING_RETIREMENT.md) per executable in `binaries`.
+Review those counts against the source. Never copy binary contents into
+a public report.
+
+For a compiler trial, add both option pairs to the
+[three-commit command](#check-a-compiler-trial-and-its-return).
+Expect eighteen files and nine matching pairs. Compare sizes across
+the three stages. Only compare byte identity between builds of the
+same stage. The baseline and return embed different commit IDs.
+An incomplete stage, a repeated plan, a changed executable or an
+observed replacement during comparison stops the review. Preserve both
+sets privately and investigate before retrying. Record package signatures,
+native lifecycle results and release acceptance separately.

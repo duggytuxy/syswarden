@@ -38,6 +38,15 @@ func offlineQualificationSources(rawURLs []string) (string, string) {
 	return strings.Join(origins, ","), strings.Join(identities, ",")
 }
 
+// GitHub Raw and jsDelivr share an origin. Select GitHub and GitLab.
+func independentStandardPair(choice string) []string {
+	mirrors := system.ThreatIntelMirrors(choice)
+	if len(mirrors) < 3 {
+		panic("built-in Data-Shield source inventory is incomplete")
+	}
+	return []string{mirrors[0], mirrors[2]}
+}
+
 func offlineQualificationStatus(path string, content []byte) offlineQualificationFeedEvidence {
 	digest := sha256.Sum256(content)
 	evidence := offlineQualificationFeedEvidence{
@@ -52,11 +61,7 @@ func offlineQualificationStatus(path string, content []byte) offlineQualificatio
 	sources := retiredOSINTFixtureSources()
 	quality := feedEvidenceIntersection
 	if strings.HasSuffix(path, ".ipv4") {
-		mirrors := system.ThreatIntelMirrors("1")
-		if len(mirrors) < 2 {
-			panic("built-in Data-Shield source inventory is incomplete")
-		}
-		sources = mirrors[:2]
+		sources = independentStandardPair("1")
 		quality = feedEvidenceOriginQuorum
 	}
 	origins, identities := offlineQualificationSources(sources)
@@ -68,11 +73,7 @@ func offlineQualificationStatus(path string, content []byte) offlineQualificatio
 
 func dataShieldOfflineQualificationStatus(path string, content []byte, listChoice string) offlineQualificationFeedEvidence {
 	evidence := offlineQualificationStatus(path, content)
-	mirrors := system.ThreatIntelMirrors(listChoice)
-	if len(mirrors) < 2 {
-		panic("built-in Data-Shield source inventory is incomplete")
-	}
-	origins, identities := offlineQualificationSources(mirrors[:2])
+	origins, identities := offlineQualificationSources(independentStandardPair(listChoice))
 	evidence.status.SourceOrigin = origins
 	evidence.status.EvidenceQuality = feedEvidenceOriginQuorum
 	evidence.sourceIdentity = identities
@@ -349,10 +350,7 @@ func TestManagedIPv4RequiresSelectedDataShieldContribution(t *testing.T) {
 		return evidence
 	}
 	osint := retiredOSINTFixtureSources()
-	standardMirrors := system.ThreatIntelMirrors("1")
-	if len(standardMirrors) < 2 {
-		t.Fatal("standard Data-Shield source inventory is incomplete")
-	}
+	standardMirrors := independentStandardPair("1")
 	for _, test := range []struct {
 		name       string
 		selection  string
@@ -372,13 +370,13 @@ func TestManagedIPv4RequiresSelectedDataShieldContribution(t *testing.T) {
 			selection: "2",
 			evidence: makeEvidence(
 				feedEvidenceAuthenticatedUnion,
-				append(append([]string(nil), standardMirrors[:2]...), osint...),
+				append(append([]string(nil), standardMirrors...), osint...),
 			),
 			wantReject: true,
 		},
 		{
 			name:      "standard Data-Shield quorum",
-			selection: "1", evidence: makeEvidence(feedEvidenceOriginQuorum, standardMirrors[:2]),
+			selection: "1", evidence: makeEvidence(feedEvidenceOriginQuorum, standardMirrors),
 		},
 		{
 			name:       "standard Data-Shield and OSINT union",
@@ -386,7 +384,7 @@ func TestManagedIPv4RequiresSelectedDataShieldContribution(t *testing.T) {
 			selection:  "1",
 			evidence: makeEvidence(
 				feedEvidenceAuthenticatedUnion,
-				append(append([]string(nil), standardMirrors[:2]...), osint...),
+				append(append([]string(nil), standardMirrors...), osint...),
 			),
 		},
 	} {

@@ -102,7 +102,8 @@ class OriginUpgradeTests(OriginFixture, unittest.TestCase):
     previous = RELEASE
     prefix = "Patch"
 
-    def test_advance_one_patch_without_changing_identity(self):
+    def setUp(self):
+        super().setUp()
         history = self.origin.parent / "checkpoint"
         history.mkdir(mode=0o700)
         prior = replace(self.first, release=self.previous, commit=self.track["transition_parent"],
@@ -110,6 +111,9 @@ class OriginUpgradeTests(OriginFixture, unittest.TestCase):
                         expires_at=self.first.issued_at - 1)
         self.state.update(first=False, previous=history, previous_sha256=self.issue(prior, history),
                           channel_sha256=self.issue(replace(self.first, sequence=2), self.latest))
+        self.prior = prior
+
+    def test_advance_one_patch_without_changing_identity(self):
         for coordinate in origin.delivery.identity.identity_coordinates(self.release):
             with self.subTest(family=coordinate.family, installation=coordinate.package_name):
                 report = self.rehearse(family=coordinate.family, installation=coordinate.package_name,
@@ -118,6 +122,97 @@ class OriginUpgradeTests(OriginFixture, unittest.TestCase):
                 self.assertEqual(report["selected_url"], origin.BASE + self.release + "/" + coordinate.filename)
                 self.assertEqual(report["inventory_sha256"], self.first.inventory_sha256)
                 self.assertFalse(report["native_installation_acceptance"])
+
+    def test_rehearsal_checks_previous_source_and_keeps_checkpoint_bound(self):
+        previous = self.state["previous"]
+        tree = origin._git(self.repository, "rev-parse", self.prior.commit + "^{tree}").decode().strip()
+        sibling = origin._git(self.repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                              "commit-tree", tree, "-m", "Unrelated source").decode().strip()
+        pin = self.issue(replace(self.prior, commit=sibling), previous)
+        with self.assertRaisesRegex(ValueError, "first-parent"):
+            self.rehearse(previous_sha256=pin)
+        self.assertEqual(self.issue(self.prior, previous), self.state["previous_sha256"])
+        verify = origin.files.verify_directory
+        for path in (previous / "channel.json", self.plan, self.support / "binding.json"):
+            def replace_copy(*args):
+                verify(*args)
+                replacement = path.with_suffix(".replacement")
+                shutil.copy2(path, replacement)
+                replacement.replace(path)
+
+            with self.subTest(path=path.name), \
+                    patch.object(origin.files, "verify_directory", side_effect=replace_copy) as check:
+                with self.assertRaises((ValueError, RuntimeError)):
+                    self.rehearse()
+                check.assert_called_once()
+        self.assertEqual(self.rehearse()["sequence"], 2)
+
+    def test_documented_patch_preview_pins_all_verification_urls(self):
+        checkout = Path(__file__).resolve().parents[2]
+        guide = (checkout / "docs/v5/PACKAGE_ORIGIN_REHEARSAL.md").read_text(encoding="utf-8")
+        procedure = r"""umask 077
+python3 -B scripts/ci/v5_origin_review.py rehearse \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release v5.00.1 --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family "${FAMILY:?}" --installation "${INSTALLATION:?}" --installed-release v5.00.0 \
+  --origin "${MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" || exit 1
+"""
+        self.assertIn("```bash\n" + procedure + "```", guide)
+        env = {key: os.environ[key] for key in ("HOME", "PATH", "GOCACHE", "TMPDIR") if key in os.environ}
+        env.update(CANDIDATE_REPO=str(self.repository), SOURCE_COMMIT=self.commit, PRIVATE_SNAPSHOT=str(self.directory),
+                   REVIEW_SUPPORT=str(self.support), BINDING_SHA256=self.options["binding_sha256"],
+                   MIRROR=str(self.origin), CHANNEL_SHA256=self.state["channel_sha256"],
+                   CHECKPOINT=str(self.state["previous"]), PREVIOUS_SHA256=self.state["previous_sha256"])
+
+        def run(**selection):
+            return subprocess.run(["bash", "--noprofile", "--norc", "-eu", "-c", procedure],
+                                  cwd=checkout, env=env | selection, capture_output=True, text=True, timeout=240)
+
+        root = origin.BASE + self.release + "/"
+        for family, installation, filename in (
+            ("deb", "syswarden", "syswarden_5.00.1_amd64.deb"),
+            ("rpm", "syswarden-base", "syswarden-base-5.00.1-1.x86_64.rpm"),
+            ("apk", "syswarden", "syswarden_5.00.1_x86_64.apk"),
+        ):
+            with self.subTest(family=family):
+                result = run(FAMILY=family, INSTALLATION=installation)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                report = json.loads(result.stdout)
+                self.assertEqual(report["selected_url"], root + filename)
+                expected = [origin.delivery.MANIFEST, origin.delivery.SIGNATURE, origin.delivery.CHECKSUMS, SBOM]
+                if family == "deb":
+                    expected.append(filename + ".asc")
+                self.assertEqual(report["verification_urls"], [root + name for name in expected])
+                self.assertEqual(report["sequence"], 2)
+                self.assertTrue(report["updater_signature_verified"] and report["mirror_compared"])
+                self.assertFalse(report["release_acceptance"])
+        (self.state["previous"] / "channel.json").write_bytes(b"partial")
+        result = run(FAMILY="deb", INSTALLATION="syswarden")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, "Offline package review failed. No release selected.\n")
+
+    def test_inventory_and_rehearsal_reject_repeated_options(self):
+        for mode, extra in (("inventory", {}), ("rehearse", self.state),
+                            ("rehearse", {"first": True, "channel_sha256": self.channel_pin, "origin": self.origin})):
+            args = ["origin", mode]
+            flags = []
+            for name, value in (self.options | extra).items():
+                if name == "first" and not value:
+                    continue
+                option = ["--" + name.replace("_", "-")]
+                if name != "first":
+                    option.append(str(value))
+                args.extend(option)
+                flags.append(option)
+            for flag in flags:
+                with self.subTest(mode=mode, option=flag[0]), patch.object(sys, "argv", args + flag), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exc:
+                    origin.main()
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn("duplicate review option", err.getvalue())
+                self.assertNotIn(str(self.directory), err.getvalue())
 
 
 class OriginRestoreTests(OriginFixture, unittest.TestCase):
@@ -183,7 +278,7 @@ class OriginRestoreTests(OriginFixture, unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exc:
                 origin.main()
             self.assertEqual(exc.exception.code, 2)
-            self.assertIn("duplicate restore option", err.getvalue())
+            self.assertIn("duplicate review option", err.getvalue())
         shortened = ["--channel-sha" if word == "--channel-sha256" else word for word in args]
         with patch.object(sys, "argv", shortened), contextlib.redirect_stderr(io.StringIO()), \
                 self.assertRaises(SystemExit) as exc:

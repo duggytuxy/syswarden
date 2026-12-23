@@ -168,6 +168,10 @@ func (v *TriageView) Key(key string, now time.Time) {
 		p.timeline, p.expanded = !inTimeline, false
 		return
 	}
+	if p.expanded && p.timeline && p.group >= 0 && (key == "b" || key == "n") {
+		p.stepDetail(key == "n")
+		return
+	}
 	if inTimeline {
 		p.timelineKey(key)
 		return
@@ -322,6 +326,10 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	}
 	move := "Up/Down k/j Move Enter Events Esc Back o Summary g Rating gaps f Explain filters"
 	if p.expanded && p.group >= 0 {
+		if p.timeline {
+			lines = append(lines, fmt.Sprintf("Timeline receipt %d of %d | Newest first", p.timelineFocus()+1, p.matches))
+			move = "b Previous  n Next  Up/Down Within group  Esc Timeline  o/g/f Views"
+		}
 		lines = p.eventLines(lines, height-2)
 	} else if p.timeline {
 		lines = p.timelineLines(lines, width, height-2)

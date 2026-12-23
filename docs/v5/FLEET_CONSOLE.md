@@ -206,3 +206,32 @@ both, limit concurrent jobs, expire files and cancel revoked work. Treat
 saved copies as private historical reports. They carry no signature or IVV
 verdict. Persistent tag editing, bilingual navigation, real identity enrollment
 and the native AlmaLinux console package remain open.
+
+## Browse an authorized inventory page
+
+Use a private request with a separate `inventory-page` grant. The operator
+chooses a page, a sort order and optional filters. An independent resolver
+must authorize the population, all five field groups and this exact query.
+Bind `QuerySHA256` to the [query digest](NODE_STATE_INVENTORY.md#select-an-inventory-page).
+Never accept a digest supplied by a browser as permission. Do not put
+filters, session material or aliases in a URL.
+
+For example, choose `OS=Debian`, sort by `availability` descending, and
+request page one with at most 25 rows. The most critical assessed assets
+appear first. Unknown availability stays last. The counters cover every
+matching asset, including other pages. Each asset with any critical rating
+counts once. Assets with at least one unassessed rating also count once.
+An asset can contribute to both totals. Neither measure describes attack
+severity or current protection.
+
+Call `RenderInventoryPage` with that decision and the same inventory.
+The resolver runs again after rendering. An expired session, a revoked
+grant or any change to the trusted inputs withholds all bytes. A new
+selection, sort, filter or page needs another decision. The document
+contains only the rows on that page. It provides no search endpoint,
+interactive browser controls or saved view storage.
+
+Keep the query digest empty on existing full screen, print and CSV grants.
+A page grant cannot request the full inventory format or an export. Authorize
+the whole population separately for those operations. This distinction
+also applies when one page contains every asset.

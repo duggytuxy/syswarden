@@ -375,3 +375,47 @@ func TestAlertSelectionUsesOneStyleAndTextMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertDetailWalkKeepsFilteredWindow(t *testing.T) {
+	v := newAlertReview()
+	for _, src := range []string{"KERNEL", "WAF", "KERNEL", "WAF", "KERNEL"} {
+		v.receive(terminalAlert{source: src, code: "DETECTED", ip: "192.0.2.1"})
+	}
+	v.receive(terminalAlert{source: "KERNEL", code: "OTHER", ip: "192.0.2.2"})
+	v.setFilter("KERNEL", "192.0.2.1")
+	reviewKey(v, tcell.KeyEnter, 0)
+	check := func(row int, session uint64, keys string) {
+		t.Helper()
+		for _, key := range keys {
+			reviewKey(v, tcell.KeyRune, key)
+		}
+		page, _ := v.pages.GetFrontPage()
+		selected, _ := v.table.GetSelection()
+		text := v.detail.GetText(false)
+		if page != "detail" || selected != row || !v.paused || v.selected != session ||
+			!strings.Contains(text, fmt.Sprintf("Filtered row %d of 3", row)) ||
+			!strings.Contains(text, fmt.Sprintf("Session row %d | KERNEL", session)) {
+			t.Fatal("selection", row, text)
+		}
+	}
+	check(3, 5, "n")
+	check(2, 3, "b")
+	for range alertReviewLimit + 3 {
+		v.receive(terminalAlert{source: "KERNEL", code: "NEW", ip: "192.0.2.1"})
+	}
+	check(1, 1, "bb")
+	check(1, 1, "?n?")
+	check(1, 1, "hnh")
+	check(2, 3, "n")
+	if v.count != alertReviewLimit || v.missed != 3 || strings.Contains(v.detail.GetText(false), "NEW") {
+		t.Fatal("pending arrival disclosed")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	if page, _ := v.pages.GetFrontPage(); page != "feed" || v.selected != 3 || !v.paused {
+		t.Fatal("back lost focus")
+	}
+	reviewKey(v, tcell.KeyRune, 'p')
+	if v.paused || v.count != 0 || v.filter != "KERNEL" || v.address != "192.0.2.1" || v.selected != v.seen {
+		t.Fatal("follow did not resume")
+	}
+}

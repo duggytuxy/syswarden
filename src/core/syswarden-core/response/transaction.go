@@ -16,6 +16,9 @@ var (
 	ErrApproval   = errors.New("response approval or preconditions refused")
 	ErrTransition = errors.New("response observation conflicts with the attempt")
 	ErrHistory    = errors.New("response history requires independent reconciliation")
+	// ErrCommitUncertain also accompanies ErrHistory if a slot was created
+	// or a write attempted without a final acknowledgement.
+	ErrCommitUncertain = errors.New("response commit uncertain")
 )
 
 var principal = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")

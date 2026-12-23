@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -12,6 +13,18 @@ import (
 	contracts "syswarden-core/contracts/v5"
 	"syswarden-core/journal"
 )
+
+// A well-formed cursor alone cannot establish that the caller still owns
+// the acknowledged journal position. Check it against the live writer.
+func verifyAudit(log *journal.Segment, cursor contracts.JournalCursor, identity contracts.NodeIdentity) error {
+	if log == nil || cursor.Identity != identity {
+		return ErrAudit
+	}
+	if err := log.VerifyWriter(cursor); err != nil {
+		return errors.Join(ErrAudit, err)
+	}
+	return nil
+}
 
 // auditEventID names a journal position. The validated identifiers and digest
 // cannot contain the NUL separators. No observed file data enters this ID.

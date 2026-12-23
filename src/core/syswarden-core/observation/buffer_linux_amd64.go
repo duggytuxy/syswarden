@@ -38,6 +38,7 @@ type BufferStatus struct {
 	LastSequence     uint64 // Last valid offer, including a full queue refusal.
 	FinalSequence    uint64 // Inclusive producer cutoff, only when FinalKnown.
 	FinalKnown       bool
+	FinalLossKnown   bool // ProducerDrops includes the producer's final total.
 	SequenceGaps     uint64
 	ProducerDrops    uint64
 	DroppedFull      uint64
@@ -96,7 +97,7 @@ func (b *Buffer) lockOpen() *bufferState {
 // Stop the producer and report its final losses first. Copies share the seal.
 // The returned counts describe the exact cutoff, even with concurrent drains.
 func (b *Buffer) Seal() BufferStatus {
-	status, _ := b.seal(0, false)
+	status, _ := b.seal(nil, nil)
 	return status
 }
 
@@ -105,10 +106,18 @@ func (b *Buffer) Seal() BufferStatus {
 // A stale cutoff, a conflicting or unnumbered seal, or a closed stream
 // returns false without changing the stream. Check the result before drain.
 func (b *Buffer) SealAt(final uint64) (BufferStatus, bool) {
-	return b.seal(final, true)
+	return b.seal(&final, nil)
 }
 
-func (b *Buffer) seal(final uint64, known bool) (BufferStatus, bool) {
+// SealWithLoss records the stopped producer's final sequence and cumulative
+// drop count together. The count includes all ReportLoss increments. A
+// regressing count or sequence, different prior seal or closed stream leaves
+// the counters unchanged. Repeating an identical cutoff is safe until close.
+func (b *Buffer) SealWithLoss(final, totalDrops uint64) (BufferStatus, bool) {
+	return b.seal(&final, &totalDrops)
+}
+
+func (b *Buffer) seal(final, totalDrops *uint64) (BufferStatus, bool) {
 	if b == nil || b.state == nil {
 		return BufferStatus{Closed: true, Degraded: true}, false
 	}
@@ -117,15 +126,21 @@ func (b *Buffer) seal(final uint64, known bool) (BufferStatus, bool) {
 	defer s.mu.Unlock()
 	st := &s.status
 	if st.Closed || st.Sealed {
-		return st.snapshot(), !st.Closed && (!known || st.FinalKnown && st.FinalSequence == final)
+		sameSequence := final == nil || st.FinalKnown && st.FinalSequence == *final
+		sameLoss := totalDrops == nil || st.FinalLossKnown && st.ProducerDrops == *totalDrops
+		return st.snapshot(), !st.Closed && sameSequence && sameLoss
 	}
-	if known {
-		if final < st.LastSequence {
-			return st.snapshot(), false
-		}
-		st.FinalKnown, st.FinalSequence = true, final
-		st.add(&st.SequenceGaps, final-st.LastSequence)
-		if final == math.MaxUint64 {
+	if final != nil && *final < st.LastSequence || totalDrops != nil && *totalDrops < st.ProducerDrops {
+		return st.snapshot(), false
+	}
+	if totalDrops != nil {
+		st.FinalLossKnown = true
+		st.add(&st.ProducerDrops, *totalDrops-st.ProducerDrops)
+	}
+	if final != nil {
+		st.FinalKnown, st.FinalSequence = true, *final
+		st.add(&st.SequenceGaps, *final-st.LastSequence)
+		if *final == math.MaxUint64 {
 			st.Saturated = true
 		}
 	}

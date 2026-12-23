@@ -142,7 +142,11 @@ func openDirectory(directory *os.File) (*os.File, error) {
 }
 
 func (s *Segment) attest() (unix.Stat_t, error) {
-	return attestEntry(s.directory, s.file, s.name)
+	st, err := attestEntry(s.directory, s.file, s.name)
+	if err == nil && !s.sealed {
+		err = requireUnpublished(s.directory, s.name)
+	}
+	return st, err
 }
 
 func attestEntry(directory *os.File, file segmentFile, name string) (unix.Stat_t, error) {
@@ -203,6 +207,10 @@ func acquire(directory *os.File, name string, start contracts.JournalCursor, lim
 func openSegmentLocked(dir *os.File, name string, start contracts.JournalCursor, limits Limits, create bool) (*Segment, error) {
 	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
 	if create {
+		// Never supply the missing segment of a retained publication.
+		if err := requireUnpublished(dir, name); err != nil {
+			return nil, err
+		}
 		flags = unix.O_CREAT | unix.O_EXCL | unix.O_RDWR | unix.O_APPEND | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
 	} else {
 		var st unix.Stat_t
@@ -334,6 +342,46 @@ func (s *Segment) prefixHash(size int) (hash.Hash, error) {
 	return digest, err
 }
 
+// VerifyWriter checks that the supplied position still names this live
+// writer's exact acknowledged bytes. It neither reserves space nor records
+// an append attempt. The caller must retain exclusive use between checks.
+func (s *Segment) VerifyWriter(expected contracts.JournalCursor) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkWriter(expected); err != nil {
+		return err
+	}
+	_, err := s.verifiedPrefix()
+	return err
+}
+
+func (s *Segment) checkWriter(expected contracts.JournalCursor) error {
+	if err := s.usable(); err != nil {
+		return err
+	}
+	if s.sealed {
+		return ErrSealed
+	}
+	if expected != s.receipt.End {
+		return ErrConflict
+	}
+	return s.unchanged()
+}
+
+// Hold the mutex from checkWriter through the final metadata check. Append
+// reuses the hash to verify the extended prefix after synchronization.
+func (s *Segment) verifiedPrefix() (hash.Hash, error) {
+	prefix, err := s.prefixHash(s.receipt.Bytes)
+	if err != nil || !bytes.Equal(prefix.Sum(nil), s.prefixSHA256[:]) {
+		s.poisoned = true
+		return nil, errors.Join(ErrChanged, err)
+	}
+	if err = s.unchanged(); err != nil {
+		return nil, err
+	}
+	return prefix, nil
+}
+
 // Append acknowledges only a complete write followed by successful fsync and
 // metadata verification. A short write or any uncertain result poisons this handle.
 // It never retries, truncates, repairs, evicts or acknowledges an uncertain frame.
@@ -344,17 +392,10 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 	// without attempting another write.
 	outcome := &s.appends.Unavailable
 	defer func() { s.appends.record(outcome) }()
-	if err := s.usable(); err != nil {
-		return Receipt{}, err
-	}
-	if s.sealed {
-		return Receipt{}, ErrSealed
-	}
-	if expected != s.receipt.End {
-		outcome = &s.appends.Conflicts
-		return Receipt{}, ErrConflict
-	}
-	if err := s.unchanged(); err != nil {
+	if err := s.checkWriter(expected); err != nil {
+		if errors.Is(err, ErrConflict) {
+			outcome = &s.appends.Conflicts
+		}
 		return Receipt{}, err
 	}
 	frame, next, err := contracts.EncodeEventJournalFrame(payload, expected)
@@ -368,12 +409,8 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 		outcome = &s.appends.Full
 		return Receipt{}, ErrFull
 	}
-	prefix, err := s.prefixHash(s.receipt.Bytes)
-	if err != nil || !bytes.Equal(prefix.Sum(nil), s.prefixSHA256[:]) {
-		s.poisoned = true
-		return Receipt{}, errors.Join(ErrChanged, err)
-	}
-	if err = s.unchanged(); err != nil {
+	prefix, err := s.verifiedPrefix()
+	if err != nil {
 		return Receipt{}, err
 	}
 	outcome = &s.appends.Uncertain

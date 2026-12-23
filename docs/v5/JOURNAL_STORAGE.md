@@ -55,6 +55,46 @@ directory-entry persistence; see [fsync semantics](https://man7.org/linux/man-pa
 A creation failure preserves any newly created file for explicit inspection.
 Retrying with the same name will not overwrite it.
 
+### Check the live writer
+
+`CreateSegment` refuses both a pending and a final checkpoint for the chosen
+name before it creates a file. Even an empty replacement could otherwise
+complete a retained, signed empty segment. A symbolic link occupies the name
+even if its target is absent. Preserve the entries and obtain an independent
+recovery decision.
+
+Call [`VerifyWriter`](../../src/core/syswarden-core/journal/segment_linux.go)
+with the exact acknowledged cursor before relying on an active writer.
+Under the same mutex as `Append`, it checks the handle, position, private
+directory, file and both checkpoint names. It reads and hashes the entire
+acknowledged prefix once and repeats the metadata and name checks. The
+operation adds no frame or append counter. A full segment can still have
+an intact prefix. Check capacity separately and retain exclusive use.
+
+| Result | Response |
+| --- | --- |
+| `ErrConflict` | Another position is current. Stop the consumer and resolve the trusted cursor independently. |
+| `ErrSealed` or `ErrClosed` | The handle cannot support active observation. Verify the handoff before using another writer. |
+| `ErrChanged` | Preserve the evidence. A failed storage check disables this writer even if the original names return. |
+| `ErrCheckpointCollision` | A pending or final name was occupied. Inspect both entries and the segment before recovery. |
+
+`Append` repeats the storage checks around the prefix read and after sync,
+including after readback. A collision observed before the write counts as
+`Unavailable`. A collision detected after writing counts as `Uncertain`
+and returns `ErrCommitUncertain` alongside the collision. Preserve even a
+complete-looking frame. The [boundary tests](../../src/core/syswarden-core/journal/writer_linux_test.go)
+compare the exact original prefix and any additional bytes at each stage.
+These checks cannot exclude changes between observations or guarantee that
+the next write will succeed.
+
+After closing a new checkpoint, the writer hashes the segment again, checks
+the identity and bytes of the final checkpoint and requires the pending
+name to remain absent. A late conflict leaves the publication uncertain.
+Authenticated reopening and export repeat the same checks before returning
+history. Keep all disputed copies for review.
+
+### Append a frame
+
 ```mermaid
 flowchart TD
     E[Exact expected cursor and event] --> L[Lock handle and attest storage]

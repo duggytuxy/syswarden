@@ -123,3 +123,15 @@ Record the tested paths explicitly. A component test with controlled
 dependencies does not demonstrate a full installed lifecycle. The signed
 artifact inventory, installed upgrade and rollback, persistence of effective
 unrelated protection and release IVV remain separate acceptance evidence.
+
+## Screen the build before packaging
+
+The [source and build reader](SOURCE_REVIEW.md#compare-a-second-build)
+checks each pinned executable before reading its Go metadata, including
+the baseline, trial and return in a compiler exercise. A forbidden client
+or destination stops review even when the binary matches its approved
+digest. Only the CLI and core may retain recognized migration strings.
+The paired report counts matches per executable without quoting the
+bytes. Reconcile each count with the reviewed migration paths. A lexical
+match cannot establish whether a code path executes. Keep the separate
+package inventory, installed configuration and outbound traffic checks.

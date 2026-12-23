@@ -106,11 +106,34 @@ func currentFile(dir int, fd int, name string) (unix.Stat_t, error) {
 	return st, nil
 }
 
-func accessLog(directory *os.File, expected Receipt, add *Observation, probe *appendProbe) (result Receipt, err error) {
+// The two persistence operations are local to one call. This keeps failure
+// injection isolated from other transactions, including concurrent readers.
+type logPersistence struct {
+	write func(int, []byte) (int, error)
+	sync  func(int) error
+}
+
+func accessLog(directory *os.File, expected Receipt, add *Observation, probe *appendProbe) (Receipt, error) {
+	return logPersistence{write: unix.Write, sync: unix.Fsync}.access(directory, expected, add, probe)
+}
+
+func (p logPersistence) access(directory *os.File, expected Receipt, add *Observation, probe *appendProbe) (result Receipt, err error) {
 	if directory == nil || add != nil && probe != nil {
 		return Receipt{}, ErrHistory
 	}
 	create := add != nil && add.Event == started
+	// Run after both closes. A failed close can invalidate an otherwise
+	// successful acknowledgement. Even an empty new slot needs review.
+	attempted := false
+	defer func() {
+		if attempted && err != nil {
+			result = Receipt{}
+			if !errors.Is(err, ErrHistory) {
+				err = errors.Join(ErrHistory, err)
+			}
+			err = errors.Join(ErrCommitUncertain, err)
+		}
+	}()
 	// Open an independent file description so concurrent calls using the same
 	// directory handle cannot inadvertently share the advisory lock.
 	d, err := unix.Openat(int(directory.Fd()), ".", unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_RDONLY|unix.O_NOFOLLOW, 0)
@@ -149,6 +172,7 @@ func accessLog(directory *os.File, expected Receipt, add *Observation, probe *ap
 	if err != nil {
 		return Receipt{}, errors.Join(ErrHistory, err)
 	}
+	attempted = create
 	defer func() {
 		if e := unix.Close(fd); e != nil {
 			result, err = Receipt{}, errors.Join(err, ErrHistory, e)
@@ -174,11 +198,18 @@ func accessLog(directory *os.File, expected Receipt, add *Observation, probe *ap
 		if len(data)+len(frame) > maxHistory {
 			return Receipt{}, ErrHistory
 		}
-		if n, e := unix.Write(fd, frame); e != nil || n != len(frame) {
-			return Receipt{}, errors.Join(ErrHistory, io.ErrShortWrite, e)
+		attempted = true
+		if n, e := p.write(fd, frame); e != nil || n != len(frame) {
+			if n != len(frame) {
+				e = errors.Join(io.ErrShortWrite, e)
+			}
+			return Receipt{}, e
 		}
-		if unix.Fsync(fd) != nil || unix.Fsync(d) != nil {
-			return Receipt{}, ErrHistory
+		if e := p.sync(fd); e != nil {
+			return Receipt{}, e
+		}
+		if e := p.sync(d); e != nil {
+			return Receipt{}, e
 		}
 		data = append(data, frame...)
 		r = next
@@ -186,8 +217,9 @@ func accessLog(directory *os.File, expected Receipt, add *Observation, probe *ap
 	check := make([]byte, len(data)+1)
 	n, e := unix.Pread(fd, check, 0)
 	last, err := currentFile(d, fd, name)
-	if e != nil || n != len(data) || !bytes.Equal(check[:n], data) || err != nil || last.Size != int64(len(data)) {
-		return Receipt{}, ErrHistory
+	if e != nil || n != len(data) || !bytes.Equal(check[:n], data) || err != nil || last.Size != int64(len(data)) ||
+		unix.Fstat(d, &ds) != nil || !trusted(ds, unix.S_IFDIR|0700) || ds.Nlink == 0 {
+		return Receipt{}, errors.Join(ErrHistory, e)
 	}
 	return r, nil
 }

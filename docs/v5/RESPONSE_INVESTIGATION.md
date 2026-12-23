@@ -89,6 +89,20 @@ final reconciliation of lost acknowledgements remain external responsibilities.
 
 ## Review after an interruption
 
+If `Begin` or `Record` returns an error, discard any claim of success.
+Use `errors.Is(err, response.ErrCommitUncertain)` to identify a newly
+created slot or attempted write that did not receive a final acknowledgement.
+This error also matches `response.ErrHistory`. A synchronization failure
+retains its underlying error. A duplicate intent refused before creation
+does not imply another write attempt.
+
+Stop and preserve the exact log, independent plan, approval, proposed
+observation and any prior head. A new slot can be empty, partial or fully
+populated. Without an acknowledged prefix, reconcile the original intent
+and custody independently. Never remove the slot to make a retry possible.
+A complete record can remain readable after a failed sync. Its presence
+cannot establish durability after power loss.
+
 First establish the last independently acknowledged receipt. If a writer
 stopped before returning the next receipt, use
 [`InspectAcknowledgement`](../../src/core/syswarden-core/response/recovery_linux.go)
@@ -109,6 +123,13 @@ checks the signatures at the original inspection time, the recorded start,
 the exact approval deadline and the final record time. A review after
 expiry is historical. Revoked keys fail and `Record` refuses review receipts.
 The original journal and investigation encodings remain unchanged.
+
+The [persistence tests](../../src/core/syswarden-core/response/persistence_linux_amd64_test.go)
+inject errors at the write, file sync and directory sync boundaries of
+private fixture logs. They also check a missing final newline and a change
+to directory permissions before readback. The tests reopen each log and
+compare its exact bytes after diagnosis. They do not simulate abrupt loss
+of power or demonstrate recovery of real host effects.
 
 For an incident-linked attempt with signed evidence on both sides of
 the interruption, follow the [signed recovery procedure](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption).

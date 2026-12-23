@@ -129,11 +129,8 @@ func newMonitor(root *os.File, chain *LocationChain, record BaselineRecord, log 
 	if err != nil {
 		return Monitor{}, err
 	}
-	if log == nil || cursor.Identity != a.Scope.Identity {
-		return Monitor{}, ErrAudit
-	}
-	if _, err := contracts.ScanEventJournal(nil, contracts.JournalReadContext{Start: cursor, MaxBytes: 1, MaxFrames: 1}); err != nil {
-		return Monitor{}, errors.Join(ErrAudit, err)
+	if err := verifyAudit(log, cursor, a.Scope.Identity); err != nil {
+		return Monitor{}, err
 	}
 	var dir *os.File
 	var binding *rootBinding
@@ -246,6 +243,12 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	out.ScanOnly = st.watch == nil
 	if detached || st.binding != nil && st.binding.check() != nil {
 		return st.lostLocation(out, start.wall)
+	}
+	// Draining a watch can overlap a custody change. An idle result also
+	// carries a cursor and deadline, even though no Append will check them.
+	if err := verifyAudit(st.log, st.cursor, st.scope.Identity); err != nil {
+		st.failed = true
+		return Observation{}, err
 	}
 	out.Stale = st.due.wall.IsZero() || start.late(st.due)
 	if !scheduled && !st.retry && !start.reached(st.due) && !out.Hints.Dirty && !out.Hints.Invalidated && !out.Hints.Overflow {

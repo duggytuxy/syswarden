@@ -209,3 +209,17 @@ authorized journal and policy decision. This live window has no journal
 replay, source reconnection, incident links or remote selection. [Synthetic component tests](../../src/core/syswarden-cli/cmd/alerts_review_test.go)
 exercise keyboard navigation, resize, retention and hostile input. They do
 not establish the full joint acceptance criteria for #234 and #255.
+
+## Compare consecutive details
+
+Press Enter on a visible row to pause and inspect it. Use `b` for the
+previous visible row or `n` for the next one without closing the details.
+The first line gives the position in the filtered window. The session row
+below it identifies the original receipt. Movement stops at either edge.
+Source and address filters remain active. New arrivals stay in the pending
+buffer, where overflow can still occur.
+
+Esc returns to the selected row. Press `p` to resume following the newest
+matching receipt. The [fleet timeline](FLEET_RECEIPT_TIMELINE.md) uses the
+same keys in its expanded view. The live feed reads from oldest to newest
+and the historical timeline starts with the newest receipt.

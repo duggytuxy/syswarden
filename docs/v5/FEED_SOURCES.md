@@ -15,6 +15,19 @@ existing schema during a reviewed module edit.
 | `"2"` | Custom feeds | Choose one verified HTTPS feed per family and optionally include Standard IPv4. |
 | `"3"` | No lists | Selects zero remote threat lists. Existing owned feed state can require reconciliation on activation. |
 
+The Standard mirror set contains GitHub Raw, the jsDelivr CDN, GitLab and
+Codeberg. GitHub and jsDelivr share one logical origin. At least two
+independent origins must agree on the canonical content. The withdrawn
+Bitbucket mirror is no longer queried and has no vote, including when
+Custom includes Standard IPv4.
+
+An older snapshot can still be used offline if two remaining independent
+origins attested it and the other validation checks pass. Otherwise,
+refresh it online before relying on offline operation. SYSwarden recognizes
+the exact former source in retained records to preserve replacement size
+checks. Do not edit these records. Explicit Custom URLs remain subject to
+their own validation.
+
 The following TOML selects Standard Data-Shield.
 
 ```toml

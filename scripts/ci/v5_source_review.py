@@ -256,7 +256,8 @@ def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     for option in ("repository", "base", "candidate", "go-version"):
         parser.add_argument("--" + option, action="append", required=True)
-    for option in ("reviewed-head", "baseline-go-version", "rollback", "builds", "builds-sha256"):
+    for option in ("reviewed-head", "baseline-go-version", "rollback", "builds", "builds-sha256",
+                   "rebuilds", "rebuilds-sha256"):
         parser.add_argument("--" + option, action="append", default=[])
     inputs = {k: v for k, v in vars(parser.parse_args(argv)).items() if v}
     try:
@@ -266,7 +267,11 @@ def main(argv=None):
         args["repository"] = Path(args["repository"])
         builds = args.pop("builds", None)
         digest = args.pop("builds_sha256", None)
-        if (builds is None) != (digest is None) or builds == "":
+        rebuilds = args.pop("rebuilds", None)
+        second_digest = args.pop("rebuilds_sha256", None)
+        if ((builds is None) != (digest is None) or builds == ""
+                or (rebuilds is None) != (second_digest is None) or rebuilds == ""
+                or rebuilds is not None and builds is None):
             raise ValueError("incomplete build review")
         optional = args.keys() & {"reviewed_head", "baseline_go_version", "rollback"}
         if not optional:
@@ -282,7 +287,10 @@ def main(argv=None):
                 from . import v5_build_review
             else:
                 import v5_build_review
-            result = v5_build_review.compare(args["repository"], result, Path(builds), digest)
+            result = v5_build_review.compare(
+                args["repository"], result, Path(builds), digest,
+                rebuilds=Path(rebuilds) if rebuilds is not None else None, rebuilds_sha256=second_digest,
+            )
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Source review refused. Preserve the previous inventory.", file=sys.stderr)
         return 1

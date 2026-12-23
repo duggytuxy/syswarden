@@ -59,6 +59,7 @@ func TestLocalUnprivilegedBoundary(t *testing.T) {
 	}
 
 	t.Run("fleet-registry", func(t *testing.T) { testFleetRegistryBoundary(t, work, canary) })
+	t.Run("active-writer", func(t *testing.T) { testActiveWriterBoundary(t, work, canary) })
 
 	before := adversarialSnapshot(t, dirs)
 	_, checkpoint := checkpointNames(testName)
@@ -409,6 +410,8 @@ func TestLocalUnprivilegedChild(t *testing.T) {
 		return
 	}
 	switch attack {
+	case "writer-create", "writer-symlink":
+		err = probeWriterPlacement(t, canary, attack, target)
 	case "quota-hold", "quota-denied":
 		quotaAdversary(t, target, attack)
 		println("cross-UID attacker completed")

@@ -1609,25 +1609,34 @@ func attestDataShieldLastKnownGood(target feedFileTarget, suffix string, validat
 	if _, err := canonicalizeCIDRFeed(content, lastKnownGoodValidation); err != nil {
 		return false, fmt.Errorf("validate last-known-good feed %s: %w", target.name, err)
 	}
-	if err := validateDataShieldSnapshotSource(metadata, sources); err != nil {
+	if err := validateDataShieldSnapshotSource(metadata, sources, dataShieldConsumption); err != nil {
 		return false, fmt.Errorf("existing feed does not match the selected Data-Shield quorum and was retained: %w", err)
 	}
 	return true, nil
 }
 
-func validateDataShieldSnapshotSource(metadata feedProvenance, sources []string) error {
+// Retained records must remain readable for replacement and size checks.
+// Consumption always requires agreement from two still active origins.
+type dataShieldPurpose uint8
+
+const (
+	dataShieldConsumption dataShieldPurpose = iota
+	dataShieldHistory
+)
+
+func validateDataShieldSnapshotSource(metadata feedProvenance, sources []string, purpose dataShieldPurpose) error {
 	status, err := publicFeedProvenanceStatus(metadata)
 	if err != nil {
 		return err
 	}
 	return validateDataShieldQuorumEvidence(offlineQualificationFeedEvidence{
 		status: status, sourceIdentity: metadata.SourceIdentity, authoritySHA256: metadata.AuthoritySHA256, combinedIPv4: metadata.CombinedIPv4,
-	}, sources)
+	}, sources, purpose)
 }
 
 func downloadDataShieldForLifecycleWithClient(ctx context.Context, client *http.Client, mirrors []string, target feedFileTarget, suffix string, quorum int, validation cidrFeedPolicy, publication feedPublicationPolicy, tolerateQuorumUnavailable bool) (dataShieldFeedOutcome, error) {
 	publication.sameAuthority = func(previous feedProvenance) bool {
-		return validateDataShieldSnapshotSource(previous, mirrors) == nil
+		return validateDataShieldSnapshotSource(previous, mirrors, dataShieldHistory) == nil
 	}
 	err := downloadMirrorQuorumWithClient(ctx, client, mirrors, target, suffix, quorum, validation, publication)
 	if err == nil {
@@ -2023,10 +2032,10 @@ func validateManagedThreatIntelEvidence(evidence offlineQualificationFeedEvidenc
 	if family != 4 {
 		return errors.New("Data-Shield requires the selected IPv4 quorum")
 	}
-	return validateDataShieldQuorumEvidence(evidence, system.ThreatIntelMirrors(listChoice))
+	return validateDataShieldQuorumEvidence(evidence, system.ThreatIntelMirrors(listChoice), dataShieldConsumption)
 }
 
-func validateDataShieldQuorumEvidence(evidence offlineQualificationFeedEvidence, sources []string) error {
+func validateDataShieldQuorumEvidence(evidence offlineQualificationFeedEvidence, sources []string, purpose dataShieldPurpose) error {
 	if evidence.authoritySHA256 != "" {
 		return errors.New("managed feed provenance unexpectedly contains an operator authority digest")
 	}
@@ -2046,6 +2055,14 @@ func validateDataShieldQuorumEvidence(evidence offlineQualificationFeedEvidence,
 	}
 	foundOrigins := make(map[string]struct{})
 	for index, identity := range identities {
+		// Match the exact former Standard URL digest, never an arbitrary path
+		// on the same host. Only historical checks may count this source.
+		if origins[index] == "https://bitbucket.org" && identity == "sha256:e110ff8b989971f3dfe286d40ba5ed52485b11ce5fa3325be8105417b74c7925" {
+			if purpose == dataShieldHistory {
+				foundOrigins[origins[index]] = struct{}{}
+			}
+			continue
+		}
 		source, ok := dataShieldSources[identity]
 		if !ok || source.origin != origins[index] {
 			return errors.New("managed feed provenance contains a source outside the selected Data-Shield list")

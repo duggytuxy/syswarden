@@ -115,3 +115,17 @@ A filter change clears the old page size. Redraw before paging. When a
 filter hides the previous focus, the first move selects the first or last
 visible receipt in that direction. Reaching expiry or receiving a revocation
 invalidates both the selection and the stored page size.
+
+## Compare receipts across groups
+
+In the keyboard timeline press Enter, then `b` or `n` to visit the previous
+or next matching receipt while keeping its group expanded. The heading
+shows the current position in the filtered timeline, newest first. Moving
+past either end keeps the current receipt. Equal timestamps preserve the
+authorized page order. Up and Down continue to move within a group.
+Esc returns to the timeline with the same receipt selected.
+
+A summary or hidden selection cannot be moved with these detail keys.
+Expiry removes the page even during navigation. This keyboard behavior
+belongs to the view component. The standalone text reader still emits a
+single historical report. Neither view changes policy or executes a response.

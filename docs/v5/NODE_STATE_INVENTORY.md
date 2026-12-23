@@ -115,3 +115,28 @@ A changed OS, impact rating, membership, policy or view needs a new review.
 Bind the expected digest independently of the supplied rows and verify
 the current scope and policy. A digest alone grants no disclosure rights.
 See [display and export](FLEET_CONSOLE.md#review-an-asset-inventory).
+
+## Select an inventory page
+
+`AssetInventory.QueryDigest` binds schema `syswarden.asset-query.v1`, the
+inventory digest and all fields of `AssetQuery` in declaration order. The
+private Go contract hashes the JSON representation with SHA-256. Changes
+to membership, epoch, tags or measurement time invalidate a previous pin.
+The digest grants no access. Keep the inventory and the resolver in a
+trusted process. Pass only the separately authorized document to a reader.
+
+- Combine an optional case-sensitive alias prefix (`ASSET-` and one to
+  eight digits) with exact OS, confidentiality, integrity and availability
+  filters. An empty field leaves that dimension unchanged. The literal
+  `unknown` selects only unassessed values.
+- Choose `alias`, `os`, `confidentiality`, `integrity` or `availability`.
+  Alias and OS use lexical order. Ratings run from low through moderate
+  and high to critical. Descending order reverses the assessed values.
+  Unknown values stay last and ties use ascending alias order.
+- Use one-based pages of 1 through 100 rows. An empty result has one page
+  with no rows. The first and last positions are zero in that case.
+  A stale page beyond the result is rejected. Restart from page one with
+  a fresh decision after changing filters.
+
+The filtered totals refer exclusively to the authorized population. A
+different page never establishes a newer measurement or a current verdict.

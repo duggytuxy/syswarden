@@ -98,6 +98,12 @@ func publishedReviewFixture(t *testing.T) reviewFixture {
 
 func publishedChangeFixture(t *testing.T, change func(string) error) reviewFixture {
 	t.Helper()
+	_, after := publishedComparisons(t, change)
+	return after
+}
+
+func publishedComparisons(t *testing.T, change func(string) error) (reviewFixture, reviewFixture) {
+	t.Helper()
 	f := reviewFixture{dir: reviewDirectory(t)}
 	root := reviewDirectory(t)
 	filename := filepath.Join(root.Name(), "private.conf")
@@ -152,8 +158,11 @@ func publishedChangeFixture(t *testing.T, change func(string) error) reviewFixtu
 	}
 	trust, entries := publishReviewSegment(t, log, start, cursor, limits, frames)
 	f.plan.Trust = trust
+	f.evidence = IntegrityEvidence{Approval: approved, Files: first.PrivateFiles()}
+	before := f.selectReviewEvent(t, entries[1].Ref, entries[3].Ref)
+	before.changes = first.Changes
 	f.evidence = IntegrityEvidence{Approval: approved, Files: last.PrivateFiles()}
-	return f.selectReviewEvent(t, entries[3].Ref, entries[frames-1].Ref)
+	return before, f.selectReviewEvent(t, entries[3].Ref, entries[frames-1].Ref)
 }
 
 func publishReviewSegment(t *testing.T, log *journal.Segment, start, cursor v5.JournalCursor, limits journal.Limits, frames int) (v5.JournalExportContext, []journalEntry) {

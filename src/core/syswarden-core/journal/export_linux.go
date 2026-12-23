@@ -1,8 +1,6 @@
 package journal
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"errors"
 	"os"
 
@@ -108,20 +106,7 @@ func (s *Segment) exportPublication(trust contracts.JournalExportContext) (*veri
 	if err != nil {
 		return nil, err
 	}
-	// Same-length rewrites need not change the observed timestamps.
-	expected := sha256.Sum256(data)
-	current, err := s.prefixHash(len(data))
-	if err != nil || !bytes.Equal(current.Sum(nil), expected[:]) {
-		return nil, errors.Join(ErrChanged, err)
-	}
-	again, after, err := readCheckpointSnapshot(s.directory, final)
-	if err != nil || !sameStamp(before, after) || !bytes.Equal(again, bundle) {
-		return nil, errors.Join(ErrChanged, err)
-	}
-	if err = s.unchanged(); err != nil {
-		return nil, err
-	}
-	if err = requireAbsent(s.directory, pending); err != nil {
+	if err = s.recheckPublication(data, bundle, before); err != nil {
 		return nil, err
 	}
 	return &verifiedPublication{
