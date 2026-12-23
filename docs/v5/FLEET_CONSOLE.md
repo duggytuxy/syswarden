@@ -157,3 +157,52 @@ and one missing assessment. One optional diagnostic was deferred. Even an
 empty page retains the collector and source counts. The renderer exposes
 neither event keys nor the private grouping identifiers. It provides no
 acknowledgement action, export permission or browser sign-in.
+
+## Review an asset inventory
+
+Choose a previously authorized fleet view. Assign each member a distinct
+operator alias such as `ASSET-0001`, one OS family and separate business impact
+ratings for confidentiality, integrity and availability. Use `unknown` when a
+dimension has not been assessed. The other ratings are `low`, `moderate`,
+`high` and `critical`. Changing a tag changes the reviewed selection digest.
+The operator supplies these tags outside the renderer. The console cannot
+edit them or discover installed software.
+
+`ClassifyAssets` joins every tag to an exact cluster, node and epoch.
+It requires the complete selected population. A missing node report does
+not remove the asset or imply that protection stopped. Review exposure
+and hosting freshness separately from node reporting. The [inventory
+contract](NODE_STATE_INVENTORY.md#bind-operator-tags) lists the inputs.
+
+For each request, supply `RenderInventory` with that immutable result and a
+trusted resolver. Resolve the current session, independent policy, selected
+population and tag digest before and after generation. Require permission
+for aliases, OS, impact, exposure and report state together. A change or
+revocation withholds the entire document. A grant lasts at most one minute
+and cannot extend the separate measurement age or session limits.
+
+| Format | Required permission | Output |
+| --- | --- | --- |
+| `inventory-screen` | All five read permissions | Read-only HTML with a responsive table and a collapsible sidebar |
+| `inventory-csv` | Read permissions and CSV export | UTF-8 CSV with a header, comma separators, CRLF and UTC times |
+| `inventory-print` | Read permissions and print export | Printable HTML for a private PDF, preferably A4 landscape |
+
+For either export, require a user-verified phishing-resistant passkey or
+FIDO2 security key authenticated less than five minutes ago. Enforce the
+device-bound policy at both checks. A password with TOTP alone cannot
+authorize an export. An inventory grant cannot be reused for another format.
+
+The CSV uses `syswarden.inventory-csv.v1` and only controlled cell values.
+Each asset row carries the selected group, assessment time, review time and
+the last assessed exposure with its state. An empty selection produces one
+`empty_selection` record with no asset fields. Exclude that record from asset
+imports. No private identity, network address or source reference belongs
+in a report. An alias still represents a private asset.
+
+The print stylesheet is a layout aid. Anyone who can see data could copy it.
+The reader creates bytes in memory, without a listener or download route.
+A deployed service must separately authorize creation and delivery, audit
+both, limit concurrent jobs, expire files and cancel revoked work. Treat
+saved copies as private historical reports. They carry no signature or IVV
+verdict. Persistent tag editing, bilingual navigation, real identity enrollment
+and the native AlmaLinux console package remain open.

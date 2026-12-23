@@ -183,6 +183,139 @@ func TestIncidentIntentRequiresFreshAuthority(t *testing.T) {
 	}
 }
 
+func TestIncidentIntentStopsAtJournalReplacement(t *testing.T) {
+	for _, kind := range []string{Block, Isolate, Quarantine} {
+		for _, suffix := range []string{"", ".checkpoint"} {
+			for index, stage := range []string{"before replay", "after replay"} {
+				t.Run(kind+"/"+stage+suffix, func(t *testing.T) {
+					b := journalBasis(t)
+					q, pins := incidentAttempt(t, b, kind, nil)
+					d := privateDir(t, "")
+					calls := 0
+					r, err := BeginForIncident(d, q, b, func() (IncidentPins, time.Time, error) {
+						calls++
+						if calls == index+1 {
+							replaceWithCopy(t, b.Directory, b.Name+suffix)
+						}
+						return pins, time.Unix(q.Inspection.ObservedAt, 0), nil
+					})
+					files, readErr := d.ReadDir(-1)
+					if err != ErrApproval || r != (Receipt{}) || calls != index+1 || readErr != nil || len(files) != 0 {
+						t.Fatal("changed publication reached a later grant or intent", err, calls, readErr)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A valid later append still invalidates the historical result if it arrives
+// after locked replay but before the last peer lookup returns.
+func TestReviewRefusesAdvancedHistory(t *testing.T) {
+	for _, mode := range []string{"ordinary", "incident", "previous only", "proposed present", "signed successor", "received successor"} {
+		t.Run(mode, func(t *testing.T) {
+			c := recoveredAppendFixture(t, Quarantine, Applied)
+			v, g := c.view, c.access
+			prefix := v.Selection.History
+			writer := prefix
+			event := Applied
+			if mode == "proposed present" || mode == "signed successor" || mode == "received successor" {
+				var err error
+				writer, err = Record(v.Directory, writer, g.Proposed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event = Verified
+			}
+			active, calls := false, 0
+			v.Reader, v.Selection.Peer = reviewReader(t, prefix.plan.Identity, func() time.Time {
+				if active {
+					calls++
+					if calls == 2 {
+						var err error
+						writer, err = Record(v.Directory, writer, observe(writer, event))
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				return time.Unix(c.next.at+10, 0)
+			})
+			active = true
+			var data []byte
+			var state AppendState
+			var err error
+			current := func() (RecoveredAppendAccess, error) { return g, nil }
+			switch mode {
+			case "ordinary":
+				data, err = ReviewEvidence(v.Directory, v.Reader, v.Selection, g.ReviewAccess, v.Request, v.Trust, v.Capsule)
+			case "incident":
+				data, err = v.Read(func() (IncidentAccess, error) { return g.IncidentAccess, nil })
+			case "previous only", "proposed present":
+				state, err = v.InspectAcknowledgement(func() (RecoveryAccess, error) { return g.RecoveryAccess, nil })
+			case "signed successor":
+				data, err = v.ReviewRecoveredAppend(c.raw, current)
+			case "received successor":
+				v.Capsule = nil
+				data, err = v.ReviewReceivedAppend(receivedFixture(t, c.view.Capsule), receivedFixture(t, c.raw), current)
+			}
+			if calls != 2 || err != ErrProjection || data != nil || state != "" {
+				t.Fatal("late append released a stale result", calls, err)
+			}
+			if got, err := Recover(v.Directory, writer.plan, writer.approvalHash, writer.head); err != nil || got != writer {
+				t.Fatal("refusal damaged the valid append", err)
+			}
+		})
+	}
+}
+
+func TestIncidentReviewTransactionMetadata(t *testing.T) {
+	for _, change := range []string{"symlink", "hard link", "directory time", "file time"} {
+		t.Run(change, func(t *testing.T) {
+			v, a := incidentReviewFixture(t, Block)
+			root, err := os.OpenRoot(v.Directory.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			entry := slot(v.Selection.History.plan)
+			// A link present at entry must stop the read before any grant.
+			// Change only a timestamp during the final grant in the other cases.
+			wantCalls := 0
+			switch change {
+			case "symlink":
+				if err := root.Rename(entry, "saved"); err != nil {
+					t.Fatal(err)
+				}
+				err = root.Symlink("saved", entry)
+			case "hard link":
+				err = root.Link(entry, "alias")
+			case "directory time":
+				entry, wantCalls = ".", 2
+			case "file time":
+				wantCalls = 2
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			frame, err := v.Read(func() (IncidentAccess, error) {
+				calls++
+				if calls == 2 && wantCalls == 2 {
+					stamp := time.Unix(testStart, 0)
+					if err := root.Chtimes(entry, stamp, stamp); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return a, nil
+			})
+			if calls != wantCalls || frame != nil || err != ErrProjection {
+				t.Fatal("invalid log custody reached another lookup or display", calls, err)
+			}
+		})
+	}
+}
+
 func TestIncidentReviewRequiresCurrentSelection(t *testing.T) {
 	r, a := incidentReviewFixture(t, Block, Applied)
 	reject := func(t *testing.T, r IncidentReview, current func() (IncidentAccess, error)) {

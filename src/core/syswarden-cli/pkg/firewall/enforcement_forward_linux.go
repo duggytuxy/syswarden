@@ -10,28 +10,28 @@ import (
 // forwardStatus inspects only the normalized inet table from this observation.
 // Both policy modes use the same forward chain. A match says nothing about
 // routing, published services, set contents or the fate of a packet.
-func (topo enforcementTopology) forwardStatus() string {
+func (topo enforcementTopology) forwardStatus() (string, map[string]bool) {
 	if topo.chains == nil || topo.sets == nil || topo.rules == nil {
-		return enforcementUnknown
+		return enforcementUnknown, nil
 	}
 	const chain = "docker_protect"
 	base := topo.chains[chain]
 	rules := topo.rules[chain]
 	if base == nil {
 		if len(rules) != 0 {
-			return enforcementUnknown
+			return enforcementUnknown, nil
 		}
-		return "missing"
+		return "missing", nil
 	}
 	if len(base) != 8 || base["family"] != "inet" || base["table"] != "syswarden" ||
 		base["type"] != "filter" || base["hook"] != "forward" || base["prio"] != json.Number("-10") || base["policy"] != "accept" {
-		return "mismatch"
+		return "mismatch", nil
 	}
 
 	// Four exceptions, eight drops and one state rule, then at most three
 	// dual-stack pairs. Reject extra verdicts even after the last known rule.
 	if len(rules) < 13 || len(rules) > 19 || len(rules)%2 == 0 {
-		return "mismatch"
+		return "mismatch", nil
 	}
 	take := func(expr ...any) bool {
 		if len(rules) == 0 || len(rules[0]) != 5 || !reflect.DeepEqual(rules[0]["expr"], expr) {
@@ -53,65 +53,67 @@ func (topo enforcementTopology) forwardStatus() string {
 	families := []struct{ protocol, suffix string }{{"ip", ""}, {"ip6", "6"}}
 	for _, f := range families {
 		if !take(match("==", payload(f.protocol, "saddr"), "@syswarden_whitelist"+f.suffix), accept) {
-			return "mismatch"
+			return "mismatch", nil
 		}
 	}
 	for _, f := range families {
 		pair := []any{payload(f.protocol, "saddr"), payload("tcp", "dport")}
 		if !take(match("==", map[string]any{"concat": pair}, "@syswarden_whitelist_ports"+f.suffix), accept) {
-			return "mismatch"
+			return "mismatch", nil
 		}
 	}
 	for _, name := range []string{"banned_ips", "syswarden_blacklist"} {
 		for _, f := range families {
 			for _, field := range []string{"saddr", "daddr"} {
 				if !take(match("==", payload(f.protocol, field), "@"+name+f.suffix), counter, drop) {
-					return "mismatch"
+					return "mismatch", nil
 				}
 			}
 		}
 	}
 	state := map[string]any{"ct": map[string]any{"key": "state"}}
 	if !take(match("in", state, []any{"established", "related"}), accept) {
-		return "mismatch"
+		return "mismatch", nil
 	}
 
 	required := []string{"syswarden_whitelist", "syswarden_whitelist_ports", "banned_ips", "syswarden_blacklist"}
 	for _, name := range []string{"syswarden_geoip", "syswarden_asn"} {
 		if !take(match("==", payload("ip", "saddr"), "@"+name), counter, drop) {
 			if topo.sets[name] != nil || topo.sets[name+"6"] != nil {
-				return "mismatch"
+				return "mismatch", nil
 			}
 			continue
 		}
 		if !take(match("==", payload("ip6", "saddr"), "@"+name+"6"), counter, drop) {
-			return "mismatch"
+			return "mismatch", nil
 		}
 		required = append(required, name)
 	}
+	var scope map[string]bool
 	if len(rules) != 0 {
 		// Strict allow may apply to all interfaces or to one identical
 		// protected ingress selection in both address families.
-		selector := forwardIngressSelector(rules[0])
+		selector, devices := forwardIngressSelector(rules[0])
+		scope = devices
 		for _, f := range families {
 			expr := []any{match("!=", payload(f.protocol, "saddr"), "@syswarden_zt_allowed"+f.suffix), counter, drop}
 			if selector != nil {
 				expr = append([]any{selector}, expr...)
 			}
 			if !take(expr...) {
-				return "mismatch"
+				return "mismatch", nil
 			}
 		}
 		required = append(required, "syswarden_zt_allowed")
 	} else if topo.inputUsesStrictAllow() {
 		// Both modes declare the sets. A remaining input reference proves
 		// that the pair cannot simply be treated as an optional absent tail.
-		return "mismatch"
+		return "mismatch", nil
 	}
 	if len(rules) != 0 {
-		return "mismatch"
+		return "mismatch", nil
 	}
-	return topo.forwardSetStatus(required)
+	return topo.forwardSetStatus(required), scope
 }
 
 func (topo enforcementTopology) inputUsesStrictAllow() bool {
@@ -130,30 +132,31 @@ func (topo enforcementTopology) inputUsesStrictAllow() bool {
 
 // Recover only the selector operand. The caller compares both complete rules,
 // including the operator, direction and any additional fields.
-func forwardIngressSelector(rule map[string]any) any {
+func forwardIngressSelector(rule map[string]any) (any, map[string]bool) {
 	expr, _ := rule["expr"].([]any)
 	if len(expr) != 4 {
-		return nil
+		return nil, nil
 	}
 	first, _ := expr[0].(map[string]any)
 	match, _ := first["match"].(map[string]any)
 	right := match["right"]
-	switch value := right.(type) {
-	case string:
-		if !enforcementDevices(value) {
-			return nil
-		}
-	case map[string]any:
+	rawDevices := right
+	if value, ok := right.(map[string]any); ok {
 		devices, ok := value["set"].([]any)
-		if !ok || len(value) != 1 || !enforcementDevices(devices) {
-			return nil
+		if !ok || len(value) != 1 {
+			return nil, nil
 		}
-	default:
-		return nil
+		rawDevices = devices
+	} else if _, single := right.(string); !single {
+		return nil, nil
+	}
+	scope := enforcementDevices(rawDevices)
+	if scope == nil {
+		return nil, nil
 	}
 	return map[string]any{"match": map[string]any{
 		"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": right,
-	}}
+	}}, scope
 }
 
 func (topo enforcementTopology) forwardSetStatus(required []string) string {

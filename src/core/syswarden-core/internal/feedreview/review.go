@@ -1,5 +1,5 @@
 // Package feedreview exercises the proposed offline distribution contract.
-// A successful read verifies a specific byte set. It never imports addresses,
+// A successful read checks signed bytes and public networks. It never imports addresses,
 // advances a checkpoint, grants a subscription or changes a local rule.
 package feedreview
 
@@ -129,7 +129,7 @@ func (p Packet) verify(s Selection, m v5.FeedSnapshot) bool {
 			return false
 		}
 	}
-	return true
+	return validFeedNetworks(m.Parts, p.Parts, maxFeedNetworks)
 }
 
 // Grant comes from trusted local state. Resolve current role membership,

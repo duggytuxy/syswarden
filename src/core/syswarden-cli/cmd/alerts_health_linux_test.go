@@ -278,3 +278,95 @@ func TestAlertHealthReturnAndResize(t *testing.T) {
 	}
 	checkAlertSelection(t, v, "KERNEL", 2, 1)
 }
+
+func TestAlertHealthGapsBySource(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	v, p := newAlertReview(), newTopologyPanel()
+	now := time.Unix(1800000000, 0)
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	kernel := terminalAlert{received: now, source: "KERNEL", code: "OBSERVATION", ip: "2001:db8::8"}
+	other := kernel
+	other.ip = "192.0.2.9"
+	waf := terminalAlert{received: now, source: "WAF", code: "DETECTED", ip: kernel.ip, context: "private"}
+	notice, ok := wafTerminalRow(`{"payload":"private"`, alertPhaseLive, now)
+	if ok {
+		t.Fatal("malformed fixture accepted")
+	}
+	v.receive(waf)
+	v.receive(other)
+	for range alertReviewLimit - 2 {
+		v.receive(waf)
+	}
+	v.receive(kernel) // Displaces the first WAF row.
+	key('f')
+	key('i')
+	reviewKey(v, tcell.KeyEnter, 0)
+	detail := v.detail.GetText(false)
+	key('g')
+	// Force wraparound in both buffers. The first three pending rows
+	// leave before resume, including one malformed WAF notice.
+	for _, row := range []terminalAlert{kernel, other, notice} {
+		v.receive(row)
+	}
+	for range alertReviewLimit / 4 {
+		for _, row := range []terminalAlert{kernel, waf, other, notice} {
+			v.receive(row)
+		}
+	}
+	draw := func(width int, retained, pending, evicted string) {
+		t.Helper()
+		if page, _ := v.pages.GetFrontPage(); page != "health" || !v.showGaps || !v.paused {
+			t.Fatal("gap review lost focus or resumed collection display")
+		}
+		v.renderHealth(p, now)
+		screen.SetSize(width, 24)
+		screen.Clear()
+		v.pages.SetRect(1, 7, width-2, 14)
+		v.pages.Draw(screen)
+		got := strings.Join(strings.Fields(alertScreenText(screen)), " ")
+		for _, want := range []string{"KERNEL WAF Retained " + retained + " Pending " + pending,
+			"KERNEL WAF Missed 2 1 Evicted " + evicted, "Upstream loss is unknown.", "g/Esc Back"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("width %d missing %q in %q", width, want, got)
+			}
+		}
+		for _, hidden := range []string{kernel.ip, other.ip, "private", "DETECTED"} {
+			if strings.Contains(got, hidden) {
+				t.Fatal("gap page exposed row content")
+			}
+		}
+	}
+	for _, width := range []int{120, 80, 60} {
+		draw(width, "1/2 0/126", "32/64 0/64", "0 1")
+	}
+	key('h')
+	v.renderHealth(p, now)
+	if !strings.Contains(v.health.GetText(false), "Health | Drawn") {
+		t.Fatal("health unavailable from gap review")
+	}
+	key('g')
+	key('?')
+	reviewKey(v, tcell.KeyEscape, 0)
+	draw(80, "1/2 0/126", "32/64 0/64", "0 1")
+	reviewKey(v, tcell.KeyEscape, 0)
+	if page, _ := v.pages.GetFrontPage(); page != "detail" || v.detail.GetText(false) != detail {
+		t.Fatal("gap review changed the selected detail")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	checkAlertSelection(t, v, "KERNEL", 1, 129)
+	key('c')
+	key('g')
+	draw(80, "2/2 126/126", "64/64 64/64", "0 1")
+	key('p')
+	key('g')
+	draw(80, "64/64 64/64", "0/0 0/0", "2 127")
+	if v.missed != 3 || v.evicted != 129 || v.count != 0 {
+		t.Fatal("source counts disagree with session totals")
+	}
+	key('g')
+	checkAlertSelection(t, v, "WAF", 128, 260)
+}

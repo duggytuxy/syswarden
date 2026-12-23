@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"runtime"
 	"time"
 	"unicode/utf8"
@@ -104,6 +105,13 @@ func observeFirewallStructureWith(parent context.Context, lockPath string, facto
 	if err != nil || expired() {
 		return unavailable()
 	}
+	// The writer uses the same explicit protected interfaces for both
+	// scoped strict allow rules and ingress. Compare only observed names.
+	// A missing ingress path or an unscoped profile offers no comparison.
+	if input.forward == "matched" && input.devices != nil && ingress.devices != nil &&
+		!maps.Equal(input.devices, ingress.devices) {
+		input.forward = "mismatch"
+	}
 	after, err := witness(ctx)
 	if err != nil || after == nil || *after != captured || !lock.valid() || expired() {
 		return unavailable()
@@ -189,6 +197,7 @@ func readEnforcementInventory(ctx context.Context, runner nftCommandRunner) (enf
 
 type enforcementLayer struct {
 	path, forward string
+	devices       map[string]bool
 }
 
 func (inventory enforcementInventory) layer(ctx context.Context, runner nftCommandRunner, target nftTableTarget, chain string) (enforcementLayer, error) {
@@ -234,7 +243,9 @@ func (inventory enforcementInventory) layer(ctx context.Context, runner nftComma
 		layer.path = "matched"
 	}
 	if target.family == "inet" {
-		layer.forward = topology.forwardStatus()
+		layer.forward, layer.devices = topology.forwardStatus()
+	} else if matched {
+		layer.devices = enforcementDevices(topology.chains[chain]["dev"])
 	}
 	return layer, nil
 }

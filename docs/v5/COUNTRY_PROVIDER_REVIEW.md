@@ -63,6 +63,24 @@ original digest fails the check. Success returns a new copy with the
 current age. A clock rollback before the review or any mismatch discards
 both directions. The caller still has to protect the inputs and clock.
 
+## Compare a change from the embedded provider
+
+Use [`CompareEmbeddedMaxMind`](../../src/core/syswarden-cli/pkg/geoip/switch_linux_amd64.go)
+with the independently saved embedded allow and block selections, the
+candidate review and its deletion limit. Use `Select("")` for a disabled
+direction. The comparison rebuilds both selections from this release's
+embedded snapshot and checks the same normalized country choices, snapshot
+identity and ordered prefixes. Review any policy or snapshot change separately.
+
+Inspect the number of addresses added to and removed from each set and
+family. Counts are exact decimal strings, including for large IPv6 ranges.
+Splitting a /24 into two /25s leaves coverage unchanged. Moving a /24 from
+allow to block removes 256 addresses from one set and adds 256 to the other.
+An empty or single-family embedded allocation can also gain coverage.
+These counts say nothing about actual traffic, exceptions or active rules.
+The shorter of the freshness and retention windows limits the reported
+remaining time. A refusal returns no counts or policy identity.
+
 ## Compare a database refresh
 
 Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`

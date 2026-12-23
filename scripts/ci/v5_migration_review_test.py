@@ -440,6 +440,64 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
                 self.assertIs(report["ssh_policy_change_authorized"], False)
                 self.assertIs(report["ssh_negotiations_verified"], False)
 
+    def test_independent_recovery_inputs_bind_image_and_route(self):
+        image = digest(b"synthetic backup image")
+        route = digest(b"synthetic independent route")
+        pair = (image, route)
+        self.reject(recovery_expectation=pair)
+        self.prepare_continuity()
+        ssh = ("undeclared", digest(b"synthetic administrator policy with hybrid defaults"))
+        before = self.compare()
+        self.assertEqual(self.compare(recovery_expectation=pair, ssh_expectation=ssh), before)
+        for pin in pair:
+            self.assertNotIn(pin, json.dumps(before))
+        for bad in ((route, image), (image, image), (image, digest(b"alternate route")),
+                    (digest(b"unrelated disk"), route), (image,), (image, False),
+                    [image, route], ("bad", route), False):
+            with self.subTest(case=bad):
+                self.reject(recovery_expectation=bad)
+        self.reject(recovery_expectation=pair, baseline_sha256=None)
+        self.reject(recovery_expectation=pair, trusted_key_sha256=None)
+        self.reject(recovery_expectation=pair, ssh_expectation=("disabled", ssh[1]))
+
+    def test_review_cli_refuses_ambiguous_evidence_inputs(self):
+        self.prepare_continuity()
+        image = digest(b"synthetic backup image")
+        route = digest(b"synthetic independent route")
+        args = ["migration", "--first"]
+        for key, value in self.inputs.items():
+            if key != "first":
+                args.extend(["--" + key.replace("_", "-"), str(value)])
+        option = ["--recovery-expectation", image, route]
+        for extra, code in ((option, 0), (option[:-1], 2), (option + option, 2),
+                            (["--recovery-expectation", route, image], 1),
+                            (option + ["--revoked-key-sha256", digest(b"another key"),
+                                       "--revoked-key-sha256", digest(b"third key")], 0)):
+            self.check_private_cli(args + extra, code, (image, route))
+        for name, value in self.inputs.items():
+            if name != "first":
+                key = "--" + name.replace("_", "-")
+                with self.subTest(option=key):
+                    self.check_private_cli(args + [key + "=" + str(value)], 2, (str(value),))
+
+    def check_private_cli(self, args, code, private):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", args), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            if code == 2:
+                with self.assertRaises(SystemExit) as refused:
+                    migration.main()
+                self.assertEqual(refused.exception.code, 2)
+            else:
+                self.assertEqual(migration.main(), code)
+        for value in private:
+            self.assertNotIn(value, out.getvalue() + err.getvalue())
+        if code:
+            self.assertEqual(out.getvalue(), "")
+        else:
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["cold_restores_compared"], 2)
+            self.assertFalse(report["release_acceptance"])
+
     def test_continuity_rejects_resigned_drift_and_replay(self):
         self.prepare_continuity(declared=True)
         self.assertEqual(self.compare()["reviewed_approvals"], 2)

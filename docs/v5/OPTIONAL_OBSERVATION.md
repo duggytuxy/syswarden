@@ -89,6 +89,23 @@ the totals. Then call `Close`. Closing early still counts all discarded
 samples and closing without a seal retains the previous behavior. Neither
 operation establishes current sensor coverage.
 
+### Account for a missing final sample
+
+When the stopped producer can supply its last assigned sequence, call
+`SealAt` with that inclusive position in place of `Seal`. Position zero
+means the producer assigned no sequences. For example, if the last valid
+offer was 3 and the producer stopped at 7, the next interval reports four
+additional gaps even if there is nothing to drain. `LastSequence` stays 3.
+The cutoff appears in `FinalSequence` with `FinalKnown` set. A full queue
+refusal already advanced the position. Keep producer drops separate.
+
+Check the returned boolean. A cutoff behind the last valid offer, a
+conflicting cutoff, an earlier plain seal or a closed stream returns false
+and leaves the stream unchanged. Reconcile the producer's report before
+relying on a final count. Repeating the same cutoff before close is safe.
+If the producer cannot supply a position, use `Seal` and leave trailing
+loss unknown. Neither method authenticates the producer.
+
 ## Inspect losses between drains
 
 Use `DrainInterval` for one logical subscription per synthetic stream.

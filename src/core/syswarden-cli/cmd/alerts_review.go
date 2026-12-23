@@ -123,7 +123,8 @@ const alertReviewHelp = `Local alerts | Keyboard help
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
-h            Pause for receipt times and firewall changes
+h            Receipt times and firewall changes
+g            Matching rows and session gaps by source
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 i            Toggle selected IP (+IP)          c  Clear filters
@@ -147,6 +148,7 @@ type alertReview struct {
 	pages                 *tview.Pages
 	beforeHelp            string
 	beforeHealth          string
+	showGaps              bool
 	marker                *tview.TableCell
 	selected              uint64
 	filter, address       string
@@ -156,6 +158,20 @@ type alertReview struct {
 	pending               [alertReviewLimit]terminalAlert
 	first, count          int
 	seen, evicted, missed uint64
+	evictedBy, missedBy   alertSourceCounts
+}
+
+// Keep only cumulative counts for displaced rows. Their addresses and
+// contexts are no longer available for filtering.
+type alertSourceCounts struct{ kernel, waf uint64 }
+
+func (counts *alertSourceCounts) add(source string) {
+	switch source {
+	case "KERNEL":
+		counts.kernel++
+	case "WAF":
+		counts.waf++
+	}
 }
 
 func newAlertReview() *alertReview {
@@ -293,13 +309,15 @@ func (v *alertReview) receive(item terminalAlert) {
 	v.seen++
 	item.number = v.seen
 	if v.paused {
-		v.pending[(v.first+v.count)%alertReviewLimit] = item
+		slot := (v.first + v.count) % alertReviewLimit
 		if v.count == alertReviewLimit {
+			v.missedBy.add(v.pending[slot].source)
 			v.first = (v.first + 1) % alertReviewLimit
 			v.missed++
 		} else {
 			v.count++
 		}
+		v.pending[slot] = item
 		v.updateStatus()
 		return
 	}
@@ -309,6 +327,7 @@ func (v *alertReview) receive(item terminalAlert) {
 
 func (v *alertReview) appendRow(item terminalAlert) {
 	if v.retained == alertReviewLimit {
+		v.evictedBy.add(v.history[v.oldest].source)
 		if v.matches(v.history[v.oldest]) {
 			v.table.RemoveRow(1)
 		}
@@ -379,12 +398,16 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
-	if page != "help" && event.Key() == tcell.KeyRune && event.Rune() == 'h' {
-		if page == "health" {
+	if page != "help" && event.Key() == tcell.KeyRune && (event.Rune() == 'h' || event.Rune() == 'g') {
+		gaps := event.Rune() == 'g'
+		if page == "health" && v.showGaps == gaps {
 			v.pages.SwitchToPage(v.beforeHealth)
 		} else {
 			v.paused = true
-			v.beforeHealth = page
+			if page != "health" {
+				v.beforeHealth = page
+			}
+			v.showGaps = gaps
 			v.updateStatus()
 			v.health.ScrollToBeginning()
 			v.pages.SwitchToPage("health")

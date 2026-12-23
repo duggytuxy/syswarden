@@ -97,3 +97,21 @@ A bounded permutation fuzzer is part of the existing CI fuzz gate.
 Authenticated ingestion and enrollment, membership lifecycle, field RBAC,
 persistent history, consumer integration, native lifecycle and final v5.00.0
 IVV acceptance remain open. These are component regression results only.
+
+## Bind operator tags
+
+Under the [asset inventory contract](../../src/core/syswarden-core/contracts/v5/asset_inventory.go),
+supply an independently selected view reference and exactly one reviewed
+assignment for each member. Reject missing or duplicate members, a different
+enrollment epoch, reused aliases and incomplete assignments. OS values are
+AlmaLinux, Alpine, Debian, Fedora, RHEL, Rocky Linux, Ubuntu, Other Linux
+and `unknown`. These labels do not establish native support. The alias syntax
+is `ASSET-` followed by four to eight ASCII digits.
+
+The `syswarden.asset-inventory.v1` digest covers the exact view reference
+and projected rows in canonical enrollment order before display sorting
+by alias. Input order has no effect. Refresh tag authority separately.
+A changed OS, impact rating, membership, policy or view needs a new review.
+Bind the expected digest independently of the supplied rows and verify
+the current scope and policy. A digest alone grants no disclosure rights.
+See [display and export](FLEET_CONSOLE.md#review-an-asset-inventory).

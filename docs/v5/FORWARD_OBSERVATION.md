@@ -68,6 +68,20 @@ policies share the following order.
    allow order. The strict allow pair can be unscoped or share the same
    selection of up to 32 distinct incoming interfaces. If input still
    references the strict allow sets, both forwarding rules must be present.
+5. When the strict pair names interfaces and ingress matches its profile,
+   compare the forwarding selection with the devices of `ingress_frontline`
+   from the same observation. The [writer](../../src/core/syswarden-cli/pkg/firewall/firewall_linux.go)
+   uses one protected interface selection for both. Order can differ
+   between chains. A missing, extra or substituted device produces a
+   forwarding `mismatch` even if both address families agree. Local
+   results stay unchanged.
+
+An unscoped pair or a missing or mismatched ingress path leaves no
+comparison. In that case the forwarding result covers its own structure
+only. Always read the local status too. Even two matching lists could
+differ from the configured selection. This check reads no firewalld zone
+bindings and does not infer a compatibility port scope. It exposes no
+device names and changes no rules.
 
 Both strict and non-strict configurations declare the allow sets. If all
 references disappear, the declarations alone cannot establish that the
@@ -78,7 +92,9 @@ Both packet and byte counts must be unsigned 64-bit integers. Additional
 conditions, reordered checks or extra rules prevent a match. The
 [synthetic tests](../../src/core/syswarden-cli/pkg/firewall/enforcement_forward_linux_test.go)
 cover current and older layouts, scoped selectors, changed verdicts and
-malformed counters.
+malformed counters. `TestEnforcementForwardIngressAgreement` checks both
+families against the ingress devices through the read-only observer,
+including an independent forwarding observation when ingress disappears.
 
 The chain name alone says nothing about running services. A match establishes
 neither forwarding enablement nor container reachability. It cannot verify
@@ -94,6 +110,7 @@ questions independently before considering a change.
 | #234 | Selected-node header, navigation, pause, resize and expiry | Installed reader integration and terminal accessibility validation |
 | #255 | Independent transitions on a quiet or paused alert stream | Wider live source and operator workflow validation |
 | #315 | Explicit disclosure permission and ordered 500-member fixture | Deployed identity, transport, dashboard and capacity tests |
+| #376 | Synthetic comparison of scoped forwarding and ingress device selections | Real client, proxy and backend traffic in both families, firewalld and NetworkManager reload, reboot and removal with unrelated protection intact |
 | #451 | One generation, separate layer status, timeout and recovery on fresh read | Native packet tests, reviewed repair, reload, reboot and release IVV |
 
 Recovery here means the next observation matched again. The viewer never

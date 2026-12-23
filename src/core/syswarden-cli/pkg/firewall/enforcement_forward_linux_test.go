@@ -34,7 +34,7 @@ func TestEnforcementForwardProfiles(t *testing.T) {
 				// Older profiles lack the two source and TCP port exceptions.
 				want = "mismatch"
 			}
-			if got := topo.forwardStatus(); got != want {
+			if got, _ := topo.forwardStatus(); got != want {
 				t.Fatalf("forward status = %s, want %s", got, want)
 			}
 		})
@@ -112,7 +112,7 @@ func TestEnforcementForwardLayout(t *testing.T) {
 				t.Fatal("invalid complete forward fixture", err)
 			}
 			tc.change(topo, topo.rules[chain])
-			if got := topo.forwardStatus(); got != tc.want {
+			if got, _ := topo.forwardStatus(); got != tc.want {
 				t.Fatalf("forward status = %s, want %s", got, tc.want)
 			}
 		})
@@ -125,7 +125,7 @@ func TestEnforcementForwardLayout(t *testing.T) {
 		}
 		rules := topo.rules[chain]
 		rules[i]["expr"] = rules[i^1]["expr"]
-		if got := topo.forwardStatus(); got != "mismatch" {
+		if got, _ := topo.forwardStatus(); got != "mismatch" {
 			t.Fatalf("duplicate direction at rule %d returned %s", i, got)
 		}
 	}
@@ -166,9 +166,60 @@ func TestEnforcementForwardScopedStrictAllow(t *testing.T) {
 				}}
 				rule["expr"] = append([]any{selector}, rule["expr"].([]any)...)
 			}
-			if got := topo.forwardStatus(); got != tc.want {
+			if got, _ := topo.forwardStatus(); got != tc.want {
 				t.Fatalf("forward status = %s, want %s", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestEnforcementForwardIngressAgreement(t *testing.T) {
+	kernels := fixtureNFTInetKernel(t)
+	wire := kernels[len(kernels)-1]
+	pair := map[string]any{"set": []any{"sw0", "sw1"}}
+	for _, tc := range []struct {
+		name        string
+		selector    any
+		dev         string
+		wantForward string
+	}{
+		{"unscoped", nil, `"sw0"`, "matched"},
+		{"single", "sw0", `"sw0"`, "matched"},
+		{"both families rebound", "sw1", `"sw0"`, "mismatch"},
+		{"same set in another order", pair, `["sw1","sw0"]`, "matched"},
+		{"missing interface", "sw0", `["sw0","sw1"]`, "mismatch"},
+		{"extra interface", pair, `"sw0"`, "mismatch"},
+		{"different set", pair, `["sw0","sw2"]`, "mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEnforcementFixture(t)
+			var doc mutableNFTVerificationDocument
+			if err := json.Unmarshal(wire, &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc.NFTables[1]["table"].(map[string]any)["handle"] = 2
+			if tc.selector != nil {
+				selector := map[string]any{"match": map[string]any{
+					"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": tc.selector,
+				}}
+				for _, ordinal := range []int{17, 18} {
+					rule := nftRuleAt(t, doc, "docker_protect", ordinal)
+					rule["expr"] = append([]any{selector}, rule["expr"].([]any)...)
+				}
+			}
+			f.output[enforcementInput] = string(marshalMutableNFTVerificationFixture(t, doc))
+			f.output[enforcementIngress] = strings.Replace(f.output[enforcementIngress], `"sw0"`, tc.dev, 1)
+			if got := f.check(t.Context(), 7, "matched", "matched"); got.Forward != tc.wantForward ||
+				!slices.Equal(f.commands, []string{enforcementList, enforcementInput, enforcementIngress}) {
+				t.Fatal("wrong cross-table result or additional command", got, f.commands)
+			}
+			// A standalone forward chain can still match its own layout.
+			f.output[enforcementList] = enforcementDocument(enforcementInputID)
+			if got := f.check(t.Context(), 7, "matched", "missing"); got.Forward != "matched" {
+				t.Fatal("missing ingress changed the independent forward result", got)
+			}
+			f.after.Generation++
+			f.check(t.Context(), 0, "unknown", "unknown")
 		})
 	}
 }
@@ -197,7 +248,7 @@ func TestEnforcementForwardCounterRead(t *testing.T) {
 			expr[1] = map[string]any{"counter": tc.counter}
 			topo, err := parseForwardFixture(t, marshalMutableNFTVerificationFixture(t, doc))
 			if tc.valid {
-				if err != nil || topo.forwardStatus() != "matched" {
+				if got, _ := topo.forwardStatus(); err != nil || got != "matched" {
 					t.Fatal("valid counter progress rejected", err)
 				}
 			} else if err != errEnforcementUnavailable {

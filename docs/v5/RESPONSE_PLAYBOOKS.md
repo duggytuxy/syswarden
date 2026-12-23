@@ -43,6 +43,15 @@ signature alone grants no permission. Recheck the incident revision, target
 and evidence under the operation lease immediately before any future change.
 If the object was replaced, stop and retain the evidence for review.
 
+For all three playbooks, keep the signed incident segment and checkpoint
+under the same lease through both authority lookups in `BeginForIncident`.
+The writer samples the journal directory and both names before the first
+lookup and again after each lookup. Replacing either file with an identical
+copy breaks that lease and prevents a pending intent. Preserve both copies,
+reconcile the publication and obtain a fresh inspection before starting a
+new review. The [intent tests](../../src/core/syswarden-core/response/linked_linux_amd64_test.go)
+exercise both lookups without applying any host changes.
+
 If the writer loses an acknowledgement, keep the exact proposal and
 both redacted capsules for [signed recovery review](RESPONSE_INCIDENT.md#check-the-signed-observation-after-an-interruption).
 For [received files](RESPONSE_INCIDENT.md#review-two-received-capsule-files),

@@ -70,7 +70,7 @@ window was shorter or longer. Long custom windows can hold observations
 longer. Measure retention under representative load before rollout.
 
 ~~~sh
-GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(BundledActionWindows|BundledTrackingIsolation|BundledTrackingSharedKey|ThresholdCleanupUsesEffectiveWindow)$' ./src/core/syswarden-core/engine
+GOMAXPROCS=2 go test -p=1 -count=1 -race -run '^Test(BundledActionWindows|BundledTrackingIsolation|BundledTrackingSharedKey|ThresholdCleanupUsesEffectiveWindow|ThresholdBurstAndPartialExpiry|ThresholdWindowClockRollback)$' ./src/core/syswarden-core/engine
 ~~~
 
 `TestBundledTrackingIsolation` shares a tracker across all 32 tracking
@@ -89,6 +89,23 @@ of three full thresholds overlap cleanup under a virtual clock. Each burst
 must produce two decisions. The remainder triggers at the exact inclusive
 boundary and expires one second past it. These are counter tests only.
 They measure neither detection quality nor packet handling.
+
+The tracker counts attempts by occupied second for each source and rule.
+All attempts in a second contribute to the total. Admission and cleanup
+remove expired seconds from the front without rescanning the retained
+attempts. As before, moving the wall clock back retains previously observed
+attempts until their original expiry, which can extend a pending window.
+An out-of-order attempt enters its own second in the ordered history.
+Expired attempts cannot reappear.
+
+`TestThresholdBurstAndPartialExpiry` uses a synthetic threshold of 65,536.
+After 65,533 attempts in one second and two in the next, only the first
+group expires. The second group contributes to the next crossing at the
+inclusive limit. `TestThresholdWindowClockRollback` checks ordering and
+expiry across a clock correction. Neither test sets a workload budget.
+Storing both the second and its count can use more memory for sparse
+windows. The number of distinct active source and rule pairs remains
+uncapped.
 
 ## Benign controls
 

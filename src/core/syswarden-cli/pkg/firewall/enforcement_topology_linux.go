@@ -83,7 +83,7 @@ func (topo enforcementTopology) matches(family, chain string, raw []byte) (bool,
 			return false, nil
 		}
 	} else if len(base) != 9 || base["hook"] != "ingress" || base["prio"] != json.Number("-500") ||
-		base["policy"] != "accept" || !enforcementDevices(base["dev"]) {
+		base["policy"] != "accept" || enforcementDevices(base["dev"]) == nil {
 		return false, nil
 	}
 
@@ -100,22 +100,22 @@ func (topo enforcementTopology) matches(family, chain string, raw []byte) (bool,
 	return topo.matchRules(rules, family == "inet")
 }
 
-func enforcementDevices(raw any) bool {
+func enforcementDevices(raw any) map[string]bool {
 	devices, list := raw.([]any)
 	if !list {
 		devices = []any{raw}
 	} else if len(devices) < 2 || len(devices) > 32 {
-		return false
+		return nil
 	}
 	seen := make(map[string]bool)
 	for _, device := range devices {
 		name, _ := device.(string)
 		if _, err := canonicalInterfaceName(name); err != nil || len(name) >= syscall.IFNAMSIZ || seen[name] {
-			return false
+			return nil
 		}
 		seen[name] = true
 	}
-	return true
+	return seen
 }
 
 // Recognize only the generated exceptions before the two drops. An arbitrary

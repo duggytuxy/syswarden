@@ -47,6 +47,10 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	if page, _ := v.pages.GetFrontPage(); page != "health" {
 		return
 	}
+	if v.showGaps {
+		v.renderGaps()
+		return
+	}
 	check := "unavailable"
 	if p.sample.CapturedUnixMS > 0 {
 		check = healthTime(time.UnixMilli(p.sample.CapturedUnixMS), now)
@@ -61,4 +65,37 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 		check, topologyAge, len(p.localHistory),
 		p.localHistory.lines("Local (input/ingress)", p.changes),
 		p.forwardHistory.lines("Forward", p.forwardChanges)))
+}
+
+// Recompute matches from the two bounded windows only while visible. A
+// filter can change while rows are pending. A session loss cannot be
+// reassigned to the current address or the incoming row.
+func (v *alertReview) renderGaps() {
+	window := func(label string, rows *[alertReviewLimit]terminalAlert, first, n int) string {
+		var total, matching alertSourceCounts
+		for i := range n {
+			item := rows[(first+i)%alertReviewLimit]
+			total.add(item.source)
+			if v.matches(item) {
+				matching.add(item.source)
+			}
+		}
+		return fmt.Sprintf("%-10s %20s %20s", label,
+			fmt.Sprintf("%d/%d", matching.kernel, total.kernel),
+			fmt.Sprintf("%d/%d", matching.waf, total.waf))
+	}
+	v.health.SetText(fmt.Sprintf("Rows and gaps by source | g/Esc Back | h Health\n"+
+		"Current filter matches / total rows in each window\n"+
+		"%-10s %20s %20s\n%s\n%s\n\n"+
+		"Session losses across all filters\n"+
+		"%-10s %20s %20s\n%-10s %20d %20d\n%-10s %20d %20d\n\n"+
+		"Missed rows left the pending buffer before resume.\n"+
+		"Evicted rows aged out of the retained window.\n"+
+		"Counts include JSON errors. Upstream loss is unknown.",
+		"", "KERNEL", "WAF",
+		window("Retained", &v.history, v.oldest, v.retained),
+		window("Pending", &v.pending, v.first, v.count),
+		"", "KERNEL", "WAF",
+		"Missed", v.missedBy.kernel, v.missedBy.waf,
+		"Evicted", v.evictedBy.kernel, v.evictedBy.waf))
 }

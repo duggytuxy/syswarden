@@ -72,7 +72,8 @@ not establish chronological order across sources or a durable event ID.
 | Home, End, Page Up, Page Down | Navigate the displayed rows. End keeps a paused view paused. |
 | Enter | Pause and inspect the selected row, including its full validated IP and context when available. |
 | `h` | Pause the feed and open Health from the feed or details. Press again to go back. |
-| Escape | Return from Health or help to the previous view, or from details to the selected row. |
+| `g` | Pause and inspect matching rows and gaps by source. Press again to go back. |
+| Escape | Return from Health, Gaps or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
@@ -153,6 +154,40 @@ missed. On resume the pending count returns to zero and the missed count
 stays at two. These session counters include malformed-record notices.
 They cannot account for loss upstream of the viewer. Exiting clears the
 window and counters.
+
+### Locate a gap
+
+Press `g` in the feed or details. The first table shows filter matches
+over total rows for each follower in the retained and pending windows.
+The second shows session losses across all filters. Each loss belongs to
+the displaced row's source. An arriving kernel observation can therefore
+increase the WAF loss count. A JSON error contributes one WAF row even
+though it cannot advance the accepted receipt time.
+
+For example, consider this paused view filtered to one kernel address.
+
+```text
+                  KERNEL       WAF
+Retained             1/2     0/126
+Pending            32/64      0/64
+
+Session losses across all filters
+                  KERNEL       WAF
+Missed                 2         1
+Evicted                0         1
+```
+
+Only one of two retained kernel rows matches. Resuming will add the 128
+pending rows and displace the current window. The three missed rows cannot
+be replayed. The viewer keeps only their counts, so it cannot tell whether
+they would have matched the address filter. Check the source status lines
+separately for failures before collection.
+
+Use `h` and `g` to switch between Health and Gaps. Escape returns to
+the original paused selection and filters. Press `p` to resume. These
+views make no additional read. The [gap tests](../../src/core/syswarden-cli/cmd/alerts_health_linux_test.go)
+use synthetic events and simulated screens. Installed review is still
+required.
 
 ## Interpret the evidence
 

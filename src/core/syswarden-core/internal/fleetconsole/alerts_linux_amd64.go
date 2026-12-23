@@ -31,13 +31,8 @@ type AlertAccess struct {
 	Grant   AlertGrant      `json:"-"`
 }
 
-// Two trusted resolvers may use different local zones for the same
-// instant. Compare every instant in UTC, including subsecond precision.
 func (a AlertAccess) utc() AlertAccess {
-	s := &a.Session
-	s.IssuedAt, s.AuthenticatedAt = s.IssuedAt.UTC(), s.AuthenticatedAt.UTC()
-	s.LastInteraction, s.CheckedAt = s.LastInteraction.UTC(), s.CheckedAt.UTC()
-	s.ExpiresAt = s.ExpiresAt.UTC()
+	a.Session = a.Session.utc()
 	a.Grant.ValidFrom, a.Grant.ValidUntil = a.Grant.ValidFrom.UTC(), a.Grant.ValidUntil.UTC()
 	return a
 }

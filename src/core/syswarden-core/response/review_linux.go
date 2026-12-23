@@ -91,8 +91,12 @@ func ReviewEvidence(directory *os.File, reader *peerread.Reader, selection Selec
 	if !ok {
 		return nil, ErrProjection
 	}
+	history := watchHistory(directory, q.Trust.Expected)
+	if history == nil {
+		return nil, ErrProjection
+	}
 	sameInputs := func() bool {
-		return bytes.Equal(raw, data) && reflect.DeepEqual(request, q) && reflect.DeepEqual(trust, keys)
+		return bytes.Equal(raw, data) && reflect.DeepEqual(request, q) && reflect.DeepEqual(trust, keys) && history()
 	}
 	p, err := reviewProof(directory, reader, selection, access, q, keys, data, reviewChecks{sameInputs: sameInputs})
 	if err != nil {

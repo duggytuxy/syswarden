@@ -192,38 +192,64 @@ func TestReceivedAppendStopsAtCustodyChange(t *testing.T) {
 	}
 }
 
+// Swap one private fixture entry for a copy. Keep both objects for comparison
+// after the operation under test returns.
+func replaceWithCopy(t *testing.T, dir *os.File, entry string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	held, err := dir.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(held, opened) {
+		t.Fatal("fixture directory changed", err)
+	}
+	data, err := root.ReadFile(entry)
+	if err != nil || len(data) == 0 {
+		t.Fatal("missing fixture", err)
+	}
+	if err := root.Rename(entry, "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(entry, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, name := range []string{"original", entry} {
+			if got, err := root.ReadFile(name); err != nil || !bytes.Equal(got, data) {
+				t.Error("operation modified evidence", err)
+			}
+		}
+	})
+}
+
 // Identical bytes under a replacement name still invalidate a read lease.
 // Exercise both authority calls and both peer checks around local replay.
 func TestReceivedAppendStopsAtJournalReplacement(t *testing.T) {
-	for _, suffix := range []string{"", ".checkpoint"} {
+	for _, file := range []string{"segment", "checkpoint", "transaction"} {
 		for boundary, stage := range []string{"initial grant", "initial peer", "final grant", "final peer"} {
-			t.Run(stage+suffix, func(t *testing.T) {
+			t.Run(file+"/"+stage, func(t *testing.T) {
 				c := receivedRollback(t)
 				v, prefix, next := c.received(t)
-				const segment = "segment-0123456789abcdef0123456789abcdef.swj"
-				if v.Basis.Name != segment {
+				if v.Basis.Name != "segment-0123456789abcdef0123456789abcdef.swj" {
 					t.Fatal("unexpected publication")
 				}
-				root, err := os.OpenRoot(v.Basis.Directory.Name())
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = root.Close() }()
-				entry := segment + suffix
-				data, err := root.ReadFile(entry)
-				if err != nil || len(data) == 0 {
-					t.Fatal("missing publication", err)
+				dir, entry := v.Basis.Directory, v.Basis.Name
+				switch file {
+				case "checkpoint":
+					entry += ".checkpoint"
+				case "transaction":
+					dir, entry = v.Directory, slot(c.next.plan)
 				}
 				calls := 0
 				check := func() {
 					calls++
 					if calls == boundary+1 {
-						if err := root.Rename(entry, "original"); err != nil {
-							t.Fatal(err)
-						}
-						if err := root.WriteFile(entry, data, 0600); err != nil {
-							t.Fatal(err)
-						}
+						replaceWithCopy(t, dir, entry)
 					}
 				}
 				active := false
@@ -240,11 +266,6 @@ func TestReceivedAppendStopsAtJournalReplacement(t *testing.T) {
 				})
 				if err != ErrProjection || frame != nil || calls != boundary+1 {
 					t.Fatal("journal replacement reached another callback or display", calls, err)
-				}
-				for _, name := range []string{"original", entry} {
-					if got, err := root.ReadFile(name); err != nil || !bytes.Equal(got, data) {
-						t.Fatal("review modified evidence", err)
-					}
 				}
 			})
 		}

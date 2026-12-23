@@ -33,12 +33,15 @@ type topologyReceipt struct {
 	Input          string `json:"input"`
 	Ingress        string `json:"ingress"`
 	forward        string // Private to the sample. Only the v2 encoder includes this field.
+	// Retain the local clocks through delivery. The original portable
+	// formats contain only the millisecond wall time at acquisition.
+	began, completed time.Time
 }
 
 func topologyLayer(s string) bool { return s == "matched" || s == "missing" || s == "mismatch" }
 
 func unknownTopology(started time.Time) topologyReceipt {
-	r := topologyReceipt{Schema: "syswarden.enforcement.v1", Scope: "nft-input-ingress", CapturedUnixMS: started.UnixMilli(), Input: "unknown", Ingress: "unknown", forward: "unknown"}
+	r := topologyReceipt{Schema: "syswarden.enforcement.v1", Scope: "nft-input-ingress", CapturedUnixMS: started.UnixMilli(), Input: "unknown", Ingress: "unknown", forward: "unknown", began: started}
 	if started.UTC().Year() < 1970 || started.UTC().Year() > 9999 || r.CapturedUnixMS < 1 {
 		return topologyReceipt{}
 	}
@@ -73,6 +76,7 @@ func observeTopology(parent context.Context, read topologyProbe, now func() time
 		return r
 	}
 	r.Generation, r.Input, r.Ingress = sample.Generation, sample.Input, sample.Ingress
+	r.completed = end
 	if topologyLayer(sample.Forward) {
 		r.forward = sample.Forward
 	}
@@ -88,11 +92,17 @@ func withinProbeBudget(start, end time.Time) bool {
 		elapsed >= 0 && elapsed < topologyTimeout
 }
 
+// A clock correction after acquisition can leave the display time after
+// capture but before completion. Check both clocks at full precision.
+func (r topologyReceipt) clockConflict(now time.Time) bool {
+	return !r.completed.IsZero() && (now.Before(r.completed) || now.UTC().Before(r.completed.UTC()))
+}
+
 func (r topologyReceipt) status(now time.Time) string {
 	switch {
-	case now.UTC().Year() < 1970 || now.UTC().Year() > 9999 || r.CapturedUnixMS < 1 || now.UnixMilli() < r.CapturedUnixMS:
+	case now.UTC().Year() < 1970 || now.UTC().Year() > 9999 || r.CapturedUnixMS < 1 || now.UnixMilli() < r.CapturedUnixMS || r.clockConflict(now):
 		return "unknown"
-	case now.UnixMilli()-r.CapturedUnixMS >= topologyAge.Milliseconds():
+	case now.UnixMilli()-r.CapturedUnixMS >= topologyAge.Milliseconds() || !r.began.IsZero() && now.Sub(r.began) >= topologyAge:
 		return "stale"
 	case r.Generation == 0 || !topologyLayer(r.Input) || !topologyLayer(r.Ingress):
 		return "unknown"
@@ -243,9 +253,9 @@ func (p *topologyPanel) deliver(r topologyReceipt, start, checked time.Time) {
 	// A keyboard or source redraw can overtake the queued result. Only
 	// accept that ordering when both clocks retain monotonic readings
 	// (Round(0) strips them). Keep the original capture and expiry.
-	if checked.UnixMilli() < p.sample.CapturedUnixMS {
+	if checked.UnixMilli() < p.sample.CapturedUnixMS || r.clockConflict(checked) {
 		r, start = topologyReceipt{}, time.Time{}
-	} else if checked.UnixMilli() < p.lastDraw.UnixMilli() {
+	} else if checked.UTC().Before(p.lastDraw.UTC()) {
 		if checked != checked.Round(0) && p.lastDraw != p.lastDraw.Round(0) && checked.Before(p.lastDraw) {
 			checked = p.lastDraw
 		} else {
@@ -262,7 +272,7 @@ func (p *topologyPanel) deliver(r topologyReceipt, start, checked time.Time) {
 func (p *topologyPanel) render(now time.Time) {
 	hasSample := p.state != "" || p.sample.CapturedUnixMS > 0
 	if now.UTC().Year() < 1970 || now.UTC().Year() > 9999 ||
-		now.UnixMilli() < p.lastDraw.UnixMilli() || p.sample.CapturedUnixMS > now.UnixMilli() {
+		now.UTC().Before(p.lastDraw.UTC()) || p.sample.CapturedUnixMS > now.UnixMilli() || p.sample.clockConflict(now) {
 		p.sample = topologyReceipt{}
 		p.started = time.Time{}
 		p.invalidatedAt = now
@@ -343,12 +353,19 @@ func (p *topologyPanel) follow(ctx context.Context, queue *alertUIQueue, read to
 	p.watch(ctx, queue, read, ticker.C)
 }
 
+// Compare the previous tick as it was at launch. A later tick may land
+// during the read and cannot substitute for that earlier observation.
+func (r topologyReceipt) orderedLaunch(previous, launch time.Time) bool {
+	return !launch.IsZero() && !launch.UTC().Before(previous.UTC()) &&
+		!r.began.Before(launch) && !r.began.UTC().Before(launch.UTC())
+}
+
 func (p *topologyPanel) watch(ctx context.Context, queue *alertUIQueue, read topologyProbe, ticks <-chan time.Time) {
 	replies := make(chan topologyReceipt, 1)
 	next := time.After(0)
 	var deadline, expiry <-chan time.Time
-	var started time.Time
-	lastWall := time.Now().UnixMilli()
+	var started, beforeLaunch time.Time
+	lastWall := time.Now().UTC()
 	var expiresMS int64
 	for ctx.Err() == nil {
 		var r topologyReceipt
@@ -359,9 +376,9 @@ func (p *topologyPanel) watch(ctx context.Context, queue *alertUIQueue, read top
 			// Only wake the UI on a clock discontinuity. A rollback also
 			// invalidates an in-flight reply, even if the clock catches up.
 			previous := lastWall
-			lastWall = time.Now().UnixMilli()
-			if lastWall >= previous {
-				if expiry != nil && lastWall >= expiresMS {
+			lastWall = time.Now().UTC()
+			if !lastWall.Before(previous) {
+				if expiry != nil && lastWall.UnixMilli() >= expiresMS {
 					expiry = time.After(0)
 				}
 				continue
@@ -375,7 +392,8 @@ func (p *topologyPanel) watch(ctx context.Context, queue *alertUIQueue, read top
 			continue
 		case <-next:
 			next = nil
-			started = time.Now()
+			beforeLaunch, started = lastWall, time.Now()
+			lastWall = started.UTC()
 			deadline = time.After(topologyTimeout)
 			go func() { replies <- observeTopology(ctx, read, time.Now) }()
 			continue
@@ -391,12 +409,12 @@ func (p *topologyPanel) watch(ctx context.Context, queue *alertUIQueue, read top
 		}
 		deadline, expiry = nil, nil
 		start, checked := started, time.Now()
-		if checked.UnixMilli() < lastWall || r.CapturedUnixMS > checked.UnixMilli() {
+		if !r.orderedLaunch(beforeLaunch, start) || checked.UTC().Before(lastWall) || r.CapturedUnixMS > checked.UnixMilli() || r.clockConflict(checked) {
 			r, start = topologyReceipt{}, time.Time{}
 		} else if !withinProbeBudget(start, checked) {
 			r = unknownTopology(start)
 		}
-		lastWall = checked.UnixMilli()
+		lastWall = checked.UTC()
 		if r.CapturedUnixMS > 0 {
 			expiresMS = r.CapturedUnixMS + topologyAge.Milliseconds()
 			expiry = time.After(topologyAge - checked.Sub(start))

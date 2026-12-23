@@ -355,9 +355,53 @@ func TestTopologyRequiresCoherentWallClock(t *testing.T) {
 			}
 			return test.end
 		})
-		if state := got.status(test.start); state != test.want || got.forwardStatus(state) != test.want {
+		if state := got.status(test.end); state != test.want || got.forwardStatus(state) != test.want ||
+			test.want == "unknown" && got.Generation != 0 {
 			t.Fatalf("inconsistent local or forward result for %v: %+v", test, got)
 		}
+	}
+}
+
+func TestTopologyClockRollbackAfterRead(t *testing.T) {
+	base := time.Unix(1800000000, 0)
+	end := base.Add(800 * time.Microsecond)
+	draw := end.Add(-time.Nanosecond)
+	read := func(context.Context) (firewall.FirewallStructure, error) {
+		return firewall.FirewallStructure{Generation: 7, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
+	}
+	ticks := []time.Time{base, end, draw}
+	clock := func() time.Time {
+		now := ticks[0]
+		ticks = ticks[1:]
+		return now
+	}
+	var audit bytes.Buffer
+	writeFirewallAudit(t.Context(), &audit, read, clock)
+	if !strings.HasPrefix(audit.String(), "NFT STRUCTURE: unknown") ||
+		!strings.Contains(audit.String(), "NFT FORWARD (docker_protect): unknown") ||
+		strings.Count(audit.String(), `"generation":7`) != 2 {
+		t.Fatal("audit changed historical bytes or projected a clock conflict as current")
+	}
+	ticks = []time.Time{base, end}
+	r := observeTopology(t.Context(), read, clock)
+	if r.status(end) != "matched" {
+		t.Fatal("valid result lost at completion")
+	}
+	for _, checked := range []time.Time{draw, end} {
+		p := newTopologyPanel()
+		p.deliver(r, base, checked)
+		p.render(draw)
+		p.render(end)
+		if p.state != "unknown" || p.forwardState != "unknown" || p.sample.CapturedUnixMS != 0 {
+			t.Fatal("a rolled-back delivery or draw restored a prior observation")
+		}
+	}
+	p := newTopologyPanel()
+	p.deliver(r, base, end)
+	p.render(end.Add(2 * time.Microsecond))
+	p.render(end.Add(time.Microsecond))
+	if p.state != "unknown" || p.forwardState != "unknown" {
+		t.Fatal("a sub-millisecond rollback between draws kept a match")
 	}
 }
 
@@ -417,5 +461,28 @@ func TestTopologyDeliveryKeepsIndependentTransitions(t *testing.T) {
 	p.deliver(r, base, base)
 	if p.state != "unknown" || p.forwardState != "unknown" || p.sample.CapturedUnixMS != 0 {
 		t.Fatal("rollback retained a match")
+	}
+}
+
+func TestTopologyLaunchClockOrdering(t *testing.T) {
+	start := time.Unix(1800000000, 800000)
+	end := start.Add(100 * time.Microsecond)
+	read := func(context.Context) (firewall.FirewallStructure, error) {
+		return firewall.FirewallStructure{Generation: 7, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
+	}
+	for _, tc := range []struct {
+		previous, began time.Time
+		valid           bool
+	}{
+		{start, start, true},
+		{start.Add(-time.Nanosecond), start.Add(time.Nanosecond), true},
+		{start.Add(time.Nanosecond), start, false},
+		{start, start.Add(-time.Nanosecond), false},
+	} {
+		ticks := []time.Time{tc.began, end}
+		r := observeTopology(t.Context(), read, func() time.Time { v := ticks[0]; ticks = ticks[1:]; return v })
+		if r.status(end) != "matched" || r.orderedLaunch(tc.previous, start) != tc.valid {
+			t.Fatal("incorrect launch ordering", tc)
+		}
 	}
 }

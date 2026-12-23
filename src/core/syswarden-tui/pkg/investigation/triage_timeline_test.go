@@ -266,3 +266,73 @@ func TestTimelineStaleNavigationPreservesScope(t *testing.T) {
 		t.Fatal("jump retained a revoked timeline")
 	}
 }
+
+func TestTimelinePagingUsesVisibleReceipts(t *testing.T) {
+	f := keyboardTriage()
+	setFullCoverage(&f)
+	e := f.Events[0]
+	f.Events = nil
+	for i := 1; i <= 128; i++ {
+		e.EventRef = fmt.Sprintf("%064x", i)
+		if i%2 == 0 {
+			e.Receipt = "stale"
+		} else {
+			e.Receipt = "present"
+		}
+		f.Events = append(f.Events, e)
+	}
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	step := func(key string, n int) {
+		t.Helper()
+		v.Key(key, now)
+		id := ""
+		if n >= 0 {
+			id = f.Events[n].EventRef
+		}
+		if v.Selected(now) != id {
+			t.Fatal("unexpected focus", key, n)
+		}
+	}
+	step("i", 0)
+	step("pgdown", 0)
+	rows := func(width, height int) int {
+		lines := v.Lines(width, height, now)
+		n := 0
+		for _, l := range lines {
+			if strings.Contains(l, e.ReceivedAt) {
+				n++
+			}
+		}
+		if n == 0 || !strings.Contains(strings.Join(lines, "\n"), "PgUp/PgDn") {
+			t.Fatal("no visible page", width)
+		}
+		return n
+	}
+	narrow := rows(80, 24)
+	step("pgdown", narrow)
+	wide := rows(120, 32)
+	if wide <= narrow {
+		t.Fatal("did not adjust for row height")
+	}
+	step("pgdown", narrow+wide)
+	step("pgup", narrow)
+	step("pgup", 0)
+	step("end", 127)
+	step("pgdown", 127)
+	v.Lines(79, 24, now)
+	step("pgup", 127)
+	step("home", 0)
+	step("r", -1)
+	step("pgdown", -1)
+	rows(80, 24)
+	step("pgdown", 1)
+	filtered := rows(80, 24)
+	step("pgdown", 1+2*filtered)
+	end := time.Unix(f.Until, 0)
+	v.Key("pgup", end)
+	if v.Selected(end) != "" || v.page.timelineRows != 0 {
+		t.Fatal("expired page retained")
+	}
+}
