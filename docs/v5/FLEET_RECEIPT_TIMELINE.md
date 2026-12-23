@@ -103,3 +103,15 @@ selection survives until you clear the filter. Enter opens the selected
 event. Escape returns without changing its group. An expired or revoked
 page loses its entire selection, including cached positions. The separate
 [local feed](ALERT_NAVIGATION.md) has no historical navigation.
+
+## Page through the filtered timeline
+
+After rendering the timeline, send `pgdown` or `pgup` to the keyboard
+view to move by one screen of complete receipts. A narrow display uses
+two lines per receipt. A wide display uses one. At either end the selection
+stays within the current page. Paging never requests another fleet snapshot.
+
+A filter change clears the old page size. Redraw before paging. When a
+filter hides the previous focus, the first move selects the first or last
+visible receipt in that direction. Reaching expiry or receiving a revocation
+invalidates both the selection and the stored page size.

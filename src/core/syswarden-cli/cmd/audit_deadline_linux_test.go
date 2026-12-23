@@ -60,3 +60,38 @@ func TestAuditCallerDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditCallerDeadlineAtDelivery(t *testing.T) {
+	for _, mode := range []string{"deadline", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				parent, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				ctx := auditDeadline{parent, time.Now().Add(time.Second)}
+				ticks, probes := 0, 0
+				var out bytes.Buffer
+				writeFirewallAudit(ctx, &out, func(context.Context) (firewall.FirewallStructure, error) {
+					probes++
+					return firewall.FirewallStructure{Generation: 7, Input: "matched", Ingress: "matched", Forward: "matched"}, nil
+				}, func() time.Time {
+					ticks++
+					if ticks == 3 {
+						if mode == "cancel" {
+							cancel()
+						} else {
+							time.Sleep(time.Second)
+						}
+					}
+					return time.Now()
+				})
+				got := out.String()
+				if probes != 1 || ticks != 3 || strings.Contains(got, "matched") ||
+					!strings.Contains(got, "NFT STRUCTURE: unknown") ||
+					!strings.Contains(got, "NFT FORWARD (docker_protect): unknown") ||
+					strings.Count(got, `"generation":0`) != 2 {
+					t.Fatal("late caller cancellation exposed a match", got)
+				}
+			})
+		})
+	}
+}

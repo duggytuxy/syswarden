@@ -68,7 +68,8 @@ def _access(records, stage, receipt, expected, baseline, used, earliest, observe
 
 
 def check_continuity(records, campaign, used: set[str], *,
-                     ssh_expectation: tuple[str, str] | None = None) -> None:
+                     ssh_expectation: tuple[str, str] | None = None,
+                     recovery_expectation: tuple[str, str] | None = None) -> None:
     """Reserve new evidence roles before checking firewall samples."""
     facts = campaign["history"]
     initial = facts["observations"][0]
@@ -81,6 +82,8 @@ def check_continuity(records, campaign, used: set[str], *,
         if ssh_expectation != (selection, baseline["ssh_policy_sha256"]):
             raise ValueError("unexpected administrator SSH baseline")
     image = baseline["image_sha256"]
+    if recovery_expectation is not None and recovery_expectation != (image, baseline["route_sha256"]):
+        raise ValueError("unexpected recovery image or access route")
     _recovery(records, facts, initial, scope, image)
     common = dict(
         scope, schema="syswarden.deb-access.v1", route_sha256=baseline["route_sha256"],

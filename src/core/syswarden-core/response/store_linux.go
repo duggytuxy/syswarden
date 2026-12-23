@@ -57,6 +57,45 @@ func trusted(st unix.Stat_t, mode uint32) bool {
 	return st.Mode == mode && int(st.Uid) == os.Geteuid() && int(st.Gid) == os.Getegid()
 }
 
+// watchHistory samples an authorized directory and its exact transaction
+// name without opening the entry. Hold an immutable lease throughout. These
+// samples can detect a change across callbacks, but cannot authenticate the
+// content or replace locked replay against an independent head.
+func watchHistory(directory *os.File, p Plan) func() bool {
+	if directory == nil || p.Identity.Validate() != nil || !validPlanIDs(p.ActionID) {
+		return nil
+	}
+	name := slot(p)
+	type stamp struct{ dir, file unix.Stat_t }
+	read := func() (stamp, bool) {
+		conn, err := directory.SyscallConn()
+		if err != nil {
+			return stamp{}, false
+		}
+		var s stamp
+		ok := false
+		err = conn.Control(func(fd uintptr) {
+			var after unix.Stat_t
+			ok = unix.Fstat(int(fd), &s.dir) == nil && trusted(s.dir, unix.S_IFDIR|0700) && s.dir.Nlink > 0 &&
+				unix.Fstatat(int(fd), name, &s.file, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+				trusted(s.file, unix.S_IFREG|0600) && s.file.Nlink == 1 && s.file.Size > 0 && s.file.Size <= maxHistory &&
+				unix.Fstat(int(fd), &after) == nil
+			// A read can change access time on either object.
+			s.dir.Atim, s.file.Atim, after.Atim = unix.Timespec{}, unix.Timespec{}, unix.Timespec{}
+			ok = ok && s.dir == after
+		})
+		return s, err == nil && ok
+	}
+	before, ok := read()
+	if !ok {
+		return nil
+	}
+	return func() bool {
+		after, ok := read()
+		return ok && after == before
+	}
+}
+
 func currentFile(dir int, fd int, name string) (unix.Stat_t, error) {
 	var st, named unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || !trusted(st, unix.S_IFREG|0600) || st.Nlink != 1 ||

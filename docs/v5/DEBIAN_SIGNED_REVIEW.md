@@ -233,3 +233,24 @@ establish present packet filtering.
 | #376 | The CLI rechecks every interface in the selected firewalld zone through reconciliation. | Verify native container traffic, reload, reboot and preservation of administrator policy. |
 | #451 | Failed inventory reads degrade diagnostics. Live collection rejects stale, late and expired claims. | Verify real packet outcomes, independent services, authorized repair and post-reboot behavior. |
 | #454 | V3 requires unchanged SSH selection, effective policy, public key and trust exports while optional hybrid policy stays disabled. | Test actual client and server capabilities, negotiations, separate authentication results and native policy preservation. |
+
+## Compare independent recovery inputs
+
+For signed v3 comparisons, add `--recovery-expectation IMAGE_SHA256 ROUTE_SHA256`
+to require both the separately recorded backup image digest and the approved
+independent access route digest. Keep that order. Obtain these values through
+the original review channel. Copying them from the campaign under review
+defeats the independent comparison. Keep the arguments on a private review
+runner with protected process listings and history.
+
+The two digests must be distinct. Both must match the signed baseline before
+the backup, restore and access records can pass. This option composes with
+`--ssh-expectation` and requires both baseline and trusted reviewer pins.
+Without these optional comparisons the existing review profiles retain their
+original meaning. The comparison never boots an image, negotiates SSH or
+issues a native acceptance decision.
+
+Provide each path and pin exactly once. Repeating even an identical scalar
+value is ambiguous and stops the command before the comparison. Multiple
+`--revoked-key-sha256` options still provide a revocation list. No image or
+route digest is returned on success or failure.

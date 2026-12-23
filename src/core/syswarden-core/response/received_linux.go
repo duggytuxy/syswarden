@@ -21,6 +21,10 @@ func (v OfflineReview) VerifyReceived(directory, incoming *os.File, now int64) (
 	if !ok || fingerprint(raw) != v.CapsuleSHA256 {
 		return capsule.Report{}, ErrProjection
 	}
+	history := watchHistory(directory, v.Request.Trust.Expected)
+	if history == nil {
+		return capsule.Report{}, ErrProjection
+	}
 	receipt, err := RecoverReviewed(directory, v.Request, v.ApprovalSHA256, v.HeadSHA256, now)
 	if err != nil {
 		return capsule.Report{}, ErrProjection
@@ -29,7 +33,7 @@ func (v OfflineReview) VerifyReceived(directory, incoming *os.File, now int64) (
 	if err != nil || report.Complete {
 		return capsule.Report{}, ErrProjection
 	}
-	if !sameReceived(incoming, raw, first) {
+	if !sameReceived(incoming, raw, first) || !history() {
 		return capsule.Report{}, ErrProjection
 	}
 	return report, nil

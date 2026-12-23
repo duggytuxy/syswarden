@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1077,21 +1079,45 @@ type trackingKey struct {
 	source, rule string
 }
 
-type eventWindow struct {
-	seconds int64
-	events  []int64
+type eventBucket struct {
+	second int64
+	count  int
 }
 
-// The left boundary is inclusive for both admission and cleanup.
+type eventWindow struct {
+	seconds int64
+	events  []eventBucket
+	pending int
+}
+
+// Preserve the inclusive cutoff for both admission and cleanup. A wall
+// clock correction alone must not erase already recorded attempts.
 func (w *eventWindow) trim(now int64) {
 	start := now - w.seconds
-	valid := w.events[:0]
-	for _, event := range w.events {
-		if event >= start {
-			valid = append(valid, event)
+	for len(w.events) > 0 && w.events[0].second < start {
+		w.pending -= w.events[0].count
+		w.events = w.events[1:]
+	}
+}
+
+// Keep one bucket per occupied second. The caller holds trackerMu across
+// trim and record. Only a clock rollback requires an interior insertion.
+func (w *eventWindow) record(now int64) {
+	last := len(w.events) - 1
+	switch {
+	case last < 0 || w.events[last].second < now:
+		w.events = append(w.events, eventBucket{second: now, count: 1})
+	case w.events[last].second == now:
+		w.events[last].count++
+	default:
+		i, found := slices.BinarySearchFunc(w.events, now, func(b eventBucket, second int64) int { return cmp.Compare(b.second, second) })
+		if found {
+			w.events[i].count++
+		} else {
+			w.events = slices.Insert(w.events, i, eventBucket{second: now, count: 1})
 		}
 	}
-	w.events = valid
+	w.pending++
 }
 
 // EvaluateThreshold returns true once the source reaches the rule limit.
@@ -1116,7 +1142,7 @@ func (e *Engine) EvaluateThreshold(ip string, ruleID string, customThreshold, cu
 	state := e.tracker[key]
 	state.seconds = int64(window)
 	state.trim(now)
-	if len(state.events) >= threshold-1 {
+	if state.pending >= threshold-1 {
 		delete(e.tracker, key)
 		return true
 	}
@@ -1124,7 +1150,7 @@ func (e *Engine) EvaluateThreshold(ip string, ruleID string, customThreshold, cu
 	if e.tracker == nil {
 		e.tracker = make(map[trackingKey]eventWindow)
 	}
-	state.events = append(state.events, now)
+	state.record(now)
 	e.tracker[key] = state
 	return false
 }

@@ -133,6 +133,26 @@ that a remote identity directory has no conflicting account.
 
 ## Inspect the outcome
 
+For a matching registered agent, the command also queries
+`wazuh-agent.service` once with a read-only `systemctl show`. On a first
+installation this happens after recording the package result. An absent
+agent preview does not query systemd. The final package, policy and
+record checks must still succeed before the command displays the observation.
+
+The [service check](../../src/core/syswarden-cli/pkg/wazuhagent/service_linux_amd64.go)
+distinguishes `active/running`, `active/exited`, `inactive/dead` and
+`failed/failed`. In particular, `active/exited` does not establish that
+the agent process is running. An unavailable or untrusted tool, a timeout,
+a different unit, a transition or ambiguous output gives `unknown`.
+Skip this optional query and report `unknown` when 15 seconds or less
+remain for observation and mandatory host verification. Refuse late
+query results even if cancellation has not yet reached the caller.
+Inspect the service independently on a booted host. No result authorizes
+a restart, package retry, enrollment or policy change. The observation
+stays out of recovery records and cannot establish service health, manager
+connectivity or delivery. The [component checks](../../src/core/syswarden-cli/pkg/wazuhagent/service_linux_amd64_test.go)
+simulate both the unit query and native actions.
+
 An apparently successful package exit can still leave an unresolved
 operation. Cancellation after dispatch may still leave a completed native
 transaction. After native success the installer allows up to 30 seconds for

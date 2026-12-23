@@ -30,11 +30,14 @@ type Sample struct {
 }
 
 // BufferStatus describes one stream since creation. SequenceGaps counts missing
-// positions starting at 1. ProducerDrops is independently reported and can
-// explain the same gaps. The two signals must never be added together.
+// positions starting at 1 through LastSequence, or through FinalSequence
+// when FinalKnown. ProducerDrops is independently reported and can explain
+// the same gaps. The two signals must never be added together.
 type BufferStatus struct {
 	Pending          uint64
-	LastSequence     uint64 // Includes valid offers rejected for lack of space.
+	LastSequence     uint64 // Last valid offer, including a full queue refusal.
+	FinalSequence    uint64 // Inclusive producer cutoff, only when FinalKnown.
+	FinalKnown       bool
 	SequenceGaps     uint64
 	ProducerDrops    uint64
 	DroppedFull      uint64
@@ -93,16 +96,41 @@ func (b *Buffer) lockOpen() *bufferState {
 // Stop the producer and report its final losses first. Copies share the seal.
 // The returned counts describe the exact cutoff, even with concurrent drains.
 func (b *Buffer) Seal() BufferStatus {
+	status, _ := b.seal(0, false)
+	return status
+}
+
+// SealAt also accounts for missing positions after the last valid offer.
+// Use the stopped producer's final sequence, zero for an empty stream.
+// A stale cutoff, a conflicting or unnumbered seal, or a closed stream
+// returns false without changing the stream. Check the result before drain.
+func (b *Buffer) SealAt(final uint64) (BufferStatus, bool) {
+	return b.seal(final, true)
+}
+
+func (b *Buffer) seal(final uint64, known bool) (BufferStatus, bool) {
 	if b == nil || b.state == nil {
-		return BufferStatus{Closed: true, Degraded: true}
+		return BufferStatus{Closed: true, Degraded: true}, false
 	}
 	s := b.state
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.status.Closed {
-		s.status.Sealed = true
+	st := &s.status
+	if st.Closed || st.Sealed {
+		return st.snapshot(), !st.Closed && (!known || st.FinalKnown && st.FinalSequence == final)
 	}
-	return s.status.snapshot()
+	if known {
+		if final < st.LastSequence {
+			return st.snapshot(), false
+		}
+		st.FinalKnown, st.FinalSequence = true, final
+		st.add(&st.SequenceGaps, final-st.LastSequence)
+		if final == math.MaxUint64 {
+			st.Saturated = true
+		}
+	}
+	st.Sealed = true
+	return st.snapshot(), true
 }
 
 // Offer appends a valid sample if space permits. Invalid offers leave the

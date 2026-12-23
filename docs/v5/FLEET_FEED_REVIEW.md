@@ -63,6 +63,7 @@ chosen representation, its constituents and approved validation policy.
 | --- | --- |
 | Canonical manifest | 4,096 bytes, no alternate encodings or unknown fields |
 | Payloads | One or two parts, IPv4 before IPv6, at most 8 MiB each |
+| Network entries | At most 250,000 across all parts, with at most 43 bytes per entry before the newline |
 | Publication | At most 24 hours, shortened by local policy |
 | Approval | At most 300 seconds, starting at or after observation |
 | Peer review | At most 90 seconds from the last refresh, limited by the grant |
@@ -70,9 +71,21 @@ chosen representation, its constituents and approved validation policy.
 
 The [reader](../../src/core/syswarden-core/internal/feedreview/review.go)
 borrows immutable buffers. Future transport must bound input before
-allocation and decompression. No address parsing or semantic validation
-takes place here. A signature authenticates the publisher's statement.
-A compromised publisher or a false positive at the source still matters.
+allocation and decompression. After checking both signatures and every
+payload digest, the [network check](../../src/core/syswarden-core/internal/feedreview/networks.go)
+requires one canonical public address or CIDR per line in the declared
+family. Terminate each line with LF. Sort by increasing numeric network
+address. Omit comments, blank lines, duplicate addresses and overlapping
+networks. The shared public network rules reject special-use addresses
+and prefixes broader than /24 for IPv4 or /64 for IPv6. Host bits and
+alternate spellings fail review instead of being normalized silently.
+
+These are rules for a proposed distribution format. An upstream file
+may need separate validation and conversion. One invalid line discards
+the whole view, even on catch-up with a valid signature. A publisher
+can still misclassify public addresses. Local interfaces, protected peers,
+administrator exceptions, source ownership and composition still require
+independent checks before activation.
 
 Both signatures use P-256, SHA-256 and ASN.1 DER. The distribution digest
 covers the exact manifest after the domain `syswarden.feed-distribution.v1`

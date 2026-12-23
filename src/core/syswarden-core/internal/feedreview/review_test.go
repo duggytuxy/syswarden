@@ -122,9 +122,9 @@ func newReview(t *testing.T) *reviewCase {
 	c.grant.Approval = Approval{Proposer: actor("supervisor"), Approver: actor("approver"), Executor: actor("admin"), Revision: s.Revision, ApprovedAt: at.Unix() - 5, Until: at.Unix() + 120}
 	c.manifest = v5.FeedSnapshot{Publisher: s.Publisher, Scope: s.Scope, SourceSHA256: s.SourceSHA256, ConfigSHA256: s.ConfigSHA256, ProvenanceSHA256: s.ProvenanceSHA256,
 		KeySHA256: fingerprint(s.DistributionKey[:]), Epoch: s.Epoch, Generation: 2, PreviousSHA256: s.PreviousSHA256, ObservedAt: at.Unix() - 10, ExpiresAt: at.Unix() + 100}
-	for _, family := range []string{"ipv4", "ipv6"} {
-		data := []byte("opaque test bytes for " + family)
-		c.packet.Parts = append(c.packet.Parts, data)
+	c.packet.Parts = [][]byte{[]byte("1.1.1.1\n8.8.8.0/24\n"), []byte("2400:1::/64\n2400:2::1\n")}
+	for i, family := range []string{"ipv4", "ipv6"} {
+		data := c.packet.Parts[i]
 		c.manifest.Parts = append(c.manifest.Parts, v5.FeedPart{Family: family, Size: len(data), SHA256: fingerprint(data)})
 	}
 	c.enroll(t)

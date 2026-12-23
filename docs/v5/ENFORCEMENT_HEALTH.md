@@ -18,6 +18,15 @@ budget. A backward clock step or an expired read invalidates both local and
 forwarding results. A missing clock produces no portable receipt. Retry with
 a new observation after confirming the host clock.
 
+The local audit and viewer retain the full precision of the capture and
+completion clocks. A display time before completion makes the current
+result `unknown`, even when the rollback fits within one millisecond.
+The viewer discards the sample so that clock recovery alone cannot restore
+a match. In the audit, a successful earlier capture keeps its original
+historical receipt. Check the current status separately. If the caller
+cancels or its deadline expires before the final audit clock check,
+both records instead carry generation zero and unknown layers.
+
 ## Inspect the local machine
 
 These commands target a development build with this change. Use an existing
@@ -180,3 +189,9 @@ The 500-member fixture checks completeness and clock handling in memory.
 It establishes no deployed fleet capacity. Installed lifecycle, verified
 packet outcomes, idle-time service monitoring outside the interactive viewer,
 reboot recovery and release IVV remain open.
+
+The live watcher also compares the last wall-clock observation before
+launch with the launch itself, then with the start of the actual probe.
+A reversal between those reads invalidates the reply even when the clock
+has caught up by completion. A tick during a valid probe does not replace
+the earlier comparison point.

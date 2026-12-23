@@ -6,6 +6,7 @@ import (
 	"bytes"
 	_ "embed"
 	"html/template"
+	"strings"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -14,7 +15,9 @@ import (
 //go:embed rates.html
 var ratesHTML string
 
-var ratesPage = template.Must(template.New("rates").Parse(ratesHTML))
+var ratesPage = template.Must(template.New("rates").Funcs(template.FuncMap{
+	"words": func(value string) string { return strings.ReplaceAll(value, "_", " ") },
+}).Parse(ratesHTML))
 
 // RenderRates returns a complete private document or no bytes. The caller
 // supplies fresh, independently resolved grants and contexts on every read.
@@ -41,6 +44,7 @@ type panelData struct {
 	Group, MeasuredAt, ReadAt, Role string
 	Indicators                      [3]indicator
 	Alerts                          *alertPanel
+	Inventory                       *assetPanel
 }
 
 func groupName(group string) string {

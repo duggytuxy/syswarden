@@ -1,8 +1,9 @@
 # Hybrid SSH key exchange review
 
 Issue #454 remains open. This Linux AMD64 development component compares
-caller-supplied observations in memory. It does not collect capabilities,
-perform cryptography, open connections, modify SSH policy or enroll keys.
+caller-supplied observations in memory. The controller review can also read
+algorithm metadata from an existing authenticated client. The reviewer
+does not open connections, modify SSH policy or enroll keys.
 No command, package hook or TOML setting invokes it. The mode names below
 belong to the Go API. Configuration names and schema version await review.
 
@@ -40,8 +41,10 @@ The two recognized hybrid names are `mlkem768x25519-sha256` and
 `sntrup761x25519-sha512`. The classical comparison set comprises
 `curve25519-sha256`, `curve25519-sha256@libssh.org`, the three
 `ecdh-sha2-nistp` methods for 256, 384 and 521 bits, and
-`diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512` and
-`diffie-hellman-group18-sha512`. Names match exactly. A new spelling or
+`diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512`,
+`diffie-hellman-group18-sha512` and `diffie-hellman-group-exchange-sha256`.
+The last method appears in the linked controller library's supported list.
+Names match exactly. A new spelling or
 vendor extension requires review.
 
 Leave `Fresh` absent when a negotiation was not observed. If present, its KEX
@@ -77,6 +80,28 @@ The installed parser tests use disposable configuration files. They check
 the effective policy and connection contexts without opening a listening
 socket. Parsing a list does not prove that a connection negotiated a method.
 
+## Check the controller client
+
+Use [`AssessHybridController`](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_controller_linux_amd64.go)
+for a controller-only route. Supply a separate authenticated Go SSH client
+for every transport. Bind each to its independently retained session digest,
+observed client offer, server lists and effective daemon dump. The reviewer
+resolves the linked library's supported methods and the controller's actual
+transport settings, including aliases. It checks the offered order and
+reads the negotiated exchange and host key method from the client connection.
+Missing metadata, a substituted or repeated session, contradictory offers
+or an inconsistent daemon dump invalidate the entire result.
+
+The [local handshake test](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_controller_linux_amd64_test.go)
+authenticates with ephemeral keys using two anonymous Unix socket pairs.
+One connection negotiates a classical exchange and the other a hybrid one.
+The test models the offers and daemon dumps from fixture settings. It
+checks the actual library negotiations, including refusal of a required
+route with a classical hop. No forwarding occurs. Client signature evidence
+remains unavailable. The caller must establish that each supplied client is
+the fresh controller connection for that hop. The signed access receipt
+format and the ordinary controller command are unchanged.
+
 ## Guidance and remaining controls
 
 The design is informed by ANSSI guidance. The reference for the transition
@@ -105,7 +130,7 @@ modules independent of consent. The [owned drop-in](SSH_DROPIN.md) and
 these controls, including parser and include precedence checks, approval,
 reload, cancellation, interruption, drift, recovery, rollback and reboot.
 
-The synthetic `TestHybrid` cases cover comparison logic only. Native APK,
+The `TestHybrid` cases cover comparisons and local library handshakes. Native APK,
 DEB and RPM defaults, client and distribution matrices, live negotiation,
 uninstall, package removal and purge each need independent evidence. These
 checks and protected release IVV acceptance remain open.

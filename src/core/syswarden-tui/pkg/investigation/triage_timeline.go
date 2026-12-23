@@ -41,6 +41,25 @@ func (p *triagePage) timelineKey(key string) {
 		if p.group >= 0 {
 			p.expanded = true
 		}
+	case "pgup", "pgdown":
+		// Only a rendered timeline can define a page. Hidden focus starts
+		// at the near edge of the newly filtered set without wrapping.
+		if p.timelineRows < 1 || p.matches == 0 {
+			return
+		}
+		i := p.timelineFocus()
+		switch {
+		case i < 0 && key == "pgup":
+			i = p.matches - 1
+		case i < 0:
+			i = 0
+		case key == "pgup":
+			i = max(0, i-p.timelineRows)
+		default:
+			i = min(p.matches-1, i+p.timelineRows)
+		}
+		p.group, p.event = p.ordered[i].group, p.ordered[i].event
+		p.hidden, p.expanded = "", false
 	case "[", "]":
 		p.moveStale(key == "]")
 	case "home", "end", "up", "k", "down", "j":
@@ -85,6 +104,7 @@ func (p *triagePage) timelineLines(lines []string, width, height int) []string {
 	start, end := 0, p.matches
 	if height > 0 {
 		start, end = triageWindow(selected, p.matches, (height-len(lines))/stride)
+		p.timelineRows = end - start
 	}
 	for i := start; i < end; i++ {
 		pos := p.ordered[i]

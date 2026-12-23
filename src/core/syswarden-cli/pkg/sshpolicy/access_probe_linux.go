@@ -292,6 +292,12 @@ func probeSSHFreshAccess(parent context.Context, binding sshAccessBinding, targe
 	return sshAccessObservation{bindingDigest, challenge, sessionID, jumpSession, true}, nil
 }
 
+// Keep the controller's actual transport settings and its optional
+// capability review on the same library selection.
+func sshAccessTransportConfig(safe ssh.Algorithms) ssh.Config {
+	return ssh.Config{KeyExchanges: safe.KeyExchanges, Ciphers: safe.Ciphers, MACs: safe.MACs}
+}
+
 func authenticateSSHAccess(connection net.Conn, peer sshAccessPeer, signer *sshAccessSigner) (*ssh.Client, string, error) {
 	host, err := ssh.ParsePublicKey(peer.HostKey)
 	if err != nil {
@@ -300,7 +306,7 @@ func authenticateSSHAccess(connection net.Conn, peer sshAccessPeer, signer *sshA
 	safe := ssh.SupportedAlgorithms()
 	config := &ssh.ClientConfig{User: peer.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: ssh.FixedHostKey(host), HostKeyAlgorithms: safe.HostKeys,
-		Config: ssh.Config{KeyExchanges: safe.KeyExchanges, Ciphers: safe.Ciphers, MACs: safe.MACs}}
+		Config: sshAccessTransportConfig(safe)}
 	conn, channels, requests, err := ssh.NewClientConn(connection, peer.Address, config)
 	if err != nil {
 		return nil, "", errors.New("fresh SSH pinned-key authentication failed")

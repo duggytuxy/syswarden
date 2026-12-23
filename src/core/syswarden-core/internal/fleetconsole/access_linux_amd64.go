@@ -135,3 +135,12 @@ func (s SessionEvidence) readRole(now time.Time, principal Principal, session [s
 		return "", false
 	}
 }
+
+// Two trusted resolvers may use different local zones for the same
+// instant. Compare every instant in UTC, including subsecond precision.
+func (s SessionEvidence) utc() SessionEvidence {
+	s.IssuedAt, s.AuthenticatedAt = s.IssuedAt.UTC(), s.AuthenticatedAt.UTC()
+	s.LastInteraction, s.CheckedAt = s.LastInteraction.UTC(), s.CheckedAt.UTC()
+	s.ExpiresAt = s.ExpiresAt.UTC()
+	return s
+}

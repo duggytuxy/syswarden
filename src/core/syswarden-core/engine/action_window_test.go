@@ -111,6 +111,67 @@ func TestThresholdCleanupUsesEffectiveWindow(t *testing.T) {
 	})
 }
 
+func TestThresholdBurstAndPartialExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var e Engine
+		const threshold = 65536
+		key := trackingKey{source: "2001:db8::8", rule: "synthetic"}
+		record := func() bool { return e.EvaluateThreshold(key.source, key.rule, threshold, 60) }
+		burst := func(size int) {
+			t.Helper()
+			for range size {
+				if record() {
+					t.Fatal("burst crossed the threshold early")
+				}
+			}
+		}
+		check := func(want int, buckets ...eventBucket) {
+			t.Helper()
+			state := e.tracker[key]
+			if state.pending != want || !slices.Equal(state.events, buckets) {
+				t.Fatalf("pending = %d, buckets = %v", state.pending, state.events)
+			}
+		}
+		start := time.Now().Unix()
+		burst(threshold - 3)
+		check(threshold-3, eventBucket{start, threshold - 3})
+		time.Sleep(time.Second)
+		burst(2)
+		time.Sleep(59 * time.Second)
+		e.collectThresholds()
+		check(threshold-1, eventBucket{start, threshold - 3}, eventBucket{start + 1, 2})
+		time.Sleep(time.Second)
+		burst(threshold - 3)
+		check(threshold-1, eventBucket{start + 1, 2}, eventBucket{start + 61, threshold - 3})
+		if !record() || len(e.tracker) != 0 {
+			t.Fatal("partial expiry lost the crossing or retained a completed window")
+		}
+	})
+}
+
+func TestThresholdWindowClockRollback(t *testing.T) {
+	w := eventWindow{seconds: 60}
+	for _, second := range []int64{9, 10, 70, 71, 71, 72} {
+		w.trim(second)
+		w.record(second)
+	}
+	w.trim(70)
+	w.record(70)
+	if w.pending != 5 || !slices.Equal(w.events, []eventBucket{{70, 2}, {71, 2}, {72, 1}}) {
+		t.Fatal("rollback lost pending attempts or resurrected expired attempts", w)
+	}
+	w.trim(69)
+	w.record(69)
+	w.record(71)
+	if w.pending != 7 || !slices.Equal(w.events, []eventBucket{{69, 1}, {70, 2}, {71, 3}, {72, 1}}) {
+		t.Fatal("out-of-order counters", w)
+	}
+	w.trim(131)
+	if w.pending != 4 || !slices.Equal(w.events, []eventBucket{{71, 3}, {72, 1}}) {
+		t.Fatal("wrong inclusive cutoff after a clock correction", w)
+	}
+}
+
 // Share one tracker across all rules, sources and cleanup. Each worker
 // owns one key so that every decision has a deterministic expectation.
 func TestBundledTrackingIsolation(t *testing.T) {
@@ -144,7 +205,8 @@ func TestBundledTrackingIsolation(t *testing.T) {
 			t.Fatal("counter collision or missing policy", keys, len(e.tracker))
 		}
 		for key, state := range e.tracker {
-			if len(state.events) != 1 || state.seconds != int64(policies[key.rule].seconds) {
+			if len(state.events) != 1 || state.pending != 1 || state.events[0].count != 1 ||
+				state.seconds != int64(policies[key.rule].seconds) {
 				t.Fatal("residual window mixed across keys", key)
 			}
 		}

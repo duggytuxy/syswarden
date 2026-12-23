@@ -81,7 +81,7 @@ func (f *enforcementFixture) Run(ctx context.Context, stdin []byte, args ...stri
 	return []byte(raw), nil
 }
 
-func (f *enforcementFixture) check(ctx context.Context, generation uint32, input, ingress string) {
+func (f *enforcementFixture) check(ctx context.Context, generation uint32, input, ingress string) FirewallStructure {
 	f.t.Helper()
 	f.commands = nil
 	factory := func(path string) (nftCommandRunner, error) {
@@ -110,6 +110,7 @@ func (f *enforcementFixture) check(ctx context.Context, generation uint32, input
 		generation == 0 && err != errEnforcementUnavailable || generation != 0 && (err != nil || reads != 2) {
 		f.t.Fatalf("got (%d, %s, %s, %v) after %d generation reads, expected (%d, %s, %s)", got, in, ing, err, reads, generation, input, ingress)
 	}
+	return sample
 }
 
 func TestEnforcementFreshReadAfterLossAndRestoration(t *testing.T) {

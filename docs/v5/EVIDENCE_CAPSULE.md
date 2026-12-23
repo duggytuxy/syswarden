@@ -170,8 +170,11 @@ journal. Keep that journal separate from the incoming transfer.
 3. The reader checks the 1 KiB bound, reads from offset zero, checks the
    digest, recovers the local attempt under its existing lock and verifies
    the redacted projection. It checks the incoming bytes and metadata
-   again. The open file is the object being assessed. The reader does
-   not attest a pathname or change the file cursor.
+   again. It also compares the private transaction directory and selected
+   log metadata from before replay to the final read. A change to either
+   can invalidate verification even when the capsule bytes still match.
+   For the incoming transfer the open file is the object being assessed.
+   The reader does not attest its pathname or change its cursor.
 4. Interpret the two observation markers independently. The report remains
    incomplete even when the signature verifies. A missing journal, expired
    trust, wrong pin or capsule containing observation commitments yields

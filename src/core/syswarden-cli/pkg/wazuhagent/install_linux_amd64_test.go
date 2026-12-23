@@ -60,6 +60,7 @@ func newFirstInstall(t *testing.T, family string) *firstInstallFixture {
 	f.token = hex.EncodeToString(sum[:])
 	f.engine = installer{
 		inspect:  func(context.Context) (Host, error) { return f.host, f.inspectErr },
+		service:  func(context.Context) string { return unknownService },
 		guard:    func(context.Context) error { return f.guardErr },
 		pristine: func(string) error { return f.pristineErr },
 		now:      func() time.Time { return f.clock },

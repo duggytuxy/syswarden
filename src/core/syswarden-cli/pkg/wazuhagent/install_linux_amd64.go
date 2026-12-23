@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -114,6 +115,7 @@ func recorded(dir *os.File, name string) bool {
 
 type installer struct {
 	inspect  func(context.Context) (Host, error)
+	service  func(context.Context) string
 	guard    func(context.Context) error
 	stage    func() (*os.File, error)
 	copy     func(*os.File, artifact, uint32) (*os.File, error)
@@ -128,7 +130,11 @@ func Install(ctx context.Context, w io.Writer, scope Scope, approval string, gua
 	if guard == nil || w == nil || ctx == nil || os.Geteuid() != 0 || os.Getuid() != 0 {
 		return errors.New("Wazuh installation requires guarded administrator review")
 	}
-	return (installer{InspectHost, guard, openStage, snapshot, checkPristine, runNative, time.Now}).execute(ctx, w, scope, approval)
+	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	return (installer{
+		inspect: InspectHost, service: probe.serviceState, guard: guard, stage: openStage,
+		copy: snapshot, pristine: checkPristine, run: runNative, now: time.Now,
+	}).execute(ctx, w, scope, approval)
 }
 
 // Only an independently installed agent may be observed without a stage.
@@ -212,13 +218,17 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if err := verifyRecords(dir, before, scope, func() error { return i.recheckHost(ctx, before, dir) }); err != nil {
+		var service string
+		if err := verifyRecords(dir, before, scope, func() error {
+			service = i.observeService(ctx)
+			return i.recheckHost(ctx, before, dir)
+		}); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(w, "Wazuh agent 5.0.0-1 is already registered locally. Ownership, service health, enrollment and log delivery remain unverified. No change applied.")
+		_, err = fmt.Fprintf(w, "Wazuh agent 5.0.0-1 is already registered locally. No change applied.\nObserved systemd unit state is %s. Ownership, service health, enrollment, connectivity and log delivery remain unverified.\n", service)
 		return err
 	}
 	if err := i.pristine(before.Family); err != nil {
@@ -339,6 +349,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		return err
 	}
 	defer func() { _ = observed.file.Close() }()
+	service := i.observeService(final)
 	// Recheck the stage and both records after the last external callback.
 	if i.recheckHost(final, after, dir) != nil {
 		return errPending
@@ -349,6 +360,6 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(w, "Wazuh agent 5.0.0-1 installed. Registration in the native database and configuration file presence verified. Verify service state, enroll separately, then clear the installation request before reviewing log collection.")
+	_, err = fmt.Fprintf(w, "Wazuh agent 5.0.0-1 installed. Registration in the native database and configuration file presence verified.\nObserved systemd unit state is %s. Service health, enrollment, connectivity and log delivery remain unverified. Verify the service and enroll separately, then clear the installation request before reviewing log collection.\n", service)
 	return err
 }

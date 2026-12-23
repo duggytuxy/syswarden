@@ -36,6 +36,14 @@ func writeFirewallAudit(ctx context.Context, w io.Writer, read topologyProbe, cl
 	if clock != nil {
 		now = clock()
 	}
+	// A shorter caller deadline may expire between a successful read and
+	// the output clock check. Do not emit a successful receipt in that case.
+	if ctx != nil {
+		deadline, bounded := ctx.Deadline()
+		if ctx.Err() != nil || bounded && time.Until(deadline) <= 0 {
+			sample = unknownTopology(sample.began)
+		}
+	}
 	writeTopologyAudit(w, sample, now)
 	fmt.Fprintln(w, "NFT FORWARD (docker_protect):", sample.forwardStatus(sample.status(now)))
 	fmt.Fprintln(w, "Forwarding structure only. Container reachability and packet outcomes remain unverified.")

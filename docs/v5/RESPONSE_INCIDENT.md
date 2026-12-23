@@ -218,3 +218,22 @@ journal read, signature checks and original source requirements still apply.
 The [replacement regression](../../src/core/syswarden-core/response/received_append_linux_amd64_test.go)
 checks each file at all four callbacks, including the final peer lookup
 after replay. It preserves both originals and replacements.
+
+## If the transaction advances during review
+
+The private transaction directory and the selected response log must also
+stay stable until the read finishes. The incident reader checks their
+metadata before the first grant and after each grant and peer lookup.
+Ordinary `ReviewEvidence` checks the same objects around both peer lookups.
+The reader checks the named entry without following links and ignores
+access time. No other process should publish in the directory during
+review. An unrelated directory change can invalidate the result.
+
+For example, the writer might record a valid verification while the
+reviewer checks an earlier application. If that append arrives during the
+final peer lookup, the [reader refuses the stale result](../../src/core/syswarden-core/response/linked_linux_amd64_test.go)
+and preserves the later record. A refusal supplies neither a frame nor
+an acknowledgement diagnosis. Preserve the log, reacquire the lease,
+reconcile the independent head and request fresh access. Never retry
+the host action based on a missing result. Sampling cannot detect all
+changes between checks or establish durable head custody.

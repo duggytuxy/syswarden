@@ -23,6 +23,7 @@ type triagePage struct {
 	expanded        bool
 	timeline        bool
 	ordered         []triagePosition
+	timelineRows    int
 	mode            triageMode
 	options         TriageFilter
 	totalStale      int
@@ -96,6 +97,7 @@ func (v *TriageView) Selected(now time.Time) string {
 // selected receipt falls outside the window. Keep authorized bucket order.
 func (p *triagePage) filter(key string) {
 	p.ordered = nil
+	p.timelineRows = 0
 	p.visible = p.visible[:0]
 	p.matches, p.stale, p.totalStale = 0, 0, 0
 	p.group, p.event, p.hidden = -1, 0, ""
@@ -302,6 +304,7 @@ func (p *triagePage) header() []string {
 // list. Keep the opaque event, bucket and selection digests off the screen.
 func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	v.advance(now)
+	v.page.timelineRows = 0
 	if width < 1 || height < 1 {
 		return nil
 	}
@@ -322,7 +325,7 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 		lines = p.eventLines(lines, height-2)
 	} else if p.timeline {
 		lines = p.timelineLines(lines, width, height-2)
-		move = "Up/Down k/j Move [ ] Prev/Next stale Enter Events Esc Back Home/End o/g/f View"
+		move = "Up/Down k/j PgUp/PgDn [ ] Prev/Next stale Enter Events Esc Back Home/End o/g/f"
 	} else {
 		lines = p.groupLines(lines, width, height-2)
 	}

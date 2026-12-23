@@ -65,8 +65,13 @@ func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasi
 	if !ok {
 		return Receipt{}, ErrApproval
 	}
+	publication, err := journal.ObservePublication(basis.Directory, basis.Name)
+	if err != nil {
+		return Receipt{}, ErrApproval
+	}
 	sameInputs := func() bool {
-		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source)
+		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source) &&
+			publication.Matches(basis.Directory, basis.Name)
 	}
 	pins, start, err := current()
 	if err != nil || !sameInputs() {
@@ -114,9 +119,9 @@ type IncidentFrame struct {
 	Lines                  []string
 }
 
-// Keep the signed journal pair under the same caller-held lease as the
-// in-memory evidence. Check metadata after each resolver, including those
-// that run after authenticated replay has released its directory lock.
+// Keep the signed journal pair and transaction log under the same caller-held
+// lease as the in-memory evidence. Check metadata after each resolver,
+// including those that run after replay has released its directory locks.
 func (r IncidentReview) freezeRead() (IncidentReview, func() bool) {
 	snapshot, ok := r.frozen()
 	if !ok {
@@ -127,8 +132,12 @@ func (r IncidentReview) freezeRead() (IncidentReview, func() bool) {
 	if err != nil {
 		return IncidentReview{}, nil
 	}
+	history := watchHistory(snapshot.Directory, snapshot.Request.Trust.Expected)
+	if history == nil {
+		return IncidentReview{}, nil
+	}
 	return snapshot, func() bool {
-		return snapshot.sameInputs(r) && publication.Matches(b.Directory, b.Name)
+		return snapshot.sameInputs(r) && publication.Matches(b.Directory, b.Name) && history()
 	}
 }
 

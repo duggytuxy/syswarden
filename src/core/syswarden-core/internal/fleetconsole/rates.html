@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-3LGOOnYBzDIYKlg/Z1U88/k3bxJCmYy4pED2SwKxN84='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-bv1ALAog4DUYcdETfFNqUB3OvdW68jzdSf9g5q25psc='">
 <meta name="referrer" content="no-referrer">
-<title>{{if .Alerts}}Alert receipts{{else}}Fleet coverage{{end}} | SYSwarden</title>
+<title>{{if .Inventory}}Asset inventory{{else if .Alerts}}Alert receipts{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -114,7 +114,17 @@ thead { background: var(--canvas); color: var(--muted) }
 th { font-weight: 600 }
 td small { display: none }
 tr:hover { background: var(--tint) }
-@media (max-width: 72rem) {
+@media screen and (min-width: 72.01rem) {
+  .assets th,.assets td { padding: .8rem clamp(.42rem,.9vw,1.05rem) }
+  .assets table { font-size: clamp(.8rem,1.01vw,.91rem) }
+}
+.impact { font-weight: 600; font-size: .85em; background: var(--tint); color: var(--blue); border-radius: .45rem; padding: .3em .65em; display: inline-block; text-transform: capitalize }
+.impact.critical,.impact.high { background: var(--warn); color: var(--notice) }
+.impact.critical { box-shadow: inset 0 0 0 1px currentColor }
+.impact.unknown { color: var(--muted); background: var(--canvas) }
+.detail { display: block; font-size: .85em; color: var(--muted) }
+.assets tbody th { color: var(--blue); white-space: nowrap }
+@media screen and (max-width: 72rem) {
   table,tbody,tr { display: block }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   tbody tr { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap: .75rem; padding: 1rem 1.25rem; border-top: 1px solid var(--line) }
@@ -138,6 +148,23 @@ tr:hover { background: var(--tint) }
   .sheet div { grid-template-columns: 1fr; gap: .4rem }
 }
 @media print {
+  body:has(.assets) { color-scheme: light; background: white; color: #142841 }
+  body:has(.assets) main { padding: 0; max-width: none }
+  body:has(.assets) #overview { display: block }
+  body:has(.assets) #identity,body:has(.assets) #roles { display: none }
+  body:has(.assets) #overview::before { content: "SYSwarden  /  FLEET"; color: #0959bb; font-weight: 700; font-size: 10pt }
+  body:has(.assets) h1 { font-size: 18pt }
+  .assets { margin: 10pt 0; overflow: visible; border-radius: 0; border: 0 }
+  .assets h2,.assets p { padding: 0 0 4pt }
+  .assets table { font-size: 9pt }
+  .assets tr { break-inside: avoid }
+  .assets td,.assets th { padding: 5pt 3pt }
+  .assets .impact { font-size: 8pt; color: inherit; background: none }
+  .assets .detail { display: inline; margin-left: .4em }
+  .assets .detail::before { content: "(" }
+  .assets .detail::after { content: ")" }
+  .assets:not(.printable) table { display: none }
+  .assets:not(.printable)::after { content: "Request an authorized print report to include inventory rows." }
   aside,.bar { display: none }
   .layout,.layout:has(#compact:checked),.grid { display: block }
   article,.sheet { break-inside: avoid; margin: 1rem 0 }
@@ -169,7 +196,11 @@ tr:hover { background: var(--tint) }
 </strong>
 <nav id="navigation" aria-label="Fleet console">
 <p class="menu">Fleet</p>
-{{if .Alerts}}
+{{if .Inventory}}
+<a id="home-link" href="#overview" aria-label="Inventory" title="Inventory">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M6 6.5h2M6 17.5h2"/></svg>
+<span class="label">Inventory</span></a>
+{{else if .Alerts}}
 <a id="home-link" href="#overview" aria-label="Alerts" title="Alerts">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-7 7v4l-2 3h18l-2-3v-4a7 7 0 0 0-7-7ZM10 21h4"/></svg>
 <span class="label">Alerts</span></a>
@@ -200,7 +231,35 @@ tr:hover { background: var(--tint) }
 </header>
 <main>
 <section id="overview" tabindex="-1" aria-labelledby="overview-title">
-{{if .Alerts}}
+{{if .Inventory}}
+<div class="context"><h1 id="overview-title">Asset inventory</h1><p class="scope">{{.Group}}</p></div>
+<small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
+{{with .Inventory}}
+<section class="records assets{{if .Print}} printable{{end}}" aria-labelledby="asset-title">
+<h2 id="asset-title">Operating systems and impact ratings</h2>
+<p class="hint">Operator tags describe business impact. Unknown ratings still need review.</p>
+{{if .Rows}}
+<table aria-labelledby="asset-title">
+<thead><tr><th scope="col">Asset</th><th scope="col">Operating system</th><th scope="col">Confidentiality</th><th scope="col">Integrity</th><th scope="col">Availability</th><th scope="col">Exposure</th><th scope="col">Hosting</th><th scope="col">Node report</th></tr></thead>
+<tbody>{{range .Rows}}<tr>
+<th scope="row">{{.Alias}}</th>
+<td><small aria-hidden="true">Operating system</small>{{.OS}}</td>
+<td><small aria-hidden="true">Confidentiality</small><span class="impact {{.Confidentiality}}">{{.Confidentiality}}</span></td>
+<td><small aria-hidden="true">Integrity</small><span class="impact {{.Integrity}}">{{.Integrity}}</span></td>
+<td><small aria-hidden="true">Availability</small><span class="impact {{.Availability}}">{{.Availability}}</span></td>
+<td><small aria-hidden="true">Exposure</small>{{words .Group}}<span class="detail">{{words .Classification}}{{if eq .Classification "stale"}} (last assessed {{words .Exposure}}){{end}}</span></td>
+<td><small aria-hidden="true">Hosting</small>{{words .Hosting}}<span class="detail">{{words .HostingState}}</span></td>
+<td><small aria-hidden="true">Node report</small>{{words .Report}}</td>
+</tr>{{end}}</tbody>
+</table>
+{{else}}<p>No assets in this selection.</p>{{end}}
+</section>
+{{end}}
+<footer>
+<p>Exposure and hosting come from independent assessments. Missing reports provide no proof of current protection.</p>
+<p>Reviewed at <time>{{.ReadAt}}</time>. Private historical view{{if .Inventory.Print}} prepared for printing{{end}}.</p>
+</footer>
+{{else if .Alerts}}
 <div class="context"><h1 id="overview-title">Alerts</h1><p class="scope">{{.Group}}</p></div>
 <small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
 {{with .Alerts}}
