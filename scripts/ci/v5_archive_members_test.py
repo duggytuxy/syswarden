@@ -122,6 +122,18 @@ class ArchiveMemberTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.reject("deb", (path, FILE, b""))
 
+    def test_decoded_members_reject_retired_paths_and_escaped_data(self):
+        for family in CONTROLS:
+            with self.subTest(family=family):
+                self.reject(family, ("telemetry/abuse/queue", PRIVATE, b""))
+                self.reject(family, ("opt/syswarden/telemetry/abuse", DIR, b""))
+                self.reject(family, ("etc/syswarden/config/default.toml", FILE, rb"Enable\u0041b" + b"use"))
+                self.reject(family, ("usr/lib/syswarden/setup", EXEC, rb"\/api\/v2\/report"))
+                records = BINARIES | CONTROLS[family] | {
+                    "opt/syswarden/telemetry/abuse-risk": (FILE, rb"\/api\/v2\/reporting"),
+                }
+                self.assertEqual(collect(family, records.items())["files"], len(records))
+
     def test_unsafe_types_and_permissions(self):
         for mode in (0o644, stat.S_IFIFO | 0o600, stat.S_IFBLK, stat.S_IFCHR, stat.S_IFSOCK,
                      FILE | stat.S_ISUID, EXEC | stat.S_ISGID, DIR | stat.S_ISVTX, DIR | 0o020,

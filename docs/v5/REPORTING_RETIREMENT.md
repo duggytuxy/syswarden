@@ -98,11 +98,15 @@ RPM main header. It rejects a partial export even if its digest was
 approved separately. A byte comparison cannot establish runtime behavior.
 
 The [archive restore check](PACKAGE_ARCHIVE_RESTORE.md) repeats this
-comparison for every retained version. The export reader also screens
-DEB and APK controls and the binary RPM header for known markers after
-one pass over slash, hexadecimal, Unicode and percent escapes. It keeps
-the exact bytes for hashing. This does not interpret shell code, decode
-arbitrary encodings or establish that a hook ran.
+comparison for every retained version. The archive and export readers
+both screen DEB and APK controls, the binary RPM header and data files,
+including defaults, install helpers and assets. They check known markers
+after one pass over slash, hexadecimal, Unicode and percent escapes and
+keep the exact bytes for hashing. The three pinned product executables
+retain their separate binary checks. A retired telemetry path at the
+package root or below a directory stops review even when the file is
+empty. The readers cannot interpret shell code, decode arbitrary
+encodings or establish that a hook ran.
 
 ## Outbound traffic and acceptance
 

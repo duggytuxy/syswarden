@@ -79,8 +79,9 @@ after decoding. The [member inventory](../../scripts/ci/v5_archive_members.py)
 uses the same sorted path, type, mode and content digest as the private
 export. Regular file and nonempty control counts must also agree.
 The [retirement checks](REPORTING_RETIREMENT.md#inventory-and-verification)
-apply to the inspected export, including control files. Binary hashes
-must match the approved build for that package.
+apply independently to decoded controls and data files and to the
+inspected export. The export reader also checks each product executable
+against the approved build for that package.
 
 The supported profile limits each archive to 256 MiB, expanded records
 to 520 MiB, and the exported tree to 512 descendants and 512 MiB of

@@ -94,6 +94,38 @@ restart, another stale signal precedes drift at 9. An authorized
 The reports alone cannot identify which directory moved or when the file
 changed. The test also rejects reuse of the earlier matching file rows.
 
+## Check directory attributes
+
+A change to the default access control list (ACL) of a directory can
+affect permissions inherited by future files. Its inode, owner, group,
+mode and all selected files can still match. To detect this change, require
+[`LocationPolicy`](../../src/core/syswarden-core/integrity/location_attributes_linux_amd64.go)
+for approval **and** monitoring.
+
+1. During trusted enrollment, call `InspectDirectoryAttributes` on each
+   independently verified directory descriptor with its expected identity.
+   Use the same privileges and attribute visibility as the intended reader.
+2. Protect the chain and all digests together. Set `LocationPolicy.Chain`
+   to the enrolled chain. For the example above, `XAttrsSHA256` contains
+   four digests in order. Start with the trusted directory, followed by
+   `group`, `settings` and `approved`. Each digest uses the
+   [existing attribute encoding](INTEGRITY_BASELINES.md#wire-format-and-verification).
+   The signed v1 baseline and historical approvals remain unchanged.
+3. Call `policy.NewSession` and `policy.NewMonitor` with that policy and
+   the trusted starting descriptor. Require it again after restart.
+   A missing digest, failed read or visible attribute change invalidates
+   the binding. Stop and review the original enrollment before recovery.
+   Never fall back to identity checks alone or learn new digests on retry.
+
+Each location check opens one directory at a time for reading through its
+held descriptor. It reads visible attribute names and values, including
+visible ACLs and security labels. Allow up to 64 names, 8 KiB of names
+and 64 KiB of values per directory, with 256 KiB combined per check across
+the chain. Budget for repeated checks during a scan. The policy covers
+the enrolled directories up to and including the approved root. Hidden
+attributes and other directories below that root remain outside this check.
+The caller still controls enrollment, reader privileges and policy changes.
+
 ## Handle loss of coverage
 
 | Point | Result | Operator response |
@@ -144,13 +176,20 @@ exercise the length and depth ceilings, descriptor lifetime, symlinks,
 ancestor replacement during approval and polling, mode changes, early
 reconciliation and a full journal before the last loss report.
 
+The [directory attribute checks](../../src/core/syswarden-core/integrity/location_attributes_linux_amd64_test.go)
+change visible attributes during approval, an idle notification drain and
+a scheduled comparison. They require a new monitor after restoration and
+preserve the gap. The default ACL case reports a skip if the temporary
+filesystem returns `EOPNOTSUPP` on initial ACL setup. Such a run provides
+no native ACL evidence. The user attribute and refusal tests still run.
+
 ## Remaining acceptance
 
 | Issue and owner | Tested boundary | Still required |
 | --- | --- | --- |
 | [#225](https://github.com/duggytuxy/syswarden/issues/225) Journal | Exact recorded prefixes after reaching segment limits | Device failures, retention and power loss during synchronization |
-| [#226](https://github.com/duggytuxy/syswarden/issues/226) Baseline | Original approval, independent ancestor pins, permission changes and refusal during movement | Protected enrollment, native ownership and mount boundary matrix |
-| [#227](https://github.com/duggytuxy/syswarden/issues/227) Monitor | No coverage on detachment, deadline rescan, restart and clock floor | Installed scheduling, kernel queue loss and native package activity |
+| [#226](https://github.com/duggytuxy/syswarden/issues/226) Baseline | Original approval, independent ancestor pins, visible directory attributes and refusal during movement | Protected enrollment, native ownership and mount boundary matrix |
+| [#227](https://github.com/duggytuxy/syswarden/issues/227) Monitor | Invalidation on detachment or attribute changes under the stricter policy, deadline rescan, restart and clock floor | Installed scheduling, kernel queue loss and native package activity |
 | [#228](https://github.com/duggytuxy/syswarden/issues/228) Incident review | [Signed window](../../src/core/syswarden-core/incident/integrity_location_linux_amd64_test.go) retains loss across later matches and drift | Installed readers, export parity and live source correlation |
 | [#337](https://github.com/duggytuxy/syswarden/issues/337) Local protection | [Substitution tests](../../src/core/syswarden-core/integrity/location_linux_amd64_test.go) with a fixture owner able to modify temporary entries. Independent sibling contents survive. | Separate unprivileged identities, installed packages, MAC controls, reboot and unrelated service checks |
 

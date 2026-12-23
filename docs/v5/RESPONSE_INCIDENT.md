@@ -198,3 +198,23 @@ The reader returns no partial display in any of these cases.
 | [#232](https://github.com/duggytuxy/syswarden/issues/232) | Both redacted capsules, signature times, current selection and two independent display adapters | Operational custody, installed readers and export privacy validation |
 
 These checks contribute component evidence only. Release IVV remains open.
+
+## Keep the journal stable during an incident read
+
+Hold a private read lease over the journal directory, signed segment,
+checkpoint and review inputs. The read, acknowledgement diagnostic and
+successor comparison now check the directory and both names before the
+first grant lookup and after every grant and peer lookup. A replacement
+with identical bytes still stops disclosure. The two received capsules
+remain independently checked. No result can advance the journal head.
+
+If the reader refuses after rotation or another directory change, preserve
+both publications. Reacquire the lease, independent continuity anchors,
+peer selection and disclosure grant before a fresh review. Never copy a
+previous verdict into a new attempt. The metadata check ignores access
+time and cannot prove what happened between observations. The locked
+journal read, signature checks and original source requirements still apply.
+
+The [replacement regression](../../src/core/syswarden-core/response/received_append_linux_amd64_test.go)
+checks each file at all four callbacks, including the final peer lookup
+after replay. It preserves both originals and replacements.

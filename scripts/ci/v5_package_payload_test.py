@@ -144,6 +144,19 @@ class PackagePayloadTests(unittest.TestCase):
         launcher.symlink_to("/" + BIN + "syswarden-core")
         self.reject()
 
+    def test_noncontrol_exports_screen_quoted_settings_without_changing_pins(self):
+        for name, value in (("etc/syswarden/config/default.toml", rb"Enable\u0041b" + b"use"),
+                            ("usr/lib/syswarden/install", b"%2fapi%2fv2%2freport"),
+                            ("usr/share/doc/extra.bin", b"\xff\0" + rb"\/api\/v2\/report")):
+            with self.subTest(name=name):
+                path = self.write(name, value)
+                self.reject()
+                path.write_bytes(rb"\/api\/v2\/reporting")
+                literal = self.review()
+                path.write_bytes(b"/api/v2/reporting")
+                self.assertNotEqual(literal["tree_sha256"], self.review()["tree_sha256"])
+                path.unlink()
+
     def test_private_root_and_unsafe_entries(self):
         self.root.chmod(0o755)
         self.reject()

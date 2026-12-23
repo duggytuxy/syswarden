@@ -28,6 +28,10 @@ type RateReference struct {
 
 func (r RateReference) validate() bool { return identifier(r.Ref) && digest(r.SHA256) }
 
+// WellFormed checks reference syntax only. A trusted resolver must still
+// authenticate the referenced document and decide whether to disclose it.
+func (r RateReference) WellFormed() bool { return r.validate() }
+
 // RateInputs binds the authorized scope, deduplicated population manifest and
 // eligibility/evidence policy. The manifest must retain exclusions and gaps.
 // Matching digests alone cannot establish completeness or correct selection.

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -159,17 +160,19 @@ func TestAPKRetainedReviewRejectsChangedPriorApprovalAndFreshNativeFailure(t *te
 					t.Fatal(err)
 				}
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-			defer cancel()
 			calls, factories := 0, 0
+			waitedForDeadline := false
 			fixture.services.verifyNative = func(check context.Context, _ authenticatedAPKCandidate) error {
 				calls++
+				if err := check.Err(); err != nil {
+					return err
+				}
 				if calls == 2 && change == "fresh-native" {
 					return sentinel
 				}
 				if calls == 2 && change == "deadline-in-native" {
+					waitedForDeadline = true
 					<-check.Done()
-					return check.Err()
 				}
 				return check.Err()
 			}
@@ -181,16 +184,37 @@ func TestAPKRetainedReviewRejectsChangedPriorApprovalAndFreshNativeFailure(t *te
 				factories++
 				return boundary, nil
 			}
-			_, err := reviewAPKTransitionExecution(ctx, fixture.preparation.PlanSHA256, fixture.candidate.keys, fixture.candidate.attestInstalled, fixture.services, factory)
-			if err == nil || change != "close-error" && factories != 0 {
-				t.Fatal("refusal or cleanup failure hidden", err, factories)
+			review := func(ctx context.Context) error {
+				_, err := reviewAPKTransitionExecution(ctx, fixture.preparation.PlanSHA256, fixture.candidate.keys, fixture.candidate.attestInstalled, fixture.services, factory)
+				return err
+			}
+			var err error
+			if change == "deadline-in-native" {
+				// Only the second native check waits for expiry. Fixture I/O and
+				// scheduling delays must not consume the caller's deadline.
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+					defer cancel()
+					err = review(ctx)
+					if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						t.Fatal("caller deadline did not expire", ctx.Err())
+					}
+				})
+			} else {
+				err = review(t.Context())
+			}
+			if err == nil || change != "close-error" && factories != 0 || boundary.launchers.commits != 0 {
+				t.Fatal("refusal or cleanup failure hidden", err, factories, boundary.launchers.commits)
+			}
+			if change == "prior-approval" && (calls != 1 || !strings.Contains(err.Error(), "APK retained review bytes changed")) {
+				t.Fatal("prior approval missed its custody check", calls, err)
 			}
 			if change == "fresh-native" || change == "close-error" {
-				if !errors.Is(err, sentinel) {
-					t.Fatal("failure identity lost", err)
+				if calls != 2 || !errors.Is(err, sentinel) {
+					t.Fatal("failure identity lost", calls, err)
 				}
 			}
-			if change == "deadline-in-native" && (calls != 2 || !errors.Is(err, context.DeadlineExceeded)) {
+			if change == "deadline-in-native" && (!waitedForDeadline || calls != 2 || !errors.Is(err, context.DeadlineExceeded)) {
 				t.Fatal("deadline missed intended fresh boundary", calls, err)
 			}
 			if change != "close-error" {

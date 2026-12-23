@@ -1,4 +1,4 @@
-// Package fleetconsole renders the offline, read-only fleet rate panel.
+// Package fleetconsole renders the offline, read-only fleet panels.
 // It has no listener, authentication provider or node credentials.
 package fleetconsole
 
@@ -37,24 +37,30 @@ type indicator struct {
 	v5.FleetRateCard
 }
 
-func render(panel v5.FleetRatePanel, role string) ([]byte, error) {
-	group := map[string]string{
+type panelData struct {
+	Group, MeasuredAt, ReadAt, Role string
+	Indicators                      [3]indicator
+	Alerts                          *alertPanel
+}
+
+func groupName(group string) string {
+	return map[string]string{
 		"all": "All servers", "internal": "Internal", "external": "External",
 		"needs_classification": "Needs classification",
-	}[panel.Group]
-	if group == "" {
-		return nil, v5.ErrFleetRatePanel
-	}
-	data := struct {
-		Group, MeasuredAt, ReadAt, Role string
-		Indicators                      [3]indicator
-	}{
-		group, panel.MeasuredAt, panel.ReadAt, role,
-		[3]indicator{
+	}[group]
+}
+
+func render(panel v5.FleetRatePanel, role string) ([]byte, error) {
+	data := panelData{
+		Group: groupName(panel.Group), MeasuredAt: panel.MeasuredAt, ReadAt: panel.ReadAt, Role: role,
+		Indicators: [3]indicator{
 			{Label: "Reporting coverage", FleetRateCard: panel.Reporting},
 			{Label: "Verified protection", FleetRateCard: panel.Protection},
 			{Label: "Policy conformity", FleetRateCard: panel.Conformity},
 		},
+	}
+	if data.Group == "" {
+		return nil, v5.ErrFleetRatePanel
 	}
 	for i := range data.Indicators {
 		arcs, valid := sectors(data.Indicators[i].FleetRateCard)

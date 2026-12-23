@@ -1,0 +1,128 @@
+package integrity
+
+import (
+	"context"
+	"os"
+	"slices"
+
+	"golang.org/x/sys/unix"
+	contracts "syswarden-core/contracts/v5"
+	"syswarden-core/journal"
+)
+
+// LocationPolicy requires independently enrolled visible directory attributes
+// in addition to the complete chain. Supply one digest per Parent in chain
+// order, then one for the signed scope's root. Protect this mapping separately
+// from the signed baseline. Never derive it from a pending proposal.
+type LocationPolicy struct {
+	Chain        LocationChain `json:"-"`
+	XAttrsSHA256 []string      `json:"-"`
+}
+
+// InspectDirectoryAttributes describes a trusted directory during enrollment.
+// Verify reader privileges and the filesystem independently. The digest covers
+// only visible names and values. It cannot grant approval or prove ownership.
+func InspectDirectoryAttributes(dir *os.File, expected Root) (string, error) {
+	fd, st, err := duplicateRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	if captureIdentity(st) != expected {
+		_ = unix.Close(fd)
+		return "", ErrCaptureScope
+	}
+	budget := maxTotalAttrs
+	digest, err := directoryAttrs(fd, st, &budget)
+	if unix.Close(fd) != nil {
+		return "", ErrCaptureUnavailable
+	}
+	return digest, err
+}
+
+// NewSession requires the complete policy before releasing a bound session.
+// The caller retains the parent and journal. Close the session on every exit.
+func (p LocationPolicy) NewSession(parent *os.File, authority Authority, before Head, log *journal.Segment, cursor contracts.JournalCursor) (BoundSession, error) {
+	s, err := NewChainedSession(parent, p.Chain, authority, before, log, cursor)
+	if err != nil {
+		return BoundSession{}, err
+	}
+	if !s.session.state.binding.bindAttributes(p.XAttrsSHA256) {
+		_ = s.Close()
+		return BoundSession{}, ErrCaptureScope
+	}
+	return s, nil
+}
+
+// NewMonitor verifies the signed approval and the complete directory policy
+// before monitoring. The caller retains the parent and journal. Close the
+// monitor even after a failed poll.
+func (p LocationPolicy) NewMonitor(parent *os.File, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
+	m, err := NewChainedMonitor(parent, p.Chain, record, log, cursor)
+	if err != nil {
+		return Monitor{}, err
+	}
+	if !m.state.binding.bindAttributes(p.XAttrsSHA256) {
+		_ = m.Close()
+		return Monitor{}, ErrCaptureScope
+	}
+	return m, nil
+}
+
+// Only called before releasing a newly constructed session or monitor.
+func (b *rootBinding) bindAttributes(pins []string) bool {
+	if len(pins) != len(b.ancestors)+2 {
+		return false
+	}
+	for _, pin := range pins {
+		if !validHash(pin) {
+			return false
+		}
+	}
+	b.attrs = slices.Clone(pins)
+	return b.check() == nil
+}
+
+func (b *rootBinding) attributesMatch(base unix.Stat_t, leaf capturePin) bool {
+	budget := maxTotalAttrs
+	match := func(fd int, st unix.Stat_t, index int) bool {
+		digest, err := directoryAttrs(fd, st, &budget)
+		return err == nil && digest == b.attrs[index]
+	}
+	if !match(b.parent, base, 0) {
+		return false
+	}
+	for i, p := range b.ancestors {
+		if !match(p.fd, p.st, i+1) {
+			return false
+		}
+	}
+	return match(leaf.fd, leaf.st, len(b.attrs)-1)
+}
+
+// The pinned directory may be O_PATH. Obtain read access to that directory
+// only, without looking up its original name or enumerating its contents.
+func directoryAttrs(pin int, st unix.Stat_t, budget *int) (string, error) {
+	fd, err := unix.Openat2(pin, ".", &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV,
+	})
+	if err != nil {
+		return "", ErrCaptureUnavailable
+	}
+	if !sameCapture(fd, st) {
+		_ = unix.Close(fd)
+		return "", ErrCaptureChanged
+	}
+	digest, err := captureAttrs(context.Background(), fd, budget)
+	stable := sameCapture(fd, st)
+	if unix.Close(fd) != nil {
+		return "", ErrCaptureUnavailable
+	}
+	if !stable {
+		return "", ErrCaptureChanged
+	}
+	if err != nil {
+		return "", err
+	}
+	return digest, nil
+}

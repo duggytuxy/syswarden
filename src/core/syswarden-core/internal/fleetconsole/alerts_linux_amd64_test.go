@@ -1,0 +1,200 @@
+package fleetconsole
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"syswarden-core/alertview"
+	v5 "syswarden-core/contracts/v5"
+)
+
+func alertFixture(t *testing.T) ([]byte, AlertAccess, time.Time) {
+	t.Helper()
+	raw, err := os.ReadFile("../../alertview/testdata/triage-coverage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.TrimSpace(raw)
+	frame, err := v5.DecodeCoverageTriage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, access := overviewFixture()
+	start := time.Unix(frame.At, 0).UTC()
+	session := access.Session
+	session.IssuedAt, session.AuthenticatedAt = start.Add(-time.Hour), start.Add(-time.Minute)
+	session.CheckedAt, session.LastInteraction, session.ExpiresAt = start, start, start.Add(time.Hour)
+	grant := AlertGrant{
+		Principal: session.Principal, SessionSHA256: session.SessionSHA256, Role: session.Role, Policy: session.Policy,
+		ValidFrom: start, ValidUntil: start.Add(time.Minute), Enabled: true,
+		ReadTimeline: true, ReadGrouping: true, ReadCoverage: true,
+		Page: alertview.TimelinePin{
+			SHA256: sha256.Sum256(data), Scope: frame.Scope, Selection: frame.Selection, Revision: frame.Revision, Group: frame.Group,
+		},
+	}
+	return data, AlertAccess{session, grant}, start
+}
+
+func TestAlertPanelMatchesTerminal(t *testing.T) {
+	data, access, now := alertFixture(t)
+	got, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) { return access, now, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../alertview/testdata/triage-timeline.json")
+	var rows []alertReceipt
+	if err != nil || json.Unmarshal(raw, &rows) != nil || len(rows) != 4 {
+		t.Fatal("invalid cross-reader fixture", err)
+	}
+	page := string(got)
+	for _, field := range []string{"Stale receipts</dt><dd>1", "Collector gaps</dt><dd>1", "Missing assessments</dt><dd>1",
+		"Reporting 1 of 2 peers", "deferred for 1, not requested for 0", "Receipt timeline", "Source coverage", "Supervisor"} {
+		if !strings.Contains(page, field) {
+			t.Fatal("missing field", field)
+		}
+	}
+	for _, r := range rows {
+		_, rest, found := strings.Cut(page, "<time>"+r.ReceivedAt+"</time>")
+		record, next, closed := strings.Cut(rest, "</tr>")
+		if !found || !closed {
+			t.Fatal("missing receipt")
+		}
+		for _, field := range []string{">" + r.Receipt + "</span>", "Layer</small>" + r.Layer + "</td>", "Severity</small>" + r.Severity + "</td>",
+			fmt.Sprintf("Group</small>%d</td>", r.Group), fmt.Sprintf("Event</small>%d</td>", r.Event)} {
+			if !strings.Contains(record, field) {
+				t.Fatal("wrong receipt", field)
+			}
+		}
+		page = next
+	}
+	frame, err := v5.DecodeCoverageTriage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range frame.Events {
+		if bytes.Contains(got, []byte(v.EventRef)) || bytes.Contains(got, []byte(v.Bucket)) {
+			t.Fatal("private receipt key exposed")
+		}
+	}
+	for _, field := range []string{frame.Scope, frame.Selection, access.Session.Policy.SHA256, "<script", "<form", "https:", "http:", "ZgotmplZ", "Fleet overview"} {
+		if bytes.Contains(got, []byte(field)) {
+			t.Fatal("unexpected disclosure or external content")
+		}
+	}
+	if raw, err := json.Marshal(access); err != nil || string(raw) != "{}" {
+		t.Fatal("access record serialized")
+	}
+}
+
+func TestAlertPanelRefusesUnboundOrStaleDelivery(t *testing.T) {
+	for name, edit := range map[string]func(*AlertAccess, *time.Time, []byte){
+		"missing grouping": func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.ReadGrouping = false },
+		"missing coverage": func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.ReadCoverage = false },
+		"missing timeline": func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.ReadTimeline = false },
+		"revoked":          func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Revoked = true },
+		"session revoked":  func(a *AlertAccess, _ *time.Time, _ []byte) { a.Session.Revoked = true },
+		"principal":        func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Principal.SubjectSHA256[0]++ },
+		"session":          func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.SessionSHA256[0]++ },
+		"policy":           func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Policy.Ref = "other" },
+		"missing policy": func(a *AlertAccess, _ *time.Time, _ []byte) {
+			a.Session.Policy = v5.RateReference{}
+			a.Grant.Policy = a.Session.Policy
+		},
+		"approver": func(a *AlertAccess, _ *time.Time, _ []byte) {
+			a.Session.Role = "approver"
+			a.Grant.Role = a.Session.Role
+		},
+		"role":        func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Role = "admin" },
+		"page":        func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Page.SHA256[0]++ },
+		"scope":       func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Page.Scope = a.Grant.Page.Selection },
+		"selection":   func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Page.Selection = a.Grant.Page.Scope },
+		"revision":    func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Page.Revision++ },
+		"group":       func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Page.Group = "internal" },
+		"future":      func(a *AlertAccess, now *time.Time, _ []byte) { *now = now.Add(-time.Nanosecond) },
+		"page expiry": func(a *AlertAccess, now *time.Time, _ []byte) { *now = now.Add(40 * time.Second) },
+		"overlong": func(a *AlertAccess, _ *time.Time, _ []byte) {
+			a.Grant.ValidUntil = a.Grant.ValidFrom.Add(91 * time.Second)
+		},
+		"modified bytes": func(_ *AlertAccess, _ *time.Time, b []byte) { b[0]++ },
+	} {
+		for _, at := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/%d", name, at), func(t *testing.T) {
+				data, access, now := alertFixture(t)
+				calls := 0
+				out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) {
+					calls++
+					if calls == at {
+						edit(&access, &now, data)
+					}
+					return access, now, nil
+				})
+				if err != alertview.ErrUnavailable || out != nil || calls != at {
+					t.Fatal("partial output or missed authority boundary", calls, err)
+				}
+			})
+		}
+	}
+}
+
+func TestAlertPanelLeaseEndpoints(t *testing.T) {
+	for _, path := range []string{"grant", "session", "step-up", "equivalent zone", "changed assignment", "rollback"} {
+		t.Run(path, func(t *testing.T) {
+			data, a, now := alertFixture(t)
+			next := now.Add(time.Second)
+			switch path {
+			case "grant":
+				a.Grant.ValidUntil = next
+			case "session":
+				a.Session.ExpiresAt = next
+			case "step-up":
+				a.Session.AuthenticatedAt = next.Add(-5 * time.Minute)
+			case "rollback":
+				now, next = next, now
+			}
+			calls := 0
+			out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) {
+				calls++
+				if calls == 1 {
+					return a, now, nil
+				}
+				if path == "equivalent zone" {
+					a.Grant.ValidFrom = a.Grant.ValidFrom.In(time.FixedZone("clock", 3600))
+				}
+				if path == "changed assignment" {
+					a.Grant.Role = "admin"
+					a.Session.Role = "admin"
+				}
+				return a, next, nil
+			})
+			if calls != 2 || (path == "equivalent zone") != (err == nil && len(out) > 0) || path != "equivalent zone" && out != nil {
+				t.Fatal("wrong lease decision", calls, err)
+			}
+		})
+	}
+}
+
+func TestAlertPanelEmptyAndMissing(t *testing.T) {
+	data, a, now := alertFixture(t)
+	frame, err := v5.DecodeCoverageTriage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame.Events = []v5.TriageEvent{}
+	frame.Gaps = frame.Peers
+	frame.Coverage = v5.TriageCoverage{Missing: frame.Peers}
+	data, err = v5.EncodeCoverageTriage(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Grant.Page.SHA256 = sha256.Sum256(data)
+	out, err := RenderAlerts(data, func() (AlertAccess, time.Time, error) { return a, now, nil })
+	if err != nil || !bytes.Contains(out, []byte("Reporting 0 of 2 peers")) || !bytes.Contains(out, []byte("No receipts on this page.")) {
+		t.Fatal("lost missing assessments", err)
+	}
+}

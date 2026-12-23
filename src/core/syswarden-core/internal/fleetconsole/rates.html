@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-Xv09+WDNZmi71Y54evXUkJkZ+E7OmaCI0Vgs8m6ZZWo='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-3LGOOnYBzDIYKlg/Z1U88/k3bxJCmYy4pED2SwKxN84='">
 <meta name="referrer" content="no-referrer">
-<title>Fleet coverage | SYSwarden</title>
+<title>{{if .Alerts}}Alert receipts{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -101,6 +101,27 @@ dt.stale { --swatch: var(--stale) }
 .sheet p { color: var(--muted) }
 footer { border-top: 1px solid var(--line); padding-top: 1.2rem }
 footer p { margin-bottom: .45rem }
+.metrics { display: flex; gap: .85rem; flex-wrap: wrap; margin-block: 1.65rem }
+.metrics div { display: block; flex: 1 1 8rem; padding: 1rem; border: 1px solid var(--line); background: var(--panel); border-radius: .9rem }
+.metrics dd { font-size: 1.6rem; margin-top: .35rem; letter-spacing: -.04em }
+.metrics dt::before { display: none }
+.records { margin-block: 1.5rem; border: 1px solid var(--line); border-radius: 1rem; overflow: hidden; background: var(--panel) }
+.records h2 { font-size: 1.1rem; padding: 1.2rem 1.25rem .25rem }
+.records p { padding: .25rem 1.25rem 1.15rem }
+table { width: 100%; text-align: left; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums }
+td,th { padding: .9rem 1.25rem; border-top: 1px solid var(--line) }
+thead { background: var(--canvas); color: var(--muted) }
+th { font-weight: 600 }
+td small { display: none }
+tr:hover { background: var(--tint) }
+@media (max-width: 72rem) {
+  table,tbody,tr { display: block }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  tbody tr { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap: .75rem; padding: 1rem 1.25rem; border-top: 1px solid var(--line) }
+  td,th { padding: 0; border-top: 0 }
+  td small { display: block; margin-bottom: .15rem; font-size: .78rem }
+  .received,tbody th { grid-column: 1 / -1 }
+}
 @media (max-width: 48rem) {
   .layout,.layout:has(#compact:checked) { display: block }
   .rail { position: static; min-height: 0; padding: .6rem .9rem; display: grid; grid-template-columns: 1fr auto }
@@ -148,9 +169,15 @@ footer p { margin-bottom: .45rem }
 </strong>
 <nav id="navigation" aria-label="Fleet console">
 <p class="menu">Fleet</p>
+{{if .Alerts}}
+<a id="home-link" href="#overview" aria-label="Alerts" title="Alerts">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-7 7v4l-2 3h18l-2-3v-4a7 7 0 0 0-7-7ZM10 21h4"/></svg>
+<span class="label">Alerts</span></a>
+{{else}}
 <a id="home-link" href="#overview" aria-label="Overview" title="Overview">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
 <span class="label">Overview</span></a>
+{{end}}
 <p class="menu">Security</p>
 <a id="identity-link" href="#identity" aria-label="Sign-in and identity" title="Sign-in and identity">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h3m8-3v10m0-3h3m-3-4h2"/><circle cx="18" cy="8" r="3"/></svg>
@@ -173,6 +200,47 @@ footer p { margin-bottom: .45rem }
 </header>
 <main>
 <section id="overview" tabindex="-1" aria-labelledby="overview-title">
+{{if .Alerts}}
+<div class="context"><h1 id="overview-title">Alerts</h1><p class="scope">{{.Group}}</p></div>
+<small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
+{{with .Alerts}}
+<dl class="metrics">
+<div><dt>Receipts</dt><dd>{{len .Rows}}</dd></div>
+<div><dt>Stale receipts</dt><dd>{{.Stale}}</dd></div>
+<div><dt>Selected peers</dt><dd>{{.Peers}}</dd></div>
+<div><dt>Collector gaps</dt><dd>{{.Gaps}}</dd></div>
+<div><dt>Missing assessments</dt><dd>{{.Missing}}</dd></div>
+</dl>
+<section class="records" aria-labelledby="receipt-title">
+<h2 id="receipt-title">Receipt timeline</h2>
+<p class="hint">Newest receipts first. Arrival order does not establish when events occurred.</p>
+{{if .Rows}}
+<table aria-labelledby="receipt-title">
+<thead><tr><th scope="col">Received (UTC)</th><th scope="col">Receipt</th><th scope="col">Group</th><th scope="col">Event</th><th scope="col">Layer</th><th scope="col">Severity</th></tr></thead>
+<tbody>{{range .Rows}}<tr>
+<td class="received"><small aria-hidden="true">Received (UTC)</small><time>{{.ReceivedAt}}</time></td>
+<td><small aria-hidden="true">Receipt</small><span class="quality {{.Receipt}}">{{.Receipt}}</span></td>
+<td><small aria-hidden="true">Group</small>{{.Group}}</td><td><small aria-hidden="true">Event</small>{{.Event}}</td>
+<td><small aria-hidden="true">Layer</small>{{.Layer}}</td><td><small aria-hidden="true">Severity</small>{{.Severity}}</td>
+</tr>{{end}}</tbody>
+</table>
+{{else}}<p>No receipts on this page.</p>{{end}}
+</section>
+<section class="records" aria-labelledby="source-title">
+<h2 id="source-title">Source coverage</h2>
+<p class="hint">Reporting {{.Reporting}} of {{.Peers}} peers. Optional diagnostic deferred for {{.Deferred}}, not requested for {{.NotRequested}}. Missing assessments include collector gaps.</p>
+<table aria-labelledby="source-title">
+<thead><tr><th scope="col">Source</th><th scope="col">Observed</th><th scope="col">Degraded</th><th scope="col">Unavailable</th><th scope="col">Unknown</th></tr></thead>
+<tbody>{{range .Sources}}<tr>
+<th scope="row">{{.Name}}</th><td><small aria-hidden="true">Observed</small>{{.Observed}}</td>
+<td><small aria-hidden="true">Degraded</small>{{.Degraded}}</td><td><small aria-hidden="true">Unavailable</small>{{.Unavailable}}</td>
+<td><small aria-hidden="true">Unknown</small>{{.Unknown}}</td>
+</tr>{{end}}</tbody>
+</table>
+</section>
+{{end}}
+<footer>Read at <time>{{.ReadAt}}</time>. Receipt groups describe sensor observations. They cannot establish a shared cause or prove current protection.</footer>
+{{else}}
 <div class="context"><h1 id="overview-title">Fleet overview</h1><p class="scope">{{.Group}}</p></div>
 <small>Measured at <time>{{.MeasuredAt}}</time></small>
 <div class="grid">
@@ -209,6 +277,7 @@ footer p { margin-bottom: .45rem }
 <p>Each indicator uses its own eligible population. Unknown and stale observations remain in the denominator. Rounded percentages may not add up to 100%.</p>
 <p>Historical snapshot reviewed at <time>{{.ReadAt}}</time>. A report alone cannot verify current protection.</p>
 </footer>
+{{end}}
 </section>
 <section id="identity" tabindex="-1" aria-labelledby="identity-title">
 <div class="context"><h1 id="identity-title">Sign-in &amp; identity</h1><p class="scope">Policy preview</p></div>
@@ -236,7 +305,7 @@ footer p { margin-bottom: .45rem }
 <div><strong>Administrator</strong><p>Manage authorized identities and enrollment. Execute approved changes within scope. Cannot bypass independent review.</p></div>
 <div><strong>Approver</strong><p>Review an exact plan and its evidence. Cannot approve a personal request or open fleet indicators with this role alone.</p></div>
 </div>
-<footer>Only the scoped indicator read is implemented here. This offline view cannot grant roles, approve requests or change a host.</footer>
+<footer>Each page requires its own read permission. This offline view cannot grant roles, approve requests or change a host.</footer>
 </section>
 </main>
 </div>

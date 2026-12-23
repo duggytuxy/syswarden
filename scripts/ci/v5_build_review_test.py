@@ -1,0 +1,249 @@
+"""Private compiler comparison with inert ELF fixtures and real local Git objects."""
+
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+if __package__:
+    from . import v5_build_review as review
+    from . import v5_migration_build_test as fixtures
+    from . import v5_source_review as source
+    from . import v5_source_review_test as sources
+else:
+    import v5_build_review as review
+    import v5_migration_build_test as fixtures
+    import v5_source_review as source
+    import v5_source_review_test as sources
+
+
+class BuildReviewTests(sources.SourceFixture):
+    def pins(self, version):
+        super().pins(version)
+        use = "".join(f"\t./src/core/{name}\n" for name in fixtures.NAMES)
+        self.write("go.work", b"go " + version + b"\n\nuse (\n" + use.encode() + b")\n")
+        for path, module in review.build.MODULES.items():
+            self.write(path, b"module " + module.encode() + b"\n\ngo " + version + b"\n")
+
+    def setUp(self):
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.plan = {"schema": "syswarden.build-plan.v1", "base": self.base, "stages": {}}
+        self.metadata = {}
+        self.reads = []
+        self.original = review.build.verifier.capture
+        reader = mock.patch.object(review.build.verifier, "capture", side_effect=self.inspect)
+        reader.start()
+        self.addCleanup(reader.stop)
+
+    def inspect(self, command, env, *, timeout):
+        if command[0] == "git":
+            return self.original(command, env, timeout=timeout)
+        self.assertEqual(command[:-1], ["go", "version", "-m", "-json"])
+        self.assertEqual(env["GOTOOLCHAIN"], "local")
+        self.assertEqual(env["GOPROXY"], "off")
+        label = Path(command[-1]).read_bytes()[120:].decode()
+        self.reads.append(label)
+        raw = json.dumps(self.metadata[label]).encode()
+        return review.build.verifier.VerifierProcessResult(0, raw, b"")
+
+    def stage(self, role, commit, version):
+        root = self.directory / role
+        root.mkdir(mode=0o700)
+        binaries = root / "opt/syswarden/bin"
+        binaries.mkdir(parents=True)
+        pins = {}
+        for name in fixtures.NAMES:
+            label = role + "/" + name
+            data = fixtures.elf(label)
+            path = binaries / name
+            path.write_bytes(data)
+            path.chmod(0o750)
+            pins[name] = hashlib.sha256(data).hexdigest()
+            settings = {**fixtures.SETTINGS, "vcs.revision": commit}
+            self.metadata[label] = {
+                "Path": name, "Main": {"Path": name}, "GoVersion": "go" + version,
+                "Settings": [{"Key": key, "Value": value} for key, value in settings.items()],
+            }
+        self.plan["stages"][role] = {
+            "commit": commit, "go_version": "go" + version, "source_date_epoch": 1700000000,
+            "built_unix_ms": 1700000001000 + len(self.plan["stages"]), "executables": pins,
+        }
+
+    def candidate(self):
+        self.write("former", b"intermediate")
+        first = self.commit(self.base)
+        self.write("former", b"reviewed")
+        self.head = self.commit(first)
+        self.merge = self.commit(self.base)
+        self.stage("candidate", self.merge, "1.26.12")
+        self.args = ["--candidate", self.merge, "--go-version", "1.26.12"]
+
+    def trial(self):
+        self.pins(b"1.27.1")
+        trial = self.commit(self.base)
+        self.pins(b"1.26.12")
+        restored = self.commit(trial)
+        self.stage("baseline", self.base, "1.26.12")
+        self.stage("trial", trial, "1.27.1")
+        self.stage("restored", restored, "1.26.12")
+        self.args = ["--candidate", trial, "--go-version", "1.27.1",
+                     "--baseline-go-version", "1.26.12", "--rollback", restored]
+
+    def run_review(self, *extra, reject=False, raw=None, pin=None):
+        data = json.dumps(self.plan).encode() if raw is None else raw
+        path = self.directory / "builds.json"
+        path.write_bytes(data)
+        path.chmod(0o600)
+        args = ["--repository", str(self.repo), "--base", self.base, *self.args,
+                "--builds", str(self.directory), "--builds-sha256",
+                pin or hashlib.sha256(data).hexdigest(), *extra]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = source.main(args)
+        if reject:
+            self.assertEqual(status, 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), "Source review refused. Preserve the previous inventory.\n")
+            return
+        self.assertEqual(status, 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn(str(self.directory), out.getvalue())
+        record = json.loads(out.getvalue())
+        self.assertEqual(record["schema"], "syswarden.build-review.v1")
+        self.assertEqual(record["plan_sha256"], hashlib.sha256(data).hexdigest())
+        for field in ("toolchain_accepted", "release_acceptance", "publishing"):
+            self.assertIs(record[field], False)
+        return record
+
+    def test_candidate_and_squash_require_the_merged_build(self):
+        self.candidate()
+        self.assertEqual(self.run_review()["executables_compared"], 3)
+        args = ("--reviewed-head", self.head)
+        self.assertEqual(self.run_review(*args)["source"]["merged"]["candidate"], self.merge)
+        settings = self.metadata["candidate/syswarden-tui"]["Settings"]
+        next(row for row in settings if row["Key"] == "vcs.revision")["Value"] = self.head
+        self.run_review(*args, reject=True)
+
+    def test_trial_and_restoration_require_all_nine_distinct_builds(self):
+        self.trial()
+        report = self.run_review()
+        self.assertEqual(report["executables_compared"], 9)
+        self.assertEqual([s["role"] for s in report["stages"]], ["baseline", "trial", "restored"])
+        self.assertEqual(self.reads, list(self.metadata))
+        self.metadata["trial/syswarden-core"]["GoVersion"] = "go1.26.12"
+        self.run_review(reject=True)
+        self.metadata["trial/syswarden-core"]["GoVersion"] = "go1.27.1"
+        settings = self.metadata["restored/syswarden-tui"]["Settings"]
+        next(row for row in settings if row["Key"] == "vcs.modified")["Value"] = "true"
+        self.run_review(reject=True)
+
+    def test_wrong_stage_time_and_reused_binary_pins(self):
+        self.trial()
+        stages = self.plan["stages"]
+        baseline = stages["baseline"]
+        for key, value in (("commit", self.base), ("go_version", "go1.27.1"),
+                           ("source_date_epoch", True), ("built_unix_ms", baseline["built_unix_ms"]),
+                           ("built_unix_ms", 253402300800000), ("executables", baseline["executables"])):
+            with self.subTest(key=key), mock.patch.dict(stages["restored"], {key: value}):
+                self.run_review(reject=True)
+        del stages["baseline"]
+        self.run_review(reject=True)
+        self.assertEqual(self.reads, [])
+
+    def test_input_scope_rejected_before_metadata_inspection(self):
+        self.candidate()
+        self.run_review("--builds", str(self.directory), reject=True)
+        self.run_review(pin="a" * 64, reject=True)
+        duplicate = b'{"schema":"private",' + json.dumps(self.plan).encode()[1:]
+        self.run_review(raw=duplicate, reject=True)
+        self.run_review(raw=b" " * 8193, reject=True)
+        with mock.patch.dict(self.plan, {"unexpected": True}):
+            self.run_review(reject=True)
+        with mock.patch.dict(self.plan, {"base": self.head}):
+            self.run_review(reject=True)
+        with mock.patch.dict(self.plan["stages"]["candidate"], {"source_date_epoch": 1699999999}):
+            self.run_review(reject=True)
+        path = self.directory / "candidate/opt/syswarden/bin/syswarden-cli"
+        path.write_bytes(b"unexpected bytes")
+        self.run_review(reject=True)
+        path.unlink()
+        path.symlink_to("syswarden-core")
+        self.run_review(reject=True)
+        self.assertEqual(self.reads, [])
+
+    def test_partial_build_flags_and_unknown_arguments_do_not_expose_paths(self):
+        self.candidate()
+        args = ["--repository", str(self.repo), "--base", self.base, *self.args]
+        for option in ("--builds", "--builds-sha256", "--unexpected"):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(option=option), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                command = [*args, option, str(self.directory)]
+                if option == "--unexpected":
+                    with self.assertRaises(SystemExit) as failure:
+                        source.main(command)
+                    self.assertEqual(failure.exception.code, 2)
+                else:
+                    self.assertEqual(source.main(command), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertNotIn(str(self.directory), err.getvalue())
+
+    def test_private_export_and_complete_trial_required(self):
+        self.candidate()
+        self.directory.chmod(0o755)
+        self.run_review(reject=True)
+        self.directory.chmod(0o700)
+        extra = self.directory / "candidate/opt/syswarden/bin/unexpected"
+        extra.touch()
+        self.run_review(reject=True)
+        extra.unlink()
+        self.pins(b"1.27.1")
+        trial = self.commit(self.base)
+        self.args = ["--candidate", trial, "--go-version", "1.27.1"]
+        self.plan["stages"]["candidate"].update(commit=trial, go_version="go1.27.1")
+        self.run_review(reject=True)
+        self.assertEqual(self.reads, [])
+
+    def test_private_modes_must_survive_the_first_plan_read(self):
+        self.candidate()
+        plan = self.directory / "builds.json"
+        original = review.identity._ObservedFiles.read
+        for target, mode in ((plan, 0o644), (self.directory, 0o755)):
+            self.reads.clear()
+            changed = False
+
+            def change(observer, path, maximum):
+                nonlocal changed
+                if path == plan and not changed:
+                    target.chmod(mode)
+                    changed = True
+                return original(observer, path, maximum)
+
+            with self.subTest(mode=mode), mock.patch.object(review.identity._ObservedFiles, "read", change):
+                self.run_review(reject=True)
+                self.assertTrue(changed)
+                self.assertEqual(self.reads, [])
+
+    def test_mutated_baseline_during_return_prevents_a_report(self):
+        self.trial()
+        check = review.build.check_build
+
+        def change(*args, **kwargs):
+            check(*args, **kwargs)
+            if args[2].name == "restored":
+                path = self.directory / "baseline/opt/syswarden/bin/syswarden-core"
+                path.write_bytes(path.read_bytes() + b"changed")
+
+        with mock.patch.object(review.build, "check_build", side_effect=change):
+            self.run_review(reject=True)
+        self.assertEqual(len(self.reads), 9)
+
+
+if __name__ == "__main__":
+    unittest.main()

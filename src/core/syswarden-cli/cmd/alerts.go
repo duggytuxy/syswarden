@@ -150,12 +150,12 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 
 	frame := tview.NewFrame(content).
 		SetBorders(0, 0, 0, 0, 0, 0).
-		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorGreen).
+		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorLightSkyBlue).
 		AddText("Enter View p Pause f Source i IP c All ? Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
-		AddText("h Health | Observations do not verify enforcement.", false, tview.AlignLeft, tcell.ColorGray)
+		AddText("h Health | Observations do not verify enforcement.", false, tview.AlignLeft, tcell.ColorSilver)
 
 	frame.SetBorder(true).
-		SetBorderColor(tcell.ColorBlue).
+		SetBorderColor(tcell.ColorSteelBlue).
 		SetTitleColor(tcell.ColorWhite).
 		SetTitleAlign(tview.AlignCenter)
 

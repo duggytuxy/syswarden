@@ -20,14 +20,15 @@ else:
 SETUP = b"        uses: actions/setup-go@" + b"a" * 40 + b"\n        with:\n"
 
 
-class SourceReviewTests(unittest.TestCase):
+class SourceFixture(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(
             ["git", *args], cwd=self.repo, stderr=subprocess.PIPE, timeout=15,
             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
                  "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "Test",
                  "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_NAME": "Test",
-                 "GIT_COMMITTER_EMAIL": "test@example.invalid"},
+                 "GIT_COMMITTER_EMAIL": "test@example.invalid",
+                 "GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000"},
         ).decode().strip()
 
     def commit(self, *parents):
@@ -62,6 +63,8 @@ class SourceReviewTests(unittest.TestCase):
         self.write("former", b"before")
         self.base = self.commit()
 
+
+class SourceReviewTests(SourceFixture):
     def review(self, commit, version="1.26.12"):
         return source.review(self.repo, self.base, commit, version)
 

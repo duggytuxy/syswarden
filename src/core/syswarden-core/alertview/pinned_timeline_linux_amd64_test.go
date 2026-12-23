@@ -1,0 +1,50 @@
+package alertview
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	v5 "syswarden-core/contracts/v5"
+)
+
+func TestPinnedTimelineRequiresCanonicalCoverage(t *testing.T) {
+	c, g := coverageFixture(t)
+	data, page := c.readCoverage(t, g)
+	grant := TimelineGrant{g, true, SummaryQuery{}}
+	live, err := ReadReceiptTimeline(c.reader, c.rows, func() (TimelineGrant, error) { return grant, nil }, c.fleet, c.inputs, grant.Query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(page.At, 0)
+	pin := TimelinePin{sha256.Sum256(data), page.Scope, page.Selection, page.Group, page.Revision}
+	for _, at := range []time.Time{now, time.Unix(page.Until, -1)} {
+		read, err := ReadPinnedTimeline(data, pin, at)
+		if err != nil || !reflect.DeepEqual(read, live) {
+			t.Fatal("private and live projection disagree", err)
+		}
+	}
+	v1, err := os.ReadFile("testdata/triage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, altered := range map[string][]byte{
+		"v1":          bytes.TrimSpace(v1),
+		"unknown":     bytes.Replace(data, []byte(v5.CoverageTriageSchema), []byte("syswarden.fleet-triage.v3"), 1),
+		"duplicate":   bytes.Replace(data, []byte(`"At":`), []byte(`"At":1,"At":`), 1),
+		"trailing":    append(bytes.Clone(data), '\n'),
+		"coverage":    bytes.Replace(data, []byte(`"Missing":1`), []byte(`"Missing":0`), 1),
+		"over budget": make([]byte, v5.MaxTriageBytes+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := pin
+			p.SHA256 = sha256.Sum256(altered)
+			if r, err := ReadPinnedTimeline(altered, p, now); err != ErrUnavailable || !reflect.DeepEqual(r, ReceiptTimeline{}) {
+				t.Fatal("malformed page produced receipts")
+			}
+		})
+	}
+}

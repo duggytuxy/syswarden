@@ -191,3 +191,62 @@ func TestReceivedAppendStopsAtCustodyChange(t *testing.T) {
 		}
 	}
 }
+
+// Identical bytes under a replacement name still invalidate a read lease.
+// Exercise both authority calls and both peer checks around local replay.
+func TestReceivedAppendStopsAtJournalReplacement(t *testing.T) {
+	for _, suffix := range []string{"", ".checkpoint"} {
+		for boundary, stage := range []string{"initial grant", "initial peer", "final grant", "final peer"} {
+			t.Run(stage+suffix, func(t *testing.T) {
+				c := receivedRollback(t)
+				v, prefix, next := c.received(t)
+				const segment = "segment-0123456789abcdef0123456789abcdef.swj"
+				if v.Basis.Name != segment {
+					t.Fatal("unexpected publication")
+				}
+				root, err := os.OpenRoot(v.Basis.Directory.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = root.Close() }()
+				entry := segment + suffix
+				data, err := root.ReadFile(entry)
+				if err != nil || len(data) == 0 {
+					t.Fatal("missing publication", err)
+				}
+				calls := 0
+				check := func() {
+					calls++
+					if calls == boundary+1 {
+						if err := root.Rename(entry, "original"); err != nil {
+							t.Fatal(err)
+						}
+						if err := root.WriteFile(entry, data, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				active := false
+				v.Reader, v.Selection.Peer = reviewReader(t, c.next.plan.Identity, func() time.Time {
+					if active {
+						check()
+					}
+					return time.Unix(c.next.at+10, 0)
+				})
+				active = true
+				frame, err := v.ReviewReceivedAppend(prefix, next, func() (RecoveredAppendAccess, error) {
+					check()
+					return c.access, nil
+				})
+				if err != ErrProjection || frame != nil || calls != boundary+1 {
+					t.Fatal("journal replacement reached another callback or display", calls, err)
+				}
+				for _, name := range []string{"original", entry} {
+					if got, err := root.ReadFile(name); err != nil || !bytes.Equal(got, data) {
+						t.Fatal("review modified evidence", err)
+					}
+				}
+			})
+		}
+	}
+}

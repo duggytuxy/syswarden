@@ -89,3 +89,17 @@ GOMAXPROCS=1 go test -mod=readonly -p=1 -count=1 -run '^TestTriageTimeline' \
 These checks use synthetic inputs and fixed clocks. Live ingestion,
 installed terminal accessibility, authenticated dashboard delivery,
 revocation across sessions, sustained load and native release IVV remain open.
+
+## Move between stale receipts
+
+In the keyboard timeline press `]` for the next visible stale receipt
+and `[` for the previous one. These keys follow display order, newest
+receipt first. They leave the filters and visible population unchanged.
+They never wrap. A stale rating alone does not qualify.
+
+If a filter hides the current receipt, start from the first or last
+visible stale receipt in the chosen direction. With no match the hidden
+selection survives until you clear the filter. Enter opens the selected
+event. Escape returns without changing its group. An expired or revoked
+page loses its entire selection, including cached positions. The separate
+[local feed](ALERT_NAVIGATION.md) has no historical navigation.

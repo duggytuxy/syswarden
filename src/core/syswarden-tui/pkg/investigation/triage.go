@@ -322,7 +322,7 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 		lines = p.eventLines(lines, height-2)
 	} else if p.timeline {
 		lines = p.timelineLines(lines, width, height-2)
-		move = "Up/Down k/j Move Enter Events Esc Back Home/End First/Last o/g/f View"
+		move = "Up/Down k/j Move [ ] Prev/Next stale Enter Events Esc Back Home/End o/g/f View"
 	} else {
 		lines = p.groupLines(lines, width, height-2)
 	}
