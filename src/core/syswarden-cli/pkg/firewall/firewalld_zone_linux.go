@@ -103,12 +103,19 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 		}
 		headers[currentZone] = true
 	}
-	binding := func(zone string) firewalldZoneBinding {
+	binding := func(zone string) (firewalldZoneBinding, error) {
 		names := interfaceZones[zone]
 		sort.Strings(names)
 		sources := sourceZones[zone]
 		sort.Strings(sources)
-		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources}
+		// A verified source mutation adds or removes one binding. Do not
+		// pin an ambiguous baseline or collapse repeated observations.
+		for i := 1; i < len(sources); i++ {
+			if sources[i-1] == sources[i] {
+				return firewalldZoneBinding{}, fmt.Errorf("duplicate source binding in the selected firewalld zone")
+			}
+		}
+		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources}, nil
 	}
 	if len(selectedInterfaces) > 0 {
 		selectedZones := make(map[string]struct{})
@@ -127,7 +134,7 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 			return firewalldZoneBinding{}, fmt.Errorf("API interfaces span multiple firewalld zones; automatic compatibility port expansion is refused")
 		}
 		for zone := range selectedZones {
-			return binding(zone), nil
+			return binding(zone)
 		}
 	}
 	if len(interfaceZones) == 0 {
@@ -142,7 +149,7 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 		return firewalldZoneBinding{}, fmt.Errorf("firewalld has multiple active interface-bound zones for the required compatibility port: %s; configure integrations.ha.firewalld_interfaces (legacy SYSWARDEN_HA_FIREWALLD_INTERFACES) to select API ingress interfaces in one existing zone; do not remove interface bindings", strings.Join(names, ", "))
 	}
 	for zone := range interfaceZones {
-		return binding(zone), nil
+		return binding(zone)
 	}
 	return firewalldZoneBinding{}, fmt.Errorf("firewalld active zone resolution failed")
 }

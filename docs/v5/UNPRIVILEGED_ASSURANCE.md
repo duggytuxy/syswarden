@@ -117,6 +117,16 @@ They establish refusal after a change. They do not measure another user's
 ability to make the change or validate installed service identities and
 mandatory access controls.
 
+The nine existing anchor probes now run during the last custody lookup of
+a resume. The harness requires a competing ledger open to report a held
+lock, exactly one ordinary-user probe, a verified resume at the expected
+head and an unchanged protected inventory. The synthetic custody provider
+controls timing only. These probes retain their existing names and count.
+Separate [owner tests](../../src/core/syswarden-core/journal/custody_readback_linux_test.go)
+change file or directory permissions, add a hard link or replace the ledger
+with identical or altered bytes. Each change must withhold the head and
+leave the changed files intact.
+
 The mandatory test exposes its harness ancestors so their permissions cannot accidentally
 provide the protection attributed to product resource directories. The private
 storage probes, including every hardlink attempt under a `0700` directory,

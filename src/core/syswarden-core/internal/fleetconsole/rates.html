@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-g+sR/v2efCBjhcIQXquEjtR/mcCVnsAsYJWbp8XqaWE='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-1kRTQnngAm55MvjsFzjnVa0D0lmHVo7vDcEPljtLbAQ='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Inventory}}Asset inventory{{else if .Alerts}}Alert receipts{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -124,6 +124,8 @@ tr:hover { background: var(--tint) }
 .impact.critical { box-shadow: inset 0 0 0 1px currentColor }
 .impact.unknown { color: var(--muted); background: var(--canvas) }
 .detail { display: block; font-size: .85em; color: var(--muted) }
+.receipt-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-top: 1.15rem }
+.receipt-filters .hint { flex-basis: 100%; margin: 0 }
 .history details { border-top: 1px solid var(--line); font-variant-numeric: tabular-nums }
 .history summary { padding: .95rem 1.25rem; cursor: pointer; color: var(--blue); font-weight: 600 }
 .history summary:hover,.history details[open] summary { background: var(--tint) }
@@ -294,6 +296,7 @@ tr:hover { background: var(--tint) }
 <div class="context"><h1 id="overview-title">Alerts</h1><p class="scope">{{.Group}}</p></div>
 <small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
 {{with .Alerts}}
+{{template "receipt-filters" .Filters}}
 <dl class="metrics">
 <div><dt>Receipts</dt><dd>{{len .Rows}}</dd></div>
 <div><dt>Stale receipts</dt><dd>{{.Stale}}</dd></div>
@@ -314,7 +317,7 @@ tr:hover { background: var(--tint) }
 <td><small aria-hidden="true">Layer</small>{{.Layer}}</td><td><small aria-hidden="true">Severity</small>{{.Severity}}</td>
 </tr>{{end}}</tbody>
 </table>
-{{else}}<p>No receipts on this page.</p>{{end}}
+{{else if $.Alerts.Filters}}<p>No matching receipts in this selection.</p>{{else}}<p>No receipts on this page.</p>{{end}}
 </section>
 <section class="records" aria-labelledby="source-title">
 <h2 id="source-title">Source coverage</h2>
@@ -372,6 +375,7 @@ tr:hover { background: var(--tint) }
 {{if and .Alerts .Alerts.Context}}<section id="observations" tabindex="-1" aria-labelledby="observations-title">
 <div class="context"><h1 id="observations-title">Observation &amp; context</h1><p class="scope">{{.Group}}</p></div>
 <small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
+{{template "receipt-filters" .Alerts.Filters}}
 {{with .Alerts.Context}}
 <dl class="metrics">
 <div><dt>Receipt groups</dt><dd>{{len .Windows}}</dd></div>
@@ -394,13 +398,13 @@ tr:hover { background: var(--tint) }
 <td><small aria-hidden="true">Inside</small>{{.Between}}</td>
 <td><small aria-hidden="true">Tied</small><span class="scope">{{.Tied}}</span></td>
 </tr>{{end}}</tbody></table>
-{{else}}<p>No receipts on this page.</p>{{end}}
+{{else if $.Alerts.Filters}}<p>No matching receipts in this selection.</p>{{else}}<p>No receipts on this page.</p>{{end}}
 </section>
 {{if .History}}<section class="records history" aria-labelledby="history-title">
 <h2 id="history-title">Receipts in repeated groups</h2>
 <p class="hint">Expand a group to review its receipts, newest first. Times are UTC. Event numbers match the Alerts tab.</p>
 {{range .History}}<details>
-<summary>Group #{{.Group}} · {{.Layer}} · {{.Severity}}<span>{{.Count}} receipts · {{.Stale}} stale</span></summary>
+<summary>Group #{{.Group}} · {{.Layer}} · {{.Severity}}<span>{{.Count}} receipts · {{.Stale}} stale · {{.Instants}} distinct {{if eq .Instants 1}}time{{else}}times{{end}} · Peak of {{.Peak}} per timestamp</span></summary>
 <ol role="list">{{range .Rows}}
 <li><strong>Event {{.Event}}</strong><time>{{.ReceivedAt}}</time><span class="quality {{.Receipt}}">{{.Receipt}}</span></li>
 {{end}}</ol>
@@ -447,3 +451,7 @@ tr:hover { background: var(--tint) }
 </div>
 </body>
 </html>
+{{define "receipt-filters"}}{{if .}}<div class="receipt-filters">
+<strong>Receipt filters</strong>{{range .}}<span class="scope">{{.}}</span>{{end}}
+<p class="hint">Only matching receipts are shown. Peer and source coverage apply to the full page.</p>
+</div>{{end}}{{end -}}

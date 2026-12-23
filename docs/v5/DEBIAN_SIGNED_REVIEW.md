@@ -185,6 +185,35 @@ The comparison cannot establish when or how an export was collected or
 whether unrelated services kept working. Check effective behavior and
 restoration independently on the installed host.
 
+### Compare the recovery route at every stage
+
+To compare the complete administrator access inventory, add these three
+options together to the signed v3 command. Obtain the six digests and
+selection through the independent baseline review before maintenance.
+Keep them private. Use `disabled` instead of `undeclared` only when the
+operator explicitly disabled the optional SSH policy.
+
+```sh
+--ssh-expectation undeclared "${EXPECTED_SSH_POLICY_SHA256:?}" \
+--recovery-expectation "${IMAGE_SHA256:?}" "${ROUTE_SHA256:?}" \
+--access-inventory "${HARDENING_SHA256:?}" "${SSH_KEYS_SHA256:?}" "${SSH_TRUST_SHA256:?}"
+```
+
+In addition to the existing access exports, retain `<stage>.route` at
+preflight and all eight observations. Independently collect the same
+reproducible route description as `route.bin` without secrets or variable
+session fields. Each original must be nonempty, at most 1 MiB and match
+the approved digest. Never fill gaps by copying a previous observation.
+
+Require `route_exports_compared` equal to 9, including the interruption
+and both cold returns. The additional pins bind the effective hardening,
+public key inventory and trust inventory to the independently reviewed
+baseline. A missing record, changed route, repeated argument or replaced
+file stops review. The unrelated inventory option remains independent.
+Existing signed records keep their original meaning. This comparison
+cannot establish who collected the exports or prove live recovery access.
+Verify fresh access and effective controls on the restored system separately.
+
 ### Prepare the baseline and recovery records
 
 The [synthetic example](../../scripts/ci/v5_migration_review_test.py) in

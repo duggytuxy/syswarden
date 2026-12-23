@@ -2,7 +2,12 @@
 
 package sshpolicy
 
-import "golang.org/x/crypto/ssh"
+import (
+	"bytes"
+	"slices"
+
+	"golang.org/x/crypto/ssh"
+)
 
 // HybridControllerHop pairs one already authenticated controller client
 // with an independently retained session digest and observed offers.
@@ -20,6 +25,46 @@ type HybridControllerHop struct {
 // and changes neither the controller settings nor signed receipt formats.
 // Host key negotiation alone cannot attest the client signature.
 func AssessHybridController(mode HybridMode, route []HybridTransport, hops map[string]HybridControllerHop) ([]HybridHopReview, error) {
+	return assessHybridController(mode, route, hops, nil, nil)
+}
+
+// HybridServerAuthentication records observations from a completed server
+// handshake. The client key and signature must come from verified public
+// key authentication, never an offer or a preliminary key lookup.
+type HybridServerAuthentication struct {
+	SessionSHA256   string
+	KeyExchange     string
+	HostKey         string
+	ClientKeySHA256 string
+	ClientSignature string
+}
+
+// AssessHybridControllerWithServerEvidence compares independent server
+// observations with each controller session and its approved client public
+// key in SSH wire format. The caller authenticates the exports and pins.
+// This does not authorize SSH activation or establish key lifecycle status.
+func AssessHybridControllerWithServerEvidence(mode HybridMode, route []HybridTransport, hops map[string]HybridControllerHop,
+	approved map[string][]byte, servers map[string]HybridServerAuthentication) ([]HybridHopReview, error) {
+	if mode == HybridDisabled {
+		return nil, nil
+	}
+	if len(approved) != len(route) || len(servers) != len(route) {
+		return nil, ErrHybridEvidence
+	}
+	return assessHybridController(mode, route, hops, approved, servers)
+}
+
+func matchesHybridClientKey(wire []byte, server HybridServerAuthentication) bool {
+	if len(wire) == 0 || len(wire) > 16<<10 || digestBytes(wire) != server.ClientKeySHA256 {
+		return false
+	}
+	key, err := ssh.ParsePublicKey(wire)
+	return err == nil && bytes.Equal(key.Marshal(), wire) && safeSSHAccessRSA(key) &&
+		slices.Contains(sshAccessSignatureAlgorithms(key.Type()), server.ClientSignature)
+}
+
+func assessHybridController(mode HybridMode, route []HybridTransport, hops map[string]HybridControllerHop,
+	approved map[string][]byte, servers map[string]HybridServerAuthentication) ([]HybridHopReview, error) {
 	if mode == HybridDisabled {
 		return nil, nil
 	}
@@ -53,11 +98,23 @@ func AssessHybridController(mode HybridMode, route []HybridTransport, hops map[s
 		}
 		seen[h.SessionSHA256] = true
 		negotiated := metadata.Algorithms()
+		var verified string
+		if servers != nil {
+			server := servers[transport.ID]
+			if server.SessionSHA256 != h.SessionSHA256 || server.KeyExchange != negotiated.KeyExchange ||
+				server.HostKey == "" || server.HostKey != negotiated.HostKey ||
+				!matchesHybridClientKey(approved[transport.ID], server) {
+				return nil, ErrHybridEvidence
+			}
+			verified = server.ClientSignature
+		}
 		evidence[i] = HybridHopEvidence{
 			Transport: transport,
 			Client:    HybridKEXLists{Installed: installed.KeyExchanges, Effective: config.KeyExchanges, Offered: h.ClientOffer},
 			Server:    h.Server,
-			Fresh:     &HybridNegotiation{KEX: negotiated.KeyExchange, ServerSignature: negotiated.HostKey},
+			Fresh: &HybridNegotiation{
+				KEX: negotiated.KeyExchange, ServerSignature: negotiated.HostKey, ClientSignature: verified,
+			},
 		}
 		dumps[transport.ID] = h.ServerConfig
 	}

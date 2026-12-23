@@ -1096,9 +1096,16 @@ type eventWindow struct {
 // clock correction alone must not erase already recorded attempts.
 func (w *eventWindow) trim(now int64) {
 	start := now - w.seconds
+	before := len(w.events)
 	for len(w.events) > 0 && w.events[0].second < start {
 		w.pending -= w.events[0].count
 		w.events = w.events[1:]
+	}
+	// A slice of the last few seconds still retains the whole allocation.
+	// Copy only after substantial expiry in a long, busy custom window.
+	// Use the original length because slicing has already reduced capacity.
+	if before >= 256 && len(w.events) <= before/8 {
+		w.events = slices.Clone(w.events)
 	}
 }
 

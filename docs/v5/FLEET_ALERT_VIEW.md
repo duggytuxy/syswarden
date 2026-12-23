@@ -121,5 +121,22 @@ or mismatched mask fails. An all-false mask yields no windows. The first
 appearance of a group on the original page fixes its relative order even
 when that first event is hidden. Remove empty groups and compact the
 numbers before matching the timeline. Only visible receipts set the time
-bounds and contribute to counts. Coverage and collector gaps describe all
+bounds and contribute to counts. Within each group, `Instants` counts
+distinct UTC receipt times at full precision. `Peak` is the largest
+number of receipts with exactly the same timestamp in that group.
+For three receipts at one time and two at a second time, the count
+is five, the number of instants is two and the peak is three.
+Filtering out the first three leaves one instant and a peak of two.
+These values describe arrival patterns. They establish no event rate
+or causal relationship.
+
+Coverage and collector gaps describe all
 peers on the authorized page. Never compare positions across queries.
+
+For pinned bytes, call `ReadPinnedFilteredTimeline` or
+`ReadPinnedFilteredContext` under the same authorization rules as a live
+read. Both require a nonempty timeline query. The context reader also
+requires explicit access to window comparisons. A missing filter, a
+severity-gap request or an unsupported time window fails. An empty
+result retains the authorized coverage and deadline. Check the original
+pin and independently resolved query again before disclosing a result.

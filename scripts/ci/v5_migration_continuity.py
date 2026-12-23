@@ -81,11 +81,26 @@ def _unrelated_exports(records, baseline, expectation):
     return compared
 
 
+def _access_inventory(records, baseline, expectation):
+    # The other two independent comparisons already bind the SSH selection,
+    # policy, image and route. Require fresh route exports alongside the
+    # four existing baseline exports at every retained observation.
+    roles = ("hardening", "ssh_keys", "ssh_trust")
+    if expectation != tuple(baseline[role + "_sha256"] for role in roles):
+        raise ValueError("unexpected administrator access inventory")
+    compared = 0
+    for stage in ("preflight", *history.STAGES):
+        records.read(stage + ".route", _MAX_EXPORT, baseline["route_sha256"])
+        compared += 1
+    return compared
+
+
 def check_continuity(records, campaign, used: set[str], *,
                      ssh_expectation: tuple[str, str] | None = None,
                      recovery_expectation: tuple[str, str] | None = None,
-                     unrelated_expectation: tuple[str, str] | None = None) -> int:
-    """Reserve evidence roles and count optional unrelated exports checked."""
+                     unrelated_expectation: tuple[str, str] | None = None,
+                     access_inventory: tuple[str, str, str] | None = None) -> dict:
+    """Reserve evidence roles and count only the optional checks requested."""
     facts = campaign["history"]
     initial = facts["observations"][0]
     scope = {key: campaign[key] for key in ("host_sha256", "baseline_sha256")}
@@ -99,9 +114,13 @@ def check_continuity(records, campaign, used: set[str], *,
     image = baseline["image_sha256"]
     if recovery_expectation is not None and recovery_expectation != (image, baseline["route_sha256"]):
         raise ValueError("unexpected recovery image or access route")
-    compared = 0
+    counts = {}
     if unrelated_expectation is not None:
-        compared = _unrelated_exports(records, baseline, unrelated_expectation)
+        counts["unrelated_exports_compared"] = _unrelated_exports(records, baseline, unrelated_expectation)
+    if access_inventory is not None:
+        if ssh_expectation is None or recovery_expectation is None:
+            raise ValueError("independent access and recovery pins required")
+        counts["route_exports_compared"] = _access_inventory(records, baseline, access_inventory)
     _recovery(records, facts, initial, scope, image)
     common = dict(
         scope, schema="syswarden.deb-access.v1", route_sha256=baseline["route_sha256"],
@@ -129,4 +148,4 @@ def check_continuity(records, campaign, used: set[str], *,
         if stage in history.V4_STAGES:
             # Original v4 exports can contain historical settings. Compare exact bytes.
             records.read(stage + ".config", _MAX_EXPORT, row["config_sha256"])
-    return compared
+    return counts

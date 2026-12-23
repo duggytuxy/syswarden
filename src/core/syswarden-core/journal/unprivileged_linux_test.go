@@ -68,7 +68,11 @@ func TestLocalUnprivilegedBoundary(t *testing.T) {
 		label := []string{"policy", "custody", "anchor", "segment", "checkpoint"}[i]
 		for _, attack := range []string{"read", "overwrite", "append", "truncate", "unlink", "rename", "hardlink", "chmod", "chown"} {
 			t.Run(label+"/"+attack, func(t *testing.T) {
-				runAdversary(t, canary, attack, path, nil)
+				if label == "anchor" {
+					probeDuringResume(t, f.files, canary, attack, path)
+				} else {
+					runAdversary(t, canary, attack, path, nil)
+				}
 				requireAdversarialSnapshot(t, before, dirs)
 			})
 		}

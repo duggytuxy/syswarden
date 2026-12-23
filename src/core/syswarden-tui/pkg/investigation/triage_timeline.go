@@ -186,6 +186,20 @@ func (p *triagePage) stepWithinContext(older bool) {
 	}
 }
 
+// Keep the first or last visible receipt within the selected group.
+// Equal times use the same stable page order as single-step movement.
+func (p *triagePage) contextEdge(oldest bool) {
+	p.timelineFocus()
+	for _, pos := range p.ordered {
+		if pos.group == p.group {
+			p.event = pos.event
+			if !oldest {
+				return
+			}
+		}
+	}
+}
+
 // receiptContextLines only compares receipts left in the visible selection.
 // The full-page peer coverage in the header is independent of these counts.
 func (p *triagePage) receiptContextLines(lines []string) []string {
@@ -208,14 +222,31 @@ func (p *triagePage) receiptContextLines(lines []string) []string {
 			}
 		}
 	}
-	keys := "Up/Down Newer/older in group  c/Esc Back  x Reset filters"
+	// Count only this group's visible arrivals at each exact instant.
+	// The ordered positions also preserve ties across interleaved groups.
+	p.timelineFocus()
+	instants, peak, run := 0, 0, 0
+	last := g.first
+	for _, pos := range p.ordered {
+		if pos.group != p.group {
+			continue
+		}
+		at := g.received[pos.event]
+		if run == 0 || !last.Equal(at) {
+			last, run = at, 0
+			instants++
+		}
+		run++
+		peak = max(peak, run)
+	}
+	keys := "Up/Down Newer/older in group  Home/End Edges  c/Esc Back"
 	if p.timeline {
 		keys = "b Previous  n Next  " + keys
 	}
 	return append(lines,
 		fmt.Sprintf("Observation and context | Group %d | Event %d", p.group+1, p.event+1),
 		fmt.Sprintf("Layer %s | Severity %s | Receipt %s", e.Layer, e.Severity, e.Receipt),
-		fmt.Sprintf("Visible group | Receipts %d | Stale %d", len(g.events), g.stale),
+		fmt.Sprintf("Visible group | Receipts %d | Stale %d | Instants %d | Peak %d", len(g.events), g.stale, instants, peak),
 		"Selected receipt (UTC) "+e.ReceivedAt,
 		g.receiptRange(),
 		fmt.Sprintf("Other visible groups | Inside %d | Tied at either endpoint %d", inside, tied),

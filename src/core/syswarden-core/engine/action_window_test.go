@@ -149,6 +149,53 @@ func TestThresholdBurstAndPartialExpiry(t *testing.T) {
 	})
 }
 
+func TestThresholdLongWindowReleasesExpiredBuckets(t *testing.T) {
+	for _, step := range []string{"cleanup", "admission"} {
+		t.Run(step, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var e Engine
+				key := trackingKey{source: "2001:db8::8", rule: "synthetic"}
+				record := func() bool { return e.EvaluateThreshold(key.source, key.rule, 257, 256) }
+				for range 256 {
+					if record() {
+						t.Fatal("early crossing")
+					}
+					time.Sleep(time.Second)
+				}
+				// Leave room for another record so append alone cannot
+				// detach the live suffix from the original allocation.
+				state := e.tracker[key]
+				prior := make([]eventBucket, len(state.events), 512)
+				copy(prior, state.events)
+				state.events = prior
+				e.tracker[key] = state
+				time.Sleep(224 * time.Second)
+				if step == "cleanup" {
+					e.collectThresholds()
+				}
+				if record() {
+					t.Fatal("expired seconds contributed to a crossing")
+				}
+				want := slices.Clone(prior[224:])
+				want = append(want, eventBucket{time.Now().Unix(), 1})
+				clear(prior)
+				got := e.tracker[key]
+				if got.pending != 33 || !slices.Equal(got.events, want) {
+					t.Fatal("retained old storage or changed an inclusive boundary")
+				}
+				for range 223 {
+					if record() {
+						t.Fatal("early crossing after expiry")
+					}
+				}
+				if !record() || len(e.tracker) != 0 {
+					t.Fatal("lost crossing after expiry")
+				}
+			})
+		})
+	}
+}
+
 func TestThresholdWindowClockRollback(t *testing.T) {
 	w := eventWindow{seconds: 60}
 	for _, second := range []int64{9, 10, 70, 71, 71, 72} {

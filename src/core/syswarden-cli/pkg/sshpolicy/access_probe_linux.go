@@ -99,23 +99,12 @@ func prepareSSHAccessPeer(peer sshAccessPeer) (sshAccessPeer, sshAccessIdentity,
 	if !ok || signer.PublicKey() == nil {
 		return sshAccessPeer{}, empty, nil, ErrInventoryUnsafe
 	}
-	// Certificates, security keys requiring interaction and weak algorithms
-	// need separate adapters. Never silently substitute another credential.
-	algorithms := func(kind string) []string {
-		switch kind {
-		case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
-			return []string{kind}
-		case ssh.KeyAlgoRSA:
-			return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
-		default:
-			return nil
-		}
-	}
-	if !safeSSHAccessRSA(host) || !safeSSHAccessRSA(signer.PublicKey()) || len(algorithms(host.Type())) == 0 {
+	if !safeSSHAccessRSA(host) || !safeSSHAccessRSA(signer.PublicKey()) || len(sshAccessSignatureAlgorithms(host.Type())) == 0 {
 		return sshAccessPeer{}, empty, nil, ErrInventoryUnsafe
 	}
-	selected, err := ssh.NewSignerWithAlgorithms(signer, algorithms(signer.PublicKey().Type()))
-	if err != nil || len(algorithms(signer.PublicKey().Type())) == 0 {
+	algorithms := sshAccessSignatureAlgorithms(signer.PublicKey().Type())
+	selected, err := ssh.NewSignerWithAlgorithms(signer, algorithms)
+	if err != nil || len(algorithms) == 0 {
 		return sshAccessPeer{}, empty, nil, ErrInventoryUnsafe
 	}
 	identity := sshAccessIdentity{peer.Address, peer.User, digestBytes(host.Marshal()), digestBytes(signer.PublicKey().Marshal())}
@@ -123,6 +112,19 @@ func prepareSSHAccessPeer(peer sshAccessPeer) (sshAccessPeer, sshAccessIdentity,
 	counted := &sshAccessSigner{MultiAlgorithmSigner: selected}
 	peer.Identity = nil
 	return peer, identity, counted, nil
+}
+
+// Certificates, security keys requiring interaction and weak algorithms
+// need separate adapters. Never silently substitute another credential.
+func sshAccessSignatureAlgorithms(kind string) []string {
+	switch kind {
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+		return []string{kind}
+	case ssh.KeyAlgoRSA:
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	default:
+		return nil
+	}
 }
 
 // Require contemporary RSA sizes even when a weak key was explicitly pinned.

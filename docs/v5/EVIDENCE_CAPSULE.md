@@ -203,6 +203,25 @@ the exact proposed observation, local incident replay and current display
 authority. Verifying two files separately cannot establish that the local
 log contains exactly one additional observation.
 
+## Diagnose a disputed write with one capsule
+
+When only the acknowledged prefix is signed, use
+[`OfflineReview.InspectReceivedAcknowledgement`](../../src/core/syswarden-core/response/offline_incident_linux_amd64.go)
+under the same private read permissions and file requirements. Supply the
+independently retained proposal and incident pins in `OfflineProposal`
+before and after replay. The proposal must be no earlier than the prefix
+signature and no later than the initial assessment, including when the
+proposal is absent from the log.
+
+- `previous_only` means the file ended at the acknowledged prefix.
+- `proposed_present` means exactly one matching observation followed it.
+
+Neither result authenticates a successor capsule or proves an effect.
+The [diagnostic tests](../../src/core/syswarden-core/response/offline_diagnosis_linux_amd64_test.go)
+compare both results with private review. Torn or extra records, expired
+trust or changed evidence yield no state. Preserve the evidence and seek
+independent reconciliation. Never retry a disputed action from this result.
+
 ## Compare one disputed append offline
 
 An authorized recipient who lost an append receipt can use

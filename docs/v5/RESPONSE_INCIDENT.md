@@ -145,6 +145,20 @@ preserve the verdict while hiding a gap. The
 show that this substitution prevents the entire comparison. Keep the
 explanation private. It grants no display access, action or head update.
 
+## Compare the incident after a pending restart
+
+The [pending restart review](RESPONSE_INVESTIGATION.md#review-after-losing-a-pending-receipt)
+replays the same selected decision from the independently pinned signed
+journal. Compare its six explanation lines with the private display and
+offline report. Preserve the original source requirements, including any
+missing source. A matching verdict alone cannot establish that the replay
+still describes the same incident.
+
+The [agreement tests](../../src/core/syswarden-core/response/pending_restart_linux_amd64_test.go)
+compare all three paths for each playbook. Omitting a required source or
+removing the selected decision withholds the entire reminder. A degraded
+incident remains degraded and supplies no independent action authority.
+
 ## Review a known head
 
 With a verified head, obtain the current peer selection and a separate

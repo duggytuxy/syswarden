@@ -143,10 +143,10 @@ func (c *custodySession) requireState(expected RestartState) error {
 	return nil
 }
 
+// Both callers compare the pending state under the local locks, verify
+// storage after that lookup and close their local handles before Finish.
+// The exclusive lease and Finish's atomic intent comparison span the gap.
 func (c *custodySession) finish(intent CustodyIntent) error {
-	if err := c.requireState(c.state); err != nil {
-		return errors.Join(ErrCommitUncertain, err)
-	}
 	if err := c.lease.Finish(intent); err != nil {
 		return errors.Join(ErrCommitUncertain, err)
 	}
@@ -197,9 +197,13 @@ func ResumeCustodiedAnchor(custody RestartCustody, anchorDirectory *os.File) (co
 		if err != nil {
 			return contracts.JournalCheckpointAnchor{}, err
 		}
+		// OpenAnchorStore authenticated and synchronized the ledger. Keep
+		// its lock and read it again after the external state lookup.
+		if err = c.requireState(c.state); err != nil {
+			return contracts.JournalCheckpointAnchor{}, errors.Join(err, a.Close())
+		}
 		head, err := a.Current()
-		err = errors.Join(err, a.Close(), c.requireState(c.state))
-		return head, err
+		return head, errors.Join(err, a.Close())
 	})
 }
 
@@ -279,6 +283,12 @@ func (c *custodySession) commitLocked(a *AnchorStore, s *Segment, context contra
 		err = a.appendAnchor(intent.After)
 	}
 	if err == nil {
+		err = c.requireState(c.state)
+	}
+	if err == nil {
+		_, err = a.Current()
+	}
+	if err == nil {
 		err = s.recheckBoundPublication()
 	}
 	if err != nil {
@@ -312,7 +322,14 @@ func PlanCustodiedRecovery(custody RestartCustody, anchorDirectory, journalDirec
 		if err != nil {
 			return AnchorRecoveryPlan{}, err
 		}
-		return plan, errors.Join(r.close(), c.requireState(c.state))
+		if err = c.requireState(c.state); err == nil {
+			var current AnchorRecoveryPlan
+			current, err = r.plan()
+			if err == nil && current.SHA256 != plan.SHA256 {
+				err = ErrChanged
+			}
+		}
+		return plan, errors.Join(err, r.close())
 	})
 }
 
@@ -338,7 +355,10 @@ func ApplyCustodiedRecovery(custody RestartCustody, anchorDirectory, journalDire
 		if err != nil {
 			return contracts.JournalCheckpointAnchor{}, errors.Join(err, r.close())
 		}
-		next, err := r.apply(approvedSHA256, recoverySyncOps{publication: r.segment.synchronizePublication, anchor: r.anchor.file.Sync, directory: r.anchor.directory.Sync})
+		next, err := r.apply(approvedSHA256, recoverySyncOps{
+			publication: r.segment.synchronizePublication, anchor: r.anchor.file.Sync, directory: r.anchor.directory.Sync,
+			beforeReadback: func() error { return c.requireState(c.state) },
+		})
 		if err != nil {
 			return contracts.JournalCheckpointAnchor{}, err
 		}

@@ -209,6 +209,13 @@ func dispatchStageCurrent(dir *os.File, intent *recoveryRecord, raw []byte, reop
 	return active.Close() == nil && valid
 }
 
+// The native lock excludes other package managers. It cannot stop a service
+// alias appearing while the child waits for the parent's authorization.
+func dispatchInputsCurrent(root string, owner int, dir *os.File, intent *recoveryRecord, raw []byte,
+	reopen func() (*os.File, error)) bool {
+	return checkAgentUnits(root, owner) == nil && dispatchStageCurrent(dir, intent, raw, reopen)
+}
+
 // RunGuard accepts no paths, commands or approval from argv or environment.
 // Recompute the private request under exclusion and require the parent that
 // holds the activation lease to confirm it over this invocation's socket.
@@ -281,7 +288,7 @@ func RunGuard() error {
 		return errGuard
 	}
 	if !authorizedReply(channel, raw, os.Getppid()) || !trustedParent(channel) ||
-		!dispatchStageCurrent(dir, intent, raw, openStage) || !sameLock(lock) {
+		!dispatchInputsCurrent("/", 0, dir, intent, raw, openStage) || !sameLock(lock) {
 		return errGuard
 	}
 	// Closing this single descriptor on exec would release the process lock.

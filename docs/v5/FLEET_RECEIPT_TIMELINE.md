@@ -80,7 +80,7 @@ cross-page lookup authority.
 ## Reproduce the component checks
 
 ```sh
-GOMAXPROCS=1 go test -mod=readonly -p=1 -count=1 -run '^Test(TriageTimeline|TimelineContext|PinnedContext|ReceiptWindow|VisibleReceiptWindow|ReadReceiptContext|ObservationContext|RepeatedGroup)' \
+GOMAXPROCS=1 go test -mod=readonly -p=1 -count=1 -run '^Test(TriageTimeline|TimelineContext|PinnedContext|PinnedFiltered|AlertPanelFiltered|ReceiptWindow|VisibleReceiptWindow|ReadReceiptContext|ObservationContext|RepeatedGroup)' \
   ./src/core/syswarden-core/contracts/v5 \
   ./src/core/syswarden-core/internal/fleetconsole \
   ./src/core/syswarden-core/alertview \
@@ -162,6 +162,15 @@ context. Down or `j` moves directly to its stale receipt at 23:59:02 UTC,
 skipping the other two groups. Up or `k` returns to the newer one. The
 selected time includes fractional seconds when present. Equal times keep
 page order. Movement stops at the first and last visible receipts.
+Home selects the newest visible receipt in this group. End selects the
+oldest. When the times are equal, Home selects the first entry in page
+order and End selects the last. Neither key reveals a hidden selection.
+
+**Instants** counts distinct timestamps in the visible group. **Peak**
+counts the largest number of receipts sharing any one of those times.
+In the sample above group 1 has two distinct times and a peak of one.
+These values follow the same [counting rules](FLEET_ALERT_VIEW.md#compare-a-filtered-timeline-under-one-lease)
+as the dashboard.
 
 The context view orders each group by receipt time even if its event
 numbers run in the opposite direction. Expanded event detail keeps page

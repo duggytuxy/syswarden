@@ -439,3 +439,42 @@ func TestAlertHealthGapAddressCounts(t *testing.T) {
 		t.Fatal("summaries changed loss accounting")
 	}
 }
+
+func TestAlertHealthSharedAddresses(t *testing.T) {
+	v := newAlertReview()
+	now := time.Unix(1800000000, 0)
+	kernel, _ := kernelTerminalRow("[SYSWARDEN-DROP] SRC=2001:db8::8 DPT=22", alertPhaseLive, now)
+	waf, _ := wafTerminalRow(`{"ip":"2001:0db8::8","jail":"service"}`, alertPhaseLive, now)
+	other, _ := wafTerminalRow(`{"ip":"192.0.2.9","jail":"service"}`, alertPhaseLive, now)
+	missing, _ := wafTerminalRow(`{`, alertPhaseLive, now)
+	for _, row := range []terminalAlert{kernel, kernel, waf, other, missing} {
+		v.receive(row)
+	}
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	key('g')
+	check := func(want string) {
+		t.Helper()
+		v.renderHealth(newTopologyPanel(), now)
+		page := v.health.GetText(false)
+		if !strings.Contains(page, "IPs in both sources "+want+" (retained/pending)") || strings.Contains(page, kernel.ip) || strings.Contains(page, other.ip) {
+			t.Fatal("wrong cross-source counts or address disclosure")
+		}
+	}
+	v.receive(kernel)
+	check("1/0")
+	v.receive(waf)
+	v.receive(waf)
+	check("1/1")
+	for range alertReviewLimit - 1 {
+		v.receive(other)
+	}
+	check("1/0")
+	key('g')
+	key('f')
+	key('g')
+	check("0/0")
+	key('c')
+	key('p')
+	key('g')
+	check("0/0")
+}

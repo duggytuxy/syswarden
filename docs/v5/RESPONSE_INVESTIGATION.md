@@ -95,6 +95,25 @@ record alone cannot establish that an interrupted host action never ran.
 The caller still needs independent evidence, exclusive custody and native
 checks at the point of effect.
 
+### Review after losing a pending receipt
+
+Use [`ReviewPendingAfterRestart`](../../src/core/syswarden-core/response/pending_linux_amd64.go)
+only if independent custody retained the acknowledged intent head and
+approval. Obtain permission for the private review, reacquire exclusive
+custody and supply the original signed request and inspection. Resolve the
+same fresh inputs described above twice. Never recover the expected head
+from the disputed log.
+
+The reader replays the complete local history against those pins and
+requires the intent to remain the last record. Even a correctly pinned
+applied state cannot supply a pending review. A changed grant, inspection,
+incident or history withholds the entire result. Preserve the log and
+reconcile the current state separately. The
+[restart tests](../../src/core/syswarden-core/response/pending_restart_linux_amd64_test.go)
+exercise a later write during the final inspection. Success provides
+private review text and the original deadlines. It creates no receipt,
+renews no approval and cannot establish whether an effect occurred.
+
 ## Storage and recovery boundary
 
 Use a private local directory with mode `0700`, owned by the effective user

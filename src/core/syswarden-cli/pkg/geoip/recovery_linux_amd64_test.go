@@ -67,6 +67,39 @@ func recoveryPlan(mode string, previous, target MaxMindReview, at int64) MaxMind
 	}
 }
 
+func TestMaxMindCountryRecoveryAddressImpact(t *testing.T) {
+	for _, mode := range []string{"rollback", "replace_expired"} {
+		t.Run(mode, func(t *testing.T) {
+			previous, next := syntheticMaxMindRefresh(t, "GeoLite2-Country")
+			g := next.Generation
+			g.Networks[0].Network = netip.MustParsePrefix("2400:2::/33")
+			g.Networks = append(g.Networks, MaxMindCountryNetwork{Network: netip.MustParsePrefix("2400:2:8000::/33"), Country: "FR"})
+			next = syntheticMaxMindReview(t, g, next.Policy)
+			at := previous.Generation.BuildEpoch + previous.Policy.MaxAgeSeconds
+			allow, block := AddressChanges{"0", "65536"}, AddressChanges{"65536", "0"}
+			if mode == "rollback" {
+				previous, next = next, previous
+				allow, block = block, allow
+				at = previous.ReviewedAt + 1
+			}
+			plan := recoveryPlan(mode, previous, next, at)
+			old := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, plan.ValidUntil}
+			target := MaxMindRetentionLimit{next.Policy.GenerationSHA256, plan.ValidUntil}
+			got, err := CompareRetainedMaxMindRecovery(previous, next, plan, old, target, at)
+			const size = "79228162514264337593543950336"
+			if err != nil || got.AllowIPv4 != allow || got.BlockIPv4 != block ||
+				got.AllowIPv6 != (AddressChanges{"0", "0"}) || got.BlockIPv6 != (AddressChanges{size, size}) ||
+				got.Changes.AllowIPv6.Added+got.Changes.AllowIPv6.Removed != 3 {
+				t.Fatal("incorrect recovery impact", got, err)
+			}
+			next.Preview.Block.IPv6[0] = "invalid"
+			if got, err := CompareRetainedMaxMindRecovery(previous, next, plan, old, target, at); err == nil || got != (MaxMindRecovery{}) {
+				t.Fatal("changed projection disclosed a recovery impact")
+			}
+		})
+	}
+}
+
 func TestMaxMindCountryRecoveryRetentionLimits(t *testing.T) {
 	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
 		for _, mode := range []string{"replace_expired", "rollback"} {
