@@ -28,6 +28,7 @@ type rootBinding struct {
 	active    bool
 	base      Root
 	ancestors []capturePin
+	attrs     []string
 	name      string
 	root      Root
 }
@@ -111,6 +112,10 @@ func (b *rootBinding) resolve() (int, error) {
 	}
 	leaf, err := b.pin(b.name, b.root)
 	if err != nil {
+		return -1, ErrCaptureChanged
+	}
+	if b.attrs != nil && (!b.attributesMatch(base, leaf) || !leaf.bound(b.parent)) {
+		_ = unix.Close(leaf.fd)
 		return -1, ErrCaptureChanged
 	}
 	for i := len(b.ancestors) - 1; i >= 0; i-- {

@@ -170,6 +170,13 @@ def _object_names(release):
     return packages | signatures | {delivery.MANIFEST, delivery.SIGNATURE, delivery.CHECKSUMS, release_gate.SBOM_NAME}
 
 
+def _verification_names(selected, family):
+    names = [delivery.MANIFEST, delivery.SIGNATURE, delivery.CHECKSUMS, release_gate.SBOM_NAME]
+    if family == "deb":
+        names.append(selected + ".asc")
+    return names
+
+
 def _entries(release, objects):
     if objects.keys() != _object_names(release):
         raise ValueError("missing or unexpected assets")
@@ -210,9 +217,7 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
         "schema": schema, "release": release, "commit": commit,
         "binding_sha256": binding_sha256, "inventory_sha256": inventory_sha256,
         "objects": entries, "selected_url": root + selected,
-        "verification_urls": [root + name for name in
-                              (delivery.MANIFEST, delivery.SIGNATURE, delivery.CHECKSUMS, release_gate.SBOM_NAME)]
-                             + ([root + selected + ".asc"] if family == "deb" else []),
+        "verification_urls": [root + name for name in _verification_names(selected, family)],
         "guidance": result["guidance"], "updater_signature_verified": True,
         "track": "intermediate-validation", "catalog_copies_checked": len(result["packages"]),
         "mirror_compared": False, "preview_only": True, "publishing": False,
@@ -336,11 +341,24 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options):
     return report | dict(archive_reviews=audits, installed_archive=source)
 
 
+def _staged_copy(stack, staged, current, options):
+    """Keep the per-machine transfer under observation throughout the archive reviews."""
+    family = options["family"]
+    installed = options["installation"]
+    identity = "syswarden-base" if installed == "fresh" else installed
+    coordinate, = (item for item in delivery.identity.identity_coordinates(current.release)
+                   if item.family == family and item.package_name == identity)
+    names = {coordinate.filename, *_verification_names(coordinate.filename, family)}
+    return stack.enter_context(files.observe_directory(staged, names))
+
+
 def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
-             installed_sha256, **options):
+             installed_sha256, staged=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
+    if staged is not None and retained is None:
+        raise ValueError("staged copies require complete archive review")
     start = time.time_ns()
     latest = origin / "latest"
     history = []
@@ -356,6 +374,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         tree = delivery.identity._ObservedFiles()
         tree.directory(origin, set(), {"latest"} | {record.release for record in releases})
         _retained_sources(options["repository"], releases)
+        if staged is not None:
+            transfer = _staged_copy(stack, staged, current, options)
         for record in releases:
             directory = origin / record.release
             measured = stack.enter_context(files.observe_directory(directory, _object_names(record.release)))
@@ -367,9 +387,19 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             report = _candidate(current, options)
         else:
             report = _audit_history(stack, seen, releases, retained, installed_sha256, options)
+        if staged is not None:
+            selected = {report["selected_url"], *report["verification_urls"]}
+            expected = {item["filename"]: (item["size"], item["sha256"])
+                        for item in report["objects"] if item["url"] in selected}
+            if len(expected) != len(selected) or expected != transfer:
+                raise ValueError("staged copy differs from target")
         tree.recheck()
     if retained is None:
         report.update(schema="syswarden-origin-restore-preview/v1", historical_signatures_rechecked=False)
+    elif staged is not None:
+        report.update(schema="syswarden-origin-staged-restore-preview/v1",
+                      staged_objects=[dict(filename=name, size=size, sha256=digest)
+                                      for name, (size, digest) in sorted(transfer.items())])
     else:
         report.update(schema="syswarden-origin-archive-restore-preview/v1")
     report.update(checkpoint_sha256=[ivv.digest(channel.canonical(record)) for record in history],
@@ -424,6 +454,7 @@ def main() -> int:
             mode.add_argument("--earlier", action="append", nargs=2, metavar=("DIRECTORY", "SHA256"), default=[])
         if name == "audit-restore":
             add("--installed-sha256")
+            add("--staged", type=Path, help="check the selected package and verification files in a private copy")
             mode.add_argument("--retained", action="append", nargs=3,
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])
     rehearsal = modes.choices["rehearse"]

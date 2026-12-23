@@ -222,3 +222,47 @@ func TestTriageTimelineFullPage(t *testing.T) {
 		}
 	}
 }
+
+func TestTimelineStaleNavigationPreservesScope(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	f.Events[1].Receipt = "stale"
+	f.Events[2].Severity = "stale/critical"
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	step := func(key string, index int) {
+		t.Helper()
+		v.Key(key, now)
+		expected := ""
+		if index >= 0 {
+			expected = f.Events[index].EventRef
+		}
+		if v.Selected(now) != expected {
+			t.Fatalf("unexpected focus after %q, wanted position %d", key, index)
+		}
+	}
+	step("i", 0)
+	step("[", 0)
+	step("]", 1)
+	step("]", 3)
+	step("]", 3)
+	step("[", 1)
+	step("t", -1)
+	step("]", 3)
+	step("[", 3)
+	checkCoverageLayout(t, &v, now, "Prev/Next stale", "Events 3/4", "Gaps 1", "Stale receipts 1")
+	step("7", -1)
+	step("]", -1)
+	step("[", -1)
+	step("x", 3)
+	step("o", 3)
+	step("[", 3)
+	step("esc", 3)
+	step("[", 1)
+	step("enter", 1)
+	step("esc", 1)
+	v.Key("]", time.Unix(f.Until, 0))
+	if v.Selected(time.Unix(f.Until, 0)) != "" || v.page.ordered != nil {
+		t.Fatal("jump retained a revoked timeline")
+	}
+}

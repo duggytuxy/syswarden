@@ -214,8 +214,8 @@ python3 -B scripts/ci/v5_origin_review.py restore \
                    PREVIOUS_SHA256=self.history[1][1])
 
         def run():
-            return subprocess.run(["bash", "-eu", "-c", procedure], cwd=checkout, env=env, capture_output=True,
-                                  text=True, timeout=240)
+            return subprocess.run(["bash", "--noprofile", "--norc", "-eu", "-c", procedure],
+                                  cwd=checkout, env=env, capture_output=True, text=True, timeout=240)
 
         result = run()
         self.assertEqual((result.returncode, result.stderr), (0, ""))
@@ -370,9 +370,24 @@ class OriginAuditTests(ArchiveFixture, OriginFixture, unittest.TestCase):
         reviews = [(self.snapshot_before, self.support_before, self.prior_pin)]
         return origin.audit_restore(**(self.options | self.state | dict(retained=reviews) | changes))
 
-    def test_documented_audit_rechecks_archives_once_per_release(self):
+    def run_documented(self, procedure, **inputs):
         checkout = Path(__file__).resolve().parents[2]
         guide = (checkout / "docs/v5/PACKAGE_ARCHIVE_RESTORE.md").read_text(encoding="utf-8")
+        self.assertIn("```bash\n" + procedure + "```", guide)
+        env = {key: os.environ[key] for key in ("HOME", "PATH", "GOCACHE", "TMPDIR") if key in os.environ}
+        env.update(CANDIDATE_REPO=str(self.repository), SOURCE_COMMIT=self.commit,
+                   RELEASE_TAG=self.release, PRIVATE_SNAPSHOT=str(self.directory), REVIEW_SUPPORT=str(self.support),
+                   BINDING_SHA256=self.options["binding_sha256"], RESTORED_MIRROR=str(self.origin),
+                   CHANNEL_SHA256=self.state["channel_sha256"], FIRST_CHECKPOINT=str(self.earliest),
+                   FIRST_SHA256=self.state["earlier"][0][1], CHECKPOINT=str(self.last),
+                   PREVIOUS_SHA256=self.state["previous_sha256"], PRIOR_SNAPSHOT=str(self.snapshot_before),
+                   PRIOR_SUPPORT=str(self.support_before), PRIOR_BINDING_SHA256=self.prior_pin,
+                   INSTALLED_SHA256=self.options["installed_sha256"])
+        env.update(inputs)
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eu", "-c", procedure],
+                              cwd=checkout, env=env, capture_output=True, text=True, timeout=420)
+
+    def test_documented_audit_rechecks_archives_once_per_release(self):
         procedure = r"""umask 077
 python3 -B scripts/ci/v5_origin_review.py audit-restore \
   --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
@@ -385,28 +400,13 @@ python3 -B scripts/ci/v5_origin_review.py audit-restore \
   --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
   --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" || exit 1
 """
-        self.assertIn("```bash\n" + procedure + "```", guide)
-        env = {key: os.environ[key] for key in ("HOME", "PATH", "GOCACHE", "TMPDIR") if key in os.environ}
-        env.update(CANDIDATE_REPO=str(self.repository), SOURCE_COMMIT=self.commit,
-                   RELEASE_TAG=self.release, PRIVATE_SNAPSHOT=str(self.directory), REVIEW_SUPPORT=str(self.support),
-                   BINDING_SHA256=self.options["binding_sha256"], RESTORED_MIRROR=str(self.origin),
-                   CHANNEL_SHA256=self.state["channel_sha256"], FIRST_CHECKPOINT=str(self.earliest),
-                   FIRST_SHA256=self.state["earlier"][0][1], CHECKPOINT=str(self.last),
-                   PREVIOUS_SHA256=self.state["previous_sha256"], PRIOR_SNAPSHOT=str(self.snapshot_before),
-                   PRIOR_SUPPORT=str(self.support_before), PRIOR_BINDING_SHA256=self.prior_pin,
-                   INSTALLED_SHA256=self.options["installed_sha256"])
-
-        def run():
-            return subprocess.run(["bash", "-eu", "-c", procedure], cwd=checkout, env=env, capture_output=True,
-                                  text=True, timeout=420)
-
-        result = run()
+        result = self.run_documented(procedure)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         report = json.loads(result.stdout)
         self.assertEqual(report["schema"], "syswarden-origin-archive-restore-preview/v1")
         self.assertEqual(report["sequence"], 3)
         self.assertEqual(report["installed_archive"], dict(release=RELEASE, filename=self.installed,
-                                                           sha256=env["INSTALLED_SHA256"]))
+                                                           sha256=self.options["installed_sha256"]))
         self.assertEqual(report["selected_url"], origin.BASE + self.release + "/syswarden-base-5.00.1-1.x86_64.rpm")
         expected = []
         for directory, pin in ((self.copy_before, self.prior_pin), (self.version, self.options["binding_sha256"])):
@@ -418,10 +418,111 @@ python3 -B scripts/ci/v5_origin_review.py audit-restore \
         self.assertFalse(any(report[key] for key in ("publishing", "release_acceptance", "provenance_verified",
                                                     "native_installation_acceptance", "native_signatures_rechecked")))
         self.assertNotIn(str(self.root), result.stdout)
-        env["INSTALLED_SHA256"] = digest((self.copy_before / "syswarden-5.00.0-1.x86_64.rpm").read_bytes())
-        result = run()
+        wrong = digest((self.copy_before / "syswarden-5.00.0-1.x86_64.rpm").read_bytes())
+        result = self.run_documented(procedure, INSTALLED_SHA256=wrong)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertEqual(result.stderr, "Offline package review failed. No release selected.\n")
+
+    def stage(self, name):
+        staged = self.origin.parent / ("copy of " + name)
+        staged.mkdir(mode=0o700)
+        files = [name, origin.delivery.MANIFEST, origin.delivery.SIGNATURE, origin.delivery.CHECKSUMS, SBOM]
+        if name.endswith(".deb"):
+            files.append(name + ".asc")
+        for item in files:
+            shutil.copyfile(self.version / item, staged / item)
+        return staged
+
+    def test_documented_staged_restore_checks_selected_copy_in_all_formats(self):
+        procedure = r"""umask 077
+python3 -B scripts/ci/v5_origin_review.py audit-restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family "${FAMILY:?}" --installation "${INSTALLATION:?}" --installed-release v5.00.0 \
+  --installed-sha256 "${INSTALLED_SHA256:?}" \
+  --staged "${STAGED_COPY:?}" \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
+  --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" || exit 1
+"""
+        for family, identity, selected in (
+            ("deb", "syswarden", "syswarden_5.00.1_amd64.deb"),
+            ("rpm", "syswarden-base", "syswarden-base-5.00.1-1.x86_64.rpm"),
+            ("apk", "syswarden", "syswarden_5.00.1_x86_64.apk"),
+        ):
+            with self.subTest(family=family):
+                staged = self.stage(selected)
+                source = selected.replace("5.00.1", "5.00.0")
+                inputs = dict(FAMILY=family, INSTALLATION=identity, STAGED_COPY=str(staged),
+                              INSTALLED_SHA256=digest((self.copy_before / source).read_bytes()))
+                result = self.run_documented(procedure, **inputs)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                report = json.loads(result.stdout)
+                self.assertEqual(report["schema"], "syswarden-origin-staged-restore-preview/v1")
+                self.assertEqual(report["installed_archive"]["filename"], source)
+                self.assertEqual(report["selected_url"], origin.BASE + self.release + "/" + selected)
+                self.assertEqual(report["staged_objects"], [
+                    dict(filename=p.name, size=p.stat().st_size, sha256=digest(p.read_bytes()))
+                    for p in sorted(staged.iterdir())])
+                self.assertEqual(len(report["staged_objects"]), 6 if family == "deb" else 5)
+                self.assertTrue(report["preview_only"] and report["mirror_compared"])
+                self.assertFalse(report["native_signatures_rechecked"] or report["release_acceptance"])
+                self.assertNotIn(str(staged), result.stdout)
+
+        # The mirror and snapshots still agree. Only the transfer is stale.
+        shutil.copyfile(self.copy_before / source, staged / selected)
+        result = self.run_documented(procedure, **inputs)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, "Offline package review failed. No release selected.\n")
+
+    def test_staged_copy_requires_exact_files_and_continuous_custody(self):
+        selected = "syswarden-base_5.00.1_amd64.deb"
+        staged = self.stage(selected)
+        fresh = dict(family="deb", installation="fresh", installed_release=None, installed_sha256=None)
+        ordinary = self.options | self.state
+        ordinary.pop("installed_sha256")
+        with self.assertRaisesRegex(ValueError, "complete archive review"):
+            origin.restore(staged=staged, **ordinary)
+        staged.chmod(0o750)
+        with self.assertRaises(ValueError):
+            self.audit(staged=staged, **fresh)
+        staged.chmod(0o700)
+        signature = staged / (selected + ".asc")
+        signature.unlink()
+        with self.assertRaises(ValueError):
+            self.audit(staged=staged, **fresh)
+        shutil.copyfile(self.version / signature.name, signature)
+        extra = staged / "channel.json"
+        extra.write_bytes(b"unexpected")
+        with self.assertRaises(ValueError):
+            self.audit(staged=staged, **fresh)
+        extra.unlink()
+        with patch.object(origin.delivery, "_check_updater"):
+            self.assertIsNone(self.audit(staged=staged, **fresh)["installed_archive"])
+            for name in (selected, signature.name, origin.delivery.MANIFEST, origin.delivery.SIGNATURE,
+                         origin.delivery.CHECKSUMS, SBOM):
+                with self.subTest(name=name):
+                    path = staged / name
+                    original = path.read_bytes()
+                    path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                    with self.assertRaisesRegex(ValueError, "staged copy differs"):
+                        self.audit(staged=staged, **fresh)
+                    path.write_bytes(original)
+
+        def replace_copy(assets, roots, release):
+            if release == self.release:
+                replacement = self.origin.parent / "other"
+                shutil.copyfile(signature, replacement)
+                replacement.replace(signature)
+
+        before = signature.stat()
+        with patch.object(origin.delivery, "_check_updater", side_effect=replace_copy), \
+                self.assertRaises(ValueError):
+            self.audit(staged=staged, **fresh)
+        self.assertNotEqual(before.st_ino, signature.stat().st_ino)
+        self.assertEqual(signature.read_bytes(), (self.version / signature.name).read_bytes())
 
     def test_an_independently_repinned_history_still_requires_the_old_updater_signature(self):
         for path in (self.snapshot_before / "assets", self.copy_before):

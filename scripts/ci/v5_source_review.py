@@ -247,11 +247,16 @@ def compare_return(repository, base, candidate, go_version, baseline_go_version,
     }
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid source review arguments.\n")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     for option in ("repository", "base", "candidate", "go-version"):
         parser.add_argument("--" + option, action="append", required=True)
-    for option in ("reviewed-head", "baseline-go-version", "rollback"):
+    for option in ("reviewed-head", "baseline-go-version", "rollback", "builds", "builds-sha256"):
         parser.add_argument("--" + option, action="append", default=[])
     inputs = {k: v for k, v in vars(parser.parse_args(argv)).items() if v}
     try:
@@ -259,6 +264,10 @@ def main(argv=None):
             raise ValueError("ambiguous review inputs")
         args = {key: values[0] for key, values in inputs.items()}
         args["repository"] = Path(args["repository"])
+        builds = args.pop("builds", None)
+        digest = args.pop("builds_sha256", None)
+        if (builds is None) != (digest is None) or builds == "":
+            raise ValueError("incomplete build review")
         optional = args.keys() & {"reviewed_head", "baseline_go_version", "rollback"}
         if not optional:
             result = review(**args)
@@ -268,7 +277,13 @@ def main(argv=None):
             result = compare_return(**args)
         else:
             raise ValueError("incomplete or conflicting review modes")
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if builds is not None:
+            if __package__:
+                from . import v5_build_review
+            else:
+                import v5_build_review
+            result = v5_build_review.compare(args["repository"], result, Path(builds), digest)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Source review refused. Preserve the previous inventory.", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))

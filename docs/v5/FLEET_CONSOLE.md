@@ -124,3 +124,36 @@ inactive. Review the separate delivery contract, browser security, service
 isolation, map, reports and [workload limits](FLEET_WORKLOAD.md) before
 deployment. A component fixture establishes no measured capacity or release
 acceptance.
+
+## Read a historical alert page
+
+The offline [alert reader](../../src/core/syswarden-core/internal/fleetconsole/alerts_linux_amd64.go)
+takes one canonical [coverage page](FLEET_COVERAGE.md). The alert document
+and the indicator document have distinct permissions. Neither contains the
+other page hidden in its markup.
+
+1. Authenticate the collector, its membership and epoch, the signed evidence
+   and the authorized event pins before creating the page. Hold a private
+   lease over the viewer, session, policy and current selection. Require an
+   independently resolved digest, revision, group, scope and selection.
+   Reject a superseded revision at the authority, including on reconnect.
+2. Call `fleetconsole.RenderAlerts` with the exact bytes and a trusted resolver.
+   The role needs explicit rights to the full receipt timeline, grouping
+   and source coverage. The same session assurance checks as the indicator
+   view apply. Approver alone confers no read access. The lease lasts at most
+   90 seconds and can end sooner on page, session or policy expiry.
+3. Refresh the decision and clock when the renderer requests them again.
+   A changed assignment, expired factor, revoked grant, clock rollback,
+   altered page or missing authority withholds the entire document. Discard
+   it at expiry or revocation. A static document cannot retract a delivered
+   copy. Provide a trusted delivery boundary before enabling a live reader.
+4. Compare the [receipt timeline](FLEET_RECEIPT_TIMELINE.md) with the five
+   source rows. A stale receipt can have a present rating. A partial rating
+   stays qualified. Missing assessments include collector gaps and must
+   not be added to them. No source count establishes current protection.
+
+The synthetic page has four receipts in three groups, two selected peers
+and one missing assessment. One optional diagnostic was deferred. Even an
+empty page retains the collector and source counts. The renderer exposes
+neither event keys nor the private grouping identifiers. It provides no
+acknowledgement action, export permission or browser sign-in.

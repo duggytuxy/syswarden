@@ -114,3 +114,88 @@ here downloads a compiler or modifies Git. Version strings alone establish
 neither patch support nor dependency compatibility. Verify the approved
 toolchain archives, compare protocol and [resource measurements](PERFORMANCE_BUDGETS.md),
 and exercise actual package rollback separately before adopting a patch.
+
+## Compare source with the three executables
+
+Add `--builds` and `--builds-sha256` together to include the
+[offline build comparison](../../scripts/ci/v5_build_review.py). Without
+these options the earlier commands still review source only. Use a trusted
+Linux AMD64 workstation with procfs, Python 3, Git and an independently
+verified Go reader that supports `go version -m -json`. Keep the tool and
+its search path outside the candidate. The reader opens executable files
+as data and never runs the reviewed binaries.
+
+Prepare a private, quiescent directory (0700) containing only
+`builds.json` (0600, at most 8192 bytes) and one directory per stage
+(0700). Each stage contains only `opt/syswarden/bin/` with the three
+named regular executables below. Use local, operator-owned copies.
+Keep the executables at 0700, 0750 or 0755, at most 128 MiB each. Exclude
+links and extra files. Preserve the original evidence separately.
+
+Use the following fields in the plan. Replace the illustrative strings
+and numbers with independently recorded values before pinning the exact
+bytes of the plan. Obtain its SHA-256 digest from a trusted review channel.
+A digest calculated from the supplied directory alone gives no independent
+evidence of origin.
+
+```json
+{
+  "schema": "syswarden.build-plan.v1",
+  "base": "<full parent commit>",
+  "stages": {
+    "candidate": {
+      "commit": "<full candidate commit>",
+      "go_version": "go1.26.12",
+      "source_date_epoch": 1700000000,
+      "built_unix_ms": 1700000010000,
+      "executables": {
+        "syswarden-cli": "<CLI SHA-256>",
+        "syswarden-core": "<Core SHA-256>",
+        "syswarden-tui": "<TUI SHA-256>"
+      }
+    }
+  }
+}
+```
+
+```bash
+python3 -B scripts/ci/v5_source_review.py \
+  --repository "${REVIEW_REPOSITORY:?}" \
+  --base "${REVIEWED_BASE_COMMIT:?}" \
+  --candidate "${REVIEWED_CANDIDATE_COMMIT:?}" \
+  --go-version 1.26.12 \
+  --builds "${PRIVATE_BUILD_EXPORT:?}" \
+  --builds-sha256 "${REVIEWED_PLAN_SHA256:?}"
+```
+
+Use lowercase hexadecimal digests. The source epoch is the Git committer
+time in seconds. Record build completion in Unix milliseconds, at or
+after that epoch and before review. In the squash comparison the
+`candidate` stage must carry binaries rebuilt at the merged commit.
+Identical source trees cannot substitute the pre-merge binaries.
+
+For a [compiler trial and return](#check-a-compiler-trial-and-its-return),
+add the same two options to the three-commit command. Replace the
+`candidate` entry and directory with exactly three stages, each using
+the same fields. Keep the baseline commit in the top-level `base` field.
+
+| Stage | Required commit | Compiler |
+| --- | --- | --- |
+| `baseline` | Original base | `go1.26.12` |
+| `trial` | Compiler-only change | Exact reviewed Go 1.27 patch |
+| `restored` | Commit restoring the original tree | `go1.26.12` |
+
+The completion times must increase in this order. All nine binaries need
+distinct digests because their identities include the module and commit.
+The reader compares the source declarations, pinned bytes, ELF layout,
+Go version, module, target, build flags and clean Git metadata. This
+profile covers Linux AMD64 v1 PIE builds with CGO disabled and trimmed
+paths. Static Alpine binaries require separate package checks.
+
+A successful `syswarden.build-review.v1` record contains the source report,
+plan digest, ordered stages and count of executables compared. A final
+reread includes the earlier stages. This detects observed changes without
+creating an atomic snapshot. A refusal produces no report. Retain the
+failed evidence and repeat with a complete trusted export. The result
+does not authenticate the compiler, prove reproducibility, authorize
+publication or replace native rollback tests and protected IVV.

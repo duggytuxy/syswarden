@@ -82,7 +82,7 @@ and omit both installed options. This selects `syswarden-base`. A v4
 installation, an optional legacy profile, a missing retained source or a
 downgrade requires separate migration review.
 
-## Evaluate the result
+## Evaluate the archive review
 
 Require exit status zero and schema
 `syswarden-origin-archive-restore-preview/v1`. Verify the checkpoint
@@ -102,8 +102,61 @@ partial output. Preserve the originals privately, recover the approved
 inputs independently, then rerun the entire command. Never recalculate
 trusted pins from suspect bytes or skip a failed historical review.
 
-The [regression test](../../scripts/ci/v5_origin_review_test.py) executes
-the example using synthetic packages, an ephemeral updater key and
+## Check the copy transferred to one machine
+
+A complete restored mirror can coexist with a stale or interrupted transfer.
+Use the same inputs as above and supply `--staged` to check the actual
+private copy before considering a native installation. This example keeps
+the same two releases and three checkpoints. Choose one row according to
+the machine's authenticated installation record. Set `INSTALLED_SHA256`
+to the original **v5.00.0** package digest for that row.
+
+| `FAMILY` | `INSTALLATION` | Original package | Required target package |
+| --- | --- | --- | --- |
+| `deb` | `syswarden` | `syswarden_5.00.0_amd64.deb` | `syswarden_5.00.1_amd64.deb` |
+| `rpm` | `syswarden-base` | `syswarden-base-5.00.0-1.x86_64.rpm` | `syswarden-base-5.00.1-1.x86_64.rpm` |
+| `apk` | `syswarden` | `syswarden_5.00.0_x86_64.apk` | `syswarden_5.00.1_x86_64.apk` |
+
+Set `STAGED_COPY` to the absolute path of a separate private `0700` directory.
+Include exactly the target package and these files from the same immutable
+version directory. Use regular files owned by the reviewer, with no links
+or group or other write permissions.
+
+- `syswarden-update-manifest-v1.json` and `syswarden-update-manifest-v1.json.sig`
+- `SHA256SUMS.txt` and `syswarden-sbom.spdx.json`
+- For DEB only, the detached signature named after the complete target
+  filename plus `.asc`, here `syswarden_5.00.1_amd64.deb.asc`
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_origin_review.py audit-restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family "${FAMILY:?}" --installation "${INSTALLATION:?}" --installed-release v5.00.0 \
+  --installed-sha256 "${INSTALLED_SHA256:?}" \
+  --staged "${STAGED_COPY:?}" \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
+  --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" || exit 1
+```
+
+Require exit status zero and schema
+`syswarden-origin-staged-restore-preview/v1`. Apply every archive review
+check above and compare the names, byte counts and SHA-256 digests in
+`staged_objects` with the selected target and its verification files.
+Expect six entries for DEB and five for RPM or APK. An ordinary archive
+review leaves this transfer unchecked.
+
+On a mismatch or interruption, keep the suspect copy isolated. Rebuild the
+entire transfer in another private directory from the approved immutable
+version and repeat the staged review with independent pins. Keep the copy
+under exclusive custody. A successful read cannot detect later replacement.
+Verify native signatures and provenance independently before any installation.
+
+The [regression tests](../../scripts/ci/v5_origin_review_test.py) execute
+the commands using synthetic packages, an ephemeral updater key and
 simulated native verification results. Native signatures, provenance,
 installation state and network behavior require independent checks.
 
@@ -112,5 +165,5 @@ installation state and network behavior require independent checks.
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
 | #236 | Recheck every updater signature, source binding and inspected package export | Protected IVV, native authentication, provenance and public verification |
 | #252 | Screen exported controls and compare them to the actual archived members | Effective protection, configuration and traffic after installed upgrades and restores |
-| #266 | Compare every retained version with its approved delivery and checkpoints | Approved routing, retention, outages and live origin checks |
-| #267 | Exercise the offline example and reject an incorrect variant | Complete public guidance inventory and native examples after verified publication |
+| #266 | Compare restored versions and the selected private transfer | Approved routing, retention, outages and live origin checks |
+| #267 | Exercise DEB, RPM and APK transfer examples and reject stale bytes | Complete public guidance inventory and native examples after verified publication |

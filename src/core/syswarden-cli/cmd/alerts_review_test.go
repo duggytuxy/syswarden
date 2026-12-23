@@ -342,3 +342,36 @@ func runAlertReviewLiveStatus(t *testing.T, width int) {
 		t.Fatal("Ctrl+C returned before the other follower stopped")
 	}
 }
+
+func TestAlertSelectionUsesOneStyleAndTextMarker(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	v := newAlertReview()
+	now := time.Unix(1, 0)
+	v.receive(terminalAlert{received: now, source: "KERNEL", code: "OBSERVATION", color: tcell.ColorAqua})
+	v.receive(terminalAlert{received: now, source: "WAF", code: "DETECTED", color: tcell.ColorYellow})
+	for i, width := range []int{120, 80} {
+		if i == 1 {
+			reviewKey(v, tcell.KeyUp, 0)
+		}
+		screen.SetSize(width, 24)
+		screen.Clear()
+		v.table.SetRect(0, 0, width, 15)
+		v.table.Draw(screen)
+		row, _ := v.table.GetSelection()
+		mark, _, _ := screen.Get(0, row)
+		if row != 2-i || mark != ">" {
+			t.Fatal("monochrome focus missing")
+		}
+		for _, x := range []int{0, 2, 20} {
+			_, style, _ := screen.Get(x, row)
+			fg, bg, attrs := style.Decompose()
+			if fg != tcell.ColorWhite || bg != tcell.ColorMidnightBlue || attrs&tcell.AttrBold == 0 {
+				t.Fatal("inconsistent focused row", row, x, fg, bg, attrs)
+			}
+		}
+	}
+}

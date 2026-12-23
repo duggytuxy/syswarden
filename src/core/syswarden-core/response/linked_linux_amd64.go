@@ -13,6 +13,7 @@ import (
 	"syswarden-core/capsule"
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/incident"
+	"syswarden-core/journal"
 	"syswarden-core/peerread"
 )
 
@@ -113,6 +114,24 @@ type IncidentFrame struct {
 	Lines                  []string
 }
 
+// Keep the signed journal pair under the same caller-held lease as the
+// in-memory evidence. Check metadata after each resolver, including those
+// that run after authenticated replay has released its directory lock.
+func (r IncidentReview) freezeRead() (IncidentReview, func() bool) {
+	snapshot, ok := r.frozen()
+	if !ok {
+		return IncidentReview{}, nil
+	}
+	b := snapshot.Basis
+	publication, err := journal.ObservePublication(b.Directory, b.Name)
+	if err != nil {
+		return IncidentReview{}, nil
+	}
+	return snapshot, func() bool {
+		return snapshot.sameInputs(r) && publication.Matches(b.Directory, b.Name)
+	}
+}
+
 // Read checks the historical attempt, capsule and journal together.
 // The authority must revoke the grant on changes to any protected input.
 // Earlier proofs without the selected incident digest remain separate.
@@ -120,11 +139,10 @@ func (r IncidentReview) Read(current func() (IncidentAccess, error)) ([]byte, er
 	if current == nil {
 		return nil, ErrProjection
 	}
-	snapshot, ok := r.frozen()
-	if !ok {
+	snapshot, sameInputs := r.freezeRead()
+	if sameInputs == nil {
 		return nil, ErrProjection
 	}
-	sameInputs := func() bool { return snapshot.sameInputs(r) }
 	a, err := current()
 	if err != nil || !sameInputs() {
 		return nil, ErrProjection
@@ -155,11 +173,10 @@ func (r IncidentReview) InspectAcknowledgement(current func() (RecoveryAccess, e
 	if current == nil {
 		return "", ErrProjection
 	}
-	snapshot, ok := r.frozen()
-	if !ok {
+	snapshot, sameInputs := r.freezeRead()
+	if sameInputs == nil {
 		return "", ErrProjection
 	}
-	sameInputs := func() bool { return snapshot.sameInputs(r) }
 	a, err := current()
 	if err != nil || !sameInputs() {
 		return "", ErrProjection
@@ -220,11 +237,11 @@ func (r IncidentReview) ReviewReceivedAppend(prefix, next *os.File, current func
 // Both input forms use the same signed comparison. Check custody after
 // each resolver so a later lookup cannot undo an observed substitution.
 func (r IncidentReview) reviewRecoveredAppend(raw []byte, current func() (RecoveredAppendAccess, error), retained func() bool) ([]byte, error) {
-	snapshot, ok := r.frozen()
-	if !ok {
+	snapshot, unchanged := r.freezeRead()
+	if unchanged == nil {
 		return nil, ErrProjection
 	}
-	sameInputs := func() bool { return retained() && snapshot.sameInputs(r) }
+	sameInputs := func() bool { return retained() && unchanged() }
 	a, err := current()
 	if err != nil || !sameInputs() || !nonzeroPin(a.NextHeadSHA256) || a.NextHeadSHA256 == a.HeadSHA256 ||
 		!nonzeroPin(a.NextCapsuleSHA256) || fingerprint(raw) != a.NextCapsuleSHA256 {

@@ -165,6 +165,9 @@ func newAlertReview() *alertReview {
 		detail: tview.NewTextView(),
 		health: tview.NewTextView().SetWrap(false),
 	}
+	// Keep a text marker for monochrome terminals. A common focus style
+	// avoids inverting each observation color into a different background.
+	v.table.SetSelectedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.ColorMidnightBlue).Bold(true))
 	v.resetTable()
 	v.table.SetSelectionChangedFunc(v.selectRow)
 	v.status.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
@@ -209,7 +212,7 @@ func (v *alertReview) resetTable() {
 	v.marker = nil
 	v.table.Clear().SetOffset(0, 0)
 	for i, title := range []string{" ", "RCVD UTC", "SOURCE", "OBSERVATION", "SOURCE IP", "CONTEXT"} {
-		v.table.SetCell(0, i, tview.NewTableCell(title).SetSelectable(false).SetTextColor(tcell.ColorGray))
+		v.table.SetCell(0, i, tview.NewTableCell(title).SetSelectable(false).SetTextColor(tcell.ColorLightSkyBlue).SetAttributes(tcell.AttrBold))
 	}
 }
 

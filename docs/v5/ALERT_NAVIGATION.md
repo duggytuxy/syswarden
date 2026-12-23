@@ -12,6 +12,11 @@ and page counts are specific to historical review.
 
 ## Read the display
 
+The focused row uses one blue background across all columns. The `>`
+marker identifies the same receipt on monochrome terminals. Read the
+observation text to distinguish detection from other sensor reports.
+The highlight only tracks keyboard focus.
+
 Check both source lines even when the table is empty. Each follower reports
 `LIVE CONNECTING`, `LIVE FOLLOWING` or `ERROR`. A `NOTICE` means the follower
 reported a diagnostic. `Last` shows the receipt time of the latest accepted

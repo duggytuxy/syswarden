@@ -113,6 +113,10 @@ class ArchiveInventory:
         if count > payload.MAX_ENTRIES or total > payload.MAX_TOTAL_BYTES:
             raise ValueError("package inventory limit exceeded")
         digest = _member_digest(self._family, path, mode, content)
+        # Check decoded controls and data independently of the export.
+        # Executable review belongs to the pinned binary comparison.
+        if path not in payload._BINARIES:
+            payload.inventory.inventory_entry(path, content, payload=True)
         self._records.update(parents)
         self._records[path] = (mode, len(content), digest, None)
         self._explicit.add(path)

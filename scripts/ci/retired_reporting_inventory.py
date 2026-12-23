@@ -47,20 +47,21 @@ CHECKS = {
 }
 GUIDANCE = {"docs/v5/CONFIGURATION_LIFECYCLE.md", "docs/v5/REPORTING_RETIREMENT.md"}
 BINARIES = ("syswarden-cli", "syswarden-core", "syswarden-tui")
+_EXECUTABLES = {"opt/syswarden/bin/" + name for name in BINARIES}
 
 
 def inventory_entry(name: str, data: bytes, *, payload: bool = False) -> dict | None:
     """Classify only known files. Never allow a reporting endpoint in a binary."""
     path = name.encode()
     if (RETIRED.search(path) or FORBIDDEN.search(path)
-            or re.search(rb"/telemetry/abuse(?:[._]|$)", path, re.I)):
+            or re.search(rb"(?:^|/)telemetry/abuse(?:[._/]|$)", path, re.I)):
         raise ValueError("retired product path")
-    if payload and name.startswith("control/"):
-        # Also screen the unescaped view of hooks and metadata before the
-        # literal fast path. RPM main headers contain binary fields. Preserve
-        # their non-text bytes as separators instead of dropping them.
+    if payload and name not in _EXECUTABLES:
+        # A default configuration or an install helper may also contain
+        # quoted settings. Do not select the decoder by filename extension
+        # or skip a file because it has a binary prefix.
         if len(data) > 8 << 20:
-            raise ValueError("package control exceeds inventory limit")
+            raise ValueError("package entry exceeds inventory limit")
         _check_escaped(data.decode("utf-8", errors="surrogateescape"))
     lower = data.lower()
     if b"abuse" not in lower and b"/api/v2/report" not in lower:
@@ -130,7 +131,6 @@ def check_text_export(name: str, data: bytes) -> None:
             for char in text)):
         raise ValueError("empty or ambiguous text export")
     inventory_entry(name, data, payload=True)
-    _check_escaped(text)
 
 
 def source_inventory() -> list[dict]:

@@ -10,8 +10,15 @@ It includes the explicitly requested BunkerWeb compatibility boundary. No new
 server campaign, paid resource or public v5 release is authorized by this text.
 
 Review the [offline fleet panel and proposed AlmaLinux installation](FLEET_CONSOLE.md).
-Its checked rates describe historical observations. The separate console
-service and signed RPM remain planned.
+The [alert page](FLEET_CONSOLE.md#read-a-historical-alert-page) requires
+its own viewer grant. Review [stale receipts](FLEET_RECEIPT_TIMELINE.md#move-between-stale-receipts)
+separately from source coverage. The console service and signed RPM remain planned.
+
+For each proposed build, [compare the three executables](SOURCE_REVIEW.md#compare-source-with-the-three-executables)
+with the exact revision. Record the compiler and any missing native checks.
+For a recovery exercise, preserve the [journal pair](RESPONSE_INCIDENT.md#keep-the-journal-stable-during-an-incident-read)
+and verify the [staged package](PACKAGE_ARCHIVE_RESTORE.md) before considering
+installation. A source comparison or recovery preview cannot accept a release.
 
 For a local review, [verify parent directories](INTEGRITY_LOCATION.md),
 [follow receipt times across groups](FLEET_RECEIPT_TIMELINE.md) and

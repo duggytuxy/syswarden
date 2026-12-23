@@ -90,24 +90,30 @@ func (p ReadPolicy) permits(now time.Time, grant v5.FleetRateGrant) bool {
 func (a Access) authorize(now time.Time, grant v5.FleetRateGrant) (roleLabel string, ok bool) {
 	now = now.UTC()
 	s, p := a.Session, a.Policy
+	if !p.permits(now, grant) || s.Policy != grant.Policy {
+		return "", false
+	}
+	return s.readRole(now, p.Principal, p.SessionSHA256, p.Role, p.AllowPasswordTOTP, p.RequireDeviceBound)
+}
+
+// Each reader must authorize its own exact resource separately.
+func (s SessionEvidence) readRole(now time.Time, principal Principal, session [sha256.Size]byte, role string, allowTOTP, requireDevice bool) (string, bool) {
 	id := s.Principal
 	var zero [sha256.Size]byte
 	if (id.Profile != "oidc" && id.Profile != "standalone") ||
 		id.IssuerSHA256 == zero || id.SubjectSHA256 == zero || s.SessionSHA256 == zero ||
-		id != p.Principal || s.SessionSHA256 != p.SessionSHA256 || s.Role != p.Role ||
-		s.Policy != grant.Policy || !s.current(now) || !p.permits(now, grant) {
+		id != principal || s.SessionSHA256 != session || s.Role != role || !s.current(now) {
 		return "", false
 	}
-
 	switch s.Method {
 	case "password-totp":
-		if s.Role != "read-only" || !p.AllowPasswordTOTP || p.RequireDeviceBound ||
+		if s.Role != "read-only" || !allowTOTP || requireDevice ||
 			s.UserVerified || s.PhishingResistant || s.DeviceBound {
 			return "", false
 		}
 	case "passkey", "fido2-security-key":
 		if !s.UserVerified || !s.PhishingResistant ||
-			((p.RequireDeviceBound || s.Method == "fido2-security-key") && !s.DeviceBound) {
+			((requireDevice || s.Method == "fido2-security-key") && !s.DeviceBound) {
 			return "", false
 		}
 	default:
@@ -125,7 +131,7 @@ func (a Access) authorize(now time.Time, grant v5.FleetRateGrant) (roleLabel str
 	case "supervisor":
 		return "Supervisor", true
 	default:
-		// Approval authority alone confers no overview permission.
+		// Approval authority alone confers no monitoring permission.
 		return "", false
 	}
 }

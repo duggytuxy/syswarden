@@ -41,6 +41,8 @@ func (p *triagePage) timelineKey(key string) {
 		if p.group >= 0 {
 			p.expanded = true
 		}
+	case "[", "]":
+		p.moveStale(key == "]")
 	case "home", "end", "up", "k", "down", "j":
 		if p.matches == 0 {
 			return
@@ -99,4 +101,31 @@ func (p *triagePage) timelineLines(lines []string, width, height int) []string {
 		}
 	}
 	return lines
+}
+
+// Jump within the filtered timeline without changing filters, wrapping or
+// disclosing excluded rows. A failed movement preserves even hidden focus.
+func (p *triagePage) moveStale(forward bool) {
+	if p.stale == 0 {
+		return
+	}
+	i := p.timelineFocus()
+	step := 1
+	if !forward {
+		step = -1
+	}
+	if p.hidden != "" || i < 0 {
+		i = -1
+		if !forward {
+			i = len(p.ordered)
+		}
+	}
+	for i += step; i >= 0 && i < len(p.ordered); i += step {
+		pos := p.ordered[i]
+		if p.visible[pos.group].events[pos.event].Receipt == "stale" {
+			p.group, p.event = pos.group, pos.event
+			p.hidden, p.expanded = "", false
+			return
+		}
+	}
 }
