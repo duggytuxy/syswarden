@@ -20,7 +20,7 @@ const (
 	enforcementList      = "-j list tables"
 	enforcementInput     = "-jt list table inet syswarden"
 	enforcementIngress   = "-jt list table netdev syswarden_hw_drop"
-	enforcementMeta      = `{"metainfo":{"version":"1.1.6","release_name":"fixture","json_schema_version":1}}`
+	enforcementMeta      = `{"metainfo":{"version":"1.1.6","release_name":"Commodore Bullmoose #7","json_schema_version":1}}`
 	enforcementInputID   = `{"table":{"family":"inet","name":"syswarden","handle":2}}`
 	enforcementIngressID = `{"table":{"family":"netdev","name":"syswarden_hw_drop","handle":1}}`
 )
@@ -380,6 +380,23 @@ func TestEnforcementRequiresDualStackTopology(t *testing.T) {
 				f.check(t.Context(), 7, "matched", tc.want)
 			}
 		})
+	}
+}
+
+func TestEnforcementReaderIdentity(t *testing.T) {
+	for _, command := range []string{enforcementList, enforcementInput, enforcementIngress} {
+		f := newEnforcementFixture(t)
+		original := f.output[command]
+		f.check(t.Context(), 7, "matched", "matched")
+		for _, field := range []string{"release_name", "version"} {
+			f.output[command] = strings.Replace(original, `"`+field+`":"`, `"`+field+`":"changed-`, 1)
+			if f.output[command] == original {
+				t.Fatal("missing reader metadata")
+			}
+			f.check(t.Context(), 0, "unknown", "unknown")
+		}
+		f.output[command] = original
+		f.check(t.Context(), 7, "matched", "matched")
 	}
 }
 

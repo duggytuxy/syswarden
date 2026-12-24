@@ -39,7 +39,8 @@ type Selection struct {
 	// Omit the field for the original review without local exclusions.
 	ProtectedSHA256 string `json:",omitempty"`
 	// Preserve the original approval bytes when local ranges are absent.
-	EntryLimits FeedEntryLimits `json:",omitzero"`
+	EntryLimits   FeedEntryLimits   `json:",omitzero"`
+	AddressLimits FeedAddressLimits `json:",omitzero"`
 }
 
 // Packet is borrowed immutable input. Parts follow manifest order.
@@ -100,7 +101,7 @@ func previewDigest(s Selection, m v5.FeedSnapshot, wire []byte, history []Signed
 }
 
 func (s Selection) matches(m v5.FeedSnapshot) bool {
-	if !s.EntryLimits.valid(s.IPv4, s.IPv6) {
+	if !s.EntryLimits.valid(s.IPv4, s.IPv6) || !s.AddressLimits.valid(s.IPv4, s.IPv6, s.EntryLimits) {
 		return false
 	}
 	if s.ProtectedSHA256 != "" && !approvalPin(s.ProtectedSHA256) {
@@ -141,7 +142,7 @@ func (p Packet) verify(s Selection, m v5.FeedSnapshot, protected []netip.Prefix)
 			return false
 		}
 	}
-	return s.EntryLimits.validFeedNetworks(m.Parts, p.Parts, maxFeedNetworks, protected)
+	return s.validFeedNetworks(m.Parts, p.Parts, maxFeedNetworks, protected)
 }
 
 // Grant comes from trusted local state. Resolve current role membership,
@@ -167,6 +168,7 @@ type View struct {
 	Fetched, Verified, Applied, Enforced string
 	ProtectedOverlap                     string
 	EntryLimits                          string
+	AddressLimits                        string
 }
 
 func (g Grant) canRead() bool {
@@ -255,8 +257,12 @@ func read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (
 	if s.EntryLimits != (FeedEntryLimits{}) {
 		limits = "within_limits"
 	}
+	addresses := "not_checked"
+	if s.AddressLimits != (FeedAddressLimits{}) {
+		addresses = "within_limits"
+	}
 	return View{PreviewSHA256: preview, Revision: s.Revision, Generation: m.Generation, Skipped: len(history), At: last.at, Until: until, IPv4: s.IPv4, IPv6: s.IPv6,
-		Fetched: "unknown", Verified: "signature_and_bytes", Applied: "unknown", Enforced: "unknown", ProtectedOverlap: overlap, EntryLimits: limits}, nil
+		Fetched: "unknown", Verified: "signature_and_bytes", Applied: "unknown", Enforced: "unknown", ProtectedOverlap: overlap, EntryLimits: limits, AddressLimits: addresses}, nil
 }
 
 func sameApproval(a, b Approval) bool {

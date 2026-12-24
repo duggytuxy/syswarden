@@ -62,7 +62,7 @@ func newFirstInstall(t *testing.T, family string) *firstInstallFixture {
 		inspect:  func(context.Context) (Host, error) { return f.host, f.inspectErr },
 		service:  func(context.Context) string { return unknownService },
 		guard:    func(context.Context) error { return f.guardErr },
-		pristine: func(string) error { return f.pristineErr },
+		pristine: func(context.Context, string) error { return f.pristineErr },
 		now:      func() time.Time { return f.clock },
 		stage:    func() (*os.File, error) { return os.Open(f.activeDir) },
 		copy: func(dir *os.File, a artifact, uid uint32) (*os.File, error) {

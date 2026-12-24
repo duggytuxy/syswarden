@@ -55,12 +55,24 @@ func AssessHybridControllerWithServerEvidence(mode HybridMode, route []HybridTra
 }
 
 func matchesHybridClientKey(wire []byte, server HybridServerAuthentication) bool {
-	if len(wire) == 0 || len(wire) > 16<<10 || digestBytes(wire) != server.ClientKeySHA256 {
+	return matchesHybridKey(wire, server.ClientKeySHA256, server.ClientSignature)
+}
+
+func matchesHybridKey(wire []byte, digest, method string) bool {
+	if len(wire) == 0 || len(wire) > 16<<10 || digestBytes(wire) != digest {
 		return false
 	}
 	key, err := ssh.ParsePublicKey(wire)
 	return err == nil && bytes.Equal(key.Marshal(), wire) && safeSSHAccessRSA(key) &&
-		slices.Contains(sshAccessSignatureAlgorithms(key.Type()), server.ClientSignature)
+		slices.Contains(sshAccessSignatureAlgorithms(key.Type()), method)
+}
+
+func hybridControllerLists(offer []string) HybridKEXLists {
+	installed := ssh.Config{KeyExchanges: ssh.SupportedAlgorithms().KeyExchanges}
+	installed.SetDefaults()
+	config := sshAccessTransportConfig(ssh.SupportedAlgorithms())
+	config.SetDefaults()
+	return HybridKEXLists{Installed: installed.KeyExchanges, Effective: config.KeyExchanges, Offered: offer}
 }
 
 func assessHybridController(mode HybridMode, route []HybridTransport, hops map[string]HybridControllerHop,
@@ -71,11 +83,6 @@ func assessHybridController(mode HybridMode, route []HybridTransport, hops map[s
 	if mode > HybridRequireKEX || len(route) == 0 || len(route) > MaxAccessContexts || len(hops) != len(route) {
 		return nil, ErrHybridEvidence
 	}
-	// Resolve library aliases in both the supported and configured lists.
-	installed := ssh.Config{KeyExchanges: ssh.SupportedAlgorithms().KeyExchanges}
-	installed.SetDefaults()
-	config := sshAccessTransportConfig(ssh.SupportedAlgorithms())
-	config.SetDefaults()
 	evidence := make([]HybridHopEvidence, len(route))
 	dumps := make(map[string][]byte, len(route))
 	seen := make(map[string]bool, len(route))
@@ -110,7 +117,7 @@ func assessHybridController(mode HybridMode, route []HybridTransport, hops map[s
 		}
 		evidence[i] = HybridHopEvidence{
 			Transport: transport,
-			Client:    HybridKEXLists{Installed: installed.KeyExchanges, Effective: config.KeyExchanges, Offered: h.ClientOffer},
+			Client:    hybridControllerLists(h.ClientOffer),
 			Server:    h.Server,
 			Fresh: &HybridNegotiation{
 				KEX: negotiated.KeyExchange, ServerSignature: negotiated.HostKey, ClientSignature: verified,

@@ -135,7 +135,7 @@ func TestFirstInstallBlocksNewServiceAlias(t *testing.T) {
 			if err := root.MkdirAll(filepath.Dir(alias), 0700); err != nil {
 				t.Fatal(err)
 			}
-			f.engine.pristine = func(string) error { return checkAgentUnits(dir, os.Geteuid()) }
+			f.engine.pristine = func(context.Context, string) error { return checkAgentUnits(dir, os.Geteuid()) }
 			if text, err := f.attempt(t.Context(), ""); err != nil || !strings.Contains(text, f.token) {
 				t.Fatal("clean preview refused", err)
 			}
@@ -168,7 +168,7 @@ func TestFirstInstallPostAuthorizationAliasPreservesRecovery(t *testing.T) {
 			if err := root.MkdirAll(filepath.Dir(alias), 0700); err != nil {
 				t.Fatal(err)
 			}
-			f.engine.pristine = func(string) error { return checkAgentUnits(dir, os.Geteuid()) }
+			f.engine.pristine = func(context.Context, string) error { return checkAgentUnits(dir, os.Geteuid()) }
 			run := f.engine.run
 			f.engine.run = func(ctx context.Context, plan review, file *os.File, check bool, confirm func() error) error {
 				if check {
@@ -184,8 +184,9 @@ func TestFirstInstallPostAuthorizationAliasPreservesRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = intent.file.Close() }()
+				probe := managerFixture(t, func() string { return managerReady })
 				ready := func() bool {
-					return dispatchInputsCurrent(dir, os.Geteuid(), stage, intent, f.request, f.engine.stage)
+					return dispatchInputsCurrent(ctx, probe, dir, os.Geteuid(), stage, intent, f.request, f.engine.stage)
 				}
 				if !ready() || confirm() != nil {
 					t.Fatal("clean authorization refused")
@@ -262,7 +263,7 @@ func TestFirstInstallPreservesServiceDependencies(t *testing.T) {
 			if err := root.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
 			}
-			f.engine.pristine = func(string) error { return checkAgentUnits(dir, os.Geteuid()) }
+			f.engine.pristine = func(context.Context, string) error { return checkAgentUnits(dir, os.Geteuid()) }
 			if text, err := f.attempt(t.Context(), ""); err != nil || !strings.Contains(text, f.token) {
 				t.Fatal("clean preview refused", err)
 			}

@@ -115,6 +115,18 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 				return firewalldZoneBinding{}, fmt.Errorf("duplicate source binding in the selected firewalld zone")
 			}
 		}
+		// A repeated selected source may be moving between zones.
+		// Ignore repetitions confined to unrelated zones.
+		for other, bindings := range sourceZones {
+			if other == zone || len(sources) == 0 {
+				continue
+			}
+			for _, token := range bindings {
+				if _, found := slices.BinarySearch(sources, token); found {
+					return firewalldZoneBinding{}, fmt.Errorf("selected firewalld source binding spans multiple active zones")
+				}
+			}
+		}
 		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources}, nil
 	}
 	if len(selectedInterfaces) > 0 {

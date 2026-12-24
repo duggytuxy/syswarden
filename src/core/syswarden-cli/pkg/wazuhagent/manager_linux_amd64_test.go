@@ -1,0 +1,195 @@
+//go:build linux && amd64
+
+package wazuhagent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const managerReady = "basic.target loaded active active Basic System\n"
+
+func managerFixture(t *testing.T, inventory func() string) hostProbe {
+	t.Helper()
+	return hostProbe{
+		lstat: func(path string, st *unix.Stat_t) error {
+			st.Mode = unix.S_IFDIR | 0755
+			if path == "/usr/bin/systemctl" {
+				st.Mode, st.Size = unix.S_IFREG|0755, 1
+			}
+			return nil
+		},
+		run: func(cmd *exec.Cmd) error {
+			args := []string{"/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password",
+				"--all", "--plain", "--full", "--no-legend", "list-units", "basic.target", "wazuh-agent.service"}
+			env := []string{"HOME=/nonexistent", "XDG_CONFIG_HOME=/nonexistent", "LC_ALL=C", "LANG=C", "PATH=/usr/bin"}
+			if !slices.Equal(cmd.Args, args) || !slices.Equal(cmd.Env, env) || cmd.Path != args[0] || cmd.Dir != "/" ||
+				cmd.Stdin != nil || len(cmd.ExtraFiles) != 0 || cmd.Cancel == nil || cmd.WaitDelay != time.Second {
+				t.Fatal("unexpected service manager query")
+			}
+			_, _ = io.WriteString(cmd.Stdout, inventory())
+			return nil
+		},
+	}
+}
+
+func TestAgentManagerRequiresPositiveControl(t *testing.T) {
+	for _, raw := range []string{
+		"", "\n", "basic.target loaded active\n", "other.target loaded active active\n",
+		"basic.target loaded inactive dead\n", "basic.target not-found active active\n",
+		strings.TrimSuffix(managerReady, "\n"), managerReady + managerReady, managerReady + "\n",
+		"basic.target loaded active active\x00\n", "basic.target loaded active active\r\n",
+		"basic.target loaded active active " + strings.Repeat("x", 512) + "\n",
+		"basic.target loaded active active wazuh-agent.service loaded inactive dead\n",
+		"wazuh-agent.service loaded active running\n" + managerReady,
+		managerReady + "wazuh-agent.service loaded inactive dead\n",
+		managerReady + "wazuh-agent.service masked failed failed\n",
+	} {
+		p := managerFixture(t, func() string { return raw })
+		if !errors.Is(p.checkAgentManager(t.Context()), errAgentServiceState) {
+			t.Fatal("missing or ambiguous absence accepted")
+		}
+	}
+	p := managerFixture(t, func() string { return "  " + managerReady })
+	if err := p.checkAgentManager(t.Context()); err != nil {
+		t.Fatal("clean loaded inventory refused", err)
+	}
+	t.Run("unsupported query", func(t *testing.T) {
+		probe := managerFixture(t, func() string {
+			t.Fatal("unsupported query reached the manager")
+			return ""
+		})
+		if raw, ok := probe.unitQuery(t.Context(), "status"); ok || raw != "" {
+			t.Fatal("unsupported query accepted")
+		}
+	})
+	for _, cause := range []string{"failed", "cancelled", "diagnostic", "untrusted directory", "untrusted tool"} {
+		t.Run(cause, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			q := p
+			q.lstat = func(path string, st *unix.Stat_t) error {
+				err := p.lstat(path, st)
+				if cause == "untrusted directory" && path == "/usr/bin" {
+					st.Mode |= 0020
+				}
+				if cause == "untrusted tool" && path == "/usr/bin/systemctl" {
+					st.Uid = 1
+				}
+				return err
+			}
+			q.run = func(cmd *exec.Cmd) error {
+				switch cause {
+				case "failed":
+					return errors.New("private reason")
+				case "cancelled":
+					cancel()
+				case "diagnostic":
+					_, _ = io.WriteString(cmd.Stderr, "private reason")
+				default:
+					t.Fatal("untrusted tool ran")
+				}
+				return p.run(cmd)
+			}
+			if q.checkAgentManager(ctx) != errAgentServiceState {
+				t.Fatal("uncertain manager output was accepted or disclosed")
+			}
+		})
+	}
+}
+
+func TestAgentGuardSeparatesQueryDescriptors(t *testing.T) {
+	archive, err := os.CreateTemp(t.TempDir(), "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = archive.Close() }()
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(pair[0]); _ = unix.Close(pair[1]) }()
+	descriptors := []uintptr{archive.Fd(), uintptr(pair[0])}
+	for _, fd := range descriptors {
+		if _, err := unix.FcntlInt(fd, unix.F_SETFD, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !isolateGuardInputs(descriptors[0], descriptors[1]) {
+		t.Fatal("guard inputs were not secured")
+	}
+	for _, fd := range descriptors {
+		if flags, err := unix.FcntlInt(fd, unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+			t.Fatal("manager query could inherit a guard descriptor")
+		}
+	}
+	if isolateGuardInputs(descriptors[0], ^uintptr(0)) {
+		t.Fatal("missing control channel accepted")
+	}
+}
+
+func TestFirstInstallRefusesLoadedAgentAndRetainsLateIntent(t *testing.T) {
+	for _, family := range []string{"deb", "rpm"} {
+		t.Run(family, func(t *testing.T) {
+			f := newFirstInstall(t, family)
+			const loaded = managerReady + "wazuh-agent.service loaded inactive dead private\n"
+			state := loaded
+			probe := managerFixture(t, func() string { return state })
+			f.engine.pristine = func(ctx context.Context, _ string) error { return probe.checkAgentManager(ctx) }
+			if text, err := f.attempt(t.Context(), ""); err != errAgentServiceState || text != "" || len(f.calls) != 0 {
+				t.Fatal("loaded unit accepted or disclosed")
+			}
+			state = managerReady
+			if text, err := f.attempt(t.Context(), ""); err != nil || !strings.Contains(text, f.token) {
+				t.Fatal("clean preview refused", err)
+			}
+			run := f.engine.run
+			f.engine.run = func(ctx context.Context, plan review, file *os.File, check bool, confirm func() error) error {
+				if check {
+					return run(ctx, plan, file, check, confirm)
+				}
+				stage, err := f.engine.stage()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = stage.Close() }()
+				intent, err := openRecord(stage, intentName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = intent.file.Close() }()
+				dir := t.TempDir()
+				ready := func() bool {
+					return dispatchInputsCurrent(ctx, probe, dir, os.Geteuid(), stage, intent, f.request, f.engine.stage)
+				}
+				if !ready() || confirm() != nil {
+					t.Fatal("clean handoff refused")
+				}
+				state = loaded
+				if ready() || !dispatchStageCurrent(stage, intent, f.request, f.engine.stage) {
+					t.Fatal("manager conflict was not isolated from stage verification")
+				}
+				return errGuard
+			}
+			if text, err := f.attempt(t.Context(), f.token); !errors.Is(err, errPending) || !errors.Is(err, errGuard) ||
+				strings.Contains(text, "private") {
+				t.Fatal("late manager conflict lost or disclosed pending recovery")
+			}
+			f.assertFiles(intentName)
+			state = managerReady
+			if _, err := f.attempt(t.Context(), f.token); !errors.Is(err, errPending) || !slices.Equal(f.calls, []string{"check"}) {
+				t.Fatal("pending request was replayed")
+			}
+			f.assertFiles(intentName)
+		})
+	}
+}

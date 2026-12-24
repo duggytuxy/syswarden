@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 type triageMode uint8
@@ -15,6 +16,7 @@ const (
 	showSeverityGaps
 	showFilterExplanation
 	showReceiptContext
+	showReceiptAges
 )
 
 func triageSummaryLayer(layer string) string {
@@ -66,6 +68,9 @@ func (p *triagePage) filterExplanation(lines []string, layers []string) []string
 // Only the explicit explanation includes hidden events by layer. Source
 // coverage and collector gaps always refer to the full grant.
 func (p *triagePage) summaryLines(lines []string) []string {
+	if p.mode == showReceiptAges {
+		return p.ageLines(lines)
+	}
 	layers := triageLayers
 	layers[len(layers)-1] = "Uncertain"
 	if p.mode == showFilterExplanation {
@@ -180,4 +185,41 @@ func (p *triagePage) openSummaryLayer() {
 			return
 		}
 	}
+}
+
+// Use the historical assessment second even if display is delayed. Keep
+// stale receipts in the same band as the other matching observations.
+func (p *triagePage) ageLines(lines []string) []string {
+	var rows [5]struct{ total, stale int }
+	for _, g := range p.visible {
+		for i, at := range g.received {
+			seconds := p.frame.At - at.Unix()
+			band := 0
+			for _, limit := range triageWindows[1:] {
+				if seconds < int64(limit/time.Second) {
+					break
+				}
+				band++
+			}
+			rows[band].total++
+			if g.events[i].Receipt == "stale" {
+				rows[band].stale++
+			}
+		}
+	}
+	lines = append(lines, "Receipt age at snapshot | Stale is included in each total")
+	const format = "%-18s %7v %7v   %s"
+	lines = append(lines, fmt.Sprintf(format, "Age", "Rows", "Stale", "Share of matches"))
+	for i, label := range [...]string{"Under 1m", "1m to <5m", "5m to <1h", "1h to <24h", "24h or more"} {
+		row := rows[i]
+		n := 0
+		if p.matches > 0 {
+			n = (row.total*28 + p.matches/2) / p.matches
+		}
+		lines = append(lines, fmt.Sprintf(format, label, row.total, row.stale, strings.Repeat("#", n)))
+	}
+	if p.matches == 0 {
+		lines = append(lines, "No matching receipts.")
+	}
+	return lines
 }

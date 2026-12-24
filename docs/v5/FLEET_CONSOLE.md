@@ -303,3 +303,17 @@ severity columns. An empty selection shows zeroes without bars. Source
 coverage and collector gaps always describe the whole authorized page.
 Small counts or repeated queries can reveal activity. Authorize each
 population separately and keep the output private.
+
+## Read the receipt age chart
+
+For an authorized summary, enable `ReadAges` only if the role and
+selection allow [time-based disclosure](FLEET_ALERT_SUMMARY.md#authorize-a-receipt-age-breakdown).
+The ordinary summary omits this chart. The ring uses exact integer
+counts across five disjoint age bands. Its center shows the number of
+matching receipts. Compare the adjacent counts without relying on color.
+Stale receipts are part of each band and never form an additional slice.
+
+An empty population shows an explanation without a chart. The original
+snapshot time and collector gaps stay visible. A new filter or revoked
+age permission requires a fresh read. This distribution describes the
+authorized page. It does not measure a fleet-wide rate or live protection.

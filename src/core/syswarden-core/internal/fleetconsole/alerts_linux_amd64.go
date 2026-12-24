@@ -16,7 +16,7 @@ import (
 // Filtered requires a specific, nonempty query. Reject a query without
 // this flag too, so a partially populated grant cannot expand access.
 type AlertGrant struct {
-	ReadSummary                                             bool                   `json:"-"`
+	ReadSummary, ReadAges                                   bool                   `json:"-"`
 	Filtered                                                bool                   `json:"-"`
 	Query                                                   alertview.SummaryQuery `json:"-"`
 	Principal                                               Principal              `json:"-"`
@@ -72,7 +72,13 @@ type alertContext struct {
 	Repeated, WithOverlap, WithTies int
 }
 
+type ageSlice struct {
+	Label                     string
+	Count, Stale, Gap, Offset int
+}
+
 type alertPanel struct {
+	Ages                                                           []ageSlice
 	Summary                                                        []alertview.LayerSummary
 	Total                                                          int
 	Filters                                                        []string
@@ -187,8 +193,13 @@ func renderAlertPage(data []byte, current func() (AlertAccess, time.Time, error)
 
 func summaryView(page []byte, g AlertGrant, start time.Time) (panelData, int64, error) {
 	var counts alertview.CoverageSummary
+	var ages v5.ReceiptAges
 	var err error
-	if g.Filtered {
+	if g.ReadAges {
+		var result alertview.AgeSummary
+		result, err = alertview.ReadPinnedAgeSummary(page, g.Page, start, g.Filtered, g.Query)
+		counts, ages = result.CoverageSummary, result.Ages
+	} else if g.Filtered {
 		var filtered alertview.FilteredSummary
 		filtered, err = alertview.ReadPinnedFilteredSummary(page, g.Page, start, g.Query)
 		counts = filtered.CoverageSummary
@@ -203,6 +214,18 @@ func summaryView(page []byte, g AlertGrant, start time.Time) (panelData, int64, 
 	for _, row := range panel.Summary {
 		panel.Total += row.Events
 		panel.Stale += row.Stale
+	}
+	if g.ReadAges {
+		offset, stale := 0, 0
+		for i, label := range [...]string{"Under 1 min", "1 to <5 min", "5 to <60 min", "1 to <24 h", "24 h or more"} {
+			row := ages[i]
+			panel.Ages = append(panel.Ages, ageSlice{label, row.Receipts, row.Stale, panel.Total - row.Receipts, offset})
+			offset += row.Receipts
+			stale += row.Stale
+		}
+		if offset != panel.Total || stale != panel.Stale {
+			return panelData{}, 0, alertview.ErrUnavailable
+		}
 	}
 	return panelData{Group: groupName(counts.Group), Alerts: panel, MeasuredAt: time.Unix(counts.At, 0).UTC().Format(time.RFC3339)}, counts.Until, nil
 }

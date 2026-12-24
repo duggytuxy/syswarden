@@ -90,6 +90,38 @@ func TestFirewalldSelectedZoneSourceUniqueness(t *testing.T) {
 	}
 }
 
+func TestFirewalldSelectedZoneSourceCollision(t *testing.T) {
+	for _, selection := range []struct {
+		name, other string
+		api         []string
+	}{
+		{"implicit", "other\n  sources: ", nil},
+		{"explicit", "other\n  interfaces: br-test\n  sources: ", []string{"sw0"}},
+	} {
+		for _, token := range []string{"ipset:clients", "2001:db8::/64", "192.0.2.0/24"} {
+			t.Run(selection.name+"/"+token, func(t *testing.T) {
+				f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+				base := "work\n  interfaces: sw0\n  sources: " + token + "\n" + selection.other
+				t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", base+"ipset:other")
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", base+"ipset:other "+token)
+				plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, selection.api)
+				if err != nil {
+					t.Fatal("independent source prevented preflight", err)
+				}
+				if err := reconcileLinuxFirewallWrapperPlan(plan); err == nil ||
+					!strings.Contains(err.Error(), "source binding spans") || strings.Contains(err.Error(), token) {
+					t.Fatal("ambiguous source ownership passed or exposed a source token", err)
+				}
+				f.assertNoMutation(t)
+				if got := string(readRootedTestFile(t, f.receipt)); got != linuxWrapperStateVersion+"\n"+pendingTestReceipt {
+					t.Fatal("source conflict changed pending ownership")
+				}
+			})
+		}
+	}
+}
+
 func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T) {
 	// The sixth probe is the final reinspection after the nft commit and the
 	// permanent/runtime port mutations. Earlier probes cover the same race at

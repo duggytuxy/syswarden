@@ -132,3 +132,40 @@ func (t CoverageTriage) receiptWindows(visible []bool) ([]ReceiptWindow, error) 
 	}
 	return windows, nil
 }
+
+// ReceiptAges is a disjoint count of authorized receipts at the assessment
+// second. The five bands start at 0, 60, 300, 3600 and 86400 seconds.
+// Stale is a subset of Receipts and follows the original quality field.
+// Neither timestamps nor event references are part of this projection.
+type ReceiptAges [5]struct{ Receipts, Stale int }
+
+// VisibleReceiptAges includes the assessment second and excludes the
+// cutoff second of each shorter window. Authorize this disclosure
+// separately. An absent mask must never widen a grant to the entire page.
+func (t CoverageTriage) VisibleReceiptAges(visible []bool) (ReceiptAges, error) {
+	if visible == nil || len(visible) != len(t.Events) {
+		return ReceiptAges{}, ErrInvalidTriage
+	}
+	if _, err := EncodeCoverageTriage(t); err != nil {
+		return ReceiptAges{}, err
+	}
+	var out ReceiptAges
+	for i, selected := range visible {
+		if !selected {
+			continue
+		}
+		e := t.Events[i]
+		at, err := time.Parse(time.RFC3339Nano, e.ReceivedAt)
+		if err != nil {
+			return ReceiptAges{}, ErrInvalidTriage
+		}
+		age := t.At - at.Unix()
+		// Subtract Unix seconds. A time.Duration can saturate for old receipts.
+		band, _ := slices.BinarySearch([]int64{59, 299, 3599, 86399}, age)
+		out[band].Receipts++
+		if e.Receipt == Stale {
+			out[band].Stale++
+		}
+	}
+	return out, nil
+}

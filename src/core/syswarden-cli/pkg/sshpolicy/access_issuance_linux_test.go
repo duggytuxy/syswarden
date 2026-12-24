@@ -35,7 +35,14 @@ type sshIssuanceFixture struct {
 
 func accessIssuanceFixture(t *testing.T) *sshIssuanceFixture {
 	t.Helper()
-	f, plan, deps, journal, target, jump, pins, credentials, run, observe := protectedAccessFixture(t, func(f *inventoryFixture) { f.write(sshAccessAuthorityPath, "") })
+	target := newSSHProbeFixture(t, "success")
+	jump := newSSHProbeFixture(t, "bastion", target.peer.Address)
+	return accessIssuanceFixtureWithPeers(t, target, jump)
+}
+
+func accessIssuanceFixtureWithPeers(t *testing.T, target, jump *sshProbeFixture) *sshIssuanceFixture {
+	t.Helper()
+	f, plan, deps, journal, target, jump, pins, credentials, run, observe := protectedAccessFixtureWithPeers(t, target, jump, func(f *inventoryFixture) { f.write(sshAccessAuthorityPath, "") })
 	public, key := receiptController(t)
 	now := time.Now().Truncate(time.Second)
 	routes := make([]sshAccessAuthorityRoute, len(pins))

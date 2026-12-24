@@ -234,6 +234,37 @@ use synthetic records, public verification keys and inherited descriptors.
 Both processes run under the same user. Installed privilege separation,
 signing custody and independent live measurements remain unverified.
 
+## Authorize a redacted outcome export
+
+[`OfflineReview.ExportOutcome`](../../src/core/syswarden-core/response/outcome_export_linux_amd64.go)
+returns the exact bytes of one previously signed redacted capsule for a
+verified application or confirmed rollback. It signs nothing and provides
+no transport. The disclosure decision is separate from permission to read
+private evidence, perform the original action or display its history.
+
+1. Authenticate the intended recipient independently. Obtain permission
+   for all private reads and retain exclusive custody through delivery.
+   Supply the protected recipient digest separately from the grant.
+2. Resolve a current `OutcomeExportGrant` before and after replay. Require
+   the same enabled, unrevoked revision, recipient, redacted disclosure,
+   interval, evidence trust snapshot, incident checkpoint and all
+   [inspection pins](#compare-a-complete-inspection-history). The upper
+   time limit is exclusive. Reject a clock reversal or unavailable authority.
+3. Use the [current journal replay](RESPONSE_INCIDENT.md#require-current-custody-for-disclosure)
+   and complete private inspection history. The sender checks custody
+   again after the last grant lookup. Competing access, pending recovery,
+   [unresolved rollback](RESPONSE_INVESTIGATION.md#withhold-an-unresolved-outcome)
+   or a capsule containing observation commitments yields no bytes.
+4. Deliver only the returned capsule under the approved recipient binding.
+   Keep the grant, journal, inspections, explanation and audit private.
+   Discard the result if custody or authority changes before delivery.
+   The unchanged capsule format does not bind or authenticate a recipient.
+
+The [export tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
+check exact byte equality, incomplete disclosure, recipient changes and
+independent verification. Installed recipient authentication, signing
+key custody, delivery controls and durable disclosure auditing remain open.
+
 ## Diagnose a disputed write with one capsule
 
 When only the acknowledged prefix is signed, use

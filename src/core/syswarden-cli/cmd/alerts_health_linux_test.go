@@ -548,3 +548,58 @@ func TestAlertSourceStatsRespectWindows(t *testing.T) {
 		t.Fatal("loss accounting changed")
 	}
 }
+
+func TestAlertReceiptAgesStayWithinMatchingWindows(t *testing.T) {
+	now := time.Unix(1800000000, 999999999)
+	v := newAlertReview()
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	add := func(at time.Time, src string) {
+		v.receive(terminalAlert{received: at, reported: now.Add(-time.Hour), source: src, ip: "192.0.2.8", contextKey: "private"})
+	}
+	for _, s := range []int64{0, 59, 60, 299, 300, 3599, 3600, 86399, 86400} {
+		add(now.Add(-time.Duration(s)*time.Second), "KERNEL")
+	}
+	add(now, "WAF")
+	add(now.Add(time.Nanosecond), "KERNEL")
+	add(time.Time{}, "KERNEL")
+	key('f')
+	focus := v.selected
+	key('m')
+	add(now.Add(-time.Minute), "KERNEL")
+	add(now, "WAF")
+	check := func(want ...string) {
+		t.Helper()
+		v.renderHealth(newTopologyPanel(), now)
+		raw := v.health.GetText(false)
+		if !v.showAges || !v.paused || strings.Contains(raw, "private") || strings.Contains(raw, "192.0.2.8") {
+			t.Fatal("age scope")
+		}
+		for _, s := range want {
+			if !strings.Contains(strings.Join(strings.Fields(raw), " "), s) {
+				t.Fatal("missing", s, raw)
+			}
+		}
+		lines := strings.Split(raw, "\n")
+		if len(lines) > 14 {
+			t.Fatal("height")
+		}
+		for _, line := range lines {
+			if len(line) > 58 {
+				t.Fatal(line)
+			}
+		}
+	}
+	check("Under 1m 2 0", "1m to <5m 2 1", "5m to <1h 2 0", "1h to <24h 2 0", "24h or more 1 0", "Clock conflict 2 0")
+	key('g')
+	key('o')
+	key('m')
+	for range alertReviewLimit {
+		add(now, "KERNEL")
+	}
+	now = now.Add(time.Minute)
+	check("Under 1m 1 0", "1m to <5m 3 128", "Clock conflict 1 0")
+	key('m')
+	if page, _ := v.pages.GetFrontPage(); page != "feed" || v.selected != focus || !v.paused {
+		t.Fatal("selection lost")
+	}
+}

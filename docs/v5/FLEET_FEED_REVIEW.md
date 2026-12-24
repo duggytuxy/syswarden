@@ -179,6 +179,30 @@ and composition before considering a revised range. The
 [regression cases](../../src/core/syswarden-core/internal/feedreview/networks_test.go)
 use synthetic packets and exercise both ends of each range.
 
+## Limit address coverage independently of entry count
+
+Two entries can represent two hosts or an entire range plus one host.
+To bound the impact of a signed target, set `Selection.AddressLimits`
+before computing the preview. Use an inclusive maximum for each selected
+family in `IPv4` and `IPv6`. Each maximum is a positive decimal string
+without a sign, spaces or leading zeros. It must fit the family address
+space and cover any configured minimum entry count. Leave unselected
+families empty. With both empty, the original preview bytes stay unchanged
+and the view reports `AddressLimits` as `not_checked`.
+
+The [reader](../../src/core/syswarden-core/internal/feedreview/networks.go)
+counts every address in each disjoint prefix, including network and
+broadcast addresses. One IPv6 /64 plus a separate host requires a limit
+of at least `18446744073709551617`. Limits apply to the complete target
+for direct and catch-up reviews. A pass reports `within_limits`. Exceeding
+either maximum withholds the view and preserves the consumer checkpoint.
+Changing or removing a maximum requires new approval.
+
+The [coverage tests](../../src/core/syswarden-core/internal/feedreview/networks_test.go)
+hold both entry counts fixed while checking the exact bounds. A coverage
+limit cannot detect a change of addresses of equal size. Review local
+exclusions and the intended source separately before any activation.
+
 ## Review a disconnected consumer
 
 For #233 and #455, the [catch-up reader](../../src/core/syswarden-core/internal/feedreview/catchup.go)

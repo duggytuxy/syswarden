@@ -172,3 +172,24 @@ freshness. These checks do not constitute release IVV.
 | #234 | Group expansion, stable selection, three terminal sizes and cached navigation | Installed integration, accessibility review and sustained workload |
 | #255 | Standalone and terminal parity, distinct counts, stale receipts and L4/L7 filter | Live ingestion, broader filters, outcomes, taxonomy and eight-hour soak |
 | #315 | Selected membership, field grants and a redacted historical fleet page | Service, browser views, roles, authorization lifecycle and capacity review |
+
+## Inspect receipt ages
+
+Press `m` in the historical view. The distribution uses the assessment
+time printed in the header and stays fixed between page replacements.
+Press `w` to narrow the window, `r` for stale receipts and `x` to reset
+the filters. Press `m` again or Esc to return to the same selection if
+still visible. The numeric columns are exact. The bars round to the
+nearest character and may hide a small nonzero count.
+
+With the [standalone reader](#run-the-standalone-reader) and a private
+v2 page, request a breakdown of matching L4 and L7 receipts.
+
+```sh
+"$build_dir/syswarden-triage" --trusted-fd=3 --coverage --receipt-ages \
+  --window=5m --l4-l7 3<grant.json <page.json
+```
+
+Omit `--coverage` for a v1 page and its v1 grant. Use a single output
+mode. The standalone reader requires access to the full input page,
+even when it emits only totals. Keep the output private.

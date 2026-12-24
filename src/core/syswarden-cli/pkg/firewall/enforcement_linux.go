@@ -130,17 +130,23 @@ func readEnforcement(ctx context.Context, runner nftCommandRunner, args ...strin
 	return data, nil
 }
 
-type enforcementInventory struct {
-	version string
-	tables  map[nftTableTarget]map[string]any
+// A generation identifies the kernel state, not the userspace reader.
+// Check the complete reported reader identity across all JSON calls.
+type enforcementReader struct {
+	version, release string
 }
 
-func enforcementEntries(raw []byte) (string, []any, error) {
+type enforcementInventory struct {
+	reader enforcementReader
+	tables map[nftTableTarget]map[string]any
+}
+
+func enforcementEntries(raw []byte) (enforcementReader, []any, error) {
 	// This decoder also rejects duplicate keys, trailing input and excessive nesting.
 	doc, err := decodeLegacyFail2banNFTJSON(raw)
 	entries, ok := doc["nftables"].([]any)
 	if err != nil || !ok || len(entries) < 1 || len(entries) > 4096 {
-		return "", nil, errEnforcementUnavailable
+		return enforcementReader{}, nil, errEnforcementUnavailable
 	}
 	first, _ := entries[0].(map[string]any)
 	meta, _ := first["metainfo"].(map[string]any)
@@ -148,9 +154,9 @@ func enforcementEntries(raw []byte) (string, []any, error) {
 	release, _ := meta["release_name"].(string)
 	if len(first) != 1 || len(meta) != 3 || version == "" || len(version) > 256 || release == "" ||
 		len(release) > 256 || meta["json_schema_version"] != json.Number("1") {
-		return "", nil, errEnforcementUnavailable
+		return enforcementReader{}, nil, errEnforcementUnavailable
 	}
-	return version, entries[1:], nil
+	return enforcementReader{version, release}, entries[1:], nil
 }
 
 func readEnforcementInventory(ctx context.Context, runner nftCommandRunner) (enforcementInventory, error) {
@@ -159,11 +165,11 @@ func readEnforcementInventory(ctx context.Context, runner nftCommandRunner) (enf
 	if err != nil {
 		return result, err
 	}
-	version, entries, err := enforcementEntries(raw)
+	reader, entries, err := enforcementEntries(raw)
 	if err != nil {
 		return result, err
 	}
-	result.version = version
+	result.reader = reader
 	result.tables = make(map[nftTableTarget]map[string]any)
 	type tableIdentity struct {
 		family string
@@ -209,7 +215,7 @@ func (inventory enforcementInventory) layer(ctx context.Context, runner nftComma
 	if err != nil {
 		return enforcementLayer{}, err
 	}
-	if inventory.version == "1.0.9" {
+	if inventory.reader.version == "1.0.9" {
 		raw, err = bindNFT109Table(raw, target, func() ([]byte, error) {
 			return readEnforcement(ctx, runner, "-ta", "list", "table", target.family, target.name)
 		})
@@ -217,8 +223,8 @@ func (inventory enforcementInventory) layer(ctx context.Context, runner nftComma
 			return enforcementLayer{}, errEnforcementUnavailable
 		}
 	}
-	version, entries, err := enforcementEntries(raw)
-	if err != nil || version != inventory.version || len(entries) == 0 {
+	reader, entries, err := enforcementEntries(raw)
+	if err != nil || reader != inventory.reader || len(entries) == 0 {
 		return enforcementLayer{}, errEnforcementUnavailable
 	}
 	wrapper, _ := entries[0].(map[string]any)

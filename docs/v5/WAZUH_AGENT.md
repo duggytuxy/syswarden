@@ -95,7 +95,7 @@ another unit's `.wants`, `.requires` or `.upholds` directory. It also checks
 the unit itself, its dependency directories and both drop-in directories,
 `wazuh-agent.service.d` and `wazuh-.service.d`.
 The installer repeats this inspection during review and under the native
-package lock. It does not follow dependency links, load units or edit policy.
+package lock. The filesystem check does not follow dependency links or edit policy.
 
 Differently named links also require inspection. A unit alias or a direct
 dependency link whose destination ends in the agent unit name can become
@@ -111,11 +111,26 @@ inventory, more than 8,192 entries in one directory or more than 32,768
 entries across unit roots and direct dependency directories stops review.
 Preserve any existing entries and investigate independently. Do not remove
 administrator policy to make the check pass. Review indirect aliases, dependencies
-inside unit files, global `service.d` settings, custom search paths and
-loaded service state separately.
+inside unit files, global `service.d` settings and custom search paths separately.
 These filesystem observations cannot rule out concurrent privileged changes.
 The [component tests](../../src/core/syswarden-cli/pkg/wazuhagent/service_policy_linux_amd64_test.go)
 use temporary trees and simulated DEB and RPM actions.
+
+An agent unit can remain in systemd's memory after its file disappears.
+First installation therefore requires a responsive system manager. The
+[manager check](../../src/core/syswarden-cli/pkg/wazuhagent/service_linux_amd64.go)
+lists `basic.target` and `wazuh-agent.service` with inactive units included.
+It requires one loaded, active `basic.target` and no agent row. Even a failed
+or inactive agent blocks the attempt. A missing control, diagnostic, timeout,
+untrusted tool or ambiguous inventory also stops review. Keep existing
+services intact and investigate their ownership. Do not unload an agent to
+pass this check. Containers without a suitable system manager cannot use
+this first-install path.
+
+The guard excludes its sealed archive and private reply channel from
+external inventory commands. It repeats the manager check under the package
+lock after authorization. A late refusal leaves a pending request and
+grants no retry. The check cannot exclude manager changes between samples.
 
 ```sh
 sudo syswarden config validate
@@ -168,7 +183,7 @@ that a remote identity directory has no conflicting account.
 For a matching registered agent, the command also queries
 `wazuh-agent.service` once with a read-only `systemctl show`. On a first
 installation this happens after recording the package result. An absent
-agent preview does not query systemd. The final package, policy and
+agent preview uses only the mandatory loaded-unit inventory above. The final package, policy and
 record checks must still succeed before the command displays the observation.
 
 The [service check](../../src/core/syswarden-cli/pkg/wazuhagent/service_linux_amd64.go)
@@ -247,21 +262,23 @@ or replay the approved request to reconstruct a missing file.
 
 ## Remaining acceptance
 
-Offline container trials on Debian 13 and AlmaLinux 10.2 exercised the real
+Earlier offline container trials on Debian 13 and AlmaLinux 10.2 exercised the real
 vendor packages, refused changed input and replay, and stopped after a
 forced interruption following durable intent. Native lock contention blocked
 a competing install. These observations cover neither a booted VM nor a
-live manager. No row below grants release IVV acceptance.
+live manager. They predate the loaded-unit check. The new
+[manager tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
+simulate systemd and the package actions. No row below grants release IVV acceptance.
 
 | Issue | Contribution | Remaining work |
 | --- | --- | --- |
 | #222 | Record the opt-in deployment path and limits. | Complete milestone and LTS acceptance. |
-| #223 | Separate local package authority from manager trust. | Verify service and network behavior on booted hosts. |
+| #223 | Require positive manager evidence and preserve existing loaded units. | Verify service and network behavior on booted hosts. |
 | #224 | Bind a versioned request to an independently observed result. | Exercise record compatibility across released versions. |
 | #230 | Check explicit approval, expiry and interrupted requests. | Demonstrate a verified restore and independent rollback. |
 | #232 | Verify the vendor signatures and archive inventory offline. | Bind final evidence to the signed release chain. |
 | #235 | Preserve earlier integration choices without granting installation. | Rehearse upgrades and recovery with existing agents. |
 | #236 | Exercise the exact candidate against DEB and RPM packages. | Complete native IVV and protected release acceptance. |
 | #267 | Distinguish vendor package staging from SYSwarden delivery. | Align public guidance with verified published assets. |
-| #337 | Refuse linked paths and changed configuration directories, ambiguous state and lock contention. | Extend unprivileged tampering and restart trials. |
+| #337 | Exclude archive and private channel descriptors from guard queries and refuse untrusted system tools. | Extend unprivileged tampering and restart trials. |
 | #541 | Add explicit TOML selection, preview and first install. | Verify enrollment, connectivity, both inputs and separate uninstall, remove and purge after reload and reboot. |

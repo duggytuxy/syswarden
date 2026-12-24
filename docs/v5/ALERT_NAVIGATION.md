@@ -74,7 +74,8 @@ not establish chronological order across sources or a durable event ID.
 | `h` | Pause the feed and open Health from the feed or details. Press again to go back. |
 | `g` | Pause and inspect matching rows and gaps by source. Press again to go back. |
 | `o` | Pause and count matching rows by source in the retained and pending windows. |
-| Escape | Return from Health, Gaps, Stats or help to the previous view, or from details to the selected row. |
+| `m` | Compare receipt ages of retained and pending matches at each draw. |
+| Escape | Return from Health, Gaps, Stats, Ages or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
@@ -82,6 +83,20 @@ not establish chronological order across sources or a durable event ID.
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Compare receipt ages while paused
+
+Press `m` from the feed, details or another health view. Retained matches
+and pending arrivals have separate columns. The display stays paused
+while the receipt ages update. Check Gaps (`g`) for missed or evicted
+rows. The tables cannot reconstruct those records. Press Esc to return
+to the paused selection and `p` to follow arrivals again.
+
+The five bands use the same [UTC boundaries](FLEET_COVERAGE.md#count-receipt-ages-on-a-verified-page)
+as fleet triage. The reference here is the current draw. The historical
+fleet reader uses its fixed snapshot. An invalid or future receipt time
+appears under Clock conflict. A source-reported timestamp cannot replace
+the local receipt clock.
 
 ## Compare matching rows by source
 

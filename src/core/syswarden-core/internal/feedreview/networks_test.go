@@ -57,11 +57,92 @@ func TestFeedNetworkBudget(t *testing.T) {
 	c := newReview(t)
 	// Combined count crosses the packet budget even though neither part does.
 	c.packet.Parts[0] = []byte("8.8.8.0/25\n8.8.8.128/25\n11.1.1.1\n")
-	if c.grant.Selection.EntryLimits.validFeedNetworks(c.manifest.Parts, c.packet.Parts, 4, nil) {
+	if c.grant.Selection.validFeedNetworks(c.manifest.Parts, c.packet.Parts, 4, nil) {
 		t.Fatal("excessive network count accepted")
 	}
-	if !c.grant.Selection.EntryLimits.validFeedNetworks(c.manifest.Parts, c.packet.Parts, 5, nil) {
+	if !c.grant.Selection.validFeedNetworks(c.manifest.Parts, c.packet.Parts, 5, nil) {
 		t.Fatal("disjoint adjacent prefixes or numeric address order rejected")
+	}
+}
+
+func TestFeedConsumerAddressLimits(t *testing.T) {
+	// Each signed part has exactly two entries. One IPv4 /24 and a
+	// host cover 257 addresses. The IPv6 /64 plus a host cover 2^64+1.
+	const exact6 = "18446744073709551617"
+	for _, tc := range []struct {
+		v4, v6 string
+		pass   bool
+	}{
+		{"257", exact6, true}, {"258", "18446744073709551618", true},
+		{"256", exact6, false}, {"257", "18446744073709551616", false},
+		{"257", "18446744073709551615", false},
+	} {
+		c := newReview(t)
+		s := &c.grant.Selection
+		s.EntryLimits = FeedEntryLimits{FeedEntryRange{2, 2}, FeedEntryRange{2, 2}}
+		c.approve(t)
+		original, err := c.read()
+		if err != nil || original.EntryLimits != "within_limits" || original.AddressLimits != "not_checked" {
+			t.Fatal("entry bounds claimed address coverage", err)
+		}
+		if data, err := json.Marshal(s); err != nil || bytes.Contains(data, []byte(`"AddressLimits"`)) {
+			t.Fatal("disabled address limits changed the original preview")
+		}
+		s.AddressLimits = FeedAddressLimits{tc.v4, tc.v6}
+		reject(t, c)
+		c.approve(t)
+		before := *s
+		check := func(v View, err error) {
+			t.Helper()
+			if *s != before {
+				t.Fatal("address checks changed consumer authority")
+			}
+			if !tc.pass {
+				if !errors.Is(err, ErrUnavailable) || v != (View{}) {
+					t.Fatal("excessive address coverage accepted", tc)
+				}
+				return
+			}
+			if err != nil || v.AddressLimits != "within_limits" || v.EntryLimits != "within_limits" ||
+				v.PreviewSHA256 == original.PreviewSHA256 || v.Applied != "unknown" || v.Enforced != "unknown" {
+				t.Fatal("invalid address coverage result", tc, err)
+			}
+		}
+		check(c.read())
+		history := missedPublications(t, c, 2)
+		check(c.catchUp(history))
+		s.AddressLimits = FeedAddressLimits{}
+		if v, err := c.catchUp(history); !errors.Is(err, ErrUnavailable) || v != (View{}) {
+			t.Fatal("approval survived removal of address limits")
+		}
+	}
+}
+
+func TestFeedAddressLimitsRequireCanonicalSelection(t *testing.T) {
+	c := newReview(t)
+	s := &c.grant.Selection
+	s.EntryLimits = FeedEntryLimits{FeedEntryRange{2, 2}, FeedEntryRange{2, 2}}
+	for _, limits := range []FeedAddressLimits{
+		{"", "2"}, {"2", ""}, {"2", "0"}, {"1", "2"}, {"2", "-2"},
+		{"02", "2"}, {"2", "+2"}, {"2", " 2"}, {"2", "2.0"}, {"4294967297", "2"},
+		{"2", "340282366920938463463374607431768211457"},
+	} {
+		s.AddressLimits = limits
+		if preview, err := PreviewSHA256(*s, c.packet.Manifest); preview != "" || !errors.Is(err, ErrUnavailable) {
+			t.Fatal("invalid address limit received a preview", limits)
+		}
+	}
+	s.IPv4, s.EntryLimits = false, FeedEntryLimits{}
+	c.manifest.Parts, c.packet.Parts = c.manifest.Parts[1:], c.packet.Parts[1:]
+	c.publish(t)
+	s.AddressLimits = FeedAddressLimits{"257", "18446744073709551617"}
+	if preview, err := PreviewSHA256(*s, c.packet.Manifest); preview != "" || !errors.Is(err, ErrUnavailable) {
+		t.Fatal("unselected family received an address limit")
+	}
+	s.AddressLimits.IPv4 = ""
+	c.approve(t)
+	if got, err := c.read(); err != nil || got.AddressLimits != "within_limits" || got.EntryLimits != "not_checked" {
+		t.Fatal("single-family coverage required an entry policy", err)
 	}
 }
 

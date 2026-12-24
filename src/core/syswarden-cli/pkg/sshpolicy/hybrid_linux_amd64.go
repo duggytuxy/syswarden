@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -162,6 +163,10 @@ func AssessHybridSSHWithServerConfig(mode HybridMode, route []HybridTransport, e
 }
 
 func matchesHybridServerConfig(output []byte, effective []string) bool {
+	return matchesHybridEndpointConfig(output, effective, netip.AddrPort{})
+}
+
+func matchesHybridEndpointConfig(output []byte, effective []string, endpoint netip.AddrPort) bool {
 	if !bytes.HasSuffix(output, []byte("\n")) ||
 		(!bytes.HasPrefix(output, []byte("port ")) && !bytes.HasPrefix(output, []byte("Port "))) {
 		return false
@@ -176,12 +181,37 @@ func matchesHybridServerConfig(output []byte, effective []string) bool {
 	default:
 		return false
 	}
-	for _, port := range values["port"] {
-		if _, err := canonicalSSHPort(port); err != nil {
+	family := values["addressfamily"][0]
+	if endpoint.IsValid() && ((family == "inet" && !endpoint.Addr().Is4()) || (family == "inet6" && !endpoint.Addr().Is6())) {
+		return false
+	}
+	matches := 0
+	if endpoint.IsValid() && len(values["listenaddress"]) != 0 {
+		// Explicit listeners can override Port. Require one matching address
+		// or a wildcard of the same family. Never infer dual-stack access.
+		listeners, err := sshExpectedEndpoints(values)
+		if err != nil || endpoint.Addr().IsLinkLocalUnicast() {
 			return false
 		}
+		for _, listener := range listeners {
+			wildcard := listener.Addr().IsUnspecified() && listener.Addr().Is4() == endpoint.Addr().Is4()
+			if listener.Port() == endpoint.Port() && (listener.Addr() == endpoint.Addr() || wildcard) {
+				matches++
+			}
+		}
+		return matches == 1
 	}
-	return true
+	// Older evidence can omit all listener rows.
+	for _, port := range values["port"] {
+		value, err := canonicalSSHPort(port)
+		if err != nil {
+			return false
+		}
+		if value == endpoint.Port() {
+			matches++
+		}
+	}
+	return !endpoint.IsValid() || matches == 1
 }
 
 func assessHybridHop(hop HybridHopEvidence) (HybridHopReview, error) {

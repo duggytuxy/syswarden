@@ -144,6 +144,9 @@ func OpenLocalCustody(directory *os.File, enrollment CustodyEnrollment, authoriz
 }
 
 func (b *LocalCustody) Acquire() (RestartLease, error) {
+	if b == nil {
+		return nil, ErrClosed
+	}
 	b.mu.Lock()
 	if b.directory == nil {
 		b.mu.Unlock()

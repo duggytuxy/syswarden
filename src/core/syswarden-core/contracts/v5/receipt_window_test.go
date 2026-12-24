@@ -154,3 +154,45 @@ func TestReceiptWindowDistinctInstants(t *testing.T) {
 		}
 	}
 }
+
+func TestVisibleReceiptAgesPartition(t *testing.T) {
+	f := coverageTriageExample()
+	f.At, f.Until = 2000000000, 2000000010
+	e := f.Events[0]
+	f.Events = []TriageEvent{}
+	if got, err := f.VisibleReceiptAges([]bool{}); err != nil || got != (ReceiptAges{}) {
+		t.Fatal("empty selection", err)
+	}
+	mask := []bool{}
+	for i, sec := range []int64{0, 59, 60, 299, 300, 3599, 3600, 86399, 86400, f.At} {
+		e.EventRef = fmt.Sprintf("%064x", i+1)
+		e.ReceivedAt = time.Unix(f.At-sec, 999999999).UTC().Format(time.RFC3339Nano)
+		e.Receipt = Present
+		if i%2 == 1 {
+			e.Receipt = Stale
+		}
+		f.Events = append(f.Events, e)
+		mask = append(mask, true)
+	}
+	check := func(want ReceiptAges) {
+		t.Helper()
+		got, err := f.VisibleReceiptAges(mask)
+		if err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+	check(ReceiptAges{{2, 1}, {2, 1}, {2, 1}, {2, 1}, {2, 1}})
+	mask[0], mask[2], mask[5], mask[8], mask[9] = false, false, false, false, false
+	check(ReceiptAges{{1, 1}, {1, 1}, {1, 0}, {2, 1}, {0, 0}})
+	clear(mask)
+	check(ReceiptAges{})
+	for _, bad := range [][]bool{nil, mask[1:], append(mask, false)} {
+		if got, err := f.VisibleReceiptAges(bad); err != ErrInvalidTriage || got != (ReceiptAges{}) {
+			t.Fatal("bad mask")
+		}
+	}
+	f.Events[2].ReceivedAt = time.Unix(f.At+1, 0).UTC().Format(time.RFC3339Nano)
+	if got, err := f.VisibleReceiptAges(mask); err != ErrInvalidTriage || got != (ReceiptAges{}) {
+		t.Fatal("hidden invalid event accepted")
+	}
+}

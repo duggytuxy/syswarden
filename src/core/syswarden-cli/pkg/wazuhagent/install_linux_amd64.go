@@ -119,7 +119,7 @@ type installer struct {
 	guard    func(context.Context) error
 	stage    func() (*os.File, error)
 	copy     func(*os.File, artifact, uint32) (*os.File, error)
-	pristine func(string) error
+	pristine func(context.Context, string) error
 	run      func(context.Context, review, *os.File, bool, func() error) error
 	now      func() time.Time
 }
@@ -178,7 +178,7 @@ func (i installer) recheckHost(ctx context.Context, before Host, dir *os.File) e
 		return errStale
 	}
 	if before.Version == "" {
-		if err := i.pristine(live.Family); err != nil {
+		if err := i.pristine(ctx, live.Family); err != nil {
 			return err
 		}
 	}
@@ -231,7 +231,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		_, err = fmt.Fprintf(w, "Wazuh agent 5.0.0-1 is already registered locally. No change applied.\nObserved systemd unit state is %s. Ownership, service health, enrollment, connectivity and log delivery remain unverified.\n", service)
 		return err
 	}
-	if err := i.pristine(before.Family); err != nil {
+	if err := i.pristine(ctx, before.Family); err != nil {
 		return err
 	}
 	previous := i.now()

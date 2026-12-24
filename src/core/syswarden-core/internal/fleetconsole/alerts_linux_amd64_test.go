@@ -473,3 +473,64 @@ func TestAlertSummaryDoesNotReleaseRows(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertAgeDistributionRequiresSeparateGrant(t *testing.T) {
+	data, a, now := alertFixture(t)
+	current := func() (AlertAccess, time.Time, error) { return a, now, nil }
+	a.Grant.ReadSummary = true
+	a.Grant.ReadTimeline, a.Grant.ReadGrouping = false, false
+	render := func() string {
+		t.Helper()
+		out, err := RenderAlertSummary(data, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(out)
+		for _, hidden := range []string{"<details>", "ZgotmplZ", "2025-12-31T23:59:02Z", "2026-01-01T00:00:01Z", a.Grant.Page.Scope, a.Grant.Page.Selection} {
+			if strings.Contains(s, hidden) {
+				t.Fatal("unexpected disclosure")
+			}
+		}
+		return s
+	}
+	if strings.Contains(render(), `id="ages-title"`) {
+		t.Fatal("unapproved age bands")
+	}
+	a.Grant.ReadAges = true
+	s := render()
+	if strings.Count(s, "stroke-dasharray=") != 2 || !strings.Contains(s, `class="age-0" pathLength="4" stroke-dasharray="3 1" stroke-dashoffset="-0"`) || !strings.Contains(s, `class="age-1" pathLength="4" stroke-dasharray="1 3" stroke-dashoffset="-3"`) {
+		t.Fatal("wrong age arcs")
+	}
+	if _, err := RenderAlerts(data, current); err != alertview.ErrUnavailable {
+		t.Fatal("age grant exposed timeline")
+	}
+	a.Grant.Filtered = true
+	a.Grant.Query = alertview.SummaryQuery{Layer: "L4", StaleOnly: true}
+	s = render()
+	if strings.Count(s, "stroke-dasharray=") != 1 || !strings.Contains(s, `class="age-1" pathLength="1" stroke-dasharray="1 0"`) || !strings.Contains(s, "Reporting 1 of 2 peers") {
+		t.Fatal("wrong filter")
+	}
+	a.Grant.Query.Window = time.Minute
+	if s = render(); strings.Contains(s, "stroke-dasharray=") || !strings.Contains(s, "No matching receipts to distribute by age.") {
+		t.Fatal("empty age chart")
+	}
+	for _, final := range []func(*AlertAccess, *time.Time){
+		func(g *AlertAccess, _ *time.Time) { g.Grant.ReadAges = false },
+		func(g *AlertAccess, _ *time.Time) { g.Grant.Query.Window = time.Hour },
+		func(g *AlertAccess, _ *time.Time) { g.Grant.Page.Revision++ },
+		func(g *AlertAccess, n *time.Time) { *n = g.Grant.ValidUntil },
+	} {
+		calls := 0
+		out, err := RenderAlertSummary(data, func() (AlertAccess, time.Time, error) {
+			v, n := a, now
+			calls++
+			if calls == 2 {
+				final(&v, &n)
+			}
+			return v, n, nil
+		})
+		if calls != 2 || err != alertview.ErrUnavailable || out != nil {
+			t.Fatal("delivered after grant change")
+		}
+	}
+}

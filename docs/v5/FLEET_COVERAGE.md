@@ -150,3 +150,19 @@ excludes acquisition, transport, decoding and terminal I/O.
 | [#315](https://github.com/duggytuxy/syswarden/issues/315) | Independent authorization, revocation, snapshot binding and 500-peer selection | Deployed identity and role checks, service, browser and capacity validation |
 
 These are component results. Release IVV remains open.
+
+## Count receipt ages on a verified page
+
+The [v2 reader](../../src/core/syswarden-core/contracts/v5/receipt_window.go)
+accepts one selection bit per receipt in the original event order. It
+rejects an absent mask, a length mismatch and malformed records, including
+records outside the selection. A valid empty selection returns zero counts.
+The page schema, signed bytes and original expiry stay unchanged.
+
+Subtract the receipt UTC second from the assessment UTC second. The five
+disjoint bands begin at 0, 60, 300, 3600 and 86400 seconds. The receipt at
+exactly 60 seconds belongs to the second band, even if its timestamp
+contains a fraction. The first band matches the one-minute filter.
+A stale receipt contributes once to the total and once to its stale subset.
+Keep the original receipt quality. Age alone cannot establish that an
+observation is stale, a source is down or protection has failed.

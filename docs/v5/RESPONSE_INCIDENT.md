@@ -145,6 +145,23 @@ preserve the verdict while hiding a gap. The
 show that this substitution prevents the entire comparison. Keep the
 explanation private. It grants no display access, action or head update.
 
+## Require current custody for disclosure
+
+For an [outcome export](EVIDENCE_CAPSULE.md#authorize-a-redacted-outcome-export),
+use [`ResponseBasis.WithCustody`](../../src/core/syswarden-core/incident/response_basis_linux_amd64.go)
+to restrict a copy of the replay plan to the
+[latest committed publication](JOURNAL_CUSTODY.md#read-the-latest-committed-publication).
+Missing custody, pending recovery or a superseded checkpoint blocks this
+review. The original plan remains available for authorized historical
+investigation. Never drop the custody requirement to obtain an export.
+
+Compare the independently replayed incident digest and all six explanation
+lines with the approved selection. A missing source stays visible even
+when rollback succeeded. The [recipient tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
+pass the released capsule to a separate process with its own synthetic
+verification inputs. It reconstructs the same explanation and timeline
+without receiving display text or the sender's disclosure grant.
+
 ## Compare the incident after a pending restart
 
 The [pending restart review](RESPONSE_INVESTIGATION.md#review-after-losing-a-pending-receipt)

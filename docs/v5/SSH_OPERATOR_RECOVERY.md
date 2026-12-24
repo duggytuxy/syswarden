@@ -113,6 +113,14 @@ history and is not the next step after restoration. Post-reload recovery
 completion, protected independent fresh access evidence, consumed
 policy qualification and lifecycle retirement remain under integration.
 
+Use the [signed controller comparison](SSH_HYBRID_REVIEW.md#check-a-signed-controller-exchange)
+only as an additional diagnostic. Keep recovery enrollment separate from
+activation. Supply its approved recovery digest, the original restored
+request and independent observations for every hop. An enrollment change,
+an uncovered challenge interval or a different administrative key requires
+investigation. Preserve the journal and the original access route. No
+comparison authorizes another reload or completes recovery.
+
 The native service-manager, upgrade and removal matrix and final v5.00.0 IVV
 remain open. Fresh APK/DEB/RPM packages must select no list and defer activation
 until explicit configuration through `syswarden config`. SSH/CIS/OS and optional

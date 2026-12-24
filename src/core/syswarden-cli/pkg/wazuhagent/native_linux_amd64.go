@@ -15,7 +15,11 @@ import (
 
 // Vendor scripts can reuse an existing account or replace an old service
 // definition even on first install. Neither case is part of this grant.
-func checkPristine(family string) error {
+func checkPristine(ctx context.Context, family string) error {
+	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	if err := probe.checkAgentManager(ctx); err != nil {
+		return err
+	}
 	if err := checkAgentUnits("/", 0); err != nil {
 		return err
 	}

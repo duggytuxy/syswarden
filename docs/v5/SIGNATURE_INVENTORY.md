@@ -134,6 +134,24 @@ GOMAXPROCS=1 go test -p=1 -count=1 -run '^TestThresholdSparseCleanup$' \
   -bench '^BenchmarkThresholdSparseCleanup$' -benchmem -benchtime=10x ./src/core/syswarden-core/engine
 ~~~
 
+## Check the source before acting
+
+The [engine](../../src/core/syswarden-core/engine/ahocorasick.go) reserves
+source attribution for a leading address or a record beginning with a JSON
+object. An excluded leading address or an object without a single valid
+source leaves the match unattributed. This includes duplicate keys,
+conflicting source fields, malformed objects and trailing text. A trusted
+service expression cannot substitute an address from the message body.
+An interface zone on an address also prevents attribution to that address.
+
+Check the collector's record format if a match lacks a host. Preserve
+the original record privately and verify the source independently.
+The [source tests](../../src/core/syswarden-core/engine/source_authority_test.go)
+use a synthetic tracking rule and both collector paths. Rejected records
+produce no pairing entry. Valid service captures, mapped IPv4 addresses
+and unambiguous JSON sources still work. These checks do not authenticate
+the collector, establish proxy trust or demonstrate a firewall action.
+
 ## Benign controls
 
 Run the [ordinary event controls](../../src/core/syswarden-core/engine/benign_catalog_test.go)

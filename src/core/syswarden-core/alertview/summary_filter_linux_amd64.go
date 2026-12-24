@@ -135,3 +135,69 @@ func (q SummaryQuery) firstExclusion(e v5.TriageEvent, uncertainLayer bool, at i
 	}
 	return included, nil
 }
+
+// AgeSummaryGrant permits a breakdown by receipt age for one specific
+// population. A summary grant alone does not permit time-based inferences.
+// Filtered must agree with the presence of a nonempty, valid query.
+type AgeSummaryGrant struct {
+	SummaryGrant
+	AllowAges, Filtered bool         `json:"-"`
+	Query               SummaryQuery `json:"-"`
+}
+
+// AgeSummary combines two projections of the same authenticated selection.
+// The original peer coverage and expiry apply to both.
+type AgeSummary struct {
+	CoverageSummary
+	Query SummaryQuery
+	Ages  v5.ReceiptAges
+}
+
+func validAgeSelection(filtered bool, q SummaryQuery) bool {
+	return !q.SeverityGaps && ((filtered && q.valid()) || (!filtered && q == (SummaryQuery{})))
+}
+
+// ReadAgeSummary checks both disclosure permissions on each resolution.
+// Bind the exact query to a current authorization independent of the client.
+func ReadAgeSummary(reader *peerread.Reader, rows []peerread.Row, current func() (AgeSummaryGrant, error), fleet v5.FleetStateView, inputs []Input, query SummaryQuery) (AgeSummary, error) {
+	if current == nil {
+		return AgeSummary{}, ErrUnavailable
+	}
+	frame, err := readSummaryPage(reader, rows, func() (SummaryGrant, error) {
+		g, err := current()
+		if err != nil || !g.AllowAges || g.Query != query || !validAgeSelection(g.Filtered, query) {
+			return SummaryGrant{}, ErrUnavailable
+		}
+		return g.SummaryGrant, nil
+	}, fleet, inputs)
+	if err != nil {
+		return AgeSummary{}, ErrUnavailable
+	}
+	return projectAges(frame, query)
+}
+
+// ReadPinnedAgeSummary requires separate authorization for this page,
+// summary, exact query and age bands. Enforce expiry again at delivery.
+func ReadPinnedAgeSummary(data []byte, pin TimelinePin, now time.Time, filtered bool, query SummaryQuery) (AgeSummary, error) {
+	if !validAgeSelection(filtered, query) {
+		return AgeSummary{}, ErrUnavailable
+	}
+	frame, err := readPinnedCoverage(data, pin, now)
+	if err != nil {
+		return AgeSummary{}, ErrUnavailable
+	}
+	return projectAges(frame, query)
+}
+
+func projectAges(frame v5.CoverageTriage, query SummaryQuery) (AgeSummary, error) {
+	mask := make([]bool, len(frame.Events))
+	summary, err := countSummary(frame, query, nil, mask)
+	if err != nil {
+		return AgeSummary{}, ErrUnavailable
+	}
+	ages, err := frame.VisibleReceiptAges(mask)
+	if err != nil {
+		return AgeSummary{}, ErrUnavailable
+	}
+	return AgeSummary{CoverageSummary: summary, Query: query, Ages: ages}, nil
+}

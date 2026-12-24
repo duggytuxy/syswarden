@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-TsDMl2NY7Y9xtf0Hd4NJJ0QVelZQxPKWGjWE1CttMqE='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-3oltx+yw9wFhivUc36gGv8xIg9tMFSn9nYXmNDGDGDg='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -124,6 +124,27 @@ tr:hover { background: var(--tint) }
 .impact.critical { box-shadow: inset 0 0 0 1px currentColor }
 .impact.unknown { color: var(--muted); background: var(--canvas) }
 .detail { display: block; font-size: .85em; color: var(--muted) }
+.age-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.ages { container-type: inline-size }
+.age-body { display: grid; grid-template-columns: minmax(9rem,1fr) 2fr; gap: clamp(1rem,3vw,2.4rem); align-items: center; padding: 1.15rem 1.4rem 1.35rem }
+.age-body .ring { margin: 0 auto; width: min(100%,10rem) }
+.age-value { text-align: center; font-variant-numeric: tabular-nums }
+.age-value strong { display: block; font-size: 1.85rem; letter-spacing: -.04em }
+.age-key { display: grid; grid-template-columns: 1fr auto auto; column-gap: 1.5rem; align-items: center; padding-block: .5rem; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums }
+.age-key:first-child { border: 0; color: var(--muted); font-size: .86rem; padding-top: 0 }
+.age-key > :not(:first-child) { width: 4.25rem; text-align: right }
+.age-key .band::before { content: ""; display: inline-block; width: .65rem; height: .65rem; margin-right: .55rem; background: var(--band); border-radius: 50% }
+.age-0 { --band: var(--main) }
+.age-1 { --band: var(--other) }
+.age-2 { --band: #1a9ec2 }
+.age-3 { --band: var(--unknown) }
+.age-4 { --band: var(--stale) }
+.age-body circle { stroke: var(--band) }
+@container (max-width: 35rem) {
+  .age-body { grid-template-columns: 1fr; gap: 1.45rem; padding: .85rem 1rem 1rem }
+  .age-key { font-size: .88rem; column-gap: .3rem }
+  .age-key > :not(:first-child) { width: 3.2rem }
+}
 .layers th,.layers td { padding: .8rem clamp(.35rem,.8vw,.9rem); font-variant-numeric: tabular-nums }
 .layers th:first-child { padding-left: 1.25rem }
 .layers tbody th { color: var(--blue) }
@@ -316,6 +337,32 @@ tr:hover { background: var(--tint) }
 <div><dt>Missing assessments</dt><dd>{{.Missing}}</dd></div>
 </dl>
 {{if .Summary}}
+{{if .Ages}}
+<section class="records ages" aria-labelledby="ages-title">
+<h2 id="ages-title">Receipt age at snapshot</h2>
+{{if .Total}}
+<div class="age-body">
+<div class="ring">
+<svg viewBox="0 0 100 100" aria-hidden="true">
+{{$n := .Total}}{{range $i, $age := .Ages}}{{if .Count}}
+<circle cx="50" cy="50" r="44" class="age-{{$i}}" pathLength="{{$n}}" stroke-dasharray="{{.Count}} {{.Gap}}" stroke-dashoffset="-{{.Offset}}"/>
+{{end}}{{end}}
+</svg>
+<div class="age-value"><strong>{{.Total}}</strong><small>Matched</small></div>
+</div>
+<div>
+<div class="age-key" aria-hidden="true"><span>Age</span><span>Receipts</span><span>Stale</span></div>
+{{range $i, $age := .Ages}}
+<div class="age-key age-{{$i}}"><span class="band">{{.Label}}</span>
+<strong>{{.Count}}<span class="age-sr"> receipts</span></strong>
+<span>{{.Stale}}<span class="age-sr"> stale</span></span></div>
+{{end}}
+</div>
+</div>
+<p class="hint">Each receipt counts once. Stale receipts are included in each band. Age uses whole UTC seconds at the snapshot.</p>
+{{else}}<p class="hint">No matching receipts to distribute by age.</p>{{end}}
+</section>
+{{end}}
 <section class="records layers" aria-labelledby="layers-title">
 <h2 id="layers-title">Receipts by layer and severity</h2>
 {{if .Total}}<p class="hint">Bars show each layer's share of {{.Total}} matching {{if eq .Total 1}}receipt{{else}}receipts{{end}}. Stale receipts are included in each layer's total.</p>

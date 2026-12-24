@@ -1,0 +1,318 @@
+//go:build linux && amd64
+
+package sshpolicy
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+func hybridFixtureWire(t *testing.T, data any) []byte {
+	t.Helper()
+	wire, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wire
+}
+
+// The signed receipt and challenge responses are synthetic. Session IDs,
+// signatures and exchanges come from authenticated anonymous socket pairs.
+func hybridReceiptFixture(t *testing.T, restored bool, jumpMethod string) (HybridAccessPins, HybridAccessExchange, time.Time) {
+	t.Helper()
+	now := time.Unix(1800000000, 0)
+	public, private := receiptController(t)
+	defer clear(private)
+	const local = "192.0.2.10"
+	const remote = "192.0.2.12"
+	direct, _, directPin, first := controllerPinnedHandshake(t, controllerSockets(t), local+":22", testMLKEM)
+	jump, channels, jumpPin, middle := controllerPinnedHandshake(t, controllerSockets(t), "192.0.2.11:22", jumpMethod)
+	channel := controllerForward(t, jump, channels, remote+":22", true)
+	target, _, targetPin, last := controllerPinnedHandshake(t, channel, remote+":22", testMLKEM)
+	hop := func(id string, via bool, h HybridControllerHop, pin sshAccessPin, auth HybridServerAuthentication) HybridAccessHop {
+		return HybridAccessHop{
+			ContextID: id, HostKeySHA256: digestBytes(pin.HostKey), Jump: via, ClientOffer: h.ClientOffer,
+			Server: h.Server, ServerConfig: h.ServerConfig, Authentication: auth,
+		}
+	}
+	exchange := HybridAccessExchange{Hops: []HybridAccessHop{
+		hop("direct", false, direct, directPin, first), hop("forwarded", true, jump, jumpPin, middle),
+		hop("forwarded", false, target, targetPin, last),
+	}}
+	address := "192.0.2.9"
+	routes := []sshAccessRequestRoute{
+		{accessContext{"direct", "direct", directPin.User, address, address, local, 22}, directPin, nil},
+		{accessContext{"forwarded", "proxyjump", targetPin.User, address, address, remote, 22}, targetPin, &jumpPin},
+	}
+	enrolled := []sshAccessAuthorityRoute{{"forwarded", targetPin, &jumpPin}, {"direct", directPin, nil}}
+	hash := func(label string) string { return digestBytes([]byte(label)) }
+	pins := HybridAccessPins{PlanSHA256: hash("plan")}
+	parse := parseSSHAccessRequest
+	request := sshAccessRequest{1, sshAccessRequestDomain, hash("transaction"), pins.PlanSHA256, hash("intent"), hash("target"), hash("assessment"), routes}
+	start, end := now.Unix()-10, now.Unix()+180
+	if restored {
+		pins.RecoverySHA256 = hash("recovery")
+		parse = normalizedSSHRestoredAccessRequest
+		exchange.Enrollment = hybridFixtureWire(t, sshRestoredAccessAuthorityDocument{
+			1, sshRestoredAccessAuthorityDomain, "restoration-access", pins.PlanSHA256, pins.RecoverySHA256, public, enrolled, start, end})
+		exchange.Request = hybridFixtureWire(t, sshRestoredAccessRequest{
+			1, sshRestoredAccessRequestDomain, request.Transaction, request.Plan, pins.RecoverySHA256,
+			request.Intent, hash("restored"), request.Target, request.Assessment, routes})
+	} else {
+		exchange.Enrollment = hybridFixtureWire(t, sshAccessAuthorityDocument{
+			1, sshAccessAuthorityDomain, "activation-access", pins.PlanSHA256, public, enrolled, start, end})
+		exchange.Request = hybridFixtureWire(t, request)
+	}
+	pins.EnrollmentSHA256, pins.RequestSHA256 = digestBytes(exchange.Enrollment), digestBytes(exchange.Request)
+	var err error
+	exchange.Challenge, err = newSSHAccessChallengeWithParser(exchange.Request, pins.RequestSHA256, public, now, time.Minute, parse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins.ChallengeSHA256 = digestBytes(exchange.Challenge)
+	id := func(pin sshAccessPin) sshAccessIdentity {
+		return sshAccessIdentity{pin.Address, pin.User, digestBytes(pin.HostKey), digestBytes(pin.ClientKey)}
+	}
+	batch := sshAccessBatchObservation{RequestSHA256: pins.RequestSHA256, RecoveryRequired: true}
+	for _, route := range routes {
+		binding := sshAccessBinding{request.Transaction, request.Plan, request.Intent, request.Target, pins.RequestSHA256, route.Access}
+		var via *sshAccessIdentity
+		session, intermediate := first.SessionSHA256, ""
+		if route.Jump != nil {
+			j := id(*route.Jump)
+			via = &j
+			session, intermediate = last.SessionSHA256, middle.SessionSHA256
+		}
+		bound, err := sshAccessBindingDigest(binding, id(route.Target), via)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch.Observations = append(batch.Observations, sshAccessObservation{bound, hash(route.Access.ID), session, intermediate, true})
+	}
+	payload := hybridFixtureWire(t, sshAccessReceipt{1, sshAccessReceiptDomain, pins.ChallengeSHA256, now.Unix(), now.Unix(), batch})
+	exchange.Receipt = hybridFixtureWire(t, sshAccessSignedReceipt{payload, ed25519.Sign(private, payload)})
+	pins.ReceiptSHA256 = digestBytes(exchange.Receipt)
+	return pins, exchange, now
+}
+
+func refuseHybridReceipt(t *testing.T, pins HybridAccessPins, exchange HybridAccessExchange, now time.Time) {
+	t.Helper()
+	got, err := AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+	if got != nil || err != ErrHybridEvidence {
+		t.Fatal("invalid receipt or transport produced a partial comparison")
+	}
+}
+
+func TestHybridAccessReceiptRequiresSeparateRestorationAuthority(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testMLKEM)
+		before := bytes.Clone(exchange.Receipt)
+		got, err := AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || !bytes.Equal(before, exchange.Receipt) {
+			t.Fatal("valid signed comparison refused or mutated", err)
+		}
+		for _, h := range got {
+			if h.KEX != KEXHybrid || h.ClientAuthentication != HybridAuthClassical || h.ServerAuthentication != HybridAuthClassical {
+				t.Fatal("key exchange conflated with authentication")
+			}
+		}
+		other := pins
+		other.RecoverySHA256 = strings.Repeat("a", 64)
+		refuseHybridReceipt(t, other, exchange, now)
+		if restored {
+			other.RecoverySHA256 = ""
+			refuseHybridReceipt(t, other, exchange, now)
+		}
+		refuseHybridReceipt(t, pins, exchange, now.Add(time.Minute))
+		for _, value := range []any{pins, exchange, exchange.Hops[0]} {
+			if string(hybridFixtureWire(t, value)) != "{}" {
+				t.Fatal("private receipt material became exportable")
+			}
+		}
+	}
+	if got, err := AssessHybridAccessReceipt(HybridDisabled, HybridAccessPins{}, HybridAccessExchange{}, time.Time{}); err != nil || got != nil {
+		t.Fatal("disabled policy requested controller inputs")
+	}
+}
+
+func TestHybridAccessReceiptRejectsReboundAdministratorKeys(t *testing.T) {
+	pins, exchange, now := hybridReceiptFixture(t, true, testMLKEM)
+	for _, change := range []string{"host", "client", "missing jump", "unknown context", "late enrollment", "short enrollment", "plan", "receipt"} {
+		t.Run(change, func(t *testing.T) {
+			p, x := pins, exchange
+			var doc sshRestoredAccessAuthorityDocument
+			if err := json.Unmarshal(x.Enrollment, &doc); err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "host":
+				doc.Routes[0].Target.HostKey = doc.Routes[1].Target.HostKey
+			case "client":
+				doc.Routes[0].Jump.ClientKey = doc.Routes[1].Target.ClientKey
+			case "missing jump":
+				doc.Routes[0].Jump = nil
+			case "unknown context":
+				doc.Routes[0].ContextID = "other"
+			case "late enrollment":
+				doc.NotBefore = now.Unix() + 1
+			case "short enrollment":
+				doc.ExpiresAt = now.Unix() + 59
+			case "plan":
+				doc.PlanSHA256 = strings.Repeat("a", 64)
+				p.PlanSHA256 = doc.PlanSHA256
+			case "receipt":
+				x.Receipt = bytes.Clone(x.Receipt)
+				x.Receipt[len(x.Receipt)-6] ^= 1
+				p.ReceiptSHA256 = digestBytes(x.Receipt)
+			}
+			x.Enrollment = hybridFixtureWire(t, doc)
+			p.EnrollmentSHA256 = digestBytes(x.Enrollment)
+			refuseHybridReceipt(t, p, x, now.Add(2*time.Second))
+		})
+	}
+}
+
+func TestHybridAccessReceiptBindsEveryNegotiatedHop(t *testing.T) {
+	pins, exchange, now := hybridReceiptFixture(t, false, testClassical)
+	got, err := AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+	if err != ErrHybridKEXPolicy || len(got) != 3 || got[1].KEX != KEXClassical {
+		t.Fatal("classical bastion did not prevent a required comparison")
+	}
+	got, err = AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+	if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
+		t.Fatal("classical fallback was not visible")
+	}
+	for _, change := range []string{"context", "jump", "host key", "client key", "host method", "client method",
+		"session", "exchange", "port", "family", "missing", "extra", "reordered"} {
+		t.Run(change, func(t *testing.T) {
+			x := exchange
+			x.Hops = append([]HybridAccessHop{}, exchange.Hops...)
+			last := &x.Hops[2]
+			switch change {
+			case "context":
+				last.ContextID = "other"
+			case "jump":
+				last.Jump = true
+			case "host key":
+				last.HostKeySHA256 = x.Hops[0].HostKeySHA256
+			case "client key":
+				last.Authentication.ClientKeySHA256 = x.Hops[0].Authentication.ClientKeySHA256
+			case "host method":
+				last.Authentication.HostKey = "rsa-sha2-512"
+			case "client method":
+				last.Authentication.ClientSignature = "rsa-sha2-512"
+			case "session":
+				last.Authentication.SessionSHA256 = x.Hops[0].Authentication.SessionSHA256
+			case "exchange":
+				last.Authentication.KeyExchange = testClassical
+			case "port":
+				last.ServerConfig = bytes.Replace(last.ServerConfig, []byte("port 22"), []byte("port 2022"), 1)
+			case "family":
+				last.ServerConfig = bytes.Replace(last.ServerConfig, []byte("any"), []byte("inet6"), 1)
+			case "missing":
+				x.Hops = x.Hops[:2]
+			case "extra":
+				x.Hops = append(x.Hops, *last)
+			case "reordered":
+				x.Hops[1], x.Hops[2] = x.Hops[2], x.Hops[1]
+			}
+			refuseHybridReceipt(t, pins, x, now)
+		})
+	}
+}
+
+func TestHybridAccessReceiptUsesExplicitListeners(t *testing.T) {
+	pins, exchange, now := hybridReceiptFixture(t, true, testMLKEM)
+	for _, tc := range []struct {
+		name, config string
+		want         bool
+	}{
+		{"older dump", "port 22\n", true},
+		{"exact", "port 22\nlistenaddress 192.0.2.12:22\n", true},
+		{"override", "port 2222\nlistenaddress 192.0.2.12:22\n", true},
+		{"wildcard", "port 2222\nlistenaddress 0.0.0.0:22\nlistenaddress [::]:22\n", true},
+		{"another address", "port 22\nlistenaddress 192.0.2.11:22\n", false},
+		{"another port", "port 22\nlistenaddress 192.0.2.12:2222\n", false},
+		{"wrong wildcard port", "port 22\nlistenaddress 0.0.0.0:2222\n", false},
+		{"wrong wildcard family", "port 22\nlistenaddress [::]:22\n", false},
+		{"ambiguous", "port 22\nlistenaddress 0.0.0.0:22\nlistenaddress 192.0.2.12:22\n", false},
+		{"malformed sibling", "port 22\nlistenaddress 192.0.2.12:22\nlistenaddress [::]:022\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := exchange
+			x.Hops = append([]HybridAccessHop{}, exchange.Hops...)
+			x.Hops[2].ServerConfig = bytes.Replace(x.Hops[2].ServerConfig, []byte("port 22\n"), []byte(tc.config), 1)
+			if !tc.want {
+				refuseHybridReceipt(t, pins, x, now)
+				return
+			}
+			if got, err := AssessHybridAccessReceipt(HybridRequireKEX, pins, x, now); err != nil || len(got) != 3 {
+				t.Fatal("matching explicit listener refused", err)
+			}
+		})
+	}
+	endpoint := netip.MustParseAddrPort("[2001:db8::1]:2222")
+	for listener, want := range map[string]bool{"[2001:db8::1]:2222": true, "[::]:2222": true, "0.0.0.0:2222": false} {
+		dump := []byte("Port 22\nAddressFamily any\nListenAddress " + listener + "\nKexAlgorithms " + testMLKEM + "\n")
+		if matchesHybridEndpointConfig(dump, []string{testMLKEM}, endpoint) != want {
+			t.Fatal("incorrect IPv6 endpoint match")
+		}
+	}
+}
+
+func TestSSHChallengeIssuanceCannotPredateEnrollment(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		// Issuing a target challenge requires public pins, never a network
+		// connection. Keep the fixture independent of listener permissions.
+		peer := func(address string) *sshProbeFixture {
+			identity, _ := sshProbeIdentity(t)
+			return &sshProbeFixture{
+				binding: sshAccessBinding{Access: accessContext{"administrator", "direct", "administrator", "controller.example", "192.0.2.9", address, 22}},
+				peer:    sshAccessPeer{address + ":22", "administrator", sshProbeSigner(t).PublicKey().Marshal(), identity},
+			}
+		}
+		target, jump := peer("192.0.2.10"), peer("192.0.2.11")
+		var x *sshIssuanceFixture
+		var recovery string
+		var issue func() (sshAccessIssuanceResult, error)
+		if restored {
+			r, pins := restoredAccessBaseWithPeers(t, false, target, jump)
+			r.prepareRequest(t, pins)
+			x, recovery = r.sshIssuanceFixture, r.recovery
+			issue = func() (sshAccessIssuanceResult, error) { return r.issue(t.Context(), digestBytes(x.request)) }
+		} else {
+			x = accessIssuanceFixtureWithPeers(t, target, jump)
+			issue = func() (sshAccessIssuanceResult, error) { return x.issue(t.Context(), digestBytes(x.request)) }
+		}
+		// The separate authority clock sees a current enrollment. The issue
+		// clock still cannot backdate a challenge into an earlier window.
+		clock := func() time.Time { return time.Unix(x.authority.notBefore-1, 0) }
+		var result sshAccessIssuanceResult
+		var err error
+		name := sshAccessIssuanceName
+		if restored {
+			name = sshRestoredAccessIssuanceName
+			result, err = issueSSHAuthorizedRestoredAccessChallenge(t.Context(), x.journal, x.plan.summary.PlanSHA256, recovery,
+				x.deps.parserDigest, x.run, x.deps.checkParser, x.observe, x.authority, digestBytes(x.request), 2*time.Minute, clock)
+		} else {
+			result, err = issueSSHAuthorizedAccessChallenge(t.Context(), x.journal, x.plan.summary.PlanSHA256,
+				x.deps.parserDigest, x.run, x.deps.checkParser, x.observe, x.authority, digestBytes(x.request), 2*time.Minute, clock)
+		}
+		if !errors.Is(err, ErrInventoryUnsafe) || result.IssuanceDurable || result.RecoveryRequired || len(result.Challenge) != 0 {
+			t.Fatal("early challenge published", err)
+		}
+		if _, err := x.journal.readRecord(name); err == nil {
+			t.Fatal("an early challenge occupied a recovery slot")
+		}
+		valid, err := issue()
+		if err != nil || !valid.IssuanceDurable || !valid.RecoveryRequired || len(valid.Challenge) == 0 {
+			t.Fatal("fresh challenge refused after safe rejection", err)
+		}
+	}
+}

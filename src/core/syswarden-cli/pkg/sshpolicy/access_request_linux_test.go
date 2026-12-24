@@ -231,6 +231,11 @@ func protectedAccessFixture(t *testing.T, beforePlan ...func(*inventoryFixture))
 	t.Helper()
 	target := newSSHProbeFixture(t, "success")
 	jump := newSSHProbeFixture(t, "bastion", target.peer.Address)
+	return protectedAccessFixtureWithPeers(t, target, jump, beforePlan...)
+}
+
+func protectedAccessFixtureWithPeers(t *testing.T, target, jump *sshProbeFixture, beforePlan ...func(*inventoryFixture)) (*inventoryFixture, migrationPlan, sshTransactionDependencies, *sshJournal, *sshProbeFixture, *sshProbeFixture, []sshAccessRoutePins, []sshAccessCredentials, sshParserRun, sshEndpointObserver) {
+	t.Helper()
 	f, plan, deps := transactionFixture(t)
 	direct := target.binding.Access
 	via := direct
