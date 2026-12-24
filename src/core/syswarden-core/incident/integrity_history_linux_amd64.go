@@ -10,6 +10,8 @@ import (
 
 	"syswarden-core/capsule"
 	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/integrity"
+	"syswarden-core/observation"
 )
 
 // MaxIntegrityPoints bounds the number of independent proofs, private
@@ -22,12 +24,14 @@ const MaxIntegrityTimelineSignals = 32
 
 // IntegrityHistoryGrant authorizes the ordered selections and the intervals
 // between them. Outer counts and ordered inner signals each need separate
-// permission. A collection of single-page grants is insufficient.
+// permission. A complete scan audit requires both permissions and separate
+// authority for all groups, including those outside the selected interval.
 type IntegrityHistoryGrant struct {
-	AllowEdges    bool                 `json:"-"`
-	AllowHistory  bool                 `json:"-"`
-	AllowTimeline bool                 `json:"-"`
-	Pages         []IntegrityPageGrant `json:"-"`
+	AllowEdges     bool                 `json:"-"`
+	AllowHistory   bool                 `json:"-"`
+	AllowScanAudit bool                 `json:"-"`
+	AllowTimeline  bool                 `json:"-"`
+	Pages          []IntegrityPageGrant `json:"-"`
 }
 
 // IntegritySignals counts reported native monitor signals, never lost
@@ -78,9 +82,21 @@ func (t *IntegritySignalTimeline) record(s IntegritySignal) {
 type IntegrityHistory struct {
 	Edges    *IntegrityWindowEdges     `json:"-"` // nil without separate disclosure authority
 	Timeline []IntegritySignalTimeline `json:"-"` // nil without separate disclosure authority
+	Scans    []integrity.ScanReport    `json:"-"` // nil without a complete scan audit
 	Reviews  []v5.IntegrityReview      `json:"-"`
 	Between  []IntegritySignals        `json:"-"`
 	Until    int64                     `json:"-"`
+	gaps     *observation.FileGaps
+}
+
+// FileCoverage requires a complete scan audit. Resolve the assessment
+// independently for this node and window. Honor the same read lease,
+// revocation and deadline as the history on every use.
+func (h IntegrityHistory) FileCoverage(a observation.Assessment) (observation.Disposition, observation.NativeSources, bool) {
+	if h.gaps == nil {
+		return "", observation.NativeSources{}, false
+	}
+	return a.CoverageWithFileGaps(*h.gaps)
 }
 
 // ReviewIntegrityHistory requires two to four consecutive native comparisons
@@ -128,17 +144,20 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 	}
 
 	var grants []IntegrityPageGrant
-	var allowEdges, allowTimeline bool
+	var allowEdges, allowTimeline, allowAudit bool
 	var last time.Time
 	refresh := func() bool {
 		next, err := resolve()
 		if err != nil || !next.AllowHistory || len(next.Pages) != len(saved) || !reflect.DeepEqual(points, saved) {
 			return false
 		}
-		if grants != nil && (next.AllowEdges != allowEdges || next.AllowTimeline != allowTimeline) {
+		if next.AllowScanAudit && (!consecutive || !next.AllowEdges || !next.AllowTimeline) {
 			return false
 		}
-		allowEdges, allowTimeline = next.AllowEdges, next.AllowTimeline
+		if grants != nil && (next.AllowEdges != allowEdges || next.AllowTimeline != allowTimeline || next.AllowScanAudit != allowAudit) {
+			return false
+		}
+		allowEdges, allowTimeline, allowAudit = next.AllowEdges, next.AllowTimeline, next.AllowScanAudit
 		now := next.Pages[0].Permit.Now.UTC()
 		if now.Before(last) {
 			return false
@@ -210,11 +229,45 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 			}
 		}
 		out.Reviews = append(out.Reviews, page.Review)
+		if allowAudit && i == len(saved)-1 {
+			if err := out.auditScans(saved, replay.window); err != nil {
+				return IntegrityHistory{}, ErrIntegrityRead
+			}
+		}
 	}
 	if !refresh() || last.Unix() >= out.Until {
 		return IntegrityHistory{}, ErrIntegrityRead
 	}
 	return out, nil
+}
+
+// Reuse the last authenticated window after all page proofs succeeded.
+// The final joint authorization still runs after this bounded replay.
+func (h *IntegrityHistory) auditScans(points []IntegrityPoint, window []byte) error {
+	p := points[len(points)-1].Publication
+	inputs := make([]integrity.AuditComparison, len(points))
+	for i, point := range points {
+		e := point.Publication.Evidence
+		inputs[i] = integrity.AuditComparison{Sequence: h.Reviews[i].Sequence, Files: e.Files, Package: e.Package}
+	}
+	trust := p.Plan.Trust
+	scans, err := integrity.VerifyAuditWindow(p.Evidence.Approval, trust.Source.Anchor.Cursor, trust.ExpectedNext.Cursor, window, inputs)
+	if err != nil {
+		return err
+	}
+	h.Scans = scans
+	// All native warnings now belong to this approval. Save independent
+	// flags so edits to display rows cannot clear a verified interruption.
+	var gaps observation.FileGaps
+	for _, scan := range scans {
+		gaps.Stale = gaps.Stale || scan.Stale
+		gaps.Overflow = gaps.Overflow || scan.Overflow
+		gaps.Invalidated = gaps.Invalidated || scan.Invalidated
+		gaps.ScanOnly = gaps.ScanOnly || scan.ScanOnly
+		gaps.Incomplete = gaps.Incomplete || !scan.Complete
+	}
+	h.gaps = &gaps
+	return nil
 }
 
 func compatiblePages(a, b IntegrityPageGrant) bool {

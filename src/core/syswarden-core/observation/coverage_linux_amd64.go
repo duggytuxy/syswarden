@@ -1,5 +1,28 @@
 package observation
 
+// FileGaps records reported interruptions in one authorized historical
+// window. A false field cannot establish continuous monitoring.
+type FileGaps struct {
+	Stale, Overflow, Invalidated, ScanOnly, Incomplete bool `json:"-"`
+}
+
+// CoverageWithFileGaps projects independently supplied native states for
+// the same window. File reports can only downgrade an observed source.
+// Optional diagnostics cannot clear gaps or enable a sensor.
+func (a Assessment) CoverageWithFileGaps(g FileGaps) (Disposition, NativeSources, bool) {
+	disposition, sources, ok := a.Coverage()
+	if !ok {
+		return "", NativeSources{}, false
+	}
+	if sources.Notifications == NativeObserved && (g.Overflow || g.Invalidated || g.ScanOnly) {
+		sources.Notifications = NativeDegraded
+	}
+	if sources.Reconciliation == NativeObserved && (g.Stale || g.Incomplete) {
+		sources.Reconciliation = NativeDegraded
+	}
+	return disposition, sources, true
+}
+
 // Coverage validates an assessment for a private historical read. The
 // recipient gets only the disposition and five native source states. Even
 // matched prerequisites do not produce an enabled or an enforcing state.

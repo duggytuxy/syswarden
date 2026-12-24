@@ -110,7 +110,10 @@ func documentationTOMLBlocks(t *testing.T, path string) []documentationTOMLBlock
 			inTOML = true
 			current = nil
 			module = "99-documentation.toml"
-			if previousText == "`/etc/syswarden/config/modules/05-ssh.toml`." {
+			switch previousText {
+			case "`/etc/syswarden/config/modules/99-user.toml`.":
+				module = userModuleName
+			case "`/etc/syswarden/config/modules/05-ssh.toml`.":
 				module = "05-ssh.toml"
 			}
 			previousText = ""

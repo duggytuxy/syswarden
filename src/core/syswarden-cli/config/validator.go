@@ -89,7 +89,7 @@ func validateConfig(config *ModularConfig) error {
 		return err
 	}
 	if config.Network.PolicyMode == "lists" && (config.Network.Wireguard.Enabled || config.Security.L2.EnableL2 || config.Security.L2.ARPProtect || config.Network.Geo.Enabled || config.Network.ASN.Enabled || len(config.Security.Honeyports) != 0 || len(config.OperatorPolicy.Rules) != 0) {
-		return fmt.Errorf("selected host firewall modules require explicit network.policy_mode = host")
+		return fmt.Errorf("selected host firewall modules require explicit network.policy_mode = host or declared")
 	}
 	if err := config.SSH.Validate(); err != nil {
 		return err
@@ -104,6 +104,9 @@ func validateConfig(config *ModularConfig) error {
 		return fmt.Errorf("invalid waap.trusted_log_producers: %w", err)
 	}
 	if err := ValidateOperatorPolicy(config.OperatorPolicy); err != nil {
+		return err
+	}
+	if err := ValidateDeclaredPolicy(config.Network.PolicyMode, config.OperatorPolicy); err != nil {
 		return err
 	}
 	if hasDuplicateStrings(config.Security.Honeyports) {

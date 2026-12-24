@@ -825,8 +825,11 @@ func processKernelDropLine(
 	if strikes == nil || isWhitelisted == nil {
 		return
 	}
-	if strings.Contains(line, "[CATCH-ALL]") {
-		ip := extractField(line, "SRC=")
+	if _, fields, found := strings.Cut(line, "[CATCH-ALL]"); found {
+		if strings.Contains(fields, "[CATCH-ALL]") {
+			return
+		}
+		ip := extractField(fields, "SRC=")
 		if ip == "" {
 			return
 		}
@@ -836,13 +839,13 @@ func processKernelDropLine(
 		// so this exception is deliberately limited to telemetry classification:
 		// the packet still follows the authoritative firewall decision. Any
 		// other protocol, source, or destination remains observable.
-		if isUnspecifiedSourceIGMPAllHostsTraffic(line) {
+		if isUnspecifiedSourceIGMPAllHostsTraffic(fields) {
 			return
 		}
 		// Echo probes are not transport-port scans. Keep the original kernel
 		// drop record and firewall verdict, without creating a source ban or
 		// an alert callback (and therefore a webhook) for ordinary monitoring.
-		if isICMPEchoRequest(line) {
+		if isICMPEchoRequest(fields) {
 			return
 		}
 		if isWhitelisted(ip) {
@@ -851,7 +854,7 @@ func processKernelDropLine(
 		// Port 62026 is owned by the catalogued syswarden-l4-protect rule
 		// flowing through the correlated UDS/direct engine. Keeping it out of
 		// the kernel producer prevents a second tracker and event.
-		if extractField(line, "DPT=") == "62026" && extractField(line, "PROTO=") == "TCP" {
+		if extractField(fields, "DPT=") == "62026" && extractField(fields, "PROTO=") == "TCP" {
 			return
 		}
 		evidence, _ := kernelRuleEvidence("L3-PORTSCAN", observedAt, true)
@@ -962,15 +965,19 @@ func isUnspecifiedSourceIGMPAllHostsTraffic(line string) bool {
 		(protocol == "IGMP" || protocol == "2")
 }
 
+// Only a unique, complete field may drive attribution or a protocol exception.
 func extractField(line, prefix string) string {
-	idx := strings.Index(line, prefix)
-	if idx != -1 {
-		parts := strings.Fields(line[idx:])
-		if len(parts) > 0 {
-			return strings.TrimPrefix(parts[0], prefix)
+	var value string
+	found := false
+	for field := range strings.FieldsSeq(line) {
+		if v, ok := strings.CutPrefix(field, prefix); ok {
+			if found {
+				return ""
+			}
+			value, found = v, true
 		}
 	}
-	return ""
+	return value
 }
 
 func marshalDashboardDataForPublication(input DashboardData) ([]byte, error) {

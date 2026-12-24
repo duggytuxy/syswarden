@@ -223,7 +223,8 @@ values and credentials from their summaries. Review sensitive settings directly
 in the protected TOML. The preview is a point-in-time file observation, not a
 comparison with installed services or active kernel policy.
 
-The review distinguishes host/list firewall policy, feed selection and refresh,
+The review distinguishes host, [declared](DECLARED_INGRESS.md) and list
+firewall policy, feed selection and refresh,
 strict GeoIP/ASN allow requirements, access exceptions, VPN forwarding/NAT,
 detection, log forwarding, webhooks, independently installed Wazuh,
 HA/BunkerWeb and separate SSH/system hardening. Disabled selections may still

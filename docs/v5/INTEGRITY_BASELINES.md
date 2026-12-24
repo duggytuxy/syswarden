@@ -214,6 +214,15 @@ checks two attempts in the same signed publication. Only the accepted
 pair passes. The [decision tests](../../src/core/syswarden-core/integrity/audit_replay_linux_amd64_test.go)
 also cover clock reversal and alternate histories with valid framing.
 
+For a dedicated publication starting with the approval pair, use the
+[complete scan audit](INTEGRITY_RECONCILIATION.md#review-a-complete-scan-window).
+Authenticate the cursor before the proposal and the final cursor of the
+entire window independently. The reader verifies both decisions at the
+start and rejects a second approval, a substituted reference or an
+unfinished final group. Even a valid earlier match is withheld on failure.
+Preserve the publication intact and investigate which authority or
+boundary differs. Never trim a mixed journal to make a review succeed.
+
 ## Reproduce the component tests
 
 Run from the repository root on Linux AMD64 with the pinned Go toolchain.

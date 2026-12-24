@@ -54,7 +54,8 @@ separates the following historical claims.
 
 A quarantine cannot authorize its own restore. A separate approval and an
 unoccupied, independently checked destination are required. No restoration
-is implemented here.
+is implemented here. Use the [private review](#review-a-separate-restore-approval)
+to compare a new decision with the verified quarantine.
 
 For every observation after intent, supply the digest of a fresh verifier
 record bound to that attempt and previous head. Two checks may find the
@@ -97,6 +98,38 @@ this comparison. Preserve the uncertainty in the ordinary historical
 review and reconcile independently. Never retry an action from a refusal.
 The [synthetic tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
 also exercise a review that crosses the deadline after early restoration.
+
+## Review a separate restore approval
+
+For one verified quarantine, authorize access to the private records and
+hold the exclusive operation lease. Keep the original plan, approval,
+inspection records, protected head and signed redacted capsule. Require
+the current journal checkpoint under independent custody. An incomplete
+or failed quarantine cannot support this review.
+
+1. Review the [object and destination](RESPONSE_PLAYBOOKS.md#check-a-quarantine-restore-destination).
+   Obtain a separate human decision after reviewing the signed quarantine
+   outcome. Sign `RestoreApproval.Message()` with the authorized Ed25519
+   approval key. Retain the SHA-256 of the message followed by the detached
+   signature independently. The approver must differ from the initiator
+   and executor. Keep the approval key separate from the plan, journal
+   and evidence keys.
+2. Call [`OfflineReview.ReviewQuarantineRestore`](../../src/core/syswarden-core/response/restore_linux_amd64.go).
+   Supply the approval, signature, original evidence and a resolver for
+   fresh authority, MFA, trusted time and both inspections. The decision
+   must cover the exact plan, head, capsule, recovery procedure, destination,
+   principals, grant generation and approval window. The signed capsule
+   cannot postdate the decision.
+3. Read the quarantine verification, approval and review times separately.
+   The exclusive approval deadline is the earliest of grant expiry, signed
+   decision expiry and five minutes after approval. The old quarantine
+   deadline cannot renew or shorten this separate window.
+
+On refusal preserve the evidence, reconcile custody and review the current
+state independently. Success returns only private times. It consumes no
+approval and issues no receipt. The [component checks](../../src/core/syswarden-core/response/restore_linux_amd64_test.go)
+leave one-time consumption, protected recovery writes and verification
+after a real restore open for native testing.
 
 ## Withhold an unresolved outcome
 

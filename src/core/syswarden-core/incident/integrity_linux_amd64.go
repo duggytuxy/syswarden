@@ -152,6 +152,7 @@ func readIntegrityPublication(directory *os.File, name string, access IntegrityA
 // preceding native comparison. Ordinary reviews retain whole-window totals.
 type integrityReplay struct {
 	v5.IntegrityReview
+	window        []byte // Authenticated bytes for the optional complete scan audit.
 	previous      uint64
 	between       IntegritySignals
 	timeline      IntegritySignalTimeline
@@ -255,6 +256,7 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 		}
 	}
 	replay.after = integritySignals(after)
+	replay.window = in.Segment.Data
 	replay.IntegrityReview, replay.between = review, integritySignals(interval)
 	return &replay, nil
 }

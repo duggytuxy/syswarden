@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"syswarden-cli/config"
 	"syswarden-cli/pkg/firewall"
 	"syswarden-cli/pkg/network"
 	"syswarden-cli/pkg/system"
@@ -20,7 +21,7 @@ var auditCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		system.RunAudit()
 		fmt.Fprintln(cmd.OutOrStdout(), "\n=== Native firewall structure ===")
-		writeFirewallAudit(cmd.Context(), cmd.OutOrStdout(), firewall.ObserveFirewallStructure, time.Now)
+		writeFirewallAudit(cmd.Context(), cmd.OutOrStdout(), firewall.ObserveConfiguredFirewallStructure, time.Now)
 		_, _ = fmt.Fprintln(os.Stdout, "\n=== Threat Feed Provenance ===")
 		network.WriteFeedProvenanceAudit(os.Stdout)
 	},
@@ -47,5 +48,20 @@ func writeFirewallAudit(ctx context.Context, w io.Writer, read topologyProbe, cl
 	writeTopologyAudit(w, sample, now)
 	fmt.Fprintln(w, "NFT FORWARD (docker_protect):", sample.forwardStatus(sample.status(now)))
 	fmt.Fprintln(w, "Forwarding structure only. Container reachability and packet outcomes remain unverified.")
+	if config.GlobalConfig != nil && config.GlobalConfig.FirewallPolicyMode == config.DeclaredPolicyMode {
+		writeDeclaredAudit(w, sample, now)
+	}
 	sample.writeForwardReceipt(w)
+}
+
+func writeDeclaredAudit(w io.Writer, sample topologyReceipt, now time.Time) {
+	state := sample.status(now)
+	if state != "unknown" && state != "stale" {
+		state = sample.declared
+		if !topologyLayer(state) {
+			state = "unknown"
+		}
+	}
+	fmt.Fprintln(w, "NFT DECLARED (operator-policy):", state)
+	fmt.Fprintln(w, "Operator chain and dispatch only. Service readiness and reachability remain unverified.")
 }
