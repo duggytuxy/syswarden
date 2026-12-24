@@ -25,6 +25,15 @@ type ResponseBasis struct {
 	Evaluations           []EvaluationPin             `json:"-"`
 	Claims                [][]byte                    `json:"-"`
 	Records               []v5.ResolvedIncidentRecord `json:"-"`
+	custody               *journal.CustodiedWindow
+}
+
+// WithCustody restricts a copy to the latest committed publication.
+// An invalid or unavailable custody source always refuses the replay.
+// Keep the original basis for separately authorized historical review.
+func (b ResponseBasis) WithCustody(source journal.CustodiedWindow) ResponseBasis {
+	b.custody = &source
+	return b
 }
 
 // Replay rebuilds one bound historical alert and its incident digest from
@@ -39,7 +48,11 @@ func (b ResponseBasis) Replay() (AlertExplanation, string, error) {
 	if err := in.checkLimits(); err != nil {
 		return AlertExplanation{}, "", err
 	}
-	window, receipt, err := journal.ReadBoundWindow(b.Directory, b.Name, b.Trust)
+	read := journal.ReadBoundWindow
+	if b.custody != nil {
+		read = b.custody.ReadBoundWindow
+	}
+	window, receipt, err := read(b.Directory, b.Name, b.Trust)
 	if err != nil || !validDigest(receipt) {
 		return AlertExplanation{}, "", errReplaySegment
 	}

@@ -180,6 +180,7 @@ b / n        Previous / next visible row in detail view
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
+m            Receipt ages for retained and pending matches
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
@@ -196,26 +197,26 @@ An empty display does not establish source or host health.`
 // The event loop owns one receipt window and a separate pending ring.
 // The table displays only matching rows from that window.
 type alertReview struct {
-	table                 *tview.Table
-	status, detail        *tview.TextView
-	health                *tview.TextView
-	lastKernel, lastWAF   time.Time
-	statusWidth           int
-	pages                 *tview.Pages
-	beforeHelp            string
-	beforeHealth          string
-	showGaps, showStats   bool
-	marker                *tview.TableCell
-	selected              uint64
-	filter, address       string
-	contextKey            string
-	history               [alertReviewLimit]terminalAlert
-	oldest, retained      int
-	paused                bool
-	pending               [alertReviewLimit]terminalAlert
-	first, count          int
-	seen, evicted, missed uint64
-	evictedBy, missedBy   alertSourceCounts
+	table                         *tview.Table
+	status, detail                *tview.TextView
+	health                        *tview.TextView
+	lastKernel, lastWAF           time.Time
+	statusWidth                   int
+	pages                         *tview.Pages
+	beforeHelp                    string
+	beforeHealth                  string
+	showGaps, showStats, showAges bool
+	marker                        *tview.TableCell
+	selected                      uint64
+	filter, address               string
+	contextKey                    string
+	history                       [alertReviewLimit]terminalAlert
+	oldest, retained              int
+	paused                        bool
+	pending                       [alertReviewLimit]terminalAlert
+	first, count                  int
+	seen, evicted, missed         uint64
+	evictedBy, missedBy           alertSourceCounts
 }
 
 // Keep only cumulative counts for displaced rows. Their addresses and
@@ -482,16 +483,16 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
-	if page != "help" && event.Key() == tcell.KeyRune && (event.Rune() == 'h' || event.Rune() == 'g' || event.Rune() == 'o') {
-		gaps, stats := event.Rune() == 'g', event.Rune() == 'o'
-		if page == "health" && v.showGaps == gaps && v.showStats == stats {
+	if page != "help" && event.Key() == tcell.KeyRune && strings.ContainsRune("hgom", event.Rune()) {
+		gaps, stats, ages := event.Rune() == 'g', event.Rune() == 'o', event.Rune() == 'm'
+		if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages {
 			v.pages.SwitchToPage(v.beforeHealth)
 		} else {
 			v.paused = true
 			if page != "health" {
 				v.beforeHealth = page
 			}
-			v.showGaps, v.showStats = gaps, stats
+			v.showGaps, v.showStats, v.showAges = gaps, stats, ages
 			v.updateStatus()
 			v.health.ScrollToBeginning()
 			v.pages.SwitchToPage("health")

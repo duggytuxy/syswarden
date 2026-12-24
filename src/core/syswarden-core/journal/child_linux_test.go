@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -130,6 +131,18 @@ func TestAuthorityChildNonzeroExit(t *testing.T) {
 	if first == nil || child.Close() != first {
 		t.Fatal("lost close failure")
 	}
+}
+
+// Wait derives its observation deadline only after acquiring the waiter
+// lock. Signal that point without competing with its single TryLock call.
+type waiterContext struct {
+	context.Context
+	started func()
+}
+
+func (c waiterContext) Deadline() (time.Time, bool) {
+	c.started()
+	return c.Context.Deadline()
 }
 
 func testAuthorityChildSupervision(t *testing.T, binary executableImages, c processFixtureConfig) {
@@ -372,19 +385,24 @@ func testAuthorityChildSupervision(t *testing.T, binary executableImages, c proc
 				}
 				stop()
 				if kind == "concurrent-observation" {
-					observed := make(chan error, 1)
-					go func() { _, e := child.Wait(ctx); observed <- e }()
-					defer func() { cancel(); <-observed }()
-					deadline := time.Now().Add(time.Second)
-					for child.waitMu.TryLock() {
-						child.waitMu.Unlock()
-						if time.Now().After(deadline) {
-							t.Fatal("waiter did not start")
-						}
-						time.Sleep(time.Millisecond)
+					started := make(chan struct{})
+					waitCtx := waiterContext{ctx, sync.OnceFunc(func() { close(started) })}
+					finished := make(chan struct{})
+					var waitErr error
+					go func() {
+						defer close(finished)
+						_, waitErr = child.Wait(waitCtx)
+					}()
+					defer func() { cancel(); <-finished }()
+					select {
+					case <-started:
+					case <-finished:
+						t.Fatal("first waiter returned before observation", waitErr)
+					case <-time.After(time.Second):
+						t.Fatal("waiter did not start")
 					}
-					if state, err := child.Wait(ctx); state != nil || err == nil {
-						t.Fatal("second waiter admitted")
+					if state, err := child.Wait(ctx); state != nil || !errors.Is(err, ErrAuthorityChild) {
+						t.Fatal("second waiter was not refused", state, err)
 					}
 					if !errors.Is(child.Close(), ErrAuthorityChildRunning) {
 						t.Fatal("closed under concurrent wait")
@@ -392,11 +410,9 @@ func testAuthorityChildSupervision(t *testing.T, binary executableImages, c proc
 					if err := child.RequestStop(); err != nil {
 						t.Fatal(err)
 					}
-					// Join here while leaving one value for deferred teardown on every path.
-					e := <-observed
-					observed <- e
-					if e != nil {
-						t.Fatal("concurrent stop failed", e)
+					<-finished
+					if waitErr != nil {
+						t.Fatal("concurrent stop failed", waitErr)
 					}
 				} else {
 					if err := child.RequestStop(); err != nil {

@@ -1,0 +1,111 @@
+//go:build linux && amd64
+
+package journal
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"errors"
+	"os"
+
+	contracts "syswarden-core/contracts/v5"
+)
+
+// CustodiedWindow requires independent custody and a separate local anchor
+// directory. Keep both and the authorized publication under exclusive
+// custody for the entire operation. Never derive them from incoming data.
+type CustodiedWindow struct {
+	Custody         RestartCustody `json:"-"`
+	AnchorDirectory *os.File       `json:"-"`
+}
+
+// ReadBoundWindow reads only the most recently committed publication. A
+// signed historical segment can still be valid for a different review.
+// Check the exact adjacent anchors and current signer policy under the
+// same lease. This operation never adopts a head or repairs a pending write.
+func (w CustodiedWindow) ReadBoundWindow(directory *os.File, name string, trust contracts.JournalExportContext) (PublishedWindow, string, error) {
+	if directory == nil {
+		return PublishedWindow{}, "", ErrInvalidOptions
+	}
+	result, err := w.current(directory, name, trust)
+	if err != nil {
+		return PublishedWindow{}, "", err
+	}
+	return result.window, result.receiptSHA256, nil
+}
+
+// CheckHead rechecks the authority and adjacent continuity records after
+// a grant lookup. It cannot authenticate the publication by itself.
+func (w CustodiedWindow) CheckHead(trust contracts.JournalExportContext) error {
+	_, err := w.current(nil, "", trust)
+	return err
+}
+
+func (w CustodiedWindow) current(directory *os.File, name string, trust contracts.JournalExportContext) (*verifiedPublication, error) {
+	original := trust.Source.Authority.PublicKey
+	if w.AnchorDirectory == nil || len(original) != ed25519.PublicKeySize {
+		return nil, ErrInvalidOptions
+	}
+	trust.Source.Authority.PublicKey = bytes.Clone(original)
+	result, err := withCustody(w.Custody, func(c *custodySession) (*verifiedPublication, error) {
+		if c.state.Pending != (CustodyIntent{}) {
+			return nil, ErrCustodyPending
+		}
+		expected := c.state
+		expected.Head, expected.Authority = trust.ExpectedNext, trust.Source.Authority
+		if !sameRestartState(c.state, expected) {
+			return nil, ErrCustodyState
+		}
+		a, err := acquireAnchorMode(w.AnchorDirectory, c.state.Initial, false, true)
+		if err != nil {
+			return nil, err
+		}
+		out, err := c.readWindow(a, directory, name, trust)
+		return out, errors.Join(err, a.Close())
+	})
+	if !bytes.Equal(original, trust.Source.Authority.PublicKey) {
+		return nil, errors.Join(err, ErrCustodyState)
+	}
+	return result, err
+}
+
+func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name string, trust contracts.JournalExportContext) (*verifiedPublication, error) {
+	data, err := a.readExact()
+	if err != nil {
+		return nil, err
+	}
+	// The same bounded parser used for a disputed last append verifies
+	// every record and requires exactly one step after the supplied start.
+	state, err := inspectRecoveryTail(data, c.state.Initial, trust.Source.Anchor)
+	if err != nil || state.head != c.state.Head {
+		return nil, errors.Join(ErrAnchorConflict, err)
+	}
+	a.state = state
+	check := func() error {
+		if err := c.requireState(c.state); err != nil {
+			return err
+		}
+		_, err := a.Current()
+		return err
+	}
+	if directory == nil {
+		return nil, check()
+	}
+	limits := Limits{MaxFrames: trust.MaxFrames, MaxBytes: trust.MaxBytes}
+	s, err := acquire(directory, name, trust.Source.Anchor.Cursor, limits, false)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.exportPublication(trust)
+	if err == nil {
+		err = check()
+	}
+	if err == nil {
+		var bundle []byte
+		bundle, err = encodeCheckpointBundle(out.window.Checkpoint, out.window.Signature)
+		if err == nil {
+			err = s.recheckPublication(out.window.Data, bundle, out.checkpointStamp)
+		}
+	}
+	return out, errors.Join(err, s.Close())
+}

@@ -37,6 +37,16 @@ duplicate report. The CLI compares opaque tokens and cannot detect two
 different names for the same network. A repeated source in a separate
 bridge zone does not change the selected zone's source list.
 
+If the same source token occurs in the selected zone and any other active
+zone, the CLI refuses the scope even when its interface names still match.
+This includes a second zone with sources only. A source may be moving
+between zones. Check the assignments with the administrator and retry
+only after they stabilize. The refusal omits the source token.
+The [collision test](../../src/core/syswarden-cli/pkg/firewall/firewalld_zone_linux_test.go)
+introduces the duplicate between preflight and reconciliation. It checks
+IPv4, IPv6 and IP set tokens with both explicit and implicit selection.
+The wrapper rules and pending ownership record remain unchanged.
+
 If the API uses the trusted zone, a planned LAN source addition or removal
 can change that same zone. Only a verified runtime change made by this
 transaction adjusts the final comparison. Other bindings must still match. A bridge joining

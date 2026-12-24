@@ -43,6 +43,27 @@ type sshAccessAuthorityRoute struct {
 	Jump      *sshAccessPin `json:"jump,omitempty"`
 }
 
+// A usable challenge must fit wholly inside the independently provisioned
+// enrollment, including its start. Rechecking an active enrollment today
+// cannot legitimize a challenge issued before it took effect.
+func (c sshAccessChallenge) withinEnrollment(controller []byte, notBefore, expiresAt int64) bool {
+	return c.IssuedAt >= notBefore && c.ExpiresAt <= expiresAt && c.Controller == digestBytes(controller)
+}
+
+// Enrollment order may differ from the request. Match every target and
+// optional jump to its own context before trusting any session observation.
+func enrolledSSHAccessRoutes(routes []sshAccessRequestRoute, pins []sshAccessRoutePins) bool {
+	if len(routes) == 0 || len(routes) > MaxAccessContexts || len(routes) != len(pins) {
+		return false
+	}
+	contexts := make([]accessContext, len(routes))
+	for i, route := range routes {
+		contexts[i] = route.Access
+	}
+	expected, err := bindSSHAccessRoutes(contexts, pins)
+	return err == nil && reflect.DeepEqual(routes, expected)
+}
+
 // The handle is an observation, not a lock against a cooperating root writer.
 // A replacement, revocation, expiry or clock regression poisons it permanently.
 // Callers must recheck at every use and retain the exact enrollment image in

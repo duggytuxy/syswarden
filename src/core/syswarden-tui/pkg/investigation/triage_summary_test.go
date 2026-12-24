@@ -217,3 +217,52 @@ func TestTriageSummaryReceiptJump(t *testing.T) {
 		t.Fatal("expired choice retained")
 	}
 }
+
+func TestTriageReceiptAgesAtAssessment(t *testing.T) {
+	f := coverageFixture(t)
+	now := time.Unix(f.At+1, 0)
+	var v TriageView
+	loadCoverage(t, &v, f, now)
+	v.Key("enter", now)
+	focus := v.Selected(now)
+	v.Key("m", now)
+	read := func(want ...string) {
+		t.Helper()
+		for _, size := range [][2]int{{80, 24}, {120, 31}} {
+			lines := v.Lines(size[0], size[1], now)
+			if len(lines) > size[1] {
+				t.Fatal("vertical overflow")
+			}
+			for _, l := range lines {
+				if len(l) > size[0] {
+					t.Fatal(l)
+				}
+			}
+			text := strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+			for _, s := range want {
+				if !strings.Contains(text, s) {
+					t.Fatal(s, text)
+				}
+			}
+			if strings.Contains(text, f.Selection) || strings.Contains(text, f.Events[0].ReceivedAt) {
+				t.Fatal("receipt details in ages")
+			}
+		}
+	}
+	read("Under 1m 3 0", "1m to <5m 1 1", "24h or more 0 0")
+	now = time.Unix(f.Until, -1)
+	read("Under 1m 3 0", "1m to <5m 1 1")
+	v.Key("esc", now)
+	if focus == "" || v.Selected(now) != focus {
+		t.Fatal("focus lost")
+	}
+	v.Key("m", now)
+	v.Key("w", now)
+	read("Under 1m 3 0", "1m to <5m 0 0")
+	v.Key("r", now)
+	read("No matching receipts.")
+	v.Key("w", now)
+	read("Under 1m 0 0", "1m to <5m 1 1")
+	now = time.Unix(f.Until, 0)
+	read("unavailable")
+}

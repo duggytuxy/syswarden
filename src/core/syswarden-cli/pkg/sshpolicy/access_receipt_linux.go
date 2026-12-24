@@ -194,7 +194,21 @@ func verifySSHAccessReceipt(input sshAccessReceiptInput, now time.Time) (sshAcce
 }
 
 func verifySSHAccessReceiptWithParser(input sshAccessReceiptInput, now time.Time, parse sshAccessRequestParser) (sshAccessReceiptAssessment, error) {
-	empty := sshAccessReceiptAssessment{}
+	verified, err := inspectSSHAccessReceipt(input, now, parse)
+	return verified.assessment, err
+}
+
+// Only private, verified data can reach the optional per-session review.
+// The ordinary receipt API continues returning a digest-only assessment.
+type verifiedSSHAccessReceipt struct {
+	assessment sshAccessReceiptAssessment
+	request    sshAccessRequest
+	challenge  sshAccessChallenge
+	batch      sshAccessBatchObservation
+}
+
+func inspectSSHAccessReceipt(input sshAccessReceiptInput, now time.Time, parse sshAccessRequestParser) (verifiedSSHAccessReceipt, error) {
+	empty := verifiedSSHAccessReceipt{}
 	if parse == nil || len(input.Receipt) == 0 || len(input.Receipt) > maxSSHAccessReceiptBytes || len(input.Controller) != ed25519.PublicKeySize {
 		return empty, ErrInventoryUnsafe
 	}
@@ -255,7 +269,8 @@ func verifySSHAccessReceiptWithParser(input sshAccessReceiptInput, now time.Time
 			seen[digest] = true
 		}
 	}
-	return sshAccessReceiptAssessment{challenge.Request, input.ApprovedChallenge, digestBytes(input.Receipt), challenge.Controller, len(request.Routes), true}, nil
+	assessment := sshAccessReceiptAssessment{challenge.Request, input.ApprovedChallenge, digestBytes(input.Receipt), challenge.Controller, len(request.Routes), true}
+	return verifiedSSHAccessReceipt{assessment, request, challenge, receipt.Batch}, nil
 }
 
 // Read-only appraisal, not receipt acceptance: no replay token is consumed and

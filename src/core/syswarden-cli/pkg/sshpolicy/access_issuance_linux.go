@@ -96,7 +96,7 @@ func issueSSHAuthorizedAccessChallenge(ctx context.Context, journal *sshJournal,
 				return err
 			}
 			parsed, err := parseSSHAccessChallenge(challenge, digestBytes(challenge), last)
-			if err != nil || parsed.ExpiresAt > authority.expiresAt {
+			if err != nil || !parsed.withinEnrollment(authority.controller, authority.notBefore, authority.expiresAt) {
 				return errors.Join(ErrInventoryUnsafe, err)
 			}
 			issued = bytes.Clone(challenge)
@@ -163,11 +163,13 @@ func decodeSSHAccessIssuance(wire []byte, approved string, authority *sshAccessA
 		}
 	}
 	request, err := parseSSHAccessRequest(record.Request, digestBytes(record.Request))
-	if err != nil || request.Transaction != record.Transaction || request.Plan != record.Plan || request.Intent != record.Intent || request.Target != record.Target {
+	if err != nil || request.Transaction != record.Transaction || request.Plan != record.Plan || record.Plan != authority.plan ||
+		request.Intent != record.Intent || request.Target != record.Target || !enrolledSSHAccessRoutes(request.Routes, authority.pins) {
 		return fail(err)
 	}
 	challenge, err := parseSSHAccessChallenge(record.Challenge, digestBytes(record.Challenge), now)
-	if err != nil || challenge.Request != digestBytes(record.Request) || challenge.Controller != digestBytes(authority.controller) || challenge.ExpiresAt > authority.expiresAt {
+	if err != nil || challenge.Request != digestBytes(record.Request) ||
+		!challenge.withinEnrollment(authority.controller, authority.notBefore, authority.expiresAt) {
 		return fail(err)
 	}
 	return record, nil

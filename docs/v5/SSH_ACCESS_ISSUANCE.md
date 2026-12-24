@@ -45,7 +45,14 @@ no network connection. The returned request requires separate approval of its
 complete SHA-256; plan or enrollment approval alone does not issue a challenge.
 
 `IssueSystemdAccessChallenge` requires that exact request approval and a
-whole-second lifetime from 1 through 300 seconds, within enrollment expiry.
+whole-second lifetime from 1 through 300 seconds, entirely within enrollment.
+For both activation and restoration the challenge must start at or after
+the enrollment start and end no later than its expiry. Even a currently
+valid enrollment cannot cover a challenge issued too early. Reopening an
+issuance also checks the plan and all enrolled peer keys, users and
+endpoints by context, including any jump. Preserve earlier records exactly
+on refusal and review the clock and original approval independently.
+
 Under the original journal lock it writes one fixed `access-issuance.json`
 record. The record binds the original transaction, plan, parser, activation
 intent, target and original publication history, the enrollment's bytes and

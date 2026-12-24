@@ -48,6 +48,10 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	if page, _ := v.pages.GetFrontPage(); page != "health" {
 		return
 	}
+	if v.showAges {
+		v.renderAges(now.UTC())
+		return
+	}
 	if v.showStats {
 		v.renderStats()
 		return
@@ -175,11 +179,52 @@ func (v *alertReview) renderStats() {
 		return line("KERNEL", kernel) + "\n" + line("WAF", waf)
 	}
 	const header = "Source Rows  IPv4  IPv6  No IP Context Reported"
-	v.health.SetText("Source totals | o/Esc Back | g Gaps | h Health\n" +
+	v.health.SetText("Source totals | o/Esc Back | g Gaps | h Health m Ages\n" +
 		"Retained matches\n" + header + "\n" + window(&v.history, v.oldest, v.retained) + "\n" +
 		"Pending matches\n" + header + "\n" + window(&v.pending, v.first, v.count) + "\n\n" +
 		"IP columns count rows, including repeats.\n" +
 		"Context counts rows with a usable filter key.\n" +
 		"Reported counts rows with a source timestamp.\n" +
 		"Source times do not prove order or enforcement.")
+}
+
+// Draw from the two bounded rings. The receipt clock is local. Reported
+// event times can be absent or unrelated to the start of this session.
+func (v *alertReview) renderAges(now time.Time) {
+	count := func(items *[alertReviewLimit]terminalAlert, start, n int) [6]int {
+		var counts [6]int
+		for i := range n {
+			item := items[(start+i)%alertReviewLimit]
+			if !v.matches(item) {
+				continue
+			}
+			at := item.received.UTC()
+			if at.Year() < 1970 || at.Year() > 9999 || now.Year() < 1970 || now.Year() > 9999 || at.After(now) {
+				counts[5]++
+				continue
+			}
+			age := now.Unix() - at.Unix()
+			band := 0
+			for _, limit := range [...]int64{60, 300, 3600, 86400} {
+				if age < limit {
+					break
+				}
+				band++
+			}
+			counts[band]++
+		}
+		return counts
+	}
+	retained := count(&v.history, v.oldest, v.retained)
+	pending := count(&v.pending, v.first, v.count)
+	var b strings.Builder
+	b.WriteString("Receipt ages | m/Esc Back | h Health g Gaps o Stats\n")
+	fmt.Fprintf(&b, "Drawn at %s UTC | Current filter\n\n", healthTime(now, now))
+	const format = "%-18s %9v %9v\n"
+	fmt.Fprintf(&b, format, "Local receipt age", "Retained", "Pending")
+	for i, label := range [...]string{"Under 1m", "1m to <5m", "5m to <1h", "1h to <24h", "24h or more", "Clock conflict"} {
+		fmt.Fprintf(&b, format, label, retained[i], pending[i])
+	}
+	b.WriteString("\nAges use whole UTC seconds at each draw.\nFuture or invalid receipts count as clock conflicts.\nEvicted and missed rows are excluded.")
+	v.health.SetText(b.String())
 }

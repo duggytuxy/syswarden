@@ -35,7 +35,14 @@ func restoredAccessFixture(t *testing.T) *restoredAccessFixtureState {
 // Keep the original route pins independent of the reopened authority.
 func restoredAccessBase(t *testing.T, captureActivation bool) (*restoredAccessFixtureState, []sshAccessRoutePins) {
 	t.Helper()
-	f, plan, deps, journal, target, jump, pins, credentials, run, observe := protectedAccessFixture(t, func(f *inventoryFixture) {
+	target := newSSHProbeFixture(t, "success")
+	jump := newSSHProbeFixture(t, "bastion", target.peer.Address)
+	return restoredAccessBaseWithPeers(t, captureActivation, target, jump)
+}
+
+func restoredAccessBaseWithPeers(t *testing.T, captureActivation bool, target, jump *sshProbeFixture) (*restoredAccessFixtureState, []sshAccessRoutePins) {
+	t.Helper()
+	f, plan, deps, journal, target, jump, pins, credentials, run, observe := protectedAccessFixtureWithPeers(t, target, jump, func(f *inventoryFixture) {
 		f.write(sshAccessAuthorityPath, "")
 		f.write(sshRestoredAccessAuthorityPath, "")
 	})

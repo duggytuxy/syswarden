@@ -58,10 +58,16 @@ func CompareEmbeddedMaxMind(allow, block Selection, candidate MaxMindReview, lim
 	}, nil
 }
 
+func addressChanges(before, after []string) AddressChanges {
+	changes, _ := compareAddressCoverage(before, after)
+	return changes
+}
+
 // Both private selections are canonical and disjoint within each family.
 // Intersect them in one pass. For overlapping CIDRs advance only the more
 // specific prefix so a split or merge cannot inflate the change count.
-func addressChanges(before, after []string) AddressChanges {
+// The second result reports whether any address belongs to both lists.
+func compareAddressCoverage(before, after []string) (AddressChanges, bool) {
 	var old, next, shared, size, zero big.Int
 	count := func(total *big.Int, p netip.Prefix) {
 		size.SetBit(&zero, p.Addr().BitLen()-p.Bits(), 1)
@@ -95,5 +101,5 @@ func addressChanges(before, after []string) AddressChanges {
 			b = pop(&after, &next)
 		}
 	}
-	return AddressChanges{Added: next.Sub(&next, &shared).String(), Removed: old.Sub(&old, &shared).String()}
+	return AddressChanges{Added: next.Sub(&next, &shared).String(), Removed: old.Sub(&old, &shared).String()}, shared.Sign() != 0
 }

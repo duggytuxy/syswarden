@@ -98,6 +98,22 @@ review and reconcile independently. Never retry an action from a refusal.
 The [synthetic tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
 also exercise a review that crosses the deadline after early restoration.
 
+## Withhold an unresolved outcome
+
+Before [releasing a redacted capsule](EVIDENCE_CAPSULE.md#authorize-a-redacted-outcome-export),
+reconcile the entire attempt against the protected final head. An
+acknowledged verification can precede a rollback intent whose append
+succeeded but whose acknowledgement was lost. The older signed capsule
+can still verify against the earlier prefix. It cannot describe the
+complete log. Preserve the proposal, both histories and all inspection
+records for [interruption review](RESPONSE_INCIDENT.md#investigate-a-lost-acknowledgement).
+
+Expiry alone, an open rollback intent and a signed rollback failure
+also withhold this export. Use the ordinary historical view to retain
+their actual status. The [refusal tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
+reopen the exact durable attempt after each refusal. Disclosure grants
+no permission to append, restore, retry or change an independent head.
+
 ## Recheck a pending incident
 
 Use [`RecheckPendingIncident`](../../src/core/syswarden-core/response/pending_linux_amd64.go)

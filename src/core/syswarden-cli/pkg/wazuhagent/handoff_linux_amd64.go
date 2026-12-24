@@ -211,9 +211,22 @@ func dispatchStageCurrent(dir *os.File, intent *recoveryRecord, raw []byte, reop
 
 // The native lock excludes other package managers. It cannot stop a service
 // alias appearing while the child waits for the parent's authorization.
-func dispatchInputsCurrent(root string, owner int, dir *os.File, intent *recoveryRecord, raw []byte,
+func dispatchInputsCurrent(ctx context.Context, probe hostProbe, root string, owner int, dir *os.File, intent *recoveryRecord, raw []byte,
 	reopen func() (*os.File, error)) bool {
-	return checkAgentUnits(root, owner) == nil && dispatchStageCurrent(dir, intent, raw, reopen)
+	return probe.checkAgentManager(ctx) == nil && checkAgentUnits(root, owner) == nil &&
+		dispatchStageCurrent(dir, intent, raw, reopen)
+}
+
+// Only the final native process needs the approved archive descriptor.
+// Neither the archive nor the private reply socket belongs in an inventory
+// query, including the manager check made after the parent replies.
+func isolateGuardInputs(archive, channel uintptr) bool {
+	for _, fd := range []uintptr{archive, channel} {
+		if _, err := unix.FcntlInt(fd, unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // RunGuard accepts no paths, commands or approval from argv or environment.
@@ -224,7 +237,9 @@ func RunGuard() error {
 	if os.Geteuid() != 0 || os.Getuid() != 0 || !trustedParent(channel) {
 		return errGuard
 	}
-	unix.CloseOnExec(channel)
+	if !isolateGuardInputs(3, channel) {
+		return errGuard
+	}
 	if unix.SetsockoptInt(channel, unix.SOL_SOCKET, unix.SO_PASSCRED, 1) != nil {
 		return errGuard
 	}
@@ -268,7 +283,7 @@ func RunGuard() error {
 	}
 	defer func() { _ = lock.Close() }()
 	observed, err := InspectHost(ctx)
-	if err != nil || checkPristine(request.Family) != nil {
+	if err != nil || checkPristine(ctx, request.Family) != nil {
 		return errGuard
 	}
 	reviewedAt := time.Now()
@@ -287,11 +302,15 @@ func RunGuard() error {
 	if n, err := unix.Write(channel, []byte(digest)); err != nil || n != len(digest) {
 		return errGuard
 	}
+	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
 	if !authorizedReply(channel, raw, os.Getppid()) || !trustedParent(channel) ||
-		!dispatchInputsCurrent("/", 0, dir, intent, raw, openStage) || !sameLock(lock) {
+		!dispatchInputsCurrent(ctx, probe, "/", 0, dir, intent, raw, openStage) || !sameLock(lock) || !trustedParent(channel) {
 		return errGuard
 	}
-	// Closing this single descriptor on exec would release the process lock.
+	// Pass only the archive and native lock from the guard to the manager.
+	if _, err = unix.FcntlInt(archive.Fd(), unix.F_SETFD, 0); err != nil {
+		return errGuard
+	}
 	if _, err = unix.FcntlInt(lock.Fd(), unix.F_SETFD, 0); err != nil {
 		return errGuard
 	}

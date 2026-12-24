@@ -53,6 +53,16 @@ NFT STRUCTURE: degraded | input matched, ingress missing
 | `unknown` | The read could not establish a coherent result. A busy or absent lock, changed generation, clock issue or unsupported output can cause this. | Confirm the context and retry after any ongoing transaction completes. |
 | `stale` | The observation reached its 30-second limit. | Obtain a new observation before relying on any layer detail. |
 
+The [reader](../../src/core/syswarden-cli/pkg/firewall/enforcement_linux.go)
+compares the nft version and release name across the table inventory
+and each JSON table read. A changed release name invalidates the entire
+observation even if the version number and kernel generation stay fixed.
+All three paths return `unknown` with generation zero. Check for an
+in-progress package change and repeat the observation using a stable
+installation. Matching metadata alone cannot authenticate the executable.
+`TestEnforcementReaderIdentity` checks each command and a fresh read
+after restoring the original metadata.
+
 The [native reader](NATIVE_ENFORCEMENT.md) checks both address families
 in the input and ingress chains. A `missing` layer denotes an absent table.
 A `mismatch` denotes a present table whose required structure differs.

@@ -1,0 +1,129 @@
+//go:build linux && amd64
+
+package sshpolicy
+
+import (
+	"errors"
+	"net/netip"
+	"time"
+)
+
+// HybridAccessPins come from independent approval of the exact exchange.
+// An empty recovery pin selects activation. Restoration requires its own
+// approved recovery and separate controller enrollment.
+type HybridAccessPins struct {
+	PlanSHA256, RecoverySHA256      string `json:"-"`
+	EnrollmentSHA256, RequestSHA256 string `json:"-"`
+	ChallengeSHA256, ReceiptSHA256  string `json:"-"`
+}
+
+// HybridAccessExchange holds private originals. Do not copy the enrollment
+// onto a controller or send any of these inputs to a remote service.
+type HybridAccessExchange struct {
+	Enrollment, Request, Challenge, Receipt []byte            `json:"-"`
+	Hops                                    []HybridAccessHop `json:"-"`
+}
+
+// HybridAccessHop is a separately authenticated observation of the signed
+// session. For a forwarded route supply the jump before the destination.
+// The receipt commits to session identities, not to the negotiated methods.
+type HybridAccessHop struct {
+	ContextID, HostKeySHA256 string                     `json:"-"`
+	Jump                     bool                       `json:"-"`
+	ClientOffer              []string                   `json:"-"`
+	Server                   HybridKEXLists             `json:"-"`
+	ServerConfig             []byte                     `json:"-"`
+	Authentication           HybridServerAuthentication `json:"-"`
+}
+
+// AssessHybridAccessReceipt is a read-only comparison. The caller must
+// establish current authority, revocation status, trusted time and exclusive
+// custody of all originals. It consumes no challenge or receipt slot.
+func AssessHybridAccessReceipt(mode HybridMode, pins HybridAccessPins, exchange HybridAccessExchange, now time.Time) ([]HybridHopReview, error) {
+	if mode == HybridDisabled {
+		return nil, nil
+	}
+	if mode > HybridRequireKEX || len(exchange.Hops) == 0 || len(exchange.Hops) > 2*MaxAccessContexts ||
+		len(exchange.Enrollment) == 0 || len(exchange.Enrollment) > maxSSHAccessAuthorityBytes ||
+		digestBytes(exchange.Enrollment) != pins.EnrollmentSHA256 {
+		return nil, ErrHybridEvidence
+	}
+	var enrollment sshAccessAuthorityDocument
+	var routes []sshAccessRoutePins
+	var err error
+	parse := parseSSHAccessRequest
+	if pins.RecoverySHA256 == "" {
+		enrollment, routes, err = decodeSSHAccessAuthority(exchange.Enrollment, pins.PlanSHA256)
+	} else {
+		enrollment, routes, err = decodeSSHRestoredAccessAuthority(exchange.Enrollment, pins.PlanSHA256, pins.RecoverySHA256)
+		parse = func(wire []byte, approved string) (sshAccessRequest, error) {
+			request, err := parseSSHRestoredAccessRequest(wire, approved)
+			if err != nil || request.Recovery != pins.RecoverySHA256 {
+				return sshAccessRequest{}, ErrHybridEvidence
+			}
+			return request.normalized(), nil
+		}
+	}
+	if err != nil || now.Unix() < enrollment.NotBefore || now.Unix() >= enrollment.ExpiresAt {
+		return nil, ErrHybridEvidence
+	}
+	input, err := copySSHAccessReceiptInput(sshAccessReceiptInput{
+		Request: exchange.Request, Challenge: exchange.Challenge, Receipt: exchange.Receipt,
+		ApprovedChallenge: pins.ChallengeSHA256, Controller: enrollment.Controller,
+	})
+	if err != nil || digestBytes(input.Request) != pins.RequestSHA256 || digestBytes(input.Receipt) != pins.ReceiptSHA256 {
+		return nil, ErrHybridEvidence
+	}
+	verified, err := inspectSSHAccessReceipt(input, now, parse)
+	if err != nil || verified.request.Plan != pins.PlanSHA256 ||
+		!verified.challenge.withinEnrollment(enrollment.Controller, enrollment.NotBefore, enrollment.ExpiresAt) ||
+		!enrolledSSHAccessRoutes(verified.request.Routes, routes) {
+		return nil, ErrHybridEvidence
+	}
+	return verified.assessHybridHops(mode, exchange.Hops)
+}
+
+func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []HybridAccessHop) ([]HybridHopReview, error) {
+	results := make([]HybridHopReview, 0, len(hops))
+	var refusal error
+	check := func(id string, jump bool, pin sshAccessPin, session string) bool {
+		if len(results) >= len(hops) {
+			return false
+		}
+		h := hops[len(results)]
+		auth := h.Authentication
+		endpoint, err := netip.ParseAddrPort(pin.Address)
+		if err != nil || h.ContextID != id || h.Jump != jump || auth.SessionSHA256 != session ||
+			!matchesHybridKey(pin.HostKey, h.HostKeySHA256, auth.HostKey) || !matchesHybridClientKey(pin.ClientKey, auth) {
+			return false
+		}
+		transport := HybridTransport{ID: id, Client: HybridController}
+		evidence := HybridHopEvidence{
+			Transport: transport, Client: hybridControllerLists(h.ClientOffer), Server: h.Server,
+			Fresh: &HybridNegotiation{KEX: auth.KeyExchange, ServerSignature: auth.HostKey, ClientSignature: auth.ClientSignature},
+		}
+		reviews, err := AssessHybridSSH(mode, []HybridTransport{transport}, []HybridHopEvidence{evidence})
+		if len(reviews) != 1 || (err != nil && !errors.Is(err, ErrHybridKEXPolicy)) ||
+			!matchesHybridEndpointConfig(h.ServerConfig, h.Server.Effective, endpoint) {
+			return false
+		}
+		if err != nil {
+			refusal = err
+		}
+		results = append(results, reviews[0])
+		return true
+	}
+	for i, route := range v.request.Routes {
+		observation := v.batch.Observations[i]
+		if route.Jump != nil && !check(route.Access.ID, true, *route.Jump, observation.JumpSessionSHA256) {
+			return nil, ErrHybridEvidence
+		}
+		if !check(route.Access.ID, false, route.Target, observation.SessionSHA256) {
+			return nil, ErrHybridEvidence
+		}
+	}
+	if len(results) != len(hops) {
+		return nil, ErrHybridEvidence
+	}
+	return results, refusal
+}

@@ -138,6 +138,49 @@ approved keys before considering any policy change. The comparison cannot
 authenticate its inputs, establish freshness across calls, verify revocation
 or prove future access. Keep the existing policy and recovery path on refusal.
 
+## Check a signed controller exchange
+
+Use [`AssessHybridAccessReceipt`](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64.go)
+for a private read-only comparison after the connections have closed.
+It opens no connections and changes no enrollment, key, policy or journal.
+This optional Go API leaves the controller commands and receipt bytes intact.
+
+1. Establish current read authority, revocation status, trusted time and
+   exclusive custody independently. In `HybridAccessPins` supply the approved
+   plan digest and separate SHA-256 digests of the exact enrollment, request,
+   challenge and signed receipt. For restoration include its approved recovery
+   digest and matching restoration enrollment. Leave the recovery digest empty
+   only for activation. Never derive approval from the received material.
+2. Keep the four original documents in `HybridAccessExchange` on a protected
+   reviewer. The enrollment must cover the entire challenge interval. Use
+   the original [controller receipt](SSH_CONTROLLER_RECEIPTS.md) before its
+   challenge expires. An expired exchange cannot establish fresh access.
+3. Supply one `HybridAccessHop` per authenticated session in request order.
+   For a forwarded context include its jump first with `Jump` set to true.
+   Bind each context and signed session digest to the observed host public
+   key digest, verified server and client methods, controller offer, server
+   lists and effective daemon dump. An explicit `ListenAddress` can override
+   the global `Port`. Require exactly one listener matching the approved
+   address and port, allowing a wildcard of the same family. An IPv6
+   wildcard cannot establish IPv4 access. Only dumps without listener rows
+   use the global port and address family as a compatibility check.
+   Neither comparison establishes that a socket is actually listening.
+
+Malformed evidence suppresses the entire result. A policy refusal keeps
+diagnostics for all valid hops, including a classical bastion. A signed
+receipt authenticates session bindings. The operator must independently
+authenticate the negotiation records, offers and daemon dumps. Verify
+actual host access and effective restrictions separately. Keep the
+administrator's stronger defaults and independent recovery route intact.
+
+The [receipt tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64_test.go)
+use authenticated anonymous sockets, synthetic enrollments and receipts,
+and modeled daemon output. Reproduce the component checks from the checkout.
+
+```sh
+GOMAXPROCS=1 go test -p=1 -count=1 ./src/core/syswarden-cli/pkg/sshpolicy -run '^Test(Hybrid|SSHChallengeIssuanceCannotPredateEnrollment)'
+```
+
 ## Guidance and remaining controls
 
 The design is informed by ANSSI guidance. The reference for the transition

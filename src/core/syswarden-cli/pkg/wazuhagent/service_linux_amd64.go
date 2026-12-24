@@ -29,27 +29,58 @@ func (i installer) observeService(ctx context.Context) string {
 	return i.service(ctx)
 }
 
-// Inspect only the named system unit. Keep this transient observation out
-// of recovery records and never use it to start or retry a package action.
-func (p hostProbe) serviceState(ctx context.Context) string {
+// Both queries use fixed selectors, a trusted system tool and bounded
+// private output. A diagnostic or incomplete read never establishes absence.
+func (p hostProbe) unitQuery(ctx context.Context, action string) (string, bool) {
 	const path = "/usr/bin/systemctl"
-	if !serviceTimeLeft(ctx, 0) || !p.trusted(path, unix.S_IFREG) {
-		return unknownService
+	if ctx == nil || !serviceTimeLeft(ctx, 0) || !p.trusted(path, unix.S_IFREG) {
+		return "", false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--system", "--no-pager", "--no-ask-password", "show",
-		"--property=Id,LoadState,ActiveState,SubState", "wazuh-agent.service")
+	var cmd *exec.Cmd
+	switch action {
+	case "list-units":
+		cmd = exec.CommandContext(ctx, path, "--system", "--no-pager", "--no-ask-password",
+			"--all", "--plain", "--full", "--no-legend", "list-units", "basic.target", agentUnit)
+	case "show":
+		cmd = exec.CommandContext(ctx, path, "--system", "--no-pager", "--no-ask-password",
+			"show", "--property=Id,LoadState,ActiveState,SubState", agentUnit)
+	default:
+		return "", false
+	}
 	cmd.Dir = "/"
 	cmd.Env = []string{"HOME=/nonexistent", "XDG_CONFIG_HOME=/nonexistent", "LC_ALL=C", "LANG=C", "PATH=/usr/bin"}
 	cmd.WaitDelay = time.Second
 	stdout, stderr := &queryOutput{limit: 512}, &queryOutput{}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if !serviceTimeLeft(ctx, 0) || p.run(cmd) != nil || !serviceTimeLeft(ctx, 0) || stdout.overflow || stderr.overflow {
-		return unknownService
+		return "", false
 	}
-	raw := stdout.data.String()
-	if !strings.HasSuffix(raw, "\n") || strings.Count(raw, "\n") != 4 {
+	return stdout.data.String(), true
+}
+
+// A loaded unit can survive removal of its backing files. List only units
+// already known to the manager. Require a positive control on the same
+// query so that empty output cannot authorize a first installation.
+func (p hostProbe) checkAgentManager(ctx context.Context) error {
+	raw, ok := p.unitQuery(ctx, "list-units")
+	if !ok || !strings.HasSuffix(raw, "\n") || strings.Count(raw, "\n") != 1 ||
+		strings.Contains(raw, agentUnit) || strings.ContainsAny(raw, "\x00\r\x1b") {
+		return errAgentServiceState
+	}
+	fields := strings.Fields(raw)
+	if len(fields) < 4 || fields[0] != "basic.target" || fields[1] != "loaded" || fields[2] != "active" || fields[3] != "active" {
+		return errAgentServiceState
+	}
+	return nil
+}
+
+// Inspect only the named system unit. Keep this transient observation out
+// of recovery records and never use it to start or retry a package action.
+func (p hostProbe) serviceState(ctx context.Context) string {
+	raw, ok := p.unitQuery(ctx, "show")
+	if !ok || !strings.HasSuffix(raw, "\n") || strings.Count(raw, "\n") != 4 {
 		return unknownService
 	}
 	values := make(map[string]string, 4)

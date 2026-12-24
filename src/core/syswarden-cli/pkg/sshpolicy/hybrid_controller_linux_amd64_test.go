@@ -52,6 +52,12 @@ func controllerHandshake(t *testing.T, method string) HybridControllerHop {
 // socket pair or a forwarded channel. No listener or persistent keys.
 func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method string) (HybridControllerHop, <-chan ssh.NewChannel, []byte, HybridServerAuthentication) {
 	t.Helper()
+	hop, channels, pin, record := controllerPinnedHandshake(t, ends, address, method)
+	return hop, channels, pin.ClientKey, record
+}
+
+func controllerPinnedHandshake(t *testing.T, ends [2]net.Conn, address, method string) (HybridControllerHop, <-chan ssh.NewChannel, sshAccessPin, HybridServerAuthentication) {
+	t.Helper()
 	host := sshProbeSigner(t)
 	key, clientKey := sshProbeIdentity(t)
 	peer, _, signer, err := prepareSSHAccessPeer(sshAccessPeer{
@@ -117,7 +123,7 @@ func controllerHandshakeOn(t *testing.T, ends [2]net.Conn, address, method strin
 		Client: client, SessionSHA256: digest, ClientOffer: c.KeyExchanges,
 		Server:       hybridLists(s.KeyExchanges...),
 		ServerConfig: []byte("port 22\naddressfamily any\nkexalgorithms " + strings.Join(s.KeyExchanges, ",") + "\n"),
-	}, remote.channels, clientKey.PublicKey().Marshal(), record
+	}, remote.channels, sshAccessPin{address, peer.User, peer.HostKey, clientKey.PublicKey().Marshal()}, record
 }
 
 // The next fixture server consumes the actual direct-tcpip channel.

@@ -31,6 +31,8 @@ func ParseTriageFilter(args []string) (TriageFilter, error) {
 	for _, arg := range args {
 		key, value, assigned := strings.Cut(arg, "=")
 		switch {
+		case key == "--receipt-ages" && !assigned && f.mode == showEvents:
+			f.mode = showReceiptAges
 		case key == "--timeline" && !assigned && f.mode == showEvents:
 			f.mode = showTimeline
 		case key == "--summary" && !assigned && f.mode == showEvents:

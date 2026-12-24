@@ -133,6 +133,35 @@ intent. A stale plan cannot establish recovery. Investigate independently
 before requesting a new inspection. A trusted exclusive lease must still
 span local closure, atomic finish and final custody readback.
 
+## Read the latest committed publication
+
+Use [`CustodiedWindow.ReadBoundWindow`](../../src/core/syswarden-core/journal/custody_window_linux_amd64.go)
+when a decision requires the latest committed journal segment. Supply
+independently authorized custody, a separate local anchor directory,
+publication handles and a bounded read context. Authorize private event
+access before entry. Keep the inputs and directories under exclusive
+custody throughout the decision.
+
+The reader takes the custody lease, then the read-only local anchor lock
+and finally the publication lock. It requires no pending intent, the
+current signer policy and the exact last two anchors in the complete
+local chain. It checks the signed publication, reads custody again and
+rechecks the ledger and publication before closing. A failure at any
+step, including closure, withholds both private bytes and receipt digest.
+No head is advanced or repaired. The local custody backend still syncs
+its own ledger on acquisition.
+
+Even a new checkpoint with no events supersedes the earlier publication.
+Use ordinary [historical review](JOURNAL_EXPORT.md) under separate read
+authority for an older checkpoint. Never substitute it for a failed
+current read. `CheckHead` can recheck continuity after a grant lookup,
+but cannot authenticate event bytes by itself.
+
+The [restart tests](../../src/core/syswarden-core/journal/custody_window_linux_amd64_test.go)
+exercise a reopened local custody store, pending completion, a torn
+ledger, late replacement and signer changes. Physical power loss,
+storage exhaustion and installed custody isolation remain open.
+
 ## Interrupted-operation matrix
 
 | Last independently retained state | Observed local state | Permitted behavior |

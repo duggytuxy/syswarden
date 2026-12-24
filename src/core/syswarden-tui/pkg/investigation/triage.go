@@ -182,9 +182,12 @@ func (v *TriageView) Key(key string, now time.Time) {
 			return
 		}
 	}
-	if key == "o" || key == "g" || key == "f" {
+	if key == "o" || key == "g" || key == "f" || key == "m" {
 		p.summaryLayer = ""
 		mode := showLayerSummary
+		if key == "m" {
+			mode = showReceiptAges
+		}
 		if key == "g" {
 			mode = showSeverityGaps
 		} else if key == "f" {
@@ -371,6 +374,9 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 		}
 		return append(p.summaryLines(lines), hint)
 	}
+	if p.mode == showReceiptAges {
+		return append(p.summaryLines(lines), "m/Esc Back  o Summary  2-7/u/t Layer  s Severity  w Window  r Stale  x Reset")
+	}
 	if p.mode != showEvents {
 		return append(p.summaryLines(lines), "o/g/f View Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")
 	}
@@ -388,5 +394,5 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	} else {
 		lines = p.groupLines(lines, width, height-2)
 	}
-	return append(lines, move, "2-7 Layer u Uncertain t L4/L7 s Severity w Window r Stale x Reset i Timeline")
+	return append(lines, move, "2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset i Timeline m Ages")
 }

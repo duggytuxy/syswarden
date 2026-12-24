@@ -173,3 +173,69 @@ func TestPinnedSummaryMatchesAuthorizedPages(t *testing.T) {
 	other.Revision++
 	reject(data, other, now)
 }
+
+func TestAgeSummaryRequiresIndependentPermission(t *testing.T) {
+	c, g := coverageFixture(t)
+	data, page := c.readCoverage(t, g)
+	now := time.Unix(page.At, 0)
+	pin := TimelinePin{sha256.Sum256(data), page.Scope, page.Selection, page.Group, page.Revision}
+	for _, tc := range []struct {
+		q    SummaryQuery
+		want v5.ReceiptAges
+	}{
+		{SummaryQuery{}, v5.ReceiptAges{{3, 0}, {1, 1}}},
+		{SummaryQuery{Layer: "L4", Window: time.Minute}, v5.ReceiptAges{{1, 0}}},
+		{SummaryQuery{Layer: "L4/L7", StaleOnly: true}, v5.ReceiptAges{{0, 0}, {1, 1}}},
+		{SummaryQuery{Severity: "critical"}, v5.ReceiptAges{}},
+	} {
+		filtered := tc.q != (SummaryQuery{})
+		valid := AgeSummaryGrant{SummaryGrant: SummaryGrant{g, true}, AllowAges: true, Filtered: filtered, Query: tc.q}
+		pinned, err := ReadPinnedAgeSummary(data, pin, now, filtered, tc.q)
+		if err != nil || pinned.Ages != tc.want || pinned.Query != tc.q || pinned.Until != page.Until || pinned.Coverage != page.Coverage {
+			t.Fatal("pinned counts", pinned.Ages, err)
+		}
+		live, err := ReadAgeSummary(c.reader, c.rows, func() (AgeSummaryGrant, error) { return valid, nil }, c.fleet, c.inputs, tc.q)
+		if err != nil || live != pinned {
+			t.Fatal("live and pinned disagree", err)
+		}
+		for _, change := range []func(*AgeSummaryGrant){
+			func(a *AgeSummaryGrant) { a.AllowAges = false },
+			func(a *AgeSummaryGrant) { a.AllowSummary = false },
+			func(a *AgeSummaryGrant) { a.AllowCoverage = false },
+			func(a *AgeSummaryGrant) { a.Filtered = !filtered },
+			func(a *AgeSummaryGrant) { a.Query.Layer = "L6" },
+		} {
+			calls := 0
+			got, err := ReadAgeSummary(c.reader, c.rows, func() (AgeSummaryGrant, error) {
+				calls++
+				a := valid
+				if calls > 1 {
+					change(&a)
+				}
+				return a, nil
+			}, c.fleet, c.inputs, tc.q)
+			if calls < 2 || err != ErrUnavailable || got != (AgeSummary{}) {
+				t.Fatal("final read widened access", err)
+			}
+		}
+	}
+	wrong := pin
+	wrong.Revision++
+	for _, bad := range []struct {
+		p        TimelinePin
+		at       time.Time
+		filtered bool
+		q        SummaryQuery
+	}{
+		{wrong, now, false, SummaryQuery{}},
+		{pin, time.Unix(page.Until, 0), false, SummaryQuery{}},
+		{pin, now, true, SummaryQuery{}},
+		{pin, now, false, SummaryQuery{Layer: "L4"}},
+		{pin, now, true, SummaryQuery{Window: time.Second}},
+		{pin, now, true, SummaryQuery{Layer: "L4", SeverityGaps: true}},
+	} {
+		if got, err := ReadPinnedAgeSummary(data, bad.p, bad.at, bad.filtered, bad.q); err != ErrUnavailable || got != (AgeSummary{}) {
+			t.Fatal("bad request accepted")
+		}
+	}
+}

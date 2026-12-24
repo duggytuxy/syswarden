@@ -117,11 +117,17 @@ func readCoverageSummary(reader *peerread.Reader, rows []peerread.Row, current f
 // Both reader paths must classify exactly the same validated events. Keep
 // uncertain layers and qualified ratings out of their exact counterparts.
 func projectCoverageSummary(frame v5.CoverageTriage, query SummaryQuery, gaps *[7]SeverityGapCounts) (CoverageSummary, error) {
+	return countSummary(frame, query, gaps, nil)
+}
+
+// If requested, retain the exact selection for the age breakdown. Apply
+// filters once so a hidden receipt cannot affect either set of counts.
+func countSummary(frame v5.CoverageTriage, query SummaryQuery, gaps *[7]SeverityGapCounts, visible []bool) (CoverageSummary, error) {
 	out := CoverageSummary{At: frame.At, Until: frame.Until, Group: frame.Group, Peers: frame.Peers, Gaps: frame.Gaps, Coverage: frame.Coverage}
 	for i, name := range summaryLayers {
 		out.Rows[i].Layer = name
 	}
-	for _, event := range frame.Events {
+	for n, event := range frame.Events {
 		i := summaryLayerIndex(event.Layer)
 		reason, err := query.firstExclusion(event, i == 6, frame.At)
 		if err != nil {
@@ -129,6 +135,9 @@ func projectCoverageSummary(frame v5.CoverageTriage, query SummaryQuery, gaps *[
 		}
 		if reason != included {
 			continue
+		}
+		if visible != nil {
+			visible[n] = true
 		}
 		row := &out.Rows[i]
 		row.Events++

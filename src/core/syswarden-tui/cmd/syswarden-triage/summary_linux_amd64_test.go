@@ -66,3 +66,31 @@ func TestTriageSeverityGapGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestTriageReceiptAgesGrant(t *testing.T) {
+	for _, coverage := range []bool{false, true} {
+		data, g := sample(t)
+		args := []string{"--trusted-fd=3"}
+		if coverage {
+			data, g = coverageSample(t)
+			args = append(args, "--coverage")
+		}
+		args = append(args, "--receipt-ages", "--window=5m", "--severity=high", "--stale-only", "--l4-l7")
+		v, out := pageDelivery(t, data, g)
+		if !v.run(args, out) {
+			t.Fatal("age delivery")
+		}
+		s := strings.Join(strings.Fields(output(t, out)), " ")
+		if !strings.Contains(s, "Under 1m 0 0 1m to <5m 1 1") || strings.Contains(s, g.Selection) || strings.Contains(s, "Reporting 1/2") != coverage {
+			t.Fatal("wrong age projection")
+		}
+		testNoUnauthorizedOutput(t, data, g, args, 1767225603, 1767225642)
+	}
+	for _, arg := range []string{"--receipt-ages", "--summary", "--timeline", "--severity-gaps", "--integrity", "--receipt-ages=true"} {
+		data, g := sample(t)
+		v, out := pageDelivery(t, data, g)
+		if v.run([]string{"--trusted-fd=3", "--receipt-ages", arg}, out) || output(t, out) != "" {
+			t.Fatal("ambiguous request", arg)
+		}
+	}
+}

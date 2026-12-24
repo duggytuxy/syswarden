@@ -81,6 +81,35 @@ These counts say nothing about actual traffic, exceptions or active rules.
 The shorter of the freshness and retention windows limits the reported
 remaining time. A refusal returns no counts or policy identity.
 
+## Check required public access
+
+Before a provider switch, refresh or recovery, use
+[`CheckMaxMindProtectedAccess`](../../src/core/syswarden-cli/pkg/geoip/access_linux_amd64.go)
+on the proposed target. Supply the original `MaxMindReview`, its independent
+deletion limit, the required public ingress prefixes and the current UTC
+Unix time in seconds. Include every public administrator and recovery
+source that must pass this country layer. Use a /32 or /128 for a single
+address. Supply 1 to 4,096 disjoint public prefixes with no host bits.
+
+The check revalidates the target and refuses any intersection with its
+block selection. If country allow is enabled, the union of its prefixes
+must cover every required address. An unlocated address outside that
+union fails the check. With only blocking enabled, unlocated addresses
+do not match a country block. Splitting a range across adjacent entries
+is valid if coverage stays complete.
+
+On success, compare the policy and required network digests with the
+private review. The latter covers `syswarden.maxmind-access.v1` and
+the numerically sorted canonical prefixes, each on its own LF-terminated
+line. The shorter of freshness and retention determines the remaining
+seconds. A refusal returns no digest or time. Preserve current policy,
+check both families and resolve conflicts before proceeding.
+
+The [synthetic tests](../../src/core/syswarden-cli/pkg/geoip/access_linux_amd64_test.go)
+cover both editions. This check grants no exception and leaves the
+firewall unchanged. Verify private routes, explicit exceptions, ASN
+composition and actual access separately.
+
 ## Compare a database refresh
 
 Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`

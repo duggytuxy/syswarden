@@ -395,7 +395,7 @@ func (e *Engine) RuleCount() int {
 }
 
 func (e *Engine) Scan(logLine string) *Match {
-	structuralHost := authoritativeRecordHost(logLine)
+	structuralHost, hasSourceField := authoritativeRecordHost(logLine)
 	requestTarget, hasRequestTarget := "", false
 	if e.requestTargetRules {
 		requestTarget, hasRequestTarget = extractRequestTarget(logLine)
@@ -421,7 +421,7 @@ func (e *Engine) Scan(logLine string) *Match {
 		}
 		hostIdx := rr.re.SubexpIndex("host")
 		host := structuralHost
-		if !host.IsValid() && hostIdx >= 0 && rr.def.TrustedHostCapture {
+		if !hasSourceField && hostIdx >= 0 && rr.def.TrustedHostCapture {
 			indexOffset := 2 * hostIdx
 			if indexOffset+1 >= len(indexes) || indexes[indexOffset] < 0 || indexes[indexOffset+1] < 0 {
 				return
@@ -780,18 +780,6 @@ func matchImpact(action string) int {
 	default:
 		return 3
 	}
-}
-
-func authoritativeRecordHost(logLine string) netip.Addr {
-	value := ExtractIP(logLine)
-	if value == "" {
-		return netip.Addr{}
-	}
-	address, err := netip.ParseAddr(value)
-	if err != nil {
-		return netip.Addr{}
-	}
-	return address.Unmap()
 }
 
 var jsonRequestTargetFieldNames = map[string]struct{}{
@@ -1211,9 +1199,24 @@ var jsonIPFieldNames = map[string]struct{}{
 }
 
 func ExtractIP(logLine string) string {
+	addr, _ := authoritativeRecordHost(logLine)
+	if !addr.IsValid() {
+		return ""
+	}
+	return addr.String()
+}
+
+// A leading address or JSON object reserves source attribution even when
+// the address is excluded or the object cannot establish a unique host.
+// Only records without either structure may use a trusted service capture.
+func authoritativeRecordHost(logLine string) (netip.Addr, bool) {
 	logLine = strings.TrimSpace(logLine)
 	if logLine == "" {
-		return ""
+		return netip.Addr{}, false
+	}
+	if logLine[0] == '{' {
+		addr, _ := extractTopLevelJSONAddr(logLine)
+		return addr, true
 	}
 
 	// A leading address is authoritative for conventional access logs. Checking it
@@ -1222,17 +1225,11 @@ func ExtractIP(logLine string) string {
 	if leadingEnd < 0 {
 		leadingEnd = len(logLine)
 	}
-	if addr, ok := canonicalSourceAddr(logLine[:leadingEnd]); ok {
-		return addr.String()
+	if addr, err := netip.ParseAddr(logLine[:leadingEnd]); err == nil {
+		host, _ := validatedSourceAddr(addr)
+		return host, true
 	}
-
-	// Structured logs are accepted only when the complete record is one JSON
-	// object and an unambiguous supported field exists at its top level.
-	if addr, ok := extractTopLevelJSONAddr(logLine); ok {
-		return addr.String()
-	}
-
-	return ""
+	return netip.Addr{}, false
 }
 
 func extractTopLevelJSONAddr(logLine string) (netip.Addr, bool) {
@@ -1293,6 +1290,15 @@ func extractTopLevelJSONAddr(logLine string) (netip.Addr, bool) {
 func canonicalSourceAddr(raw string) (netip.Addr, bool) {
 	addr, err := netip.ParseAddr(raw)
 	if err != nil {
+		return netip.Addr{}, false
+	}
+	return validatedSourceAddr(addr)
+}
+
+func validatedSourceAddr(addr netip.Addr) (netip.Addr, bool) {
+	// A zone is local to the originating interface. Never strip it from
+	// a mapped address or pass it to an address-only firewall policy.
+	if addr.Zone() != "" {
 		return netip.Addr{}, false
 	}
 	addr = addr.Unmap()

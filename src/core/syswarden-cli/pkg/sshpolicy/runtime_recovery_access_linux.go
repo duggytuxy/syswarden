@@ -109,7 +109,11 @@ func normalizedSSHRestoredAccessRequest(wire []byte, approved string) (sshAccess
 	if err != nil {
 		return sshAccessRequest{}, err
 	}
-	return sshAccessRequest{request.Schema, request.Domain, request.Transaction, request.Plan, request.ReloadIntent, request.Target, request.Assessment, request.Routes}, nil
+	return request.normalized(), nil
+}
+
+func (request sshRestoredAccessRequest) normalized() sshAccessRequest {
+	return sshAccessRequest{request.Schema, request.Domain, request.Transaction, request.Plan, request.ReloadIntent, request.Target, request.Assessment, request.Routes}
 }
 
 func makeSSHRestoredAccessRequest(a *sshRestoredAccessAssessment, summary RecoveryAssessment, pins []sshAccessRoutePins) ([]byte, error) {
@@ -252,7 +256,7 @@ func issueSSHAuthorizedRestoredAccessChallenge(ctx context.Context, journal *ssh
 				return err
 			}
 			parsed, err := parseSSHAccessChallenge(challenge, digestBytes(challenge), *last)
-			if err != nil || parsed.ExpiresAt > authority.expiresAt {
+			if err != nil || !parsed.withinEnrollment(authority.controller, authority.notBefore, authority.expiresAt) {
 				return errors.Join(ErrInventoryUnsafe, err)
 			}
 			issued = bytes.Clone(challenge)
@@ -317,11 +321,13 @@ func decodeSSHRestoredAccessIssuance(wire []byte, approved string, authority *ss
 	}
 	request, err := parseSSHRestoredAccessRequest(record.Request, digestBytes(record.Request))
 	if err != nil || request.Schema != record.Schema || request.Transaction != record.Transaction || request.Plan != record.Plan || request.Recovery != record.Recovery ||
-		request.ReloadIntent != record.ReloadIntent || request.Restored != record.Restored || request.Target != record.Target {
+		request.ReloadIntent != record.ReloadIntent || request.Restored != record.Restored || request.Target != record.Target ||
+		!enrolledSSHAccessRoutes(request.Routes, authority.pins) {
 		return fail(err)
 	}
 	challenge, err := parseSSHAccessChallenge(record.Challenge, digestBytes(record.Challenge), now)
-	if err != nil || challenge.Request != digestBytes(record.Request) || challenge.Controller != digestBytes(authority.controller) || challenge.ExpiresAt > authority.expiresAt {
+	if err != nil || challenge.Request != digestBytes(record.Request) ||
+		!challenge.withinEnrollment(authority.controller, authority.notBefore, authority.expiresAt) {
 		return fail(err)
 	}
 	return record, nil

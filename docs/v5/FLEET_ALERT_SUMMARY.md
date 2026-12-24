@@ -290,3 +290,20 @@ an acknowledgement diagnostic alone.
 | #454 | Check per-hop SSH offers and reported negotiation, separating key exchange from authentication. | Collect trusted evidence, validate client compatibility and test activation and access recovery. |
 | #455 | Model conditional reads, retained content and shared retry limits without network access. | Verify publisher fencing, persistent checkpoints, live transport and authorized activation. |
 | #541 | Check the installation request again before recording the Wazuh result and verify both records after the last callback. | Test real service health, enrollment, delivery, reboot and independent removal paths. |
+
+## Authorize a receipt age breakdown
+
+A layer summary alone does not grant permission to infer activity over
+time. For a live read, resolve [`AgeSummaryGrant`](../../src/core/syswarden-core/alertview/summary_filter_linux_amd64.go)
+independently for each authorization check in `ReadAgeSummary`.
+Require coverage, summary and age access for the exact query. Use
+`Filtered` only with a nonempty supported filter. A mismatch, revoked
+grant or request for severity gap detail withholds the entire result.
+
+For an already authenticated private page use `ReadPinnedAgeSummary`.
+Check the same permissions on the server, including at delivery.
+The two distributions use one selection. Compare the sum of the age
+bands with the matching receipt total and retain page-wide coverage.
+An empty selection cannot reset a collector gap. The
+[band boundaries](FLEET_COVERAGE.md#count-receipt-ages-on-a-verified-page)
+refer to receipt time, independent of the source clock.
