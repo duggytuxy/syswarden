@@ -262,3 +262,10 @@ For an actual candidate at the development baseline, use the
 to compare both pairs with the six archives. Record separate counts per
 format. This preview cannot approve a compiler change or validate how
 the binaries behave after installation.
+
+For a [signed Debian comparison](DEBIAN_SIGNED_REVIEW.md#bind-paired-builds-to-the-signed-migration),
+record the reviewed parent, `content_sha256` and `changes_sha256` with the
+four plan digests. The reader recomputes impact from that parent and
+requires the baseline Go patch for both profiles. Keep compiler trials and
+returns separate. Neither a matching pair nor the signed review authorizes
+adoption of a trial toolchain.

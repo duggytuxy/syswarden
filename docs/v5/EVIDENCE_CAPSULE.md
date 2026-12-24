@@ -203,6 +203,37 @@ the exact proposed observation, local incident replay and current display
 authority. Verifying two files separately cannot establish that the local
 log contains exactly one additional observation.
 
+## Compare a complete inspection history
+
+[`OfflineReview.VerifyReceivedOutcome`](../../src/core/syswarden-core/response/outcome_linux_amd64.go)
+adds a private comparison to the received redacted capsule check.
+Only the authorized capsule may cross the transfer boundary. Its 1 KiB
+limit and incomplete disclosure status remain unchanged.
+
+1. Authorize all local reads before entry. Keep the signed incident
+   journal, replay inputs, transaction, request, trust and inspection
+   records under one immutable lease. Resolve the current grant,
+   revocation and trusted time at both lookups.
+2. Resolve `OutcomePins` independently at each lookup. Confirm the plan,
+   incident, approval, final head and capsule digests. Supply the original
+   unrelated policy digest and each [inspection digest](RESPONSE_PLAYBOOKS.md#compare-typed-inspection-records)
+   in transaction order. Leave unused slots empty.
+3. Pass distinct open inspection files in that order. Each must be
+   read-only, regular, singly linked, mode 0600, owned by the verifier's
+   effective user and group, and at most 4096 bytes. Verification needs
+   two files. Confirmed network rollback needs four, or five when an
+   expiry observation precedes rollback. The reader checks the exact
+   canonical bytes and file metadata again around replay.
+4. Compare the [historical timeline](RESPONSE_INVESTIGATION.md#compare-verified-outcomes-after-restart)
+   and [incident explanation](RESPONSE_INCIDENT.md#compare-the-decision-with-a-verified-outcome)
+   privately. A missing step, changed pin or stale authority withholds
+   the entire result. No writer receipt or new protected head is issued.
+
+The [local process tests](../../src/core/syswarden-core/response/outcome_process_linux_amd64_test.go)
+use synthetic records, public verification keys and inherited descriptors.
+Both processes run under the same user. Installed privilege separation,
+signing custody and independent live measurements remain unverified.
+
 ## Diagnose a disputed write with one capsule
 
 When only the acknowledged prefix is signed, use

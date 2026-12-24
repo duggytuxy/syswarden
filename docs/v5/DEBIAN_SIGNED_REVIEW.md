@@ -264,10 +264,74 @@ It cannot establish independent collection, atomic capture, actual backup
 usability, fresh authentication, negotiated algorithms or installed behavior.
 Verify these separately before any native or release decision.
 
+## Bind paired builds to the signed migration
+
+Use this profile for a new Debian 13 comparison when both the selected
+upgrade and its complete package set need a rebuild check. Preserve all
+v4 packages, historical campaigns and seals unchanged. Keep v4 maintenance
+in place until the supported transition is accepted.
+
+1. Prepare the [paired mirror inputs](PACKAGE_ORIGIN_REHEARSAL.md#compare-the-mirror-with-two-builds)
+   for the exact candidate and its single parent. Review both PIE exports
+   and both static APK exports independently. Every recorded build time,
+   including each repeat, must precede the first maintenance approval.
+   Keep the four directories outside the migration evidence directory.
+2. Collect all v3 records, including the nine extra route files and 18
+   unrelated inventory files, for a total of 131. Require every independent
+   selection and digest below. Use a fresh campaign with the v3 fields,
+   schema `syswarden.deb-rebuild-review.v1` and one extra object `rebuilds`.
+   Use exactly the following keys in that object.
+
+   | Key | Required value |
+   | --- | --- |
+   | `base` | Exact parent commit also supplied as `BUILD_BASE` |
+   | `content_sha256`, `changes_sha256` | Exact digests from the independently checked [source comparison](SOURCE_REVIEW.md) |
+   | `pie`, `static-apk` | Each has just `plan_sha256` and `rebuild_plan_sha256` for the two original `builds.json` files in order |
+
+3. Check all six digests for distinct roles. Obtain a fresh seal over the
+   campaign digest, commit, binding and channel. Trust the reviewer, pins
+   and revocation list independently. Keep private arguments and results
+   on a protected runner. This example assumes an authorized first channel,
+   no revoked pins and an undeclared SSH selection. For a renewal replace
+   `--first` with both checkpoint options above. Pass each current revocation
+   and use `disabled` only for an explicitly disabled selection.
+
+```bash
+python3 -B scripts/ci/v5_migration_review.py \
+  --repository "${CANDIDATE_REPO:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --origin "${MIRROR:?}" \
+  --evidence "${MIGRATION_RECORDS:?}" --evidence-sha256 "${EVIDENCE_SHA256:?}" \
+  --commit "${SOURCE_COMMIT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --channel-sha256 "${CHANNEL_SHA256:?}" --first \
+  --trusted-key-sha256 "${REVIEWER_KEY_SHA256:?}" --baseline-sha256 "${BASELINE_SHA256:?}" \
+  --ssh-expectation undeclared "${EXPECTED_SSH_POLICY_SHA256:?}" \
+  --recovery-expectation "${IMAGE_SHA256:?}" "${ROUTE_SHA256:?}" \
+  --access-inventory "${HARDENING_SHA256:?}" "${SSH_KEYS_SHA256:?}" "${SSH_TRUST_SHA256:?}" \
+  --unrelated-expectation "${UNRELATED_PACKAGES_SHA256:?}" "${UNRELATED_CONFIG_SHA256:?}" \
+  --build-base "${BUILD_BASE:?}" \
+  --pie-builds "${PIE_EXPORT:?}" "${PIE_SHA256:?}" "${PIE_REBUILD:?}" "${PIE_REBUILD_SHA256:?}" \
+  --apk-builds "${APK_EXPORT:?}" "${APK_SHA256:?}" "${APK_REBUILD:?}" "${APK_REBUILD_SHA256:?}"
+```
+
+Require exit zero, schema `syswarden.deb-rebuild-comparison.v1` and the
+signed continuity results above, including both restores and the interrupted
+attempt. Under `rebuilds`, check the source impact, six matching binary
+pairs and 18 archive comparisons, six per format across both identities.
+The reader rechecks all 18 exported executables after the history review.
+Review `migration_matches` by profile and executable. Any missing input,
+changed export, revoked reviewer or expired review stops the comparison.
+Keep all originals privately and investigate before retrying.
+
+This offline check cannot establish actual build time or independence,
+native signature validity, installed behavior, rollback success or live
+origin availability. Complete those checks and protected IVV separately
+before publication. Historical commands keep their existing scope.
+
 ## Reproduce the component checks
 
 ```bash
 GOMAXPROCS=2 python3 -B -m unittest scripts/ci/{v5_deb_identity,v5_migration_review,v5_rpm_review,retired_reporting_inventory}_test.py
+GOMAXPROCS=1 python3 -B -m unittest scripts/ci/v5_migration_rebuild_test.py
 GOMAXPROCS=2 go test -p=1 -count=1 -race ./src/core/syswarden-core/response ./src/core/syswarden-cli/pkg/firewall
 ```
 
@@ -280,19 +344,19 @@ establish present packet filtering.
 
 | Issue | Component result | Outstanding work |
 | --- | --- | --- |
-| #221 | The full DEB comparison pins the published v4.10.4 archive and one upgrade lineage. | Confirm continuity of the LTS line on the published release and run release IVV. |
-| #222 | The report distinguishes a verified comparison, an interruption and the two operator decisions. | Review funding, outstanding work packages and milestone acceptance separately. |
+| #221 | The paired review checks the direct parent and recomputes source content and change digests. | Confirm continuity of the LTS line on the published release and run release IVV. |
+| #222 | The report separates source impact and compared components from outstanding native and release decisions. | Review funding, outstanding work packages and milestone acceptance separately. |
 | #223 | An independent reviewer key must differ from every updater root. The reader grants no runtime authority. | Review deployment boundaries, custody, recovery and the complete threat model. |
 | #224 | Versioned campaign and result schemas prevent silent fallback to an unsigned review. | Test other producers and consumers against the original records. |
 | #230 | Separate maintenance decisions cover recovery and repeat. Ordinary response review rejects changed inputs. | Exercise real operator decisions, interruption, rollback and safe retries on installed systems. |
 | #232 | An Ed25519 seal binds the campaign to its channel. Response review checks the capsule and trust data again. | Qualify independent capsule production, key rotation and verifier distribution. |
-| #235 | Both profiles check predecessor and candidate hook sets. V3 compares the original configuration at both cold returns and checks the approved image digest against the backup and restore records. | Execute native upgrades, recovery, both restores and all removal paths. |
-| #236 | The signed v3 campaign binds the separate baseline to the reviewed commit, six archives and three embedded build records. | Complete the selected IVV matrix, protected acceptance and public asset verification. |
-| #252 | The reader screens eight logs and four configuration exports for malformed text and escaped markers. | Check installed migration, runtime, network and removal behavior. |
-| #264 | The approved source, headers and binaries must agree on one Go patch. Evaluation builds stay separate. | Compare eligible toolchains across the full performance, compatibility, security and native matrix before adoption. |
+| #235 | The paired review requires both restore records and all nine route and unrelated inventory observations. | Execute native upgrades, recovery, both restores and all removal paths. |
+| #236 | The signed campaign binds four pre-approval build plans to six archives and the historical comparison. | Complete the selected IVV matrix, protected acceptance and public asset verification. |
+| #252 | The paired comparison screens both executable profiles alongside logs and migrated configuration. | Check installed migration, runtime, network and removal behavior. |
+| #264 | The paired review requires the same baseline patch across the approved source, headers and both build pairs. | Compare eligible toolchains across the full performance, compatibility, security and native matrix before adoption. |
 | #265 | V3 checks an independently pinned Debian 13 baseline against nine hardening and administrative access observations. | Reproduce the approved native baseline, exercise recovery access and verify the restored installation. |
-| #266 | Review time must fall inside the discovery interval. Renewal requires the independent prior checkpoint. | Test the public origin, continuity, availability and recovery at cutover. |
-| #267 | The guide separates private candidate verification from public download instructions. | Update canonical guidance, wiki and stable references after verified publication. |
+| #266 | The paired reader holds discovery, checkpoint and mirror observations through the history comparison. | Test the public origin, continuity, availability and recovery at cutover. |
+| #267 | The paired command is exercised with synthetic private inputs and redacted output. | Update canonical guidance, wiki and stable references after verified publication. |
 | #337 | The reader rechecks private single-link files and rejects session reuse across stages and evidence roles. | Exercise distinct unprivileged identities across deployed systems, mounts and restarts. |
 | #376 | The CLI rechecks every interface in the selected firewalld zone through reconciliation. | Verify native container traffic, reload, reboot and preservation of administrator policy. |
 | #451 | Failed inventory reads degrade diagnostics. Live collection rejects stale, late and expired claims. | Verify real packet outcomes, independent services, authorized repair and post-reboot behavior. |

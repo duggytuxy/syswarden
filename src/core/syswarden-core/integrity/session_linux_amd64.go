@@ -31,18 +31,19 @@ var (
 type Session struct{ state *sessionState }
 
 type sessionState struct {
-	binding   *rootBinding
-	stopped   bool
-	mu        sync.Mutex
-	authority Authority
-	head      Head
-	log       *journal.Segment
-	cursor    contracts.JournalCursor
-	pending   []byte
-	deadline  time.Time
-	approved  bool
-	failed    bool
-	now       func() time.Time
+	binding    *rootBinding
+	stopped    bool
+	mu         sync.Mutex
+	authority  Authority
+	head       Head
+	log        *journal.Segment
+	cursor     contracts.JournalCursor
+	pending    []byte
+	proposedAt time.Time
+	deadline   time.Time
+	approved   bool
+	failed     bool
+	now        func() time.Time
 }
 
 // NewSession requires independent protected state and exclusive use of the
@@ -218,7 +219,7 @@ func (s Session) Propose(ctx context.Context, root *os.File, current Authority) 
 		return nil, err
 	}
 	decision := st.now()
-	if decision.Before(start) || !decision.Before(end) || !decision.Before(deadline) {
+	if scanInstant(decision).reversed(scanInstant(issued)) || !decision.Before(end) || !decision.Before(deadline) {
 		return nil, st.refuse("baseline_expired", ErrExpired)
 	}
 	if !st.sameAuthorityInputs(current) {
@@ -228,6 +229,7 @@ func (s Session) Propose(ctx context.Context, root *os.File, current Authority) 
 		return nil, err
 	}
 	st.deadline = deadline
+	st.proposedAt = decision
 	st.pending = doc
 	return bytes.Clone(doc), nil
 }
@@ -261,7 +263,8 @@ func (s Session) Approve(ctx context.Context, root *os.File, document, signature
 		return Head{}, st.refuse("baseline_rejected", err)
 	}
 	from, until, _ := statement.times()
-	if now := st.now(); now.Before(from) || !now.Before(until) || !now.Before(st.deadline) {
+	begin := st.now()
+	if scanInstant(begin).reversed(scanInstant(st.proposedAt)) || begin.Before(from) || !begin.Before(until) || !begin.Before(st.deadline) {
 		return Head{}, st.refuse("baseline_expired", ErrExpired)
 	}
 	files, err := st.observe(ctx, root)
@@ -278,7 +281,7 @@ func (s Session) Approve(ctx context.Context, root *os.File, document, signature
 		return Head{}, err
 	}
 	decision := st.now()
-	if decision.Before(from) || !decision.Before(until) || !decision.Before(st.deadline) {
+	if scanInstant(decision).reversed(scanInstant(begin)) || decision.Before(from) || !decision.Before(until) || !decision.Before(st.deadline) {
 		return Head{}, st.refuse("baseline_expired", ErrExpired)
 	}
 	if !st.sameAuthorityInputs(current) || !bytes.Equal(document, st.pending) || !bytes.Equal(signature, sig) {

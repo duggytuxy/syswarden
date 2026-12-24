@@ -189,7 +189,7 @@ def _entries(release, objects):
 
 def inventory(repository, directory, support, *, binding_sha256, release, commit,
               family, installation, installed_release=None, compare_archives=False, rechecks=None,
-              build_exports=None):
+              build_exports=None, build_before_ms=None):
     """Derive the same immutable object set for all six package selections."""
     delivery.identity.identity_coordinates(release)
     if type(commit) is not str or not delivery.identity.COMMIT.fullmatch(commit) or commit == "0" * 40:
@@ -201,7 +201,7 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
     result, objects = delivery._review(
         repository, directory, release=release, commit=commit, plan_sha256=binding["plan_sha256"],
         family=family, installation=installation, catalog_sha256=catalog, compare_archives=compare_archives,
-        rechecks=rechecks, build_exports=build_exports,
+        rechecks=rechecks, build_exports=build_exports, build_before_ms=build_before_ms,
     )
     schema = "syswarden-origin-preview/v1"
     extra = {}
@@ -259,7 +259,7 @@ def _checkpoint(stack, path, pin, latest):
 
 
 def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha256=None,
-             build_base=None, pie_builds=None, apk_builds=None, **options):
+             build_base=None, pie_builds=None, apk_builds=None, retain=None, **options):
     """Resolve the candidate once. Never follow a locator supplied by a mirror."""
     if type(first) is not bool or not (first and previous is None and previous_sha256 is None
                                       or not first and previous is not None and previous_sha256 is not None):
@@ -270,7 +270,10 @@ def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha
         # Discovery can advance after resolution. The operator's independent
         # checkpoint must stay unchanged while checking the pinned version.
         old = None if first else _checkpoint(stack, previous, previous_sha256, latest)
-        current = channel.decode(files.read_discovery(latest, channel_sha256))
+        if retain is None:
+            current = channel.decode(files.read_discovery(latest, channel_sha256))
+        else:
+            current = channel.decode(stack.enter_context(files.pinned_discovery(latest, channel_sha256)))
         channel.check_transition(old, current, start // 1_000_000_000)
         rechecks = []
         exports = (build_base, pie_builds, apk_builds)
@@ -282,9 +285,20 @@ def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha
         if old is not None and current.release != old.release:
             _retained_sources(options["repository"], [old, current])
         expected = {item["filename"]: (item["size"], item["sha256"]) for item in report["objects"]}
-        files.verify_directory(origin / current.release, expected)
+        if retain is None:
+            files.verify_directory(origin / current.release, expected)
+        else:
+            measured = stack.enter_context(files.observe_directory(origin / current.release, set(expected)))
+            if measured != expected:
+                raise ValueError("unexpected retained mirror inventory")
         for recheck in rechecks:
             recheck()
+        if retain is not None:
+            # A signed history review holds the original channel and mirror
+            # open through its final sweep of support, archives and builds.
+            for recheck in rechecks:
+                stack.callback(recheck)
+            retain.enter_context(stack.pop_all())
     return _finish(start, old, current, channel_sha256, report)
 
 
@@ -455,6 +469,13 @@ class _Parser(argparse.ArgumentParser):
         self.exit(2, "Invalid offline package review arguments.\n")
 
 
+def add_build_options(parser, action):
+    parser.add_argument("--build-base", action=action, help="exact parent of the candidate for paired builds")
+    for profile in ("pie", "apk"):
+        parser.add_argument("--" + profile + "-builds", action=action, nargs=4,
+                            metavar=("EXPORT", "SHA256", "REBUILD", "SHA256"))
+
+
 def main() -> int:
     parser = _Parser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="action", required=True)
@@ -487,10 +508,7 @@ def main() -> int:
     state.add_argument("--first", action=_Once, nargs=0, default=argparse.SUPPRESS)
     state.add_argument("--previous", action=_Once, type=Path)
     rehearsal.add_argument("--previous-sha256", action=_Once)
-    rehearsal.add_argument("--build-base", action=_Once, help="exact parent of the candidate for paired builds")
-    for profile in ("pie", "apk"):
-        rehearsal.add_argument("--" + profile + "-builds", action=_Once, nargs=4,
-                               metavar=("EXPORT", "SHA256", "REBUILD", "SHA256"))
+    add_build_options(rehearsal, _Once)
     options = vars(parser.parse_args())
     check = checks[options.pop("action")]
     try:

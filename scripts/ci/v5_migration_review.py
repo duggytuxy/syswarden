@@ -7,6 +7,7 @@ the candidate is executed and no host, release or migration is approved.
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import subprocess
@@ -15,6 +16,7 @@ import time
 
 if __package__:
     from . import retired_reporting_inventory as retirement
+    from . import v5_build_review as rebuild
     from . import v5_deb_identity as deb
     from . import v5_delivery_review as delivery
     from . import v5_migration_build as build
@@ -25,6 +27,7 @@ if __package__:
     from . import v5_origin_review as mirror
 else:
     import retired_reporting_inventory as retirement
+    import v5_build_review as rebuild
     import v5_deb_identity as deb
     import v5_delivery_review as delivery
     import v5_migration_build as build
@@ -37,7 +40,15 @@ else:
 
 SCHEMA = "syswarden.migration-review.v1"
 SIGNED = "syswarden.migration-review.v2"
-SIGNED_SCHEMAS = (SIGNED, continuity.SCHEMA)
+PAIRED = "syswarden.deb-rebuild-review.v1"
+CONTINUITY_SCHEMAS = (continuity.SCHEMA, PAIRED)
+SIGNED_SCHEMAS = (SIGNED, *CONTINUITY_SCHEMAS)
+RESULT_SCHEMAS = {
+    SCHEMA: "syswarden.migration-comparison.v1",
+    SIGNED: "syswarden.migration-comparison.v2",
+    continuity.SCHEMA: continuity.RESULT,
+    PAIRED: "syswarden.deb-rebuild-comparison.v1",
+}
 SOURCE = "syswarden_4.10.4_amd64.deb"
 TARGET = "syswarden_5.00.0_amd64.deb"
 MAX_RECORD_BYTES = 1 << 20
@@ -53,7 +64,7 @@ def _records(campaign):
     """Use only fixed local names. Never interpret a recorded path or command."""
     facts = campaign["history"]
     pins = {SOURCE: campaign["source_sha256"], "approval.bin": facts["approval_sha256"]}
-    if campaign["schema"] != continuity.SCHEMA:
+    if campaign["schema"] not in CONTINUITY_SCHEMAS:
         # The continuity reader opens these four records as structured documents.
         pins.update({
             "baseline.bin": campaign["baseline_sha256"],
@@ -119,11 +130,49 @@ def _check_records(records, campaign, package):
         _approvals(campaign, package, approvals)
 
 
-def _bindings(observed, directory, support, binding_sha256, campaign, preview, *, target=TARGET):
+def _rebuild_options(campaign, base, pie_builds, apk_builds, reserved, now_ms):
+    """Bind the reviewer to exact plans without taking paths from evidence."""
+    roots = rebuild.origin_exports(base, pie_builds, apk_builds)
+    if campaign["go_version"] != build.BASELINE:
+        raise ValueError("paired migration requires the baseline compiler")
+    expected = {"base": base}
+    for profile, (_, pin, _, repeat) in roots.items():
+        expected[profile] = {"plan_sha256": pin, "rebuild_plan_sha256": repeat}
+        history._distinct(pin, reserved)
+        history._distinct(repeat, reserved)
+    scope = campaign["rebuilds"]
+    history._record(scope, expected, "content_sha256", "changes_sha256")
+    for field in ("content_sha256", "changes_sha256"):
+        history._distinct(scope[field], reserved)
+    approved = history._time(campaign["history"]["approved_unix_ms"], 0, now_ms)
+    return dict(build_base=base, pie_builds=pie_builds, apk_builds=apk_builds, build_before_ms=approved)
+
+
+def _rebuild_result(campaign, preview):
+    """Compare the reviewed source inventory and expose only impact and counts."""
+    result = preview["rebuilds"]
+    source = result["source"]
+    fields = ("base", "content_sha256", "changes_sha256")
+    if source["candidate"] != campaign["commit"] or any(source[key] != campaign["rebuilds"][key] for key in fields):
+        raise ValueError("reviewed source differs from the paired build")
+    matches = {
+        profile: {name: binary["migration_matches"] for name, binary in details["binaries"].items()}
+        for profile, details in result["profiles"].items()
+    }
+    return {
+        "source": source, "matching_pairs": result["matching_pairs"],
+        "archive_executables_compared": result["archive_executables_compared"],
+        "archive_executables_by_family": result["archive_executables_by_family"],
+        "migration_matches": matches, "native_lifecycle_verified": False, "provenance_verified": False,
+    }
+
+
+def _bindings(observed, directory, support, binding_sha256, campaign, preview, *, target=TARGET, paired=False):
     binding = _document(observed, support / "binding.json", binding_sha256)
     transition = binding["originating_transition"]
+    schema = "syswarden-origin-rebuild-preview/v1" if paired else "syswarden-origin-archive-preview/v1"
     if (transition["prefix"] != "Upgrade" or transition["previous_version"] != history.SOURCE
-            or preview["schema"] != "syswarden-origin-archive-preview/v1" or not preview["mirror_compared"]
+            or preview["schema"] != schema or not preview["mirror_compared"]
             or campaign["inventory_sha256"] != preview["inventory_sha256"]
             or preview["selected_url"] != mirror.BASE + history.TARGET + "/" + target):
         raise ValueError("wrong migration origin")
@@ -139,14 +188,15 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
     base, = (item for item in coordinates if item.family == full.family and item.package_name == "syswarden-base")
     if plan["payloads"][base.filename]["executables"] != selected["executables"]:
         raise ValueError("migration package identities disagree on executables")
-    # Keep both exports in the migration observer through its final sweep.
-    # Archive decoding alone ends before the history and evidence checks.
-    for package_id in (full, base):
+    # Keep each reviewed executable under observation through the history
+    # checks. Paired builds also bind the two unselected package families.
+    for package_id in coordinates if paired else (full, base):
+        executable_pins = plan["payloads"][package_id.filename]["executables"]
         binaries = directory / "payloads" / package_id.filename / "opt/syswarden/bin"
         observed.directory(binaries, set(build.BINARIES), set())
         for name in build.BINARIES:
             record = observed.record(binaries / name, delivery.v5_package_payload.MAX_BINARY_BYTES)
-            if record["sha256"] != selected["executables"][name]:
+            if record["sha256"] != executable_pins[name]:
                 raise ValueError("migration executable differs from the reviewed export")
     headers = _document(observed, directory / "headers.json", plan["headers_sha256"])
     if "go" + headers["go_version"] != campaign["go_version"]:
@@ -157,7 +207,7 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
-            unrelated_expectation, access_inventory):
+            unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
@@ -166,6 +216,10 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         raise ValueError("absolute checkpoint path required")
     signed = trusted_key_sha256 is not None
     hardened = baseline_sha256 is not None
+    paired = any(value is not None for value in (build_base, pie_builds, apk_builds))
+    if paired and (not signed or not hardened or access_inventory is None or unrelated_expectation is None
+                   or build_base is None or type(pie_builds) is not tuple or type(apk_builds) is not tuple):
+        raise ValueError("complete signed migration and build evidence required")
     if access_inventory is not None:
         if (ssh_expectation is None or recovery_expectation is None or type(access_inventory) is not tuple
                 or len(access_inventory) != 3 or len({delivery._require_pin(pin) for pin in access_inventory}) != 3):
@@ -187,17 +241,22 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
     if not signed and (revoked_key_sha256 != () or hardened):
         raise ValueError("revocation and baseline checks require a reviewer pin")
     observed = delivery.identity._ObservedFiles()
-    with delivery.v5_package_payload._private_root(evidence) as (fd, _):
+    with delivery.v5_package_payload._private_root(evidence) as (fd, _), ExitStack() as retained:
         records = private.Records(fd)
         raw = records.read("campaign.json", delivery.gate.MAX_JSON_BYTES, evidence_sha256)
         fields = {"schema", "commit", "binding_sha256", "inventory_sha256", "go_version",
                   "host_sha256", "baseline_sha256", "source_sha256", "history", "filters"}
+        expected_schema = SCHEMA
         if signed:
             fields.add("repeat_approval_sha256")
+            expected_schema = SIGNED
         if hardened:
             fields.add("access_sha256")
+            expected_schema = continuity.SCHEMA
+        if paired:
+            fields.add("rebuilds")
+            expected_schema = PAIRED
         campaign = delivery.gate.exact_keys(delivery.gate.decode_json(raw, "campaign"), fields, "migration review")
-        expected_schema = continuity.SCHEMA if hardened else SIGNED if signed else SCHEMA
         if (campaign["schema"] != expected_schema or campaign["commit"] != commit
                 or campaign["binding_sha256"] != binding_sha256
                 or hardened and campaign["baseline_sha256"] != delivery._require_pin(baseline_sha256)):
@@ -210,6 +269,10 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                 trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
                 now_ms=start // 1_000_000,
             )
+        options = {}
+        if paired:
+            options = _rebuild_options(campaign, build_base, pie_builds, apk_builds, reserved, start // 1_000_000)
+            options["retain"] = retained
         # Resolve discovery once. The existing channel and delivery readers
         # verify the source lineage, catalog, SBOM, signatures and six archives.
         preview = mirror.rehearse(
@@ -217,11 +280,12 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             previous=previous, previous_sha256=previous_sha256,
             repository=repository, directory=directory, support=support, binding_sha256=binding_sha256,
             release=history.TARGET, commit=commit, family="deb", installation="syswarden",
-            installed_release=history.SOURCE, compare_archives=True,
+            installed_release=history.SOURCE, compare_archives=True, **options,
         )
         package, executables, epoch = _bindings(
-            observed, directory, support, binding_sha256, campaign, preview,
+            observed, directory, support, binding_sha256, campaign, preview, paired=paired,
         )
+        counts = {"rebuilds": _rebuild_result(campaign, preview)} if paired else {}
         archive = observed.read(directory / "assets" / TARGET, delivery.gate.MAX_PACKAGE_BYTES)
         delivery._match(archive, package)
         deb.check_target(archive)
@@ -243,13 +307,12 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             if campaign["repeat_approval_sha256"] in reserved:
                 raise ValueError("reused repeat approval")
         pins.update(reserved)
-        counts = {}
         if hardened:
-            counts = continuity.check_continuity(
+            counts.update(continuity.check_continuity(
                 records, campaign, pins, ssh_expectation=ssh_expectation,
                 recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                 access_inventory=access_inventory,
-            )
+            ))
         firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
         _check_records(records, campaign, package)
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
@@ -265,6 +328,7 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             prior = mirror.channel.decode(mirror.files.read_discovery(previous, previous_sha256))
         if signed:
             mirror.channel.check_transition(prior, current, reviewed // 1000)
+        retained.close()
         observed.recheck()
         records.recheck()
     end = time.time_ns()
@@ -274,8 +338,7 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
     # Keep private host, configuration, boot and receipt identifiers out of
     # every result. The interrupted attempt remains visible on a full match.
     return {
-        "schema": (continuity.RESULT if hardened else
-                   "syswarden.migration-comparison.v2" if signed else "syswarden.migration-comparison.v1"),
+        "schema": RESULT_SCHEMAS[expected_schema],
         **({"review_signature_verified": True, "reviewed_approvals": 2} if signed else {}),
         **({"access_records_compared": len(history.STAGES) + 1, "cold_restores_compared": 2,
             "ssh_policy_change_authorized": False, "ssh_negotiations_verified": False} if hardened else {}),
@@ -303,6 +366,8 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            recovery_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
+           build_base: str | None = None, pie_builds: tuple[str, ...] | None = None,
+           apk_builds: tuple[str, ...] | None = None,
            first: bool = False, previous: Path | None = None, previous_sha256: str | None = None) -> dict:
     try:
         return _review(repository=repository, directory=directory, support=support, origin=origin,
@@ -312,7 +377,8 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
                        recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
-                       access_inventory=access_inventory)
+                       access_inventory=access_inventory, build_base=build_base,
+                       pie_builds=pie_builds, apk_builds=apk_builds)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, OverflowError,
             subprocess.SubprocessError):
         raise ValueError("private migration comparison failed") from None
@@ -324,7 +390,7 @@ class _Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
             parser.error("repeated review input")
-        setattr(namespace, self.dest, values)
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -333,29 +399,33 @@ class _Parser(argparse.ArgumentParser):
 
 
 def main() -> int:
-    parser = _Parser(description=__doc__, allow_abbrev=False)
+    parser = _Parser(description=__doc__, allow_abbrev=False, epilog=(
+        "Paired builds require --build-base, --pie-builds, --apk-builds and a signed rebuild campaign "
+        "with the baseline, SSH, recovery, unrelated and access inventory checks."))
     for name in ("repository", "directory", "support", "origin", "evidence"):
         parser.add_argument("--" + name, type=Path, required=True, action=_Once)
     for name in ("commit", "binding-sha256", "channel-sha256", "evidence-sha256"):
         parser.add_argument("--" + name, required=True, action=_Once)
     parser.add_argument("--trusted-key-sha256", action=_Once)
-    parser.add_argument("--baseline-sha256", action=_Once, help="Require a signed v3 review of this independent baseline.")
+    parser.add_argument("--baseline-sha256", action=_Once, help="Require a signed review of this independent baseline.")
     parser.add_argument("--ssh-expectation", nargs=2, action=_Once, metavar=("SELECTION", "SHA256"),
-                        help="Require a v3 baseline matching the independent undeclared or disabled choice and SSH policy digest.")
+                        help="Require the independent undeclared or disabled choice and SSH policy digest.")
     parser.add_argument("--recovery-expectation", nargs=2, action=_Once, metavar=("IMAGE_SHA256", "ROUTE_SHA256"),
-                        help="Require a signed v3 review matching the independent backup image and access route.")
+                        help="Require a signed review matching the independent backup image and access route.")
     parser.add_argument("--unrelated-expectation", nargs=2, action=_Once, metavar=("PACKAGES_SHA256", "CONFIG_SHA256"),
-                        help="Require signed v3 and compare unrelated package and configuration exports at each stage.")
+                        help="Compare signed unrelated package and configuration exports at each stage.")
     parser.add_argument("--access-inventory", nargs=3, action=_Once,
                         metavar=("HARDENING_SHA256", "KEYS_SHA256", "TRUST_SHA256"),
-                        help="Require SSH and recovery expectations and compare each signed v3 route export.")
+                        help="Require SSH and recovery expectations and compare every route export.")
     parser.add_argument("--revoked-key-sha256", action="append", default=[])
+    mirror.add_build_options(parser, _Once)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--first", action="store_true")
+    mode.add_argument("--first", action=_Once, nargs=0, default=argparse.SUPPRESS)
     mode.add_argument("--previous", type=Path, action=_Once)
     parser.add_argument("--previous-sha256", action=_Once)
     options = vars(parser.parse_args())
-    for name in ("ssh_expectation", "recovery_expectation", "unrelated_expectation", "access_inventory"):
+    for name in ("ssh_expectation", "recovery_expectation", "unrelated_expectation", "access_inventory",
+                 "pie_builds", "apk_builds"):
         if options[name] is not None:
             options[name] = tuple(options[name])
     options["revoked_key_sha256"] = tuple(options["revoked_key_sha256"])

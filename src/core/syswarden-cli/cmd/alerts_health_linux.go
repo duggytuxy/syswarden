@@ -48,6 +48,10 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	if page, _ := v.pages.GetFrontPage(); page != "health" {
 		return
 	}
+	if v.showStats {
+		v.renderStats()
+		return
+	}
 	if v.showGaps {
 		v.renderGaps()
 		return
@@ -126,4 +130,56 @@ func (v *alertReview) renderGaps() {
 		"", "KERNEL", "WAF",
 		"Missed", v.missedBy.kernel, v.missedBy.waf,
 		"Evicted", v.evictedBy.kernel, v.evictedBy.waf))
+}
+
+// Both buffers are bounded and owned by the UI loop. Count matching
+// rows, including malformed observations, without displaying row values.
+func (v *alertReview) renderStats() {
+	type totals struct{ rows, ipv4, ipv6, missing, context, reported int }
+	window := func(rows *[alertReviewLimit]terminalAlert, first, n int) string {
+		var kernel, waf totals
+		for i := range n {
+			item := rows[(first+i)%alertReviewLimit]
+			if !v.matches(item) {
+				continue
+			}
+			var row *totals
+			switch item.source {
+			case "KERNEL":
+				row = &kernel
+			case "WAF":
+				row = &waf
+			default:
+				continue
+			}
+			row.rows++
+			addr, err := netip.ParseAddr(item.ip)
+			switch {
+			case err != nil || addr.Zone() != "":
+				row.missing++
+			case addr.Is4():
+				row.ipv4++
+			default:
+				row.ipv6++
+			}
+			if item.contextKey != "" {
+				row.context++
+			}
+			if !item.reported.IsZero() {
+				row.reported++
+			}
+		}
+		line := func(source string, r totals) string {
+			return fmt.Sprintf("%-6s %4d %5d %5d %6d %7d %8d", source, r.rows, r.ipv4, r.ipv6, r.missing, r.context, r.reported)
+		}
+		return line("KERNEL", kernel) + "\n" + line("WAF", waf)
+	}
+	const header = "Source Rows  IPv4  IPv6  No IP Context Reported"
+	v.health.SetText("Source totals | o/Esc Back | g Gaps | h Health\n" +
+		"Retained matches\n" + header + "\n" + window(&v.history, v.oldest, v.retained) + "\n" +
+		"Pending matches\n" + header + "\n" + window(&v.pending, v.first, v.count) + "\n\n" +
+		"IP columns count rows, including repeats.\n" +
+		"Context counts rows with a usable filter key.\n" +
+		"Reported counts rows with a source timestamp.\n" +
+		"Source times do not prove order or enforcement.")
 }

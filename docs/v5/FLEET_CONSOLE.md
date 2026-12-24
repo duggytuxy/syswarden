@@ -287,3 +287,19 @@ Only groups with at least two receipts appear in this list. If none
 qualify, the list is absent. Expanding a group uses data already present
 in the authorized document. It sends no request and extends no lease.
 Discard the document at expiry or revocation.
+
+## Grant access to alert counts
+
+Use [`RenderAlertSummary`](../../src/core/syswarden-core/internal/fleetconsole/alerts_linux_amd64.go)
+with explicit `ReadSummary` and `ReadCoverage` rights for the session,
+policy and pinned page. Grant the precise filter on the server. Keep
+`ReadTimeline`, `ReadGrouping` and `ReadContext` off for a counts-only role.
+Extra rights do not add receipt rows or the context tab to this document.
+Check the authorization again at delivery and discard expired output.
+
+Each bar uses all matching receipts as its denominator. The adjacent
+number remains available without the chart. Stale counts overlap the
+severity columns. An empty selection shows zeroes without bars. Source
+coverage and collector gaps always describe the whole authorized page.
+Small counts or repeated queries can reveal activity. Authorize each
+population separately and keep the output private.

@@ -161,8 +161,10 @@ def review(repository: Path, directory: Path, *, release: str, commit: str,
 def _review(repository: Path, directory: Path, *, release: str, commit: str,
             plan_sha256: str, family: str, installation: str,
             catalog_sha256: str | None = None, compare_archives: bool = False,
-            rechecks=None, build_exports=None) -> tuple[dict, dict]:
+            rechecks=None, build_exports=None, build_before_ms=None) -> tuple[dict, dict]:
     """Return both the original report and exact asset pins from the same observation."""
+    if build_before_ms is not None and build_exports is None:
+        raise ValueError("build deadline requires paired exports")
     if type(compare_archives) is not bool or build_exports is not None and (
             not compare_archives or rechecks is None or type(build_exports) is not tuple or len(build_exports) != 3):
         raise ValueError("invalid archive review option")
@@ -209,6 +211,7 @@ def _review(repository: Path, directory: Path, *, release: str, commit: str,
                 import v5_build_review
             extra["rebuilds"] = v5_build_review.compare_origin(
                 repository, headers, plan["payloads"], *build_exports, rechecks=rechecks,
+                build_before_ms=build_before_ms,
             )
 
     def recheck():

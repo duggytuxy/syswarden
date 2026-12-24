@@ -71,6 +71,35 @@ An expired block still needs an independent cleanup check. An isolation
 rollback intent leaves the outcome open. A verified quarantine gives no
 permission to restore the artifact.
 
+## Compare typed inspection records
+
+For [outcome review](RESPONSE_INVESTIGATION.md#compare-verified-outcomes-after-restart),
+obtain the original digest of unrelated policy independently before the
+attempt. Have an authenticated verifier measure that policy again at
+each step. Under the operation lease, supply the measurement and current
+observations to [`Receipt.PrepareOutcome`](../../src/core/syswarden-core/response/outcome_linux_amd64.go).
+Require the exact plan and previous head, node, epoch, control scope,
+target, ownership, preserved access and unchanged unrelated policy.
+Check every network safeguard again. For quarantine, resolve the exact
+object, metadata, evidence and recovery copy again.
+
+| Observation | Procedure and expected owned state |
+| --- | --- |
+| Applied, then independently verified | Approved verification procedure and proposed after state on both checks |
+| Optional network expiry after verification | Local expiry check showing the owned effect still present at or after the deadline |
+| Network rollback intent | Approved rollback procedure and the exact effect still present |
+| Network rollback result | Same rollback procedure and a separate inspection matching the original before state |
+
+Keep the returned private bytes unchanged and independently protect
+their digest before passing the observation to `Record`. Preparation
+alone writes nothing and cannot establish that a verifier observed the
+host. Use `PrepareOutcome` for every step after intent in this profile.
+A later typed rollback cannot supply an earlier missing verification.
+Preserve failed, partial and unexpected observations through the
+ordinary recording path. A quarantine still needs separate restore approval.
+The [postcondition tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
+exercise substitutions without changing a host.
+
 ## Review a pending playbook after restart
 
 For a [lost pending receipt](RESPONSE_INVESTIGATION.md#review-after-losing-a-pending-receipt),

@@ -388,3 +388,88 @@ func TestAlertPanelFilteredLease(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertSummaryDoesNotReleaseRows(t *testing.T) {
+	data, a, now := alertFixture(t)
+	current := func() (AlertAccess, time.Time, error) { return a, now, nil }
+	if out, err := RenderAlertSummary(data, current); err != alertview.ErrUnavailable || out != nil {
+		t.Fatal("timeline permission exposed aggregate")
+	}
+	a.Grant.ReadSummary = true
+	a.Grant.ReadTimeline, a.Grant.ReadGrouping = false, false
+	if out, err := RenderAlerts(data, current); err != alertview.ErrUnavailable || out != nil {
+		t.Fatal("summary permission exposed timeline")
+	}
+	f, err := v5.DecodeCoverageTriage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func() string {
+		t.Helper()
+		out, err := RenderAlertSummary(data, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		html := string(out)
+		for _, hidden := range []string{"<details>", "Receipt timeline", "partial/critical", `id="observations-link"`, `id="observations"`, `href="#observations"`, "ZgotmplZ", f.Scope, f.Selection} {
+			if strings.Contains(html, hidden) {
+				t.Fatal("private detail or unsafe value in summary")
+			}
+		}
+		for _, event := range f.Events {
+			for _, value := range []string{event.EventRef, event.Bucket, event.ReceivedAt} {
+				if strings.Contains(html, value) {
+					t.Fatal("event value in summary")
+				}
+			}
+		}
+		if strings.Count(html, `class="layer-count"`) != 7 || !strings.Contains(html, "Reporting 1 of 2 peers") || !strings.Contains(html, "Collector gaps</dt><dd>1") {
+			t.Fatal("incomplete aggregate")
+		}
+		return html
+	}
+	page := render()
+	if !strings.Contains(page, "Receipts</dt><dd>4") || !strings.Contains(page, "Stale receipts</dt><dd>1") || strings.Count(page, `viewBox="0 0 4 1"`) != 7 || !strings.Contains(page, `<rect width="2" height="1"/>`) {
+		t.Fatal("wrong totals or chart")
+	}
+	a.Grant.ReadTimeline, a.Grant.ReadGrouping, a.Grant.ReadContext = true, true, true
+	if render() != page {
+		t.Fatal("additional rights widened the requested document")
+	}
+	a.Grant.Filtered = true
+	a.Grant.Query = alertview.SummaryQuery{Layer: "L4", StaleOnly: true}
+	page = render()
+	if !strings.Contains(page, "Layer L4") || !strings.Contains(page, "Stale receipts only") || !strings.Contains(page, "Receipts</dt><dd>1") || strings.Count(page, `viewBox="0 0 1 1"`) != 7 {
+		t.Fatal("hidden rows affected selection")
+	}
+	a.Grant.Query.Layer = "L3"
+	page = render()
+	if !strings.Contains(page, "No matching receipts.") || strings.Contains(page, `preserveAspectRatio="none"`) || !strings.Contains(page, "Receipts</dt><dd>0") {
+		t.Fatal("empty selection has a denominator")
+	}
+	for _, mutate := range []func(*AlertAccess, *time.Time, []byte){
+		func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.ReadSummary = false },
+		func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.ReadCoverage = false },
+		func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Revoked = true },
+		func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Query = alertview.SummaryQuery{} },
+		func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Query.SeverityGaps = true },
+		func(a *AlertAccess, _ *time.Time, _ []byte) { a.Grant.Page.SHA256[0]++ },
+		func(_ *AlertAccess, clock *time.Time, _ []byte) { *clock = time.Unix(f.Until, 0) },
+		func(_ *AlertAccess, _ *time.Time, data []byte) { data[0]++ },
+	} {
+		for _, at := range []int{1, 2} {
+			raw, calls := bytes.Clone(data), 0
+			out, err := RenderAlertSummary(raw, func() (AlertAccess, time.Time, error) {
+				calls++
+				copyAccess, clock := a, now
+				if calls == at {
+					mutate(&copyAccess, &clock, raw)
+				}
+				return copyAccess, clock, nil
+			})
+			if calls != at || err != alertview.ErrUnavailable || out != nil {
+				t.Fatal("released bytes on denied summary", at, calls, err)
+			}
+		}
+	}
+}

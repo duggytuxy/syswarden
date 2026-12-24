@@ -179,6 +179,7 @@ Enter        Inspect row       Esc          Back
 b / n        Previous / next visible row in detail view
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
+o            Source totals and field coverage
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
@@ -203,7 +204,7 @@ type alertReview struct {
 	pages                 *tview.Pages
 	beforeHelp            string
 	beforeHealth          string
-	showGaps              bool
+	showGaps, showStats   bool
 	marker                *tview.TableCell
 	selected              uint64
 	filter, address       string
@@ -481,16 +482,16 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
-	if page != "help" && event.Key() == tcell.KeyRune && (event.Rune() == 'h' || event.Rune() == 'g') {
-		gaps := event.Rune() == 'g'
-		if page == "health" && v.showGaps == gaps {
+	if page != "help" && event.Key() == tcell.KeyRune && (event.Rune() == 'h' || event.Rune() == 'g' || event.Rune() == 'o') {
+		gaps, stats := event.Rune() == 'g', event.Rune() == 'o'
+		if page == "health" && v.showGaps == gaps && v.showStats == stats {
 			v.pages.SwitchToPage(v.beforeHealth)
 		} else {
 			v.paused = true
 			if page != "health" {
 				v.beforeHealth = page
 			}
-			v.showGaps = gaps
+			v.showGaps, v.showStats = gaps, stats
 			v.updateStatus()
 			v.health.ScrollToBeginning()
 			v.pages.SwitchToPage("health")

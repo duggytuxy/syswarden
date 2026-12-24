@@ -66,6 +66,13 @@ func watchReceived(prefix, next *os.File) ([]byte, []byte, func() bool) {
 // Read at offset zero without consuming the caller's cursor. A size check
 // precedes the bounded read. One extra byte detects growth or a false EOF.
 func readReceived(file *os.File) ([]byte, unix.Stat_t, bool) {
+	return readPrivateEvidence(file, capsule.MaxBytes)
+}
+
+func readPrivateEvidence(file *os.File, limit int64) ([]byte, unix.Stat_t, bool) {
+	if file == nil {
+		return nil, unix.Stat_t{}, false
+	}
 	conn, err := file.SyscallConn()
 	if err != nil {
 		return nil, unix.Stat_t{}, false
@@ -76,7 +83,7 @@ func readReceived(file *os.File) ([]byte, unix.Stat_t, bool) {
 		flags, e := unix.FcntlInt(fd, unix.F_GETFL, 0)
 		if e != nil || flags&(unix.O_ACCMODE|unix.O_PATH) != unix.O_RDONLY ||
 			unix.Fstat(int(fd), &info) != nil || !trusted(info, unix.S_IFREG|0600) ||
-			info.Nlink != 1 || info.Size <= 0 || info.Size > capsule.MaxBytes {
+			info.Nlink != 1 || info.Size <= 0 || info.Size > limit {
 			return
 		}
 		block := make([]byte, info.Size+1)

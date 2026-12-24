@@ -128,7 +128,56 @@ func (p *triagePage) summaryLines(lines []string) []string {
 	lines = append(lines, fmt.Sprintf(format, "Layer", "Events", "Stale", "Critical", "High", "Medium", "Low", "Info", "Uncertain"))
 	for _, layer := range layers {
 		r := rows[layer]
-		lines = append(lines, fmt.Sprintf(format, layer, r.events, r.stale, r.critical, r.high, r.medium, r.low, r.info, r.uncertain))
+		label := layer
+		if p.summaryLayer != "" {
+			label = " " + layer
+			if layer == p.summaryLayer {
+				label = ">" + layer
+			}
+		}
+		lines = append(lines, fmt.Sprintf(format, label, r.events, r.stale, r.critical, r.high, r.medium, r.low, r.info, r.uncertain))
 	}
 	return lines
+}
+
+// Pick only populated layers. Moving this cursor must not replace the
+// selected event or widen filters. The text reader has no cursor.
+func (p *triagePage) pickSummaryLayer(forward bool) {
+	layers := triageLayers
+	layers[len(layers)-1] = "Uncertain"
+	present := make(map[string]bool, len(layers))
+	for _, g := range p.visible {
+		present[triageSummaryLayer(g.events[0].Layer)] = true
+	}
+	i := slices.Index(layers[:], p.summaryLayer)
+	step := 1
+	if !forward {
+		step = -1
+		if i < 0 {
+			i = len(layers)
+		}
+	}
+	for i += step; i >= 0 && i < len(layers); i += step {
+		if present[layers[i]] {
+			p.summaryLayer = layers[i]
+			return
+		}
+	}
+}
+
+// Commit an explicit choice in receipt order. Equal times preserve the
+// original authorized order. A filter change or replacement clears the pick.
+func (p *triagePage) openSummaryLayer() {
+	if p.summaryLayer == "" {
+		return
+	}
+	p.timelineFocus()
+	for _, pos := range p.ordered {
+		if triageSummaryLayer(p.visible[pos.group].events[pos.event].Layer) == p.summaryLayer {
+			p.group, p.event = pos.group, pos.event
+			p.hidden, p.summaryLayer = "", ""
+			p.timeline, p.expanded, p.mode = true, true, showEvents
+			return
+		}
+	}
 }

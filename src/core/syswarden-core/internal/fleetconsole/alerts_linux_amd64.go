@@ -10,12 +10,13 @@ import (
 	v5 "syswarden-core/contracts/v5"
 )
 
-// AlertGrant authorizes a timeline under a separately authenticated
-// viewer policy. A summary or rate grant cannot be used here. Any change
+// AlertGrant separates permission to read counts from permission to read
+// individual receipts. A rate grant cannot be used here. Any change
 // to the selection, collector or upstream authority must revoke the grant.
 // Filtered requires a specific, nonempty query. Reject a query without
 // this flag too, so a partially populated grant cannot expand access.
 type AlertGrant struct {
+	ReadSummary                                             bool                   `json:"-"`
 	Filtered                                                bool                   `json:"-"`
 	Query                                                   alertview.SummaryQuery `json:"-"`
 	Principal                                               Principal              `json:"-"`
@@ -41,10 +42,17 @@ func (a AlertAccess) utc() AlertAccess {
 	return a
 }
 
-func (a AlertAccess) authorize(now time.Time) (string, bool) {
+func (a AlertAccess) authorize(now time.Time, summaryOnly bool) (string, bool) {
 	g := a.Grant
+	if summaryOnly {
+		if !g.ReadSummary {
+			return "", false
+		}
+	} else if !g.ReadTimeline || !g.ReadGrouping {
+		return "", false
+	}
 	if g.Filtered != (g.Query != (alertview.SummaryQuery{})) ||
-		!g.Enabled || g.Revoked || !g.ReadTimeline || !g.ReadGrouping || !g.ReadCoverage ||
+		!g.Enabled || g.Revoked || !g.ReadCoverage ||
 		!g.Policy.WellFormed() || strings.Trim(g.Policy.SHA256, "0") == "" || a.Session.Policy != g.Policy ||
 		g.ValidFrom.IsZero() || now.Before(g.ValidFrom.UTC()) || !now.Before(g.ValidUntil.UTC()) ||
 		g.ValidUntil.UTC().Sub(g.ValidFrom.UTC()) > v5.TriageSeconds*time.Second {
@@ -65,6 +73,8 @@ type alertContext struct {
 }
 
 type alertPanel struct {
+	Summary                                                        []alertview.LayerSummary
+	Total                                                          int
 	Filters                                                        []string
 	Context                                                        *alertContext
 	Peers, Gaps, Stale, Missing, Reporting, Deferred, NotRequested int
@@ -82,18 +92,15 @@ type alertSource struct {
 	v5.SourceCounts
 }
 
-func newAlertPanel(t alertview.ReceiptTimeline) *alertPanel {
-	c := t.Coverage
+func newAlertPanel(peers, gaps int, c v5.TriageCoverage, q alertview.SummaryQuery) *alertPanel {
 	p := &alertPanel{
-		Peers: t.Peers, Gaps: t.Gaps, Missing: c.Missing,
-		Reporting: t.Peers - c.Missing, Deferred: c.Deferred, NotRequested: c.NotRequested,
-		Rows: make([]alertReceipt, 0, len(t.Rows)),
+		Peers: peers, Gaps: gaps, Missing: c.Missing,
+		Reporting: peers - c.Missing, Deferred: c.Deferred, NotRequested: c.NotRequested,
 		Sources: []alertSource{
 			{"Logs", c.Logs}, {"Audit", c.Audit}, {"File notifications", c.Notifications},
 			{"Reconciliation", c.Reconciliation}, {"Filtering", c.Filtering},
 		},
 	}
-	q := t.Query
 	if q.Layer != "" {
 		p.Filters = append(p.Filters, "Layer "+q.Layer)
 	}
@@ -107,6 +114,13 @@ func newAlertPanel(t alertview.ReceiptTimeline) *alertPanel {
 	if q.StaleOnly {
 		p.Filters = append(p.Filters, "Stale receipts only")
 	}
+	return p
+}
+
+func timelinePanel(t alertview.ReceiptTimeline) *alertPanel {
+	p := newAlertPanel(t.Peers, t.Gaps, t.Coverage, t.Query)
+	p.Total = len(t.Rows)
+	p.Rows = make([]alertReceipt, 0, p.Total)
 	for _, r := range t.Rows {
 		if r.Receipt == v5.Stale {
 			p.Stale++
@@ -121,6 +135,17 @@ func newAlertPanel(t alertview.ReceiptTimeline) *alertPanel {
 // Keep the original data stable throughout the call. Enforce expiry and
 // revocation separately at delivery. Never cache or publish the output.
 func RenderAlerts(data []byte, current func() (AlertAccess, time.Time, error)) ([]byte, error) {
+	return renderAlertPage(data, current, false)
+}
+
+// RenderAlertSummary returns only authorized layer totals and page-level
+// coverage. Even a viewer with additional grants receives no timeline,
+// grouping or context in this document. Enforce expiry at delivery.
+func RenderAlertSummary(data []byte, current func() (AlertAccess, time.Time, error)) ([]byte, error) {
+	return renderAlertPage(data, current, true)
+}
+
+func renderAlertPage(data []byte, current func() (AlertAccess, time.Time, error), summaryOnly bool) ([]byte, error) {
 	if current == nil || len(data) == 0 || len(data) > v5.MaxTriageBytes {
 		return nil, alertview.ErrUnavailable
 	}
@@ -130,13 +155,62 @@ func RenderAlerts(data []byte, current func() (AlertAccess, time.Time, error)) (
 		return nil, alertview.ErrUnavailable
 	}
 	start = start.UTC()
-	role, ok := first.authorize(start)
+	role, ok := first.authorize(start, summaryOnly)
 	if !ok {
 		return nil, alertview.ErrUnavailable
 	}
+	var view panelData
+	var until int64
+	if summaryOnly {
+		view, until, err = summaryView(page, first.Grant, start)
+	} else {
+		view, until, err = timelineView(page, first.Grant, start)
+	}
+	if err != nil || view.Group == "" {
+		return nil, alertview.ErrUnavailable
+	}
+	view.Role, view.ReadAt = role, start.Format(time.RFC3339Nano)
+	var out bytes.Buffer
+	if ratesPage.Execute(&out, view) != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	last, end, err := current()
+	end = end.UTC()
+	if err != nil || last.utc() != first.utc() || end.Before(start) || end.Unix() >= until || !bytes.Equal(data, page) {
+		return nil, alertview.ErrUnavailable
+	}
+	if _, ok := last.authorize(end, summaryOnly); !ok {
+		return nil, alertview.ErrUnavailable
+	}
+	return out.Bytes(), nil
+}
+
+func summaryView(page []byte, g AlertGrant, start time.Time) (panelData, int64, error) {
+	var counts alertview.CoverageSummary
+	var err error
+	if g.Filtered {
+		var filtered alertview.FilteredSummary
+		filtered, err = alertview.ReadPinnedFilteredSummary(page, g.Page, start, g.Query)
+		counts = filtered.CoverageSummary
+	} else {
+		counts, err = alertview.ReadPinnedSummary(page, g.Page, start)
+	}
+	if err != nil {
+		return panelData{}, 0, alertview.ErrUnavailable
+	}
+	panel := newAlertPanel(counts.Peers, counts.Gaps, counts.Coverage, g.Query)
+	panel.Summary = counts.Rows[:]
+	for _, row := range panel.Summary {
+		panel.Total += row.Events
+		panel.Stale += row.Stale
+	}
+	return panelData{Group: groupName(counts.Group), Alerts: panel, MeasuredAt: time.Unix(counts.At, 0).UTC().Format(time.RFC3339)}, counts.Until, nil
+}
+
+func timelineView(page []byte, g AlertGrant, start time.Time) (panelData, int64, error) {
 	var t alertview.ReceiptTimeline
 	var windows []v5.ReceiptWindow
-	g := first.Grant
+	var err error
 	switch {
 	case g.Filtered && g.ReadContext:
 		t, windows, err = alertview.ReadPinnedFilteredContext(page, g.Page, start, g.Query)
@@ -148,14 +222,13 @@ func RenderAlerts(data []byte, current func() (AlertAccess, time.Time, error)) (
 		t, err = alertview.ReadPinnedTimeline(page, g.Page, start)
 	}
 	if err != nil {
-		return nil, alertview.ErrUnavailable
+		return panelData{}, 0, alertview.ErrUnavailable
 	}
 	view := panelData{
-		Group: groupName(t.Group), Role: role, Alerts: newAlertPanel(t),
+		Group: groupName(t.Group), Alerts: timelinePanel(t),
 		MeasuredAt: time.Unix(t.At, 0).UTC().Format(time.RFC3339),
-		ReadAt:     start.Format(time.RFC3339Nano),
 	}
-	if first.Grant.ReadContext {
+	if g.ReadContext {
 		context := &alertContext{Windows: windows}
 		for _, w := range windows {
 			if w.Count > 1 {
@@ -187,17 +260,5 @@ func RenderAlerts(data []byte, current func() (AlertAccess, time.Time, error)) (
 		}
 		view.Alerts.Context = context
 	}
-	var out bytes.Buffer
-	if view.Group == "" || ratesPage.Execute(&out, view) != nil {
-		return nil, alertview.ErrUnavailable
-	}
-	last, end, err := current()
-	end = end.UTC()
-	if err != nil || last.utc() != first.utc() || end.Before(start) || end.Unix() >= t.Until || !bytes.Equal(data, page) {
-		return nil, alertview.ErrUnavailable
-	}
-	if _, ok := last.authorize(end); !ok {
-		return nil, alertview.ErrUnavailable
-	}
-	return out.Bytes(), nil
+	return view, t.Until, nil
 }

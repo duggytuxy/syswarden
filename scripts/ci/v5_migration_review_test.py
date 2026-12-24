@@ -283,7 +283,7 @@ class MigrationReviewTests(MigrationFixture, unittest.TestCase):
                 self.assertEqual(stderr.getvalue(), "")
 
 
-class SignedReviewTests(MigrationFixture, unittest.TestCase):
+class SignedFixture(MigrationFixture):
     def setUp(self):
         super().setUp()
         self.campaign["schema"] = "syswarden.migration-review.v2"
@@ -383,6 +383,28 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
             self.campaign["access_sha256"][stage] = self.retain(stage + ".access", encode(access))
         self.sign()
 
+    def prepare_access_inventory(self):
+        self.prepare_continuity()
+        route = b"synthetic independent route"
+        for stage in ("preflight", *self.rows):
+            self.retain(stage + ".route", route)
+        return dict(
+            access_inventory=(digest(b"synthetic system hardening"), digest(b"synthetic public key inventory"),
+                              digest(b"synthetic trust inventory")),
+            recovery_expectation=(digest(b"synthetic backup image"), digest(route)),
+            ssh_expectation=("undeclared", digest(b"synthetic administrator policy with hybrid defaults")),
+        )
+
+    def prepare_unrelated_exports(self):
+        packages = b"synthetic:other packages"
+        config = b"synthetic:other config"
+        for stage in ("preflight", *self.rows):
+            self.retain(stage + ".unrelated_packages", packages)
+            self.retain(stage + ".unrelated_config", config)
+        return digest(packages), digest(config)
+
+
+class SignedReviewTests(SignedFixture, unittest.TestCase):
     def test_continuity_requires_independent_baseline_and_reviewer(self):
         self.reject(baseline_sha256=self.campaign["baseline_sha256"])
         self.prepare_continuity()
@@ -460,18 +482,6 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
         self.reject(recovery_expectation=pair, trusted_key_sha256=None)
         self.reject(recovery_expectation=pair, ssh_expectation=("disabled", ssh[1]))
 
-    def prepare_access_inventory(self):
-        self.prepare_continuity()
-        route = b"synthetic independent route"
-        for stage in ("preflight", *self.rows):
-            self.retain(stage + ".route", route)
-        return dict(
-            access_inventory=(digest(b"synthetic system hardening"), digest(b"synthetic public key inventory"),
-                              digest(b"synthetic trust inventory")),
-            recovery_expectation=(digest(b"synthetic backup image"), digest(route)),
-            ssh_expectation=("undeclared", digest(b"synthetic administrator policy with hybrid defaults")),
-        )
-
     def test_access_inventory_binds_hardening_and_every_recovery_route(self):
         expected = self.prepare_access_inventory()
         self.reject()  # Extra records cannot opt in or be silently ignored.
@@ -534,14 +544,6 @@ class SignedReviewTests(MigrationFixture, unittest.TestCase):
         for extra, code in ((option, 0), (option[:-1], 2), (option + option, 2),
                             (["--access-inventory", *values[::-1]], 1)):
             self.check_private_cli(args + extra, code, private)
-
-    def prepare_unrelated_exports(self):
-        packages = b"synthetic:other packages"
-        config = b"synthetic:other config"
-        for stage in ("preflight", *self.rows):
-            self.retain(stage + ".unrelated_packages", packages)
-            self.retain(stage + ".unrelated_config", config)
-        return digest(packages), digest(config)
 
     def test_unrelated_exports_cover_interruption_and_both_restores(self):
         self.prepare_continuity()

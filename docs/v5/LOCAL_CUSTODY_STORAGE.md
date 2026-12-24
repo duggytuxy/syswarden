@@ -86,11 +86,22 @@ Close errors also prevent the coordinator from returning success.
 
 There are at most 1,024 records, including bootstrap, prepare, finish and recovery
 approvals. Each document is at most 8,192 bytes. The complete file ceiling is
-8,425,472 bytes. Oversized files are rejected before allocation. A prepare or new
-approval reserves one remaining record for finish. Exhaustion returns an explicit
-error without eviction, truncation or implicit epoch reset. This is a component
-ceiling, not an accepted fleet-wide retention policy. Compaction and migration
-require a future authorized protocol.
+8,425,472 bytes. Oversized files are rejected before allocation. A new
+intent requires at least three free records. One stores the intent, one
+allows an independently authorized recovery decision after interruption
+and one completes the transition. A normal completion uses two. An
+additional or revised approval still needs room for a separate record
+without consuming the last slot needed to finish.
+
+With only two slots left, stop new commitments and preserve the original
+ledger. The [capacity test](../../src/core/syswarden-core/journal/custody_capacity_linux_test.go)
+checks that the previous head remains readable. With exactly three slots,
+it interrupts a commit after the local anchor append, reopens pending
+custody, records independent approval and completes the transition. A
+second reopen checks the recovered head. These are record limits. They
+cannot reserve physical disk space or repair previously interrupted work.
+Exhaustion returns an explicit error without eviction, truncation or implicit
+epoch reset. Compaction and migration require a future authorized protocol.
 
 Each frame contains a four-byte big-endian document length, canonical document and
 32-byte chained SHA-256 checksum. The checksum covers ASCII

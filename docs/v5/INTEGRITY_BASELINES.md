@@ -80,6 +80,12 @@ The end instant is exclusive. The decision uses the time recorded for the
 audit append. Synchronization may finish later. An audit failure releases no
 head and disables that session.
 
+The session also remembers when it recorded the proposal. A clock step
+back before that decision, or during the approval capture, invalidates the
+challenge even if the new time still falls inside the signed window.
+Investigate the clock and obtain a fresh proposal. Check the original
+audit outcome before continuing.
+
 Keep the current authority and review inputs under exclusive custody
 through each call. Immediately before recording a proposal or approval,
 the session compares the supplied path list and public key with its
@@ -183,6 +189,30 @@ refusal authorizes a retry with an earlier signature. On `ErrAudit`, retain
 the journal and private originals and follow [reviewed recovery](JOURNAL_RECOVERY.md).
 Do not infer acceptance from the presence of a signed document or an
 incomplete journal append.
+
+### Replay a recorded approval
+
+After [authenticating the published journal](JOURNAL_PUBLICATION.md),
+use [`VerifyBaselineAudit`](../../src/core/syswarden-core/integrity/audit_replay_linux_amd64.go)
+for a private historical review. Supply the original signed baseline,
+independently protected previous and accepted heads, operator authority
+and exact consecutive proposal and approval frames. Obtain the cursor
+before the proposal and the cursor after acceptance from trusted history.
+An unverified local file cannot supply its own trusted boundaries.
+
+The reader checks the operator signature and both heads, then the two
+frame positions, canonical events, node identity and ordered decision
+times. The proposal references the exact document and the approval
+references the signed record. A refusal, incomplete pair or different
+record releases no position. A successful `AuditPosition` permits
+[historical comparison](INTEGRITY_RECONCILIATION.md#replay-a-contiguous-scan)
+only. Reconstruct it from authenticated evidence after restart. Never
+use it to resume a challenge, restore a writer or advance an anchor.
+
+The [reopen test](../../src/core/syswarden-core/integrity/recovery_linux_amd64_test.go)
+checks two attempts in the same signed publication. Only the accepted
+pair passes. The [decision tests](../../src/core/syswarden-core/integrity/audit_replay_linux_amd64_test.go)
+also cover clock reversal and alternate histories with valid framing.
 
 ## Reproduce the component tests
 
