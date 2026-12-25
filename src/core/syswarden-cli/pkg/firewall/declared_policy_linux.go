@@ -2,7 +2,6 @@ package firewall
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 
 	"syswarden-cli/config"
@@ -31,21 +30,13 @@ func validateDeclaredPorts(c *config.Config, ssh, ha string) error {
 	if err := config.ValidateDeclaredPolicy(c.FirewallPolicyMode, c.OperatorPolicy); err != nil {
 		return err
 	}
-	reserved := map[string]bool{"62026": true, "62027": true}
-	reserved[ssh], reserved[ha] = true, true
+	var honey []string
 	if c.LANMode && c.HoneyPorts != "" {
 		ports, err := canonicalHoneyPorts(c.HoneyPorts)
 		if err != nil {
 			return err
 		}
-		for _, port := range strings.Split(ports, ", ") {
-			reserved[port] = true
-		}
+		honey = strings.Split(ports, ", ")
 	}
-	for _, rule := range c.OperatorPolicy.Rules {
-		if rule.Protocol == config.OperatorPolicyProtocolTCP && reserved[strconv.Itoa(int(rule.DestinationPort))] {
-			return errors.New("declared TCP rule conflicts with a reserved service or honeyport")
-		}
-	}
-	return nil
+	return config.ValidateDeclaredServicePorts(c.OperatorPolicy, ssh, ha, honey)
 }

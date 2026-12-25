@@ -33,7 +33,11 @@ func (i installer) observeService(ctx context.Context) string {
 // private output. A diagnostic or incomplete read never establishes absence.
 func (p hostProbe) unitQuery(ctx context.Context, action string) (string, bool) {
 	const path = "/usr/bin/systemctl"
-	if ctx == nil || !serviceTimeLeft(ctx, 0) || !p.trusted(path, unix.S_IFREG) {
+	if ctx == nil || !serviceTimeLeft(ctx, 0) {
+		return "", false
+	}
+	tool, ok := p.trustedIdentity(path, unix.S_IFREG)
+	if !ok {
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -54,7 +58,8 @@ func (p hostProbe) unitQuery(ctx context.Context, action string) (string, bool) 
 	cmd.WaitDelay = time.Second
 	stdout, stderr := &queryOutput{limit: 512}, &queryOutput{}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	if !serviceTimeLeft(ctx, 0) || p.run(cmd) != nil || !serviceTimeLeft(ctx, 0) || stdout.overflow || stderr.overflow {
+	if !serviceTimeLeft(ctx, 0) || p.run(cmd) != nil || !p.unchangedFile(path, tool) ||
+		!serviceTimeLeft(ctx, 0) || stdout.overflow || stderr.overflow {
 		return "", false
 	}
 	return stdout.data.String(), true

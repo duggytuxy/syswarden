@@ -13,7 +13,6 @@ import (
 	"syswarden-core/capsule"
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/incident"
-	"syswarden-core/journal"
 	"syswarden-core/peerread"
 )
 
@@ -60,13 +59,12 @@ func watchIncident(q Request, basis incident.ResponseBasis) (Request, incident.R
 	if !ok {
 		return Request{}, incident.ResponseBasis{}, nil
 	}
-	publication, err := journal.ObservePublication(basis.Directory, basis.Name)
-	if err != nil {
+	unchanged := basis.WatchPublication()
+	if unchanged == nil {
 		return Request{}, incident.ResponseBasis{}, nil
 	}
 	return q, basis, func() bool {
-		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source) &&
-			publication.Matches(basis.Directory, basis.Name)
+		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source) && unchanged()
 	}
 }
 
@@ -136,9 +134,8 @@ func (r IncidentReview) freezeRead() (IncidentReview, func() bool) {
 	if !ok {
 		return IncidentReview{}, nil
 	}
-	b := snapshot.Basis
-	publication, err := journal.ObservePublication(b.Directory, b.Name)
-	if err != nil {
+	unchanged := snapshot.Basis.WatchPublication()
+	if unchanged == nil {
 		return IncidentReview{}, nil
 	}
 	history := watchHistory(snapshot.Directory, snapshot.Request.Trust.Expected)
@@ -146,7 +143,7 @@ func (r IncidentReview) freezeRead() (IncidentReview, func() bool) {
 		return IncidentReview{}, nil
 	}
 	return snapshot, func() bool {
-		return snapshot.sameInputs(r) && publication.Matches(b.Directory, b.Name) && history()
+		return snapshot.sameInputs(r) && unchanged() && history()
 	}
 }
 

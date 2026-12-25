@@ -81,20 +81,30 @@ func InspectHost(ctx context.Context) (Host, error) {
 }
 
 func (p hostProbe) trusted(path string, kind uint32) bool {
+	_, ok := p.trustedIdentity(path, kind)
+	return ok
+}
+
+func (p hostProbe) trustedIdentity(path string, kind uint32) (fileIdentity, bool) {
 	if path != "/" && !p.trusted(filepath.Dir(path), unix.S_IFDIR) {
-		return false
+		return fileIdentity{}, false
 	}
 	var st unix.Stat_t
 	if p.lstat(path, &st) != nil || st.Uid != 0 || st.Mode&0022 != 0 || st.Mode&unix.S_IFMT != kind {
-		return false
+		return fileIdentity{}, false
 	}
-	if kind == unix.S_IFDIR {
-		return true
+	if kind != unix.S_IFDIR && (st.Size <= 0 || st.Mode&0400 == 0 || st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0 ||
+		(strings.HasPrefix(path, "/usr/bin/") && st.Mode&0100 == 0)) {
+		return fileIdentity{}, false
 	}
-	if st.Size <= 0 || st.Mode&0400 == 0 || st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0 {
-		return false
-	}
-	return !strings.HasPrefix(path, "/usr/bin/") || st.Mode&0100 != 0
+	return identityOf(st), true
+}
+
+// A query cannot establish absence from one inventory and report it for
+// another. Recheck trusted ancestors and compare the file, excluding atime.
+func (p hostProbe) unchangedFile(path string, before fileIdentity) bool {
+	after, ok := p.trustedIdentity(path, unix.S_IFREG)
+	return ok && after == before
 }
 
 var releaseKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
@@ -270,7 +280,9 @@ func (p hostProbe) agentVersion(ctx context.Context, family string) (string, err
 	default:
 		return "", errors.New("unsupported package family")
 	}
-	if !p.trusted(cmd.Path, unix.S_IFREG) || !p.trusted(database, unix.S_IFREG) {
+	tool, toolOK := p.trustedIdentity(cmd.Path, unix.S_IFREG)
+	db, dbOK := p.trustedIdentity(database, unix.S_IFREG)
+	if !toolOK || !dbOK {
 		return "", errors.New("untrusted native package tool or database")
 	}
 	cmd.Dir = "/"
@@ -282,7 +294,8 @@ func (p hostProbe) agentVersion(ctx context.Context, family string) (string, err
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if err != nil || stdout.overflow || stderr.overflow {
+	if err != nil || stdout.overflow || stderr.overflow ||
+		!p.unchangedFile(cmd.Path, tool) || !p.unchangedFile(database, db) {
 		return "", errors.New("native package inventory failed or emitted unexpected output")
 	}
 	return inventoryVersion(family, stdout.data.String())

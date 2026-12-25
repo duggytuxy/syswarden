@@ -18,14 +18,17 @@ type EnforcementSelection struct {
 	Digest               [sha256.Size]byte
 	// EarliestUnixMS bounds capture time on the trusted collector clock.
 	EarliestUnixMS int64
-	// IncludeForward requires a v2 receipt. The default authorizes only v1.
-	IncludeForward bool
+	// IncludeForward permits v2. Both permissions require v3.
+	// The default authorizes only v1. Neither version may be substituted.
+	IncludeForward  bool
+	IncludeDeclared bool
 }
 
 const (
-	enforcementForwardSchema = "syswarden.enforcement.v2"
-	enforcementAgeMS         = 30_000
-	maxEnforcementTime       = lastSecond*1000 + 999
+	enforcementDeclaredSchema = "syswarden.enforcement.v3"
+	enforcementForwardSchema  = "syswarden.enforcement.v2"
+	enforcementAgeMS          = 30_000
+	maxEnforcementTime        = lastSecond*1000 + 999
 )
 
 type enforcementReceipt struct {
@@ -35,7 +38,8 @@ type enforcementReceipt struct {
 	Generation uint32 `json:"generation"`
 	Input      string `json:"input"`
 	Ingress    string `json:"ingress"`
-	Forward    string `json:"forward,omitempty"` // Absent in v1, mandatory in v2.
+	Forward    string `json:"forward,omitempty"` // Absent in v1, mandatory from v2.
+	Declared   string `json:"declared,omitempty"`
 	ageFrom    int64  // Local freshness bound, never part of the receipt bytes.
 }
 
@@ -52,6 +56,15 @@ func (r enforcementReceipt) valid() bool {
 			return false
 		}
 	} else if !observedLayer(r.Input) || !observedLayer(r.Ingress) {
+		return false
+	}
+	if r.Schema == enforcementDeclaredSchema {
+		if r.Scope != "nft-input-ingress-forward-declared" || !validDeclaredReading(r.Input, r.Declared) {
+			return false
+		}
+		// Check all of the existing v2 constraints below as well.
+		r.Schema, r.Scope = enforcementForwardSchema, "nft-input-ingress-forward"
+	} else if r.Declared != "" {
 		return false
 	}
 	switch r.Schema {
@@ -71,6 +84,21 @@ func (r enforcementReceipt) valid() bool {
 		return observedLayer(r.Forward) || r.Forward == "unknown"
 	default:
 		return false
+	}
+}
+
+// The operator chain shares the input table. A missing table cannot
+// carry a match, and only a matched input permits a positive comparison.
+func validDeclaredReading(input, declared string) bool {
+	switch input {
+	case "matched":
+		return declared == "matched" || declared == "mismatch" || declared == "unknown"
+	case "mismatch":
+		return declared == "mismatch" || declared == "unknown"
+	case "missing":
+		return declared == "missing"
+	default:
+		return declared == "unknown"
 	}
 }
 
@@ -206,7 +234,7 @@ func (v *EnforcementView) ReplaceEnforcement(data []byte, expected EnforcementSe
 		return ErrFrame
 	}
 	r, err := decodeEnforcement(data, expected.Digest)
-	if err != nil || expected.IncludeForward != (r.Schema == enforcementForwardSchema) || !v.acceptCapture(expected, &r) {
+	if err != nil || expected.IncludeForward != (r.Forward != "") || expected.IncludeDeclared != (r.Declared != "") || !v.acceptCapture(expected, &r) {
 		v.Invalidate()
 		return ErrFrame
 	}
@@ -246,7 +274,14 @@ func (v *EnforcementView) Render(width, height int, now time.Time) string {
 	status := r.status(v.lastMS)
 	current := status != "unknown" && status != "stale"
 	line := "Selected nftables structure: " + status
-	if r.Schema == enforcementForwardSchema {
+	if r.Schema == enforcementDeclaredSchema {
+		if current {
+			line = fmt.Sprintf("NFT in %s | ingress %s | forward %s | rules %s | %ds", r.Input, r.Ingress, r.Forward, r.Declared, (v.lastMS-r.ageFrom)/1000)
+		} else {
+			v.receipt = r.withoutLayers()
+			line = "NFT local: " + status + " | forward " + status + " | declared rules " + status
+		}
+	} else if r.Schema == enforcementForwardSchema {
 		// The local result and the forward observation are independent.
 		if current {
 			line = fmt.Sprintf("NFT local: %s | input %s, ingress %s | forward %s | %ds",

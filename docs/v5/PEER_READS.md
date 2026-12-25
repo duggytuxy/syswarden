@@ -40,6 +40,15 @@ Keep the inventory visibly unavailable on such an error. When only a selected
 report changes during acquisition, that member gets `selection_changed` while
 the other authorized observations remain available.
 
+For consecutive registry checkpoints, the reader compares the successor's
+predecessor digest with the last accepted checkpoint and requires a new
+checkpoint ID. This also applies during [collector key rotation](../../src/core/syswarden-core/peerread/reader_test.go).
+A matching new grant and signature cannot resolve a conflicting transition.
+Keep the view unavailable and reconcile the independent registry history
+before refreshing. The reader keeps its previous checkpoint and drops the
+cache. The authority must still verify the complete transition history,
+including intermediate checkpoints the reader did not observe.
+
 ## Signed collector selection
 
 The component uses a separately provisioned ECDSA P-256 collector read key

@@ -114,7 +114,7 @@ func alertSignalContext(parent context.Context) (context.Context, context.Cancel
 type alertTUISource func(context.Context, *alertUIQueue, *alertReview, *tview.TextView)
 
 func runAlertsTUI(parent context.Context) error {
-	return runAlertsScreen(parent, tview.NewApplication(), StreamKernelLogs, streamWAF, firewall.ObserveFirewallStructure)
+	return runAlertsScreen(parent, tview.NewApplication(), StreamKernelLogs, streamWAF, firewall.ObserveConfiguredFirewallStructure)
 }
 
 func runAlertsTUIWithSources(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource) error {

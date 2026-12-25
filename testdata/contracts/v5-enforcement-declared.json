@@ -1,0 +1,1 @@
+{"schema":"syswarden.enforcement.v3","scope":"nft-input-ingress-forward-declared","captured_unix_ms":1800000000000,"generation":42,"input":"matched","ingress":"matched","forward":"mismatch","declared":"matched"}

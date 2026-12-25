@@ -662,6 +662,19 @@ func validateRuntimeConfig(value *runtimeConfig) error {
 	if err := ValidateDeclaredPolicy(value.Network.PolicyMode, value.OperatorPolicy); err != nil {
 		return err
 	}
+	if value.Network.PolicyMode == DeclaredPolicyMode {
+		var ha string
+		if value.Integrations.HA.Enabled {
+			ha = strconv.Itoa(value.Integrations.HA.PeerPort)
+		}
+		var honey []string
+		if value.Security.L2.LanMode {
+			honey = value.Security.Honeyports
+		}
+		if err := ValidateDeclaredServicePorts(value.OperatorPolicy, value.Core.SSHPort, ha, honey); err != nil {
+			return err
+		}
+	}
 	if !validAbsolutePath(value.Core.ConfigDir, false) {
 		return fmt.Errorf("core.config_dir must be an absolute clean path")
 	}

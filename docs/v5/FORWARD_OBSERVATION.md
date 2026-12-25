@@ -118,3 +118,11 @@ questions independently before considering a change.
 
 Recovery here means the next observation matched again. The viewer never
 repairs the firewall or attributes the change to a particular action.
+
+## Compare forwarding with operator rules
+
+With the [declared policy receipt](NATIVE_ENFORCEMENT.md), a matching
+operator chain and missing forwarding chain can occur in the same table.
+Check the container path separately before concluding that a published
+port works. Loss of the entire inet table requires both results and
+input to be missing. Ingress is observed in a separate table.

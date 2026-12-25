@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/journal"
@@ -162,6 +163,10 @@ func TestResponseBasisRejectsSubstitutionAndMissingSelection(t *testing.T) {
 
 func TestResponseBasisReopensPrivateJournal(t *testing.T) {
 	b := responseBasisFixture(t)
+	unchanged := b.WatchPublication()
+	if unchanged == nil || b.WithCustody(journal.CustodiedWindow{}).WatchPublication() != nil {
+		t.Fatal("missing custody was treated as historical access")
+	}
 	limits := journal.Limits{MaxBytes: b.Trust.MaxBytes, MaxFrames: b.Trust.MaxFrames}
 	locked, err := journal.OpenPublishedSegment(b.Directory, b.Name, b.Trust.Source, limits)
 	if err != nil {
@@ -171,7 +176,7 @@ func TestResponseBasisReopensPrivateJournal(t *testing.T) {
 	if err := locked.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := b.Replay(); err != nil {
+	if _, _, err := b.Replay(); err != nil || !unchanged() {
 		t.Fatal("replay failed after lock release", err)
 	}
 	root, err := os.OpenRoot(b.Directory.Name())
@@ -186,6 +191,14 @@ func TestResponseBasisReopensPrivateJournal(t *testing.T) {
 	data[len(data)-1] ^= 1
 	if err := root.WriteFile(reviewSegmentName, data, 0600); err != nil {
 		t.Fatal(err)
+	}
+	// Force a distinct modification time even on a coarse filesystem.
+	stamp := time.Unix(1, 0)
+	if err := root.Chtimes(reviewSegmentName, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if unchanged() {
+		t.Fatal("missed a modified historical journal")
 	}
 	requireResponseBasisFailure(t, b)
 	if after, err := root.ReadFile(reviewSegmentName); err != nil || !bytes.Equal(data, after) {

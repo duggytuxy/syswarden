@@ -109,6 +109,19 @@ func validateConfig(config *ModularConfig) error {
 	if err := ValidateDeclaredPolicy(config.Network.PolicyMode, config.OperatorPolicy); err != nil {
 		return err
 	}
+	if config.Network.PolicyMode == DeclaredPolicyMode {
+		var ha string
+		if config.Integrations.HA.Enabled {
+			ha = strconv.Itoa(config.Integrations.HA.PeerPort)
+		}
+		var honey []string
+		if config.Security.L2.LanMode {
+			honey = config.Security.Honeyports
+		}
+		if err := ValidateDeclaredServicePorts(config.OperatorPolicy, config.Core.SSHPort, ha, honey); err != nil {
+			return err
+		}
+	}
 	if hasDuplicateStrings(config.Security.Honeyports) {
 		return fmt.Errorf("security.honeyports must not contain duplicate ports")
 	}

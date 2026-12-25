@@ -248,9 +248,31 @@ contains only the rows on that page. It provides no search endpoint,
 interactive browser controls or saved view storage.
 
 Keep the query digest empty on existing full screen, print and CSV grants.
-A page grant cannot request the full inventory format or an export. Authorize
-the whole population separately for those operations. This distinction
+A screen grant cannot request a full inventory or an export. Authorize
+the whole population separately for a full export. This distinction
 also applies when one page contains every asset.
+
+### Export only the reviewed page
+
+Use `ExportInventoryPage` with the original inventory and exact query.
+Require a fresh export decision, the pinned query digest and the same
+verified, phishing-resistant step-up as a full export. Choose one format.
+
+| Format | Required permission | Result |
+| --- | --- | --- |
+| `inventory-page-csv` | `ExportCSV` | CSV with the `syswarden.inventory-page-csv.v1` schema and a page range on each row |
+| `inventory-page-print` | `ExportPrint` | Printable HTML with the page range, filters and authorized counts |
+
+The CSV appends page number, page count, first and last row, matching
+population and authorized population. Its `empty_page` record distinguishes
+a filter with no matches from a complete inventory. One grant cannot
+authorize the next page, a different sort, or a switch from print to CSV.
+The final authorization runs before any bytes are returned.
+
+Print privately to PDF using a trusted local browser with headers and
+footers disabled. The renderer does not create PDF files, persist results
+or expose a download route. Apply destination policy and record the
+export in the delivery service before releasing the bytes.
 
 ## Review observations in context
 

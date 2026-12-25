@@ -825,10 +825,8 @@ func processKernelDropLine(
 	if strikes == nil || isWhitelisted == nil {
 		return
 	}
-	if _, fields, found := strings.Cut(line, "[CATCH-ALL]"); found {
-		if strings.Contains(fields, "[CATCH-ALL]") {
-			return
-		}
+	marker, fields := kernelPacketFields(line)
+	if marker == "[CATCH-ALL]" {
 		ip := extractField(fields, "SRC=")
 		if ip == "" {
 			return
@@ -876,8 +874,8 @@ func processKernelDropLine(
 		}
 		return
 	}
-	if strings.Contains(line, "[SYSWARDEN-HONEYPORT]") {
-		ip := extractField(line, "SRC=")
+	if marker == "[SYSWARDEN-HONEYPORT]" {
+		ip := extractField(fields, "SRC=")
 		if ip == "" {
 			return
 		}
@@ -897,13 +895,13 @@ func processKernelDropLine(
 		}
 		return
 	}
-	if strings.Contains(line, "[SYSWARDEN-ARP-FLOOD]") {
+	if marker == "[SYSWARDEN-ARP-FLOOD]" {
 		if logDetected == nil {
 			return
 		}
-		ip := extractField(line, "SRC=")
+		ip := extractField(fields, "SRC=")
 		if ip == "" {
-			ip = extractField(line, "MAC=")
+			ip = extractField(fields, "MAC=")
 		}
 		if ip == "" {
 			ip = "Unknown-ARP-Attacker"
@@ -963,6 +961,26 @@ func isUnspecifiedSourceIGMPAllHostsTraffic(line string) bool {
 	return extractField(line, "SRC=") == "0.0.0.0" &&
 		extractField(line, "DST=") == "224.0.0.1" &&
 		(protocol == "IGMP" || protocol == "2")
+}
+
+// A transport envelope may contain unrelated fields. Only one standalone
+// packet marker may select a producer and start its field namespace.
+func kernelPacketFields(line string) (string, string) {
+	marker := ""
+	for token := range strings.FieldsSeq(line) {
+		switch token {
+		case "[CATCH-ALL]", "[SYSWARDEN-HONEYPORT]", "[SYSWARDEN-ARP-FLOOD]":
+			if marker != "" {
+				return "", ""
+			}
+			marker = token
+		}
+	}
+	if marker == "" || strings.Count(line, marker) != 1 {
+		return "", ""
+	}
+	_, fields, _ := strings.Cut(line, marker)
+	return marker, fields
 }
 
 // Only a unique, complete field may drive attribution or a protocol exception.

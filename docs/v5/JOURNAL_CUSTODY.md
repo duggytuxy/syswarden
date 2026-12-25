@@ -157,6 +157,20 @@ authority for an older checkpoint. Never substitute it for a failed
 current read. `CheckHead` can recheck continuity after a grant lookup,
 but cannot authenticate event bytes by itself.
 
+When a review spans multiple authority lookups, use
+[`CustodiedWindow.WatchAnchor`](../../src/core/syswarden-core/journal/custody_window_linux_amd64.go)
+before the first lookup. Run the returned check after each lookup.
+Stop if the check is absent or fails. A new copy of the exact ledger
+can pass `CheckHead` while invalidating the original file lease. The
+check compares the private directory and its named regular file without
+following links. It ignores access time. A change elsewhere in that
+directory can also stop the review.
+
+Preserve both files after a replacement. Reconcile the independent head
+and signer policy before authorizing a fresh read. Metadata samples
+cannot detect every change between observations. Retain the exclusive
+lease and the full signed publication checks.
+
 The [restart tests](../../src/core/syswarden-core/journal/custody_window_linux_amd64_test.go)
 exercise a reopened local custody store, pending completion, a torn
 ledger, late replacement and signer changes. Physical power loss,

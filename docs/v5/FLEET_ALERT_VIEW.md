@@ -140,3 +140,13 @@ requires explicit access to window comparisons. A missing filter, a
 severity-gap request or an unsupported time window fails. An empty
 result retains the authorized coverage and deadline. Check the original
 pin and independently resolved query again before disclosing a result.
+
+## Read a declared policy page
+
+Use `ProjectDeclared` for [v3 observations](NATIVE_ENFORCEMENT.md).
+Resolve `IncludeForward` and `IncludeDeclared` independently for the
+authorized selection. Both are required. Verify every ordered member,
+receipt digest and acquisition bound even for expired rows. A malformed
+or substituted row withholds the entire page. A genuinely absent sample
+can appear as `unknown` beside a fresh or stale observation. The page
+does not disclose node names, generation numbers or the rules themselves.

@@ -25,6 +25,11 @@ func observedRestoredAccessFixture(t *testing.T) *restoredAccessFixtureState {
 func observedRestoredAccessFixtureWithConsumption(t *testing.T, consumed bool) *restoredAccessFixtureState {
 	t.Helper()
 	x, _ := restoredAccessBase(t, false)
+	return observeRestoredAccessFixture(t, x, consumed)
+}
+
+func observeRestoredAccessFixture(t *testing.T, x *restoredAccessFixtureState, consumed bool) *restoredAccessFixtureState {
+	t.Helper()
 	summary, err := assessSSHRuntimeRecovery(t.Context(), x.journal, x.plan.summary.PlanSHA256, x.recovery,
 		x.deps.parserDigest, x.run, x.deps.checkParser, x.observe)
 	if err != nil || summary.Schema != 1 || summary.ReloadObservationObserved {

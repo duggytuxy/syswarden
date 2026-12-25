@@ -50,9 +50,9 @@ The generation SHA-256 covers the edition, build epoch, supplied database
 SHA-256 and every sorted network with all three country fields. A caller
 must independently pin that generation. The policy SHA-256 binds the
 generation, freshness limit, normalized country lists and ordered output
-for both directions. The review cannot verify that the supplied source hash
-matches a real file, establish publisher identity, prove complete traversal
-or confirm an account's entitlement.
+for both directions. The preview alone cannot verify that the supplied
+source hash matches a real file, establish publisher identity, prove
+complete traversal or confirm an account's entitlement.
 
 To check a saved preview, call `preview.Revalidate(generation, policy,
 reviewedAt, now)` with independently retained inputs and the original
@@ -62,6 +62,32 @@ country lists and ordered prefixes. Editing a list while retaining its
 original digest fails the check. Success returns a new copy with the
 current age. A clock rollback before the review or any mismatch discards
 both directions. The caller still has to protect the inputs and clock.
+
+## Compare a local file with a saved review
+
+For #453, [`CheckLocalMaxMindSource`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
+can compare a private local file with the database digest in a validated
+country projection. Supply an independently trusted open directory,
+the original `MaxMindReview`, a generation-specific deletion limit and
+a UTC clock returning Unix seconds. Keep the directory open and the
+review immutable during the comparison.
+
+The provisional check accepts only a directory owned by the effective
+user with mode 0500 or 0700. It opens `GeoLite2-Country.mmdb` or
+`GeoIP2-Country.mmdb` for reading according to the reviewed edition.
+The file must have the same owner, mode 0400 or 0600, one link and a
+nonzero size of at most 64 MiB. A symbolic link, mount crossing,
+replacement, changed content or permissions, clock rollback or expired
+review withholds the entire result. Preserve shared files and permissions
+on refusal. The reader never writes the database or configures an updater.
+
+Compare the returned database and policy digests with the independent
+review. The remaining seconds reflect the earlier freshness or deletion
+deadline at the last clock sample. The
+[component tests](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
+use synthetic bytes. Matching a file digest cannot establish that the
+supplied records came from that file. MMDB decoding, authentication,
+path selection and verification under a publication lock remain open.
 
 ## Compare a change from the embedded provider
 

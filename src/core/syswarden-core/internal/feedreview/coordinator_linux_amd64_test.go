@@ -55,6 +55,58 @@ func leaseFixture() (*testLedger, PublisherLease) {
 
 func fixedClock() int64 { return acquisitionNow }
 
+func TestFeedAcquireUnattributedLimitSurvivesHandoff(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, cause := range []string{"unknown", "origin", "credentials", "same scope"} {
+			t.Run(http.StatusText(status)+"/"+cause, func(t *testing.T) {
+				l, owner := leaseFixture()
+				prior := l.caches[owner.Source].clone()
+				requests := 0
+				fetch := func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
+					requests++
+					switch cause {
+					case "unknown":
+						s = FeedSource{}
+					case "origin":
+						s.Scope.OriginSHA256 = reviewRef("another origin").SHA256
+					case "credentials":
+						s.Scope.CredentialScopeSHA256 = reviewRef("another scope").SHA256
+					case "same scope":
+						s.SourceSHA256 = reviewRef("another source").SHA256
+					}
+					return FetchResponse{Source: s, Failed: true, Status: status, RetryAfter: []string{"180"}}, VerifiedFeed{}
+				}
+				outcome, err := AcquireOnce(t.Context(), l, owner, fixedClock, fetch)
+				gate := l.checkpoint.Gate
+				if err != nil || requests != 1 || gate.Scope != owner.Source.Scope || gate.Failures != 1 ||
+					!prior.same(l.caches[owner.Source]) || !l.checkpoint.quiescent() {
+					t.Fatal("rate limit changed the cache or lost the origin")
+				}
+				if cause == "same scope" {
+					if gate.Suspended || gate.RetryAt != acquisitionNow+180 || outcome != "retry" {
+						t.Fatal("shared scope lost its server delay")
+					}
+					return
+				}
+				if !gate.Suspended || gate.RetryAt != 0 || outcome != "suspended" {
+					t.Fatal("unattributed limit acquired an automatic deadline")
+				}
+				next := owner
+				next.PublisherSHA256 = reviewRef("replacement").SHA256
+				next.Epoch++
+				next.Source.SourceSHA256 = reviewRef("alternate").SHA256
+				if err := HandoffPublisher(t.Context(), l, l.checkpoint, next, fixedClock); err != nil || l.checkpoint.Gate != gate {
+					t.Fatal("handoff lost the suspension")
+				}
+				later := func() int64 { return acquisitionNow + 600 }
+				if _, err := AcquireOnce(t.Context(), l, next, later, fetch); !errors.Is(err, ErrSuspended) || requests != 1 {
+					t.Fatal("replacement retried with unresolved rate limit")
+				}
+			})
+		}
+	}
+}
+
 func TestFeedAcquireOneRequestAcrossSources(t *testing.T) {
 	ledger, owner := leaseFixture()
 	other := owner

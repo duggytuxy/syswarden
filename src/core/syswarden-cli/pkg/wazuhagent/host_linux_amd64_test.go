@@ -160,6 +160,88 @@ func TestProbeRejectsQueryFailures(t *testing.T) {
 	}
 }
 
+func TestWazuhInventoryRequiresStableInputs(t *testing.T) {
+	for _, sample := range []struct{ family, release, inventory, tool, database string }{
+		{"deb", debianOS, dpkgRow, "/usr/bin/dpkg-query", "/var/lib/dpkg/status"},
+		{"rpm", "ID=almalinux\nVERSION_ID=10", rpmRow, "/usr/bin/rpm", "/usr/lib/sysimage/rpm/rpmdb.sqlite"},
+	} {
+		for _, change := range []string{"database replacement", "database edit", "tool replacement", "untrusted parent", "read only"} {
+			t.Run(sample.family+"/"+change, func(t *testing.T) {
+				f := newFirstInstall(t, sample.family)
+				p := fakeHostProbe(t, sample.inventory, false)
+				stat, run := p.lstat, p.run
+				calls := 0
+				p.run = func(cmd *exec.Cmd) error {
+					calls++
+					return run(cmd)
+				}
+				p.lstat = func(path string, st *unix.Stat_t) error {
+					err := stat(path, st)
+					if calls == 1 {
+						switch path {
+						case sample.database:
+							switch change {
+							case "database replacement":
+								st.Ino++
+							case "database edit":
+								st.Ctim.Nsec++
+							case "read only":
+								st.Atim.Nsec++
+							}
+						case sample.tool:
+							if change == "tool replacement" {
+								st.Ino++
+							}
+						case "/usr/bin":
+							if change == "untrusted parent" {
+								st.Mode |= 0020
+							}
+						}
+					}
+					return err
+				}
+				f.engine.inspect = func(ctx context.Context) (Host, error) { return p.inspect(ctx, sample.release) }
+				text, err := f.attempt(t.Context(), "")
+				if change == "read only" {
+					if err != nil || !strings.Contains(text, f.token) || calls != 2 {
+						t.Fatal("ordinary inventory read prevented review")
+					}
+				} else if err == nil || text != "" || calls != 1 || f.file != nil {
+					t.Fatal("inventory changes reached package review")
+				}
+				f.assertFiles()
+			})
+		}
+	}
+
+	for _, action := range []string{"list-units", "show"} {
+		t.Run(action, func(t *testing.T) {
+			p := managerFixture(t, func() string { return managerReady })
+			stat := p.lstat
+			queried := false
+			p.lstat = func(path string, st *unix.Stat_t) error {
+				err := stat(path, st)
+				if queried && path == "/usr/bin/systemctl" {
+					st.Ino++
+				}
+				return err
+			}
+			p.run = func(cmd *exec.Cmd) error {
+				queried = true
+				output := managerReady
+				if action == "show" {
+					output = "Id=wazuh-agent.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
+				}
+				_, err := io.WriteString(cmd.Stdout, output)
+				return err
+			}
+			if raw, ok := p.unitQuery(t.Context(), action); !queried || ok || raw != "" {
+				t.Fatal("accepted a response after manager tool replacement")
+			}
+		})
+	}
+}
+
 func TestProbeRejectsUnsafeMetadataAndResidue(t *testing.T) {
 	for _, tc := range []struct {
 		path string

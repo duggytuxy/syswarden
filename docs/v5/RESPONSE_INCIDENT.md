@@ -155,6 +155,16 @@ Missing custody, pending recovery or a superseded checkpoint blocks this
 review. The original plan remains available for authorized historical
 investigation. Never drop the custody requirement to obtain an export.
 
+For a custodied review,
+[`ResponseBasis.WatchPublication`](../../src/core/syswarden-core/incident/response_basis_linux_amd64.go)
+also checks the [local anchor ledger](JOURNAL_CUSTODY.md#read-the-latest-committed-publication).
+Replacing it with an identical copy during either grant or peer lookup
+withholds the entire incident frame. Keep the original and replacement
+private, reconcile the head and obtain a fresh lease and selection.
+The [review tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
+exercise all four lookups and compare the separately authorized
+historical explanation, including its missing source.
+
 Compare the independently replayed incident digest and all six explanation
 lines with the approved selection. A missing source stays visible even
 when rollback succeeded. The [recipient tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
