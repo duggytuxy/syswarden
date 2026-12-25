@@ -195,38 +195,53 @@ func (v *alertReview) renderStats() {
 // Draw from the two bounded rings. The receipt clock is local. Reported
 // event times can be absent or unrelated to the start of this session.
 func (v *alertReview) renderAges(now time.Time) {
-	count := func(items *[alertReviewLimit]terminalAlert, start, n int) [6]int {
+	var rows [6]int
+	count := func(items *[alertReviewLimit]terminalAlert, start, n int, retained bool) [6]int {
 		var counts [6]int
+		row := 0
 		for i := range n {
 			item := items[(start+i)%alertReviewLimit]
 			if !v.matches(item) {
 				continue
 			}
+			row++
 			at := item.received.UTC()
-			if at.Year() < 1970 || at.Year() > 9999 || now.Year() < 1970 || now.Year() > 9999 || at.After(now) {
-				counts[5]++
-				continue
-			}
-			age := now.Unix() - at.Unix()
-			band := 0
-			for _, limit := range [...]int64{60, 300, 3600, 86400} {
-				if age < limit {
-					break
+			band := 5
+			if at.Year() >= 1970 && at.Year() <= 9999 && now.Year() >= 1970 && now.Year() <= 9999 && !at.After(now) {
+				age := now.Unix() - at.Unix()
+				band = 0
+				for _, limit := range [...]int64{60, 300, 3600, 86400} {
+					if age < limit {
+						break
+					}
+					band++
 				}
-				band++
 			}
 			counts[band]++
+			if retained {
+				rows[band] = row
+			}
 		}
 		return counts
 	}
-	retained := count(&v.history, v.oldest, v.retained)
-	pending := count(&v.pending, v.first, v.count)
+	retained := count(&v.history, v.oldest, v.retained, true)
+	pending := count(&v.pending, v.first, v.count, false)
+	// Never silently switch the target as the clock advances.
+	if v.agePick > 0 && rows[v.agePick-1] != v.ageRows[v.agePick-1] {
+		v.agePick = 0
+	}
+	v.ageRows = rows
 	var b strings.Builder
 	b.WriteString("Receipt ages | m/Esc Back | h Health g Gaps o Stats\n")
-	fmt.Fprintf(&b, "Drawn at %s UTC | Current filter\n\n", healthTime(now, now))
+	fmt.Fprintf(&b, "Drawn at %s UTC | Current filter\n[ ] Pick age   Enter Last retained row\n", healthTime(now, now))
 	const format = "%-18s %9v %9v\n"
 	fmt.Fprintf(&b, format, "Local receipt age", "Retained", "Pending")
 	for i, label := range [...]string{"Under 1m", "1m to <5m", "5m to <1h", "1h to <24h", "24h or more", "Clock conflict"} {
+		if v.agePick == i+1 {
+			label = "> " + label
+		} else if v.agePick != 0 {
+			label = "  " + label
+		}
 		fmt.Fprintf(&b, format, label, retained[i], pending[i])
 	}
 	b.WriteString("\nAges use whole UTC seconds at each draw.\nFuture or invalid receipts count as clock conflicts.\nEvicted and missed rows are excluded.")

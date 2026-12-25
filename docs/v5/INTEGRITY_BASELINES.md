@@ -223,6 +223,41 @@ unfinished final group. Even a valid earlier match is withheld on failure.
 Preserve the publication intact and investigate which authority or
 boundary differs. Never trim a mixed journal to make a review succeed.
 
+### Verify an approved replacement
+
+When the operator replaces a baseline, retain both dedicated publications
+and the private rows for every completed comparison. Use
+[`VerifyReplacementAudit`](../../src/core/syswarden-core/integrity/replacement_linux_amd64.go)
+under a separate grant for both publications, their relationship and the
+drift and attribution counts. An ordinary incident review stays within
+one approval.
+
+1. Authenticate each operator and journal signer independently for the
+   relevant generation and checkpoint. Check revocation, key provenance
+   and access before reading. Keys may rotate within one role. Keep
+   operator, journal and package witness keys separate across both windows.
+2. Resolve both protected baseline heads and both checkpoint anchors
+   for each publication. The accepted head of the first must equal the
+   predecessor of the second. The first end anchor must equal the second
+   start anchor, including the checkpoint sequence and previous checkpoint
+   digest. Matching event cursors alone leave room for a different signed
+   history.
+3. Supply the two `AuditPublication` values in order. Keep the original
+   bytes, trust inputs and read authorization stable under one private
+   lease. The reader verifies both signatures on each side and replays
+   [every scan](INTEGRITY_RECONCILIATION.md#compare-scans-across-a-replacement).
+   The signed replacement proposal cannot start before the latest
+   verified decision time in the first publication. A stale warning
+   reporting a backward clock step cannot lower that time.
+
+On failure, discard both reports. Preserve the originals and verify the
+independent anchors, authority history and clock evidence before another
+read. Never use a successful review to restore a writer or advance trust.
+The [component checks](../../src/core/syswarden-core/integrity/replacement_linux_amd64_test.go)
+exercise key rotation, a different signed predecessor and a signed
+checkpoint fork over identical events. They do not establish installed
+key custody, revocation or isolation against a separate local account.
+
 ## Reproduce the component tests
 
 Run from the repository root on Linux AMD64 with the pinned Go toolchain.

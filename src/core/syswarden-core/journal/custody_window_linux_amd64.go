@@ -56,6 +56,30 @@ func (w CustodiedWindow) WatchAnchor() func() bool {
 	}
 }
 
+// WatchHead checks current authority and both adjacent anchors before the
+// first lookup and on each subsequent call. Keep the same signing key and
+// ledger across separate acquisitions, including lease closure. Stop on nil
+// or false. No lock is held between calls. ReadBoundWindow remains required.
+func (w CustodiedWindow) WatchHead(trust contracts.JournalExportContext) func() bool {
+	key := trust.Source.Authority.PublicKey
+	if len(key) != ed25519.PublicKeySize {
+		return nil
+	}
+	anchor := w.WatchAnchor()
+	if anchor == nil {
+		return nil
+	}
+	expected := bytes.Clone(key)
+	current := func() bool {
+		return bytes.Equal(key, expected) && anchor() && w.CheckHead(trust) == nil &&
+			bytes.Equal(key, expected) && anchor()
+	}
+	if !current() {
+		return nil
+	}
+	return current
+}
+
 // ReadBoundWindow reads only the most recently committed publication. A
 // signed historical segment can still be valid for a different review.
 // Check the exact adjacent anchors and current signer policy under the

@@ -153,7 +153,7 @@ type AgeSummary struct {
 	Ages  v5.ReceiptAges
 }
 
-func validAgeSelection(filtered bool, q SummaryQuery) bool {
+func validSummarySelection(filtered bool, q SummaryQuery) bool {
 	return !q.SeverityGaps && ((filtered && q.valid()) || (!filtered && q == (SummaryQuery{})))
 }
 
@@ -165,7 +165,7 @@ func ReadAgeSummary(reader *peerread.Reader, rows []peerread.Row, current func()
 	}
 	frame, err := readSummaryPage(reader, rows, func() (SummaryGrant, error) {
 		g, err := current()
-		if err != nil || !g.AllowAges || g.Query != query || !validAgeSelection(g.Filtered, query) {
+		if err != nil || !g.AllowAges || g.Query != query || !validSummarySelection(g.Filtered, query) {
 			return SummaryGrant{}, ErrUnavailable
 		}
 		return g.SummaryGrant, nil
@@ -179,7 +179,7 @@ func ReadAgeSummary(reader *peerread.Reader, rows []peerread.Row, current func()
 // ReadPinnedAgeSummary requires separate authorization for this page,
 // summary, exact query and age bands. Enforce expiry again at delivery.
 func ReadPinnedAgeSummary(data []byte, pin TimelinePin, now time.Time, filtered bool, query SummaryQuery) (AgeSummary, error) {
-	if !validAgeSelection(filtered, query) {
+	if !validSummarySelection(filtered, query) {
 		return AgeSummary{}, ErrUnavailable
 	}
 	frame, err := readPinnedCoverage(data, pin, now)

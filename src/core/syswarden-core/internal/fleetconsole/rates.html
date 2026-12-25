@@ -384,7 +384,26 @@ tr:hover { background: var(--tint) }
 </tr>{{end}}</tbody>
 </table>
 <p class="hint">Uncertain includes incomplete or unavailable classifications. A partial rating never counts as an exact severity.</p>
+</section>{{if .ExplainSeverity}}
+<section class="records layers" aria-labelledby="severity-gaps-title">
+<h2 id="severity-gaps-title">Why severity is uncertain</h2>
+{{if .SeverityGaps}}
+<p class="hint">Only layers with uncertain ratings appear here. A stale rating and a stale receipt describe different things.</p>
+<table aria-labelledby="severity-gaps-title">
+<thead><tr><th scope="col">Layer</th><th scope="col">Partial</th><th scope="col">Stale</th><th scope="col">Missing</th><th scope="col">Unavailable</th><th scope="col">Rejected</th><th scope="col">Not applicable</th></tr></thead>
+<tbody>{{range .SeverityGaps}}<tr>
+<th scope="row">{{.Layer}}</th>
+<td><small aria-hidden="true">Partial</small>{{.Partial}}</td>
+<td><small aria-hidden="true">Stale</small>{{.Stale}}</td>
+<td><small aria-hidden="true">Missing</small>{{.Missing}}</td>
+<td><small aria-hidden="true">Unavailable</small>{{.Unavailable}}</td>
+<td><small aria-hidden="true">Rejected</small>{{.Rejected}}</td>
+<td><small aria-hidden="true">Not applicable</small>{{.NotApplicable}}</td>
+</tr>{{end}}</tbody>
+</table>
+{{else}}<p class="hint">No uncertain severity ratings among matching receipts.</p>{{end}}
 </section>
+{{end}}
 {{else}}
 <section class="records" aria-labelledby="receipt-title">
 <h2 id="receipt-title">Receipt timeline</h2>

@@ -37,24 +37,23 @@ func (b ResponseBasis) WithCustody(source journal.CustodiedWindow) ResponseBasis
 }
 
 // WatchPublication checks the selected journal files around external
-// lookups. A custodied review also depends on the same local anchor file.
-// Stop on a nil check or any mismatch. Metadata cannot replace Replay.
+// lookups. A custodied review also requires the same ledger and current
+// authority on every check. Stop on nil or false. Replay remains required.
 func (b ResponseBasis) WatchPublication() func() bool {
 	directory, name := b.Directory, b.Name
 	publication, err := journal.ObservePublication(directory, name)
 	if err != nil {
 		return nil
 	}
-	var anchor func() bool
-	if b.custody != nil {
-		anchor = b.custody.WatchAnchor()
-		if anchor == nil {
-			return nil
-		}
+	same := func() bool { return publication.Matches(directory, name) }
+	if b.custody == nil {
+		return same
 	}
-	return func() bool {
-		return publication.Matches(directory, name) && (anchor == nil || anchor())
+	current := b.custody.WatchHead(b.Trust)
+	if current == nil || !same() {
+		return nil
 	}
+	return func() bool { return same() && current() && same() }
 }
 
 // Replay rebuilds one bound historical alert and its incident digest from

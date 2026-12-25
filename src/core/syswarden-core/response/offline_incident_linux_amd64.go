@@ -28,7 +28,7 @@ func (v OfflineReview) VerifyReceivedIncident(directory, incoming *os.File, basi
 	if current == nil {
 		return OfflineIncidentReport{}, ErrProjection
 	}
-	return v.verifyReceivedIncident(directory, incoming, nil, basis, nil, func() (OfflineAppendPins, time.Time, error) {
+	return v.verifyReceivedIncident(directory, incoming, nil, basis, offlineChecks{}, func() (OfflineAppendPins, time.Time, error) {
 		pins, now, err := current()
 		return OfflineAppendPins{IncidentPins: pins}, now, err
 	})
@@ -50,7 +50,7 @@ func (v OfflineReview) InspectReceivedAcknowledgement(directory, prefix *os.File
 		return "", ErrProjection
 	}
 	var diagnostic appendProbe
-	_, err := v.verifyReceivedIncident(directory, prefix, nil, basis, &diagnostic, func() (OfflineAppendPins, time.Time, error) {
+	_, err := v.verifyReceivedIncident(directory, prefix, nil, basis, offlineChecks{diagnostic: &diagnostic}, func() (OfflineAppendPins, time.Time, error) {
 		pins, now, err := current()
 		return OfflineAppendPins{IncidentPins: pins.IncidentPins, Proposed: pins.Proposed}, now, err
 	})
@@ -76,10 +76,17 @@ func (v OfflineReview) VerifyReceivedAppend(directory, prefix, next *os.File, ba
 	if next == nil {
 		return OfflineIncidentReport{}, ErrProjection
 	}
-	return v.verifyReceivedIncident(directory, prefix, next, basis, nil, current)
+	return v.verifyReceivedIncident(directory, prefix, next, basis, offlineChecks{}, current)
 }
 
-func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File, basis incident.ResponseBasis, diagnostic *appendProbe, current func() (OfflineAppendPins, time.Time, error)) (OfflineIncidentReport, error) {
+// Only outcome comparisons borrow private inspection files. Check those
+// files after each custody acquisition alongside the received capsule.
+type offlineChecks struct {
+	diagnostic  *appendProbe
+	inspections func() bool
+}
+
+func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File, basis incident.ResponseBasis, checks offlineChecks, current func() (OfflineAppendPins, time.Time, error)) (OfflineIncidentReport, error) {
 	if current == nil || directory == nil || incoming == nil || !nonzeroPin(v.CapsuleSHA256) {
 		return OfflineIncidentReport{}, ErrProjection
 	}
@@ -92,12 +99,16 @@ func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File
 	if unchanged == nil || !r.separateJournalSigner() {
 		return OfflineIncidentReport{}, ErrProjection
 	}
-	same := func() bool { return unchanged() && retained() }
+	files := func() bool { return retained() && (checks.inspections == nil || checks.inspections()) }
+	if !files() {
+		return OfflineIncidentReport{}, ErrProjection
+	}
+	same := guardCustody(files, unchanged)
 	pins, start, err := current()
 	if err != nil || !same() || pins.PlanSHA256 != r.Request.Trust.PlanSHA256 || pins.IncidentSHA256 != r.Request.Trust.Expected.IncidentSHA256 {
 		return OfflineIncidentReport{}, ErrProjection
 	}
-	probe := diagnostic
+	probe := checks.diagnostic
 	if next != nil {
 		if !nonzeroPin(pins.NextHeadSHA256) || pins.NextHeadSHA256 == v.HeadSHA256 ||
 			!nonzeroPin(pins.NextCapsuleSHA256) || fingerprint(successor) != pins.NextCapsuleSHA256 {
@@ -125,7 +136,7 @@ func (v OfflineReview) verifyReceivedIncident(directory, incoming, next *os.File
 		assessed = successor
 	}
 	alert, err := pins.match(r.Request, r.Basis)
-	if err != nil {
+	if err != nil || !same() {
 		return OfflineIncidentReport{}, ErrProjection
 	}
 	latest, end, err := current()

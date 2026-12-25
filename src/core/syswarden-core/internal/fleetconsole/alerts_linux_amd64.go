@@ -16,7 +16,7 @@ import (
 // Filtered requires a specific, nonempty query. Reject a query without
 // this flag too, so a partially populated grant cannot expand access.
 type AlertGrant struct {
-	ReadSummary, ReadAges                                   bool                   `json:"-"`
+	ReadSummary, ReadAges, ReadSeverityGaps                 bool                   `json:"-"`
 	Filtered                                                bool                   `json:"-"`
 	Query                                                   alertview.SummaryQuery `json:"-"`
 	Principal                                               Principal              `json:"-"`
@@ -77,7 +77,14 @@ type ageSlice struct {
 	Count, Stale, Gap, Offset int
 }
 
+type severityGapRow struct {
+	Layer string
+	alertview.SeverityGapCounts
+}
+
 type alertPanel struct {
+	SeverityGaps                                                   []severityGapRow
+	ExplainSeverity                                                bool
 	Ages                                                           []ageSlice
 	Summary                                                        []alertview.LayerSummary
 	Total                                                          int
@@ -195,7 +202,11 @@ func summaryView(page []byte, g AlertGrant, start time.Time) (panelData, int64, 
 	var counts alertview.CoverageSummary
 	var ages v5.ReceiptAges
 	var err error
-	if g.ReadAges {
+	var details alertview.SeverityGapSummary
+	if g.ReadSeverityGaps {
+		details, ages, err = alertview.ReadPinnedSeverityGaps(page, g.Page, start, g.Filtered, g.Query, g.ReadAges)
+		counts = details.CoverageSummary
+	} else if g.ReadAges {
 		var result alertview.AgeSummary
 		result, err = alertview.ReadPinnedAgeSummary(page, g.Page, start, g.Filtered, g.Query)
 		counts, ages = result.CoverageSummary, result.Ages
@@ -211,7 +222,15 @@ func summaryView(page []byte, g AlertGrant, start time.Time) (panelData, int64, 
 	}
 	panel := newAlertPanel(counts.Peers, counts.Gaps, counts.Coverage, g.Query)
 	panel.Summary = counts.Rows[:]
-	for _, row := range panel.Summary {
+	panel.ExplainSeverity = g.ReadSeverityGaps
+	for i, row := range panel.Summary {
+		if g.ReadSeverityGaps && row.Uncertain > 0 {
+			gap := details.SeverityGaps[i]
+			if gap.Partial+gap.Stale+gap.Missing+gap.Unavailable+gap.Rejected+gap.NotApplicable != row.Uncertain {
+				return panelData{}, 0, alertview.ErrUnavailable
+			}
+			panel.SeverityGaps = append(panel.SeverityGaps, severityGapRow{row.Layer, gap})
+		}
 		panel.Total += row.Events
 		panel.Stale += row.Stale
 	}

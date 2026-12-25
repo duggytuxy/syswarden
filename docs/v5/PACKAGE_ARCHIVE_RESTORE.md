@@ -72,8 +72,8 @@ python3 -B scripts/ci/v5_origin_review.py audit-restore \
 Supply one `--earlier` pair per sequence before `--previous`, including
 renewals. Supply one `--retained` triple per distinct release before the
 target. In both lists start with the oldest and omit nothing. Only these
-two options may repeat. The limits are 64 sequences and eight releases,
-including the live target. If the last checkpoint already matches the
+two options may repeat in this mode. The limit is 64 sequences and eight
+releases, including the live target. If the last checkpoint already matches the
 target, keep both copies separate. A renewal requires no second export.
 
 Use `deb`, `rpm` or `apk`. Preserve the existing `syswarden` or
@@ -217,15 +217,69 @@ use synthetic Go metadata. Historical builds, installed protection,
 rollback compatibility, compiler adoption and protected IVV remain
 separate reviews. Retain the source comparison for change-impact planning.
 
+## Compare archived builds for every retained version
+
+To compare the original builds of the installed version and a direct
+patch, add one `--retained-builds` row per earlier **version** in the
+same order as `--retained`. Include all earlier versions in the restore,
+even those the machine skipped. Keep every renewal in the checkpoint list.
+Supply the original exports for each version.
+Each build and its repeat must predate that version's first announcement.
+
+Use the staged RPM example above. Set `PRIOR_BASE` to the authenticated
+full parent commit of `v5.00.0`. The eight `PRIOR_PIE_*` and `PRIOR_APK_*`
+variables follow the same directory and digest layout as the target's
+four exports. Keep every export separate and stationary through the
+review. All versions must match the development compiler and source layout
+supported by the [source review](SOURCE_REVIEW.md). If an older toolchain
+or layout is unsupported, preserve the original evidence for separate
+review and record the coverage gap.
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_origin_review.py audit-restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family rpm --installation syswarden-base --installed-release v5.00.0 \
+  --installed-sha256 "${INSTALLED_SHA256:?}" --staged "${STAGED_COPY:?}" \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
+  --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" \
+  --retained-builds v5.00.0 "${PRIOR_BASE:?}" \
+    "${PRIOR_PIE_EXPORT:?}" "${PRIOR_PIE_SHA256:?}" "${PRIOR_PIE_REBUILD:?}" "${PRIOR_PIE_REBUILD_SHA256:?}" \
+    "${PRIOR_APK_EXPORT:?}" "${PRIOR_APK_SHA256:?}" "${PRIOR_APK_REBUILD:?}" "${PRIOR_APK_REBUILD_SHA256:?}" \
+  --build-base "${BUILD_BASE:?}" \
+  --pie-builds "${PIE_EXPORT:?}" "${PIE_SHA256:?}" "${PIE_REBUILD:?}" "${PIE_REBUILD_SHA256:?}" \
+  --apk-builds "${APK_EXPORT:?}" "${APK_SHA256:?}" "${APK_REBUILD:?}" "${APK_REBUILD_SHA256:?}" || exit 1
+```
+
+Require exit status zero, schema `syswarden-origin-history-rebuild-preview/v1`
+and `historical_builds_compared` set to true. Apply the staged patch checks
+above. For each `retained_builds` entry, compare `release`, `first_sequence`
+and `first_issued_at` with the original checkpoint. Here the deadline comes
+from sequence 1, even though sequence 2 renewed that version. Check the
+parent, candidate, Go version and change digests in each `rebuilds.source`.
+Expect six matching pairs and 18 executable comparisons per version,
+including the unselected formats. Keep each impact review with its own
+source and package records.
+
+Stop on missing or inconsistent inputs. Recover original exports and pins
+from independent custody and repeat the whole review. Omitting all
+`--retained-builds` rows only checks the patch's builds. Neither result
+establishes builder independence, installation state, rollback compatibility,
+verified provenance or protected IVV acceptance.
+
 ## Remaining acceptance
 
 | Issue | Rehearsed here | Remaining acceptance |
 | --- | --- | --- |
-| #221 | Compare one direct patch with the installed archive and retained parent | Verify a supported maintenance transition and LTS terms |
-| #222 | Separate source impact and explicit exclusions from release acceptance | Review the remaining work packages and milestone evidence |
+| #221 | Check the complete ordered build history for a direct maintenance patch | Verify a supported maintenance transition and LTS terms |
+| #222 | Keep each version's source impact and explicit exclusions separate | Review the remaining work packages and milestone evidence |
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
-| #236 | Recheck updater signatures and compare paired builds with all six patch packages | Protected IVV, native authentication, provenance and public verification |
+| #236 | Recheck updater signatures and compare paired builds with six archives per version | Protected IVV, native authentication, provenance and public verification |
 | #252 | Screen both rebuild profiles and the archived files, including unselected packages | Effective protection, configuration and traffic after installed upgrades and restores |
-| #264 | Check the development Go patch across source, native headers and both build pairs | Authenticate toolchains and evaluate compatibility, performance and rollback |
-| #266 | Keep the first patch deadline through renewal and check the selected transfer | Approved routing, retention, outages and live origin checks |
-| #267 | Exercise the documented staged patch command and verify private input handling | Complete public guidance inventory and native examples after verified publication |
+| #264 | Check each version's compiler, commit and epoch across source, headers and both build pairs | Authenticate toolchains and evaluate compatibility, performance and rollback |
+| #266 | Preserve each original build deadline through renewal and check the selected transfer | Approved routing, retention, outages and live origin checks |
+| #267 | Exercise the staged restore commands and check that results omit private build inputs | Complete public guidance inventory and native examples after verified publication |

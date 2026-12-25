@@ -141,3 +141,19 @@ selection races and a synthetic 500-member population with 250 disconnected
 sources. This simulation measures neither network capacity nor native lifecycle
 behavior. Real transport, protected administration, trustworthy source evidence,
 field authorization, HA role evidence and protected release IVV remain open.
+
+## Resume after missing registry revisions
+
+`Refresh` accepts the current checkpoint or a direct successor of the
+last accepted checkpoint. After a gap, obtain the intervening records from
+the trusted authority. Pass only those records to `RefreshWithCheckpoints`
+in ascending order. For example, to move from 12 to 15, supply 13 and 14.
+The reader derives 12 from its own state and checks 15 against the current
+authorization. Collector responses cannot supply either endpoint.
+
+A missing or invalid [path](NODE_REGISTRY_CONTINUITY.md) blocks acquisition,
+clears the cache and invalidates earlier review rows. Stop on a gap larger
+than 64 intermediate records or an inactive step and reconcile the history
+with the authority. Never discard the reader to bypass a failed check.
+Once the new checkpoint has been accepted, use ordinary refresh for a
+transport retry. Checkpoint acceptance can precede a failed delivery.

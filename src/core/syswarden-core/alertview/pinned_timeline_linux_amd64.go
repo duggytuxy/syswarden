@@ -103,3 +103,31 @@ func readPinnedCoverage(data []byte, pin TimelinePin, now time.Time) (v5.Coverag
 	}
 	return frame, nil
 }
+
+// ReadPinnedSeverityGaps counts the reasons for uncertain severity in the
+// exact authorized population. Require a separate disclosure decision for
+// these counts and another for optional ages. The query only narrows rows.
+// A query flag must never turn a plain summary into a detailed breakdown.
+func ReadPinnedSeverityGaps(data []byte, pin TimelinePin, now time.Time, filtered bool, query SummaryQuery, includeAges bool) (SeverityGapSummary, v5.ReceiptAges, error) {
+	if !validSummarySelection(filtered, query) {
+		return SeverityGapSummary{}, v5.ReceiptAges{}, ErrUnavailable
+	}
+	frame, err := readPinnedCoverage(data, pin, now)
+	if err != nil {
+		return SeverityGapSummary{}, v5.ReceiptAges{}, ErrUnavailable
+	}
+	var result SeverityGapSummary
+	var ages v5.ReceiptAges
+	var visible []bool
+	if includeAges {
+		visible = make([]bool, len(frame.Events))
+	}
+	result.CoverageSummary, err = countSummary(frame, query, &result.SeverityGaps, visible)
+	if err == nil && includeAges {
+		ages, err = frame.VisibleReceiptAges(visible)
+	}
+	if err != nil {
+		return SeverityGapSummary{}, v5.ReceiptAges{}, ErrUnavailable
+	}
+	return result, ages, nil
+}

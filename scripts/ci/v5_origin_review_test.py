@@ -265,6 +265,26 @@ class OriginRestoreTests(OriginFixture, unittest.TestCase):
     def restore(self, **changes):
         return origin.restore(**(self.options | self.state | changes))
 
+    def test_retained_builds_require_an_exact_history_in_release_order(self):
+        first, prior = self.records
+        renewal = replace(first, sequence=2, issued_at=first.issued_at + 1)
+        history = [first, renewal, replace(prior, sequence=3)]
+        current = replace(self.current, sequence=4)
+        releases = origin.channel.retained(history, current, int(time.time()))
+        builds = (prior.commit, ("pie",) * 4, ("apk",) * 4)
+        rows = [(record.release, base, *builds[1], *builds[2])
+                for record, base in ((first, "f" * 40), (prior, first.commit))]
+        actual = origin._patch_builds(releases, history, self.options, builds, rows)
+        self.assertEqual(actual[first.release][0], first)
+        self.assertEqual(actual[prior.release], (history[-1], (first.commit, *builds[1:])))
+        self.assertEqual(actual[current.release], (current, builds))
+        for invalid in ([], rows[:1], rows[::-1], rows * 2, [rows[0]] * 2,
+                        [rows[0], rows[1][:-1]], [rows[0], (prior.release, None, *rows[1][2:])]):
+            with self.subTest(rows=invalid), self.assertRaises(ValueError):
+                origin._patch_builds(releases, history, self.options, builds, invalid)
+        with self.assertRaisesRegex(ValueError, "require paired patch builds"):
+            origin._patch_builds(releases, history, self.options, None, rows)
+
     def test_only_earlier_repeats_and_no_option_can_be_abbreviated(self):
         args = ["origin", "restore"]
         pins = self.options | self.state
@@ -417,12 +437,13 @@ class OriginAuditFixture(ArchiveFixture, OriginFixture):
     prefix = "Patch"
     installed = "syswarden-base-5.00.0-1.x86_64.rpm"
     patch_epoch = None
+    earlier_fixture = ArchiveFixture
 
     @classmethod
     def make_source(cls, root, key, release, previous, prefix):
         baseline, trust = super().make_source(root, key, previous, "v4.10.4", "Upgrade")
 
-        class Earlier(ArchiveFixture):
+        class Earlier(cls.earlier_fixture):
             commit = baseline
             snapshot = cls.root / "baseline"
             key = cls.key

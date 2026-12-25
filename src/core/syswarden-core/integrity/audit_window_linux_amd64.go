@@ -6,6 +6,8 @@ import contracts "syswarden-core/contracts/v5"
 // groups, including incomplete attempts. Never truncate a longer history.
 const MaxAuditScans = 32
 
+const maxAuditFrames = 2 + 5*MaxAuditScans
+
 // AuditComparison supplies the retained private selection for one completed
 // comparison. Pin the terminal sequence independently of the journal bytes.
 type AuditComparison struct {
@@ -33,8 +35,23 @@ func VerifyAuditWindow(record BaselineRecord, start, end contracts.JournalCursor
 	if err != nil {
 		return nil, err
 	}
-	entries, err := readAuditGroup(start, end, data, 2+5*MaxAuditScans)
-	if err != nil || len(entries) < 3 {
+	entries, err := readAuditGroup(start, end, data, maxAuditFrames)
+	if err != nil {
+		return nil, ErrAudit
+	}
+	var window auditWindow
+	return window.replay(record, statement, entries, end, comparisons)
+}
+
+// Keep the clock floor through an incomplete tail. Do not release counts
+// to single-window readers authorized only for scan warnings.
+type auditWindow struct {
+	last               AuditPosition
+	drifts, attributed int
+}
+
+func (w *auditWindow) replay(record BaselineRecord, statement Statement, entries []auditEntry, end contracts.JournalCursor, comparisons []AuditComparison) ([]ScanReport, error) {
+	if len(entries) < 3 {
 		return nil, ErrAudit
 	}
 	position, err := verifyDecisions(record, statement, entries[:2], entries[2].cursor)
@@ -73,6 +90,12 @@ func VerifyAuditWindow(record BaselineRecord, start, end contracts.JournalCursor
 		if input.Package != nil && scan.Comparison.Manager == "unknown" {
 			return nil, ErrAudit
 		}
+		if len(scan.Comparison.Changes) > 0 {
+			w.drifts++
+			if input.Package != nil {
+				w.attributed++
+			}
+		}
 		reports = append(reports, ScanReport{
 			Sequence: terminal.cursor.NextSequence, Stale: scan.Stale, Overflow: scan.Overflow,
 			Invalidated: scan.Invalidated, ScanOnly: scan.ScanOnly, Complete: scan.Complete,
@@ -82,5 +105,6 @@ func VerifyAuditWindow(record BaselineRecord, start, end contracts.JournalCursor
 	if begin != len(entries) || len(comparisons) != 0 {
 		return nil, ErrAudit
 	}
+	w.last = position
 	return reports, nil
 }

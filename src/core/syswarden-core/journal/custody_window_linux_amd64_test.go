@@ -207,3 +207,67 @@ func TestCustodiedWindowRefusesUncertainAndChangedHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestCustodiedHeadRechecksIndependentState(t *testing.T) {
+	for _, change := range []string{"pending", "policy", "shared key", "read error", "close error", "replacement at close"} {
+		t.Run(change, func(t *testing.T) {
+			f, b := custodyFixture(t, 2)
+			source := CustodiedWindow{Custody: b, AnchorDirectory: f.anchor}
+			trust := currentWindowTrust(f)
+			if source.WatchHead(trust) != nil {
+				t.Fatal("uncommitted publication became current")
+			}
+			if _, err := custodyCommit(f, b); err != nil {
+				t.Fatal(err)
+			}
+			stable := source.WatchAnchor()
+			current := source.WatchHead(trust)
+			if stable == nil || current == nil || !current() {
+				t.Fatal("missing initial custody")
+			}
+			before := f.bytes(t)
+			switch change {
+			case "pending":
+				// Stop after Prepare with no write to the anchor ledger.
+				next, _, _, _ := publishForAnchor(t, f.next, 0)
+				b.fault = "prepare-after"
+				if _, err := CommitCustodiedPublication(b, f.anchor, next, testName, testLimits()); !errors.Is(err, ErrCommitUncertain) {
+					t.Fatal("failed to interrupt the next commit", err)
+				}
+				if !errors.Is(source.CheckHead(trust), ErrCustodyPending) {
+					t.Fatal("no pending intent")
+				}
+			case "policy":
+				b.state.Authority.LastSequence++
+			case "shared key":
+				// A borrowed key may be refreshed in both places at once.
+				trust.Source.Authority.PublicKey[0] ^= 1
+				b.state.Authority.PublicKey = bytes.Clone(trust.Source.Authority.PublicKey)
+				if err := source.CheckHead(trust); err != nil {
+					t.Fatal("the current keys should still agree", err)
+				}
+			case "read error":
+				b.fault = "state"
+			case "close error":
+				b.fault = "close"
+			case "replacement at close":
+				b.hook = func(stage string) {
+					if stage != "close" {
+						return
+					}
+					path := filepath.Join(f.anchorPath, anchorName)
+					if err := os.Rename(path, path+".retained"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, readFile(t, path+".retained"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if !stable() || current() {
+				t.Fatal("accepted uncertain custody with an initially unchanged ledger")
+			}
+			requireSameRecoveryBytes(t, before, f.bytes(t))
+		})
+	}
+}

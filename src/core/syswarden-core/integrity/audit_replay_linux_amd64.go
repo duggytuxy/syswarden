@@ -29,7 +29,15 @@ func readAuditGroup(start, end contracts.JournalCursor, data []byte, limit int) 
 	scan, err := contracts.ReadEventJournalSegment(data, contracts.JournalReadContext{
 		Start: start, MaxFrames: limit, MaxBytes: limit * (32 << 10),
 	}, end)
-	if err != nil || len(scan.Records) == 0 {
+	if err != nil {
+		return nil, ErrAudit
+	}
+	return decodeAuditGroup(start, scan)
+}
+
+// Only decode a complete scan verified against both protected boundaries.
+func decodeAuditGroup(start contracts.JournalCursor, scan contracts.JournalScan) ([]auditEntry, error) {
+	if len(scan.Records) == 0 {
 		return nil, ErrAudit
 	}
 	entries := make([]auditEntry, len(scan.Records))
