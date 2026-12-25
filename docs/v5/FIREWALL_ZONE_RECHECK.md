@@ -33,11 +33,19 @@ The selected zone must report each source token exactly once. A repeated
 token on the same line or another source line stops the check, including
 when the CLI selected the only interface-bound zone. Check the original
 firewalld output before retrying. Do not remove a binding to resolve a
-duplicate report. The CLI compares opaque tokens and cannot detect two
-different names for the same network. A repeated source in a separate
-bridge zone does not change the selected zone's source list.
+duplicate report. A repeated source confined to a separate bridge zone
+does not change the selected zone's source list.
 
-If the same source token occurs in the selected zone and any other active
+For duplicate detection, the CLI compares IPv4 and IPv6 network values.
+A host and its full-length prefix count as the same binding, as do
+equivalent IPv6 spellings and case variants of a six-byte MAC address.
+IP set names remain opaque. This check does not expand sets or compare
+overlapping networks of different sizes. The exact original tokens still
+have to match on reinspection. The CLI never rewrites a source spelling.
+`TestFirewalldSelectedZoneSourceAliases` covers duplicates within a zone
+and collisions introduced after preflight.
+
+If the same source occurs in the selected zone and any other active
 zone, the CLI refuses the scope even when its interface names still match.
 This includes a second zone with sources only. A source may be moving
 between zones. Check the assignments with the administrator and retry

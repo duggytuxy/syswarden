@@ -170,11 +170,17 @@ and changes visible at a check. They cannot detect a lease acquired and
 released between samples that leaves no observable change. Keep the
 caller's exclusive operation lease throughout.
 
-`WatchAnchor` compares the private directory and its named regular file
-without following links. `WatchHead` runs this comparison before and after
-the locked read. A new copy of the exact ledger can pass `CheckHead` but
-fails this comparison. Access time is ignored. A change elsewhere in the
-directory can also stop the review.
+`CheckHead` and `CustodiedWindow.ReadBoundWindow` observe the private
+directory and its named ledger before acquiring custody and after releasing
+it. The publication read also checks its directory, segment and checkpoint
+across that interval. An identical copy substituted during acquisition or
+closure stops the read. The checks ignore access time and never follow
+replacement links. Other directory changes can also stop review.
+
+An identical replacement already present before a fresh call can pass
+that call. Use `WatchHead` to keep the original ledger identity across
+calls. Keep the publication identity across calls too when the decision
+depends on the same pair of signed files.
 
 Preserve both files after a replacement. Reconcile the independent head
 and signer policy before authorizing a fresh read. Metadata samples

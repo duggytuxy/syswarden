@@ -234,6 +234,21 @@ use synthetic records, public verification keys and inherited descriptors.
 Both processes run under the same user. Installed privilege separation,
 signing custody and independent live measurements remain unverified.
 
+### Display a reconstructed outcome
+
+For a selected peer, use
+[`IncidentReview.ReadOutcome`](../../src/core/syswarden-core/response/status_linux_amd64.go)
+under the [incident display requirements](RESPONSE_INCIDENT.md#choose-the-evidence-required-for-display).
+Use the same ordered private inspection files and independent `OutcomePins`
+as above. Resolve them alongside `IncidentAccess` at both grant lookups.
+The reader checks the files again after each grant and peer lookup and
+requires the reconstructed head to match the signed history.
+
+The [display tests](../../src/core/syswarden-core/response/status_linux_amd64_test.go)
+withdraw an inspection at each lookup and change individual pins. No
+partial frame leaves the reader. A successful frame still withholds the
+observations and cannot authorize export or establish present protection.
+
 ## Authorize a redacted outcome export
 
 [`OfflineReview.ExportOutcome`](../../src/core/syswarden-core/response/outcome_export_linux_amd64.go)

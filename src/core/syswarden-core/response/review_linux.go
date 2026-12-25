@@ -112,6 +112,7 @@ type reviewChecks struct {
 	probe      *appendProbe
 	successor  *signedSuccessor
 	replay     func(Receipt) bool
+	status     func(Receipt, int64) bool
 }
 
 type signedSuccessor struct {
@@ -131,9 +132,9 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 		return responseProof{}, ErrProjection
 	}
 	entry, ok := selection.Peer.Entry()
-	// After a restart a diagnostic can reconstruct the prefix from the
-	// independently pinned head. A supplied receipt must still match in full.
-	checkReceipt := checks.probe == nil || selection.History != (Receipt{})
+	// After a restart a disputed append or independently inspected status
+	// can use the protected head. A supplied receipt must still match in full.
+	checkReceipt := checks.probe == nil && checks.status == nil || selection.History != (Receipt{})
 	if !ok || entry.Identity != request.Trust.Expected.Identity || checkReceipt && selection.History.Head() != access.HeadSHA256 {
 		return responseProof{}, ErrProjection
 	}
@@ -148,6 +149,9 @@ func reviewProof(directory *os.File, reader *peerread.Reader, selection Selectio
 	// A diagnostic must observe the same chronology as a signed successor,
 	// even when the proposed observation has not reached the local file.
 	if err != nil || checks.probe != nil && checks.probe.proposed.At < report.SignedAt {
+		return responseProof{}, ErrProjection
+	}
+	if checks.status != nil && !checks.status(receipt, start.Unix()) {
 		return responseProof{}, ErrProjection
 	}
 	if next := checks.successor; next != nil {

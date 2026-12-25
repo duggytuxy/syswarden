@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -56,12 +57,6 @@ func CheckLocalMaxMindSource(dir *os.File, review MaxMindReview, limit MaxMindRe
 	if dir == nil || clock == nil {
 		return empty, errMaxMindSource
 	}
-	// Pin the caller's descriptor during each lookup. Never keep a raw
-	// directory descriptor across clock calls that may close the file.
-	parent, err := dir.SyscallConn()
-	if err != nil {
-		return empty, errMaxMindSource
-	}
 	start := clock()
 	if !limit.permits(review.Policy, start) {
 		return empty, errMaxMindSource
@@ -70,9 +65,52 @@ func CheckLocalMaxMindSource(dir *os.File, review MaxMindReview, limit MaxMindRe
 	if err != nil {
 		return empty, err
 	}
-	remaining := func(at int64) int64 {
-		return min(limit.DeleteBy-at, review.Policy.MaxAgeSeconds-(at-fresh.BuildEpoch))
+	left := min(limit.DeleteBy-start, review.Policy.MaxAgeSeconds-fresh.AgeSeconds)
+	return checkLocalMaxMindFile(dir, fresh, start, left, clock)
+}
+
+// MaxMindLocalAccess identifies the reviewed local bytes, policy and the
+// complete protected access scope. It carries no activation authority.
+type MaxMindLocalAccess struct {
+	Source         MaxMindLocalSource
+	RequiredSHA256 [sha256.Size]byte
+}
+
+// CheckLocalMaxMindAccess revalidates the country projection and required
+// access against the same source review. Pin the complete required network
+// list independently. Keep the directory open and all inputs immutable.
+func CheckLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRetentionLimit,
+	required []netip.Prefix, approvedRequiredSHA256 [sha256.Size]byte, clock func() int64) (MaxMindLocalAccess, error) {
+	var empty MaxMindLocalAccess
+	if dir == nil || clock == nil || approvedRequiredSHA256 == [sha256.Size]byte{} {
+		return empty, errMaxMindSource
 	}
+	start := clock()
+	access, err := CheckMaxMindProtectedAccess(review, limit, required, start)
+	if err != nil {
+		return empty, err
+	}
+	if access.RequiredSHA256 != approvedRequiredSHA256 {
+		return empty, errors.New("MaxMind protected access scope changed")
+	}
+	source, err := checkLocalMaxMindFile(dir, review.Preview, start, access.RemainingSeconds, clock)
+	if err != nil {
+		return empty, err
+	}
+	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, nil
+}
+
+// Both callers revalidate the preview at start and bound its lifetime by
+// freshness and retention. Charge the review and file read to that window.
+func checkLocalMaxMindFile(dir *os.File, fresh MaxMindCountryPreview, start, lifetime int64, clock func() int64) (MaxMindLocalSource, error) {
+	var empty MaxMindLocalSource
+	// Pin the caller's descriptor during each lookup. Never keep a raw
+	// directory descriptor across clock calls that may close the file.
+	parent, err := dir.SyscallConn()
+	if err != nil {
+		return empty, errMaxMindSource
+	}
+	remaining := func(at int64) int64 { return lifetime - (at - start) }
 	ready := clock()
 	if ready < start || remaining(ready) <= 0 {
 		return empty, errMaxMindSource

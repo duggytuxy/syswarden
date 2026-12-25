@@ -240,6 +240,29 @@ the policy decision says `block`, one source is missing and the response
 history says `verified`. The observation is redacted. A reviewer cannot
 infer either complete evidence or active protection from this display.
 
+## Choose the evidence required for display
+
+Select the review before reading the evidence. `IncidentReview.Read`
+shows signed history with a matching retained receipt. For a stronger
+check, use one of the [two status readers](../../src/core/syswarden-core/response/status_linux_amd64.go).
+
+| Question | Reader | Additional evidence |
+| --- | --- | --- |
+| Does the proposal still pass inspection? | [`ReadPending`](RESPONSE_INVESTIGATION.md#display-an-inspected-proposal) | Current target, access, ownership and approval checks |
+| Can the observed outcome be reconstructed? | [`ReadOutcome`](EVIDENCE_CAPSULE.md#display-a-reconstructed-outcome) | Original private inspections through verification or confirmed rollback |
+
+Both require the latest committed journal under independent custody.
+Authorize all private reads before entry. Supply the selected peer, signed
+redacted capsule and independently resolved disclosure grant. After restart
+the protected head and approval must still be available. The in-memory
+receipt may be absent. Any supplied receipt must match the complete replay.
+
+The [agreement tests](../../src/core/syswarden-core/response/status_linux_amd64_test.go)
+compare the private frames and offline explanations with the original
+missing source intact. The same display format carries no evidence of
+which checks ran. Keep the review decision private and separate from the
+frame. Never substitute the historical reader after a failed status check.
+
 ## Reproduce the checks
 
 From the repository root on Linux AMD64, use an unprivileged account and

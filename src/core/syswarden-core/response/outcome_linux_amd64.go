@@ -183,31 +183,27 @@ func (v OfflineReview) VerifyReceivedOutcome(directory, incoming *os.File, basis
 	return v.verifyReceivedOutcome(directory, incoming, basis, files, nil, current)
 }
 
-// A separate restore review also borrows the approval signature and
-// current approver key. Recheck them alongside the private files.
-func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
-	approval func() bool, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
-	if current == nil || len(files) < 2 || len(files) > len(OutcomePins{}.InspectionSHA256) {
-		return OutcomeReview{}, ErrProjection
+// Both offline verification and peer disclosure require the same bounded,
+// distinct, read-only inspection files through the last authority lookup.
+func watchInspections(files []*os.File) ([][]byte, func() bool) {
+	if len(files) < 2 || len(files) > len(OutcomePins{}.InspectionSHA256) {
+		return nil, nil
 	}
 	raw := make([][]byte, len(files))
 	stamps := make([]unix.Stat_t, len(files))
 	for i, f := range files {
 		data, st, ok := readPrivateEvidence(f, maxOutcomeBytes)
 		if !ok {
-			return OutcomeReview{}, ErrProjection
+			return nil, nil
 		}
 		for _, earlier := range stamps[:i] {
 			if st.Dev == earlier.Dev && st.Ino == earlier.Ino {
-				return OutcomeReview{}, ErrProjection
+				return nil, nil
 			}
 		}
 		raw[i], stamps[i] = data, st
 	}
-	checks := offlineChecks{inspections: func() bool {
-		if approval != nil && !approval() {
-			return false
-		}
+	return raw, func() bool {
 		for i, f := range files {
 			again, st, ok := readPrivateEvidence(f, maxOutcomeBytes)
 			if !ok || st != stamps[i] || !bytes.Equal(raw[i], again) {
@@ -215,6 +211,22 @@ func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis
 			}
 		}
 		return true
+	}
+}
+
+// A separate restore review also borrows the approval signature and
+// current approver key. Recheck them alongside the private files.
+func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
+	approval func() bool, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
+	if current == nil {
+		return OutcomeReview{}, ErrProjection
+	}
+	raw, retained := watchInspections(files)
+	if retained == nil {
+		return OutcomeReview{}, ErrProjection
+	}
+	checks := offlineChecks{inspections: func() bool {
+		return (approval == nil || approval()) && retained()
 	}}
 	var result OutcomeReview
 	var first OutcomePins

@@ -16,8 +16,8 @@ import (
 
 // Fetch reads only the selected peer from the collector. Adapters must bound
 // allocation before returning, honor cancellation and transfer ownership of
-// the result. Only ErrDisconnected and context.DeadlineExceeded qualify for
-// historical fallback. Other errors reject the report without disclosing data.
+// the result. Only ErrDisconnected and context.DeadlineExceeded with no
+// returned bytes or joined errors qualify for historical fallback.
 type Fetch func(context.Context, v5.NodeIdentity) (Report, error)
 
 // Reader belongs to one viewer and registry lineage. Never copy a Reader.
@@ -90,6 +90,14 @@ func (r *Reader) bind(a Authorization, between []v5.NodeRegistryCheckpoint) erro
 	if t.Revision == old.Revision {
 		if t != old || !slices.Equal(ids, r.population) {
 			return ErrAuthority
+		}
+		// A review or canceled refresh can observe a withdrawn selection
+		// without ever projecting new rows. Retire only that peer's fields
+		// now and retain its replay history even if the old pin returns.
+		for i, p := range a.Peers {
+			if p != r.seen[ids[i]] {
+				delete(r.cache, ids[i])
+			}
 		}
 	} else {
 		r.trust, r.population, r.checkpoint = t, ids, checkpoint
@@ -272,9 +280,14 @@ func (r *Reader) read(parent context.Context, t Trust, p Peer, key *ecdsa.Public
 		v := result{reason: "timeout"}
 		if ctx.Err() == nil {
 			reply, err := r.fetch(ctx, id)
+			var joined interface{ Unwrap() []error }
 			switch {
 			case err == nil:
 				v = verify(t, p, key, reply)
+			case len(reply.Document) != 0 || len(reply.Signature) != 0 || errors.As(err, &joined):
+				// A transport error can accompany a separate authorization
+				// failure. Never treat that combination as a clean outage.
+				v.reason = "report_rejected"
 			case errors.Is(err, ErrDisconnected):
 				v.reason = "disconnected"
 			case !errors.Is(err, context.DeadlineExceeded):

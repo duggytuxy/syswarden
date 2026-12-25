@@ -131,3 +131,17 @@ Here the declared operator chain matches. Investigate the forwarding
 path separately. Pausing hides the current results. A conflicting retry
 at the same capture time cannot restore them. At expiry all four results
 become stale together. See the [receipt contract](NATIVE_ENFORCEMENT.md).
+
+## Reading block history
+
+The registry in `syswarden tui` labels the state as reported. The
+interactive and text views require a canonical host address, an explicit
+`BANNED` action and an active registry state to list a ban as active.
+The interactive registry distinguishes expired, deleted, tombstoned and
+absent reports. Unknown data cannot confirm either presence or removal.
+A missing ban timestamp remains unavailable.
+
+The read-only investigation shows seconds to the recorded effect deadline.
+At the boundary it asks the operator to check cleanup. The timer never
+establishes present enforcement or successful cleanup. Recheck the
+selected node with fresh independent evidence.

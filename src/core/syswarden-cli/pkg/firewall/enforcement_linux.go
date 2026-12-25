@@ -47,19 +47,33 @@ func ObserveFirewallStructure(ctx context.Context) (FirewallStructure, error) {
 // ObserveConfiguredFirewallStructure compares declared rules in the same read
 // as the dynamic firewall paths. A changed policy source invalidates the sample.
 func ObserveConfiguredFirewallStructure(ctx context.Context) (FirewallStructure, error) {
-	c := config.GlobalConfig
-	if c == nil || c.FirewallPolicyMode != config.DeclaredPolicyMode {
-		return ObserveFirewallStructure(ctx)
+	return observeConfiguredFirewallStructureWith(ctx, config.GlobalConfig, func(expected *operatorPolicyVerification) (FirewallStructure, error) {
+		return observePolicyStructureWith(ctx, nftRuntimeLockPath, newEnforcementRunner, readNFTListGeneration, expected)
+	})
+}
+
+func observeConfiguredFirewallStructureWith(ctx context.Context, c *config.Config, read func(*operatorPolicyVerification) (FirewallStructure, error)) (FirewallStructure, error) {
+	if c == nil {
+		return read(nil)
 	}
-	if config.ValidateDeclaredPolicy(c.FirewallPolicyMode, c.OperatorPolicy) != nil || config.ReattestOperatorPolicySource(c) != nil {
+	// Check the retained mode before deciding whether to skip declared
+	// comparison. Switching a loaded policy to host must not bypass it.
+	if config.ReattestOperatorPolicySource(c) != nil || config.ValidateDeclaredPolicy(c.FirewallPolicyMode, c.OperatorPolicy) != nil {
 		return FirewallStructure{}, errEnforcementUnavailable
 	}
-	compiled, err := compileOperatorPolicy(c.OperatorPolicy.Rules)
-	if err != nil {
-		return FirewallStructure{}, errEnforcementUnavailable
+	var expected *operatorPolicyVerification
+	if c.FirewallPolicyMode == config.DeclaredPolicyMode {
+		compiled, err := compileOperatorPolicy(c.OperatorPolicy.Rules)
+		if err != nil {
+			return FirewallStructure{}, errEnforcementUnavailable
+		}
+		plan := compiled.verificationPlan()
+		expected = &plan
 	}
-	expected := compiled.verificationPlan()
-	sample, err := observePolicyStructureWith(ctx, nftRuntimeLockPath, newEnforcementRunner, readNFTListGeneration, &expected)
+	sample, err := read(expected)
+	if err != nil && expected == nil {
+		return sample, err
+	}
 	if err != nil || config.ReattestOperatorPolicySource(c) != nil || enforcementExpired(ctx) {
 		return FirewallStructure{}, errEnforcementUnavailable
 	}

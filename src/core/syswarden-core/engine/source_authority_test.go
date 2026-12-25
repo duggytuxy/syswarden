@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-func TestRecordHostRefusesCaptureFallback(t *testing.T) {
+func newNoticeEngine(t *testing.T) *Engine {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "catalog.json")
 	const catalog = `{"rules":[{"id":"notice","type":"regex","pattern":"^.*notice from <HOST>","service":"test","action":"track","trusted_host_capture":true}]}`
 	if err := os.WriteFile(path, []byte(catalog), 0600); err != nil {
@@ -17,6 +18,11 @@ func TestRecordHostRefusesCaptureFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return e
+}
+
+func TestRecordHostRefusesCaptureFallback(t *testing.T) {
+	e := newNoticeEngine(t)
 	for _, line := range []string{
 		`{"client_ip":"192.0.2.1","remote_ip":"192.0.2.2","note":"notice from 192.0.2.3"}`,
 		`  {"client_ip":"192.0.2.1","client_ip":"192.0.2.1","note":"notice from 192.0.2.3"}`,
@@ -44,6 +50,29 @@ func TestRecordHostRefusesCaptureFallback(t *testing.T) {
 	} {
 		if got := e.Scan(line); got == nil || got.Host != netip.MustParseAddr(want) || got.Action != "track" {
 			t.Fatal("valid record lost its source or action", line)
+		}
+	}
+}
+
+func TestRecordEndpointReservesSourceAttribution(t *testing.T) {
+	e := newNoticeEngine(t)
+	for _, endpoint := range []string{
+		"192.0.2.1:8443", "[2001:db8::1]:8443", "[::ffff:192.0.2.1]:443",
+		"127.0.0.1:123", "[::1]:123", "[2001:db8::1%sw0]:123",
+		"192.0.2.1:", "192.0.2.1:unknown", "[2001:db8::1]:65536", "[2001:db8::1]",
+	} {
+		line := "  " + endpoint + "\tGET /status HTTP/1.1 notice from 192.0.2.3"
+		for _, source := range []IngressSource{IngressSourceDirect, IngressSourceUDS} {
+			got := e.ScanIngress(source, line+"\r\n")
+			if got == nil || got.RuleID != "notice" || got.Action != "track" || got.Payload != line ||
+				got.Host.IsValid() || ExtractIP(line) != "" || e.ingressCount != 0 {
+				t.Fatal("endpoint allowed body attribution, pairing or loss of the original observation")
+			}
+		}
+	}
+	for _, prefix := range []string{"[service]", "2026-01-02T03:04:05Z", "service:"} {
+		if got := e.Scan(prefix + " notice from 192.0.2.3"); got == nil || got.Host != netip.MustParseAddr("192.0.2.3") {
+			t.Fatal("ordinary service capture changed")
 		}
 	}
 }

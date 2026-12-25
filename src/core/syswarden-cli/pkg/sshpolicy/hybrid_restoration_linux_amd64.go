@@ -35,10 +35,7 @@ func assessSystemdHybridRestoredAccess(ctx context.Context, mode HybridMode, pin
 	if mode == HybridDisabled {
 		return nil, nil
 	}
-	if mode > HybridRequireKEX || open == nil || len(hops) == 0 || len(hops) > 2*MaxAccessContexts ||
-		len(receipt) == 0 || len(receipt) > maxSSHAccessReceiptBytes || digestBytes(receipt) != pins.ReceiptSHA256 ||
-		!lowerDigest.MatchString(pins.IssuanceSHA256) || !lowerDigest.MatchString(pins.IssuanceImageSHA256) ||
-		!lowerDigest.MatchString(pins.RequestSHA256) || !lowerDigest.MatchString(pins.ChallengeSHA256) ||
+	if open == nil || !validHybridIssuance(mode, pins.HybridAccessPins, pins.IssuanceSHA256, pins.IssuanceImageSHA256, receipt, hops) ||
 		(pins.GenerationSHA256 != "" && !lowerDigest.MatchString(pins.GenerationSHA256)) {
 		return nil, ErrHybridEvidence
 	}
@@ -55,7 +52,7 @@ func assessSystemdHybridRestoredAccess(ctx context.Context, mode HybridMode, pin
 			}
 			challenge = record.Challenge
 			check := func() error { return errors.Join(s.check(), authorize()) }
-			live := make(hybridRestoredConfigs)
+			live := make(hybridLiveConfigs)
 			_, err = withSSHRestoredAccessAssessment(ctx, s.journal, pins.PlanSHA256, pins.RecoverySHA256, s.parser, live.capture(s.run),
 				check, s.observe, &image, nil, func(a *sshRestoredAccessAssessment, summary RecoveryAssessment, guard func() error) error {
 					if err := matchSSHRestoredAccessIssuance(a, summary, s.parser, s.authority, record); err != nil {
@@ -83,12 +80,12 @@ func assessSystemdHybridRestoredAccess(ctx context.Context, mode HybridMode, pin
 	return reviews, policy
 }
 
-type hybridRestoredConfigs map[string]string
+type hybridLiveConfigs map[string]string
 
 // Capture only the live per-context output from the existing guarded
-// comparison with the sealed original. Candidate dumps and global defaults
-// cannot substitute for a restored administrator context.
-func (live hybridRestoredConfigs) capture(run sshParserRun) sshParserRun {
+// comparison with the sealed publication or restored original. A global
+// default cannot substitute for an administrator context.
+func (live hybridLiveConfigs) capture(run sshParserRun) sshParserRun {
 	return func(ctx context.Context, image *parserImage, mode, access string) ([]byte, error) {
 		out, err := run(ctx, image, mode, access)
 		if err == nil && image == nil && mode == "effective" && access != "" {
@@ -104,7 +101,7 @@ func (live hybridRestoredConfigs) capture(run sshParserRun) sshParserRun {
 
 // AssessHybridAccessReceipt has already matched every hop to its approved
 // route. A jump daemon runs elsewhere and needs independent verification.
-func (live hybridRestoredConfigs) matches(contexts []accessContext, hops []HybridAccessHop) bool {
+func (live hybridLiveConfigs) matches(contexts []accessContext, hops []HybridAccessHop) bool {
 	expected := make(map[string]string, len(contexts))
 	for _, access := range contexts {
 		expected[access.ID] = live[access.sshdArgument()]

@@ -130,10 +130,6 @@ func wafTerminalRow(line string, phase alertStreamPhase, now time.Time) (termina
 	}
 	item.reported, item.ip = row.reportedAt, terminalAlertIP(row.Source)
 	item.code, item.color = row.Action, row.ActionColor
-	if row.reportedAction != row.Action {
-		// Unknown and missing codes use a legacy fallback in text mode.
-		item.code, item.color = "UNKNOWN", tcell.ColorGray
-	}
 	if alertLabel.MatchString(row.service) && row.service != "unavailable" {
 		item.context = strings.Clone(row.service)
 		item.contextKey = "WAF " + item.context
@@ -163,12 +159,21 @@ func (item terminalAlert) details() string {
 	if !item.reported.IsZero() {
 		reported = item.reported.UTC().Format(time.RFC3339)
 	}
+	notice := ""
+	if item.source == "WAF" {
+		switch item.code {
+		case "BANNED":
+			notice = "WAF reported a ban. Expiry is unavailable in this stream.\n"
+		case "SIMULATED-BAN", "SHADOW-ALERT":
+			notice = "Simulation or shadow report. No block can be inferred.\n"
+		}
+	}
 	return fmt.Sprintf("Session row %d | %s | READ ONLY\n\n"+
 		"Received: %s\nReported event time: %s\n"+
 		"Observation: %s\nSource IP: %s\nContext: %s\nFilter key: %s\n\n"+
-		"Severity and policy: unavailable\nEnforcement and current state: unverified",
+		"%sSeverity and policy: unavailable\nEnforcement and current state: unverified",
 		item.number, item.source, item.received.UTC().Format(time.RFC3339),
-		reported, item.code, item.ip, item.context, cmp.Or(item.contextKey, "unavailable"))
+		reported, item.code, item.ip, item.context, cmp.Or(item.contextKey, "unavailable"), notice)
 }
 
 const alertReviewHelp = `Local alerts | Keyboard help
@@ -176,7 +181,7 @@ const alertReviewHelp = `Local alerts | Keyboard help
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
-b / n        Previous / next visible row in detail view
+b  WAF bans in feed      b / n  Previous / next in detail
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
@@ -293,7 +298,11 @@ func (v *alertReview) resetTable() {
 }
 
 func (v *alertReview) matches(item terminalAlert) bool {
-	return (v.filter == "" || item.source == v.filter) && (v.address == "" || item.ip == v.address) &&
+	source := v.filter == "" || item.source == v.filter
+	if v.filter == "WAF BANS" {
+		source = item.source == "WAF" && item.code == "BANNED"
+	}
+	return source && (v.address == "" || item.ip == v.address) &&
 		(v.contextKey == "" || item.contextKey == v.contextKey)
 }
 
@@ -541,6 +550,13 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	if page == "feed" {
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
+			case 'b':
+				next := "WAF BANS"
+				if v.filter == next {
+					next = ""
+				}
+				v.setFilter(next, v.address, v.contextKey)
+				return nil
 			case 'f':
 				switch v.filter {
 				case "":

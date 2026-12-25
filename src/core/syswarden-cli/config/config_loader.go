@@ -214,11 +214,7 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 		if err != nil {
 			return fmt.Errorf("resolve operator policy source directory: %w", err)
 		}
-		candidate.operatorPolicySource = &operatorPolicySourceAttestation{
-			modulesDir: filepath.Clean(modulesDir),
-			identity:   source.identity,
-			policy:     cloneOperatorPolicy(candidate.OperatorPolicy),
-		}
+		candidate.bindOperatorPolicySource(modulesDir, source.identity)
 	}
 	logRetiredUnspecifiedWhitelistEntries(retiredWhitelistEntries)
 	if err := RefusePendingModuleEdit(configDir); err != nil {

@@ -23,8 +23,13 @@ func managerFixture(t *testing.T, inventory func() string) hostProbe {
 	return hostProbe{
 		lstat: func(path string, st *unix.Stat_t) error {
 			st.Mode = unix.S_IFDIR | 0755
-			if path == "/usr/bin/systemctl" {
+			switch path {
+			case "/usr/bin/systemctl":
 				st.Mode, st.Size = unix.S_IFREG|0755, 1
+			case "/", "/var", "/usr", "/usr/bin":
+				// Only the trusted directory chain exists in this fixture.
+			default:
+				return unix.ENOENT
 			}
 			return nil
 		},
@@ -188,6 +193,62 @@ func TestFirstInstallRefusesLoadedAgentAndRetainsLateIntent(t *testing.T) {
 			state = managerReady
 			if _, err := f.attempt(t.Context(), f.token); !errors.Is(err, errPending) || !slices.Equal(f.calls, []string{"check"}) {
 				t.Fatal("pending request was replayed")
+			}
+			f.assertFiles(intentName)
+		})
+	}
+}
+
+func TestFirstInstallRefusesLateServiceRestore(t *testing.T) {
+	for _, family := range []string{"deb", "rpm"} {
+		t.Run(family, func(t *testing.T) {
+			f := newFirstInstall(t, family)
+			stage, err := f.engine.stage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stage.Close() }()
+			intent, err := retain(stage, intentName, f.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = intent.file.Close() }()
+			dir := t.TempDir()
+			probe := managerFixture(t, func() string { return managerReady })
+			stat := probe.lstat
+			var restored string
+			var failure error
+			probe.lstat = func(path string, st *unix.Stat_t) error {
+				if path == restored {
+					st.Mode = unix.S_IFLNK | 0777
+					return failure
+				}
+				return stat(path, st)
+			}
+			ready := func() bool {
+				return dispatchInputsCurrent(t.Context(), probe, dir, os.Geteuid(), stage, intent, f.request, f.engine.stage)
+			}
+			if !ready() {
+				t.Fatal("clean handoff refused")
+			}
+			for _, name := range []string{
+				"/var/ossec", "/etc/init.d/ossec", "/etc/init.d/wazuh-agent", "/etc/rc.d/init.d/wazuh-agent",
+				"/etc/default/wazuh-agent", "/etc/sysconfig/wazuh-agent", "/etc/wazuh-manager",
+				"/usr/share/doc/wazuh-agent", "/usr/share/lintian/overrides/wazuh-agent",
+			} {
+				restored = name
+				for _, failure = range []error{nil, unix.EACCES} {
+					if ready() || !dispatchStageCurrent(stage, intent, f.request, f.engine.stage) {
+						t.Fatal("late service restore or uncertain state allowed dispatch or changed intent")
+					}
+				}
+			}
+			restored = ""
+			if !ready() {
+				t.Fatal("fixture did not return to a clean service inventory")
+			}
+			if _, err := f.attempt(t.Context(), f.token); !errors.Is(err, errPending) || len(f.calls) != 0 {
+				t.Fatal("a later clean inventory authorized replay")
 			}
 			f.assertFiles(intentName)
 		})

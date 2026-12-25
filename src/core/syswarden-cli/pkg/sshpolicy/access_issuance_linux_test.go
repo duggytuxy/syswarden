@@ -40,9 +40,10 @@ func accessIssuanceFixture(t *testing.T) *sshIssuanceFixture {
 	return accessIssuanceFixtureWithPeers(t, target, jump)
 }
 
-func accessIssuanceFixtureWithPeers(t *testing.T, target, jump *sshProbeFixture) *sshIssuanceFixture {
+func accessIssuanceFixtureWithPeers(t *testing.T, target, jump *sshProbeFixture, beforePlan ...func(*inventoryFixture)) *sshIssuanceFixture {
 	t.Helper()
-	f, plan, deps, journal, target, jump, pins, credentials, run, observe := protectedAccessFixtureWithPeers(t, target, jump, func(f *inventoryFixture) { f.write(sshAccessAuthorityPath, "") })
+	setup := func(f *inventoryFixture) { f.write(sshAccessAuthorityPath, "") }
+	f, plan, deps, journal, target, jump, pins, credentials, run, observe := protectedAccessFixtureWithPeers(t, target, jump, append(beforePlan, setup)...)
 	public, key := receiptController(t)
 	now := time.Now().Truncate(time.Second)
 	routes := make([]sshAccessAuthorityRoute, len(pins))

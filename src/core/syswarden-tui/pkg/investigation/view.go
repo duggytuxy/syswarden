@@ -285,11 +285,11 @@ func effectDeadline(until, at int64) string {
 	if until == 0 {
 		return "Effect deadline: not applicable"
 	}
-	label := "Effect deadline: "
+	stamp := time.Unix(until, 0).UTC().Format(time.RFC3339)
 	if at >= until {
-		label = "Deadline elapsed, check cleanup: "
+		return "Deadline elapsed, check cleanup: " + stamp
 	}
-	return label + time.Unix(until, 0).UTC().Format(time.RFC3339)
+	return fmt.Sprintf("Effect deadline: %s | %ds to deadline", stamp, until-at)
 }
 
 // Render receives trusted time on every frame, including paused frames. The

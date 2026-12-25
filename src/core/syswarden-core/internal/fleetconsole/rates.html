@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-3oltx+yw9wFhivUc36gGv8xIg9tMFSn9nYXmNDGDGDg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-on20wQhUW6iIWRAmH5jE9kGwkYLTu5j3MQlZUEHPUjU='">
 <meta name="referrer" content="no-referrer">
-<title>{{if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
+<title>{{if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -225,6 +225,15 @@ tr:hover { background: var(--tint) }
   .layout,.layout:has(#compact:checked),.grid { display: block }
   article,.sheet { break-inside: avoid; margin: 1rem 0 }
 }
+.block-state { padding: clamp(1rem, 3vw, 1.65rem); overflow-wrap: anywhere }
+.block-state h2,.block-state .hint { margin: 0; padding: 0 }
+.block-state .hint { margin-top: .75rem }
+.block-state strong { color: var(--blue); font-size: 1.28rem }
+.block-facts { margin-top: 1.2rem; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap: .9rem }
+.block-facts div { min-width: 0; padding: .95rem; display: grid; gap: .45rem; border: 0; background: var(--canvas); border-radius: .75rem }
+.block-facts dt { color: var(--muted); font-size: .85rem }
+.block-facts dt::before { display: none }
+.block-facts dd { font-size: 1rem; text-align: left; font-variant-numeric: tabular-nums }
 </style>
 </head>
 <body>
@@ -256,10 +265,10 @@ tr:hover { background: var(--tint) }
 <a id="home-link" href="#overview" aria-label="Inventory" title="Inventory">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M6 6.5h2M6 17.5h2"/></svg>
 <span class="label">Inventory</span></a>
-{{else if .Alerts}}
+{{else if or .Alerts .Block}}
 <a id="home-link" href="#overview" aria-label="Alerts" title="Alerts">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-7 7v4l-2 3h18l-2-3v-4a7 7 0 0 0-7-7ZM10 21h4"/></svg>
-<span class="label">Alerts</span></a>{{if .Alerts.Context}}
+<span class="label">Alerts</span></a>{{if and .Alerts .Alerts.Context}}
 <a id="observations-link" href="#observations" aria-label="Observation and context" title="Observation and context">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6 10h2l2-4 2 8 2-4"/></svg>
 <span class="label">Observation &amp; context</span></a>{{end}}
@@ -325,6 +334,39 @@ tr:hover { background: var(--tint) }
 <p>Exposure and hosting come from independent assessments. Missing reports provide no proof of current protection.</p>
 <p>Reviewed at <time>{{.ReadAt}}</time>. Private historical view{{if .Inventory.Print}} prepared for printing{{end}}.</p>
 </footer>
+{{else if .Block}}
+<div class="context"><h1 id="overview-title">Block details</h1><p class="scope">Read only</p></div>
+<small>Evidence assessed at <time>{{.ReadAt}}</time></small>
+{{with .Block}}
+<section class="block-state records" aria-labelledby="block-title">
+<div class="context"><h2 id="block-title">Source address</h2><strong>{{.Address}}</strong></div>
+<p class="hint">Only the selected control and owner are in scope. This view does not measure packet delivery.</p>
+<dl class="block-facts">
+<div><dt>Policy decision</dt><dd>Block</dd></div>
+<div><dt>Recorded outcome</dt><dd>{{words .Outcome}}</dd></div>
+<div><dt>Control at review</dt><dd>{{if eq .Current "effective"}}Active{{else if eq .Current "absent"}}Absent{{else}}Unverified{{end}}</dd></div>
+</dl>
+</section>
+<section class="block-state records" aria-labelledby="attempt-title">
+<h2 id="attempt-title">Recorded attempt</h2>
+<dl class="block-facts">
+<div><dt>Detection layer</dt><dd>{{words .Layer}}</dd></div>
+<div><dt>Policy reason</dt><dd>{{.Reason}}</dd></div>
+<div><dt>Reported at</dt><dd><time>{{.RecordedAt}}</time></dd></div>
+</dl>
+</section>
+<section class="block-state records" aria-labelledby="verification-title">
+<h2 id="verification-title">Control verification</h2>
+{{if .ObservedAt}}
+<dl class="block-facts">
+<div><dt>Observed at</dt><dd><time>{{.ObservedAt}}</time></dd></div>
+<div><dt>Block expiry</dt><dd>{{if .ExpiresAt}}<time>{{.ExpiresAt}}</time>{{else if eq .Current "absent"}}Not applicable{{else}}No expiry{{end}}</dd></div>
+<div><dt>Recheck before</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
+</dl>
+{{else}}<p class="hint">No current verification for this attempt. A previous outcome cannot confirm that a block is still active or has been removed.</p>{{end}}
+</section>
+{{end}}
+<footer>Private snapshot. Refresh before relying on the control state. This page never changes a firewall rule.</footer>
 {{else if .Alerts}}
 <div class="context"><h1 id="overview-title">{{if .Alerts.Summary}}Alert summary{{else}}Alerts{{end}}</h1><p class="scope">{{.Group}}</p></div>
 <small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>

@@ -68,7 +68,17 @@ type validatedOperatorPolicyRule struct {
 type operatorPolicySourceAttestation struct {
 	modulesDir string
 	identity   *secureFileIdentity
+	mode       string
 	policy     OperatorPolicyConfig
+}
+
+// Bind the effective mode too. Switching out of declared mode can enable
+// listener discovery even when every typed rule remains identical.
+func (c *Config) bindOperatorPolicySource(modulesDir string, identity *secureFileIdentity) {
+	c.operatorPolicySource = &operatorPolicySourceAttestation{
+		modulesDir: filepath.Clean(modulesDir), identity: identity,
+		mode: c.FirewallPolicyMode, policy: cloneOperatorPolicy(c.OperatorPolicy),
+	}
 }
 
 func cloneOperatorPolicy(config OperatorPolicyConfig) OperatorPolicyConfig {
@@ -291,21 +301,21 @@ func ValidateOperatorPolicy(policy OperatorPolicyConfig) error {
 	return nil
 }
 
-// ReattestOperatorPolicySource proves that a non-empty policy still comes from
-// the exact descriptor-rooted 99-user.toml inode validated during CLI loading.
-// Empty policies require no source attestation and are a no-op.
+// ReattestOperatorPolicySource checks the retained mode, rules and exact
+// descriptor-rooted 99-user.toml identity. Only a policy that was empty
+// from the start may omit the source check.
 func ReattestOperatorPolicySource(config *Config) error {
 	if config == nil {
 		return fmt.Errorf("operator policy configuration is nil")
 	}
-	if len(config.OperatorPolicy.Rules) == 0 {
+	attestation := config.operatorPolicySource
+	if attestation == nil && len(config.OperatorPolicy.Rules) == 0 {
 		return nil
 	}
-	attestation := config.operatorPolicySource
 	if attestation == nil || attestation.identity == nil || attestation.modulesDir == "" {
 		return fmt.Errorf("non-empty operator policy has no source attestation")
 	}
-	if !operatorPoliciesEqual(config.OperatorPolicy, attestation.policy) {
+	if config.FirewallPolicyMode != attestation.mode || !operatorPoliciesEqual(config.OperatorPolicy, attestation.policy) {
 		return fmt.Errorf("operator policy snapshot changed after validation")
 	}
 	root, err := openConfigDirectory(attestation.modulesDir, false, 0)

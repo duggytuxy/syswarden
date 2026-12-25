@@ -145,7 +145,10 @@ func withSSHAccessSession(ctx context.Context, plan, enrollment string, open ssh
 	}
 	session, openErr := open(ctx, plan, enrollment)
 	if session != nil && session.close != nil {
-		defer func() { err = errors.Join(err, session.close()) }()
+		defer func() {
+			closeErr := session.close()
+			err = errors.Join(err, closeErr, ctx.Err())
+		}()
 	}
 	if openErr != nil {
 		return openErr

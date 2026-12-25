@@ -208,3 +208,18 @@ cross-consumer agreement or full v5 Upgrade acceptance. No runtime or server
 is changed. WP02 remains open for incident schemas, the shared rate catalog,
 remaining evidence relationships and consumer adoption. WP08 remains open for
 response execution and all its acceptance criteria.
+
+## Current state in block reviews
+
+`ReviewBlock` keeps the recorded outcome separate from the control for the
+[approved connection](EVENT_ENVELOPE.md). The decision and attempt need
+synchronized clocks and must follow receipt in order. A measurement before
+the recorded attempt leaves enforcement unverified. For an eligible live
+measurement, use the earliest of its maximum age, exclusive validity limit
+and observed effect expiry. At that boundary stop displaying a current
+claim. Only a fresh absence measurement supports an absent state for the
+selected owner.
+
+The reader does not contact the firewall. The caller must authenticate
+the evidence, resolve the exact target and plan, and supply trusted time
+again before disclosure. No state in this projection authorizes a write.

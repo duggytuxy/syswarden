@@ -163,3 +163,84 @@ func TestReviewWindowFailedRefresh(t *testing.T) {
 	r.current = f.current
 	refuseReview(t, r, row, f.auth.Trust, ErrAuthority)
 }
+
+func TestSelectionWithdrawalRetiresOnlyAffectedCache(t *testing.T) {
+	for _, boundary := range []string{"review", "batch", "canceled refresh"} {
+		t.Run(boundary, func(t *testing.T) {
+			f := setup(t, 2)
+			r := f.reader(t)
+			rows := read(t, r, 2)
+			prior := f.auth.Peers[1]
+			id := prior.Member.Identity
+			f.auth.Peers[1] = Peer{Member: v5.NodeStateInventoryMember{Identity: id}}
+			switch boundary {
+			case "review":
+				refuseReview(t, r, rows[0], f.auth.Trust, ErrAuthority)
+			case "batch":
+				at, until, err := r.TriageWindow(rows, f.auth.Trust.Scope, f.auth.Trust.Revision)
+				if err != ErrAuthority || !at.IsZero() || !until.IsZero() {
+					t.Fatal("selection withdrawal left the batch reviewable", err)
+				}
+			case "canceled refresh":
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				r.current = func() (Authorization, error) {
+					cancel()
+					return f.current()
+				}
+				if got, err := r.Refresh(ctx); !errors.Is(err, context.Canceled) || got != nil {
+					t.Fatal("canceled refresh disclosed rows", err)
+				}
+				r.current = f.current
+			}
+			f.auth.Peers[1] = prior
+			refuseReview(t, r, rows[1], f.auth.Trust, ErrAuthority)
+			// Restoring the old selection and valid signature must not
+			// revive withdrawn fields or forget the accepted sequence.
+			rows = read(t, r, 2)
+			if !matchesUnavailable(rows[1], id, "replay") || !rows[0].Cached() || rows[0].entry.ReportState != v5.Stale {
+				t.Fatal("withdrawal revived retired data or lost an eligible neighbor")
+			}
+			f.now = f.now.Add(time.Second)
+			f.report(t, 1, 2, f.now)
+			if row := read(t, r, 2)[1]; row.Cached() || row.entry.ReportState != v5.Present {
+				t.Fatal("new authenticated report failed to recover")
+			}
+		})
+	}
+}
+
+func TestAmbiguousPeerFailureWithholdsHistory(t *testing.T) {
+	f := setup(t, 5)
+	r := f.reader(t)
+	read(t, r, 5)
+	r.fetch = func(_ context.Context, id v5.NodeIdentity) (Report, error) {
+		switch id {
+		case f.auth.Peers[0].Member.Identity:
+			return Report{}, errors.Join(ErrDisconnected, ErrAuthority)
+		case f.auth.Peers[1].Member.Identity:
+			return Report{}, errors.Join(context.DeadlineExceeded, ErrAuthority)
+		case f.auth.Peers[2].Member.Identity:
+			return f.reports[id], ErrDisconnected
+		case f.auth.Peers[3].Member.Identity:
+			return Report{Signature: []byte{1}}, context.DeadlineExceeded
+		default:
+			return Report{}, ErrDisconnected
+		}
+	}
+	rows := read(t, r, 5)
+	for i, row := range rows[:4] {
+		if !matchesUnavailable(row, f.auth.Peers[i].Member.Identity, "report_rejected") {
+			t.Fatal("ambiguous failure disclosed historical fields", i)
+		}
+	}
+	if !rows[4].Cached() || rows[4].entry.ReportState != v5.Stale {
+		t.Fatal("clean disconnect lost its historical fallback")
+	}
+	r.fetch = f.fetch
+	for i, row := range read(t, r, 5)[:4] {
+		if !matchesUnavailable(row, f.auth.Peers[i].Member.Identity, "replay") {
+			t.Fatal("retry revived rejected fields", i)
+		}
+	}
+}

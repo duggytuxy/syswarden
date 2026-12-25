@@ -116,3 +116,15 @@ go test -p=1 -race -run Alert ./src/core/syswarden-cli/cmd
 python3 -B scripts/ci/v5_signature_inventory_test.py
 python3 -B scripts/ci/v5_alert_evidence_test.py
 ```
+
+## Reviewing reported bans
+
+Press `b` in the feed to select explicit WAF ban reports. Press it again
+to clear the source filter. IP and context filters stay in effect. Press
+`c` to clear all filters. In details, `b` and `n` still move between visible
+rows. A kernel observation or a simulation cannot enter the ban filter.
+
+Both interactive and text output require an explicit `BANNED` action and
+a usable host address. Ambiguous action, address, jail or timestamp keys
+prevent a ban label. The receipt only records what the sensor reported.
+Check [current control evidence](ACTION_AND_CONTROL.md) independently.

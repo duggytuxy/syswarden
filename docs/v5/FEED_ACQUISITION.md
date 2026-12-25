@@ -130,9 +130,11 @@ identifies that terminal response. The whole origin still waits until
    Keep the reservation blocked if the response is unknown, the original
    reservation time is missing or the clock is unreliable.
 2. Authenticate the complete `InterruptedAttempt` independently. It binds
-   the reservation, completion time, terminal HTTP status, server date and
-   all retry fields. Require a successor lease for that exact source and
-   the next epoch. Never infer the outcome from cache bytes or elapsed time.
+   the reservation, independently observed `ResponseSource`, completion
+   time, terminal HTTP status, server date and all retry fields. Require
+   a successor lease for the requested source and the next epoch. Never
+   infer the response source from the request or the outcome from cache
+   bytes or elapsed time.
 3. Use `RecoverInterruptedAcquisition` for one compare-and-swap. It checks
    the old gate at reservation time and compares the stored cache with
    the independently authenticated reservation. A missing digest or a
@@ -148,6 +150,14 @@ identifies that terminal response. The whole origin still waits until
 5. Read back the owner, epoch, cache and cooldown before scheduling. If
    acknowledgement fails, reconcile that exact revision before proceeding.
    Never run a second transfer against a stale receipt.
+
+For #455, a recovered 429 or 503 with an unconfirmed origin or credential
+scope suspends the requested scope without an automatic deadline. An
+independent record of another representation in the same confirmed scope
+still imposes the shared delay. For all other statuses a missing or
+different response source leaves the reservation pending, including
+the original validators. Keep that reservation until the response can
+be established independently.
 
 The [recovery tests](../../src/core/syswarden-core/internal/feedreview/recovery_linux_amd64_test.go)
 inject the receipt and ledger. A live implementation must establish who

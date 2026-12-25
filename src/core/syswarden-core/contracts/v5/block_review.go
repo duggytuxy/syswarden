@@ -1,0 +1,128 @@
+package v5
+
+import (
+	"crypto/sha256"
+	"errors"
+	"time"
+)
+
+// BlockRecords keeps the original four contracts separate. A report of a
+// successful attempt does not extend the lifetime of a verifier observation.
+type BlockRecords struct {
+	Event    Event           `json:"-"`
+	Decision PolicyDecision  `json:"-"`
+	Outcome  ActionOutcome   `json:"-"`
+	Control  ControlSnapshot `json:"-"`
+}
+
+// BlockPins bind one private, independently authorized disclosure. A digest
+// alone is neither a grant nor proof that a report is true.
+type BlockPins struct {
+	Event, Decision, Outcome, Control [sha256.Size]byte
+}
+
+var ErrBlockReview = errors.New("block review is unavailable")
+
+// Pins uses canonical validated records. Resolve the expected pins separately
+// from authenticated storage, never by hashing the request being checked.
+func (r BlockRecords) Pins() (BlockPins, error) {
+	e, err := EncodeEvent(r.Event)
+	if err != nil {
+		return BlockPins{}, ErrBlockReview
+	}
+	d, err := EncodePolicyDecision(r.Decision)
+	if err != nil {
+		return BlockPins{}, ErrBlockReview
+	}
+	a, err := EncodeActionOutcome(r.Outcome)
+	if err != nil {
+		return BlockPins{}, ErrBlockReview
+	}
+	c, err := EncodeControlSnapshot(r.Control)
+	if err != nil {
+		return BlockPins{}, ErrBlockReview
+	}
+	return BlockPins{sha256.Sum256(e), sha256.Sum256(d), sha256.Sum256(a), sha256.Sum256(c)}, nil
+}
+
+// BlockSelection must come from an authorized resolution of a source IP
+// block plan and its exact control target. The resolver authenticates the
+// verifier and checks the referenced evidence and ownership independently.
+type BlockSelection struct {
+	Pins                                         BlockPins         `json:"-"`
+	Attempt                                      ActionReadContext `json:"-"`
+	Address, PolicyRef, PolicySHA256, ObserverID string            `json:"-"`
+	MaxAge                                       time.Duration     `json:"-"`
+}
+
+// BlockReview is for a private single-address detail view. EvidenceUntil is
+// exclusive. It limits a current reading, not the lifetime of the block.
+type BlockReview struct {
+	Address, Layer, Reason, Outcome, RecordedAt string    `json:"-"`
+	Current, ObservedAt, ExpiresAt              string    `json:"-"`
+	EvidenceUntil                               time.Time `json:"-"`
+}
+
+func (r BlockRecords) matches(s BlockSelection) bool {
+	pins, err := r.Pins()
+	if err != nil || pins != s.Pins || s.MaxAge <= 0 || s.MaxAge > MaxSnapshotLifetime {
+		return false
+	}
+	e, d, a, c := r.Event, r.Decision, r.Outcome, r.Control
+	present := func(v string) Field { return Field{State: Present, Value: v} }
+	if e.Provenance.Format != "native" || e.ObservationCode != present("connection_observed") ||
+		e.Subject.Kind != "ip" || e.Subject.Address != present(s.Address) ||
+		e.ActionRef != present(a.ActionID) || e.ControlRef != present(c.Scope.ControlID) ||
+		e.PolicyRef != present(s.PolicyRef) || d.Verdict != present("block") ||
+		c.Identity != s.Attempt.ExpectedIdentity || c.Scope != s.Attempt.ExpectedScope ||
+		c.ObserverID != s.ObserverID || c.ActionRef != present(a.OutcomeID) {
+		return false
+	}
+	decision := DecisionReadContext{EventIdentity: s.Attempt.ExpectedIdentity, Event: e, PolicyRef: s.PolicyRef, PolicySHA256: s.PolicySHA256}
+	return CheckPolicyDecisionBinding(d, decision) == nil && CheckActionOutcomeBinding(a, s.Attempt) == nil
+}
+
+// ReviewBlock never treats an expired observation as evidence of removal.
+// Only a fresh positive absence report establishes absence for this owner.
+func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) (BlockReview, error) {
+	now = now.UTC()
+	if !timestamp(now.Format(time.RFC3339Nano)) || !records.matches(selection) {
+		return BlockReview{}, ErrBlockReview
+	}
+	e, d, a, c := records.Event, records.Decision, records.Outcome, records.Control
+	result := BlockReview{Address: selection.Address, Reason: d.ReasonCode.Value, Layer: e.Layer.State,
+		RecordedAt: a.RecordedAt, Outcome: a.State, Current: "unverified"}
+	if e.Layer.State == Present {
+		result.Layer = e.Layer.Value
+	}
+	ctx := ControlReadContext{ExpectedIdentity: selection.Attempt.ExpectedIdentity,
+		ExpectedScope: selection.Attempt.ExpectedScope, Now: now, MaxAge: selection.MaxAge}
+	if err := CheckCurrentControlSnapshot(c, ctx); err != nil {
+		if errors.Is(err, ErrControlNotCurrent) {
+			return result, nil
+		}
+		return BlockReview{}, ErrBlockReview
+	}
+	// This detail associates the observation with a specific recorded attempt.
+	// Never present a pre-attempt control check as a post-attempt observation.
+	observed, _ := time.Parse(time.RFC3339Nano, c.ObservedAt.Value)
+	action, _ := time.Parse(time.RFC3339Nano, a.RecordedAt)
+	decision, _ := time.Parse(time.RFC3339Nano, d.EvaluatedAt)
+	received, _ := time.Parse(time.RFC3339Nano, e.ReceivedAt)
+	if a.ClockQuality != "synchronized" || d.ClockQuality != "synchronized" ||
+		observed.Before(action) || action.Before(decision) || decision.Before(received) {
+		return result, nil
+	}
+	until, _ := time.Parse(time.RFC3339Nano, c.ValidUntil)
+	if age := observed.Add(selection.MaxAge); age.Before(until) {
+		until = age
+	}
+	if c.EffectExpiresAt.State == Present {
+		result.ExpiresAt = c.EffectExpiresAt.Value
+		if expiry, _ := time.Parse(time.RFC3339Nano, result.ExpiresAt); expiry.Before(until) {
+			until = expiry
+		}
+	}
+	result.Current, result.ObservedAt, result.EvidenceUntil = c.State.Value, c.ObservedAt.Value, until
+	return result, nil
+}

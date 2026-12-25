@@ -356,3 +356,18 @@ The optional age chart also requires `ReadAges`. Keep the query's
 disclosure. Both views use a single verified page and one filter decision
 per receipt. Revoke the grant on scope changes. If either authorization
 check fails, withhold the entire document. Never publish or cache it.
+
+## Private block details
+
+The internal [block page](../../src/core/syswarden-core/internal/fleetconsole/block_linux_amd64.go)
+separates the policy decision, historical attempt and control observation
+for one authorized address. The read requires a dedicated short-lived
+selection, access to the address, reason and control fields, and a valid
+session. A second check after rendering rejects a changed grant, clock
+regression or change in the reviewed state.
+
+An unknown lifetime leaves enforcement unverified. A verified control
+without expiry still needs periodic observation. The page carries no
+action controls. This renderer provides no public route or live collector.
+A future delivery layer must verify authorization and [freshness](ACTION_AND_CONTROL.md)
+at delivery, prevent caching and discard expired or revoked results.

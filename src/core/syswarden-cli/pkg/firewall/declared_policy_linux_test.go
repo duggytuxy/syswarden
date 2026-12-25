@@ -2,6 +2,8 @@ package firewall
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -110,5 +112,70 @@ func TestDeclaredAuditRejectsDriftAndGenerationChanges(t *testing.T) {
 		} else if err != nil || got.Input != "matched" || got.Declared != "mismatch" {
 			t.Fatalf("missing operator chain: %+v %v", got, err)
 		}
+	}
+}
+
+func TestConfiguredFirewallStatusRequiresAttestedMode(t *testing.T) {
+	const rule = `
+[[operator_policy.rules]]
+id = "application"
+family = "ipv4"
+direction = "ingress"
+protocol = "tcp"
+destination_port = 8443
+source = "192.0.2.0/24"
+action = "accept"
+`
+	for _, mode := range []string{config.DeclaredPolicyMode, "host"} {
+		t.Run(mode, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "config")
+			if err := config.InitializeDefaults(root); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := os.OpenRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			module := "[network]\npolicy_mode = \"" + mode + "\"\n" + rule
+			if err := dir.WriteFile("modules/99-user.toml", []byte(module), 0600); err != nil {
+				t.Fatal(err)
+			}
+			policy, err := config.CaptureActivationPolicy(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := policy.Configuration(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			changed := false
+			read := func(expected *operatorPolicyVerification) (FirewallStructure, error) {
+				calls++
+				if (expected != nil) != (mode == config.DeclaredPolicyMode) {
+					t.Fatal("status selected the wrong comparison")
+				}
+				if changed {
+					c.FirewallPolicyMode = "lists"
+				}
+				return FirewallStructure{Generation: 7}, nil
+			}
+			if got, err := observeConfiguredFirewallStructureWith(t.Context(), c, read); err != nil || got.Generation != 7 || calls != 1 {
+				t.Fatal("stable source refused", err)
+			}
+			c.FirewallPolicyMode = "host"
+			if mode == "host" {
+				c.FirewallPolicyMode = "lists"
+			}
+			if got, err := observeConfiguredFirewallStructureWith(t.Context(), c, read); err != errEnforcementUnavailable || got != (FirewallStructure{}) || calls != 1 {
+				t.Fatal("mode drift reached status acquisition")
+			}
+			c.FirewallPolicyMode = mode
+			changed = true
+			if got, err := observeConfiguredFirewallStructureWith(t.Context(), c, read); err != errEnforcementUnavailable || got != (FirewallStructure{}) || calls != 2 {
+				t.Fatal("late mode drift released a status")
+			}
+		})
 	}
 }

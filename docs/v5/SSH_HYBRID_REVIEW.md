@@ -2,8 +2,8 @@
 
 Issue #454 remains open. This Linux AMD64 development component compares
 caller-supplied observations. The controller review can also read algorithm
-metadata from an existing authenticated client. A separate restoration check
-reads the protected target state. The reviewer opens no SSH connections,
+metadata from an existing authenticated client. Separate activation and
+restoration checks read protected target state. The reviewer opens no SSH connections,
 modifies no SSH policy and enrolls no keys.
 No command, package hook or TOML setting invokes it. The mode names below
 belong to the Go API. Configuration names and schema version await review.
@@ -181,6 +181,49 @@ and modeled daemon output. Reproduce the component checks from the checkout.
 ```sh
 GOMAXPROCS=1 go test -p=1 -count=1 ./src/core/syswarden-cli/pkg/sshpolicy -run '^Test(Hybrid|SSHChallengeIssuanceCannotPredateEnrollment)'
 ```
+
+## Review an activation before recording a receipt
+
+Use [`AssessSystemdHybridActivationAccess`](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_activation_linux_amd64.go)
+on the target as root for an unanswered activation challenge. The approved
+version-2 request must bind a recorded reload observation. Preserve legacy
+requests for their original workflow. They cannot establish this binding.
+
+1. Keep an independent recovery route available. For a hardened Debian 13
+   trial retain the approved baseline and verify backup restoration before
+   the trial. Collect the effective daemon output for each administration
+   context, including direct and forwarded access. Verify each remote jump
+   and its settings independently.
+2. Use `HybridActivationAccessPins` with the activation digests above and
+   the exact `IssuanceSHA256` and `IssuanceImageSHA256` acknowledged by
+   the [original writer](SSH_ACCESS_ISSUANCE.md). Leave `RecoverySHA256`
+   empty. Pass the original signed receipt and independently authenticated
+   hops in request order before expiration.
+3. The reviewer reopens the enrollment and locked journal, checks the
+   published configuration and regenerates the request against the current
+   parser, process and listeners. Each target dump must match the effective
+   output for its context byte for byte. Interchanging dumps with different
+   `Match` settings or changing a forwarding setting suppresses all results,
+   including possible fallback diagnostics.
+4. On `ErrHybridKEXPolicy`, inspect every hop. A classical jump can fail a
+   required review even when the target negotiated a hybrid exchange. On
+   any other failure, keep the original records and review the current
+   target and [recovery options](SSH_RUNTIME_RECOVERY.md) independently.
+   Never remove a record to obtain a new attempt.
+
+Both activation review and recording check that time has not moved
+backward between reading the issuance and validating the receipt.
+A reversal within the same second also fails this check. Cancellation
+during session close suppresses review diagnostics. If recording was
+already attempted, inspect its durable result before taking further action.
+
+Disabled mode opens no resources. A completed comparison consumes no
+receipt slot. Recording remains a separate operation and ends eligibility
+for this review. A successful comparison cannot establish policy consumption
+or authorize a configuration change. The [activation tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_activation_linux_amd64_test.go)
+use private temporary journals and synthetic observations for #235, #265
+and #454. They do not establish native baseline compatibility or live
+controller interoperability.
 
 ## Review restored access before recording a receipt
 

@@ -28,3 +28,33 @@ func TestActiveBlockRegistryDistinguishesRuntimeAndAttackEvidence(t *testing.T) 
 		t.Fatal("empty current registry was not identified")
 	}
 }
+
+func TestRegistryObservationRequiresExactReport(t *testing.T) {
+	for _, spec := range []struct{ ip, action, state, want string }{
+		{"192.0.2.1", "BANNED", "active", "BAN"},
+		{"2001:db8::1", "BANNED", "active", "BAN"},
+		{"192.0.2.1", "BANNED", "expired", "EXPIRED"},
+		{"192.0.2.1", "BANNED", "deleted", "DELETED"},
+		{"192.0.2.1", "BANNED", "tombstoned", "TOMBSTONED"},
+		{"192.0.2.1", "BANNED", "absent", "ABSENT"},
+		{"192.0.2.1", "BANNED", "other", "UNKNOWN"},
+		{"192.0.2.1", "", "active", "UNKNOWN"},
+		{"192.0.2.1", "DETECTED", "active", "UNKNOWN"},
+		{"192.0.2.1", "SIMULATED-BAN", "active", "UNKNOWN"},
+		{"192.0.2.1", "SHADOW-ALERT", "active", "UNKNOWN"},
+		{"::ffff:192.0.2.1", "BANNED", "active", "UNKNOWN"},
+		{"fe80::1%net", "BANNED", "active", "UNKNOWN"},
+		{"192.0.2.1/32", "BANNED", "active", "UNKNOWN"},
+		{"invalid", "BANNED", "active", "UNKNOWN"},
+	} {
+		entry := BannedIP{IP: spec.ip, Action: spec.action, EnforcementState: spec.state}
+		if got := registryObservation(entry); got != spec.want {
+			t.Fatalf("registry %+v got %s", spec, got)
+		}
+		var out bytes.Buffer
+		printActiveBlockRegistry(&out, []BannedIP{entry})
+		if strings.Contains(out.String(), "state=active") != (spec.want == "BAN") {
+			t.Fatal("text and interactive registry disagree")
+		}
+	}
+}

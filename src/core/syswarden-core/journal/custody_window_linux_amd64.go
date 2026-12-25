@@ -88,9 +88,16 @@ func (w CustodiedWindow) ReadBoundWindow(directory *os.File, name string, trust 
 	if directory == nil {
 		return PublishedWindow{}, "", ErrInvalidOptions
 	}
+	publication, err := ObservePublication(directory, name)
+	if err != nil {
+		return PublishedWindow{}, "", err
+	}
 	result, err := w.current(directory, name, trust)
 	if err != nil {
 		return PublishedWindow{}, "", err
+	}
+	if !publication.Matches(directory, name) {
+		return PublishedWindow{}, "", ErrUnsafeStorage
 	}
 	return result.window, result.receiptSHA256, nil
 }
@@ -106,6 +113,12 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 	original := trust.Source.Authority.PublicKey
 	if w.AnchorDirectory == nil || len(original) != ed25519.PublicKeySize {
 		return nil, ErrInvalidOptions
+	}
+	// The backend acquires its lease before the ledger opens and releases
+	// it after the ledger closes. Check the named file across both gaps.
+	anchor := w.WatchAnchor()
+	if anchor == nil {
+		return nil, ErrUnsafeStorage
 	}
 	trust.Source.Authority.PublicKey = bytes.Clone(original)
 	result, err := withCustody(w.Custody, func(c *custodySession) (*verifiedPublication, error) {
@@ -126,6 +139,9 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 	})
 	if !bytes.Equal(original, trust.Source.Authority.PublicKey) {
 		return nil, errors.Join(err, ErrCustodyState)
+	}
+	if !anchor() {
+		return nil, errors.Join(err, ErrUnsafeStorage)
 	}
 	return result, err
 }
