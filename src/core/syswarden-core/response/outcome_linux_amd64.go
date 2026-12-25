@@ -180,6 +180,13 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte) (Outco
 // return. Only the capsule may cross the export boundary. No writer receipt,
 // new head or authority to retry a change is returned.
 func (v OfflineReview) VerifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
+	return v.verifyReceivedOutcome(directory, incoming, basis, files, nil, current)
+}
+
+// A separate restore review also borrows the approval signature and
+// current approver key. Recheck them alongside the private files.
+func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
+	approval func() bool, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
 	if current == nil || len(files) < 2 || len(files) > len(OutcomePins{}.InspectionSHA256) {
 		return OutcomeReview{}, ErrProjection
 	}
@@ -197,20 +204,26 @@ func (v OfflineReview) VerifyReceivedOutcome(directory, incoming *os.File, basis
 		}
 		raw[i], stamps[i] = data, st
 	}
-	var result OutcomeReview
-	var first OutcomePins
-	// VerifyReceivedIncident checks the signed journal, approval, terminal
-	// head, trust, file stability and clock around these same two lookups.
-	report, err := v.VerifyReceivedIncident(directory, incoming, basis, func() (IncidentPins, time.Time, error) {
-		pins, now, err := current()
-		if err != nil || pins.ApprovalSHA256 != v.ApprovalSHA256 || pins.HeadSHA256 != v.HeadSHA256 || pins.CapsuleSHA256 != v.CapsuleSHA256 {
-			return IncidentPins{}, time.Time{}, ErrProjection
+	checks := offlineChecks{inspections: func() bool {
+		if approval != nil && !approval() {
+			return false
 		}
 		for i, f := range files {
 			again, st, ok := readPrivateEvidence(f, maxOutcomeBytes)
 			if !ok || st != stamps[i] || !bytes.Equal(raw[i], again) {
-				return IncidentPins{}, time.Time{}, ErrProjection
+				return false
 			}
+		}
+		return true
+	}}
+	var result OutcomeReview
+	var first OutcomePins
+	// Check the journal, approval, terminal head, trust, file stability
+	// and clock around the same two lookups as an incident comparison.
+	report, err := v.verifyReceivedIncident(directory, incoming, nil, basis, checks, func() (OfflineAppendPins, time.Time, error) {
+		pins, now, err := current()
+		if err != nil || pins.ApprovalSHA256 != v.ApprovalSHA256 || pins.HeadSHA256 != v.HeadSHA256 || pins.CapsuleSHA256 != v.CapsuleSHA256 {
+			return OfflineAppendPins{}, time.Time{}, ErrProjection
 		}
 		if result.Timeline == nil {
 			first = pins
@@ -218,7 +231,7 @@ func (v OfflineReview) VerifyReceivedOutcome(directory, incoming *os.File, basis
 		} else if pins != first {
 			err = ErrProjection
 		}
-		return pins.IncidentPins, now, err
+		return OfflineAppendPins{IncidentPins: pins.IncidentPins}, now, err
 	})
 	if err != nil || len(result.Timeline) != len(raw)+1 || report.History != string(result.Timeline[len(raw)].Event) ||
 		report.Evidence.Observation != capsule.Redacted ||

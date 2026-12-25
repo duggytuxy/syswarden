@@ -110,7 +110,9 @@ Treat any occupancy, replacement, ownership ambiguity or lookup failure as
 a reason to stop. A matching name alone cannot identify a destination.
 
 Supply a fresh `RestoreInspection` before and after the signed history
-check. Each inspection must match its own current Unix second. Both\nlookups must agree on every other field. Reject clock rollback, stale\nobservations and approval expiry during review.
+check. Each inspection must match its own current Unix second. Both
+lookups must agree on every other field. Reject clock rollback, stale
+observations and approval expiry during review.
 
 | Check | Required comparison |
 | --- | --- |
@@ -133,6 +135,14 @@ original at both lookups. The result uses the same fixed change, access,
 approval and rollback instructions as the original preview. It keeps
 approval expiry separate from the effect deadline. A zero effect deadline
 for quarantine grants no restore permission.
+
+Keep the same [journal custody requirement](RESPONSE_INVESTIGATION.md#record-one-attempt)
+for the pending check and the restart review. A competing custody lease
+still held after the last inspection stops both paths for every playbook. The
+[custody tests](../../src/core/syswarden-core/response/custody_linux_amd64_test.go)
+recover the unchanged pending log after each refusal. A separate quarantine
+restore review also rechecks its signature and approver key around the
+custody lookups and immediately after replay.
 
 The [typed restart tests](../../src/core/syswarden-core/response/pending_restart_linux_amd64_test.go)
 change the owner, target, recovery safeguard or inspected state for each

@@ -193,14 +193,7 @@ func (p *triagePage) ageLines(lines []string) []string {
 	var rows [5]struct{ total, stale int }
 	for _, g := range p.visible {
 		for i, at := range g.received {
-			seconds := p.frame.At - at.Unix()
-			band := 0
-			for _, limit := range triageWindows[1:] {
-				if seconds < int64(limit/time.Second) {
-					break
-				}
-				band++
-			}
+			band := p.ageBand(at)
 			rows[band].total++
 			if g.events[i].Receipt == "stale" {
 				rows[band].stale++
@@ -210,7 +203,12 @@ func (p *triagePage) ageLines(lines []string) []string {
 	lines = append(lines, "Receipt age at snapshot | Stale is included in each total")
 	const format = "%-18s %7v %7v   %s"
 	lines = append(lines, fmt.Sprintf(format, "Age", "Rows", "Stale", "Share of matches"))
-	for i, label := range [...]string{"Under 1m", "1m to <5m", "5m to <1h", "1h to <24h", "24h or more"} {
+	for i, label := range receiptAgeLabels {
+		if p.summaryAge == i+1 {
+			label = "> " + label
+		} else if p.summaryAge != 0 {
+			label = "  " + label
+		}
 		row := rows[i]
 		n := 0
 		if p.matches > 0 {
@@ -222,4 +220,54 @@ func (p *triagePage) ageLines(lines []string) []string {
 		lines = append(lines, "No matching receipts.")
 	}
 	return lines
+}
+
+var receiptAgeLabels = [...]string{"Under 1m", "1m to <5m", "5m to <1h", "1h to <24h", "24h or more"}
+
+func (p *triagePage) ageBand(at time.Time) int {
+	seconds := p.frame.At - at.Unix()
+	for i, limit := range triageWindows[1:] {
+		if seconds < int64(limit/time.Second) {
+			return i
+		}
+	}
+	return len(receiptAgeLabels) - 1
+}
+
+func (p *triagePage) pickReceiptAge(forward bool) {
+	var present [len(receiptAgeLabels)]bool
+	for _, g := range p.visible {
+		for _, at := range g.received {
+			present[p.ageBand(at)] = true
+		}
+	}
+	start, step := p.summaryAge, 1
+	if !forward {
+		step = -1
+		if start == 0 {
+			start = len(present) + 1
+		}
+	}
+	for i := start + step; i > 0 && i <= len(present); i += step {
+		if present[i-1] {
+			p.summaryAge = i
+			return
+		}
+	}
+}
+
+// Use the existing stable timeline order, including ties across groups.
+func (p *triagePage) openReceiptAge() {
+	if p.summaryAge == 0 {
+		return
+	}
+	p.timelineFocus()
+	for _, pos := range p.ordered {
+		if p.ageBand(p.visible[pos.group].received[pos.event])+1 == p.summaryAge {
+			p.group, p.event = pos.group, pos.event
+			p.hidden, p.summaryAge = "", 0
+			p.timeline, p.expanded, p.mode = true, true, showEvents
+			return
+		}
+	}
 }

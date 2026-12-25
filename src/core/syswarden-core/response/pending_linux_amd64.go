@@ -64,13 +64,17 @@ func reviewPending(directory *os.File, retained *Receipt, q Request, basis incid
 	if current == nil {
 		return PendingReview{}, ErrApproval
 	}
-	q, basis, sameInputs := watchIncident(q, basis)
 	history := watchHistory(directory, q.Trust.Expected)
-	if sameInputs == nil || history == nil {
+	if history == nil {
 		return PendingReview{}, ErrApproval
 	}
+	q, basis, sameInputs := watchIncident(q, basis)
+	if sameInputs == nil || !history() {
+		return PendingReview{}, ErrApproval
+	}
+	sameInputs = guardCustody(history, sameInputs)
 	first, start, err := current()
-	if err != nil || !sameInputs() || !history() || retained != nil && !first.matches(q, *retained, start.Unix()) {
+	if err != nil || !sameInputs() || retained != nil && !first.matches(q, *retained, start.Unix()) {
 		return PendingReview{}, ErrApproval
 	}
 	pending, err := RecoverReviewed(directory, q, first.ApprovalSHA256, first.HeadSHA256, start.Unix())
@@ -85,7 +89,7 @@ func reviewPending(directory *os.File, retained *Receipt, q Request, basis incid
 		}
 	}
 	alert, err := first.IncidentPins.match(q, basis)
-	if err != nil {
+	if err != nil || !sameInputs() {
 		return PendingReview{}, ErrApproval
 	}
 	preview, err := PreviewPlan(pending.plan)
@@ -93,7 +97,7 @@ func reviewPending(directory *os.File, retained *Receipt, q Request, basis incid
 		return PendingReview{}, ErrApproval
 	}
 	last, end, err := current()
-	if err != nil || last != first || end.UTC().Before(start.UTC()) || !sameInputs() || !history() ||
+	if err != nil || last != first || end.UTC().Before(start.UTC()) || !sameInputs() ||
 		!last.matches(q, pending, end.Unix()) {
 		return PendingReview{}, ErrApproval
 	}

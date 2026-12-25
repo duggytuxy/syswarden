@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"syswarden-core/capsule"
+	"syswarden-core/incident"
 	"syswarden-core/journal"
 )
 
@@ -23,9 +24,8 @@ type outcomeSender struct {
 	recipient string
 }
 
-func senderFixture(t *testing.T, c *outcomeCase) *outcomeSender {
+func committedSource(t *testing.T, b incident.ResponseBasis) journal.CustodiedWindow {
 	t.Helper()
-	b := c.view.Basis
 	anchor, protected := privateDir(t, ""), privateDir(t, "")
 	enrollment := journal.CustodyEnrollment{Initial: b.Trust.Source.Anchor, Authority: b.Trust.Source.Authority}
 	a, err := journal.CreateAnchorStore(anchor, enrollment.Initial)
@@ -54,9 +54,15 @@ func senderFixture(t *testing.T, c *outcomeCase) *outcomeSender {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return journal.CustodiedWindow{Custody: open(), AnchorDirectory: anchor}
+}
+
+func senderFixture(t *testing.T, c *outcomeCase) *outcomeSender {
+	t.Helper()
+	b := c.view.Basis
 	recipient := fingerprint([]byte("synthetic approved recipient"))
 	return &outcomeSender{outcomeCase: c, recipient: recipient,
-		source: journal.CustodiedWindow{Custody: open(), AnchorDirectory: anchor},
+		source: committedSource(t, b),
 		grant: OutcomeExportGrant{OutcomePins: c.pins, RecipientSHA256: recipient, Checkpoint: b.Trust.ExpectedNext,
 			SnapshotSHA256: c.verifier.Trust.SnapshotSHA256, Disclosure: RedactedOnly, Revision: 3, Enabled: true,
 			ValidFrom: c.at.Unix(), ValidUntil: c.at.Unix() + 40}}

@@ -29,6 +29,7 @@ type triagePage struct {
 	totalStale      int
 	hidden          string
 	summaryLayer    string
+	summaryAge      int // One-based age band, zero until the operator chooses one.
 }
 
 // Invalidate drops disclosed data on revocation or disconnection. Session
@@ -98,7 +99,7 @@ func (v *TriageView) Selected(now time.Time) string {
 // selected receipt falls outside the window. Keep authorized bucket order.
 func (p *triagePage) filter(key string) {
 	p.ordered = nil
-	p.summaryLayer = ""
+	p.summaryLayer, p.summaryAge = "", 0
 	p.timelineRows = 0
 	p.visible = p.visible[:0]
 	p.matches, p.stale, p.totalStale = 0, 0, 0
@@ -172,6 +173,16 @@ func (v *TriageView) Key(key string, now time.Time) {
 		}
 		return
 	}
+	if p.mode == showReceiptAges {
+		switch key {
+		case "[", "]":
+			p.pickReceiptAge(key == "]")
+			return
+		case "enter":
+			p.openReceiptAge()
+			return
+		}
+	}
 	if p.mode == showLayerSummary {
 		switch key {
 		case "[", "]":
@@ -183,7 +194,7 @@ func (v *TriageView) Key(key string, now time.Time) {
 		}
 	}
 	if key == "o" || key == "g" || key == "f" || key == "m" {
-		p.summaryLayer = ""
+		p.summaryLayer, p.summaryAge = "", 0
 		mode := showLayerSummary
 		if key == "m" {
 			mode = showReceiptAges
@@ -201,7 +212,7 @@ func (v *TriageView) Key(key string, now time.Time) {
 	}
 	if p.mode != showEvents {
 		if key == "esc" {
-			p.summaryLayer = ""
+			p.summaryLayer, p.summaryAge = "", 0
 			p.mode = showEvents
 		}
 		return
@@ -375,7 +386,7 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 		return append(p.summaryLines(lines), hint)
 	}
 	if p.mode == showReceiptAges {
-		return append(p.summaryLines(lines), "m/Esc Back  o Summary  2-7/u/t Layer  s Severity  w Window  r Stale  x Reset")
+		return append(p.summaryLines(lines), "[ ] Pick age  Enter Latest receipt  m/Esc Back  2-7/u/t s/w/r Filters x Reset")
 	}
 	if p.mode != showEvents {
 		return append(p.summaryLines(lines), "o/g/f View Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")

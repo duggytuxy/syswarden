@@ -40,6 +40,15 @@ Keep the plan signer separate from the human approver and evidence signer.
    A missing acknowledgement, empty slot, torn write or head mismatch needs
    separate reconciliation. Do not retry an action from a file or receipt.
 
+For an incident that requires the latest committed publication, pass
+`basis.WithCustody(source)` to [`BeginForIncident`](RESPONSE_INCIDENT.md#prepare-a-proposal).
+The reader checks independent custody before the first approval lookup
+and after each lookup. If another operation still holds custody at a
+[check](../../src/core/syswarden-core/response/custody_linux_amd64_test.go),
+the reader refuses the attempt before creating its log. Reconcile any pending journal
+work and obtain a fresh lease and inspection before a new assessment.
+Do not retry with the historical basis.
+
 The [state machine](../../src/core/syswarden-core/response/transaction.go)
 separates the following historical claims.
 

@@ -291,3 +291,16 @@ line alongside input, ingress and forwarding. For example, a rule
 mismatch can coexist with a matched input path. An expired sample shows
 `stale`. Refresh the observation before acting. The line is omitted in
 host discovery mode. No result demonstrates application reachability.
+
+## Open a retained row by age
+
+Press `m` to pause and inspect receipt ages. Use `]` to start at the
+youngest band or `[` at the oldest, then Enter to open the last retained
+matching session row in the selected band. Movement skips empty bands and
+stops at either end. Clock conflicts have a separate row. Press Esc to
+cancel without moving the feed selection.
+
+Pending arrivals are counted separately and cannot be opened until follow
+resumes. If the selected target changes as the clock advances, the next
+draw clears the marker. Pick again before opening a row. Local ages follow
+the last draw. [Fleet ages](FLEET_ALERT_SUMMARY.md) use the fixed snapshot.

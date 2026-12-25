@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,7 +33,7 @@ type Reader struct {
 
 	lastTime   time.Time
 	trust      Trust
-	checkpoint uint64
+	checkpoint v5.NodeRegistryCheckpoint
 	population []v5.NodeIdentity
 	seen       map[v5.NodeIdentity]Peer
 	cache      map[v5.NodeIdentity]v5.NodeStateInventoryEntry
@@ -63,20 +62,18 @@ func New(current func() (Authorization, error), now func() time.Time, fetch Fetc
 
 // A new authority revision invalidates every cached field. Never evict
 // sequence history to admit a different identity or a replacement epoch.
-func (r *Reader) bind(a Authorization) error {
+func (r *Reader) bind(a Authorization, between []v5.NodeRegistryCheckpoint) error {
 	t, old := a.Trust, r.trust
-	checkpoint, err := strconv.ParseUint(a.Snapshot.Checkpoint.Sequence, 10, 64)
-	if err != nil || t.Revision < old.Revision || checkpoint < r.checkpoint ||
-		(checkpoint == r.checkpoint && t.Expected.Checkpoint != old.Expected.Checkpoint) ||
-		(old.Revision != 0 && (t.Expected.AuthorityID != old.Expected.AuthorityID || t.Expected.LineageID != old.Expected.LineageID)) {
+	checkpoint := a.Snapshot.Checkpoint
+	if t.Revision < old.Revision {
 		return ErrAuthority
 	}
-	// When both ends of a registry transition are visible, the successor
-	// must name this exact predecessor even across a collector key change.
-	// The independent authority still verifies any intervening checkpoints.
-	if old.Revision != 0 && checkpoint-r.checkpoint == 1 &&
-		(a.Snapshot.Checkpoint.PreviousSHA256 != old.Expected.Checkpoint.SHA256 ||
-			t.Expected.Checkpoint.Ref == old.Expected.Checkpoint.Ref) {
+	if old.Revision == 0 || checkpoint == r.checkpoint {
+		// A path cannot establish a first pin or change an existing one.
+		if len(between) != 0 {
+			return ErrAuthority
+		}
+	} else if v5.CheckNodeRegistryReadPath(r.checkpoint, between, checkpoint) != nil {
 		return ErrAuthority
 	}
 	ids := make([]v5.NodeIdentity, len(a.Peers))
@@ -105,6 +102,14 @@ func (r *Reader) bind(a Authorization) error {
 // Caller cancellation and authority loss disclose no rows. Individual faults
 // keep the affected identities visible without blocking successful results.
 func (r *Reader) Refresh(ctx context.Context) ([]Row, error) {
+	return r.RefreshWithCheckpoints(ctx, nil)
+}
+
+// RefreshWithCheckpoints requires all intermediate registry records in
+// ascending order when the trusted head has advanced more than one step.
+// The caller cannot select either endpoint. Once the new pin is accepted,
+// retry delivery with Refresh. Never reuse this path to refresh a lease.
+func (r *Reader) RefreshWithCheckpoints(ctx context.Context, between []v5.NodeRegistryCheckpoint) ([]Row, error) {
 	if r == nil || r.current == nil {
 		return nil, ErrConfig
 	}
@@ -120,7 +125,7 @@ func (r *Reader) Refresh(ctx context.Context) ([]Row, error) {
 		return nil, err
 	}
 	a, keys, _, err := r.authorize()
-	if err != nil || r.bind(a) != nil {
+	if err != nil || r.bind(a, between) != nil {
 		r.cache = nil
 		return nil, ErrAuthority
 	}
@@ -129,7 +134,7 @@ func (r *Reader) Refresh(ctx context.Context) ([]Row, error) {
 		return nil, err
 	}
 	latest, _, now, err := r.authorize()
-	if err != nil || r.bind(latest) != nil || a.Trust != latest.Trust {
+	if err != nil || r.bind(latest, nil) != nil || a.Trust != latest.Trust {
 		r.cache = nil
 		return nil, ErrAuthority
 	}
@@ -196,7 +201,7 @@ func (r *Reader) reviewWindow(matches func([]Row) bool, permits func(Trust, peer
 	}
 	previous := r.trust
 	a, keys, now, err := r.authorize()
-	if err != nil || r.bind(a) != nil || a.Trust != previous {
+	if err != nil || r.bind(a, nil) != nil || a.Trust != previous {
 		r.review = reviewBatch{}
 		r.cache = nil
 		return time.Time{}, time.Time{}, ErrAuthority

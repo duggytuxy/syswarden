@@ -95,6 +95,17 @@ Logs, audit and filtering stay independent. The result retains
 `not_requested` or `deferred` without inspecting the host. It cannot
 establish current protection or authorize activation.
 
+For an [approved replacement](INTEGRITY_BASELINES.md#verify-an-approved-replacement),
+use `replacementAudit.FileCoverage(assessment)` with an independent
+assessment for the same node, epoch and **combined** interval. The reader
+combines warnings from both verified publications. An overflow before
+replacement keeps observed notifications degraded even if the new
+baseline matches. The mandatory startup warnings keep observed
+reconciliation degraded for this interval. Changes to the returned
+scan lists cannot clear those warnings. An absent review or invalid
+assessment returns no coverage. This [synthetic regression](../../src/core/syswarden-core/integrity/replacement_linux_amd64_test.go)
+does not enable a sensor or measure installed fallback performance.
+
 ## Stop input before a final drain
 
 For an orderly shutdown of a synthetic stream, stop the producer, deliver

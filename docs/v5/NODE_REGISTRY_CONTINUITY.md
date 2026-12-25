@@ -130,3 +130,19 @@ members/keys and sequence overflow. Bounded fuzzing checks canonical decoding
 without partial authority. They are component evidence, not durable storage or
 native acceptance. BunkerWeb keeps its independent API, source ownership, TTL,
 retry, withdrawal/cache and HA contract; no registry state is consulted by it.
+
+## Verify a missed interval on a reader
+
+`CheckNodeRegistryReadPath` checks the metadata between two independently
+authenticated, active checkpoints. Supply the intermediate records in
+ascending order, excluding both endpoints. For each step it checks the
+authority, lineage, canonical sequence, predecessor digest, active state
+and change of checkpoint ID from the immediate predecessor. The sequence
+cannot wrap. As with ordinary advances, nonadjacent records may reuse a
+label. Their predecessor digests and sequences distinguish the records.
+
+The [reader](PEER_READS.md) accepts at most 64 intermediate records per
+transition. This bounds the input to 64 additional canonical checkpoints,
+each at most 4,096 bytes. The path verifies links only. It cannot authorize
+a membership change, reactivate a disabled registry, establish the first
+trusted checkpoint or replace independent verification of the full history.

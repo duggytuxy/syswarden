@@ -157,10 +157,22 @@ investigation. Never drop the custody requirement to obtain an export.
 
 For a custodied review,
 [`ResponseBasis.WatchPublication`](../../src/core/syswarden-core/incident/response_basis_linux_amd64.go)
-also checks the [local anchor ledger](JOURNAL_CUSTODY.md#read-the-latest-committed-publication).
-Replacing it with an identical copy during either grant or peer lookup
-withholds the entire incident frame. Keep the original and replacement
-private, reconcile the head and obtain a fresh lease and selection.
+checks the [independent head and local ledger](JOURNAL_CUSTODY.md#read-the-latest-committed-publication)
+before the first grant, after each grant and peer lookup and after
+replay. A competing lease still held at a check blocks the incident
+frame. Changes that leave no trace between checks can go undetected.
+The [custody tests](../../src/core/syswarden-core/response/custody_linux_amd64_test.go)
+exercise this interruption at all four lookups without changing the files.
+
+The reader checks borrowed evidence immediately before and after each
+custody lookup, including the signed replay. If a grant callback changes
+the approval signature, review stops before another lookup can restore
+the old bytes. A change during replay also stops review before the
+second grant. Keep all inputs immutable throughout.
+
+Replacing the ledger with an identical copy also stops disclosure.
+Keep the original and replacement private, reconcile the head and
+obtain a fresh lease and selection.
 The [review tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
 exercise all four lookups and compare the separately authorized
 historical explanation, including its missing source.

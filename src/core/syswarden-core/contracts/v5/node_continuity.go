@@ -197,3 +197,39 @@ func CheckNodeRegistryAdvance(g NodeRegistryGeneration, before NodeRegistryCheck
 	}
 	return retainNodeRegistryHistory(current, candidate)
 }
+
+// MaxRegistryIntermediates limits a read to 64 skipped checkpoints. Each
+// record is bounded by MaxNodeContinuityBytes when encoded canonically.
+const MaxRegistryIntermediates = 64
+
+// CheckNodeRegistryReadPath verifies a forward path between two independently
+// authenticated active checkpoints. It cannot grant membership or authorize
+// a writer transition. Callers must still validate both endpoint registries.
+func CheckNodeRegistryReadPath(before NodeRegistryCheckpoint, between []NodeRegistryCheckpoint, after NodeRegistryCheckpoint) error {
+	if len(between) > MaxRegistryIntermediates || before.State != "active" {
+		return ErrNodeContinuityChange
+	}
+	prev, err := before.Reference()
+	if err != nil {
+		return err
+	}
+	seq, _ := strconv.ParseUint(before.Sequence, 10, 64)
+	for i := 0; i <= len(between); i++ {
+		step := after
+		if i < len(between) {
+			step = between[i]
+		}
+		ref, err := step.Reference()
+		if err != nil {
+			return err
+		}
+		n, _ := strconv.ParseUint(step.Sequence, 10, 64)
+		if seq == math.MaxUint64 || n != seq+1 || step.State != "active" ||
+			step.AuthorityID != before.AuthorityID || step.LineageID != before.LineageID ||
+			step.PreviousSHA256 != prev.SHA256 || step.CheckpointID == prev.Ref {
+			return ErrNodeContinuityChange
+		}
+		prev, seq = ref, n
+	}
+	return nil
+}

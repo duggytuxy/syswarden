@@ -339,3 +339,20 @@ An empty population shows an explanation without a chart. The original
 snapshot time and collector gaps stay visible. A new filter or revoked
 age permission requires a fresh read. This distribution describes the
 authorized page. It does not measure a fleet-wide rate or live protection.
+
+## Explain an uncertain severity
+
+On the historical alert summary, the optional **Why severity is uncertain**
+table separates partial, stale, missing, unavailable, rejected and
+inapplicable ratings. Only layers with gaps are shown. Each row partitions
+that layer's uncertain count. A stale receipt with a known rating stays
+in its exact severity column. A partial rating never reveals the underlying
+value in this summary.
+
+Resolve `ReadSeverityGaps` separately from summary and coverage permissions.
+Bind it to the same session, policy, authorized page and exact filter.
+The optional age chart also requires `ReadAges`. Keep the query's
+`SeverityGaps` flag unset for this reader. The trusted grant controls
+disclosure. Both views use a single verified page and one filter decision
+per receipt. Revoke the grant on scope changes. If either authorization
+check fails, withhold the entire document. Never publish or cache it.

@@ -51,6 +51,13 @@ func (pin IncidentPins) match(q Request, basis incident.ResponseBasis) (incident
 	return review, nil
 }
 
+// A custody backend may refresh storage shared with a resolver. Check
+// borrowed inputs on both sides so neither lookup can hide a change
+// observed when the preceding callback returned.
+func guardCustody(same, lookup func() bool) func() bool {
+	return func() bool { return same() && lookup() && same() }
+}
+
 // Both intent admission and the later read-only check require stable
 // borrowed inputs and the same publication around the authority lookups.
 func watchIncident(q Request, basis incident.ResponseBasis) (Request, incident.ResponseBasis, func() bool) {
@@ -59,13 +66,12 @@ func watchIncident(q Request, basis incident.ResponseBasis) (Request, incident.R
 	if !ok {
 		return Request{}, incident.ResponseBasis{}, nil
 	}
+	same := func() bool { return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source) }
 	unchanged := basis.WatchPublication()
-	if unchanged == nil {
+	if unchanged == nil || !same() {
 		return Request{}, incident.ResponseBasis{}, nil
 	}
-	return q, basis, func() bool {
-		return reflect.DeepEqual(q, original) && reflect.DeepEqual(basis, source) && unchanged()
-	}
+	return q, basis, guardCustody(same, unchanged)
 }
 
 // BeginForIncident adds an authenticated journal precondition to Begin.
@@ -87,7 +93,7 @@ func BeginForIncident(directory *os.File, q Request, basis incident.ResponseBasi
 	if _, err = q.authorize(start.Unix()); err != nil {
 		return Receipt{}, ErrApproval
 	}
-	if _, err = pins.match(q, basis); err != nil {
+	if _, err = pins.match(q, basis); err != nil || !sameInputs() {
 		return Receipt{}, ErrApproval
 	}
 	latest, end, err := current()
@@ -127,24 +133,23 @@ type IncidentFrame struct {
 }
 
 // Keep the signed journal pair and transaction log under the same caller-held
-// lease as the in-memory evidence. Check metadata after each resolver,
-// including those that run after replay has released its directory locks.
+// lease as the in-memory evidence. Check borrowed inputs and local history
+// after the final custody lookup, even when replay already released its locks.
 func (r IncidentReview) freezeRead() (IncidentReview, func() bool) {
 	snapshot, ok := r.frozen()
 	if !ok {
-		return IncidentReview{}, nil
-	}
-	unchanged := snapshot.Basis.WatchPublication()
-	if unchanged == nil {
 		return IncidentReview{}, nil
 	}
 	history := watchHistory(snapshot.Directory, snapshot.Request.Trust.Expected)
 	if history == nil {
 		return IncidentReview{}, nil
 	}
-	return snapshot, func() bool {
-		return snapshot.sameInputs(r) && unchanged() && history()
+	same := func() bool { return snapshot.sameInputs(r) && history() }
+	unchanged := snapshot.Basis.WatchPublication()
+	if unchanged == nil || !same() {
+		return IncidentReview{}, nil
 	}
+	return snapshot, guardCustody(same, unchanged)
 }
 
 // Read checks the historical attempt, capsule and journal together.
@@ -247,10 +252,10 @@ func (r IncidentReview) ReviewReceivedAppend(prefix, next *os.File, current func
 // each resolver so a later lookup cannot undo an observed substitution.
 func (r IncidentReview) reviewRecoveredAppend(raw []byte, current func() (RecoveredAppendAccess, error), retained func() bool) ([]byte, error) {
 	snapshot, unchanged := r.freezeRead()
-	if unchanged == nil {
+	if unchanged == nil || !retained() {
 		return nil, ErrProjection
 	}
-	sameInputs := func() bool { return retained() && unchanged() }
+	sameInputs := guardCustody(retained, unchanged)
 	a, err := current()
 	if err != nil || !sameInputs() || !nonzeroPin(a.NextHeadSHA256) || a.NextHeadSHA256 == a.HeadSHA256 ||
 		!nonzeroPin(a.NextCapsuleSHA256) || fingerprint(raw) != a.NextCapsuleSHA256 {
@@ -287,7 +292,7 @@ func (r IncidentReview) verify(a IncidentAccess, checks reviewChecks, unchanged 
 			return false
 		}
 		explanation, err := a.IncidentPins.match(r.Request, r.Basis)
-		if err != nil {
+		if err != nil || !checks.sameInputs() {
 			return false
 		}
 		alert = explanation

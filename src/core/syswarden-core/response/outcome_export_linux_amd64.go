@@ -55,9 +55,7 @@ func (v OfflineReview) ExportOutcome(directory, candidate *os.File, basis incide
 		lookups++
 		if lookups == 1 {
 			first = grant
-		} else if grant != first || source.CheckHead(basis.Trust) != nil {
-			// A new commit or pending recovery during the final grant
-			// lookup must withhold even a still-valid historical capsule.
+		} else if grant != first {
 			return OutcomePins{}, time.Time{}, ErrProjection
 		}
 		return grant.OutcomePins, now, nil

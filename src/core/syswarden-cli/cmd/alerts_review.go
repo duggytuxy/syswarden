@@ -180,7 +180,7 @@ b / n        Previous / next visible row in detail view
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
-m            Receipt ages for retained and pending matches
+m            Receipt ages   [ ] Pick band   Enter Last retained
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
@@ -206,6 +206,8 @@ type alertReview struct {
 	beforeHelp                    string
 	beforeHealth                  string
 	showGaps, showStats, showAges bool
+	ageRows                       [6]int // Last retained table row at each age on the most recent draw.
+	agePick                       int    // One-based band. Zero keeps the original selection.
 	marker                        *tview.TableCell
 	selected                      uint64
 	filter, address               string
@@ -299,6 +301,7 @@ func (v *alertReview) setFilter(source, address, contextKey string) {
 	if v.filter == source && v.address == address && v.contextKey == contextKey {
 		return
 	}
+	v.agePick, v.ageRows = 0, [6]int{}
 	v.filter, v.address, v.contextKey = source, address, contextKey
 	v.resetTable()
 	selected := 0
@@ -484,6 +487,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 	if page != "help" && event.Key() == tcell.KeyRune && strings.ContainsRune("hgom", event.Rune()) {
+		v.agePick, v.ageRows = 0, [6]int{}
 		gaps, stats, ages := event.Rune() == 'g', event.Rune() == 'o', event.Rune() == 'm'
 		if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages {
 			v.pages.SwitchToPage(v.beforeHealth)
@@ -498,6 +502,21 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			v.pages.SwitchToPage("health")
 		}
 		return nil
+	}
+	if page == "health" && v.showAges && v.paused {
+		if event.Key() == tcell.KeyRune && (event.Rune() == '[' || event.Rune() == ']') {
+			v.pickAge(event.Rune() == ']')
+			return nil
+		}
+		if event.Key() == tcell.KeyEnter {
+			if v.agePick > 0 {
+				if row := v.ageRows[v.agePick-1]; row > 0 && row < v.table.GetRowCount() {
+					v.focusRow(row)
+					v.showDetail(0)
+				}
+			}
+			return nil
+		}
 	}
 	if event.Key() == tcell.KeyRune && event.Rune() == 'p' {
 		if v.paused {
@@ -565,4 +584,22 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 	}
 	return event
+}
+
+// Only retained rows have inspectable detail. Pending counts continue
+// updating while the retained table and active filters remain frozen.
+func (v *alertReview) pickAge(forward bool) {
+	step, start := 1, v.agePick
+	if !forward {
+		step = -1
+		if start == 0 {
+			start = len(v.ageRows) + 1
+		}
+	}
+	for i := start + step; i > 0 && i <= len(v.ageRows); i += step {
+		if v.ageRows[i-1] != 0 {
+			v.agePick = i
+			return
+		}
+	}
 }

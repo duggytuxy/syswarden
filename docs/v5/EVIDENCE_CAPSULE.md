@@ -252,7 +252,9 @@ private evidence, perform the original action or display its history.
    time limit is exclusive. Reject a clock reversal or unavailable authority.
 3. Use the [current journal replay](RESPONSE_INCIDENT.md#require-current-custody-for-disclosure)
    and complete private inspection history. The sender checks custody
-   again after the last grant lookup. Competing access, pending recovery,
+   before the first grant and after each grant. It checks the capsule
+   and private inspections around each custody lookup and immediately
+   after replay. A competing lease still held at a check, pending recovery,
    [unresolved rollback](RESPONSE_INVESTIGATION.md#withhold-an-unresolved-outcome)
    or a capsule containing observation commitments yields no bytes.
 4. Deliver only the returned capsule under the approved recipient binding.
@@ -266,6 +268,13 @@ replacement with the same committed head stops the export. Preserve the
 originals, investigate the change under private custody and obtain fresh
 authorization. A separately verified capsule remains historical evidence.
 Its signature alone cannot authorize transfer after a refusal.
+
+An offline recipient requiring the latest publication must use its own
+`ResponseBasis.WithCustody` for `VerifyReceivedOutcome`. Loss of custody
+after replay withholds the whole report. The
+[interruption tests](../../src/core/syswarden-core/response/custody_linux_amd64_test.go)
+also check that a changed inspection during the last custody lookup
+prevents release of the signed capsule.
 
 The [export tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
 check exact byte equality, incomplete disclosure, recipient changes and

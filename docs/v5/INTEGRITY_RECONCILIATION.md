@@ -189,6 +189,30 @@ event is a valid report of missing coverage. To compare the reports
 against signed incident proofs, use the
 [private history reader](INTEGRITY_HISTORY_REVIEW.md#audit-every-scan).
 
+### Compare scans across a replacement
+
+After [verifying two consecutive approvals](INTEGRITY_BASELINES.md#verify-an-approved-replacement),
+call `Reports()` on the successful audit. Each publication must begin
+with its own proposal and approval and include one to 32 scan groups.
+Apply the 162 frame and 5,184 KiB limits to each publication separately,
+along with any tighter trusted limits. Both first scans must report stale
+coverage. Keep the reports private and in generation order.
+
+The [replacement fixture](../../src/core/syswarden-core/integrity/replacement_linux_amd64_test.go)
+observes the same changed file twice before a new operator approval.
+
+| Generation | Terminal sequences | Drifts | Attributed | Last result |
+| --- | --- | ---: | ---: | --- |
+| 1 | 4, 5, 6, 10 | 2 | 1 | Canceled scan after overflow and invalidation, with no active watches |
+| 2 | 14 | 0 | 0 | Match with a stale warning |
+
+`Drifts` counts completed comparisons that found a change. `Attributed`
+counts the subset with a verified package witness. These counts cannot
+establish how many distinct files or transactions changed. In this example
+omitting the witness leaves two drifts and zero verified associations.
+Supplying a contradictory witness withholds both reports. The later match
+cannot remove the earlier [coverage gaps](OPTIONAL_OBSERVATION.md#apply-file-monitor-warnings).
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

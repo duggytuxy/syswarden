@@ -2,6 +2,20 @@ package observation
 
 import "testing"
 
+func TestFileGapMergeKeepsIndependentWarnings(t *testing.T) {
+	first := FileGaps{Overflow: true, Incomplete: true}
+	next := FileGaps{Invalidated: true, Stale: true}
+	want := FileGaps{Overflow: true, Incomplete: true, Invalidated: true, Stale: true}
+	if first.Merge(next) != want || next.Merge(first) != want || first.Merge(first) != first {
+		t.Fatal("combining windows lost or invented a reported warning")
+	}
+	last := FileGaps{ScanOnly: true}
+	want.ScanOnly = true
+	if first.Merge(next).Merge(last).Merge(FileGaps{}) != want {
+		t.Fatal("a clean tail cleared a reported warning")
+	}
+}
+
 func TestFileGapsOnlyLowerObservedCoverage(t *testing.T) {
 	for _, initial := range []NativeState{NativeUnknown, NativeObserved, NativeDegraded, NativeUnavailable} {
 		sources := NativeSources{

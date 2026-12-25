@@ -6,6 +6,18 @@ type FileGaps struct {
 	Stale, Overflow, Invalidated, ScanOnly, Incomplete bool `json:"-"`
 }
 
+// Merge preserves each reported interruption across one authorized history.
+// The caller verifies continuity and scope before combining reports.
+func (g FileGaps) Merge(other FileGaps) FileGaps {
+	return FileGaps{
+		Stale:       g.Stale || other.Stale,
+		Overflow:    g.Overflow || other.Overflow,
+		Invalidated: g.Invalidated || other.Invalidated,
+		ScanOnly:    g.ScanOnly || other.ScanOnly,
+		Incomplete:  g.Incomplete || other.Incomplete,
+	}
+}
+
 // CoverageWithFileGaps projects independently supplied native states for
 // the same window. File reports can only downgrade an observed source.
 // Optional diagnostics cannot clear gaps or enable a sensor.

@@ -94,8 +94,12 @@ func (v OfflineReview) ReviewQuarantineRestore(directory, incoming *os.File, bas
 	sig := bytes.Clone(signature)
 	digest := fingerprint(append(message, sig...))
 	var first RestoreInspection
+	var lastKey ed25519.PublicKey
 	lookups := 0
-	report, err := v.VerifyReceivedOutcome(directory, incoming, basis.WithCustody(source), files, func() (OutcomePins, time.Time, error) {
+	unchanged := func() bool {
+		return bytes.Equal(signature, sig) && bytes.Equal(lastKey, first.Grant.PublicKey)
+	}
+	report, err := v.verifyReceivedOutcome(directory, incoming, basis.WithCustody(source), files, unchanged, func() (OutcomePins, time.Time, error) {
 		check, now, err := current()
 		if err != nil || !bytes.Equal(signature, sig) || !check.matches(p, a, digest, now.Unix()) {
 			return OutcomePins{}, time.Time{}, ErrApproval
@@ -117,14 +121,15 @@ func (v OfflineReview) ReviewQuarantineRestore(directory, incoming *os.File, bas
 				return OutcomePins{}, time.Time{}, ErrApproval
 			}
 			first.ObservedAt = check.ObservedAt
-			if !reflect.DeepEqual(first, check) || source.CheckHead(basis.Trust) != nil {
+			if !reflect.DeepEqual(first, check) {
 				return OutcomePins{}, time.Time{}, ErrApproval
 			}
 		}
+		lastKey = check.Grant.PublicKey
 		return check.OutcomePins, now, nil
 	})
 	if err != nil || lookups != 2 || report.History != string(Verified) || report.Kind != Quarantine ||
-		report.Evidence.SignedAt > a.ApprovedAt {
+		report.Evidence.SignedAt > a.ApprovedAt || !unchanged() {
 		return RestoreReview{}, ErrApproval
 	}
 	return RestoreReview{

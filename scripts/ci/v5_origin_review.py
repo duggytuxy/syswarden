@@ -310,22 +310,49 @@ def _retained_sources(repository, releases):
         _version_at(repository, prior.commit, prior.release)
 
 
-def _patch_notice(releases, history, options, base):
-    """Use the first announcement of a direct maintenance successor, including on renewal."""
+def _patch_builds(releases, history, options, builds, retained_builds):
+    """Assign each requested build review to the original announcement of its version."""
+    if builds is None:
+        if retained_builds is not None:
+            raise ValueError("retained builds require paired patch builds")
+        return {}
     if len(releases) < 2:
         raise ValueError("a retained patch predecessor is required")
     prior, current = releases[-2:]
     major, minor, patch = _version(prior.release)
     if (options["installation"] == "fresh" or options.get("installed_release") != prior.release
             or _version(current.release) != (major, minor, patch + 1)
-            or base != prior.commit or _parent(options["repository"], current.commit, "Patch") != base):
+            or builds[0] != prior.commit or _parent(options["repository"], current.commit, "Patch") != prior.commit):
         raise ValueError("expected a direct patch of the installed release")
     # retained() collapses renewals to the newest checkpoint of each version.
     # A later discovery record cannot move the deadline for the original builds.
-    return next((record for record in history if record.release == current.release), current)
+    first = {}
+    for record in [*history, current]:
+        first.setdefault(record.release, record)
+    reviews = {current.release: (first[current.release], builds)}
+    if retained_builds is not None:
+        if type(retained_builds) is not list or len(retained_builds) != len(releases) - 1:
+            raise ValueError("one build review per retained release required")
+        for record, row in zip(releases[:-1], retained_builds, strict=True):
+            if (type(row) not in (tuple, list) or len(row) != 10
+                    or any(type(value) is not str for value in row) or row[0] != record.release):
+                raise ValueError("invalid or out-of-order retained build review")
+            reviews[record.release] = (first[record.release], (row[1], row[2:6], row[6:]))
+    return reviews
 
 
-def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, builds, notice):
+def _build_summary(rebuilds):
+    """Retain impact counts without disclosing private plan pins or export paths."""
+    rebuilds = rebuilds.copy()
+    profiles = rebuilds.pop("profiles")
+    rebuilds["migration_matches"] = {
+        profile: {name: binary["migration_matches"] for name, binary in details["binaries"].items()}
+        for profile, details in profiles.items()
+    }
+    return rebuilds
+
+
+def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews):
     """Rebuild each checkpoint inventory from a separate approved archive review."""
     if len(retained) != len(releases) - 1:
         raise ValueError("one review per earlier release required")
@@ -342,6 +369,7 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
 
     source = None
     audits = []
+    historical = []
     rechecks = []
     package_hashes = set()
     inputs = [*retained, (options["directory"], options["support"], options["binding_sha256"])]
@@ -363,7 +391,8 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
             family=options["family"], installation="fresh",
         )
         expected_schema = "syswarden-origin-archive-preview/v1"
-        if record == releases[-1] and builds is not None:
+        if record.release in build_reviews:
+            notice, builds = build_reviews[record.release]
             review = review | {"build_exports": builds, "build_before_ms": notice.issued_at * 1000}
             expected_schema = "syswarden-origin-rebuild-preview/v1"
         # Schedule the target last so edits during an earlier version's
@@ -371,6 +400,9 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
         report = _candidate(record, review | {"compare_archives": True, "rechecks": rechecks})
         if report["schema"] != expected_schema:
             raise ValueError("archive review missing")
+        if record.release in build_reviews and record != releases[-1]:
+            historical.append(dict(release=record.release, first_sequence=notice.sequence,
+                                   first_issued_at=notice.issued_at, rebuilds=_build_summary(report["rebuilds"])))
         assets = {item["filename"]: item["sha256"] for item in report["objects"]}
         coordinates = delivery.identity.identity_coordinates(record.release)
         for coordinate in coordinates:
@@ -391,6 +423,8 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
         raise ValueError("installed package not verified")
     for recheck in rechecks:
         recheck()
+    if historical:
+        report["retained_builds"] = historical
     return report | dict(archive_reviews=audits, installed_archive=source)
 
 
@@ -406,7 +440,7 @@ def _staged_copy(stack, staged, current, options):
 
 
 def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
-             installed_sha256, staged=None, builds=None, **options):
+             installed_sha256, staged=None, builds=None, retained_builds=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -426,7 +460,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             raw = stack.enter_context(files.pinned_discovery(Path(directory), pin, seen=seen))
             history.append(channel.decode(raw))
         releases = channel.retained(history, current, start // 1_000_000_000)
-        notice = None if builds is None else _patch_notice(releases, history, options, builds[0])
+        build_reviews = _patch_builds(releases, history, options, builds, retained_builds)
         tree = delivery.identity._ObservedFiles()
         tree.directory(origin, set(), {"latest"} | {record.release for record in releases})
         _retained_sources(options["repository"], releases)
@@ -443,7 +477,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             report = _candidate(current, options)
         else:
             report = _audit_history(stack, seen, releases, retained, installed_sha256, options,
-                                    builds=builds, notice=notice)
+                                    build_reviews=build_reviews)
         if staged is not None:
             selected = {report["selected_url"], *report["verification_urls"]}
             expected = {item["filename"]: (item["size"], item["sha256"])
@@ -457,17 +491,14 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         report.update(schema="syswarden-origin-staged-restore-preview/v1",
                       staged_objects=[dict(filename=name, size=size, sha256=digest)
                                       for name, (size, digest) in sorted(transfer.items())])
-        if notice is not None:
-            # Keep the independent build plan pins and export paths private.
-            rebuilds = report["rebuilds"]
-            profiles = rebuilds.pop("profiles")
-            rebuilds["migration_matches"] = {
-                profile: {name: binary["migration_matches"] for name, binary in details["binaries"].items()}
-                for profile, details in profiles.items()
-            }
+        if build_reviews:
+            notice, _ = build_reviews[current.release]
             report.update(schema="syswarden-origin-patch-restore-preview/v1",
+                          rebuilds=_build_summary(report["rebuilds"]),
                           first_patch_sequence=notice.sequence, first_patch_issued_at=notice.issued_at,
                           historical_builds_compared=False, rollback_compatibility_verified=False)
+            if "retained_builds" in report:
+                report.update(schema="syswarden-origin-history-rebuild-preview/v1", historical_builds_compared=True)
     else:
         report.update(schema="syswarden-origin-archive-restore-preview/v1")
     report.update(checkpoint_sha256=[ivv.digest(channel.canonical(record)) for record in history],
@@ -483,7 +514,8 @@ def restore(*, origin, channel_sha256, previous, previous_sha256, earlier, **opt
                     installed_sha256=None, **options)
 
 
-def audit_restore(*, retained, installed_sha256=None, build_base=None, pie_builds=None, apk_builds=None, **options):
+def audit_restore(*, retained, installed_sha256=None, build_base=None, pie_builds=None, apk_builds=None,
+                  retained_builds=None, **options):
     """Repeat updater authentication and archive review for every restored version."""
     if (type(retained) is not list or len(retained) >= channel.MAX_RELEASES
             or any(type(row) not in (tuple, list) or len(row) != 3 for row in retained)):
@@ -493,7 +525,8 @@ def audit_restore(*, retained, installed_sha256=None, build_base=None, pie_build
         builds = None
     elif any(value is None for value in builds):
         raise ValueError("complete patch source and build selections required")
-    return _restore(retained=retained, installed_sha256=installed_sha256, builds=builds, **options)
+    return _restore(retained=retained, installed_sha256=installed_sha256, builds=builds,
+                    retained_builds=retained_builds, **options)
 
 
 class _Once(argparse.Action):
@@ -543,6 +576,10 @@ def main() -> int:
             add_build_options(mode, _Once)
             mode.add_argument("--retained", action="append", nargs=3,
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])
+            mode.add_argument("--retained-builds", action="append", nargs=10,
+                              metavar=("RELEASE", "BASE", "PIE", "SHA256", "PIE_REBUILD", "SHA256",
+                                       "APK", "SHA256", "APK_REBUILD", "SHA256"),
+                              help="repeat in order for every earlier release with paired patch builds")
     rehearsal = modes.choices["rehearse"]
     state = rehearsal.add_mutually_exclusive_group(required=True)
     state.add_argument("--first", action=_Once, nargs=0, default=argparse.SUPPRESS)

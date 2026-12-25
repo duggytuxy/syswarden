@@ -307,3 +307,13 @@ bands with the matching receipt total and retain page-wide coverage.
 An empty selection cannot reset a collector gap. The
 [band boundaries](FLEET_COVERAGE.md#count-receipt-ages-on-a-verified-page)
 refer to receipt time, independent of the source clock.
+
+## Inspect a receipt by age
+
+In interactive triage, press `m`, then `]` for the youngest populated
+band or `[` for the oldest. Repeat to move without wrapping. Press Enter
+to inspect the latest matching receipt in that band. Equal timestamps keep
+the authorized page order. Esc cancels the choice without moving the
+underlying selection. A filter change or replacement clears the choice.
+The original page deadline still applies. Age is measured at assessment
+time. The text-only reader has no cursor.
