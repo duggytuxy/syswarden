@@ -107,6 +107,9 @@ func (r row) valid(at int64) bool {
 // View is owned by a single event loop. Discard it on logout, revocation
 // or a scope change. Retain the high-water mark across access failures.
 type View struct {
+	frameSHA256    [sha256.Size]byte
+	block          blockFrame
+	showBlock      bool
 	snapshot       frame
 	index          int
 	detail, paused bool
@@ -121,6 +124,7 @@ type View struct {
 }
 
 func (v *View) clearAttachments() {
+	v.clearBlock()
 	v.clearEvidence()
 	v.clearAlert()
 }
@@ -128,6 +132,7 @@ func (v *View) clearAttachments() {
 func (v *View) clear() {
 	v.clearAttachments()
 	v.snapshot = frame{}
+	v.frameSHA256 = [sha256.Size]byte{}
 	v.index = 0
 	v.detail = false
 	v.paused = false
@@ -194,6 +199,7 @@ func (v *View) Replace(data []byte, expected [32]byte, scope string, now time.Ti
 		return nil
 	}
 	v.snapshot = f
+	v.frameSHA256 = expected
 	if next < 0 {
 		v.index = 0
 		v.detail = false
@@ -222,14 +228,21 @@ func (v *View) Key(key string) {
 	case "esc":
 		v.clearAttachments()
 		v.detail = false
+	case "b":
+		if v.detail && v.block.Until > 0 {
+			v.showEvidence, v.showAlert = false, false
+			v.showBlock = !v.showBlock
+		}
 	case "e":
 		if v.detail && v.evidenceUntil() > 0 {
 			v.showAlert = false
+			v.showBlock = false
 			v.showEvidence = !v.showEvidence
 		}
 	case "a":
 		if v.detail && v.alert.Until > 0 {
 			v.showEvidence = false
+			v.showBlock = false
 			v.showAlert = !v.showAlert
 		}
 	case "p":
@@ -273,6 +286,9 @@ func (v *View) advance(at int64) {
 		v.clear()
 	}
 	v.last = max(at, v.last)
+	if v.block.Until > 0 && at >= v.block.Until {
+		v.clearBlock()
+	}
 	if until := v.evidenceUntil(); until > 0 && (at >= until || at-v.snapshot.At >= maxAge) {
 		v.clearEvidence()
 	}
@@ -335,6 +351,9 @@ func (v *View) Render(width, height int, now time.Time) string {
 		}
 		lines = append(lines, "Collected: "+collected+"  "+r.Reason)
 		switch {
+		case v.showBlock:
+			lines = append(lines, v.block.lines()...)
+			field("Policy reason: ", v.block.Reason)
 		case v.showAlert:
 			lines = append(lines, v.alert.Lines...)
 		case v.showEvidence && v.response.Until > 0:
@@ -376,6 +395,9 @@ func (v *View) Render(width, height int, now time.Time) string {
 		}
 		if v.alert.Until > 0 {
 			keys += "   a Toggle alert"
+		}
+		if v.block.Until > 0 {
+			keys += "   b Block"
 		}
 	}
 	lines = append(lines, "", "History is not proof of current protection.", keys)

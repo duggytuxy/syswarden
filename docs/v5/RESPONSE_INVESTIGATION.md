@@ -108,6 +108,26 @@ review and reconcile independently. Never retry an action from a refusal.
 The [synthetic tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
 also exercise a review that crosses the deadline after early restoration.
 
+## Investigate a network deadline after restart
+
+For a verified block or isolation, keep the signed effect deadline
+separate from the time of the [expiry inspection](RESPONSE_PLAYBOOKS.md#measure-an-expired-network-effect).
+Recover the protected head and order the three private inspections by
+transaction step. Use the [expiry comparison](EVIDENCE_CAPSULE.md#compare-a-network-expiry)
+even if the in-memory receipt was lost. Read the final timeline entry
+alongside `EffectUntil`.
+
+- `original_state` means the inspection matched the original owned state.
+  It cannot establish the exact time or cause of the change.
+- `effect_present` means the inspection still matched the approved effect.
+  Reconcile ownership, access and the local expiry mechanism independently.
+
+Both histories stay `expired`. Neither result authorizes a retry, an
+export or a rollback. A missing inspection leaves the question open.
+The [restart tests](../../src/core/syswarden-core/response/expiry_linux_amd64_test.go)
+model a delayed inspection by reopening the local transaction. They do
+not exercise a host reboot or an installed timer.
+
 ## Review a separate restore approval
 
 For one verified quarantine, authorize access to the private records and

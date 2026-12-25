@@ -192,6 +192,24 @@ exercise a reopened local custody store, pending completion, a torn
 ledger, late replacement and signer changes. Physical power loss,
 storage exhaustion and installed custody isolation remain open.
 
+### Read the two latest publications together
+
+For an authorized [baseline replacement review](INTEGRITY_BASELINES.md#read-a-replacement-after-restart),
+use [`CustodiedWindow.ReadAdjacentWindows`](../../src/core/syswarden-core/journal/adjacent_linux_amd64.go)
+with the two independent `RetainedSegment` records in order. Resolve
+both signers and all three checkpoint anchors beforehand. The reader
+checks the final two transitions in the continuity ledger, the current
+restart authority and both signed publications under one custody lease
+and one journal directory lock. Each publication retains its own limits.
+
+A pending commit withholds both windows. Preserve both publications and
+follow the [recovery matrix](#interrupted-operation-matrix). An empty
+successor also advances the checkpoint sequence, so an older pair can
+remain valid historical evidence without qualifying for this read.
+The [recovery fixture](../../src/core/syswarden-core/journal/adjacent_linux_amd64_test.go)
+simulates a failure before custody completion and verifies a fresh read
+only after independent approval and successful recovery.
+
 ## Interrupted-operation matrix
 
 | Last independently retained state | Observed local state | Permitted behavior |

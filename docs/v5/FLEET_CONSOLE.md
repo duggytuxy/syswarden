@@ -371,3 +371,19 @@ without expiry still needs periodic observation. The page carries no
 action controls. This renderer provides no public route or live collector.
 A future delivery layer must verify authorization and [freshness](ACTION_AND_CONTROL.md)
 at delivery, prevent caching and discard expired or revoked results.
+
+## Authorize before reading block records
+
+Use `ReadBlockPage` with a trusted session resolver, request context and
+private record store. The callback receives only the four approved record
+digests. Denied access stops before a lookup. Recheck the session, exact
+selection and control evidence after acquisition and after rendering.
+Cancellation, revocation, clock reversal or a change in freshness withholds
+the page. Do not retry under a broader role.
+
+**Review ends by** is the earliest known limit for that private view.
+It accounts for the session, inactivity, assurance, revocation check,
+disclosure grant and available observation. **Block expiry** describes the
+control itself. The control can outlive the review. The page cannot erase
+itself and a revocation can occur sooner. The delivery service must suppress
+caching and reauthorize at handoff. This component creates no listener.

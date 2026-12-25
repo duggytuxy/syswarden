@@ -271,15 +271,87 @@ from independent custody and repeat the whole review. Omitting all
 establishes builder independence, installation state, rollback compatibility,
 verified provenance or protected IVV acceptance.
 
+## Compare a separate recovery copy before a maintenance patch
+
+Use this offline check when planning a return to the exact installed
+package. It covers the direct patch and the complete build history above.
+The patch remains the only download selection. No downgrade, installation
+or restore runs.
+
+Keep the example's `v5.00.1` RPM transfer in `STAGED_COPY`. Set
+`RECOVERY_COPY` to an absolute path for another private directory with
+mode `0700` and exactly two entries.
+
+- `assets/` has mode `0700` and follows the
+  [transfer rules](#check-the-copy-transferred-to-one-machine) for the
+  **installed** version. Here it contains `syswarden-base-5.00.0-1.x86_64.rpm`,
+  the original manifest and its signature, checksums and SBOM. For a DEB,
+  include its detached signature too. Never fetch any of these from `latest/`.
+- `pair.json` is a private regular file with mode `0600`, at most 8 KiB.
+  Have an independent reviewer approve its exact bytes and supply the
+  digest as `PAIR_SHA256` through a separate authenticated channel. Never
+  derive this pin from the recovery copy.
+
+The UTF-8 plan has exactly five fields. Use `schema` equal to
+`syswarden-patch-recovery/v1`, `family` and `installation` matching the
+command, and objects `baseline` for the installed version and `patch`
+for the proposed successor. Use the original private reviews for the
+following fields in each object. Reject duplicate keys. Use lowercase
+hexadecimal SHA-256 digests.
+
+| Fields | Independent records |
+| --- | --- |
+| `release`, `commit`, `inventory_sha256` | Exact tag, full commit ID and immutable inventory from that version's channel record |
+| `binding_sha256` | Digest of that version's approved `binding.json` |
+| `filename`, `sha256` | Exact package name including suffix and archive digest for the selected family and identity |
+| `changes_sha256`, `go_version` | That release's source comparison and compiler version without the `go` prefix |
+| `builds` | Object with `pie` and `static-apk`. Each holds two `builds.json` digests in original and repeat order |
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_origin_review.py audit-restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family rpm --installation syswarden-base --installed-release v5.00.0 \
+  --installed-sha256 "${INSTALLED_SHA256:?}" --staged "${STAGED_COPY:?}" \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
+  --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" \
+  --retained-builds v5.00.0 "${PRIOR_BASE:?}" \
+    "${PRIOR_PIE_EXPORT:?}" "${PRIOR_PIE_SHA256:?}" "${PRIOR_PIE_REBUILD:?}" "${PRIOR_PIE_REBUILD_SHA256:?}" \
+    "${PRIOR_APK_EXPORT:?}" "${PRIOR_APK_SHA256:?}" "${PRIOR_APK_REBUILD:?}" "${PRIOR_APK_REBUILD_SHA256:?}" \
+  --build-base "${BUILD_BASE:?}" \
+  --pie-builds "${PIE_EXPORT:?}" "${PIE_SHA256:?}" "${PIE_REBUILD:?}" "${PIE_REBUILD_SHA256:?}" \
+  --apk-builds "${APK_EXPORT:?}" "${APK_SHA256:?}" "${APK_REBUILD:?}" "${APK_REBUILD_SHA256:?}" \
+  --recovery-copy "${RECOVERY_COPY:?}" "${PAIR_SHA256:?}" || exit 1
+```
+
+Require exit status zero and schema `syswarden-origin-recovery-preview/v1`.
+Repeat all checks for the build history. Match `recovery_objects` to the
+installed package record and prior verification files. Match `staged_objects`
+to the patch. A later matching rebuild still requires review of the new
+plan. If either transfer changes or fails, isolate both, recover the original
+records under independent custody and repeat the full check. Do not retry
+without the recovery option.
+
+A byte match leaves `rollback_authorized`, `rollback_compatibility_verified`,
+`configuration_recovery_verified` and `data_recovery_verified` false.
+Before any rollback, independently verify current support and revocation
+status for the pair, native signatures, configuration and data compatibility,
+backups and a native restoration exercise. Keep the two source comparisons
+and remaining IVV obligations separate.
+
 ## Remaining acceptance
 
 | Issue | Rehearsed here | Remaining acceptance |
 | --- | --- | --- |
-| #221 | Check the complete ordered build history for a direct maintenance patch | Verify a supported maintenance transition and LTS terms |
-| #222 | Keep each version's source impact and explicit exclusions separate | Review the remaining work packages and milestone evidence |
+| #221 | Check the ordered build history and the exact installed version paired with a direct patch | Verify a supported maintenance transition, rollback and LTS terms |
+| #222 | Compare each source impact with its recovery plan entry and keep untested claims explicit | Review the remaining work packages and milestone evidence |
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
-| #236 | Recheck updater signatures and compare paired builds with six archives per version | Protected IVV, native authentication, provenance and public verification |
+| #236 | Recheck updater signatures and compare both inventories and build records with an independently pinned plan | Protected IVV, native authentication, provenance and public verification |
 | #252 | Screen both rebuild profiles and the archived files, including unselected packages | Effective protection, configuration and traffic after installed upgrades and restores |
-| #264 | Check each version's compiler, commit and epoch across source, headers and both build pairs | Authenticate toolchains and evaluate compatibility, performance and rollback |
-| #266 | Preserve each original build deadline through renewal and check the selected transfer | Approved routing, retention, outages and live origin checks |
-| #267 | Exercise the staged restore commands and check that results omit private build inputs | Complete public guidance inventory and native examples after verified publication |
+| #264 | Check each compiler, commit and epoch and preserve both versions' original build plans | Authenticate toolchains and evaluate compatibility, performance and rollback |
+| #266 | Preserve original build deadlines and compare the selected transfer and separate recovery copy | Approved routing, retention, outages and live origin checks |
+| #267 | Exercise staged and recovery comparisons and check that results omit private build and recovery pins | Complete public guidance inventory and native examples after verified publication |

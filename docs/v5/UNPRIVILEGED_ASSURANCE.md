@@ -117,6 +117,15 @@ They establish refusal after a change. They do not measure another user's
 ability to make the change or validate installed service identities and
 mandatory access controls.
 
+The [adjacent publication checks](../../src/core/syswarden-core/journal/adjacent_linux_amd64_test.go)
+use the fixture owner to replace each segment and checkpoint with an
+identical copy during custody acquisition or closure. Both reads must
+be withheld together. Retain the original files, compare bytes and
+metadata, and authorize a fresh read only after independent review.
+These eight substitutions exercise identity checks across lock boundaries.
+They add no distinct-user cases to the mandatory gate and cannot establish
+installed access control or resistance to changes between observations.
+
 The nine existing anchor probes now run during the last custody lookup of
 a resume. The harness requires a competing ledger open to report a held
 lock, exactly one ordinary-user probe, a verified resume at the expected

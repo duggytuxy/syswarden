@@ -92,7 +92,7 @@ func (w CustodiedWindow) ReadBoundWindow(directory *os.File, name string, trust 
 	if err != nil {
 		return PublishedWindow{}, "", err
 	}
-	result, err := w.current(directory, name, trust)
+	result, err := w.current(directory, name, trust, nil)
 	if err != nil {
 		return PublishedWindow{}, "", err
 	}
@@ -105,11 +105,11 @@ func (w CustodiedWindow) ReadBoundWindow(directory *os.File, name string, trust 
 // CheckHead rechecks the authority and adjacent continuity records after
 // a grant lookup. It cannot authenticate the publication by itself.
 func (w CustodiedWindow) CheckHead(trust contracts.JournalExportContext) error {
-	_, err := w.current(nil, "", trust)
+	_, err := w.current(nil, "", trust, nil)
 	return err
 }
 
-func (w CustodiedWindow) current(directory *os.File, name string, trust contracts.JournalExportContext) (*verifiedPublication, error) {
+func (w CustodiedWindow) current(directory *os.File, name string, trust contracts.JournalExportContext, previous *precedingWindow) (*verifiedPublication, error) {
 	original := trust.Source.Authority.PublicKey
 	if w.AnchorDirectory == nil || len(original) != ed25519.PublicKeySize {
 		return nil, ErrInvalidOptions
@@ -134,7 +134,7 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 		if err != nil {
 			return nil, err
 		}
-		out, err := c.readWindow(a, directory, name, trust)
+		out, err := c.readWindow(a, directory, name, trust, previous)
 		return out, errors.Join(err, a.Close())
 	})
 	if !bytes.Equal(original, trust.Source.Authority.PublicKey) {
@@ -146,7 +146,7 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 	return result, err
 }
 
-func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name string, trust contracts.JournalExportContext) (*verifiedPublication, error) {
+func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name string, trust contracts.JournalExportContext, previous *precedingWindow) (*verifiedPublication, error) {
 	data, err := a.readExact()
 	if err != nil {
 		return nil, err
@@ -156,6 +156,9 @@ func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name str
 	state, err := inspectRecoveryTail(data, c.state.Initial, trust.Source.Anchor)
 	if err != nil || state.head != c.state.Head {
 		return nil, errors.Join(ErrAnchorConflict, err)
+	}
+	if previous != nil && (state.count < 3 || previous.Trust.Source.Anchor != state.beforePrevious || previous.Trust.ExpectedNext != state.previous) {
+		return nil, ErrAnchorConflict
 	}
 	a.state = state
 	check := func() error {
@@ -172,6 +175,11 @@ func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name str
 	s, err := acquire(directory, name, trust.Source.Anchor.Cursor, limits, false)
 	if err != nil {
 		return nil, err
+	}
+	if previous != nil {
+		if err = previous.readLocked(s.directory); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
 	}
 	out, err := s.exportPublication(trust)
 	if err == nil {

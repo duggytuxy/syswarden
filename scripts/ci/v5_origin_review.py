@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -352,7 +353,65 @@ def _build_summary(rebuilds):
     return rebuilds
 
 
-def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews):
+def _recovery_copy(stack, recovery, previous, options):
+    """Observe the private recovery plan and transfer through the entire restore."""
+    if type(recovery) not in (tuple, list) or len(recovery) != 2 or type(recovery[0]) is not str:
+        raise ValueError("invalid recovery selection")
+    root, pin = Path(recovery[0]), recovery[1]
+    if not root.is_absolute():
+        raise ValueError("absolute recovery path required")
+    _, info = stack.enter_context(delivery.v5_package_payload._private_root(root))
+    observed = delivery.identity._ObservedFiles()
+    observed.directory(root, {"pair.json"}, {"assets"})
+    path = root / "pair.json"
+    metadata = path.lstat()
+    if (stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_uid != info.st_uid
+            or metadata.st_dev != info.st_dev):
+        raise ValueError("private recovery plan required")
+    raw = observed.read(path, 8192)
+    _, stamp, _ = observed.files[path]
+    if delivery.identity._metadata_identity(metadata) != stamp:
+        raise ValueError("recovery plan changed during capture")
+    delivery._match(raw, pin)
+    plan = ivv.strict_json(raw)
+    stack.callback(observed.recheck)
+    return plan, _staged_copy(stack, root / "assets", previous, options)
+
+
+def _recovery_entry(report, filename):
+    """Use only the comparisons for this exact release, including unselected formats."""
+    digest, = (item["sha256"] for item in report["objects"] if item["filename"] == filename)
+    builds = report["rebuilds"]
+    pairs = {name: [profile["plan_sha256"], profile["rebuild_plan_sha256"]]
+             for name, profile in builds["profiles"].items()}
+    return dict(release=report["release"], commit=report["commit"], filename=filename, sha256=digest,
+                inventory_sha256=report["inventory_sha256"], binding_sha256=report["binding_sha256"],
+                changes_sha256=builds["source"]["changes_sha256"], go_version=builds["source"]["go_version"],
+                builds=pairs)
+
+
+def _check_recovery(recovery, baseline, patch, installed, options):
+    plan, transfer = recovery
+    family = options["family"]
+    names = {installed, *_verification_names(installed, family)}
+    expected = {item["filename"]: (item["size"], item["sha256"])
+                for item in baseline["objects"] if item["filename"] in names}
+    if expected != transfer:
+        raise ValueError("recovery copy differs from installed release")
+    selected = patch["selected_url"].rsplit("/", 1)[-1]
+    if plan != dict(schema="syswarden-patch-recovery/v1", family=family, installation=options["installation"],
+                    baseline=_recovery_entry(baseline, installed), patch=_recovery_entry(patch, selected)):
+        raise ValueError("recovery plan differs from reviewed patch pair")
+    return dict(rollback_authorized=False, configuration_recovery_verified=False, data_recovery_verified=False,
+                recovery_objects=_transfer_summary(transfer))
+
+
+def _transfer_summary(transfer):
+    return [dict(filename=name, size=size, sha256=digest) for name, (size, digest) in sorted(transfer.items())]
+
+
+def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
+                   recovery=None):
     """Rebuild each checkpoint inventory from a separate approved archive review."""
     if len(retained) != len(releases) - 1:
         raise ValueError("one review per earlier release required")
@@ -370,6 +429,7 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
     source = None
     audits = []
     historical = []
+    baseline = None
     rechecks = []
     package_hashes = set()
     inputs = [*retained, (options["directory"], options["support"], options["binding_sha256"])]
@@ -415,12 +475,16 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
                 if digest != installed_sha256:
                     raise ValueError("installed archive digest mismatch")
                 source = dict(release=installed, filename=coordinate.filename, sha256=digest)
+                if recovery is not None:
+                    baseline = report
         audits.append(dict(release=record.release, binding_sha256=pin,
                            manifest_sha256=assets[delivery.MANIFEST],
                            signature_sha256=assets[delivery.SIGNATURE],
                            updater_signature_verified=True, archives_compared=len(coordinates)))
     if installation != "fresh" and source is None:
         raise ValueError("installed package not verified")
+    if recovery is not None:
+        report.update(_check_recovery(recovery, baseline, report, source["filename"], options))
     for recheck in rechecks:
         recheck()
     if historical:
@@ -440,7 +504,7 @@ def _staged_copy(stack, staged, current, options):
 
 
 def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
-             installed_sha256, staged=None, builds=None, retained_builds=None, **options):
+             installed_sha256, staged=None, builds=None, retained_builds=None, recovery_copy=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -448,6 +512,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("staged copies require complete archive review")
     if builds is not None and staged is None:
         raise ValueError("paired patch review requires the staged transfer")
+    if recovery_copy is not None and (retained is None or builds is None or retained_builds is None):
+        raise ValueError("recovery requires the complete patch build history")
     start = time.time_ns()
     latest = origin / "latest"
     history = []
@@ -466,6 +532,9 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         _retained_sources(options["repository"], releases)
         if staged is not None:
             transfer = _staged_copy(stack, staged, current, options)
+        recovery = None
+        if recovery_copy is not None:
+            recovery = _recovery_copy(stack, recovery_copy, releases[-2], options)
         for record in releases:
             directory = origin / record.release
             measured = stack.enter_context(files.observe_directory(directory, _object_names(record.release)))
@@ -477,7 +546,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             report = _candidate(current, options)
         else:
             report = _audit_history(stack, seen, releases, retained, installed_sha256, options,
-                                    build_reviews=build_reviews)
+                                    build_reviews=build_reviews, recovery=recovery)
         if staged is not None:
             selected = {report["selected_url"], *report["verification_urls"]}
             expected = {item["filename"]: (item["size"], item["sha256"])
@@ -489,8 +558,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         report.update(schema="syswarden-origin-restore-preview/v1", historical_signatures_rechecked=False)
     elif staged is not None:
         report.update(schema="syswarden-origin-staged-restore-preview/v1",
-                      staged_objects=[dict(filename=name, size=size, sha256=digest)
-                                      for name, (size, digest) in sorted(transfer.items())])
+                      staged_objects=_transfer_summary(transfer))
         if build_reviews:
             notice, _ = build_reviews[current.release]
             report.update(schema="syswarden-origin-patch-restore-preview/v1",
@@ -499,6 +567,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                           historical_builds_compared=False, rollback_compatibility_verified=False)
             if "retained_builds" in report:
                 report.update(schema="syswarden-origin-history-rebuild-preview/v1", historical_builds_compared=True)
+            if recovery is not None:
+                report["schema"] = "syswarden-origin-recovery-preview/v1"
     else:
         report.update(schema="syswarden-origin-archive-restore-preview/v1")
     report.update(checkpoint_sha256=[ivv.digest(channel.canonical(record)) for record in history],
@@ -515,7 +585,7 @@ def restore(*, origin, channel_sha256, previous, previous_sha256, earlier, **opt
 
 
 def audit_restore(*, retained, installed_sha256=None, build_base=None, pie_builds=None, apk_builds=None,
-                  retained_builds=None, **options):
+                  retained_builds=None, recovery_copy=None, **options):
     """Repeat updater authentication and archive review for every restored version."""
     if (type(retained) is not list or len(retained) >= channel.MAX_RELEASES
             or any(type(row) not in (tuple, list) or len(row) != 3 for row in retained)):
@@ -526,7 +596,7 @@ def audit_restore(*, retained, installed_sha256=None, build_base=None, pie_build
     elif any(value is None for value in builds):
         raise ValueError("complete patch source and build selections required")
     return _restore(retained=retained, installed_sha256=installed_sha256, builds=builds,
-                    retained_builds=retained_builds, **options)
+                    retained_builds=retained_builds, recovery_copy=recovery_copy, **options)
 
 
 class _Once(argparse.Action):
@@ -573,6 +643,8 @@ def main() -> int:
         if name == "audit-restore":
             add("--installed-sha256")
             add("--staged", type=Path, help="check the selected package and verification files in a private copy")
+            add("--recovery-copy", nargs=2, metavar=("DIRECTORY", "PAIR_SHA256"),
+                help="compare a pinned recovery plan and the prior package with the full patch build history")
             add_build_options(mode, _Once)
             mode.add_argument("--retained", action="append", nargs=3,
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])

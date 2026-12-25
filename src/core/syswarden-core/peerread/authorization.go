@@ -179,12 +179,18 @@ func (a Authorization) validate(now time.Time) (peerKeys, error) {
 
 func (r *Reader) authorize() (Authorization, peerKeys, time.Time, error) {
 	a, err := r.current()
+	if err != nil || len(a.Peers) > MaxPeers {
+		return Authorization{}, peerKeys{}, time.Time{}, ErrAuthority
+	}
+	a.Peers = slices.Clone(a.Peers)
+	if r.replay != nil && !r.replay.held() {
+		return Authorization{}, peerKeys{}, time.Time{}, ErrAuthority
+	}
 	now := r.now().UTC()
-	if err != nil || now.Before(r.lastTime) || len(a.Peers) > MaxPeers {
+	if now.Before(r.lastTime) {
 		return Authorization{}, peerKeys{}, time.Time{}, ErrAuthority
 	}
 	r.lastTime = now
-	a.Peers = slices.Clone(a.Peers)
 	keys, err := a.validate(now)
 	if err != nil {
 		return Authorization{}, peerKeys{}, time.Time{}, err

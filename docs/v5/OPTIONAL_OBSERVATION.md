@@ -106,6 +106,23 @@ scan lists cannot clear those warnings. An absent review or invalid
 assessment returns no coverage. This [synthetic regression](../../src/core/syswarden-core/integrity/replacement_linux_amd64_test.go)
 does not enable a sensor or measure installed fallback performance.
 
+### Compare coverage by baseline generation
+
+If the native assessment changed across a replacement, use
+[`CoverageByGeneration`](../../src/core/syswarden-core/integrity/replacement_linux_amd64.go)
+with two independently authenticated `PublicationAssessment` values
+in publication order. Bind each assessment to its full start and end
+checkpoint anchors. Swapped inputs, a different epoch or a changed
+checkpoint digest withhold both rows. The comparison checks the binding.
+The caller still verifies the origin of each assessment.
+
+An earlier overflow can degrade observed notifications in the first
+row while the second retains its independently observed state. The
+stale first scan in each generation degrades observed reconciliation
+in both rows. Keep both rows with their respective `not_requested` or
+`deferred` disposition. The second row alone cannot describe the whole
+interval. No diagnostic runs and no sensor is activated by this review.
+
 ## Stop input before a final drain
 
 For an orderly shutdown of a synthetic stream, stop the producer, deliver

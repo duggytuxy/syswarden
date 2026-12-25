@@ -223,3 +223,21 @@ selected owner.
 The reader does not contact the firewall. The caller must authenticate
 the evidence, resolve the exact target and plan, and supply trusted time
 again before disclosure. No state in this projection authorizes a write.
+
+## Authorize a private terminal detail
+
+Use [ProjectBlockDetail](../../src/core/syswarden-core/contracts/v5/block_detail.go)
+only after independently resolving the viewer, investigation digest, scope,
+revision and exact attempt. Authorize the address, reason and control fields
+separately. A valid investigation alone cannot disclose a source address.
+Never use a digest supplied by the recipient as the source of authority.
+
+The `syswarden.block-detail.v1` attachment binds the exact investigation
+bytes without a trailing newline. Its separate authenticated digest covers
+the complete attachment. It carries a native detection layer, the policy
+reason, one historical outcome and one fresh owner-specific measurement.
+Missing or stale evidence withholds the attachment. Round the earlier of
+the grant and measurement deadlines down to whole seconds and discard any
+partial final second. The [terminal](TERMINAL_ENFORCEMENT.md) further
+limits display by the node report and investigation lifetime. This read
+does not authorize an action or make the whole node healthy.

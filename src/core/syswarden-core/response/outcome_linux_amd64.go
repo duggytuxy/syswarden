@@ -12,6 +12,7 @@ import (
 	"syswarden-core/capsule"
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/incident"
+	"syswarden-core/journal"
 )
 
 const (
@@ -36,7 +37,7 @@ type OutcomeInspection struct {
 	AccessPreserved                  bool
 }
 
-// Only PrepareOutcome should produce the private document for storage.
+// Only PrepareOutcome and PrepareExpiry produce private storage documents.
 // Accidental use in a JSON response must not disclose a target or address.
 func (OutcomeInspection) MarshalJSON() ([]byte, error) { return nil, ErrProjection }
 
@@ -55,9 +56,28 @@ func (r Receipt) PrepareOutcome(unrelatedSHA256 string, check OutcomeInspection)
 	if r.reviewOnly {
 		return Observation{}, nil, ErrTransition
 	}
-	_, observation, raw, err := r.outcomeStep(unrelatedSHA256, check)
+	_, observation, raw, err := r.outcomeStep(unrelatedSHA256, check, confirmedOutcome)
 	return observation, raw, err
 }
+
+// PrepareExpiry checks the measured owned state at or after a network
+// deadline. It accepts either exact state from the signed plan after a
+// separate verification. Neither observation establishes how the state
+// arose or when it changed. Protect the private bytes as for PrepareOutcome.
+func (r Receipt) PrepareExpiry(unrelatedSHA256 string, check OutcomeInspection) (Observation, []byte, error) {
+	if r.reviewOnly || check.Event != Expired {
+		return Observation{}, nil, ErrTransition
+	}
+	_, observation, raw, err := r.outcomeStep(unrelatedSHA256, check, networkExpiry)
+	return observation, raw, err
+}
+
+type inspectionPurpose uint8
+
+const (
+	confirmedOutcome inspectionPurpose = iota + 1
+	networkExpiry
+)
 
 // On a disposable copy, require the unaffected-policy pin to be separate
 // from all plan commitments, heads and earlier verifier records. Do not
@@ -66,7 +86,7 @@ func (r Receipt) independentBaseline(pin string) bool {
 	return nonzeroPin(pin) && r.rememberEvidence(Observation{EvidenceSHA256: pin})
 }
 
-func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection) (Receipt, Observation, []byte, error) {
+func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose inspectionPurpose) (Receipt, Observation, []byte, error) {
 	p := r.plan
 	if !nonzeroPin(r.head) || check.PlanSHA256 != r.planHash || check.PreviousSHA256 != r.head ||
 		check.Identity != p.Identity || check.Scope != p.Scope || check.Kind != p.Kind ||
@@ -79,14 +99,17 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection) (Receipt
 	switch check.Event {
 	case Applied, Verified:
 	case Expired:
-		// This profile documents an owned effect still present at expiry.
-		// Expiry alone cannot attest cleanup.
-		if r.phase != Verified {
+		if r.phase != Verified || p.Kind == Quarantine {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
 		procedure = p.Access.LocalExpirySHA256
+		// Only the separate expiry comparison can inspect an original
+		// state here. A rollback history requires a lingering effect.
+		if purpose == networkExpiry && check.StateSHA256 == p.BeforeSHA256 {
+			state = p.BeforeSHA256
+		}
 	case RollbackStarted:
-		if r.phase != Verified && r.phase != Expired {
+		if r.phase != Verified && (r.phase != Expired || r.observed.StateSHA256 != p.AfterSHA256) {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
 		procedure = p.RollbackSHA256
@@ -135,42 +158,73 @@ type OutcomeReview struct {
 	RestoredAtOrAfterExpiry bool          `json:"-"`
 }
 
+// ExpiryReview describes a single historical measurement. ObservedState
+// is either "original_state" or "effect_present". It is never a rollback
+// verdict. The last timeline entry records when the observation was made.
+type ExpiryReview struct {
+	OfflineIncidentReport `json:"-"`
+	Kind, ObservedState   string        `json:"-"`
+	EffectUntil           int64         `json:"-"`
+	Timeline              []OutcomeStep `json:"-"`
+}
+
+type inspectionReview struct {
+	OutcomeReview
+	expiryState string
+}
+
 // Reconstruct the entire chain without reading the disputed transaction.
 // The general state machine also accepts partial and unverified paths.
 // Require a distinct verification before any rollback in this comparison.
-func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte) (OutcomeReview, error) {
+func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpose inspectionPurpose) (inspectionReview, error) {
 	at := v.Request.Inspection.ObservedAt
 	base, err := v.Request.authorize(at)
 	if err != nil || base.approvalHash != v.ApprovalSHA256 {
-		return OutcomeReview{}, ErrProjection
+		return inspectionReview{}, ErrProjection
 	}
 	r, _, err := advance(base, base.intent(at))
 	if err != nil {
-		return OutcomeReview{}, ErrProjection
+		return inspectionReview{}, ErrProjection
 	}
-	result := OutcomeReview{Kind: r.plan.Kind, Timeline: []OutcomeStep{{Event: started, At: at}}}
+	result := inspectionReview{OutcomeReview: OutcomeReview{Kind: r.plan.Kind, Timeline: []OutcomeStep{{Event: started, At: at}}}}
 	for i, pin := range pins.InspectionSHA256 {
 		if i >= len(raw) {
 			if pin != "" {
-				return OutcomeReview{}, ErrProjection
+				return inspectionReview{}, ErrProjection
 			}
 			continue
 		}
 		var doc outcomeDocument
 		if !nonzeroPin(pin) || fingerprint(raw[i]) != pin || json.Unmarshal(raw[i], &doc) != nil {
-			return OutcomeReview{}, ErrProjection
+			return inspectionReview{}, ErrProjection
 		}
-		next, observation, canonical, err := r.outcomeStep(pins.UnrelatedSHA256, OutcomeInspection(doc.Inspection))
+		next, observation, canonical, err := r.outcomeStep(pins.UnrelatedSHA256, OutcomeInspection(doc.Inspection), purpose)
 		if err != nil || !bytes.Equal(raw[i], canonical) {
-			return OutcomeReview{}, ErrProjection
+			return inspectionReview{}, ErrProjection
 		}
 		result.Timeline = append(result.Timeline, OutcomeStep{Event: observation.Event, At: observation.At})
 		r = next
 	}
-	if r.head != v.HeadSHA256 || (r.phase != Verified && r.phase != RolledBack) {
-		return OutcomeReview{}, ErrProjection
+	if r.head != v.HeadSHA256 {
+		return inspectionReview{}, ErrProjection
 	}
-	result.RestoredAtOrAfterExpiry = r.phase == RolledBack && r.at >= r.plan.EffectExpiresAt
+	switch purpose {
+	case confirmedOutcome:
+		if r.phase != Verified && r.phase != RolledBack {
+			return inspectionReview{}, ErrProjection
+		}
+		result.RestoredAtOrAfterExpiry = r.phase == RolledBack && r.at >= r.plan.EffectExpiresAt
+	case networkExpiry:
+		if r.phase != Expired || len(raw) != 3 {
+			return inspectionReview{}, ErrProjection
+		}
+		result.expiryState = "effect_present"
+		if r.observed.StateSHA256 == r.plan.BeforeSHA256 {
+			result.expiryState = "original_state"
+		}
+	default:
+		return inspectionReview{}, ErrProjection
+	}
 	return result, nil
 }
 
@@ -181,6 +235,20 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte) (Outco
 // new head or authority to retry a change is returned.
 func (v OfflineReview) VerifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
 	return v.verifyReceivedOutcome(directory, incoming, basis, files, nil, current)
+}
+
+// VerifyReceivedExpiry compares three private inspections with the signed
+// redacted expiry capsule and the current custodied incident publication.
+// Authorize the private reads separately and hold the original inputs under
+// one immutable lease. No rollback verdict, receipt or transfer is issued.
+func (v OfflineReview) VerifyReceivedExpiry(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (OutcomePins, time.Time, error)) (ExpiryReview, error) {
+	result, err := v.verifyInspections(directory, incoming, basis.WithCustody(source), files, networkExpiry, nil, current)
+	if err != nil {
+		return ExpiryReview{}, ErrProjection
+	}
+	return ExpiryReview{OfflineIncidentReport: result.OfflineIncidentReport, Kind: result.Kind, ObservedState: result.expiryState,
+		EffectUntil: v.Request.Trust.Expected.EffectExpiresAt, Timeline: result.Timeline}, nil
 }
 
 // Both offline verification and peer disclosure require the same bounded,
@@ -218,17 +286,23 @@ func watchInspections(files []*os.File) ([][]byte, func() bool) {
 // current approver key. Recheck them alongside the private files.
 func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
 	approval func() bool, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
-	if current == nil {
-		return OutcomeReview{}, ErrProjection
+	result, err := v.verifyInspections(directory, incoming, basis, files, confirmedOutcome, approval, current)
+	return result.OutcomeReview, err
+}
+
+func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
+	purpose inspectionPurpose, approval func() bool, current func() (OutcomePins, time.Time, error)) (inspectionReview, error) {
+	if current == nil || purpose == networkExpiry && len(files) != 3 {
+		return inspectionReview{}, ErrProjection
 	}
 	raw, retained := watchInspections(files)
 	if retained == nil {
-		return OutcomeReview{}, ErrProjection
+		return inspectionReview{}, ErrProjection
 	}
 	checks := offlineChecks{inspections: func() bool {
 		return (approval == nil || approval()) && retained()
 	}}
-	var result OutcomeReview
+	var result inspectionReview
 	var first OutcomePins
 	// Check the journal, approval, terminal head, trust, file stability
 	// and clock around the same two lookups as an incident comparison.
@@ -239,7 +313,7 @@ func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis
 		}
 		if result.Timeline == nil {
 			first = pins
-			result, err = v.reconstructOutcome(pins, raw)
+			result, err = v.reconstructOutcome(pins, raw, purpose)
 		} else if pins != first {
 			err = ErrProjection
 		}
@@ -247,9 +321,10 @@ func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis
 	})
 	if err != nil || len(result.Timeline) != len(raw)+1 || report.History != string(result.Timeline[len(raw)].Event) ||
 		report.Evidence.Observation != capsule.Redacted ||
-		(report.History == string(Verified) && report.Evidence.RollbackResult != capsule.NotApplicable) ||
+		(purpose == networkExpiry && (!report.Evidence.EffectExpired || !report.Evidence.ApprovalExpired)) ||
+		(report.History != string(RolledBack) && report.Evidence.RollbackResult != capsule.NotApplicable) ||
 		(report.History == string(RolledBack) && report.Evidence.RollbackResult != capsule.Redacted) {
-		return OutcomeReview{}, ErrProjection
+		return inspectionReview{}, ErrProjection
 	}
 	result.OfflineIncidentReport = report
 	return result, nil

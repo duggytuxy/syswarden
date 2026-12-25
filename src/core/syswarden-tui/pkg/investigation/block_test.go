@@ -1,0 +1,194 @@
+package investigation
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func blockExample(t *testing.T) (frame, blockFrame) {
+	t.Helper()
+	var f frame
+	var b blockFrame
+	data, err := os.ReadFile("../../../../../testdata/contracts/v5-block-investigation.json")
+	if err != nil || json.Unmarshal(data, &f) != nil {
+		t.Fatal("shared investigation", err)
+	}
+	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-detail.json")
+	if err != nil || json.Unmarshal(raw, &b) != nil {
+		t.Fatal("shared detail", err)
+	}
+	for _, sample := range []struct {
+		value any
+		data  []byte
+	}{{f, data}, {b, raw}} {
+		enc, err := json.Marshal(sample.value)
+		if err != nil || !bytes.Equal(append(enc, '\n'), sample.data) {
+			t.Fatal("shared encoding changed")
+		}
+	}
+	return f, b
+}
+
+func attachBlock(t *testing.T, v *View, b blockFrame, now time.Time) error {
+	t.Helper()
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.AttachBlock(raw, sha256.Sum256(raw), now)
+}
+
+func TestBlockDetailSelectionAndExpiry(t *testing.T) {
+	f, b := blockExample(t)
+	now := time.Unix(b.At, 0)
+	for _, key := range []string{"p", "esc", "invalidate", "replace", "deadline", "backward"} {
+		var v View
+		update(t, &v, f)
+		v.Key("enter")
+		if err := attachBlock(t, &v, b, now); err != nil {
+			t.Fatal(err)
+		}
+		v.Key("b")
+		screen := v.Render(80, 24, now)
+		for _, s := range []string{b.Address, b.Reason, b.Observed, b.Expires, "Selected control only: effective", "Recorded outcome: verified", "Current enforcement: unverified"} {
+			if !strings.Contains(screen, s) {
+				t.Fatal("missing", s)
+			}
+		}
+		switch key {
+		case "invalidate":
+			v.Invalidate()
+		case "replace":
+			next := f
+			next.Revision++
+			next.At = b.At
+			update(t, &v, next)
+		case "deadline":
+			v.Render(23, 8, time.Unix(b.Until, 0))
+		case "backward":
+			v.Render(80, 24, now.Add(-time.Second))
+		default:
+			v.Key(key)
+		}
+		v.Key("b")
+		if v.block != (blockFrame{}) || v.showBlock || strings.Contains(v.Render(80, 24, now), b.Address) {
+			t.Fatal("retained detail after", key)
+		}
+	}
+}
+
+func TestBlockDetailRejectsOtherHistoryAndWireChanges(t *testing.T) {
+	f, b := blockExample(t)
+	now := time.Unix(b.At, 0)
+	var v View
+	update(t, &v, f)
+	v.Key("enter")
+	for _, change := range []func(*blockFrame){
+		func(x *blockFrame) { x.Investigation = x.Scope }, func(x *blockFrame) { x.Scope = x.Investigation },
+		func(x *blockFrame) { x.Node = "other" }, func(x *blockFrame) { x.Epoch = "other" }, func(x *blockFrame) { x.Cluster = "other" },
+		func(x *blockFrame) { x.Action = "other" }, func(x *blockFrame) { x.Attempt = "other" }, func(x *blockFrame) { x.History = "failed" },
+		func(x *blockFrame) { x.Revision++ }, func(x *blockFrame) { x.At++ }, func(x *blockFrame) { x.Until = x.At },
+		func(x *blockFrame) { x.State = "absent" }, func(x *blockFrame) { x.Expires = x.Observed }, func(x *blockFrame) { x.Observed = x.Expires },
+		func(x *blockFrame) { x.Layer = "L8" }, func(x *blockFrame) { x.Reason = "bad\nline" }, func(x *blockFrame) { x.Address = "::ffff:192.0.2.10" },
+	} {
+		if err := attachBlock(t, &v, b, now); err != nil {
+			t.Fatal(err)
+		}
+		v.Key("b")
+		alt := b
+		change(&alt)
+		if attachBlock(t, &v, alt, now) == nil || v.block != (blockFrame{}) || v.showBlock {
+			t.Fatal("retained untrusted detail")
+		}
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, malformed := range [][]byte{append(bytes.Clone(raw), ' '), bytes.Replace(raw, []byte("{"), []byte(`{"Layer":"L3",`), 1), bytes.Repeat([]byte("X"), 2049)} {
+		if v.AttachBlock(malformed, sha256.Sum256(malformed), now) == nil {
+			t.Fatal("noncanonical detail accepted")
+		}
+	}
+	if v.AttachBlock(raw, [32]byte{}, now) == nil {
+		t.Fatal("missing digest")
+	}
+}
+
+func TestBlockDetailLimitsNodeLifetimeAndWidth(t *testing.T) {
+	f, b := blockExample(t)
+	now := time.Unix(b.At, 0)
+	for _, reachable := range []bool{false, true} {
+		var v View
+		r := &f.Rows[0]
+		r.Until = b.At + 2
+		if !reachable {
+			r.Clock = "unknown"
+		} else {
+			r.Clock = "synchronized"
+		}
+		r.Cluster, r.Node, r.Epoch = strings.Repeat("x", 128), strings.Repeat("y", 128), strings.Repeat("z", 128)
+		b.Cluster, b.Node, b.Epoch = r.Cluster, r.Node, r.Epoch
+		b.State, b.Expires, b.Reason = "absent", "", strings.Repeat("r", 128)
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(raw)
+		b.Investigation = hex.EncodeToString(digest[:])
+		update(t, &v, f)
+		v.Key("enter")
+		err = attachBlock(t, &v, b, now)
+		if !reachable {
+			if err == nil {
+				t.Fatal("untrusted clock")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.Key("b")
+		s := v.Render(80, 24, now)
+		if !strings.Contains(s, "Selected control only: absent") || !strings.Contains(s, "Control expiry: not applicable") || len(strings.Split(s, "\n")) > 24 {
+			t.Fatal(s)
+		}
+		for _, line := range strings.Split(s, "\n") {
+			if len(line) > 80 {
+				t.Fatal(line)
+			}
+		}
+		if s := v.Render(80, 24, time.Unix(r.Until, 0)); strings.Contains(s, b.Address) || v.block != (blockFrame{}) {
+			t.Fatal("expired peer still visible")
+		}
+	}
+}
+
+func TestBlockDetailCannotOutliveObservation(t *testing.T) {
+	f, b := blockExample(t)
+	now := time.Unix(b.At, 0)
+	for _, state := range []string{"effective", "absent"} {
+		var v View
+		update(t, &v, f)
+		v.Key("enter")
+		b.State = state
+		if state == "absent" {
+			b.Expires = ""
+		}
+		boundary := time.Unix(b.Until, 0).UTC().Add(-24 * time.Hour)
+		b.Observed = boundary.Format(time.RFC3339)
+		if err := attachBlock(t, &v, b, now); err != nil {
+			t.Fatal(state, err)
+		}
+		b.Observed = boundary.Add(-time.Nanosecond).Format(time.RFC3339Nano)
+		if attachBlock(t, &v, b, now) == nil || v.block != (blockFrame{}) {
+			t.Fatal("retained stale observation", state)
+		}
+	}
+}

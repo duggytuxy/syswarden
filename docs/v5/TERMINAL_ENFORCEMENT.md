@@ -145,3 +145,21 @@ The read-only investigation shows seconds to the recorded effect deadline.
 At the boundary it asks the operator to check cleanup. The timer never
 establishes present enforcement or successful cleanup. Recheck the
 selected node with fresh independent evidence.
+
+## Inspect the selected control
+
+In the read-only investigation component, open **Details** with Enter.
+When the authorized attachment is available, press `b` to show the address,
+layer, reason, recorded outcome and latest observation. Press `b` again
+to return. The overall enforcement warning remains visible. An effective
+control applies only to the selected owner and target. An absent control
+does not rule out a block owned by another policy.
+
+The caller supplies the [private attachment](ACTION_AND_CONTROL.md) and
+its independent digest through `View.AttachBlock`. The current node report
+must be fresh, reachable and synchronized. The selected attempt, recorded
+state, node generation and complete investigation must match. A pause,
+replacement, failed attachment, expired lease or invalidation discards
+the detail. Invalidate the view immediately on logout or connection loss.
+The component has no live transport. A host registry entry alone cannot
+supply this attachment.

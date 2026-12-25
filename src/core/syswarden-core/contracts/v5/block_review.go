@@ -55,6 +55,22 @@ type BlockSelection struct {
 	MaxAge                                       time.Duration     `json:"-"`
 }
 
+// Validate checks a selection before fetching private records. The caller
+// must still authenticate the selection and authorize all four reads.
+func (s BlockSelection) Validate() error {
+	subject := Subject{Kind: "ip", Address: Field{State: Present, Value: s.Address}}
+	if s.MaxAge <= 0 || s.MaxAge > MaxSnapshotLifetime || s.Attempt.validate() != nil ||
+		subject.validate() != nil || !identifier(s.PolicyRef) || !digest(s.PolicySHA256) || !identifier(s.ObserverID) {
+		return ErrBlockReview
+	}
+	for _, pin := range [][sha256.Size]byte{s.Pins.Event, s.Pins.Decision, s.Pins.Outcome, s.Pins.Control} {
+		if pin == [sha256.Size]byte{} {
+			return ErrBlockReview
+		}
+	}
+	return nil
+}
+
 // BlockReview is for a private single-address detail view. EvidenceUntil is
 // exclusive. It limits a current reading, not the lifetime of the block.
 type BlockReview struct {
@@ -65,7 +81,7 @@ type BlockReview struct {
 
 func (r BlockRecords) matches(s BlockSelection) bool {
 	pins, err := r.Pins()
-	if err != nil || pins != s.Pins || s.MaxAge <= 0 || s.MaxAge > MaxSnapshotLifetime {
+	if err != nil || pins != s.Pins || s.Validate() != nil {
 		return false
 	}
 	e, d, a, c := r.Event, r.Decision, r.Outcome, r.Control

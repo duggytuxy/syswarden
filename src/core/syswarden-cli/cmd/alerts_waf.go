@@ -264,7 +264,7 @@ func newWAFScanner(reader io.Reader) *bufio.Scanner {
 
 // The compatibility parser accepts case aliases and duplicate keys. A later
 // value must never promote a simulation or a different subject to a ban.
-func unambiguousBan(line string) bool {
+func uniqueWAFFields(line string) bool {
 	d := json.NewDecoder(strings.NewReader(line))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return false
@@ -289,7 +289,7 @@ func unambiguousBan(line string) bool {
 			return false
 		}
 	}
-	return keys[0]
+	return true
 }
 
 func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alertRow, error) {
@@ -309,6 +309,13 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 		Target:      "JAIL: " + event.Jail,
 		ModuleColor: tcell.ColorPurple,
 		ActionColor: tcell.ColorRed,
+	}
+	// A duplicated or aliased field makes the receipt unsuitable for
+	// correlation. Keep its place without retaining any ambiguous input.
+	if !uniqueWAFFields(line) {
+		row.Action, row.ActionColor = "UNKNOWN", tcell.ColorGray
+		row.Source, row.Target, row.service = "unavailable", "unavailable", ""
+		return row, nil
 	}
 	if timestamp, err := time.Parse(time.RFC3339, event.Timestamp); err == nil {
 		row.reportedAt = timestamp
@@ -351,7 +358,7 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 		row.ModuleColor = tcell.ColorYellow
 		row.ActionColor = tcell.ColorYellow
 	default:
-		if event.Action != "BANNED" || !unambiguousBan(line) || terminalAlertIP(event.IP) == "unavailable" {
+		if event.Action != "BANNED" || terminalAlertIP(event.IP) == "unavailable" {
 			row.Action, row.ActionColor = "UNKNOWN", tcell.ColorGray
 		}
 		if event.Payload != "" && (event.Jail == "L3-PORTSCAN" || event.Jail == "L2-ARP-FLOOD") {

@@ -249,6 +249,23 @@ withdraw an inspection at each lookup and change individual pins. No
 partial frame leaves the reader. A successful frame still withholds the
 observations and cannot authorize export or establish present protection.
 
+## Compare a network expiry
+
+Use [`OfflineReview.VerifyReceivedExpiry`](../../src/core/syswarden-core/response/outcome_linux_amd64.go)
+under the same private file, pin and authorization rules as the
+[inspection comparison](#compare-a-complete-inspection-history). Require
+the current custodied journal, a signed redacted `expired` capsule and
+exactly three files in order. Supply application, verification and
+[local expiry](RESPONSE_PLAYBOOKS.md#measure-an-expired-network-effect)
+inspections with their independent digests. Leave both remaining slots empty.
+
+Keep the measured state and timeline private. The capsule remains
+incomplete and reports no rollback attempt. The [incident display](RESPONSE_INCIDENT.md#compare-the-incident-after-expiry)
+withholds that measurement. The [verification tests](../../src/core/syswarden-core/response/expiry_linux_amd64_test.go)
+reject a substituted measurement even with its revised file digest.
+Neither `VerifyReceivedOutcome` nor `ExportOutcome` accepts this expiry
+history as a confirmed outcome.
+
 ## Authorize a redacted outcome export
 
 [`OfflineReview.ExportOutcome`](../../src/core/syswarden-core/response/outcome_export_linux_amd64.go)

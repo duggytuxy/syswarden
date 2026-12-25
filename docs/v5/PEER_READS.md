@@ -107,9 +107,9 @@ The reader remembers the latest accepted sequence and selection per identity,
 including across trust changes. For that identity a new statement must advance
 the sequence and challenge time and change the snapshot ID. A changed selection
 at the same sequence is refused. An epoch replacement has its own identity.
-These checks last only for the reader lifetime. An independently current
-authorization source and durable replay history remain necessary on restart
-and after restoration.
+With `New`, these checks last only for the reader lifetime. For restart,
+use [recorded reads](#resume-with-private-replay-history) with independent
+custody and a current authorization source.
 
 When an accepted authority lookup withdraws or changes one selection,
 the reader immediately discards that peer's cached fields. This also
@@ -155,6 +155,42 @@ selection races and a synthetic 500-member population with 250 disconnected
 sources. This simulation measures neither network capacity nor native lifecycle
 behavior. Real transport, protected administration, trustworthy source evidence,
 field authorization, HA role evidence and protected release IVV remain open.
+
+## Resume with private replay history
+
+Use [`NewRecorded`](../../src/core/syswarden-core/peerread/replay.go) under
+an exclusive lease for one viewer and registry lineage. Protect the private
+record separately from its current SHA-256 digest. The record includes
+trust, ordered membership, the registry generation and checkpoint,
+assessment time and prior selections. The reader derives the policy from
+the generation and checks its digest, authority and lineage against the
+checkpoint. Keep these records private. No cached observations, review
+rows or signed reports are restored.
+
+1. Supply bounded local `ReplayCustody` callbacks. `Head` must resolve the
+   current digest from independent custody. Only explicit first enrollment
+   permits a zero digest and nil prior bytes. Missing storage or an unavailable
+   head must return an error. Never initialize a new reader to bypass a gap.
+2. On restart supply the exact previous bytes, bounded to 5 MiB before
+   allocation. An old or malformed record stops startup. On refresh the
+   reader still requires current authorization and any intervening registry
+   records. An identical signed retry has no cache to fall back on. Expect
+   a replay refusal until that peer supplies a new eligible selection.
+3. When the replay bytes change, the reader calls `Commit` before
+   releasing any rows. Atomically compare the previous protected head,
+   durably retain the private record and advance its protected digest.
+   Recheck authority through delivery. A canceled or revoked read can
+   leave an acknowledged record without releasing any rows.
+4. On uncertain acknowledgement, preserve the previous and proposed
+   records, reconcile storage independently and reopen with the confirmed
+   digest. A failed commit or head check disables that reader. Existing
+   review rows require the same current head.
+
+The [restart tests](../../src/core/syswarden-core/peerread/replay_test.go)
+use temporary files and a simulated independent head. They exercise
+collector rotation, conflicting sequences, lost acknowledgement and
+expiry during persistence. Installed atomic storage, independent head
+protection, reliable clocks and power loss remain unverified.
 
 ## Resume after missing registry revisions
 

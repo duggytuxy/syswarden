@@ -258,6 +258,24 @@ exercise key rotation, a different signed predecessor and a signed
 checkpoint fork over identical events. They do not establish installed
 key custody, revocation or isolation against a separate local account.
 
+### Read a replacement after restart
+
+When the same monitored location remains enrolled, use
+[`LocationPolicy.ReadReplacementAudit`](../../src/core/syswarden-core/integrity/retained_linux_amd64.go).
+Keep the trusted parent, directory chain and visible attribute digests
+under independent protection. Supply two `RetainedAudit` records with
+their original operator approvals, checkpoint trust, segment names and
+private scan comparisons. Hold permission for both histories, their
+relationship and the location throughout the read.
+
+The reader checks the [latest committed pair](JOURNAL_CUSTODY.md#read-the-two-latest-publications-together)
+and keeps every enrolled directory open through replay. If an ancestor
+changes, stop even if the original monitored directory still occupies
+the same path. Preserve the old and new entries and reconcile the
+enrollment independently before another read. Never substitute weaker
+location checks or derive new pins from the disputed tree. A successful
+read cannot restore a writer or attest to current monitored file contents.
+
 ## Reproduce the component tests
 
 Run from the repository root on Linux AMD64 with the pinned Go toolchain.

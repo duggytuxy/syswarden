@@ -244,14 +244,15 @@ infer either complete evidence or active protection from this display.
 
 Select the review before reading the evidence. `IncidentReview.Read`
 shows signed history with a matching retained receipt. For a stronger
-check, use one of the [two status readers](../../src/core/syswarden-core/response/status_linux_amd64.go).
+check, use one of the [status readers](../../src/core/syswarden-core/response/status_linux_amd64.go).
 
 | Question | Reader | Additional evidence |
 | --- | --- | --- |
 | Does the proposal still pass inspection? | [`ReadPending`](RESPONSE_INVESTIGATION.md#display-an-inspected-proposal) | Current target, access, ownership and approval checks |
+| Can the expiry observation be reconstructed? | [`ReadExpiry`](EVIDENCE_CAPSULE.md#compare-a-network-expiry) | Original application, verification and expiry inspections |
 | Can the observed outcome be reconstructed? | [`ReadOutcome`](EVIDENCE_CAPSULE.md#display-a-reconstructed-outcome) | Original private inspections through verification or confirmed rollback |
 
-Both require the latest committed journal under independent custody.
+All three require the latest committed journal under independent custody.
 Authorize all private reads before entry. Supply the selected peer, signed
 redacted capsule and independently resolved disclosure grant. After restart
 the protected head and approval must still be available. The in-memory
@@ -262,6 +263,19 @@ compare the private frames and offline explanations with the original
 missing source intact. The same display format carries no evidence of
 which checks ran. Keep the review decision private and separate from the
 frame. Never substitute the historical reader after a failed status check.
+
+### Compare the incident after expiry
+
+After a restart, obtain a fresh authorized peer row, the protected head
+and the three inspections. Use `IncidentReview.ReadExpiry` to compare
+the redacted display with the private offline explanation. Check all six
+incident lines, including any missing source. The display says `expired`
+and withholds the observed state. Only the private comparison distinguishes
+a lingering effect from the original owned state. Neither establishes when
+a rule changed. The [agreement tests](../../src/core/syswarden-core/response/expiry_linux_amd64_test.go)
+show that dropping a missing source withholds both results. When using
+[recorded peer reads](PEER_READS.md#resume-with-private-replay-history),
+a conflicting replay head at the final peer check also blocks the display.
 
 ## Reproduce the checks
 
