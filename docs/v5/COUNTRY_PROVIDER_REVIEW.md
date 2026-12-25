@@ -136,6 +136,23 @@ cover both editions. This check grants no exception and leaves the
 firewall unchanged. Verify private routes, explicit exceptions, ASN
 composition and actual access separately.
 
+## Bind local bytes to required access
+
+For #453, use [`CheckLocalMaxMindAccess`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
+when checking a local database against an approved access review. Keep
+the approved `RequiredSHA256` independently of the current list. Supply
+it with the complete list, retained review, deletion limit, trusted
+directory and UTC clock. Reordering the list is harmless. Omitting a
+previously approved network stops the check even if every remaining
+network still has coverage.
+
+Compare the returned database, policy and required network digests with
+the independent review. Checking access and reading the file both consume
+time from the original review window. A clock rollback, expiry or changed source
+withholds all results. The [local fixtures](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
+use synthetic bytes for both editions. This comparison cannot attest
+the MMDB decoder, grant an exception or verify connectivity.
+
 ## Compare a database refresh
 
 Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`

@@ -49,8 +49,17 @@ a fresh review. Check that the selected list policy and independent
 agent configuration still match the intended choices. The
 [restore test](../../src/core/syswarden-cli/pkg/wazuhagent/retirement_linux_amd64_test.go)
 for #252 uses a temporary v4.10.4 integration module, its cleaned variant
-and simulated package actions. Installed upgrade, restart, rollback and
-verification of effective protection remain separate checks.
+and simulated package actions.
+
+If a backup returns during installation, keep the request and any result
+private. Restoring settings during native execution can leave only the
+request. Restoring them during the final service check can leave both
+records without a successful confirmation. Neither case permits a retry.
+Review the installed package and active policy independently. After cleanup,
+verify the list policy and agent selection again. A new request with
+different settings cannot adopt the earlier records. The test covers both
+package families with synthetic input. Installed upgrade, restart, rollback
+and verification of effective protection remain separate checks.
 
 ## Authenticate the artifacts
 
@@ -151,9 +160,15 @@ separate database journal. The
 use synthetic inventories for both package families.
 
 The guard excludes its sealed archive and private reply channel from
-external inventory commands. It repeats the manager check under the package
-lock after authorization. A late refusal leaves a pending request and
-grants no retry. The check cannot exclude manager changes between samples.
+external inventory commands. Under the package lock after authorization,
+it repeats the manager, unit directory and fixed service path checks.
+An independent restore can introduce an agent tree, an init script or
+service defaults while the guard waits. A newly present or unreadable
+entry blocks dispatch and leaves a pending request. Preserve the restored
+entries and inspect the request before recovery. A later clean inventory
+grants no retry. The [handoff tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
+use simulated metadata and a private staging directory. These samples
+cannot exclude changes between observations or establish account custody.
 
 ```sh
 sudo syswarden config validate

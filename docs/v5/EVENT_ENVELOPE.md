@@ -151,3 +151,18 @@ contracts; shared rate formulas and eligibility; authenticated ingestion;
 schema negotiation; cross-consumer adapters; and native migration evidence.
 Future readers must test the same golden vectors and availability states before
 their integration is accepted. No new UI or partner IVV is claimed here.
+
+## Joining a source address block
+
+The [block reader](../../src/core/syswarden-core/contracts/v5/block_review.go)
+accepts a native `connection_observed` event with one IP address. This
+projection requires the exact policy reference, action ID and control ID
+on the event. The decision must bind the canonical event and the approved
+policy digest. A simulation, a shadow observation or a legacy alert is
+insufficient. Missing links prevent this join without invalidating the
+original standalone event.
+
+An independent resolver must select the address, action plan, attempt,
+control owner, verifier and digests of all four records. The verifier links
+its measurement to the immutable outcome ID. Reusing an action ID across
+attempts cannot supply that link. See [control currency](ACTION_AND_CONTROL.md).

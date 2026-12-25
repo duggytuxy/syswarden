@@ -111,6 +111,20 @@ These checks last only for the reader lifetime. An independently current
 authorization source and durable replay history remain necessary on restart
 and after restoration.
 
+When an accepted authority lookup withdraws or changes one selection,
+the reader immediately discards that peer's cached fields. This also
+applies during historical review and when a refresh is canceled after
+the lookup. Restoring the old selection and signature cannot restore
+those fields. Expect a replay refusal until a new valid report arrives.
+Unchanged peers keep their eligible historical cache. The
+[withdrawal tests](../../src/core/syswarden-core/peerread/review_test.go)
+check individual and batch reviews, cancellation and recovery.
+
+An adapter reporting a disconnect or deadline must return no document or
+signature bytes. The reader rejects an error accompanied by data or by
+another error in a joined result. For example, a disconnect combined with
+an authorization failure cannot release cached values.
+
 The [fleet triage reader](FLEET_TRIAGE.md) checks the entire latest
 nonempty batch in selection order before and after projection. A reporting
 gap stays visible and cannot renew a collector's lifetime.

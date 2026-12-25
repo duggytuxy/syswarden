@@ -36,18 +36,17 @@ type wafAlertEvent struct {
 }
 
 type alertRow struct {
-	reportedAt     time.Time
-	reportedAction string
-	service        string
-	Phase          alertStreamPhase
-	Date           string
-	Module         string
-	TextModule     string
-	Action         string
-	Source         string
-	Target         string
-	ModuleColor    tcell.Color
-	ActionColor    tcell.Color
+	reportedAt  time.Time
+	service     string
+	Phase       alertStreamPhase
+	Date        string
+	Module      string
+	TextModule  string
+	Action      string
+	Source      string
+	Target      string
+	ModuleColor tcell.Color
+	ActionColor tcell.Color
 }
 
 type alertSourceStatus struct {
@@ -263,6 +262,36 @@ func newWAFScanner(reader io.Reader) *bufio.Scanner {
 	return scanner
 }
 
+// The compatibility parser accepts case aliases and duplicate keys. A later
+// value must never promote a simulation or a different subject to a ban.
+func unambiguousBan(line string) bool {
+	d := json.NewDecoder(strings.NewReader(line))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	var keys [4]bool
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return false
+		}
+		for i, field := range [...]string{"action", "ip", "jail", "timestamp"} {
+			if strings.EqualFold(name, field) {
+				if name != field || keys[i] {
+					return false
+				}
+				keys[i] = true
+			}
+		}
+		var discard json.RawMessage
+		if d.Decode(&discard) != nil {
+			return false
+		}
+	}
+	return keys[0]
+}
+
 func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alertRow, error) {
 	var event wafAlertEvent
 	if err := json.Unmarshal([]byte(line), &event); err != nil {
@@ -270,17 +299,16 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 	}
 
 	row := alertRow{
-		reportedAction: event.Action,
-		service:        event.Jail,
-		Phase:          phase,
-		Date:           now.Format("2006-01-02 15:04:05"),
-		Module:         "SYSwarden WAF",
-		TextModule:     "SYSwarden L7",
-		Action:         "BANNED",
-		Source:         event.IP,
-		Target:         "JAIL: " + event.Jail,
-		ModuleColor:    tcell.ColorPurple,
-		ActionColor:    tcell.ColorRed,
+		service:     event.Jail,
+		Phase:       phase,
+		Date:        now.Format("2006-01-02 15:04:05"),
+		Module:      "SYSwarden WAF",
+		TextModule:  "SYSwarden L7",
+		Action:      "BANNED",
+		Source:      event.IP,
+		Target:      "JAIL: " + event.Jail,
+		ModuleColor: tcell.ColorPurple,
+		ActionColor: tcell.ColorRed,
 	}
 	if timestamp, err := time.Parse(time.RFC3339, event.Timestamp); err == nil {
 		row.reportedAt = timestamp
@@ -323,6 +351,9 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 		row.ModuleColor = tcell.ColorYellow
 		row.ActionColor = tcell.ColorYellow
 	default:
+		if event.Action != "BANNED" || !unambiguousBan(line) || terminalAlertIP(event.IP) == "unavailable" {
+			row.Action, row.ActionColor = "UNKNOWN", tcell.ColorGray
+		}
 		if event.Payload != "" && (event.Jail == "L3-PORTSCAN" || event.Jail == "L2-ARP-FLOOD") {
 			if match := wafDestinationPortPattern.FindStringSubmatch(event.Payload); len(match) > 1 {
 				row.Target += " | PORT: " + match[1]

@@ -391,3 +391,48 @@ func TestFirewalldTrustedZoneTracksVerifiedSourceChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestFirewalldSelectedZoneSourceAliases(t *testing.T) {
+	if firewalldSourceKey("::ffff:192.0.2.1") == firewalldSourceKey("192.0.2.1") {
+		t.Fatal("mapped IPv6 source lost its address family")
+	}
+	for _, tc := range []struct{ kind, original, alias string }{
+		{"ipv4 host", "192.0.2.1", "192.0.2.1/32"},
+		{"ipv6 host", "2001:db8::1/128", "2001:0DB8::1"},
+		{"ipv6 network", "2001:db8::/64", "2001:0db8:0:0::/64"},
+		{"mapped ipv6 host", "::ffff:192.0.2.1", "::FFFF:c000:201/128"},
+		{"mapped ipv6 network", "::ffff:192.0.2.0/120", "::FFFF:c000:200/120"},
+		{"mac", "02:00:00:00:00:aa", "02:00:00:00:00:AA"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+			base := "work\n  interfaces: sw0\n  sources: " + tc.original
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", base+" "+tc.alias)
+			if got, err := resolveFirewalldPortZone(f.command, nil); got.name != "" || err == nil ||
+				!strings.Contains(err.Error(), "duplicate source binding") {
+				t.Fatal("implicit selection accepted equivalent source tokens", err)
+			}
+			const other = "\ncontainer\n  interfaces: br-test\n  sources: ipset:admin ipset:admin"
+			t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", base+other)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", base+other+" "+tc.alias)
+			plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+			if err != nil {
+				t.Fatal("unrelated bindings prevented preflight", err)
+			}
+			if err := reconcileLinuxFirewallWrapperPlan(plan); err == nil || !strings.Contains(err.Error(), "source binding spans") ||
+				strings.Contains(err.Error(), tc.original) || strings.Contains(err.Error(), tc.alias) {
+				t.Fatal("equivalent cross-zone source accepted or disclosed", err)
+			}
+			f.assertNoMutation(t)
+			if got := string(readRootedTestFile(t, f.receipt)); got != linuxWrapperStateVersion+"\n"+pendingTestReceipt {
+				t.Fatal("source ambiguity changed the pending receipt")
+			}
+			for _, path := range []string{f.rules, f.rules + ".runtime"} {
+				if got := string(readRootedTestFile(t, path)); got != "trusted|port=8443/tcp\n" {
+					t.Fatal("source ambiguity changed an unrelated permission")
+				}
+			}
+		})
+	}
+}

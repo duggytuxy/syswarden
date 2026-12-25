@@ -67,3 +67,53 @@ func TestDeclaredPolicyPreviewAndExplicitReturnToHost(t *testing.T) {
 		}
 	}
 }
+
+func TestOperatorPolicyReattestationRejectsModeAndRuleLoss(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	for _, mode := range []string{"host", DeclaredPolicyMode} {
+		t.Run(mode, func(t *testing.T) {
+			module := strings.Replace(validTransportOperatorPolicyModule, `"host"`, `"`+mode+`"`, 1)
+			root := operatorPolicyFixture(t, module)
+			if err := loadModularConfig(root); err != nil {
+				t.Fatal(err)
+			}
+			activation, err := CaptureActivationPolicy(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			captured, err := activation.Configuration(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovery, err := InspectOperatorPolicyForRecovery(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, original := range map[string]*Config{"loaded": GlobalConfig, "captured": captured, "recovery": recovery} {
+				t.Run(name, func(t *testing.T) {
+					if err := ReattestOperatorPolicySource(original); err != nil {
+						t.Fatal(err)
+					}
+					candidate := *original
+					candidate.OperatorPolicy.Rules = nil
+					if err := ReattestOperatorPolicySource(&candidate); err == nil {
+						t.Fatal("erasure of all rules bypassed reattestation")
+					}
+					candidate = *original
+					for _, other := range []string{"", "host", "lists", DeclaredPolicyMode} {
+						if other == original.FirewallPolicyMode {
+							continue
+						}
+						candidate.FirewallPolicyMode = other
+						if err := ReattestOperatorPolicySource(&candidate); err == nil {
+							t.Fatal("accepted a different mode under the same attestation")
+						}
+					}
+					if err := ReattestOperatorPolicySource(original); err != nil {
+						t.Fatal("refusal changed the reviewed policy", err)
+					}
+				})
+			}
+		})
+	}
+}

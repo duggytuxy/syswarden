@@ -1,6 +1,7 @@
 package geoip
 
 import (
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -126,5 +127,88 @@ func TestMaxMindCountryLocalSourceReview(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestLocalMaxMindAccessBindsProtectedScope(t *testing.T) {
+	const data = "synthetic country source"
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			review, changed := syntheticMaxMindRefresh(t, edition)
+			g := review.Generation
+			start := changed.ReviewedAt
+			limit := MaxMindRetentionLimit{review.Policy.GenerationSHA256, start + 10}
+			required := []netip.Prefix{g.Networks[0].Network, g.Networks[4].Network}
+			approved, err := CheckMaxMindProtectedAccess(review, limit, required, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			dir, err := root.Open(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			if err := dir.Chmod(0700); err != nil {
+				t.Fatal(err)
+			}
+			name := edition + ".mmdb"
+			write := func(content string) {
+				t.Helper()
+				if err := root.WriteFile(name, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(data)
+			for _, cause := range []string{"valid", "omitted family", "missing pin", "wrong pin", "blocked", "expired", "rollback", "changed bytes"} {
+				t.Run(cause, func(t *testing.T) {
+					scope, pin := required, approved.RequiredSHA256
+					target, retention := review, limit
+					switch cause {
+					case "valid":
+						scope = []netip.Prefix{required[1], required[0]}
+					case "omitted family":
+						scope = required[:1]
+					case "missing pin":
+						pin = [32]byte{}
+					case "wrong pin":
+						pin[0] ^= 1
+					case "blocked":
+						// A valid new generation now blocks an approved IPv4 network.
+						target = changed
+						retention.GenerationSHA256 = changed.Policy.GenerationSHA256
+						write("next synthetic source")
+						defer write(data)
+					case "changed bytes":
+						write("other synthetic country source")
+						defer write(data)
+					}
+					calls := 0
+					clock := func() int64 {
+						calls++
+						if calls == 3 && cause == "expired" {
+							return limit.DeleteBy
+						}
+						if calls == 3 && cause == "rollback" {
+							return start
+						}
+						return start + int64(calls-1)
+					}
+					got, err := CheckLocalMaxMindAccess(dir, target, retention, scope, pin, clock)
+					if cause == "valid" {
+						want := MaxMindLocalSource{g.DatabaseSHA256, review.Preview.PolicySHA256, int64(len(data)), 8}
+						if err != nil || got.Source != want || got.RequiredSHA256 != pin {
+							t.Fatal("local review lost source, policy, scope or lifetime", err)
+						}
+					} else if err == nil || got != (MaxMindLocalAccess{}) {
+						t.Fatal("partial local review survived a failed check")
+					}
+				})
+			}
+		})
 	}
 }

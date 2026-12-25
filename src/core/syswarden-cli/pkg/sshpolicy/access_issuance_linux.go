@@ -185,32 +185,50 @@ func recordSSHAuthorizedAccessEvidence(ctx context.Context, journal *sshJournal,
 		return sshAccessEvidenceResult{}, ErrInventoryUnsafe
 	}
 	receipt = bytes.Clone(receipt)
-	if err := errors.Join(ctx.Err(), journal.recheck(), authority.recheck()); err != nil {
-		return sshAccessEvidenceResult{}, err
-	}
-	image, err := readSSHPrivateChild(journal.directory, sshAccessIssuanceName, journal.uid, maxSSHAccessIssuanceBytes)
+	record, issuance, err := readSSHAccessIssuance(ctx, journal, approved, parser, authority, approvedIssuance, approvedImage, clock)
 	if err != nil {
 		return sshAccessEvidenceResult{}, err
-	}
-	if sshImageDigest(image) != approvedImage {
-		return sshAccessEvidenceResult{}, ErrInventoryChanged
-	}
-	record, err := decodeSSHAccessIssuance(image.data, approvedIssuance, authority, clock())
-	if err != nil {
-		return sshAccessEvidenceResult{}, err
-	}
-	a, err := inspectSSHActivationAccessHistory(journal, approved, parser, nil, &image)
-	if err != nil {
-		return sshAccessEvidenceResult{}, err
-	}
-	history, err := sshActivationDigest(a.owned.records)
-	if err != nil || record.Transaction != a.owned.prepared.Transaction || record.Plan != approved || record.Parser != parser ||
-		record.Intent != digestBytes(a.intent.data) || record.Target != a.target || record.Records != history {
-		return sshAccessEvidenceResult{}, errors.Join(ErrInventoryChanged, err)
 	}
 	// The core's final guard pins this exact issuance inode as well as the
 	// original publication and independently rechecks controller revocation.
 	input := sshAccessReceiptInput{record.Request, record.Challenge, receipt, digestBytes(record.Challenge), bytes.Clone(authority.controller)}
-	result, err := recordSSHIssuedAccessEvidence(ctx, journal, approved, parser, run, parserCheck, observe, authority.pins, input, clock, authority.recheck, &image)
-	return result, err
+	return recordSSHIssuedAccessEvidence(ctx, journal, approved, parser, run, parserCheck, observe, authority.pins, input, clock, authority.recheck, issuance)
+}
+
+// Carry the first time sample with the image across the handoff to receipt
+// validation. The enrollment guard tracks its own independent clock.
+type sshAccessIssuanceRead struct {
+	image sshFileImage
+	at    time.Time
+}
+
+// Both the read-only reviewer and the recorder require the same protected,
+// unanswered issuance. The caller retains the journal lock through appraisal.
+func readSSHAccessIssuance(ctx context.Context, journal *sshJournal, approved, parser string, authority *sshAccessAuthority,
+	approvedIssuance, approvedImage string, clock func() time.Time) (sshAccessIssuance, *sshAccessIssuanceRead, error) {
+	if err := errors.Join(ctx.Err(), journal.recheck(), authority.recheck()); err != nil {
+		return sshAccessIssuance{}, nil, err
+	}
+	image, err := readSSHPrivateChild(journal.directory, sshAccessIssuanceName, journal.uid, maxSSHAccessIssuanceBytes)
+	if err != nil {
+		return sshAccessIssuance{}, nil, err
+	}
+	if sshImageDigest(image) != approvedImage {
+		return sshAccessIssuance{}, nil, ErrInventoryChanged
+	}
+	at := clock()
+	record, err := decodeSSHAccessIssuance(image.data, approvedIssuance, authority, at)
+	if err != nil {
+		return sshAccessIssuance{}, nil, err
+	}
+	a, err := inspectSSHActivationAccessHistory(journal, approved, parser, nil, &image)
+	if err != nil {
+		return sshAccessIssuance{}, nil, err
+	}
+	history, err := sshActivationDigest(a.owned.records)
+	if err != nil || record.Transaction != a.owned.prepared.Transaction || record.Plan != approved || record.Parser != parser ||
+		record.Intent != digestBytes(a.intent.data) || record.Target != a.target || record.Records != history {
+		return sshAccessIssuance{}, nil, errors.Join(ErrInventoryChanged, err)
+	}
+	return record, &sshAccessIssuanceRead{image: image, at: at}, nil
 }

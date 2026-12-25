@@ -271,3 +271,54 @@ func TestCustodiedHeadRechecksIndependentState(t *testing.T) {
 		})
 	}
 }
+
+func TestCustodiedReadKeepsFileIdentityAcrossLease(t *testing.T) {
+	for _, boundary := range []string{"acquire", "close"} {
+		for _, change := range []string{"head", "ledger", "segment", "checkpoint"} {
+			t.Run(boundary+"/"+change, func(t *testing.T) {
+				f, b := custodyFixture(t, 2)
+				if _, err := custodyCommit(f, b); err != nil {
+					t.Fatal(err)
+				}
+				source := CustodiedWindow{Custody: b, AnchorDirectory: f.anchor}
+				trust := currentWindowTrust(f)
+				before := f.bytes(t)
+				path := filepath.Join(f.anchorPath, anchorName)
+				switch change {
+				case "segment":
+					path = filepath.Join(f.journalPath, testName)
+				case "checkpoint":
+					_, checkpoint := checkpointNames(testName)
+					path = filepath.Join(f.journalPath, checkpoint)
+				}
+				original := readFile(t, path)
+				b.hook = func(stage string) {
+					if stage != boundary {
+						return
+					}
+					b.hook = nil
+					if err := os.Rename(path, path+".retained"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, original, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if change == "head" {
+					if !errors.Is(source.CheckHead(trust), ErrUnsafeStorage) {
+						t.Fatal("released a head after ledger replacement")
+					}
+				} else {
+					refuseCurrentWindow(t, source, f, trust, ErrUnsafeStorage)
+				}
+				if b.hook != nil || !bytes.Equal(readFile(t, path+".retained"), original) {
+					t.Fatal("missed the replacement or changed the original")
+				}
+				requireSameRecoveryBytes(t, before, f.bytes(t))
+				if _, pin, err := source.ReadBoundWindow(f.journal, testName, trust); err != nil || pin == "" {
+					t.Fatal("fresh review failed or retained a lock", err)
+				}
+			})
+		}
+	}
+}

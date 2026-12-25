@@ -13,25 +13,38 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Vendor scripts can reuse an existing account or replace an old service
-// definition even on first install. Neither case is part of this grant.
-func checkPristine(ctx context.Context, family string) error {
-	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+// Repeat the fixed file checks even after authorization. The native lock
+// cannot prevent restoration of an independent service or its configuration.
+func (probe hostProbe) checkAgentServices(ctx context.Context, root string, owner int) error {
 	if err := probe.checkAgentManager(ctx); err != nil {
 		return err
 	}
-	if err := checkAgentUnits("/", 0); err != nil {
+	if err := checkAgentUnits(root, owner); err != nil {
 		return err
+	}
+	if !probe.trusted("/var", unix.S_IFDIR) {
+		return errAgentServiceState
 	}
 	var st unix.Stat_t
 	for _, path := range []string{
+		"/var/ossec",
 		"/etc/init.d/ossec", "/etc/init.d/wazuh-agent", "/etc/rc.d/init.d/wazuh-agent",
 		"/etc/default/wazuh-agent", "/etc/sysconfig/wazuh-agent", "/etc/wazuh-manager",
 		"/usr/share/doc/wazuh-agent", "/usr/share/lintian/overrides/wazuh-agent",
 	} {
-		if !errors.Is(unix.Lstat(path, &st), unix.ENOENT) {
+		if !errors.Is(probe.lstat(path, &st), unix.ENOENT) {
 			return errAgentServiceState
 		}
+	}
+	return ctx.Err()
+}
+
+// Vendor scripts can reuse an existing account or replace an old service
+// definition even on first install. Neither case is part of this grant.
+func checkPristine(ctx context.Context, family string) error {
+	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	if err := probe.checkAgentServices(ctx, "/", 0); err != nil {
+		return err
 	}
 	_, userErr := user.Lookup("wazuh")
 	_, groupErr := user.LookupGroup("wazuh")

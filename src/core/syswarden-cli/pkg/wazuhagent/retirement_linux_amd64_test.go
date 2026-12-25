@@ -4,7 +4,9 @@ package wazuhagent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -12,13 +14,18 @@ import (
 	"syswarden-cli/config"
 )
 
+const (
+	retirementModule      = "modules/40-integrations.toml"
+	retirementUser        = "modules/99-user.toml"
+	retirementIndependent = "[integrations.wazuh]\nenabled=true\nip='192.0.2.20'\n"
+	retirementInstall     = retirementIndependent + "install_agent=true\nagent_version='5.0.0'\n"
+	retirementMarker      = "synthetic-retirement-marker"
+)
+
 // Model a private restore using the pinned integration module and its
 // supported cleaned variant. Never run a package manager or a live migration.
-func TestRetiredReportingRestoreStopsWazuhApproval(t *testing.T) {
-	const module = "modules/40-integrations.toml"
-	const user = "modules/99-user.toml"
-	const independent = "[integrations.wazuh]\nenabled=true\nip='192.0.2.20'\n"
-	const marker = "synthetic-retirement-marker"
+func retirementFixture(t *testing.T) (string, func(string, string), string, string) {
+	t.Helper()
 	root := t.TempDir()
 	files := fixtureRoot(t, root)
 	if err := files.Mkdir("modules", 0700); err != nil {
@@ -40,16 +47,23 @@ func TestRetiredReportingRestoreStopsWazuhApproval(t *testing.T) {
 	for path, models := range variants {
 		write(path, models[1]) // Standard list policy.
 	}
-	write(user, independent)
-	old := variants[module][3] // Pinned v4.10.4 default.
+	write(retirementUser, retirementIndependent)
+	old := variants[retirementModule][3] // Pinned v4.10.4 default.
 	const settings = "api_key = ''\nenabled = false\n"
-	restored := strings.Replace(old, settings, "api_key = '"+marker+"'\nenabled = true\n", 1)
+	restored := strings.Replace(old, settings, "api_key = '"+retirementMarker+"'\nenabled = true\n", 1)
 	_, tail, found := strings.Cut(old, settings)
 	clean := "[integrations]\n" + tail
-	if !found || !slices.Contains(variants[module], clean) {
+	if !found || !slices.Contains(variants[retirementModule], clean) {
 		t.Fatal("missing historical integration model or its cleaned variant")
 	}
+	return root, write, restored, clean
+}
 
+func TestRetiredReportingRestoreStopsWazuhApproval(t *testing.T) {
+	const marker = retirementMarker
+	const module = retirementModule
+	root, write, restored, clean := retirementFixture(t)
+	files := fixtureRoot(t, root)
 	ctx := t.Context()
 	reject := func() {
 		t.Helper()
@@ -81,7 +95,7 @@ func TestRetiredReportingRestoreStopsWazuhApproval(t *testing.T) {
 		}
 	}
 
-	write(user, independent+"install_agent=true\nagent_version='5.0.0'\n")
+	write(retirementUser, retirementInstall)
 	policy, err := config.CaptureActivationPolicy(ctx, root)
 	if err != nil {
 		t.Fatal("explicit request refused")
@@ -97,7 +111,7 @@ func TestRetiredReportingRestoreStopsWazuhApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Close() }()
-	f := newFirstInstall(t, "deb")
+	f := newFirstInstallWithPolicy(t, "deb", policy.Review().Digest)
 	f.engine.guard = policy.Revalidate
 	f.preflight = func() error { write(module, restored); return nil }
 	text, err := f.attempt(ctx, f.token)
@@ -109,5 +123,78 @@ func TestRetiredReportingRestoreStopsWazuhApproval(t *testing.T) {
 	write(module, clean)
 	if policy.Revalidate(ctx) == nil {
 		t.Fatal("returning to cleaned bytes revived an earlier approval")
+	}
+}
+
+func TestRetiredReportingRestorePreventsWazuhConfirmation(t *testing.T) {
+	for _, family := range []string{"deb", "rpm"} {
+		for _, when := range []string{"dispatch", "service"} {
+			t.Run(family+"/"+when, func(t *testing.T) {
+				ctx := t.Context()
+				root, write, restored, clean := retirementFixture(t)
+				write(retirementModule, clean)
+				write(retirementUser, retirementInstall)
+				policy, err := config.CaptureActivationPolicy(ctx, root)
+				if err != nil {
+					t.Fatal("clean policy refused")
+				}
+				f := newFirstInstallWithPolicy(t, family, policy.Review().Digest)
+				f.engine.guard = policy.Revalidate
+				want := []string{intentName}
+				if when == "dispatch" {
+					f.apply = func() error {
+						f.host.Version, f.host.ConfigPresent = nativeVersion, true
+						write(retirementModule, restored)
+						return nil
+					}
+				} else {
+					want = append(want, outcomeName)
+					f.engine.service = func(context.Context) string {
+						write(retirementModule, restored)
+						return "active/running"
+					}
+				}
+				output, err := f.attempt(ctx, f.token)
+				if !errors.Is(err, errPending) || strings.Contains(output, " installed.") ||
+					strings.Contains(output, "active/running") || strings.Contains(output+err.Error(), retirementMarker) {
+					t.Fatal("restore did not suppress confirmation or disclosed private values")
+				}
+				f.assertFiles(want...)
+				stage := fixtureRoot(t, f.dir)
+				for _, name := range want {
+					raw, err := stage.ReadFile(name)
+					if err != nil || bytes.Contains(raw, []byte(retirementMarker)) || bytes.Contains(raw, []byte("192.0.2.20")) {
+						t.Fatal("private integration values escaped into recovery evidence")
+					}
+				}
+				if got, err := config.CaptureActivationPolicy(ctx, root); got != nil || err == nil || strings.Contains(err.Error(), retirementMarker) {
+					t.Fatal("fresh capture admitted or exposed restored settings")
+				}
+				write(retirementModule, clean)
+				write(retirementUser, retirementIndependent)
+				restarted, err := config.CaptureActivationPolicy(ctx, root)
+				if err != nil {
+					t.Fatal("clean independent policy refused")
+				}
+				effective, err := restarted.Configuration(ctx)
+				if err != nil || effective.WazuhInstallAgent || !effective.EnableWazuh || effective.WazuhAgentVersion != "" ||
+					effective.FirewallPolicyMode != "lists" || effective.ListChoice != "1" {
+					t.Fatal("clean configuration reload changed independent choices")
+				}
+				// A later explicit request with a different manager still
+				// cannot adopt records bound to the earlier policy.
+				write(retirementUser, strings.Replace(retirementInstall, "192.0.2.20", "192.0.2.21", 1))
+				reviewed, err := config.CaptureActivationPolicy(ctx, root)
+				if err != nil {
+					t.Fatal("new explicit policy refused")
+				}
+				f.engine.guard = reviewed.Revalidate
+				f.scope.Policy = reviewed.Review().Digest
+				if text, err := f.attempt(ctx, ""); !errors.Is(err, errPending) || text != "" || !slices.Equal(f.calls, []string{"check", "apply"}) {
+					t.Fatal("a different policy adopted or replayed recovery evidence")
+				}
+				f.assertFiles(want...)
+			})
+		}
 	}
 }

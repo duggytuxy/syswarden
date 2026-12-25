@@ -255,10 +255,7 @@ func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*Modul
 		if snapshot.user == nil {
 			return nil, nil, errors.New("activation operator policy has no captured user-module source")
 		}
-		candidate.operatorPolicySource = &operatorPolicySourceAttestation{
-			modulesDir: filepath.Join(root, "modules"), identity: snapshot.user,
-			policy: cloneOperatorPolicy(candidate.OperatorPolicy),
-		}
+		candidate.bindOperatorPolicySource(filepath.Join(root, "modules"), snapshot.user)
 	}
 	return &modular, candidate, nil
 }

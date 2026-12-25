@@ -1,0 +1,119 @@
+package v5
+
+import (
+	"testing"
+	"time"
+)
+
+func blockFixture(t *testing.T) (BlockRecords, BlockSelection, time.Time) {
+	t.Helper()
+	ctx := decisionContext(t, "native-ip.json")
+	r := BlockRecords{Event: ctx.Event, Decision: decisionFixture(t, "decision-block.json"),
+		Outcome: actionFixture(t, "action-verified.json"), Control: controlFixture(t, "control-effective.json")}
+	r.Event.PolicyRef = r.Decision.PolicyRef
+	r.Event.ActionRef = Field{Present, r.Outcome.ActionID}
+	r.Event.ControlRef = Field{Present, r.Control.Scope.ControlID}
+	r.Decision.Input.EventSHA256, _ = DecisionEventSHA256(r.Event)
+	r.Outcome.ClockQuality, r.Decision.ClockQuality = "synchronized", "synchronized"
+	r.Outcome.RecordedAt = "2026-01-01T00:00:03Z"
+	r.Control.ActionRef = Field{Present, r.Outcome.OutcomeID}
+	p, err := r.Pins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, BlockSelection{Pins: p, Attempt: actionContext(t), Address: r.Event.Subject.Address.Value,
+		PolicyRef: ctx.PolicyRef, PolicySHA256: ctx.PolicySHA256, ObserverID: r.Control.ObserverID, MaxAge: time.Minute}, controlContext(t).Now
+}
+
+func TestBlockReviewRequiresExactRecords(t *testing.T) {
+	r, s, now := blockFixture(t)
+	if v, err := ReviewBlock(r, s, now); err != nil || v.Current != "effective" || v.Outcome != "verified" || v.Address != s.Address {
+		t.Fatal(v, err)
+	}
+	for _, change := range []func(*BlockRecords){
+		func(x *BlockRecords) { x.Outcome.OutcomeID = "outcome.other" },
+		func(x *BlockRecords) { x.Control.ActionRef.Value = x.Outcome.ActionID },
+		func(x *BlockRecords) { x.Event.ObservationCode.Value = "SIMULATED-BAN" },
+		func(x *BlockRecords) { x.Event.ObservationCode.Value = "SHADOW-ALERT" },
+		func(x *BlockRecords) { x.Event.ActionRef.Value = "other" },
+		func(x *BlockRecords) { x.Event.ControlRef.Value = "other" },
+		func(x *BlockRecords) { x.Event.PolicyRef.Value = "other" },
+		func(x *BlockRecords) { x.Event.Subject.Address.Value = "192.0.2.111" },
+		func(x *BlockRecords) { x.Outcome.AttemptID = "other" },
+		func(x *BlockRecords) { x.Outcome.PlanSHA256 = x.Decision.PolicySHA256.Value },
+		func(x *BlockRecords) { x.Control.Scope.OwnerID = "other" },
+		func(x *BlockRecords) { x.Control.Identity.Epoch = "other" },
+		func(x *BlockRecords) { x.Control.ObserverID = "other" },
+		func(x *BlockRecords) { x.Control.ActionRef.Value = "other" },
+		func(x *BlockRecords) { x.Decision.Verdict.Value = "observe" },
+		func(x *BlockRecords) { x.Decision.Input.EventID = "other" },
+	} {
+		x, p := r, s
+		change(&x)
+		if got, err := ReviewBlock(x, p, now); err == nil || got != (BlockReview{}) {
+			t.Fatal("changed records accepted")
+		}
+		// Even a separately signed coherent event cannot change the approved target.
+		x.Decision.Input.EventSHA256, _ = DecisionEventSHA256(x.Event)
+		var err error
+		p.Pins, err = x.Pins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReviewBlock(x, p, now); err == nil || got != (BlockReview{}) {
+			t.Fatal("changed selection accepted")
+		}
+	}
+}
+
+func TestBlockReviewExpiresAtEarliestBoundary(t *testing.T) {
+	orig, sel, now := blockFixture(t)
+	for _, test := range []struct {
+		name    string
+		seconds int
+		edit    func(*BlockRecords, *BlockSelection)
+	}{
+		{"age", 68, func(*BlockRecords, *BlockSelection) {}},
+		{"statement", 70, func(_ *BlockRecords, s *BlockSelection) { s.MaxAge = 2 * time.Minute }},
+		{"effect", 30, func(r *BlockRecords, _ *BlockSelection) { r.Control.EffectExpiresAt.Value = "2026-01-01T00:00:30Z" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, s := orig, sel
+			test.edit(&r, &s)
+			s.Pins, _ = r.Pins()
+			limit := now.Add(time.Duration(test.seconds-20) * time.Second)
+			v, err := ReviewBlock(r, s, limit.Add(-time.Nanosecond))
+			if err != nil || v.Current != "effective" || !v.EvidenceUntil.Equal(limit) {
+				t.Fatal(v, err)
+			}
+			after, err := ReviewBlock(r, s, limit)
+			if err != nil || after.Outcome != "verified" || after.Current != "unverified" || !after.EvidenceUntil.IsZero() || after.ExpiresAt != "" {
+				t.Fatal(after, err)
+			}
+		})
+	}
+	for _, change := range []func(*BlockRecords){
+		func(r *BlockRecords) { r.Control.ClockQuality = "unknown" },
+		func(r *BlockRecords) { r.Control.ObservedAt.Value = "2026-01-01T00:00:02Z" },
+		func(r *BlockRecords) { r.Outcome.ClockQuality = "unknown" },
+		func(r *BlockRecords) { r.Decision.ClockQuality = "unknown" },
+		func(r *BlockRecords) { r.Control.EffectExpiresAt = Field{State: Missing} },
+		func(r *BlockRecords) {
+			r.Control = controlFixture(t, "control-cached.json")
+			r.Control.ActionRef = Field{Present, r.Outcome.OutcomeID}
+		},
+	} {
+		r, s := orig, sel
+		change(&r)
+		s.Pins, _ = r.Pins()
+		if v, err := ReviewBlock(r, s, now); err != nil || v.Current != "unverified" || v.Outcome != "verified" {
+			t.Fatal(v, err)
+		}
+	}
+	orig.Control = controlFixture(t, "control-absent.json")
+	orig.Control.ActionRef = Field{Present, orig.Outcome.OutcomeID}
+	sel.Pins, _ = orig.Pins()
+	if v, err := ReviewBlock(orig, sel, now); err != nil || v.Current != "absent" || v.ExpiresAt != "" || v.Outcome != "verified" {
+		t.Fatal(v, err)
+	}
+}

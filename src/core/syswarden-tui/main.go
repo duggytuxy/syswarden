@@ -1450,6 +1450,21 @@ func bannedRegistryState(entry BannedIP) string {
 	return "UNKNOWN"
 }
 
+// Only label observations from an explicit ban with a canonical host address.
+// These labels describe the registry snapshot, never a new firewall read.
+func registryObservation(entry BannedIP) string {
+	ip, err := netip.ParseAddr(entry.IP)
+	if entry.Action != "BANNED" || err != nil || ip.Zone() != "" || ip.Is4In6() || ip.String() != entry.IP {
+		return "UNKNOWN"
+	}
+	switch entry.EnforcementState {
+	case "absent", "expired", "deleted", "tombstoned":
+		return strings.ToUpper(entry.EnforcementState)
+	default:
+		return bannedRegistryState(entry)
+	}
+}
+
 func topAttackersKPIEvidenceTitle(waf WAF) string {
 	if kpiEvidenceDegradedOrUnavailable(waf) {
 		return topAttackersTitleDegraded
@@ -2732,7 +2747,7 @@ func refreshUI() {
 	bannedTable.SetCell(0, 0, tview.NewTableCell("IP ADDRESS").SetTextColor(tcell.ColorGray).SetSelectable(false))
 	bannedTable.SetCell(0, 1, tview.NewTableCell("TRIGGERING").SetTextColor(tcell.ColorGray).SetSelectable(false))
 	bannedTable.SetCell(0, 2, tview.NewTableCell("MITRE ATT&CK / TYPE").SetTextColor(tcell.ColorGray).SetSelectable(false))
-	bannedTable.SetCell(0, 3, tview.NewTableCell("STATE").SetTextColor(tcell.ColorGray).SetSelectable(false))
+	bannedTable.SetCell(0, 3, tview.NewTableCell("REPORTED").SetTextColor(tcell.ColorGray).SetSelectable(false))
 	bannedTable.SetCell(0, 4, tview.NewTableCell("REASON (ATTEMPTED ATTACK)").SetTextColor(tcell.ColorGray).SetSelectable(false))
 
 	recentlyUnbannedMu.Lock()
@@ -2821,12 +2836,20 @@ func refreshUI() {
 				bannedTable.SetCell(row, 3, tview.NewTableCell("DETECT").SetTextColor(tcell.ColorYellow))
 				bannedTable.SetCell(row, 4, tview.NewTableCell(tview.Escape(TranslatePayload(b.Jail, payload, b.IP, b.Timestamp))).SetTextColor(tcell.ColorYellow))
 			default:
-				state := bannedRegistryState(b)
+				state := registryObservation(b)
+				color := tcell.ColorGray
+				if state == "BAN" {
+					color = tcell.ColorRed
+				}
+				stamp := b.Timestamp
+				if stamp == "" {
+					stamp = "Time unavailable"
+				}
 				bannedTable.SetCell(row, 0, tview.NewTableCell(tview.Escape(b.IP)).SetTextColor(tcell.ColorWhite))
 				bannedTable.SetCell(row, 1, tview.NewTableCell(tview.Escape(b.Jail)).SetTextColor(cVec))
 				bannedTable.SetCell(row, 2, tview.NewTableCell(tview.Escape(mitre)).SetTextColor(tcell.ColorWhite))
-				bannedTable.SetCell(row, 3, tview.NewTableCell(tview.Escape(state)).SetTextColor(tcell.ColorRed))
-				bannedTable.SetCell(row, 4, tview.NewTableCell(tview.Escape(TranslatePayload(b.Jail, payload, b.IP, b.Timestamp))).SetTextColor(tcell.ColorWhite))
+				bannedTable.SetCell(row, 3, tview.NewTableCell(state).SetTextColor(color))
+				bannedTable.SetCell(row, 4, tview.NewTableCell(tview.Escape(TranslatePayload(b.Jail, payload, b.IP, stamp))).SetTextColor(tcell.ColorWhite))
 			}
 			row++
 		}

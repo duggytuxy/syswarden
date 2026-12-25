@@ -267,3 +267,24 @@ func TestEvidenceMinimumTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceCountdownNeverConfirmsEnforcement(t *testing.T) {
+	f, p := evidenceExample(t)
+	v := evidenceView(t, f, p)
+	for _, step := range []struct {
+		offset int64
+		want   string
+	}{
+		{-2, "2s to deadline"}, {-1, "1s to deadline"}, {0, "Deadline elapsed, check cleanup"},
+	} {
+		screen := v.Render(80, 24, time.Unix(p.EffectUntil+step.offset, 0))
+		for _, phrase := range []string{step.want, "History: verified", "Current enforcement: unverified"} {
+			if !strings.Contains(screen, phrase) {
+				t.Fatal("missing", phrase)
+			}
+		}
+		if step.offset == 0 && strings.Contains(screen, "s to deadline") {
+			t.Fatal("stale countdown")
+		}
+	}
+}

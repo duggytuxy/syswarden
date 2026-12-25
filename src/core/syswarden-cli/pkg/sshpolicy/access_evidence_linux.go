@@ -92,7 +92,7 @@ func recordSSHActivationAccessEvidence(ctx context.Context, journal *sshJournal,
 
 func recordSSHIssuedAccessEvidence(ctx context.Context, journal *sshJournal, approved, parser string,
 	run sshParserRun, parserCheck func() error, observe sshEndpointObserver, pins []sshAccessRoutePins,
-	input sshAccessReceiptInput, clock func() time.Time, authorize func() error, issuance *sshFileImage) (result sshAccessEvidenceResult, err error) {
+	input sshAccessReceiptInput, clock func() time.Time, authorize func() error, issuance *sshAccessIssuanceRead) (result sshAccessEvidenceResult, err error) {
 	_, err = withSSHIssuedAccessReceipt(ctx, journal, approved, parser, run, parserCheck, observe, pins, input, clock, authorize, issuance,
 		func(a *sshActivationAssessment, frozen sshAccessReceiptInput, assessed time.Time, guard func() error) error {
 			history, err := sshActivationDigest(a.owned.records)
@@ -103,7 +103,7 @@ func recordSSHIssuedAccessEvidence(ctx context.Context, journal *sshJournal, app
 				approved, parser, digestBytes(a.intent.data), a.target, history, digestBytes(frozen.Controller),
 				assessed.Unix(), frozen.Request, frozen.Challenge, frozen.Receipt, true, ""}
 			if issuance != nil {
-				record.Issuance = sshImageDigest(*issuance)
+				record.Issuance = sshImageDigest(issuance.image)
 			}
 			wire, err := json.Marshal(record)
 			if err != nil || len(wire) > maxSSHAccessEvidenceBytes {

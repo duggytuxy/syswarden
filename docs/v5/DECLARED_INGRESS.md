@@ -91,6 +91,21 @@ address ban. Keep the underlying firewall verdict and investigate the
 service separately. Synthetic rule and configuration tests do not establish
 installed behavior or release acceptance.
 
+## Keep the reviewed policy intact
+
+For #223, the CLI retains the effective firewall mode alongside a loaded
+operator rule list and its module identity. A switch between declared
+and host policy can change listener discovery even when the rules match.
+Changing that mode or clearing a previously nonempty rule list in memory
+fails the source check used before firewall changes and product removal.
+An installation without operator rules still needs no rule attestation.
+
+Preserve the module and existing protection on refusal. Review the intended
+mode and rules together and load the approved configuration again. The
+[component tests](../../src/core/syswarden-cli/config/declared_policy_test.go)
+cover loaded, captured and recovery snapshots. Recovery inspects the typed
+rules alone and cannot establish the active mode or independent preservation.
+
 ## Review port reservations before activation
 
 Configuration preview and loading reject declared TCP rules that overlap

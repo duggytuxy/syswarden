@@ -209,11 +209,10 @@ func dispatchStageCurrent(dir *os.File, intent *recoveryRecord, raw []byte, reop
 	return active.Close() == nil && valid
 }
 
-// The native lock excludes other package managers. It cannot stop a service
-// alias appearing while the child waits for the parent's authorization.
+// The native lock cannot exclude a late unit alias or restored agent tree.
 func dispatchInputsCurrent(ctx context.Context, probe hostProbe, root string, owner int, dir *os.File, intent *recoveryRecord, raw []byte,
 	reopen func() (*os.File, error)) bool {
-	return probe.checkAgentManager(ctx) == nil && checkAgentUnits(root, owner) == nil &&
+	return probe.checkAgentServices(ctx, root, owner) == nil &&
 		dispatchStageCurrent(dir, intent, raw, reopen)
 }
 

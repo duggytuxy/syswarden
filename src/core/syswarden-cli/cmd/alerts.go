@@ -151,7 +151,7 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 	frame := tview.NewFrame(content).
 		SetBorders(0, 0, 0, 0, 0, 0).
 		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorLightSkyBlue).
-		AddText("Enter View p Pause f Source i IP c All ? Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
+		AddText("Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
 		AddText("h Health g Gaps o Stats s Context  Enforcement unverified.", false, tview.AlignLeft, tcell.ColorSilver)
 
 	frame.SetBorder(true).

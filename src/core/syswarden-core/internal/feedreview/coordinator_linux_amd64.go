@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"net/http"
 
 	v5 "syswarden-core/contracts/v5"
 )
@@ -185,13 +186,15 @@ func HandoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected Or
 
 // InterruptedAttempt is an independently authenticated record of a terminal
 // HTTP response bound to the exact pending reservation. Include every retry
-// field even if the body was lost. A timeout is insufficient evidence.
+// field even if the body was lost. ResponseSource is independently observed,
+// never inferred from the request. A timeout is insufficient evidence.
 type InterruptedAttempt struct {
-	Reservation OriginCheckpoint
-	FinishedAt  int64
-	Status      int
-	Date        string
-	RetryAfter  []string
+	Reservation    OriginCheckpoint
+	ResponseSource FeedSource
+	FinishedAt     int64
+	Status         int
+	Date           string
+	RetryAfter     []string
 }
 
 // RecoverInterruptedAcquisition requires an externally fenced former
@@ -203,6 +206,12 @@ func RecoverInterruptedAcquisition(ctx context.Context, ledger AcquisitionLedger
 	// AcquireOnce increments a nonzero predecessor to reserve the attempt.
 	if pending.Revision < 2 || pending.Pending != successor.Source || pending.ReservedAt <= 0 ||
 		record.FinishedAt < pending.ReservedAt || record.Status < 200 || record.Status > 599 {
+		return ErrUnavailable
+	}
+	// Only a rate limit can affect another feed in the same scope.
+	// Finish suspends the requested scope when attribution is uncertain.
+	if record.ResponseSource != pending.Pending &&
+		record.Status != http.StatusTooManyRequests && record.Status != http.StatusServiceUnavailable {
 		return ErrUnavailable
 	}
 	if len(record.RetryAfter) == 1 {
@@ -247,7 +256,7 @@ func handoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected Or
 			return ErrUnavailable
 		}
 		recovered, _ := plan.Finish(record.FinishedAt, FetchResponse{
-			Source: source, Failed: true, Status: record.Status, Date: record.Date, RetryAfter: record.RetryAfter,
+			Source: record.ResponseSource, Failed: true, Status: record.Status, Date: record.Date, RetryAfter: record.RetryAfter,
 		}, VerifiedFeed{})
 		next.Gate, snapshot = recovered.Gate, recovered.Cache
 		next.clearReservation()

@@ -19,7 +19,7 @@ func interruptTransfer(t *testing.T, l *testLedger, owner PublisherLease) (*test
 	var record InterruptedAttempt
 	outcome, err := AcquireOnce(t.Context(), l, owner, fixedClock, func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
 		record = InterruptedAttempt{
-			Reservation: l.checkpoint, FinishedAt: acquisitionNow,
+			Reservation: l.checkpoint, ResponseSource: s, FinishedAt: acquisitionNow,
 			Status: http.StatusTooManyRequests, RetryAfter: []string{"120"},
 		}
 		return FetchResponse{Source: s, Status: record.Status, RetryAfter: record.RetryAfter}, VerifiedFeed{}
@@ -255,5 +255,60 @@ func TestFeedAcquireRecoveryRejectsAmbiguousAttempts(t *testing.T) {
 				t.Fatal("failed recovery changed the reservation")
 			}
 		})
+	}
+}
+
+func TestFeedAcquireRecoveryChecksResponseSource(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusOK, http.StatusNotModified, http.StatusPreconditionFailed} {
+		for _, cause := range []string{"unknown", "origin", "credentials", "other representation"} {
+			t.Run(http.StatusText(status)+"/"+cause, func(t *testing.T) {
+				l, _, record, next := interruptedAttempt(t)
+				record.Status = status
+				switch cause {
+				case "unknown":
+					record.ResponseSource = FeedSource{}
+				case "origin":
+					record.ResponseSource.Scope.OriginSHA256 = reviewRef("another origin").SHA256
+				case "credentials":
+					record.ResponseSource.Scope.CredentialScopeSHA256 = reviewRef("other credentials").SHA256
+				case "other representation":
+					record.ResponseSource.RepresentationSHA256 = reviewRef("another representation").SHA256
+				}
+				cache := l.caches[next.Source].clone()
+				writes := l.writes
+				err := RecoverInterruptedAcquisition(t.Context(), l, record, next, fixedClock)
+				if !cache.same(l.caches[next.Source]) {
+					t.Fatal("foreign response changed the reserved cache")
+				}
+				if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+					if !errors.Is(err, ErrUnavailable) || l.writes != writes || l.checkpoint != record.Reservation {
+						t.Fatal("unconfirmed response cleared the pending transfer")
+					}
+					return
+				}
+				gate := l.checkpoint.Gate
+				if err != nil || !l.checkpoint.quiescent() || gate.Failures != 1 || gate.Scope != next.Source.Scope {
+					t.Fatal("lost the requested origin during recovery", err)
+				}
+				if cause == "other representation" {
+					if gate.Suspended || gate.RetryAt != acquisitionNow+120 {
+						t.Fatal("confirmed origin lost its shared server deadline")
+					}
+					return
+				}
+				if !gate.Suspended || gate.RetryAt != 0 {
+					t.Fatal("unconfirmed origin supplied a retry deadline")
+				}
+				later := func() int64 { return acquisitionNow + 600 }
+				next.Source.SourceSHA256 = reviewRef("another source").SHA256
+				_, err = AcquireOnce(t.Context(), l, next, later, func(context.Context, FeedSource, Conditions) (FetchResponse, VerifiedFeed) {
+					t.Fatal("unresolved suspension permitted transport")
+					return FetchResponse{}, VerifiedFeed{}
+				})
+				if !errors.Is(err, ErrSuspended) {
+					t.Fatal("successor lost the suspension")
+				}
+			})
+		}
 	}
 }

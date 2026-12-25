@@ -160,6 +160,19 @@ bound by the independent restoration approval. The closed history can contain
 19 entries after the six inverse/reload records, optional forward observation and optional production restoration observation. Controller availability never
 authorizes restoration and is not required to inspect or apply this recovery.
 
+For an unanswered activation with a recorded reload observation, the optional
+[activation exchange review](SSH_HYBRID_REVIEW.md#review-an-activation-before-recording-a-receipt)
+can compare a private controller receipt against the protected target.
+Repeat inspection leaves the original record images and the receipt slot
+intact. Recording through the existing writer adds evidence and changes
+the history used for recovery approval. Obtain a fresh recovery preview
+after recording. Never remove the new evidence to reuse an earlier digest.
+The [migration history test](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_activation_linux_amd64_test.go)
+checks this boundary in a disposable journal. It interrupts the first
+inverse file exchange after the rename, reopens the journal and resumes
+the approved recovery with one simulated reload. Native interruption,
+rollback and repeat upgrades still require independent tests.
+
 ## Separately authorized restored access
 
 The [restoration access commands](SSH_ACCESS_COMMANDS.md#access-after-restoring-the-original-policy)

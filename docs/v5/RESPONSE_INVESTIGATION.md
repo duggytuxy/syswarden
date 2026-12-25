@@ -201,6 +201,21 @@ exercise a later write during the final inspection. Success provides
 private review text and the original deadlines. It creates no receipt,
 renews no approval and cannot establish whether an effect occurred.
 
+### Display an inspected proposal
+
+For a selected peer, use
+[`IncidentReview.ReadPending`](../../src/core/syswarden-core/response/status_linux_amd64.go)
+under the [incident display requirements](RESPONSE_INCIDENT.md#choose-the-evidence-required-for-display).
+Resolve both `IncidentAccess` and `PendingInspection` twice. The signed
+history must end at the protected intent. Both peer assessments must fall
+in the inspection's Unix second. The frame expires no later than the
+original approval deadline.
+
+If a later observation arrives or the inspection changes, stop and
+reconcile the protected head. The [display tests](../../src/core/syswarden-core/response/status_linux_amd64_test.go)
+also exercise an expired proposal. Its authorized history still shows a
+missing observation. It no longer qualifies for an inspected display.
+
 ## Storage and recovery boundary
 
 Use a private local directory with mode `0700`, owned by the effective user

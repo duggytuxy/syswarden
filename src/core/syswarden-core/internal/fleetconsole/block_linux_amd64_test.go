@@ -1,0 +1,137 @@
+package fleetconsole
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	v5 "syswarden-core/contracts/v5"
+)
+
+func blockPageFixture(t *testing.T) (v5.BlockRecords, BlockAccess, time.Time) {
+	t.Helper()
+	read := func(b []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.TrimSpace(b)
+	}
+	e, err := v5.DecodeEvent(read(os.ReadFile("../../contracts/v5/testdata/native-ip.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := v5.DecodePolicyDecision(read(os.ReadFile("../../contracts/v5/testdata/decision-block.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := v5.DecodeActionOutcome(read(os.ReadFile("../../contracts/v5/testdata/action-verified.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := v5.DecodeControlSnapshot(read(os.ReadFile("../../contracts/v5/testdata/control-effective.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ActionRef = v5.Field{State: v5.Present, Value: a.ActionID}
+	e.ControlRef = v5.Field{State: v5.Present, Value: c.Scope.ControlID}
+	e.PolicyRef = d.PolicyRef
+	e.Layer = v5.Field{State: v5.Present, Value: "L7"}
+	c.ActionRef = v5.Field{State: v5.Present, Value: a.OutcomeID}
+	a.RecordedAt = "2026-01-01T00:00:04Z"
+	d.ClockQuality, a.ClockQuality = "synchronized", "synchronized"
+	d.Input.EventSHA256, err = v5.DecisionEventSHA256(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ReasonCode.Value = "request-rate-limit"
+	r := v5.BlockRecords{Event: e, Decision: d, Outcome: a, Control: c}
+	pins, err := r.Pins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, access, _ := alertFixture(t)
+	at := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)
+	s := access.Session
+	s.IssuedAt, s.AuthenticatedAt, s.LastInteraction, s.CheckedAt, s.ExpiresAt = at.Add(-time.Hour), at.Add(-time.Minute), at, at, at.Add(time.Hour)
+	g := BlockGrant{Principal: s.Principal, SessionSHA256: s.SessionSHA256, Role: s.Role, Policy: s.Policy,
+		Enabled: true, ReadBlock: true, ReadAddress: true, ReadReason: true, ReadControl: true,
+		ValidFrom: at, ValidUntil: at.Add(30 * time.Second),
+		Selection: v5.BlockSelection{Pins: pins, Address: e.Subject.Address.Value, PolicyRef: d.PolicyRef.Value, PolicySHA256: d.PolicySHA256.Value,
+			ObserverID: c.ObserverID, MaxAge: time.Minute,
+			Attempt: v5.ActionReadContext{ExpectedIdentity: a.Identity, ExpectedScope: a.Scope, ActionID: a.ActionID, AttemptID: a.AttemptID, PlanRef: a.PlanRef, PlanSHA256: a.PlanSHA256}}}
+	return r, BlockAccess{Session: s, Grant: g}, at
+}
+
+func TestBlockPageRequiresExactDisclosure(t *testing.T) {
+	r, a, at := blockPageFixture(t)
+	read := func() (BlockAccess, time.Time, error) { return a, at, nil }
+	data, err := RenderBlock(r, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range []string{"<dd>Active</dd>", "<dd>verified</dd>", a.Grant.Selection.Address, "request-rate-limit", "00:02:00Z", "00:01:08Z", "Supervisor"} {
+		if !strings.Contains(string(data), term) {
+			t.Fatal("missing", term)
+		}
+	}
+	for _, term := range []string{r.Control.ObserverID, r.Outcome.PlanSHA256, r.Event.EventID.Value, r.Control.Scope.OwnerID, r.Outcome.ActionID, "<script", "<form"} {
+		if strings.Contains(string(data), term) {
+			t.Fatal("unauthorized detail")
+		}
+	}
+	for _, edit := range []func(*BlockAccess){
+		func(x *BlockAccess) { x.Grant.ReadAddress = false }, func(x *BlockAccess) { x.Grant.ReadReason = false },
+		func(x *BlockAccess) { x.Grant.ReadBlock = false }, func(x *BlockAccess) { x.Grant.ReadControl = false },
+		func(x *BlockAccess) { x.Session.Revoked = true }, func(x *BlockAccess) { x.Grant.Role = "admin" },
+		func(x *BlockAccess) { x.Grant.Selection.Pins.Control[0] ^= 1 }, func(x *BlockAccess) { x.Grant.Selection.Address = "192.0.2.11" },
+		func(x *BlockAccess) { x.Session.Policy.Ref = "other" }, func(x *BlockAccess) { x.Session.Principal.SubjectSHA256[0] ^= 1 },
+		func(x *BlockAccess) { x.Session.Role = "approver"; x.Grant.Role = "approver" },
+	} {
+		for _, step := range []int{1, 2} {
+			calls := 0
+			data, err := RenderBlock(r, func() (BlockAccess, time.Time, error) {
+				b := a
+				calls++
+				if calls == step {
+					edit(&b)
+				}
+				return b, at, nil
+			})
+			if err == nil || data != nil {
+				t.Fatal("disclosure survived missing grant", step)
+			}
+		}
+	}
+	a.Grant.Selection.MaxAge = 8 * time.Second
+	now := at
+	data, err = RenderBlock(r, func() (BlockAccess, time.Time, error) { start := now; now = now.Add(time.Second); return a, start, nil })
+	if err == nil || data != nil {
+		t.Fatal("stale live state at delivery")
+	}
+	at = now
+	data, err = RenderBlock(r, read)
+	if err != nil || !bytes.Contains(data, []byte("<dd>Unverified</dd>")) || bytes.Contains(data, []byte("00:02:00Z")) {
+		t.Fatal("stale state not withheld", err)
+	}
+}
+
+func TestBlockPageRequiresPositiveExpiryEvidence(t *testing.T) {
+	for _, spec := range []struct{ state, label string }{
+		{v5.NotApplicable, "<dd>No expiry</dd>"}, {v5.Missing, "<dd>Unverified</dd>"},
+	} {
+		r, a, at := blockPageFixture(t)
+		r.Control.EffectExpiresAt = v5.Field{State: spec.state}
+		pins, err := r.Pins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Grant.Selection.Pins = pins
+		data, err := RenderBlock(r, func() (BlockAccess, time.Time, error) { return a, at, nil })
+		if err != nil || !bytes.Contains(data, []byte(spec.label)) || (spec.state == v5.Missing && bytes.Contains(data, []byte("No expiry"))) {
+			t.Fatal("incorrect expiry status", spec.state, err)
+		}
+	}
+}

@@ -4,6 +4,8 @@ package firewall
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"slices"
 	"sort"
 	"strings"
@@ -39,6 +41,23 @@ type firewalldZoneBinding struct {
 	sources    []string
 }
 
+// Equivalent address spellings must not hide duplicate bindings. Keep the
+// original tokens for exact reinspection and verified source updates.
+func firewalldSourceKey(token string) string {
+	// Source inventory includes administrator bindings outside the product
+	// list grammar. Preserve the IPv6 family of mapped addresses.
+	if address, err := netip.ParseAddr(token); err == nil && address.Zone() == "" {
+		return netip.PrefixFrom(address, address.BitLen()).String()
+	}
+	if prefix, err := netip.ParsePrefix(token); err == nil {
+		return prefix.Masked().String()
+	}
+	if address, err := net.ParseMAC(token); err == nil && len(address) == 6 {
+		return address.String()
+	}
+	return token
+}
+
 // resolveFirewalldPortZone selects a zone only from explicit API interface
 // bindings, or from the unique interface-bound zone when no scope was configured.
 // Other zones are preserved regardless of their names or default annotation.
@@ -64,7 +83,7 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 			fields := strings.Fields(trimmed)
 			switch fields[0] {
 			case "sources:":
-				// Compare firewalld's opaque tokens, including ipset references.
+				// Retain the original tokens, including opaque ipset references.
 				// None are used as command arguments or to choose a zone.
 				sourceZones[currentZone] = append(sourceZones[currentZone], fields[1:]...)
 			case "interfaces:":
@@ -110,10 +129,13 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 		sort.Strings(sources)
 		// A verified source mutation adds or removes one binding. Do not
 		// pin an ambiguous baseline or collapse repeated observations.
-		for i := 1; i < len(sources); i++ {
-			if sources[i-1] == sources[i] {
+		seen := make(map[string]bool, len(sources))
+		for _, token := range sources {
+			key := firewalldSourceKey(token)
+			if seen[key] {
 				return firewalldZoneBinding{}, fmt.Errorf("duplicate source binding in the selected firewalld zone")
 			}
+			seen[key] = true
 		}
 		// A repeated selected source may be moving between zones.
 		// Ignore repetitions confined to unrelated zones.
@@ -122,7 +144,7 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 				continue
 			}
 			for _, token := range bindings {
-				if _, found := slices.BinarySearch(sources, token); found {
+				if seen[firewalldSourceKey(token)] {
 					return firewalldZoneBinding{}, fmt.Errorf("selected firewalld source binding spans multiple active zones")
 				}
 			}

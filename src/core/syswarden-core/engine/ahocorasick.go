@@ -1225,9 +1225,23 @@ func authoritativeRecordHost(logLine string) (netip.Addr, bool) {
 	if leadingEnd < 0 {
 		leadingEnd = len(logLine)
 	}
-	if addr, err := netip.ParseAddr(logLine[:leadingEnd]); err == nil {
+	leading := logLine[:leadingEnd]
+	if addr, err := netip.ParseAddr(leading); err == nil {
 		host, _ := validatedSourceAddr(addr)
 		return host, true
+	}
+	// Compact access records may start with an endpoint. Its port does
+	// not authenticate the host. Even an invalid port cannot transfer
+	// attribution to a service capture later in the record.
+	if bracketed, ok := strings.CutPrefix(leading, "["); ok {
+		if host, suffix, closed := strings.Cut(bracketed, "]"); closed && (suffix == "" || strings.HasPrefix(suffix, ":")) {
+			_, err := netip.ParseAddr(host)
+			return netip.Addr{}, err == nil
+		}
+	} else if host, _, ok := strings.Cut(leading, ":"); ok {
+		if addr, err := netip.ParseAddr(host); err == nil && addr.Is4() {
+			return netip.Addr{}, true
+		}
 	}
 	return netip.Addr{}, false
 }

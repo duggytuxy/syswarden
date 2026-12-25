@@ -152,6 +152,17 @@ produce no pairing entry. Valid service captures, mapped IPv4 addresses
 and unambiguous JSON sources still work. These checks do not authenticate
 the collector, establish proxy trust or demonstrate a firewall action.
 
+A leading IPv4 address with a port or a bracketed IP address reserves
+the source field too. The engine leaves the match unattributed, even if
+the port is empty or invalid. A service capture later in the record cannot
+supply a replacement. A plain IPv6 address still follows the existing
+address rules. Use brackets to distinguish an IPv6 endpoint from an address.
+
+For #242, `TestRecordEndpointReservesSourceAttribution` exercises both
+collector paths with a synthetic notice, including ordinary service
+prefixes. The original observation survives without a pairing entry for
+an unsupported endpoint. The bundled catalog stays unchanged.
+
 ## Benign controls
 
 Run the [ordinary event controls](../../src/core/syswarden-core/engine/benign_catalog_test.go)

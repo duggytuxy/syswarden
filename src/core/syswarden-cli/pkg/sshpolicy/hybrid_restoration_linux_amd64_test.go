@@ -22,12 +22,7 @@ type hybridRestorationFixture struct {
 	hops    []HybridAccessHop
 }
 
-// Use real protected journal and enrollment checks in a disposable tree.
-// Daemon output, transport observations and the signed batch are synthetic.
-func newHybridRestorationFixture(t *testing.T, jumpKEX string, retry bool) *hybridRestorationFixture {
-	t.Helper()
-	target, jump := hybridFixturePeers(t)
-	x, _ := restoredAccessBaseWithPeers(t, false, target, jump)
+func addHybridFixtureOutput(x *sshIssuanceFixture) {
 	run := x.run
 	x.run = func(ctx context.Context, image *parserImage, mode, access string) ([]byte, error) {
 		out, err := run(ctx, image, mode, access)
@@ -36,6 +31,15 @@ func newHybridRestorationFixture(t *testing.T, jumpKEX string, retry bool) *hybr
 		}
 		return out, err
 	}
+}
+
+// Use real protected journal and enrollment checks in a disposable tree.
+// Daemon output, transport observations and the signed batch are synthetic.
+func newHybridRestorationFixture(t *testing.T, jumpKEX string, retry bool) *hybridRestorationFixture {
+	t.Helper()
+	target, jump := hybridFixturePeers(t)
+	x, _ := restoredAccessBaseWithPeers(t, false, target, jump)
+	addHybridFixtureOutput(x.sshIssuanceFixture)
 	observeRestoredAccessFixture(t, x, true)
 	var generation string
 	if retry {
@@ -70,6 +74,13 @@ func newHybridRestorationFixture(t *testing.T, jumpKEX string, retry bool) *hybr
 	if err != nil {
 		t.Fatal(err)
 	}
+	receipt, hops := hybridIssuedFixtureReceipt(t, x.sshIssuanceFixture, request, pins.HybridAccessPins, jumpKEX)
+	pins.ReceiptSHA256 = digestBytes(receipt)
+	return &hybridRestorationFixture{x, pins, receipt, hops}
+}
+
+func hybridIssuedFixtureReceipt(t *testing.T, x *sshIssuanceFixture, request sshAccessRequest, pins HybridAccessPins, jumpKEX string) ([]byte, []HybridAccessHop) {
+	t.Helper()
 	var hops []HybridAccessHop
 	for _, route := range request.Routes {
 		add := func(pin sshAccessPin, jump bool, kex string, config []byte) {
@@ -87,10 +98,9 @@ func newHybridRestorationFixture(t *testing.T, jumpKEX string, retry bool) *hybr
 		}
 		add(route.Target, false, testMLKEM, config)
 	}
-	receipt := signHybridFixtureReceipt(t, request, pins.HybridAccessPins, x.key, x.now,
+	receipt := signHybridFixtureReceipt(t, request, pins, x.key, x.now,
 		hops[0].Authentication, hops[1].Authentication, hops[2].Authentication)
-	pins.ReceiptSHA256 = digestBytes(receipt)
-	return &hybridRestorationFixture{x, pins, receipt, hops}
+	return receipt, hops
 }
 
 func (x *hybridRestorationFixture) review(t *testing.T, mode HybridMode, change func(*sshAccessSession)) ([]HybridHopReview, error) {
