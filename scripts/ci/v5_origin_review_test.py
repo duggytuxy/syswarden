@@ -36,14 +36,21 @@ def copied_inventory(directory):
     return digest(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode())
 
 
-def patch_source(root, commit, prior, version):
+def patch_source(root, commit, prior, version, *, epoch=None):
     write(root / origin.UPDATER, f'var Version = "{version}"\n'.encode())
     readme = root / "README.md"
     write(readme, readme.read_bytes().replace(prior.encode(), version.encode()))
     origin._git(root, "add", "README.md", origin.UPDATER)
     tree = origin._git(root, "write-tree").decode().strip()
-    return origin._git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                       "commit-tree", tree, "-p", commit, "-m", f"Patch: {version}").decode().strip()
+    args = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit-tree", tree, "-p", commit, "-m", f"Patch: {version}")
+    if epoch is None:
+        return origin._git(root, *args).decode().strip()
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", *args], cwd=root, text=True,
+        env=dict(PATH="/usr/bin:/bin", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                 GIT_AUTHOR_DATE=f"@{epoch} +0000", GIT_COMMITTER_DATE=f"@{epoch} +0000"),
+    ).strip()
 
 
 class OriginFixture(DeliveryFixture):
@@ -402,17 +409,18 @@ python3 -B scripts/ci/v5_origin_review.py restore \
             self.restore()
 
 
-class OriginAuditTests(ArchiveFixture, OriginFixture, unittest.TestCase):
+class OriginAuditFixture(ArchiveFixture, OriginFixture):
     """Two linked versions, twelve containers and an intervening renewal."""
 
     release = "v5.00.1"
     previous = RELEASE
     prefix = "Patch"
     installed = "syswarden-base-5.00.0-1.x86_64.rpm"
+    patch_epoch = None
 
     @classmethod
     def make_source(cls, root, key, release, previous, prefix):
-        baseline, trust = DeliveryFixture.make_source(root, key, previous, "v4.10.4", "Upgrade")
+        baseline, trust = super().make_source(root, key, previous, "v4.10.4", "Upgrade")
 
         class Earlier(ArchiveFixture):
             commit = baseline
@@ -421,7 +429,7 @@ class OriginAuditTests(ArchiveFixture, OriginFixture, unittest.TestCase):
 
         Earlier.write_snapshot(trust)
         cls.prior = Earlier
-        return patch_source(root, baseline, previous, release), trust
+        return patch_source(root, baseline, previous, release, epoch=cls.patch_epoch), trust
 
     def setUp(self):
         super().setUp()
@@ -465,6 +473,18 @@ class OriginAuditTests(ArchiveFixture, OriginFixture, unittest.TestCase):
         reviews = [(self.snapshot_before, self.support_before, self.prior_pin)]
         return origin.audit_restore(**(self.options | self.state | dict(retained=reviews) | changes))
 
+    def stage(self, name):
+        staged = self.origin.parent / ("copy of " + name)
+        staged.mkdir(mode=0o700)
+        files = [name, origin.delivery.MANIFEST, origin.delivery.SIGNATURE, origin.delivery.CHECKSUMS, SBOM]
+        if name.endswith(".deb"):
+            files.append(name + ".asc")
+        for item in files:
+            shutil.copyfile(self.version / item, staged / item)
+        return staged
+
+
+class OriginAuditTests(OriginAuditFixture, unittest.TestCase):
     def run_documented(self, procedure, **inputs):
         checkout = Path(__file__).resolve().parents[2]
         guide = (checkout / "docs/v5/PACKAGE_ARCHIVE_RESTORE.md").read_text(encoding="utf-8")
@@ -517,16 +537,6 @@ python3 -B scripts/ci/v5_origin_review.py audit-restore \
         result = self.run_documented(procedure, INSTALLED_SHA256=wrong)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertEqual(result.stderr, "Offline package review failed. No release selected.\n")
-
-    def stage(self, name):
-        staged = self.origin.parent / ("copy of " + name)
-        staged.mkdir(mode=0o700)
-        files = [name, origin.delivery.MANIFEST, origin.delivery.SIGNATURE, origin.delivery.CHECKSUMS, SBOM]
-        if name.endswith(".deb"):
-            files.append(name + ".asc")
-        for item in files:
-            shutil.copyfile(self.version / item, staged / item)
-        return staged
 
     def test_documented_staged_restore_checks_selected_copy_in_all_formats(self):
         procedure = r"""umask 077

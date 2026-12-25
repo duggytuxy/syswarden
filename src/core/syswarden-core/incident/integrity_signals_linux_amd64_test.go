@@ -121,7 +121,32 @@ func TestPublishedIntegrityReviewAfterOverflow(t *testing.T) {
 	t.Run("consecutive history", func(t *testing.T) {
 		f.evidence = IntegrityEvidence{Approval: approved, Files: first.PrivateFiles()}
 		before := f.selectReviewEvent(t, entries[1].Ref, entries[3].Ref)
-		checkIntegrityHistory(t, newProofExample(t, before), pair[0], pair[1])
+		initial := newProofExample(t, before)
+		checkIntegrityHistory(t, initial, pair[0], pair[1])
+		t.Run("scan audit", func(t *testing.T) {
+			in, grant := historySelection(initial, pair[0], pair[1])
+			grant.AllowScanAudit, grant.AllowTimeline, grant.AllowEdges = true, true, true
+			history, err := ReviewIntegrityHistory(in, func() (IntegrityHistoryGrant, error) { return grant, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []integrity.ScanReport{
+				{Sequence: 4, Complete: true, Stale: true},
+				{Sequence: 8, Overflow: true, Invalidated: true, ScanOnly: true},
+				{Sequence: 10, Complete: true, Stale: true},
+				{Sequence: 11, Complete: true}, {Sequence: 12},
+			}
+			if !slices.Equal(history.Scans, want) || len(history.Reviews) != 3 || history.Reviews[2].Content != 1 || history.Reviews[2].Contradicting != 1 {
+				t.Fatal("scan audit lost a terminal result or changed the incident")
+			}
+			// A consecutive subset is eligible for ordinary history but
+			// cannot establish every comparison in the signed window.
+			grant.Pages = grant.Pages[1:]
+			short, err := ReviewIntegrityHistory(in[1:], func() (IntegrityHistoryGrant, error) { return grant, nil })
+			if err != ErrIntegrityRead || short.Reviews != nil || short.Scans != nil || short.gaps != nil {
+				t.Fatal("audit disclosed a partial selection")
+			}
+		})
 
 		// Both changed and original inventories have one missing source.
 		// Sign the changed plan independently to rule out a bad proof.
@@ -241,6 +266,11 @@ func TestIntegrityHistoryTimelineLimits(t *testing.T) {
 	}
 	if !slices.Equal(got.Timeline[0].Signals, mixed) || got.Timeline[0].Omitted != 0 {
 		t.Fatal("another approval was attributed to the selected baseline")
+	}
+	grant.AllowScanAudit = true
+	strict, err := ReviewIntegrityHistory(points, func() (IntegrityHistoryGrant, error) { return grant, nil })
+	if err != ErrIntegrityRead || strict.Scans != nil || strict.Reviews != nil {
+		t.Fatal("multiple approvals released a scan audit")
 	}
 	for i, interval := range got.Timeline {
 		if interval.After != comparisons[i].Cursor.NextSequence-1 || interval.Before != comparisons[i+1].Cursor.NextSequence-1 {

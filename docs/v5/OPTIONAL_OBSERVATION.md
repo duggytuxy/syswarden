@@ -74,6 +74,27 @@ authorized assessments without running the diagnostic on a viewer read.
 A missing assessment contributes to the missing peer count. It cannot
 establish an observed native state or an enabled optional sensor.
 
+## Apply file monitor warnings
+
+After an [authorized scan audit](INTEGRITY_HISTORY_REVIEW.md#audit-every-scan),
+call `history.FileCoverage(assessment)` while the read lease and grants
+remain current. Resolve the assessment independently for the same node,
+epoch and window. The assessment carries no journal identity. Check the
+returned boolean before using either result. An invalid assessment or
+a history without a complete audit releases no coverage.
+
+| Recorded warning | Native source to downgrade if observed |
+| --- | --- |
+| Overflow, invalidation or scan only | Filesystem notifications |
+| Stale or incomplete scan | Reconciliation |
+
+The initial stale warning counts even when the file matched. A later
+match cannot clear an earlier gap. The [projection tests](../../src/core/syswarden-core/observation/file_gaps_linux_amd64_test.go)
+check that unknown, unavailable and degraded sources retain their states.
+Logs, audit and filtering stay independent. The result retains
+`not_requested` or `deferred` without inspecting the host. It cannot
+establish current protection or authorize activation.
+
 ## Stop input before a final drain
 
 For an orderly shutdown of a synthetic stream, stop the producer, deliver

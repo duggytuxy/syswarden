@@ -481,10 +481,9 @@ func applyPolicies(dynamicBanRemovals []nftDynamicBanRemoval, retireUnselectedFe
 		}
 	}
 
-	// Dynamically allow explicitly opened ports
-	var detectedTCPPorts, detectedUDPPorts []string
-	if config.GlobalConfig.FirewallPolicyMode != "lists" {
-		detectedTCPPorts, detectedUDPPorts = GetOpenPorts()
+	detectedTCPPorts, detectedUDPPorts, err := discoverHostPorts(config.GlobalConfig, sshPort, haPort, GetOpenPorts)
+	if err != nil {
+		return err
 	}
 	tcpPorts, err := canonicalPorts("detected TCP ports", detectedTCPPorts)
 	if err != nil {

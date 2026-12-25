@@ -160,10 +160,72 @@ the commands using synthetic packages, an ephemeral updater key and
 simulated native verification results. Native signatures, provenance,
 installation state and network behavior require independent checks.
 
+## Check a staged maintenance patch against paired builds
+
+Use this additional check for a single `Patch` commit whose only parent
+is the installed version's commit. The installed version must immediately
+precede the patch in the restored releases. Use the original procedure for
+other archive comparisons. A fresh selection, a skipped release or a branch
+with follow-up commits cannot satisfy this narrower comparison.
+
+Keep the RPM example's two versions, three checkpoints and private transfer
+above. Set `BUILD_BASE` to the independently reviewed full commit ID for
+`v5.00.0`. Use `SOURCE_COMMIT` and `RELEASE_TAG` for the proposed `v5.00.1`
+patch. Supply four separate [candidate exports](SOURCE_REVIEW.md#compare-a-second-build)
+and obtain each `builds.json` digest independently. Protect command arguments,
+process listings and results on the private runner.
+
+| Profile | First directory and digest | Second directory and digest |
+| --- | --- | --- |
+| PIE for DEB and RPM | `PIE_EXPORT`, `PIE_SHA256` | `PIE_REBUILD`, `PIE_REBUILD_SHA256` |
+| [Static APK](SOURCE_REVIEW.md#compare-the-alpine-outputs) | `APK_EXPORT`, `APK_SHA256` | `APK_REBUILD`, `APK_REBUILD_SHA256` |
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_origin_review.py audit-restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family rpm --installation syswarden-base --installed-release v5.00.0 \
+  --installed-sha256 "${INSTALLED_SHA256:?}" --staged "${STAGED_COPY:?}" \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
+  --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" \
+  --build-base "${BUILD_BASE:?}" \
+  --pie-builds "${PIE_EXPORT:?}" "${PIE_SHA256:?}" "${PIE_REBUILD:?}" "${PIE_REBUILD_SHA256:?}" \
+  --apk-builds "${APK_EXPORT:?}" "${APK_SHA256:?}" "${APK_REBUILD:?}" "${APK_REBUILD_SHA256:?}" || exit 1
+```
+
+Require exit status zero and schema `syswarden-origin-patch-restore-preview/v1`.
+Repeat all checks for the staged copy above. Check `first_patch_sequence`
+and `first_patch_issued_at` against the first discovery record for the patch.
+Here that is sequence 3. All four builds must have completed strictly before
+that record's issue time. A renewal cannot extend this deadline. Confirm
+clock accuracy and builder independence separately.
+
+Under `rebuilds`, check the parent and candidate, source changes, content
+and change digests, the development Go patch, six matching pairs and
+18 executable comparisons across the patch's six packages. Inspect the
+[migration marker counts](REPORTING_RETIREMENT.md) for both profiles.
+On a mismatch, preserve the inputs and investigate the original plans,
+archives and checkpoints before repeating the entire procedure. Do not
+drop a profile or substitute a simpler comparison.
+
+The [component tests](../../scripts/ci/v5_origin_restore_build_test.py)
+use synthetic Go metadata. Historical builds, installed protection,
+rollback compatibility, compiler adoption and protected IVV remain
+separate reviews. Retain the source comparison for change-impact planning.
+
+## Remaining acceptance
+
 | Issue | Rehearsed here | Remaining acceptance |
 | --- | --- | --- |
+| #221 | Compare one direct patch with the installed archive and retained parent | Verify a supported maintenance transition and LTS terms |
+| #222 | Separate source impact and explicit exclusions from release acceptance | Review the remaining work packages and milestone evidence |
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
-| #236 | Recheck every updater signature, source binding and inspected package export | Protected IVV, native authentication, provenance and public verification |
-| #252 | Screen exported controls and compare them to the actual archived members | Effective protection, configuration and traffic after installed upgrades and restores |
-| #266 | Compare restored versions and the selected private transfer | Approved routing, retention, outages and live origin checks |
-| #267 | Exercise DEB, RPM and APK transfer examples and reject stale bytes | Complete public guidance inventory and native examples after verified publication |
+| #236 | Recheck updater signatures and compare paired builds with all six patch packages | Protected IVV, native authentication, provenance and public verification |
+| #252 | Screen both rebuild profiles and the archived files, including unselected packages | Effective protection, configuration and traffic after installed upgrades and restores |
+| #264 | Check the development Go patch across source, native headers and both build pairs | Authenticate toolchains and evaluate compatibility, performance and rollback |
+| #266 | Keep the first patch deadline through renewal and check the selected transfer | Approved routing, retention, outages and live origin checks |
+| #267 | Exercise the documented staged patch command and verify private input handling | Complete public guidance inventory and native examples after verified publication |

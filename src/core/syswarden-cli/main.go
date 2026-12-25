@@ -19,6 +19,10 @@ func main() {
 		}
 		return
 	}
+	if err := prepareScheduledPath(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	cmd.Execute()
 }
 
@@ -57,4 +61,14 @@ func runNativeHelper(arguments []string) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+// Apply a fixed system search path before either scheduled command resolves
+// external tools. Internal descriptor helpers have already been dispatched.
+func prepareScheduledPath(args []string) error {
+	if (len(args) == 1 && args[0] == "update-feeds") ||
+		(len(args) == 2 && args[0] == "reload" && args[1] == "--no-restart") {
+		return os.Setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	return nil
 }

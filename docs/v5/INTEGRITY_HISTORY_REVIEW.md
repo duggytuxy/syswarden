@@ -105,6 +105,37 @@ still compare two nonconsecutive selections with the same required source
 set. It provides only the two reviews and their common deadline. A pair
 grant alone cannot authorize interval details.
 
+## Audit every scan
+
+To check which warnings accompanied each result, request `AllowScanAudit`
+along with `AllowHistory`, `AllowEdges` and `AllowTimeline`. This extra
+permission covers all groups, including the outer intervals and warnings
+outside the ordered prefix. Supply proofs for **every** comparison in a
+[dedicated window](INTEGRITY_RECONCILIATION.md#review-a-complete-scan-window).
+The history still requires two to four comparisons. A second approval,
+an omitted comparison, an incomplete group or a changed grant withholds
+the entire result. The reader reuses the authenticated journal bytes and
+checks the joint grant again after replay. A successful ordinary history
+without this permission leaves `Scans` absent.
+
+In the restart fixture, read `Scans` in terminal sequence order.
+
+| Sequence | Result | Warnings in this group |
+| --- | --- | --- |
+| 4 | Match | Stale |
+| 8 | Incomplete | Overflow, invalidated, scan only |
+| 10 | Match | Stale |
+| 11 | Content drift | None recorded |
+| 12 | Incomplete | None recorded |
+
+Join a completed scan to `Reviews` by sequence for the file verdict and
+incident explanation. The cancellation at 12 leaves the last comparison
+at 11 and a gap after it. The [authorization tests](../../src/core/syswarden-core/incident/integrity_scan_linux_amd64_test.go)
+also exercise a missing file across a restart and final revocation. Keep
+the reports under the same deadline. No scan details enter the display
+frame, proof or export. Use [`FileCoverage`](OPTIONAL_OBSERVATION.md#apply-file-monitor-warnings)
+to retain the warnings in a private native source assessment.
+
 ## Protect the original evidence
 
 Take private read custody of each supplied journal directory before the
@@ -144,6 +175,9 @@ Run from the repository root with the project Go toolchain.
 GOMAXPROCS=2 go test -p=1 -count=1 -race \
   -run '^Test(IntegrityHistoryTimelineLimits|PublishedIntegrityReviewAfterOverflow|PublishedIntegrityReviewRequiresBoundSignals|IntegrityProofBorrowedInputs|IncidentIntentRejectsTemporarySubstitution|IncidentReviewStopsAtChangedInput|ReviewEvidenceRejectsTemporarySubstitution)$' \
   ./src/core/syswarden-core/incident ./src/core/syswarden-core/response
+GOMAXPROCS=2 go test -p=1 -count=1 \
+  -run '^Test(AuditWindowBindsApprovalAndBoundaries|AuditWindowPreservesEveryScan|IntegrityHistoryScanAudit|FileGapsOnlyLowerObservedCoverage)$' \
+  ./src/core/syswarden-core/integrity ./src/core/syswarden-core/incident ./src/core/syswarden-core/observation
 ```
 
 ## Remaining acceptance

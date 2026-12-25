@@ -32,6 +32,7 @@ type topologyReceipt struct {
 	Generation     uint32 `json:"generation"`
 	Input          string `json:"input"`
 	Ingress        string `json:"ingress"`
+	declared       string // Local audit only.
 	forward        string // Private to the sample. Only the v2 encoder includes this field.
 	// Retain the local clocks through delivery. The original portable
 	// formats contain only the millisecond wall time at acquisition.
@@ -77,6 +78,9 @@ func observeTopology(parent context.Context, read topologyProbe, now func() time
 	}
 	r.Generation, r.Input, r.Ingress = sample.Generation, sample.Input, sample.Ingress
 	r.completed = end
+	if topologyLayer(sample.Declared) && (sample.Declared == sample.Input || sample.Input == "matched" && sample.Declared == "mismatch") {
+		r.declared = sample.Declared
+	}
 	if topologyLayer(sample.Forward) {
 		r.forward = sample.Forward
 	}

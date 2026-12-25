@@ -75,7 +75,9 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 	}
 	effects := []ConfigurationEffect{}
 	add := func(area, detail string) { effects = append(effects, ConfigurationEffect{Area: area, Detail: detail}) }
-	if c.Network.PolicyMode == "host" {
+	if c.Network.PolicyMode == DeclaredPolicyMode {
+		add("Firewall", "Declared host policy skips listener discovery. Review every service rule and the separate SSH, HA and trusted network exceptions before activation. Verify access independently.")
+	} else if c.Network.PolicyMode == "host" {
 		add("Firewall", "Host policy can restrict inbound access and selected traffic. Verify administrator access and independent firewall protection before activation.")
 	} else {
 		add("Firewall", "List policy adds the selected list overlay while preserving independent firewall protection. It is not a complete host access policy.")

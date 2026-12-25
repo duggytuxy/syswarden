@@ -100,6 +100,31 @@ ordinary recording path. A quarantine still needs separate restore approval.
 The [postcondition tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
 exercise substitutions without changing a host.
 
+## Check a quarantine restore destination
+
+Before a [separate restore review](RESPONSE_INVESTIGATION.md#review-a-separate-restore-approval),
+identify the exact destination and its owner independently. Pin that
+selection in `DestinationSHA256` and the approved recovery procedure in
+`ProcedureSHA256`. Resolve the destination again under the operation lease.
+Treat any occupancy, replacement, ownership ambiguity or lookup failure as
+a reason to stop. A matching name alone cannot identify a destination.
+
+Supply a fresh `RestoreInspection` before and after the signed history
+check. Each inspection must match its own current Unix second. Both\nlookups must agree on every other field. Reject clock rollback, stale\nobservations and approval expiry during review.
+
+| Check | Required comparison |
+| --- | --- |
+| Current incident and scope | Resolve the complete plan again, including node epoch, target and control owner. |
+| Quarantined object | Match the immutable identity, owner, modified bytes, original metadata, evidence and independent recovery copy. Equal content cannot identify a replacement. |
+| Current protection | Confirm the quarantined state, preserved access and unchanged unrelated policy against the independently retained baseline. |
+| Destination | Match the approved destination and owner digest and independently verify that the destination remains free. |
+
+Neither network playbook can enter this review. The
+[synthetic inspections](../../src/core/syswarden-core/response/restore_linux_amd64_test.go)
+use supplied measurements. They cannot reserve a destination, verify
+native ownership at the point of effect or restore any bytes. Preserve
+the evidence and recovery copy through any separate recovery process.
+
 ## Review a pending playbook after restart
 
 For a [lost pending receipt](RESPONSE_INVESTIGATION.md#review-after-losing-a-pending-receipt),

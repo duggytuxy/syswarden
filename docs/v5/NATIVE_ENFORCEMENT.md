@@ -89,3 +89,19 @@ They cover disappearance after success, partial loss, recovery on a fresh read,
 generation and namespace changes, command failure, invalid topology, output
 bounds, cancellation, timeout and lock replacement. They do not exercise host
 firewall changes or establish release IVV acceptance.
+
+## Local check for declared access
+
+With [declared service access](DECLARED_INGRESS.md), `syswarden audit`
+also reports `NFT DECLARED (operator-policy)`. The observer checks the
+source on both sides of the read and compares the operator chain, ordered
+rules, dispatch and return against the same inet table sample. It uses
+the existing generation checks and deadline. It does not launch a second
+table inspection or add fields to either portable receipt.
+
+A missing table is reported as `missing`. A changed rule, absent operator
+chain in an otherwise matched input path or inconsistent input structure
+can produce `mismatch`. An untrusted sample yields `unknown`, and an
+expired observation yields `stale`. A match covers only the inspected
+structure. Verify earlier permissions, actual traffic and application
+readiness independently.

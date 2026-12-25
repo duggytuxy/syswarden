@@ -124,8 +124,8 @@ func resolveOptionalModules(v *viper.Viper) error {
 	if v.IsSet("network.policy_mode") {
 		mode = v.GetString("network.policy_mode")
 	}
-	if mode != "host" && mode != "lists" {
-		return fmt.Errorf("network.policy_mode must be host or lists")
+	if mode != "host" && mode != "lists" && mode != DeclaredPolicyMode {
+		return fmt.Errorf("network.policy_mode must be host, declared or lists")
 	}
 	v.Set("network.policy_mode", mode)
 	for _, key := range optionalModuleKeys {
@@ -151,6 +151,8 @@ func validateOptionalModuleDocument(relative string, document map[string]any) er
 	// aliases before merging so they cannot impersonate a typed selection.
 	for key := range document {
 		switch strings.ToLower(key) {
+		case "network.policy_mode":
+			return fmt.Errorf("%s requires canonical network policy TOML keys", relative)
 		case "integrations.wazuh", wazuhEnabledKey, wazuhInstallKey, wazuhVersionKey:
 			return fmt.Errorf("%s requires canonical Wazuh TOML keys", relative)
 		}
@@ -179,8 +181,11 @@ func validateOptionalModuleDocument(relative string, document map[string]any) er
 			}
 		} else if key == "network.policy_mode" {
 			mode, ok := value.(string)
-			if !ok || (mode != "host" && mode != "lists") {
-				return fmt.Errorf("%s network.policy_mode must be host or lists", relative)
+			if mode == DeclaredPolicyMode && relative != operatorPolicyModulePath {
+				return fmt.Errorf("declared policy and rules must share %s", operatorPolicyModulePath)
+			}
+			if !ok || (mode != "host" && mode != "lists" && mode != DeclaredPolicyMode) {
+				return fmt.Errorf("%s network.policy_mode must be host, declared or lists", relative)
 			}
 		} else if key == wazuhVersionKey {
 			version, ok := value.(string)
@@ -215,4 +220,20 @@ func canonicalModuleSelection(relative string, document map[string]any, key stri
 		}
 	}
 	return value, present, nil
+}
+
+// DeclaredPolicyMode disables listener discovery while retaining the host policy.
+const DeclaredPolicyMode = "declared"
+
+// ValidateDeclaredPolicy runs after the operator rules have been type checked.
+func ValidateDeclaredPolicy(mode string, policy OperatorPolicyConfig) error {
+	if mode != DeclaredPolicyMode {
+		return nil
+	}
+	for _, rule := range policy.Rules {
+		if rule.Protocol == OperatorPolicyProtocolTCP || rule.Protocol == OperatorPolicyProtocolUDP {
+			return nil
+		}
+	}
+	return fmt.Errorf("declared policy requires an explicit TCP or UDP operator rule")
 }

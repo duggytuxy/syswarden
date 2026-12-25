@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"time"
 	"unicode/utf8"
+
+	"syswarden-cli/config"
 )
 
 const (
@@ -33,12 +35,35 @@ func ObserveEnforcement(ctx context.Context) (generation uint32, input, ingress 
 type FirewallStructure struct {
 	Generation              uint32
 	Input, Ingress, Forward string
+	Declared                string // Optional local audit only. Excluded from portable receipts.
 }
 
 // ObserveFirewallStructure examines all three chains from one bounded read.
 // A failed lock or generation check invalidates the entire observation.
 func ObserveFirewallStructure(ctx context.Context) (FirewallStructure, error) {
 	return observeFirewallStructureWith(ctx, nftRuntimeLockPath, newEnforcementRunner, readNFTListGeneration)
+}
+
+// ObserveConfiguredFirewallStructure compares declared rules in the same read
+// as the dynamic firewall paths. A changed policy source invalidates the sample.
+func ObserveConfiguredFirewallStructure(ctx context.Context) (FirewallStructure, error) {
+	c := config.GlobalConfig
+	if c == nil || c.FirewallPolicyMode != config.DeclaredPolicyMode {
+		return ObserveFirewallStructure(ctx)
+	}
+	if config.ValidateDeclaredPolicy(c.FirewallPolicyMode, c.OperatorPolicy) != nil || config.ReattestOperatorPolicySource(c) != nil {
+		return FirewallStructure{}, errEnforcementUnavailable
+	}
+	compiled, err := compileOperatorPolicy(c.OperatorPolicy.Rules)
+	if err != nil {
+		return FirewallStructure{}, errEnforcementUnavailable
+	}
+	expected := compiled.verificationPlan()
+	sample, err := observePolicyStructureWith(ctx, nftRuntimeLockPath, newEnforcementRunner, readNFTListGeneration, &expected)
+	if err != nil || config.ReattestOperatorPolicySource(c) != nil || enforcementExpired(ctx) {
+		return FirewallStructure{}, errEnforcementUnavailable
+	}
+	return sample, nil
 }
 
 func newEnforcementRunner(path string) (nftCommandRunner, error) {
@@ -62,6 +87,10 @@ func enforcementExpired(ctx context.Context) bool {
 }
 
 func observeFirewallStructureWith(parent context.Context, lockPath string, factory func(string) (nftCommandRunner, error), witness func(context.Context) (*nftListReadback, error)) (FirewallStructure, error) {
+	return observePolicyStructureWith(parent, lockPath, factory, witness, nil)
+}
+
+func observePolicyStructureWith(parent context.Context, lockPath string, factory func(string) (nftCommandRunner, error), witness func(context.Context) (*nftListReadback, error), expected *operatorPolicyVerification) (FirewallStructure, error) {
 	unavailable := func() (FirewallStructure, error) {
 		return FirewallStructure{Input: enforcementUnknown, Ingress: enforcementUnknown, Forward: enforcementUnknown}, errEnforcementUnavailable
 	}
@@ -112,11 +141,12 @@ func observeFirewallStructureWith(parent context.Context, lockPath string, facto
 		!maps.Equal(input.devices, ingress.devices) {
 		input.forward = "mismatch"
 	}
+	declared := input.declaredStatus(expected)
 	after, err := witness(ctx)
 	if err != nil || after == nil || *after != captured || !lock.valid() || expired() {
 		return unavailable()
 	}
-	return FirewallStructure{Generation: captured.Generation, Input: input.path, Ingress: ingress.path, Forward: input.forward}, nil
+	return FirewallStructure{Generation: captured.Generation, Input: input.path, Ingress: ingress.path, Forward: input.forward, Declared: declared}, nil
 }
 
 func readEnforcement(ctx context.Context, runner nftCommandRunner, args ...string) ([]byte, error) {
@@ -203,6 +233,7 @@ func readEnforcementInventory(ctx context.Context, runner nftCommandRunner) (enf
 
 type enforcementLayer struct {
 	path, forward string
+	inet          []byte
 	devices       map[string]bool
 }
 
@@ -249,9 +280,27 @@ func (inventory enforcementInventory) layer(ctx context.Context, runner nftComma
 		layer.path = "matched"
 	}
 	if target.family == "inet" {
+		layer.inet = raw
 		layer.forward, layer.devices = topology.forwardStatus()
 	} else if matched {
 		layer.devices = enforcementDevices(topology.chains[chain]["dev"])
 	}
 	return layer, nil
+}
+
+func (layer enforcementLayer) declaredStatus(expected *operatorPolicyVerification) string {
+	if expected == nil {
+		return ""
+	}
+	if layer.path != "matched" {
+		return layer.path
+	}
+	document, err := decodeNFTJSON(layer.inet)
+	if err != nil {
+		return enforcementUnknown
+	}
+	if verifyOperatorPolicyNFTState(document, *expected) != nil {
+		return "mismatch"
+	}
+	return "matched"
 }

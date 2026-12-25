@@ -163,6 +163,32 @@ continuity. The [component tests](../../src/core/syswarden-core/integrity/audit_
 replay an interrupted scan, monitor restart, missed notifications and
 package-associated drift under one approved baseline.
 
+## Review a complete scan window
+
+Use [`VerifyAuditWindow`](../../src/core/syswarden-core/integrity/audit_window_linux_amd64.go)
+when the entire authenticated window belongs to one producer. Start at
+the proposal, followed by its approval and one to 32 scan groups. Cap the
+input at 162 frames and 5,184 KiB before reading it. Supply the original
+approval and both protected heads as for a single scan. Authenticate both
+journal boundaries, the signing key and the producer separately.
+
+For each completed comparison in order, supply an `AuditComparison` with
+its independently pinned terminal sequence and retained file rows. A
+supplied package witness must verify. Omitting it leaves attribution
+unknown. An incomplete scan consumes no private rows. The
+[window tests](../../src/core/syswarden-core/integrity/audit_window_linux_amd64_test.go)
+cover a canceled scan followed by a restart, drift with and without
+package evidence, and another cancellation. All six reports survive,
+including the initial match. Each gives the terminal sequence, completion
+state and four warning flags. File details stay private.
+
+If any group fails or the window exceeds the limits, discard the review.
+Do not treat an omitted comparison, a trailing warning without a terminal
+event or extra evidence as an empty interval. An incomplete terminal
+event is a valid report of missing coverage. To compare the reports
+against signed incident proofs, use the
+[private history reader](INTEGRITY_HISTORY_REVIEW.md#audit-every-scan).
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

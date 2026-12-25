@@ -65,12 +65,16 @@ func VerifyBaselineAudit(record BaselineRecord, start, end contracts.JournalCurs
 		return AuditPosition{}, err
 	}
 	entries, err := readAuditGroup(start, end, data, 2)
-	if err != nil || len(entries) != 2 || start.Identity != statement.Identity {
+	if err != nil || len(entries) != 2 {
 		return AuditPosition{}, ErrAudit
 	}
+	return verifyDecisions(record, statement, entries, end)
+}
+
+func verifyDecisions(record BaselineRecord, statement Statement, entries []auditEntry, end contracts.JournalCursor) (AuditPosition, error) {
 	proposal, approval := entries[0], entries[1]
 	from, until, _ := statement.times()
-	if proposal.at.Before(from) || approval.at.Before(proposal.at) || !approval.at.Before(until) ||
+	if proposal.cursor.Identity != statement.Identity || proposal.at.Before(from) || approval.at.Before(proposal.at) || !approval.at.Before(until) ||
 		!proposal.matches("baseline_proposed", fingerprint(record.Document)) ||
 		!approval.matches("baseline_approved", record.Expected.RecordSHA256) {
 		return AuditPosition{}, ErrAudit
@@ -98,6 +102,13 @@ func (a AuditPosition) VerifyScan(record BaselineRecord, files []File, end contr
 	entries, err := readAuditGroup(a.cursor, end, data, 5)
 	if err != nil {
 		return ScanAudit{}, err
+	}
+	return a.checkScan(record, files, end, entries, proof)
+}
+
+func (a AuditPosition) checkScan(record BaselineRecord, files []File, end contracts.JournalCursor, entries []auditEntry, proof *PackageEvidence) (ScanAudit, error) {
+	if len(entries) == 0 || len(entries) > 5 || entries[0].cursor != a.cursor {
+		return ScanAudit{}, ErrAudit
 	}
 	last := entries[len(entries)-1]
 	out := ScanAudit{At: last.at}
@@ -130,10 +141,11 @@ func (a AuditPosition) VerifyScan(record BaselineRecord, files []File, end contr
 			return ScanAudit{}, err
 		}
 	} else {
-		out.Comparison, err = VerifyComparison(record, files, last.cursor, last.payload, proof)
+		comparison, err := VerifyComparison(record, files, last.cursor, last.payload, proof)
 		if err != nil {
 			return ScanAudit{}, err
 		}
+		out.Comparison = comparison
 		out.Complete = true
 	}
 	if last.at.Before(a.notBefore) {

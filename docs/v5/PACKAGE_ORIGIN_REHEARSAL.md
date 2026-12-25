@@ -244,7 +244,9 @@ a fresh review using the independently approved originals. Discard
 partial output. This sequential check cannot establish an atomic snapshot,
 the identity of the installed archive or native compatibility. Use the
 [archive restore procedure](PACKAGE_ARCHIVE_RESTORE.md) to compare a
-retained package digest and a staged copy.
+retained package digest and a staged copy. For a direct correction, use the
+[staged patch comparison](PACKAGE_ARCHIVE_RESTORE.md#check-a-staged-maintenance-patch-against-paired-builds)
+to bind the same transfer to the reviewed builds and the first announcement.
 
 ## Restore a complete history
 
@@ -312,7 +314,8 @@ This procedure cannot advance a checkpoint or authorize a downgrade.
 
 ```bash
 python3 -B -m unittest scripts/ci/v5_origin_channel_test.py \
-  scripts/ci/v5_origin_files_test.py scripts/ci/v5_origin_review_test.py
+  scripts/ci/v5_origin_files_test.py scripts/ci/v5_origin_review_test.py \
+  scripts/ci/v5_origin_restore_build_test.py
 ```
 
 The [integration fixtures](../../scripts/ci/v5_origin_review_test.py)

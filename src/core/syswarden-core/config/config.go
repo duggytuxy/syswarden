@@ -651,12 +651,15 @@ func readSecureRegularFile(root *os.Root, name, display string) ([]byte, error) 
 
 func validateRuntimeConfig(value *runtimeConfig) error {
 	if value != nil && value.Network.PolicyMode == "lists" && (value.Network.WireGuard.Enabled || value.Security.L2.EnableL2 || value.Security.L2.ARPProtect || value.Network.Geo.Enabled || value.Network.ASN.Enabled || len(value.Security.Honeyports) != 0 || len(value.OperatorPolicy.Rules) != 0) {
-		return fmt.Errorf("selected host firewall modules require explicit network.policy_mode = host")
+		return fmt.Errorf("selected host firewall modules require explicit network.policy_mode = host or declared")
 	}
 	if value.SchemaVersion < 0 || value.SchemaVersion > CurrentSchemaVersion {
 		return fmt.Errorf("unsupported schema_version %d", value.SchemaVersion)
 	}
 	if err := validateOperatorPolicy(value.OperatorPolicy); err != nil {
+		return err
+	}
+	if err := ValidateDeclaredPolicy(value.Network.PolicyMode, value.OperatorPolicy); err != nil {
 		return err
 	}
 	if !validAbsolutePath(value.Core.ConfigDir, false) {
