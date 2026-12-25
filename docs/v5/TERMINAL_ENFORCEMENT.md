@@ -116,3 +116,18 @@ cover selection binding, invalid encodings, late or conflicting delivery,
 pause, resize and clock rollback.
 These synthetic checks leave installed collection, production authorization,
 terminal I/O, native traffic checks and release acceptance open.
+
+## Compare declared rules and forwarding
+
+For an authorized v3 observation set both `IncludeDeclared` and
+`IncludeForward` on the selected node grant. The compact line keeps four
+independent results visible even at 80 columns.
+
+```text
+NFT in matched | ingress matched | forward mismatch | rules matched | 4s
+```
+
+Here the declared operator chain matches. Investigate the forwarding
+path separately. Pausing hides the current results. A conflicting retry
+at the same capture time cannot restore them. At expiry all four results
+become stale together. See the [receipt contract](NATIVE_ENFORCEMENT.md).

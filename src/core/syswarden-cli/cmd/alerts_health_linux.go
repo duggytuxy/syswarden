@@ -64,14 +64,18 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	if p.sample.CapturedUnixMS > 0 {
 		check = healthTime(time.UnixMilli(p.sample.CapturedUnixMS), now)
 	}
+	declared := ""
+	if p.showDeclared {
+		declared = "Declared rules: " + p.sample.declaredStatus(p.statusAt(now)) + " | Reachability unverified.\n"
+	}
 	v.health.SetText(fmt.Sprintf("Health | Drawn (UTC) %s | h/Esc Back\n"+
 		"Last accepted receipts (UTC, all filters). No heartbeat.\n"+
 		"KERNEL %s | WAF %s\n"+
 		"NFT check start (UTC) %s | %s limit\n"+
-		"Past changes (UTC when noticed), newest %d per path\n"+
+		"%sPast changes (UTC when noticed), newest %d per path\n"+
 		"%s\n%s\nHistory cannot verify packet delivery or blocking.",
 		healthTime(now, now), healthTime(v.lastKernel, now), healthTime(v.lastWAF, now),
-		check, topologyAge, len(p.localHistory),
+		check, topologyAge, declared, len(p.localHistory),
 		p.localHistory.lines("Local (input/ingress)", p.changes),
 		p.forwardHistory.lines("Forward", p.forwardChanges)))
 }

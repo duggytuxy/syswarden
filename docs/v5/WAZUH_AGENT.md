@@ -40,6 +40,18 @@ keys, real TOML booleans and exactly the quoted version above. A version
 without consent, consent without the version, or a disabled integration with
 an installation request fails validation.
 
+When restoring a private v4 backup, follow the
+[reporting retirement procedure](REPORTING_RETIREMENT.md) before requesting
+package approval. A restored active setting or credential blocks preview
+and approval. Replacing a reviewed integration module during the native
+test invalidates the plan. Even restoring clean bytes afterward requires
+a fresh review. Check that the selected list policy and independent
+agent configuration still match the intended choices. The
+[restore test](../../src/core/syswarden-cli/pkg/wazuhagent/retirement_linux_amd64_test.go)
+for #252 uses a temporary v4.10.4 integration module, its cleaned variant
+and simulated package actions. Installed upgrade, restart, rollback and
+verification of effective protection remain separate checks.
+
 ## Authenticate the artifacts
 
 Use the [vendor inventory](https://documentation.wazuh.com/current/installation-guide/packages-list.html)
@@ -126,6 +138,17 @@ untrusted tool or ambiguous inventory also stops review. Keep existing
 services intact and investigate their ownership. Do not unload an agent to
 pass this check. Containers without a suitable system manager cannot use
 this first-install path.
+
+The [native inventory checks](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64.go)
+repeat the trust and file metadata checks after each package query.
+A changed query tool or main package database invalidates the result.
+Replacing the systemd query tool also blocks the mandatory manager check
+or gives an unknown optional service observation. Reading a file may
+change its access time without invalidating the result. These samples
+cannot establish uninterrupted custody or detect changes confined to a
+separate database journal. The
+[regression tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
+use synthetic inventories for both package families.
 
 The guard excludes its sealed archive and private reply channel from
 external inventory commands. It repeats the manager check under the package

@@ -27,6 +27,8 @@ type TopologyRead struct {
 	// IncludeForward is an independent field grant from the read authority.
 	// The zero value allows only the original local topology projection.
 	IncludeForward bool
+	// IncludeDeclared must accompany IncludeForward for the v3 projection.
+	IncludeDeclared bool
 }
 
 type TopologyInput struct {
@@ -77,6 +79,28 @@ func ProjectForward(c TopologyRead, fleet v5.FleetStateView, inputs []TopologyIn
 	}
 	return ForwardPage{Access: access, Group: fleet.Group(), SelectionSHA256: c.Selection.SHA256,
 		ReadAt: c.Now.UTC(), Rows: rows}, nil
+}
+
+// DeclaredPage omits identities, generations and rule contents. Positions
+// are meaningful only in the independently authenticated selection.
+type DeclaredPage struct {
+	Access, Group, SelectionSHA256 string
+	ReadAt                         time.Time
+	Rows                           []v5.NativeDeclaredView
+}
+
+// ProjectDeclared requires independent forwarding and declaration access.
+// The entire page is withheld on any substituted input or malformed receipt.
+func ProjectDeclared(c TopologyRead, fleet v5.FleetStateView, inputs []TopologyInput) (DeclaredPage, error) {
+	if c.Access == Authorized && (!c.IncludeForward || !c.IncludeDeclared) {
+		return DeclaredPage{}, ErrUnavailable
+	}
+	absent := v5.NativeDeclaredView{NativeForwardView: v5.NativeForwardView{Status: Unknown, Forward: Unknown}, Declared: Unknown}
+	access, rows, err := projectTopologyRows(c, fleet, inputs, v5.DecodeNativeDeclared, absent)
+	if err != nil {
+		return DeclaredPage{Access: access}, err
+	}
+	return DeclaredPage{Access: access, Group: fleet.Group(), SelectionSHA256: c.Selection.SHA256, ReadAt: c.Now.UTC(), Rows: rows}, nil
 }
 
 func projectTopologyRows[Row any, Receipt interface{ Evaluate(time.Time, int64) Row }](

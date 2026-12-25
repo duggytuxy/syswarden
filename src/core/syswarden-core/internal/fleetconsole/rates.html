@@ -295,7 +295,8 @@ tr:hover { background: var(--tint) }
 <small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
 {{with .Inventory}}
 <section class="records assets{{if .Print}} printable{{end}}" aria-labelledby="asset-title">
-<h2 id="asset-title">Operating systems and impact ratings</h2>
+<h2 id="asset-title">Operating systems and impact ratings</h2>{{if and .Page .Print}}
+<p class="hint"><strong>Page export</strong> · Only the approved page is included. Counts describe the authorized selection.</p>{{end}}
 {{with .Page}}
 <p class="hint">Page {{.Query.Page}} of {{.Pages}}{{if .Matched}} · Rows {{.First}} to {{.Last}} of {{.Matched}}{{end}} · {{.Matched}} of {{.Total}} authorized assets match · Sorted by {{.Query.Sort}}, {{if .Query.Descending}}descending{{else}}ascending{{end}}{{if ne .Query.Sort "alias"}} · Unknown values last{{end}}</p>
 {{with .Query}}{{if or .AliasPrefix .OS .Confidentiality .Integrity .Availability}}

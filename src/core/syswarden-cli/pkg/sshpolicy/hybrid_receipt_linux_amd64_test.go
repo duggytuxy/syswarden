@@ -76,11 +76,19 @@ func hybridReceiptFixture(t *testing.T, restored bool, jumpMethod string) (Hybri
 		t.Fatal(err)
 	}
 	pins.ChallengeSHA256 = digestBytes(exchange.Challenge)
+	exchange.Receipt = signHybridFixtureReceipt(t, request, pins, private, now, first, middle, last)
+	pins.ReceiptSHA256 = digestBytes(exchange.Receipt)
+	return pins, exchange, now
+}
+
+func signHybridFixtureReceipt(t *testing.T, request sshAccessRequest, pins HybridAccessPins, private ed25519.PrivateKey,
+	now time.Time, first, middle, last HybridServerAuthentication) []byte {
+	t.Helper()
 	id := func(pin sshAccessPin) sshAccessIdentity {
 		return sshAccessIdentity{pin.Address, pin.User, digestBytes(pin.HostKey), digestBytes(pin.ClientKey)}
 	}
 	batch := sshAccessBatchObservation{RequestSHA256: pins.RequestSHA256, RecoveryRequired: true}
-	for _, route := range routes {
+	for _, route := range request.Routes {
 		binding := sshAccessBinding{request.Transaction, request.Plan, request.Intent, request.Target, pins.RequestSHA256, route.Access}
 		var via *sshAccessIdentity
 		session, intermediate := first.SessionSHA256, ""
@@ -93,12 +101,10 @@ func hybridReceiptFixture(t *testing.T, restored bool, jumpMethod string) (Hybri
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch.Observations = append(batch.Observations, sshAccessObservation{bound, hash(route.Access.ID), session, intermediate, true})
+		batch.Observations = append(batch.Observations, sshAccessObservation{bound, digestBytes([]byte(route.Access.ID)), session, intermediate, true})
 	}
 	payload := hybridFixtureWire(t, sshAccessReceipt{1, sshAccessReceiptDomain, pins.ChallengeSHA256, now.Unix(), now.Unix(), batch})
-	exchange.Receipt = hybridFixtureWire(t, sshAccessSignedReceipt{payload, ed25519.Sign(private, payload)})
-	pins.ReceiptSHA256 = digestBytes(exchange.Receipt)
-	return pins, exchange, now
+	return hybridFixtureWire(t, sshAccessSignedReceipt{payload, ed25519.Sign(private, payload)})
 }
 
 func refuseHybridReceipt(t *testing.T, pins HybridAccessPins, exchange HybridAccessExchange, now time.Time) {
@@ -266,18 +272,23 @@ func TestHybridAccessReceiptUsesExplicitListeners(t *testing.T) {
 	}
 }
 
+// Public pins are enough for target-side issuance. Keep these fixtures
+// independent of listener permissions.
+func hybridFixturePeers(t *testing.T) (*sshProbeFixture, *sshProbeFixture) {
+	t.Helper()
+	peer := func(address string) *sshProbeFixture {
+		identity, _ := sshProbeIdentity(t)
+		return &sshProbeFixture{
+			binding: sshAccessBinding{Access: accessContext{"administrator", "direct", "administrator", "controller.example", "192.0.2.9", address, 22}},
+			peer:    sshAccessPeer{address + ":22", "administrator", sshProbeSigner(t).PublicKey().Marshal(), identity},
+		}
+	}
+	return peer("192.0.2.10"), peer("192.0.2.11")
+}
+
 func TestSSHChallengeIssuanceCannotPredateEnrollment(t *testing.T) {
 	for _, restored := range []bool{false, true} {
-		// Issuing a target challenge requires public pins, never a network
-		// connection. Keep the fixture independent of listener permissions.
-		peer := func(address string) *sshProbeFixture {
-			identity, _ := sshProbeIdentity(t)
-			return &sshProbeFixture{
-				binding: sshAccessBinding{Access: accessContext{"administrator", "direct", "administrator", "controller.example", "192.0.2.9", address, 22}},
-				peer:    sshAccessPeer{address + ":22", "administrator", sshProbeSigner(t).PublicKey().Marshal(), identity},
-			}
-		}
-		target, jump := peer("192.0.2.10"), peer("192.0.2.11")
+		target, jump := hybridFixturePeers(t)
 		var x *sshIssuanceFixture
 		var recovery string
 		var issue func() (sshAccessIssuanceResult, error)

@@ -1,0 +1,130 @@
+package geoip
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestMaxMindCountryLocalSourceReview(t *testing.T) {
+	const data = "synthetic country source"
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		for _, cause := range []string{"private", "read only", "missing", "damaged", "empty", "oversize", "link", "alias",
+			"fifo", "shared", "shared directory", "replacement", "late edit", "late permission", "bad pin",
+			"late directory permission", "closed directory", "late directory timestamp",
+			"wrong generation", "changed preview", "expired before read", "expired after read", "rollback", "freshness"} {
+			t.Run(edition+"/"+cause, func(t *testing.T) {
+				must := func(err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				r := t.TempDir()
+				root, err := os.OpenRoot(r)
+				must(err)
+				defer func() { _ = root.Close() }()
+				dir, err := root.Open(".")
+				must(err)
+				defer func() { _ = dir.Close() }()
+				must(dir.Chmod(0700))
+				name := edition + ".mmdb"
+				g, policy := syntheticMaxMind(t, edition)
+				review := syntheticMaxMindReview(t, g, policy)
+				at := review.ReviewedAt
+				limit := MaxMindRetentionLimit{policy.GenerationSHA256, at + 10}
+				switch cause {
+				case "missing":
+				case "link":
+					must(root.WriteFile("original", []byte(data), 0600))
+					must(root.Symlink("original", name))
+				case "fifo":
+					must(unix.Mkfifoat(int(dir.Fd()), name, 0600))
+				default:
+					must(root.WriteFile(name, []byte(data), 0600))
+				}
+				switch cause {
+				case "read only":
+					must(root.Chmod(name, 0400))
+					must(dir.Chmod(0500))
+					defer func() { must(dir.Chmod(0700)) }()
+				case "damaged":
+					must(root.WriteFile(name, []byte("synthetic country sourcE"), 0600))
+				case "empty":
+					must(root.WriteFile(name, nil, 0600))
+				case "oversize":
+					file, err := root.OpenFile(name, os.O_WRONLY, 0)
+					must(err)
+					must(file.Truncate(maxMindSourceBytes + 1))
+					must(file.Close())
+				case "alias":
+					must(root.Link(name, "alias"))
+				case "shared":
+					must(root.Chmod(name, 0640))
+				case "shared directory":
+					must(dir.Chmod(0750))
+				case "bad pin":
+					limit.GenerationSHA256[0] ^= 1
+				case "wrong generation":
+					review.Generation.DatabaseSHA256[0] ^= 1
+				case "changed preview":
+					review.Preview.Allow.IPv6[0] = ""
+				case "freshness":
+					limit.DeleteBy = g.BuildEpoch + policy.MaxAgeSeconds + 1
+				}
+				samples := 0
+				clock := func() int64 {
+					samples++
+					if samples == 2 && cause == "expired before read" {
+						return limit.DeleteBy
+					}
+					if samples == 3 {
+						switch cause {
+						case "replacement":
+							must(root.WriteFile("next", []byte(data), 0600))
+							must(root.Rename("next", name))
+						case "late edit":
+							must(root.WriteFile(name, []byte("changed"), 0600))
+						case "late permission":
+							must(root.Chmod(name, 0400))
+						case "late directory permission":
+							must(dir.Chmod(0500))
+						case "late directory timestamp":
+							must(unix.Futimes(int(dir.Fd()), []unix.Timeval{{Sec: 1}, {Sec: 2}}))
+						case "closed directory":
+							must(dir.Close())
+							reopened, err := root.Open(".")
+							must(err)
+							t.Cleanup(func() { _ = reopened.Close() })
+						case "expired after read":
+							return limit.DeleteBy
+						case "rollback":
+							return at
+						case "freshness":
+							return g.BuildEpoch + policy.MaxAgeSeconds
+						}
+					}
+					return at + int64(samples-1)
+				}
+				got, err := CheckLocalMaxMindSource(dir, review, limit, clock)
+				if cause == "late directory permission" {
+					must(dir.Chmod(0700))
+				}
+				if cause == "private" || cause == "read only" {
+					want := MaxMindLocalSource{g.DatabaseSHA256, review.Preview.PolicySHA256, int64(len(data)), 8}
+					if err != nil || got != want {
+						t.Fatal("review did not bind the source to both country selections", err)
+					}
+					content, err := root.ReadFile(name)
+					if err != nil || string(content) != data {
+						t.Fatal("source changed during review")
+					}
+				} else if err == nil || got != (MaxMindLocalSource{}) || strings.Contains(err.Error(), name) {
+					t.Fatal("unsafe or stale source yielded a result or disclosed its path")
+				}
+			})
+		}
+	}
+}

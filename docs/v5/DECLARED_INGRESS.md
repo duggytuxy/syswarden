@@ -90,3 +90,16 @@ the catch-all tracker. An observed packet source alone cannot authorize an
 address ban. Keep the underlying firewall verdict and investigate the
 service separately. Synthetic rule and configuration tests do not establish
 installed behavior or release acceptance.
+
+## Review port reservations before activation
+
+Configuration preview and loading reject declared TCP rules that overlap
+the configured SSH port, TCP 62026 or 62027, an enabled HA peer port or
+a honeyport in LAN mode. A reserved TCP number does not preclude a UDP
+rule on the same number. Activation repeats the check with the effective
+ports. A successful preview does not reserve a port or open a socket.
+
+For kernel packet records, the parser expects exactly one standalone
+producer marker for catch-all, honeyport or ARP flood. It reads packet
+fields only after that marker. Envelope fields cannot supply a missing
+source. Ambiguous records must not advance the strike tracker.

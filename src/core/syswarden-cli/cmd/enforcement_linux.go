@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"syswarden-cli/config"
 	"syswarden-cli/pkg/firewall"
 
 	"github.com/gdamore/tcell/v2"
@@ -32,8 +33,8 @@ type topologyReceipt struct {
 	Generation     uint32 `json:"generation"`
 	Input          string `json:"input"`
 	Ingress        string `json:"ingress"`
-	declared       string // Local audit only.
-	forward        string // Private to the sample. Only the v2 encoder includes this field.
+	declared       string // Disclosed only in the opt-in v3 receipt.
+	forward        string // Private to the sample. Included in the v2 and v3 receipts.
 	// Retain the local clocks through delivery. The original portable
 	// formats contain only the millisecond wall time at acquisition.
 	began, completed time.Time
@@ -147,6 +148,41 @@ func (r topologyReceipt) writeForwardReceipt(w io.Writer) {
 	}
 }
 
+func (r topologyReceipt) declaredStatus(state string) string {
+	switch state {
+	case "stale", "unknown":
+		return state
+	}
+	if topologyLayer(r.declared) {
+		return r.declared
+	}
+	return "unknown"
+}
+
+// Preserve v1 and v2. The additional record carries only structural states,
+// never port numbers, source addresses, rule identifiers or policy text.
+func (r topologyReceipt) writeDeclaredReceipt(w io.Writer, now time.Time) {
+	if r.CapturedUnixMS == 0 {
+		return
+	}
+	local := r.status(now)
+	state := r.declaredStatus(local)
+	// A missing inet table must account for both paths and the policy.
+	if local == "stale" || local == "unknown" || r.Input == "missing" && state != "missing" {
+		r = unknownTopology(r.began)
+		state = "unknown"
+	}
+	r.Schema, r.Scope = "syswarden.enforcement.v3", "nft-input-ingress-forward-declared"
+	doc := struct {
+		topologyReceipt
+		Forward  string `json:"forward"`
+		Declared string `json:"declared"`
+	}{r, r.forward, state}
+	if data, err := json.Marshal(doc); err == nil {
+		fmt.Fprintf(w, "SYSWARDEN_DECLARED_TOPOLOGY %s\n", data)
+	}
+}
+
 func (r topologyReceipt) line(now time.Time) string {
 	return r.summary(r.status(now))
 }
@@ -173,6 +209,7 @@ func writeTopologyAudit(w io.Writer, r topologyReceipt, now time.Time) {
 // or inserts repeated status messages as events. The bounded queue applies
 // backpressure while a previous draw is busy.
 type topologyPanel struct {
+	showDeclared  bool
 	sample        topologyReceipt
 	started       time.Time
 	text          *tview.TextView
@@ -196,7 +233,7 @@ type topologyPanel struct {
 }
 
 func newTopologyPanel() *topologyPanel {
-	p := &topologyPanel{text: tview.NewTextView().SetWrap(false), forwardText: tview.NewTextView().SetWrap(false)}
+	p := &topologyPanel{showDeclared: config.GlobalConfig != nil && config.GlobalConfig.FirewallPolicyMode == config.DeclaredPolicyMode, text: tview.NewTextView().SetWrap(false), forwardText: tview.NewTextView().SetWrap(false)}
 	p.text.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		if p.width != width {
 			p.width = width

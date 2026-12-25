@@ -182,6 +182,10 @@ durability and refuses expired enrollment or challenges. Even valid freshly
 authenticated restored access leaves `recovery_required=true`; policy consumption
 and terminal recovery acceptance require separate qualification.
 
+Before recording a receipt, the optional [hybrid exchange review](SSH_HYBRID_REVIEW.md#review-restored-access-before-recording-a-receipt)
+can compare the signed observations with the current restoration enrollment,
+issued challenge and effective daemon configuration for each target context.
+It leaves the exchange available for the original recording operation.
 
 ## Accepted recovery continuation and archive custody
 

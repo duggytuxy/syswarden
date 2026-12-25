@@ -77,6 +77,72 @@ func (s *outcomeSender) refuse(t *testing.T, current func() (OutcomeExportGrant,
 	}
 }
 
+func TestCustodiedIncidentStopsAtAnchorReplacement(t *testing.T) {
+	for boundary, stage := range []string{"initial grant", "initial peer", "final grant", "final peer"} {
+		t.Run(stage, func(t *testing.T) {
+			s := senderFixture(t, newOutcomeCase(t, Isolate, Applied, Verified))
+			view := s.view
+			view.Basis = view.Basis.WithCustody(s.source)
+			current := func() (IncidentAccess, error) { return s.access, nil }
+			before, err := view.Read(current)
+			if err != nil || !bytes.Contains(before, []byte("Sources missing 1 / Contradictions 0 / Degraded true")) {
+				t.Fatal("lost the original degraded explanation", err)
+			}
+			calls := 0
+			check := func() {
+				calls++
+				if calls == boundary+1 {
+					replaceWithCopy(t, s.source.AnchorDirectory, "continuity-v1.swa")
+				}
+			}
+			active := false
+			view.Reader, view.Selection.Peer = reviewReader(t, view.Request.Trust.Expected.Identity, func() time.Time {
+				if active {
+					check()
+				}
+				return s.at
+			})
+			active = true
+			raw, err := view.Read(func() (IncidentAccess, error) {
+				check()
+				return current()
+			})
+			if err != ErrProjection || raw != nil || calls != boundary+1 {
+				t.Fatal("replaced anchor reached another lookup or display", calls, err)
+			}
+			// A separately authorized historical read still describes the
+			// same decision, with the original missing source visible.
+			after, err := s.view.Read(current)
+			if err != nil || !bytes.Equal(after, before) {
+				t.Fatal("historical explanation changed", err)
+			}
+		})
+	}
+}
+
+func TestOutcomeExportWithholdsCapsuleOnAnchorReplacement(t *testing.T) {
+	for boundary, stage := range []string{"initial grant", "final grant"} {
+		t.Run(stage, func(t *testing.T) {
+			s := senderFixture(t, newOutcomeCase(t, Block, Applied, Verified, RollbackStarted, RolledBack))
+			calls := 0
+			s.refuse(t, func() (OutcomeExportGrant, time.Time, error) {
+				calls++
+				if calls == boundary+1 {
+					replaceWithCopy(t, s.source.AnchorDirectory, "continuity-v1.swa")
+				}
+				return s.authorize()
+			})
+			if calls != boundary+1 || s.source.CheckHead(s.view.Basis.Trust) != nil {
+				t.Fatal("wrong refusal boundary or altered ledger content", calls)
+			}
+			if report, err := s.verifier.VerifyReceived(s.view.Directory, s.capsule, s.at.Unix()); err != nil ||
+				!report.Authentic || report.Complete || report.RollbackResult != capsule.Redacted {
+				t.Fatal("refusal changed the private redacted capsule", err)
+			}
+		})
+	}
+}
+
 func TestOutcomeExportPreservesIncidentExplanation(t *testing.T) {
 	for _, kind := range []string{Block, Isolate, Quarantine} {
 		t.Run(kind, func(t *testing.T) {

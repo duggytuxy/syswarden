@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"errors"
+	"strconv"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -12,6 +13,8 @@ import (
 
 const (
 	InventoryPageScreen = "inventory-page"
+	InventoryPageCSV    = "inventory-page-csv"
+	InventoryPagePrint  = "inventory-page-print"
 	InventoryScreen     = "inventory-screen"
 	InventoryCSV        = "inventory-csv"
 	InventoryPrint      = "inventory-print"
@@ -61,16 +64,16 @@ func (a InventoryAccess) authorize(data v5.AssetInventory, format string, now ti
 		now.Sub(a.Session.AuthenticatedAt) >= 5*time.Minute) {
 		return "", false
 	}
-	if (format == InventoryPageScreen) != (g.QuerySHA256 != [sha256.Size]byte{}) {
+	if inventoryPageFormat(format) != (g.QuerySHA256 != [sha256.Size]byte{}) {
 		return "", false
 	}
 	switch format {
 	case InventoryScreen, InventoryPageScreen:
-	case InventoryCSV:
+	case InventoryCSV, InventoryPageCSV:
 		if !g.ExportCSV {
 			return "", false
 		}
-	case InventoryPrint:
+	case InventoryPrint, InventoryPagePrint:
 		if !g.ExportPrint {
 			return "", false
 		}
@@ -84,7 +87,7 @@ func (a InventoryAccess) authorize(data v5.AssetInventory, format string, now ti
 // immutable selection. Resolve session and policy independently before and
 // after formatting. Do not retain, publish or serve the bytes on revocation.
 func RenderInventory(data v5.AssetInventory, format string, current func() (InventoryAccess, time.Time, error)) ([]byte, error) {
-	if format == InventoryPageScreen {
+	if inventoryPageFormat(format) {
 		return nil, ErrInventory
 	}
 	return renderAssets(data, format, v5.AssetQuery{}, current)
@@ -94,6 +97,20 @@ func RenderInventory(data v5.AssetInventory, format string, current func() (Inve
 // other rows or turning a browsing decision into an export credential.
 func RenderInventoryPage(data v5.AssetInventory, query v5.AssetQuery, current func() (InventoryAccess, time.Time, error)) ([]byte, error) {
 	return renderAssets(data, InventoryPageScreen, query, current)
+}
+
+func inventoryPageFormat(format string) bool {
+	return format == InventoryPageScreen || format == InventoryPageCSV || format == InventoryPagePrint
+}
+
+// ExportInventoryPage requires a separate, format-specific export grant
+// for the exact query and snapshot. Never upgrade a screen or full export
+// decision, even if this page happens to contain the entire selection.
+func ExportInventoryPage(data v5.AssetInventory, query v5.AssetQuery, format string, current func() (InventoryAccess, time.Time, error)) ([]byte, error) {
+	if format != InventoryPageCSV && format != InventoryPagePrint {
+		return nil, ErrInventory
+	}
+	return renderAssets(data, format, query, current)
 }
 
 func renderAssets(data v5.AssetInventory, format string, query v5.AssetQuery, current func() (InventoryAccess, time.Time, error)) ([]byte, error) {
@@ -109,8 +126,8 @@ func renderAssets(data v5.AssetInventory, format string, query v5.AssetQuery, cu
 	if !ok {
 		return nil, ErrInventory
 	}
-	assets := &assetPanel{Print: format == InventoryPrint}
-	if format == InventoryPageScreen {
+	assets := &assetPanel{Print: format == InventoryPrint || format == InventoryPagePrint}
+	if inventoryPageFormat(format) {
 		page, err := data.Page(query, first.Grant.QuerySHA256)
 		if err != nil {
 			return nil, ErrInventory
@@ -126,7 +143,7 @@ func renderAssets(data v5.AssetInventory, format string, query v5.AssetQuery, cu
 		return nil, ErrInventory
 	}
 	var out bytes.Buffer
-	if format == InventoryCSV {
+	if format == InventoryCSV || format == InventoryPageCSV {
 		err = panel.writeInventory(&out)
 	} else {
 		err = ratesPage.Execute(&out, panel)
@@ -156,23 +173,36 @@ type assetPanel struct {
 func (p panelData) writeInventory(out *bytes.Buffer) error {
 	w := csv.NewWriter(out)
 	w.UseCRLF = true
-	const schema = "syswarden.inventory-csv.v1"
+	schema := "syswarden.inventory-csv.v1"
 	header := []string{"Schema", "Selected group", "Assessed UTC", "Reviewed UTC", "Asset", "Operating system",
 		"Confidentiality", "Integrity", "Availability", "Exposure group", "Classification state", "Hosting", "Hosting state", "Node report", "Last assessed exposure", "Record type"}
+	// Include the scope on each record so a single page cannot be mistaken
+	// for the original inventory. Preserve the existing full CSV format.
+	columns := len(header)
+	var bounds []string
+	if page := p.Inventory.Page; page != nil {
+		schema = "syswarden.inventory-page-csv.v1"
+		header = append(header, "Page", "Pages", "First row", "Last row", "Matched assets", "Authorized assets")
+		bounds = []string{strconv.Itoa(page.Query.Page), strconv.Itoa(page.Pages), strconv.Itoa(page.First), strconv.Itoa(page.Last), strconv.Itoa(page.Matched), strconv.Itoa(page.Total)}
+	}
 	if err := w.Write(header); err != nil {
 		return err
 	}
 	if len(p.Inventory.Rows) == 0 {
-		row := make([]string, len(header))
+		row := make([]string, columns)
 		row[0], row[1], row[2], row[3] = schema, p.Group, p.MeasuredAt, p.ReadAt
 		row[len(row)-1] = "empty_selection"
-		if err := w.Write(row); err != nil {
+		if p.Inventory.Page != nil {
+			row[len(row)-1] = "empty_page"
+		}
+		if err := w.Write(append(row, bounds...)); err != nil {
 			return err
 		}
 	}
 	for _, r := range p.Inventory.Rows {
-		if err := w.Write([]string{schema, p.Group, p.MeasuredAt, p.ReadAt, r.Alias, r.OS, r.Confidentiality,
-			r.Integrity, r.Availability, r.Group, r.Classification, r.Hosting, r.HostingState, r.Report, r.Exposure, "asset"}); err != nil {
+		row := []string{schema, p.Group, p.MeasuredAt, p.ReadAt, r.Alias, r.OS, r.Confidentiality,
+			r.Integrity, r.Availability, r.Group, r.Classification, r.Hosting, r.HostingState, r.Report, r.Exposure, "asset"}
+		if err := w.Write(append(row, bounds...)); err != nil {
 			return err
 		}
 	}

@@ -71,6 +71,14 @@ func (r *Reader) bind(a Authorization) error {
 		(old.Revision != 0 && (t.Expected.AuthorityID != old.Expected.AuthorityID || t.Expected.LineageID != old.Expected.LineageID)) {
 		return ErrAuthority
 	}
+	// When both ends of a registry transition are visible, the successor
+	// must name this exact predecessor even across a collector key change.
+	// The independent authority still verifies any intervening checkpoints.
+	if old.Revision != 0 && checkpoint-r.checkpoint == 1 &&
+		(a.Snapshot.Checkpoint.PreviousSHA256 != old.Expected.Checkpoint.SHA256 ||
+			t.Expected.Checkpoint.Ref == old.Expected.Checkpoint.Ref) {
+		return ErrAuthority
+	}
 	ids := make([]v5.NodeIdentity, len(a.Peers))
 	needed := len(r.seen)
 	for i, p := range a.Peers {

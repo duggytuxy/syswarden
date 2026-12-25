@@ -440,6 +440,59 @@ func TestReplacementAndRegistryRollback(t *testing.T) {
 	denied(t, r)
 }
 
+func TestAdjacentRegistryContinuityAcrossRotation(t *testing.T) {
+	for _, conflict := range []string{"different predecessor", "reused checkpoint ID"} {
+		t.Run(conflict, func(t *testing.T) {
+			f := setup(t, 1)
+			r := f.reader(t)
+			row := read(t, r, 1)[0]
+			prior := f.auth.Trust
+			f.now = f.now.Add(time.Second)
+			f.registry(t, f.auth.Snapshot.Registry.Members())
+			f.auth.Trust.Revision++
+			f.rotate(t)
+			next := f.auth.Snapshot.Checkpoint
+			cp := &f.auth.Snapshot.Checkpoint
+			if conflict == "different predecessor" {
+				cp.PreviousSHA256 = strings.Repeat("b", 64)
+			} else {
+				cp.CheckpointID = prior.Expected.Checkpoint.Ref
+			}
+			// The presented snapshot, local pin and new signature all
+			// agree. Only the reader's prior checkpoint exposes the fork.
+			selectCheckpoint := func() {
+				t.Helper()
+				pin, err := cp.Reference()
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.auth.Trust.Expected.Checkpoint = pin
+				f.report(t, 0, 2, f.now)
+				if _, err := f.auth.validate(f.now); err != nil {
+					t.Fatal("invalid standalone authorization", err)
+				}
+			}
+			selectCheckpoint()
+			r.fetch = func(context.Context, v5.NodeIdentity) (Report, error) {
+				t.Error("acquired data for a conflicting checkpoint")
+				return Report{}, ErrDisconnected
+			}
+			denied(t, r)
+			refuseReview(t, r, row, prior, ErrAuthority)
+			if r.trust != prior || r.cache != nil {
+				t.Fatal("conflicting rotation replaced the prior pin or retained the cache")
+			}
+			*cp = next
+			selectCheckpoint()
+			r.fetch = f.fetch
+			got := read(t, r, 1)[0]
+			if got.Cached() || got.entry.ReportState != v5.Present || r.trust != f.auth.Trust {
+				t.Fatal("the independently approved direct successor did not recover")
+			}
+		})
+	}
+}
+
 func TestConcurrentSelectionAndScopeChange(t *testing.T) {
 	f := setup(t, 2)
 	r := f.reader(t)

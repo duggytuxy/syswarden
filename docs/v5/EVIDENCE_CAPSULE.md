@@ -260,6 +260,13 @@ private evidence, perform the original action or display its history.
    Discard the result if custody or authority changes before delivery.
    The unchanged capsule format does not bind or authenticate a recipient.
 
+Keep the [continuity ledger](JOURNAL_CUSTODY.md#read-the-latest-committed-publication)
+and its directory stable across both grant lookups. Even a byte-identical
+replacement with the same committed head stops the export. Preserve the
+originals, investigate the change under private custody and obtain fresh
+authorization. A separately verified capsule remains historical evidence.
+Its signature alone cannot authorize transfer after a refusal.
+
 The [export tests](../../src/core/syswarden-core/response/outcome_export_linux_amd64_test.go)
 check exact byte equality, incomplete disclosure, recipient changes and
 independent verification. Installed recipient authentication, signing

@@ -283,3 +283,11 @@ Esc returns to the selected row. Press `p` to resume following the newest
 matching receipt. The [fleet timeline](FLEET_RECEIPT_TIMELINE.md) uses the
 same keys in its expanded view. The live feed reads from oldest to newest
 and the historical timeline starts with the newest receipt.
+
+## Inspect the declared operator chain
+
+In declared mode press `h` to open Health. Read the `Declared rules`
+line alongside input, ingress and forwarding. For example, a rule
+mismatch can coexist with a matched input path. An expired sample shows
+`stale`. Refresh the observation before acting. The line is omitted in
+host discovery mode. No result demonstrates application reachability.

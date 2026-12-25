@@ -222,7 +222,13 @@ func (g Cooldown) failure(at int64, r FetchResponse) Cooldown {
 	seed := sha256.Sum256([]byte(g.Scope.OriginSHA256 + g.Scope.CredentialScopeSHA256 + strconv.FormatInt(at, 10)))
 	base := int64(30) << (g.Failures - 1)
 	delay := base + int64(binary.BigEndian.Uint16(seed[:2]))%base
-	if r.Source.Scope == g.Scope && (r.Status == http.StatusTooManyRequests || r.Status == http.StatusServiceUnavailable) {
+	if r.Status == http.StatusTooManyRequests || r.Status == http.StatusServiceUnavailable {
+		// An adapter unable to attribute the rate limit cannot establish
+		// when this origin may retry. Never import another scope's clock.
+		if r.Source.Scope != g.Scope {
+			g.Suspended, g.RetryAt = true, 0
+			return g
+		}
 		server, suspend := retryDelay(r.RetryAfter, r.Date, at)
 		g.Suspended = suspend
 		delay = max(delay, server)

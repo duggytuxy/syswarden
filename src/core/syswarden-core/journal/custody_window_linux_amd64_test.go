@@ -18,6 +18,63 @@ func currentWindowTrust(f recoveryFixture) contracts.JournalExportContext {
 		ExpectedNext: f.next, MaxBytes: testLimits().MaxBytes, MaxFrames: testLimits().MaxFrames}
 }
 
+func TestCustodiedAnchorIdentityAcrossReads(t *testing.T) {
+	if (CustodiedWindow{}).WatchAnchor() != nil {
+		t.Fatal("missing directory produced a continuity check")
+	}
+	for _, change := range []string{"copy", "directory", "link", "missing"} {
+		t.Run(change, func(t *testing.T) {
+			f, b := custodyFixture(t, 2)
+			if _, err := custodyCommit(f, b); err != nil {
+				t.Fatal(err)
+			}
+			source := CustodiedWindow{Custody: b, AnchorDirectory: f.anchor}
+			trust := currentWindowTrust(f)
+			unchanged := source.WatchAnchor()
+			if unchanged == nil || source.CheckHead(trust) != nil || !unchanged() {
+				t.Fatal("a locked read invalidated the continuity check")
+			}
+			root, err := os.OpenRoot(f.anchorPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			data, err := root.ReadFile(anchorName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "directory" {
+				err = root.Mkdir("unrelated", 0700)
+			} else {
+				if err = root.Rename(anchorName, "retained"); err != nil {
+					t.Fatal(err)
+				}
+				switch change {
+				case "copy":
+					err = root.WriteFile(anchorName, data, 0600)
+				case "link":
+					err = root.Symlink("retained", anchorName)
+				}
+			}
+			if err != nil || unchanged() {
+				t.Fatal("missed a continuity file or directory change", err)
+			}
+			if change == "link" || change == "missing" {
+				if source.WatchAnchor() != nil {
+					t.Fatal("accepted a link or missing ledger")
+				}
+			} else if err := source.CheckHead(trust); err != nil {
+				t.Fatal("fixture changed the committed head", err)
+			}
+			if change != "directory" {
+				if saved, err := root.ReadFile("retained"); err != nil || !bytes.Equal(saved, data) {
+					t.Fatal("original ledger changed", err)
+				}
+			}
+		})
+	}
+}
+
 func refuseCurrentWindow(t *testing.T, w CustodiedWindow, f recoveryFixture, trust contracts.JournalExportContext, want error) {
 	t.Helper()
 	got, digest, err := w.ReadBoundWindow(f.journal, testName, trust)

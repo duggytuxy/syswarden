@@ -97,7 +97,7 @@ also reports `NFT DECLARED (operator-policy)`. The observer checks the
 source on both sides of the read and compares the operator chain, ordered
 rules, dispatch and return against the same inet table sample. It uses
 the existing generation checks and deadline. It does not launch a second
-table inspection or add fields to either portable receipt.
+table inspection or add fields to the v1 or v2 portable receipts.
 
 A missing table is reported as `missing`. A changed rule, absent operator
 chain in an otherwise matched input path or inconsistent input structure
@@ -105,3 +105,25 @@ can produce `mismatch`. An untrusted sample yields `unknown`, and an
 expired observation yields `stale`. A match covers only the inspected
 structure. Verify earlier permissions, actual traffic and application
 readiness independently.
+
+## Deliver a declared policy observation
+
+In declared mode, look for the additional `SYSWARDEN_DECLARED_TOPOLOGY`
+line. Pass its exact JSON payload to `DecodeNativeDeclared`. The
+[shared example](../../testdata/contracts/v5-enforcement-declared.json)
+uses schema `syswarden.enforcement.v3` and scope
+`nft-input-ingress-forward-declared`. Existing readers can continue
+selecting the original v1 or v2 line. Never relabel a payload or infer
+the declared result from either earlier schema.
+
+The payload associates input, ingress, forwarding and the operator chain
+with one generation and capture time. If the inet table is absent, input,
+forwarding and declared rules must all be missing. If input is inconsistent,
+a declared match is invalid. The operator chain can differ even when
+input matches. Generation zero requires four unknown results.
+
+Use the earlier of capture and the trusted acquisition bound for the
+30-second window. Check freshness again before display or disclosure.
+A missing permission or contradictory payload must not lead to an
+automatic retry under a broader scope. The receipt contains no rule
+text or port list and authorizes no change.

@@ -1,9 +1,10 @@
 # Hybrid SSH key exchange review
 
 Issue #454 remains open. This Linux AMD64 development component compares
-caller-supplied observations in memory. The controller review can also read
-algorithm metadata from an existing authenticated client. The reviewer
-does not open connections, modify SSH policy or enroll keys.
+caller-supplied observations. The controller review can also read algorithm
+metadata from an existing authenticated client. A separate restoration check
+reads the protected target state. The reviewer opens no SSH connections,
+modifies no SSH policy and enrolls no keys.
 No command, package hook or TOML setting invokes it. The mode names below
 belong to the Go API. Configuration names and schema version await review.
 
@@ -180,6 +181,49 @@ and modeled daemon output. Reproduce the component checks from the checkout.
 ```sh
 GOMAXPROCS=1 go test -p=1 -count=1 ./src/core/syswarden-cli/pkg/sshpolicy -run '^Test(Hybrid|SSHChallengeIssuanceCannotPredateEnrollment)'
 ```
+
+## Review restored access before recording a receipt
+
+Use [`AssessSystemdHybridRestoredAccess`](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_restoration_linux_amd64.go)
+on the target as root when a [restoration exchange](SSH_RUNTIME_RECOVERY.md#separately-authorized-restored-access)
+has a recorded reload observation and an unanswered challenge. This optional
+Go API covers the initial observed exchange (v2) and a separately approved
+retry (v3). A legacy v1 exchange lacks the required observation. Disabled
+mode returns immediately without opening target resources.
+
+1. Keep the independent recovery route available. Before testing a hardened
+   Debian 13 baseline, retain the approved inventory, a protected backup
+   and a verified recovery procedure. Preserve the exact effective daemon
+   output for each declared access context, including forwarding settings.
+2. Supply `HybridRestoredAccessPins` with the restoration pins above and
+   the original writer's `IssuanceSHA256` and `IssuanceImageSHA256`. For
+   a retry also supply its approved `GenerationSHA256`. Do not infer
+   approval from the journal. Keep the receipt and hop observations private.
+3. Pass the original signed receipt and ordered hops before expiration.
+   The reviewer reopens the protected enrollment and locked journal. It
+   compares the request, challenge, restoration history, process and
+   listeners. Each target dump must match the installed parser's live
+   output byte for byte for that context. A different forwarding setting
+   invalidates the entire comparison even when the exchange agrees.
+   Independently verify the jump daemon and the origin of all observations.
+4. On `ErrHybridKEXPolicy`, inspect every hop for a fallback. Preserve the
+   requested policy and existing credentials. Other failures suppress all
+   results. If an enrollment was replaced, even with identical bytes, or
+   the deadline passed, preserve the old records. Use the
+   [reviewed recovery procedure](SSH_QUALIFIED_ACTIVATION.md#restoration-uncertainty-and-retained-backups)
+   to assess whether a new exchange is appropriate. Never delete the
+   original issuance to retry.
+
+A successful review leaves the receipt slot empty. Recording, checking
+policy consumption and accepting restoration remain separate operations.
+An already recorded receipt cannot be reviewed through this path.
+
+The [restoration tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_restoration_linux_amd64_test.go)
+use a disposable filesystem, synthetic signed receipts and modeled parser,
+listener and transport observations. They provide component evidence for
+#235, #265, #337 and #454. Native migration and rollback, the hardened
+baseline, separate unprivileged identities and real client negotiations
+still require independent verification.
 
 ## Guidance and remaining controls
 

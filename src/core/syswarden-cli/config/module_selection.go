@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -236,4 +237,20 @@ func ValidateDeclaredPolicy(mode string, policy OperatorPolicyConfig) error {
 		}
 	}
 	return fmt.Errorf("declared policy requires an explicit TCP or UDP operator rule")
+}
+
+// ValidateDeclaredServicePorts checks configured reservations during review
+// and effective ports at activation. A TCP reservation never consumes UDP.
+func ValidateDeclaredServicePorts(policy OperatorPolicyConfig, ssh, ha string, honey []string) error {
+	reserved := map[string]bool{"62026": true, "62027": true}
+	reserved[ssh], reserved[ha] = true, true
+	for _, port := range honey {
+		reserved[port] = true
+	}
+	for _, rule := range policy.Rules {
+		if rule.Protocol == OperatorPolicyProtocolTCP && reserved[strconv.Itoa(int(rule.DestinationPort))] {
+			return fmt.Errorf("declared TCP rule conflicts with a reserved service or honeyport")
+		}
+	}
+	return nil
 }

@@ -66,6 +66,15 @@ automatic attempts without shortening the server delay. A suspension has
 no automatic reset. Reject planning before the last check and suspend on
 clock rollback during an attempt.
 
+If the transport returns a 429 or 503 without the requested origin and
+credential scope, the coordinator suspends the requested scope with no
+automatic deadline. It cannot safely assign the supplied delay to that
+scope or justify an earlier retry. Reconcile the response and scope
+independently. A different feed in the same confirmed scope still shares
+the delay. The [handoff tests](../../src/core/syswarden-core/internal/feedreview/coordinator_linux_amd64_test.go)
+count calls to an injected transport and check that changing publisher
+or feed leaves an unresolved suspension in force.
+
 ## Reserve one origin before transport
 
 Use an independently issued publisher lease for one exact source. A valid

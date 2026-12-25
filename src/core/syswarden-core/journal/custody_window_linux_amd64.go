@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 
+	"golang.org/x/sys/unix"
 	contracts "syswarden-core/contracts/v5"
 )
 
@@ -17,6 +18,42 @@ import (
 type CustodiedWindow struct {
 	Custody         RestartCustody `json:"-"`
 	AnchorDirectory *os.File       `json:"-"`
+}
+
+// WatchAnchor samples the private continuity directory and its named ledger
+// across separate locked reads. A matching head alone cannot distinguish
+// an identical replacement. Nil means the initial observation failed.
+// Always use ReadBoundWindow for content and CheckHead for current authority.
+func (w CustodiedWindow) WatchAnchor() func() bool {
+	directory := w.AnchorDirectory
+	if directory == nil {
+		return nil
+	}
+	type stamp struct{ directory, ledger unix.Stat_t }
+	observe := func() (stamp, bool) {
+		conn, err := directory.SyscallConn()
+		if err != nil {
+			return stamp{}, false
+		}
+		var s stamp
+		ok := false
+		err = conn.Control(func(fd uintptr) {
+			var after unix.Stat_t
+			ok = unix.Fstat(int(fd), &s.directory) == nil && privateDirectory(s.directory) &&
+				unix.Fstatat(int(fd), anchorName, &s.ledger, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+				privateFile(s.ledger) && s.ledger.Size > 0 && s.ledger.Size <= maxAnchorFile &&
+				unix.Fstat(int(fd), &after) == nil && sameStamp(s.directory, after)
+		})
+		return s, ok && err == nil
+	}
+	before, ok := observe()
+	if !ok {
+		return nil
+	}
+	return func() bool {
+		after, ok := observe()
+		return ok && sameStamp(before.directory, after.directory) && sameStamp(before.ledger, after.ledger)
+	}
 }
 
 // ReadBoundWindow reads only the most recently committed publication. A
