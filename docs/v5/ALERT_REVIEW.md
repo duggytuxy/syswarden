@@ -182,3 +182,17 @@ The match requires the same source and exact WAF service or kernel
 context. For example, TCP and UDP receipts for the same port stay
 separate. Missing or ambiguous context disables these jumps. Use
 `[` and `]` to compare all visible receipts for the IP again.
+
+## Find reports of a ban without changing the feed
+
+From a detail or its address history, press `<` for the previous WAF
+ban report for the same IP or `>` for the next. In history, **Ban report**
+shows the selected report's position among those visible for the address.
+The surrounding observations stay in receipt order. The keys stop at
+the first and last matching report. Active filters still apply.
+
+Only explicit `BANNED` receipts qualify. Simulations, shadow alerts,
+ambiguous records, kernel observations and pending arrivals cannot
+supply a target. A reported ban does not establish current enforcement.
+Up to three nearby receipts appear when long kernel contexts require
+extra space. Press Esc to return to the selected detail.

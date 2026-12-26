@@ -65,12 +65,18 @@ func (r IncidentReview) ReadUnresolvedRollback(source journal.CustodiedWindow, f
 	return r.readInspections(source, files, unresolvedRollback, current)
 }
 
+// ReadUnverifiedApplication reconstructs an application without a signed
+// verification. Keep the point measurements out of the historical display.
+func (r IncidentReview) ReadUnverifiedApplication(source journal.CustodiedWindow, files []*os.File, current func() (IncidentAccess, OutcomePins, error)) ([]byte, error) {
+	return r.readInspections(source, files, unverifiedApplication, current)
+}
+
 func (r IncidentReview) readInspections(source journal.CustodiedWindow, files []*os.File, purpose inspectionPurpose,
 	current func() (IncidentAccess, OutcomePins, error)) ([]byte, error) {
-	if current == nil || purpose == networkExpiry && len(files) != 3 {
+	if current == nil {
 		return nil, ErrProjection
 	}
-	raw, retained := watchInspections(files)
+	raw, retained := watchInspections(files, purpose)
 	if retained == nil {
 		return nil, ErrProjection
 	}

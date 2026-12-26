@@ -41,11 +41,14 @@ type Change struct {
 
 // Observation describes this call only. An idle poll has Scanned=false and
 // Complete=false. Stale reports a gap even if the current scan succeeded.
+// HistoryFull marks the last acknowledged group of a restarted generation.
+// Preserve its result, close the monitor and arrange independent review.
 type Observation struct {
 	Head                                          Head
 	Cursor                                        contracts.JournalCursor
 	Hints                                         Hints
 	ScanOnly, Stale, Scanned, Complete            bool
+	HistoryFull                                   bool
 	Started, Finished, NextScan                   time.Time
 	Changes                                       []Change
 	ObservationSHA256, Manager, TransactionSHA256 string
@@ -100,6 +103,7 @@ type monitorState struct {
 	now           func() time.Time
 	last, due     scanTime
 	retry, failed bool
+	remaining     int // Only a verified restart establishes a generation budget.
 }
 
 // NewMonitor verifies the approved record before installing any watches.
@@ -383,5 +387,15 @@ func (st *monitorState) publish(out Observation, at time.Time, cause error) (Obs
 		return Observation{}, err
 	}
 	out.Cursor = st.cursor
+	// Charge the whole group once, including a terminal fim_incomplete.
+	// Idle calls and failed appends never reach this point.
+	if st.remaining > 0 {
+		st.remaining--
+		if st.remaining == 0 {
+			st.failed = true
+			out.HistoryFull = true
+			out.NextScan = time.Time{}
+		}
+	}
 	return out, cause
 }

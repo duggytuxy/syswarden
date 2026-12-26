@@ -287,6 +287,26 @@ later scan publication must match the end of `History` exactly. Keep
 the parent, enrollment and inputs under exclusive custody across both
 the replay and [rotation](JOURNAL_CUSTODY.md#rotate-after-restart).
 
+Set `MonitorRestart.Resolve` to an independent, bounded lookup of the
+protected head and the operator authority still accepted for its signed
+approval. Reject revoked or unavailable records. The lookup must honor
+cancellation and avoid calling back into the journal. Reading the
+historical record itself cannot establish current authorization.
+
+The monitor verifies the signed replacement against `Current` and the
+resolved authority before and after replay. Both lookups must agree on
+the whole grant, including its time and generation ranges. Hold independent
+authorization through handoff. No registry lookup runs after rotation
+starts. The monitor pins the retained files across both lookups, then
+rotation authenticates the complete interval before creating a writer.
+
+The [restart fixture](../../src/core/syswarden-core/integrity/restart_linux_amd64_test.go)
+changes the grant, revokes authorization, substitutes identical files or
+rewrites bytes without changing their length. Each refusal leaves the
+successor name unused. The fixture uses an in-memory registry. Installed
+key custody, revocation distribution and protected head recovery still
+require tests.
+
 For each restart since the replacement, add its signed publication to
 `Successors` in order. Supply the unchanged replacement approval and the
 private comparisons for that publication. Keep the operator, journal

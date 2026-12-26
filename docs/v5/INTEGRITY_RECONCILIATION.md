@@ -255,10 +255,19 @@ coverage by generation, use the latest committed end anchor for the
 second assessment.
 
 Budget 32 groups across the replacement and its successors, including
-failed scans. The reader accepts the last group at that limit. The
-restart path then refuses a new writer. The scheduler must track the
-remaining allowance while a writer is live. Stop before exceeding it
-and preserve the complete history for separate review.
+failed scans. A restarted monitor subtracts every previously verified
+group and charges each newly acknowledged group once. An idle poll
+uses no allowance. The last group sets `HistoryFull` and clears
+`NextScan`, even when the comparison ended in `fim_incomplete`.
+Check that flag alongside any scan error. Save the final observation,
+close the monitor and preserve the signed publication for review.
+All copies stop polling and the next restart refuses a new writer.
+
+The [limit test](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
+replays the final drift or interruption after two restarts and checks
+that another call records no extra frame. Standalone monitors still
+require the scheduler to track the review budget. Frame and byte limits
+can interrupt a group earlier on any writer.
 
 The [repeated restart fixture](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
 reopens private custody after each commit. It verifies two observations

@@ -156,3 +156,56 @@ func TestBlockReportCollectionWithinCurrentSecond(t *testing.T) {
 		t.Fatal("current subsecond collection refused", err)
 	}
 }
+
+func TestBlockExpiryRequiresElapsedAttemptDeadline(t *testing.T) {
+	r, selection, now := blockFixture(t)
+	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-investigation.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f Investigation
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	f.Rows[0].History, r.Outcome.State = "expired", "expired"
+	collected, until := now.Add(-8*time.Second), now.Add(50*time.Second)
+	deadline := now.Add(-15 * time.Second)
+	for _, test := range []struct {
+		name            string
+		effect          int64
+		offset          time.Duration
+		lookup, deliver bool
+	}{
+		{"missing deadline", 0, 0, false, false},
+		{"later deadline", f.At + 1, 0, false, false},
+		{"early outcome", deadline.Unix(), -time.Nanosecond, true, false},
+		{"exact deadline", deadline.Unix(), 0, true, true},
+		{"later outcome", deadline.Unix(), time.Nanosecond, true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f.Rows[0].EffectUntil = test.effect
+			frame, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Outcome.RecordedAt = deadline.Add(test.offset).UTC().Format(time.RFC3339Nano)
+			selection.Pins, err = r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := BlockDisclosure{Selection: selection, InvestigationSHA256: sha256.Sum256(frame), Scope: f.Scope, Revision: f.Revision,
+				ValidFrom: now, ValidUntil: now.Add(30 * time.Second), ReadAddress: true, ReadReason: true, ReadControl: true}
+			if (g.CheckInvestigation(frame, now, collected, until) == nil) != test.lookup {
+				t.Fatal("wrong pre-lookup decision")
+			}
+			got, err := ProjectBlockDelivery(r, g, frame, now, collected, until)
+			if test.deliver {
+				if err != nil || len(got.Grant) == 0 || !bytes.Contains(got.Page, []byte(`"State":"effective"`)) {
+					t.Fatal("lost the independent measurement after expiry", err)
+				}
+			} else if err != ErrBlockReview || got.Page != nil || got.Grant != nil || got.Until != 0 {
+				t.Fatal("released a premature expiry", err)
+			}
+		})
+	}
+}

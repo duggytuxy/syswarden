@@ -129,15 +129,21 @@ installed access control or resistance to changes between observations.
 The four mandatory active writer probes also exercise
 [three retained publications](../../src/core/syswarden-core/journal/adjacent_unprivileged_linux_amd64_test.go)
 during the final custody lookup. The same children attempt truncation
-and rename over each segment and checkpoint. They also try to read and
-unlink the latest segment and checkpoint. All 16 operations must first
-succeed on disposable files. Require a visible protected directory, no
+and rename over each segment and checkpoint. They also try to create hard
+links to each file in their own directory and to read and unlink the
+latest segment and checkpoint. All 22 operations must first succeed
+on disposable files. Require a visible protected directory, no
 inherited descriptor into it, a permission denial for each operation,
 both local locks, unchanged inventories and authenticated readback of
 all three publications.
 
 These checks preserve the 152 named cases and use synthetic custody.
-The ordinary owner tests check the positive controls and lock timing.
+For each hard link, the positive control verifies that both names refer
+to the same file. At custody closure the fixture owner also creates a
+second name for each protected file in turn. The read must withhold every
+window and preserve the linked bytes. After the owner removes only the
+test link, a fresh read must authenticate all three publications.
+Owner checks alone provide no evidence of a separate user's denial.
 [Separate owner tests](../../src/core/syswarden-core/journal/retained_linux_amd64_test.go)
 change earlier bytes during the same lookup and require the entire
 history to be withheld. A distinct identity still requires the dedicated

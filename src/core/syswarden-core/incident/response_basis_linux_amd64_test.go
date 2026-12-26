@@ -157,6 +157,52 @@ func TestResponseWindowUsesCollectionTimes(t *testing.T) {
 	}
 }
 
+func TestResponseWindowOrdersReceiptsBeforeEvaluations(t *testing.T) {
+	b := responseBasisFixture(t)
+	issued := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)
+	received := issued.Add(-14 * time.Second)
+	other, err := v5.DecodePolicyDecision(b.Records[1].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+		other.EvaluatedAt = received.Add(delta).Format(time.RFC3339Nano)
+		b.Records[1], b.Evaluations[1].Decision = evaluationRecord(t, other)
+		for range 2 {
+			want, digest, err := b.Replay()
+			if err != nil || !want.Degraded || !want.Bound || digest == "" {
+				t.Fatal("historical replay lost a bound evaluation", err)
+			}
+			got, pin, err := b.ReplayAtIssue(issued.Unix())
+			if delta < 0 {
+				if err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+					t.Fatal("accepted a decision predating its journal receipt")
+				}
+			} else if err != nil || got != want || pin != digest {
+				t.Fatal("ordered receipts changed the explanation", err)
+			}
+			slices.Reverse(b.Records)
+			slices.Reverse(b.Evaluations)
+		}
+	}
+	// An unrelated supplemental decision cannot redefine this event.
+	other.DecisionID = "supplemental"
+	other.Input.EventSHA256 = strings.Repeat("c", 64)
+	record, _ := evaluationRecord(t, other)
+	b.Records = append(b.Records, record)
+	if _, _, err := b.Replay(); err != nil {
+		t.Fatal(err)
+	}
+	if got, pin, err := b.ReplayAtIssue(issued.Unix()); err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+		t.Fatal("accepted a different digest for the same event")
+	}
+	timeline := Timeline{Observations: []Observation{{ReceivedAt: received.Format(time.RFC3339Nano)}}}
+	if timeline.availableBy(issued, received.Add(-time.Nanosecond).Format(time.RFC3339Nano), nil) ||
+		!timeline.availableBy(issued, received.Format(time.RFC3339Nano), nil) {
+		t.Fatal("checkpoint did not bound receipt time")
+	}
+}
+
 func TestResponseBasisBindsInputsEvenWhenReviewMatches(t *testing.T) {
 	source := responseBasisFixture(t)
 	review, digest, err := source.Replay()

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"slices"
 	"time"
@@ -67,7 +68,7 @@ func (b blockFrame) valid(v *View, now time.Time) bool {
 // Drop the previous selection even when the new read is refused.
 func (v *View) AttachBlock(raw []byte, expected [32]byte, now time.Time) error {
 	v.clearBlock()
-	v.advance(now.Unix())
+	v.advance(now)
 	var b blockFrame
 	if !v.detail || v.paused || len(v.snapshot.Rows) == 0 || v.snapshot.Revision != v.revision ||
 		len(raw) == 0 || len(raw) > 2048 || expected == [32]byte{} || sha256.Sum256(raw) != expected ||
@@ -83,7 +84,15 @@ func (v *View) AttachBlock(raw []byte, expected [32]byte, now time.Time) error {
 	return nil
 }
 
-func (b blockFrame) lines() []string {
+func (b blockFrame) lines(now time.Time) []string {
+	// Both timestamps passed the attachment checks. Only the earlier
+	// effective review deadline counts, even for an indefinite control.
+	observed, _ := time.Parse(time.RFC3339Nano, b.Observed)
+	end := time.Unix(b.Until, 0).UTC()
+	left := end.Sub(now).Truncate(time.Second).String()
+	if end.Sub(now) < time.Second {
+		left = "under 1s"
+	}
 	expiry := b.Expires
 	if b.State == "absent" {
 		expiry = "not applicable"
@@ -94,8 +103,8 @@ func (b blockFrame) lines() []string {
 		"Block decision | Layer: " + b.Layer + " | Recorded outcome: " + b.History,
 		"Source IP: " + b.Address,
 		"Selected control only: " + b.State,
-		"Observed: " + b.Observed,
+		fmt.Sprintf("Observed: %s | Age at draw: %s", b.Observed, now.Sub(observed).Truncate(time.Second)),
 		"Control expiry: " + expiry,
-		"Review ends: " + time.Unix(b.Until, 0).UTC().Format(time.RFC3339),
+		"Review ends: " + end.Format(time.RFC3339) + " | Left at draw: " + left,
 	}
 }

@@ -58,7 +58,7 @@ func (v *View) clearAlert() {
 func (v *View) AttachAlert(raw []byte, expected [32]byte, now time.Time) error {
 	v.clearAlert()
 	at := now.Unix()
-	v.advance(at)
+	v.advance(now)
 	f := v.snapshot
 	var a alertFrame
 	if !v.detail || v.paused || f.Revision != v.revision || len(f.Rows) == 0 ||

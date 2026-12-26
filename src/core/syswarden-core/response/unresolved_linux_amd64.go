@@ -22,11 +22,22 @@ func (r Receipt) PrepareRollbackFailure(unrelatedSHA256 string, check OutcomeIns
 	return observation, raw, err
 }
 
-// RollbackInspection pairs independently protected history pins with a
+// PrepareApplicationFailure checks one partial or failed observation
+// before verification. Preserve the private bytes and their digest as for
+// PrepareOutcome. Other states still require ordinary failure recording.
+func (r Receipt) PrepareApplicationFailure(unrelatedSHA256 string, check OutcomeInspection) (Observation, []byte, error) {
+	if r.reviewOnly || (check.Event != Failed && check.Event != Partial) {
+		return Observation{}, nil, ErrTransition
+	}
+	_, observation, raw, err := r.outcomeStep(unrelatedSHA256, check, unverifiedApplication)
+	return observation, raw, err
+}
+
+// EffectInspection pairs independently protected history pins with a
 // fresh resolution of the original plan against actual ownership, target,
 // access safeguards and current policy. An optional coverage assessment
 // cannot supply any of those checks.
-type RollbackInspection struct {
+type EffectInspection struct {
 	OutcomePins                         `json:"-"`
 	Plan                                Plan                        `json:"-"`
 	ObservedAt                          int64                       `json:"-"`
@@ -35,14 +46,26 @@ type RollbackInspection struct {
 	Coverage                            observation.LocalAssessment `json:"-"`
 }
 
-// RollbackReview separates a point measurement from an incomplete signed
+// EffectReview separates a point measurement from an incomplete signed
 // history. It cannot confirm who changed the state, when or how.
-type RollbackReview struct {
+type EffectReview struct {
 	OfflineIncidentReport   `json:"-"`
 	Kind, ObservedState     string                    `json:"-"`
 	ObservedAt, EffectUntil int64                     `json:"-"`
 	Timeline                []OutcomeStep             `json:"-"`
 	Coverage                observation.LocalCoverage `json:"-"`
+}
+
+// The rollback and application comparisons use the same local measurements.
+type RollbackInspection = EffectInspection
+type RollbackReview = EffectReview
+
+// ReviewUnverifiedApplication compares the original application history
+// with two fresh measurements. Authorize the private reads before entry
+// and retain exclusive custody throughout. No effect or retry is approved.
+func (v OfflineReview) ReviewUnverifiedApplication(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	return v.reviewEffect(directory, incoming, basis.WithCustody(source), files, unverifiedApplication, current)
 }
 
 // ReviewUnresolvedRollback compares two fresh local inspections around
@@ -51,14 +74,23 @@ type RollbackReview struct {
 // under one exclusive lease. Never infer permission to retry or append.
 func (v OfflineReview) ReviewUnresolvedRollback(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
 	source journal.CustodiedWindow, current func() (RollbackInspection, time.Time, error)) (RollbackReview, error) {
-	p := v.Request.Trust.Expected
-	if current == nil || (p.Kind != Block && p.Kind != Isolate) || len(files) < 3 {
+	kind := v.Request.Trust.Expected.Kind
+	if kind != Block && kind != Isolate {
 		return RollbackReview{}, ErrProjection
 	}
-	var latest RollbackInspection
+	return v.reviewEffect(directory, incoming, basis.WithCustody(source), files, unresolvedRollback, current)
+}
+
+func (v OfflineReview) reviewEffect(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
+	purpose inspectionPurpose, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	if current == nil {
+		return EffectReview{}, ErrProjection
+	}
+	p := v.Request.Trust.Expected
+	var latest EffectInspection
 	var coverage observation.LocalCoverage
 	calls := 0
-	result, err := v.verifyInspections(directory, incoming, basis.WithCustody(source), files, unresolvedRollback, nil, func() (OutcomePins, time.Time, error) {
+	result, err := v.verifyInspections(directory, incoming, basis, files, purpose, nil, func() (OutcomePins, time.Time, error) {
 		check, now, err := current()
 		if err != nil || check.ObservedAt != now.Unix() || check.Plan != p || !check.AccessPreserved ||
 			check.CurrentUnrelatedSHA256 != check.UnrelatedSHA256 ||
@@ -83,13 +115,13 @@ func (v OfflineReview) ReviewUnresolvedRollback(directory, incoming *os.File, ba
 		return check.OutcomePins, now, nil
 	})
 	if err != nil || calls != 2 {
-		return RollbackReview{}, ErrProjection
+		return EffectReview{}, ErrProjection
 	}
 	state := "effect_present"
 	if latest.StateSHA256 == p.BeforeSHA256 {
 		state = "original_state"
 	}
-	return RollbackReview{
+	return EffectReview{
 		OfflineIncidentReport: result.OfflineIncidentReport, Kind: p.Kind, ObservedState: state,
 		ObservedAt: latest.ObservedAt, EffectUntil: p.EffectExpiresAt, Timeline: result.Timeline, Coverage: coverage,
 	}, nil

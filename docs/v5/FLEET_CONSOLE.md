@@ -425,3 +425,11 @@ lifetime as indicated. If several limits coincide, the page lists each
 one. The explanation comes from the [control review](ENFORCEMENT_HEALTH.md).
 An unverified control shows the evidence gap instead. Obtain a fresh
 observation before drawing conclusions about removal.
+
+For a verified control or verified absence, read the three durations
+at the top of the page together. For example, an observation can be
+7 seconds old with 53 seconds of evidence and just 30 seconds of
+authorized review left at assessment. These values describe that
+snapshot. They do not update in the browser. Use the UTC deadlines
+to decide when to obtain a new review. A verification gap hides all
+three durations. See [observation timing](ENFORCEMENT_HEALTH.md#compare-observation-age-and-remaining-time).

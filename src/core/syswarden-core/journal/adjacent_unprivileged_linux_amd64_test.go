@@ -107,10 +107,18 @@ func probeRetainedPublications(t *testing.T, canary *os.Root, attack, entry stri
 	}
 	check(attack, name)
 	check(attack, checkpoint)
+	if attack == "writer-create" {
+		check("link", name)
+		check("link", checkpoint)
+	}
 	_, latest := checkpointNames(thirdSegment)
 	if entry == pending {
 		check(attack, thirdSegment)
 		check(attack, latest)
+		if attack == "writer-create" {
+			check("link", thirdSegment)
+			check("link", latest)
+		}
 	} else {
 		action := "read"
 		if attack == "writer-symlink" {
@@ -136,8 +144,21 @@ func checkRetainedControl(t *testing.T, work, canary *os.Root, attack, target st
 		return
 	}
 	want := ""
-	if attack == "read" {
+	if attack == "read" || attack == "link" {
 		want = "original"
+	}
+	if attack == "link" {
+		first, err := canary.Lstat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := canary.Lstat("linked")
+		if err != nil || !os.SameFile(first, second) {
+			t.Fatal("positive control created no second name", err)
+		}
+		if err := canary.Remove("linked"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if attack == "writer-symlink" {
 		want = "replacement"
@@ -153,6 +174,8 @@ func checkRetainedControl(t *testing.T, work, canary *os.Root, attack, target st
 func attemptRetainedChange(t *testing.T, work *os.Root, attack, target string) error {
 	t.Helper()
 	switch attack {
+	case "link":
+		return work.Link(target, "attacker/linked")
 	case "read":
 		_, err := work.ReadFile(target)
 		return err
@@ -218,6 +241,44 @@ func TestRetainedSuccessorControlsDuringReadback(t *testing.T) {
 			f.duringReadback(t, func() {
 				checkRetainedControl(t, root, canary, action, entry)
 			})
+		}
+	}
+}
+
+func TestRetainedLinksBlockReadbackAtCustodyClose(t *testing.T) {
+	f, root, canary := probeHistoryFixture(t)
+	for _, entry := range f.history {
+		_, checkpoint := checkpointNames(entry.Name)
+		for _, target := range []string{entry.Name, checkpoint} {
+			f.duringReadback(t, func() {
+				checkRetainedControl(t, root, canary, "link", target)
+			})
+			name := filepath.Join(reviewedDirectory, target)
+			before, err := root.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The owner can create a second name after the last protected
+			// lookup. Leave it in place until the failed read has returned.
+			f.backend.hook = func(at string) {
+				if at == "close" {
+					if err := attemptRetainedChange(t, root, "link", name); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			out, err := f.source.ReadRetainedWindows(f.dir, f.history)
+			f.backend.hook = nil
+			if !errors.Is(err, ErrUnsafeStorage) || out != nil {
+				t.Fatal("shared publication released private history", err)
+			}
+			if got, err := canary.ReadFile("linked"); err != nil || string(got) != string(before) {
+				t.Fatal("disputed input was changed or removed", err)
+			}
+			if err := canary.Remove("linked"); err != nil {
+				t.Fatal(err)
+			}
+			verifyRetainedWindows(t, f.source, f.dir, f.history)
 		}
 	}
 }

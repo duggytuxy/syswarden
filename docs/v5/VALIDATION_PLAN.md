@@ -622,3 +622,12 @@ retain exact inode guards and lock ownership, and reject final-callback drift,
 revocation, cancellation or clock rollback. Historical inspection must never
 sync, connect, retry, clear a slot or bypass runtime-aware recovery. Fuzz bounded
 canonical decoding with both valid signed and malformed seeds.
+
+## Private alert evidence handoff
+
+Compare the [retained records](ALERT_RECORD_REVIEW.md) with an independently
+approved index for each selected source, package and native profile. Keep
+the component outcomes separate from complete rule counts. Preserve each
+original index and record. Require separate proof of interrupted migration,
+repeat upgrade, rollback and each removal path. A successful byte comparison
+cannot establish that an operation took place or authorize a release.

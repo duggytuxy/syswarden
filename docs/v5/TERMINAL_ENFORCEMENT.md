@@ -155,6 +155,15 @@ to return. The overall enforcement warning remains visible. An effective
 control applies only to the selected owner and target. An absent control
 does not rule out a block owned by another policy.
 
+**Age at draw** starts at the verifier observation. **Left at draw**
+measures the remaining private review time, including the selected
+peer deadline. Both use whole seconds. A final fraction of a second
+appears as **under 1s**. Compare these with the separate control expiry.
+An indefinite control can have only seconds of review time left. The
+terminal recomputes these values on each draw and drops the disclosure
+on clock reversal, including within one second. A printed page shows
+the values at rendering only.
+
 The caller supplies the [private attachment](ACTION_AND_CONTROL.md) and
 its independent digest through `View.AttachBlock`. The current node report
 must be fresh, reachable and synchronized. The selected attempt, recorded

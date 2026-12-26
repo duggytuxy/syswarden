@@ -198,3 +198,57 @@ func TestRetainedWindowsRejectAggregateBytesBeforeAcquisition(t *testing.T) {
 		t.Fatal("aggregate byte ceiling ignored", err)
 	}
 }
+
+func TestRetainedWindowsRecheckAfterCustodyClose(t *testing.T) {
+	f, _, _ := probeHistoryFixture(t)
+	dirs := []string{f.anchorPath, f.path}
+	before := adversarialSnapshot(t, dirs)
+	for _, latest := range []bool{false, true} {
+		var competing *os.File
+		f.backend.hook = func(at string) {
+			if at == "close" {
+				var err error
+				competing, err = openDirectory(f.dir)
+				if err != nil {
+					t.Fatal("could not exercise the unlocked close interval", err)
+				}
+			}
+		}
+		if latest {
+			last := f.history[len(f.history)-1]
+			window, digest, err := f.source.ReadBoundWindow(f.dir, last.Name, last.Trust)
+			if !errors.Is(err, ErrLocked) || digest != "" || !reflect.DeepEqual(window, PublishedWindow{}) {
+				t.Fatal("competing reader released the latest publication", err)
+			}
+		} else if out, err := f.source.ReadRetainedWindows(f.dir, f.history); !errors.Is(err, ErrLocked) || out != nil {
+			t.Fatal("competing reader released the retained interval", err)
+		}
+		f.backend.hook = nil
+		if competing == nil || competing.Close() != nil {
+			t.Fatal("missing or failed competing lock")
+		}
+	}
+
+	// Keep every metadata observation identical. Dispute only the bytes
+	// expected by the final pass, including the last checkpoint signature.
+	files, err := observeSuffix(f.dir, f.history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows, err := f.source.ReadRetainedWindows(f.dir, f.history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := retainedRead{history: f.history, files: files, windows: windows}
+	for _, window := range windows {
+		for _, data := range [][]byte{window.Data, window.Signature} {
+			data[0] ^= 1
+			if err := read.recheckClosed(f.dir); !errors.Is(err, ErrChanged) {
+				t.Fatal("identical metadata concealed disputed bytes", err)
+			}
+			data[0] ^= 1
+		}
+	}
+	verifyRetainedWindows(t, f.source, f.dir, f.history)
+	requireAdversarialSnapshot(t, before, dirs)
+}

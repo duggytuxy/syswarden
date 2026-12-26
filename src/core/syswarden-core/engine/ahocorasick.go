@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	goahocorasick "github.com/duggytuxy/ahocorasick"
 )
@@ -1011,7 +1012,21 @@ func allASCIIDigits(value string) bool {
 	return true
 }
 
+// Exact spellings take precedence. An unsupported spelling must not
+// shadow a supported key for readers that compare names without case.
+func shadowsJSONField(key string, fields map[string]struct{}) bool {
+	for name := range fields {
+		if strings.EqualFold(name, key) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractTopLevelJSONRequestTarget(logLine string) (string, bool) {
+	if !utf8.ValidString(logLine) {
+		return "", false
+	}
 	decoder := json.NewDecoder(strings.NewReader(logLine))
 	opening, err := decoder.Token()
 	if err != nil || opening != json.Delim('{') {
@@ -1042,6 +1057,9 @@ func extractTopLevelJSONRequestTarget(logLine string) (string, bool) {
 		_, directTarget := jsonRequestTargetFieldNames[key]
 		_, requestLine := jsonRequestLineFieldNames[key]
 		if !directTarget && !requestLine {
+			if shadowsJSONField(key, jsonRequestTargetFieldNames) || shadowsJSONField(key, jsonRequestLineFieldNames) {
+				return "", false
+			}
 			continue
 		}
 		var encoded string
@@ -1257,6 +1275,11 @@ func authoritativeRecordHost(logLine string) (netip.Addr, bool) {
 }
 
 func extractTopLevelJSONAddr(logLine string) (netip.Addr, bool) {
+	// encoding/json replaces malformed UTF-8 bytes during decoding.
+	// Keep the raw observation but never attribute a repaired document.
+	if !utf8.ValidString(logLine) {
+		return netip.Addr{}, false
+	}
 	decoder := json.NewDecoder(strings.NewReader(logLine))
 	opening, err := decoder.Token()
 	if err != nil || opening != json.Delim('{') {
@@ -1284,12 +1307,8 @@ func extractTopLevelJSONAddr(logLine string) (netip.Addr, bool) {
 			return netip.Addr{}, false
 		}
 		if _, supported := jsonIPFieldNames[key]; !supported {
-			// A case-insensitive JSON reader could select a different source.
-			// Do not accept aliases or let them shadow an exact field.
-			for name := range jsonIPFieldNames {
-				if strings.EqualFold(name, key) {
-					return netip.Addr{}, false
-				}
+			if shadowsJSONField(key, jsonIPFieldNames) {
+				return netip.Addr{}, false
 			}
 			continue
 		}

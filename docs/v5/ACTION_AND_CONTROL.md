@@ -276,3 +276,11 @@ timestamp. A fractional second after that boundary is too late. Obtain
 a new authorized investigation if the records cannot be ordered. A newer
 verifier observation may update the current control state without
 changing the earlier outcome.
+
+An `expired` history requires the attempt's effect deadline to have elapsed
+by the investigation time. Missing or later deadlines stop the private
+lookup. The [delivery check](../../src/core/syswarden-core/contracts/v5/block_page_test.go)
+also refuses an outcome recorded even one nanosecond before that deadline.
+Keep the verifier's measurement separate. A fresh observation may still
+show an effective control after the attempt expired. Investigate that
+discrepancy before making a cleanup claim.

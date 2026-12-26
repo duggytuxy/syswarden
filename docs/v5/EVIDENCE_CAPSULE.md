@@ -92,6 +92,15 @@ empty. Missing or redacted observations make the report incomplete.
 Only the rollback result allows marker 4. The journal commitment covers
 the attempt history, including failures.
 
+Obtain each disclosed verifier record independently. Reusing the digest
+of a measured state, target, plan or other attempt commitment cannot
+establish that a verifier ran. A rollback result also needs a different
+record from the primary observation. The [projection checks](../../src/core/syswarden-core/capsule/capsule_test.go)
+apply at signing and verification. Distinct digests alone cannot establish
+authenticity. Keep local `Evidence` and `Observation` values private even
+when selecting redaction. JSON encoding of either value fails. Only the
+authorized signed bytes are eligible for transfer.
+
 - `pending` requires a missing primary observation.
 - `applied` and `verified` require a redacted observation or a present pair
   matching the planned postcondition.

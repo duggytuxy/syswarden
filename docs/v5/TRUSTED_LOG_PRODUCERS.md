@@ -168,3 +168,13 @@ hardlinks, special files and a failed bridge transition. Native acceptance still
 requires actual service-owned logs, applicable user namespace mappings, mandatory
 access controls, service reload/reboot, and separate uninstall/remove/purge
 preservation checks. Keep issue #390 open until that evidence is available.
+
+## JSON input encoding
+
+A JSON object with malformed UTF-8 bytes cannot supply a source address or
+HTTP request target. Record-level matches may retain the original bytes as
+an unattributed observation. No service capture can replace a rejected JSON
+source. Verify the encoding at the collector boundary and preserve the
+original record for private review. Do not repair bytes and treat the
+result as authenticated input. This check covers the raw UTF-8 encoding.
+It does not authenticate producers or normalize JSON escape sequences.

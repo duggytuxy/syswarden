@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -335,6 +337,50 @@ func TestUnconfirmedRollbackCannotClaimRedaction(t *testing.T) {
 			t.Fatal("signed an invented rollback result", state, err)
 		}
 		refuse(t, raw, e, trust, 120)
+	}
+}
+
+func TestCapsuleRequiresIndependentPrivateObservations(t *testing.T) {
+	e := projection()
+	e.State = "rolled_back"
+	e.RollbackResult = capsule.Observation{Status: capsule.Present, StateSHA256: e.BeforeSHA256, EvidenceSHA256: digest([]byte("rollback check"))}
+	trust := provision(t, snapshot(e))
+	raw := sign(t, e, trust)
+	if report, err := capsule.Verify(raw, e, trust, 120); err != nil || !report.Authentic || !report.Complete {
+		t.Fatal("independent observations refused", err)
+	}
+	for _, pin := range []string{e.Scope.TargetSHA256, e.PlanSHA256, e.ApprovalSHA256, e.BeforeSHA256,
+		e.AfterSHA256, e.IncidentSHA256, e.InputSHA256, e.PolicySHA256, e.CatalogSHA256, e.RollbackSHA256, e.Observation.EvidenceSHA256} {
+		for _, primary := range []bool{false, true} {
+			bad := e
+			if primary {
+				if pin == e.Observation.EvidenceSHA256 {
+					continue
+				}
+				bad.Observation.EvidenceSHA256 = pin
+			} else {
+				bad.RollbackResult.EvidenceSHA256 = pin
+			}
+			if data, err := capsule.Sign(bad, trust, 120, key(2)); err != capsule.ErrEvidence || data != nil {
+				t.Fatal("signed a reused commitment", err)
+			}
+			if report, err := capsule.Verify(raw, bad, trust, 120); err != capsule.ErrEvidence || report != (capsule.Report{}) {
+				t.Fatal("assessed a reused commitment", err)
+			}
+		}
+	}
+	for _, status := range []capsule.Status{capsule.Present, capsule.Redacted} {
+		if status == capsule.Redacted {
+			e.Observation, e.RollbackResult = capsule.Observation{Status: status}, capsule.Observation{Status: status}
+		}
+		for _, item := range []any{e, &e, e.Observation, &e.RollbackResult} {
+			if data, err := json.Marshal([]any{item}); !errors.Is(err, capsule.ErrEvidence) || data != nil {
+				t.Fatal("private projection leaked through JSON")
+			}
+		}
+		if report, err := capsule.Verify(sign(t, e, trust), e, trust, 120); err != nil || report.Complete != (status == capsule.Present) {
+			t.Fatal("wrong signed disclosure status", err)
+		}
 	}
 }
 

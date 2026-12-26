@@ -96,8 +96,13 @@ func (w CustodiedWindow) ReadBoundWindow(directory *os.File, name string, trust 
 	if err != nil {
 		return PublishedWindow{}, "", err
 	}
-	if !publication.Matches(directory, name) {
-		return PublishedWindow{}, "", ErrUnsafeStorage
+	read := retainedRead{
+		history: []RetainedSegment{{Name: name, Trust: trust}},
+		files:   []PublicationIdentity{publication},
+		windows: []PublishedWindow{result.window},
+	}
+	if err := read.recheckClosed(directory); err != nil {
+		return PublishedWindow{}, "", err
 	}
 	return result.window, result.receiptSHA256, nil
 }
@@ -182,7 +187,7 @@ func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name str
 		if !sameStamp(read.files[len(read.files)-1].segment, s.stamp) {
 			return nil, errors.Join(ErrUnsafeStorage, s.Close())
 		}
-		if err = read.visitEarlier(s.directory, false); err != nil {
+		if err = read.visit(s.directory, len(read.history)-1, false); err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
 	}
@@ -191,7 +196,7 @@ func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name str
 		err = check()
 	}
 	if err == nil && read != nil {
-		err = read.visitEarlier(s.directory, true)
+		err = read.visit(s.directory, len(read.history)-1, true)
 	}
 	if err == nil {
 		var bundle []byte

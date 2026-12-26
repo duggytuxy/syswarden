@@ -344,3 +344,74 @@ func TestRetainedReplacementRefusesUnboundedOrChangedInputs(t *testing.T) {
 	bad.refuse(t, ErrAudit)
 	f.review(t)
 }
+
+func TestRetainedNativeCoverageSeparatesRestartGaps(t *testing.T) {
+	f := retainedReplacementUntil(t, 4, time.Minute)
+	plan := f.restartPlan()
+	at := f.review(t).RestartPosition().notBefore.Add(ScanInterval)
+	run := f.restartWithPlan(t, plan)
+	run.now = at
+	run.hints(t, Hints{Overflow: true, Invalidated: true}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	gap, err := run.m.Reconcile(ctx, plan.Current, nil)
+	if !errors.Is(err, context.Canceled) || gap.Complete || !gap.Hints.Overflow {
+		t.Fatal("missing interrupted stream", err)
+	}
+	f.commitRestart(t, &plan, run, gap.Cursor)
+	run = f.restartWithPlan(t, plan)
+	run.now = at.Add(ScanInterval)
+	match := run.scan(t, nil)
+	f.commitRestart(t, &plan, run, match.Cursor, retainedComparison(match, nil))
+	review := f.readHistory(t, plan)
+	var inputs []PublicationAssessment
+	var want []GenerationCoverage
+	for i, entry := range plan.History {
+		sources := observation.NativeSources{
+			Logs: observation.NativeObserved, Audit: observation.NativeUnknown, Filtering: observation.NativeObserved,
+			Notifications: observation.NativeObserved, Reconciliation: observation.NativeObserved,
+		}
+		a := observation.Assess(observation.Request{}, sources)
+		if i == 2 {
+			sources.Logs, sources.Filtering = observation.NativeUnavailable, observation.NativeDegraded
+			a = observation.Assessment{Disposition: observation.Deferred, ReducedCoverage: true,
+				Capabilities: observation.CapabilitiesMissing, Metadata: observation.BTFUnavailable, Native: sources}
+		}
+		inputs = append(inputs, PublicationAssessment{Start: entry.Trust.Source.Anchor, End: entry.Trust.ExpectedNext, Assessment: a})
+		sources.Reconciliation = observation.NativeDegraded
+		if i == 0 || i == 2 {
+			sources.Notifications = observation.NativeDegraded
+		}
+		generation := plan.Replacement.Approval.Expected.Generation
+		if i == 0 {
+			generation = plan.Previous.Approval.Expected.Generation
+		}
+		want = append(want, GenerationCoverage{generation, a.Disposition, sources})
+	}
+	got, ok := review.CoverageByPublication(inputs)
+	if !ok || !slices.Equal(got, want) {
+		t.Fatal("restart blended a source gap with a later healthy watch")
+	}
+	clear(got)
+	for _, invalid := range [][]PublicationAssessment{
+		nil, inputs[:3], {inputs[0], inputs[1], inputs[3], inputs[2]}, {inputs[0], inputs[1], inputs[2], inputs[2]},
+	} {
+		if rows, ok := review.CoverageByPublication(invalid); ok || rows != nil {
+			t.Fatal("incomplete or reordered assessments released coverage")
+		}
+	}
+	for _, change := range []func(*PublicationAssessment){
+		func(a *PublicationAssessment) { a.Start.Cursor.Identity.Epoch = "other.fixture" },
+		func(a *PublicationAssessment) { a.End.PreviousSHA256 = fingerprint([]byte("alternate checkpoint")) },
+		func(a *PublicationAssessment) { a.Assessment.ReducedCoverage = false },
+	} {
+		bad := slices.Clone(inputs)
+		change(&bad[3])
+		if rows, ok := review.CoverageByPublication(bad); ok || rows != nil {
+			t.Fatal("disputed final assessment released a prefix")
+		}
+	}
+	if rows, ok := review.CoverageByPublication(inputs); !ok || !slices.Equal(rows, want) {
+		t.Fatal("edited display or failed review erased prior warnings")
+	}
+}

@@ -200,7 +200,7 @@ with the two independent `RetainedSegment` records in order. Resolve
 both signers and all three checkpoint anchors beforehand. The reader
 checks the final two transitions in the continuity ledger, the current
 restart authority and both signed publications under one custody lease
-and one journal directory lock. Each publication retains its own limits.
+and an exclusive journal directory lock. Each publication retains its own limits.
 
 A pending commit withholds both windows. Preserve both publications and
 follow the [recovery matrix](#interrupted-operation-matrix). An empty
@@ -220,6 +220,15 @@ The reader checks each transition against the continuity ledger, including
 checkpoints with no events. It rechecks the segment and checkpoint bytes
 under the journal lock after the final custody lookup. A failed check
 or lease close withholds the entire interval.
+
+Custody release can perform more I/O after both local locks close. For
+single and multiple publication reads, the reader then takes a fresh
+nonblocking journal lock and compares each segment and checkpoint with
+the authenticated bytes. It opens one pair at a time. Even with matching
+metadata, a byte difference or a competing lock withholds all results,
+including the latest receipt digest. Preserve the originals and resolve
+competing access before a new review. This extra pass cannot establish
+continuous exclusion. Keep the independent operation lease throughout.
 
 The [recovery test](../../src/core/syswarden-core/journal/retained_linux_amd64_test.go)
 interrupts the third commit after the anchor append and reopens local

@@ -108,6 +108,38 @@ review and reconcile independently. Never retry an action from a refusal.
 The [synthetic tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
 also exercise a review that crosses the deadline after early restoration.
 
+## Review an application interrupted before verification
+
+If the last protected head records `applied`, `partial` or `failed`
+without a verification or rollback attempt, keep that history intact.
+This comparison works for all three playbooks after loss of the in-memory
+receipt. A disputed head still needs [acknowledgement review](RESPONSE_INCIDENT.md#investigate-a-lost-acknowledgement)
+first.
+
+1. Authorize the private reads and retain exclusive custody. Obtain the
+   original request, current custodied journal, signed redacted capsule
+   and [inspection files](EVIDENCE_CAPSULE.md#compare-a-complete-inspection-history).
+   Supply one application, partial or failure inspection. If a partial
+   or failed result followed application, supply both in that order.
+   Resolve each digest independently and leave unused slots empty.
+2. Call [`OfflineReview.ReviewUnverifiedApplication`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go).
+   Supply a fresh [effect inspection](RESPONSE_PLAYBOOKS.md#inspect-an-incomplete-application)
+   before and after replay. Compare the returned timeline and original
+   status with the latest measurement time. Even two observations of
+   `effect_present` cannot supply a missing verification. Two observations
+   of `original_state` cannot establish that the operation never ran.
+3. For an independently authorized peer display, use
+   [`IncidentReview.ReadUnverifiedApplication`](../../src/core/syswarden-core/response/status_linux_amd64.go)
+   with the same inspection files and protected pins. This historical
+   view withholds measurements. An unattempted rollback remains
+   `not_applicable`. For a missing rollback result use the
+   [separate comparison](#inspect-an-unresolved-network-rollback).
+
+Neither path issues a receipt, changes the log, permits a retry or
+qualifies for verified outcome export. The [restart tests](../../src/core/syswarden-core/response/application_linux_amd64_test.go)
+reopen synthetic histories. Native interruption, access preservation
+and recovery of a disputed durable head still need independent testing.
+
 ## Investigate a network deadline after restart
 
 For a verified block or isolation, keep the signed effect deadline

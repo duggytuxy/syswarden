@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"syswarden-core/alertview"
 	v5 "syswarden-core/contracts/v5"
 )
 
@@ -43,6 +44,7 @@ type indicator struct {
 type panelData struct {
 	BlockUntil, BlockNext           string
 	Block                           *v5.BlockReview
+	BlockTiming                     *alertview.BlockTiming
 	Group, MeasuredAt, ReadAt, Role string
 	Indicators                      [3]indicator
 	Alerts                          *alertPanel

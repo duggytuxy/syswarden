@@ -33,12 +33,13 @@ func (p LocationPolicy) ReadReplacementAudit(parent, directory *os.File, custody
 // records and their relationship. Each successor must start stale. No
 // earlier report is released if a later comparison cannot be verified.
 func (p LocationPolicy) ReadReplacementHistory(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, successors []RetainedAudit) (ReplacementAudit, error) {
-	return p.readReplacementAudit(parent, directory, custody, previous, replacement, successors, nil)
+	return p.readReplacementAudit(parent, directory, custody, previous, replacement, successors, nil, nil)
 }
 
 // An authorized restart can keep every location pin through rotation.
 // Recheck the borrowed inputs and original descriptors after lease closure.
-func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, successors []RetainedAudit, rotate func(ReplacementAudit, func() error) error) (ReplacementAudit, error) {
+func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, successors []RetainedAudit,
+	authorize func() error, rotate func(ReplacementAudit, func() error) error) (ReplacementAudit, error) {
 	pinned, err := snapshotHistory(previous, replacement, successors)
 	if err != nil {
 		return ReplacementAudit{}, err
@@ -56,26 +57,34 @@ func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody
 	for i, entry := range pinned {
 		segments[i] = entry.boundedSegment()
 	}
-	windows, err := custody.ReadRetainedWindows(directory, segments)
 	var review ReplacementAudit
 	unchanged := func() bool {
 		return slices.Equal(chain, p.Chain) && slices.Equal(binding.attrs, p.XAttrsSHA256) &&
 			reflect.DeepEqual(before, previous) && reflect.DeepEqual(after, replacement) &&
 			(len(successors) == 0 || reflect.DeepEqual(pinned[2:], successors))
 	}
-	if err == nil && !unchanged() {
-		err = ErrAudit
+	recheck := func() error {
+		if !unchanged() {
+			return ErrAudit
+		}
+		return binding.check()
+	}
+	if authorize != nil {
+		if err = authorize(); err == nil {
+			err = recheck()
+		}
+	}
+	var windows []journal.PublishedWindow
+	if err == nil {
+		windows, err = custody.ReadRetainedWindows(directory, segments)
+		if err == nil && !unchanged() {
+			err = ErrAudit
+		}
 	}
 	if err == nil {
 		review, err = replayHistory(pinned, windows)
 	}
 	if err == nil && rotate != nil {
-		recheck := func() error {
-			if !unchanged() {
-				return ErrAudit
-			}
-			return binding.check()
-		}
 		if err = recheck(); err == nil {
 			err = rotate(review, recheck)
 		}

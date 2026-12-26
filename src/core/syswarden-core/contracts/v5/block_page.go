@@ -73,6 +73,11 @@ func (g BlockDisclosure) investigation(raw []byte, now, collected, until time.Ti
 		r.Until != until.Unix() || r.Until <= now.Unix() || r.Until > f.At+TriageSeconds || r.EffectUntil < 0 || r.EffectUntil > 253402300799 {
 		return Investigation{}, ErrBlockReview
 	}
+	// Refuse an impossible expiry before the private address lookup.
+	// An elapsed deadline alone never changes another recorded state.
+	if r.History == "expired" && (r.EffectUntil == 0 || r.EffectUntil > f.At) {
+		return Investigation{}, ErrBlockReview
+	}
 	return f, nil
 }
 
@@ -103,7 +108,8 @@ func ProjectBlockDelivery(records BlockRecords, g BlockDisclosure, raw []byte, n
 	// later outcome into the history of an earlier investigation. The frame
 	// records whole seconds. Do not round the outcome down to make it fit.
 	recorded, err := time.Parse(time.RFC3339Nano, records.Outcome.RecordedAt)
-	if err != nil || recorded.After(time.Unix(f.At, 0)) {
+	if err != nil || recorded.After(time.Unix(f.At, 0)) ||
+		(records.Outcome.State == "expired" && recorded.Before(time.Unix(f.Rows[0].EffectUntil, 0))) {
 		return BlockDelivery{}, ErrBlockReview
 	}
 	detail, err := ProjectBlockDetail(records, g, now)
