@@ -76,6 +76,22 @@ class PackageGuidanceTests(unittest.TestCase):
             with self.subTest(field=old):
                 self.reject_change(guidance.OPERATOR, old, new)
 
+    def test_manual_verification_rejects_bypassed_or_replaced_commands(self):
+        for old, new in (
+            (b"GOFLAGS=-mod=readonly", b"sudo GOFLAGS=-mod=readonly"),
+            (b"go run ./scripts/ci/update_manifest.go verify", b"./syswarden-cli verify"),
+            (b'--repository "$PWD"', b'--repository "$release_assets"'),
+            (b'--packages "$release_assets"', b'--packages "$PWD"'),
+            (b'--manifest "$release_assets/', b'--manifest "$PWD/'),
+            (b'--signature "$release_assets/', b'--ignored "$release_assets/'),
+            (b'.json.sig"\n```', b'.json.sig" || true\n```'),
+            (b"Stop on any nonzero result.", b"Continue after an error."),
+            (b"must run without sudo.", b"may run as root."),
+            (b"Do not run a newly downloaded CLI", b"Run a newly downloaded CLI"),
+        ):
+            with self.subTest(field=old):
+                self.reject_change(guidance.OPERATOR, old, new)
+
     def test_planned_prefix_and_all_standard_package_names(self):
         for old, new in (
             (b"--package-paths v5.00.0", b"--package-paths latest"),

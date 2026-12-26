@@ -51,6 +51,11 @@ func (b blockFrame) valid(v *View, now time.Time) bool {
 		observed.After(now.UTC()) || observed.Unix() > b.At || b.Until > observed.Add(24*time.Hour).Unix() {
 		return false
 	}
+	// A post-expiry observation may still show an active control. A
+	// measurement before the recorded deadline cannot support that view.
+	if b.History == "expired" && (r.EffectUntil == 0 || r.EffectUntil > f.At || observed.Unix() < r.EffectUntil) {
+		return false
+	}
 	if b.State == "absent" {
 		return b.Expires == ""
 	}
@@ -84,20 +89,28 @@ func (v *View) AttachBlock(raw []byte, expected [32]byte, now time.Time) error {
 	return nil
 }
 
+func blockTimeLeft(d time.Duration) string {
+	if d < time.Second {
+		return "under 1s"
+	}
+	if d > 24*time.Hour {
+		return "over 24h"
+	}
+	return d.Truncate(time.Second).String()
+}
+
 func (b blockFrame) lines(now time.Time) []string {
-	// Both timestamps passed the attachment checks. Only the earlier
-	// effective review deadline counts, even for an indefinite control.
+	// The attachment has already passed the independent expiry checks.
 	observed, _ := time.Parse(time.RFC3339Nano, b.Observed)
 	end := time.Unix(b.Until, 0).UTC()
-	left := end.Sub(now).Truncate(time.Second).String()
-	if end.Sub(now) < time.Second {
-		left = "under 1s"
-	}
 	expiry := b.Expires
 	if b.State == "absent" {
 		expiry = "not applicable"
 	} else if expiry == "" {
 		expiry = "no expiry"
+	} else {
+		until, _ := time.Parse(time.RFC3339Nano, expiry)
+		expiry += " | Time to expiry: " + blockTimeLeft(until.Sub(now))
 	}
 	return []string{
 		"Block decision | Layer: " + b.Layer + " | Recorded outcome: " + b.History,
@@ -105,6 +118,6 @@ func (b blockFrame) lines(now time.Time) []string {
 		"Selected control only: " + b.State,
 		fmt.Sprintf("Observed: %s | Age at draw: %s", b.Observed, now.Sub(observed).Truncate(time.Second)),
 		"Control expiry: " + expiry,
-		"Review ends: " + end.Format(time.RFC3339) + " | Left at draw: " + left,
+		"Review ends: " + end.Format(time.RFC3339) + " | Left at draw: " + blockTimeLeft(end.Sub(now)),
 	}
 }

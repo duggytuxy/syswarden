@@ -51,6 +51,15 @@ request stays pending. A successful exit with an extra warning or an
 ambiguous response cannot establish ownership either. Check both scopes
 independently even if a subsequent query reports that the port is open.
 
+For #376, the CLI also checks the reply text when deciding whether a
+permission already exists or has disappeared. Only an explicit yes with
+exit status zero or no with status one establishes membership. A warning,
+empty response or contradictory exit status stops reconciliation. Removal
+requires an unambiguous success reply followed by verified absence. A
+warning after a permanent removal can leave the runtime rule in place
+and the original receipt intact. The [removal tests](../../src/core/syswarden-cli/pkg/firewall/firewalld_pending_linux_test.go)
+simulate these responses with the same port open in another zone.
+
 Before reloading, inspect the exact permission in each scope and preserve
 the current receipt. Keep independent access available. Review the
 intended zone with its administrator and resolve any partial permission

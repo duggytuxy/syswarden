@@ -87,6 +87,45 @@ func (p FetchAttempt) reservedCacheDigest() [sha256.Size]byte {
 // instances. Interrupted or uncertain writes require independent recovery.
 // A returned decision never authorizes activation or distribution.
 func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne) (string, error) {
+	return acquireOnce(ctx, ledger, lease, clock, fetch, nil)
+}
+
+// NetworkAcquisitionPolicy selects one already canonical feed representation.
+// The trusted source catalog must bind the family and both explicit limits.
+// Network checks supplement independent validation of origin and provenance.
+type NetworkAcquisitionPolicy struct {
+	Source       FeedSource
+	Family       string
+	Entries      FeedEntryRange
+	MaxAddresses string
+}
+
+// AcquireOnce applies the distribution reader's public network checks before
+// accepting a body or reusing the reserved cache. A 304 has no new body to
+// validate. Malformed cached data requires an unconditional retry after backoff.
+func (p NetworkAcquisitionPolicy) AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne) (string, error) {
+	if p.Source != lease.Source || p.Entries == (FeedEntryRange{}) || p.MaxAddresses == "" {
+		return "", ErrUnavailable
+	}
+	var selected Selection
+	switch p.Family {
+	case "ipv4":
+		selected.IPv4, selected.EntryLimits.IPv4, selected.AddressLimits.IPv4 = true, p.Entries, p.MaxAddresses
+	case "ipv6":
+		selected.IPv6, selected.EntryLimits.IPv6, selected.AddressLimits.IPv6 = true, p.Entries, p.MaxAddresses
+	default:
+		return "", ErrUnavailable
+	}
+	if !selected.EntryLimits.valid(selected.IPv4, selected.IPv6) ||
+		!selected.AddressLimits.valid(selected.IPv4, selected.IPv6, selected.EntryLimits) {
+		return "", ErrUnavailable
+	}
+	return acquireOnce(ctx, ledger, lease, clock, fetch, func(body []byte) bool {
+		return selected.validFeedNetworks([]v5.FeedPart{{Family: p.Family}}, [][]byte{body}, maxFeedNetworks, nil)
+	})
+}
+
+func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne, validate func([]byte) bool) (string, error) {
 	if ctx == nil || ctx.Err() != nil || ledger == nil || fetch == nil || clock == nil ||
 		!approvalPin(lease.Source.SourceSHA256) || !approvalPin(lease.Source.RepresentationSHA256) ||
 		!approvalPin(lease.Source.Scope.OriginSHA256) || !approvalPin(lease.Source.Scope.CredentialScopeSHA256) {
@@ -141,6 +180,14 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	}
 	if len(response.RetryAfter) == 1 {
 		response.RetryAfter = []string{response.RetryAfter[0]}
+	}
+	if validate != nil && !response.Failed && response.Source == source && ctx.Err() == nil {
+		switch response.Status {
+		case http.StatusOK:
+			response.Failed = !validate(response.Bytes)
+		case http.StatusNotModified:
+			response.Failed = !validate(state.Cache.Bytes)
+		}
 	}
 	end := clock()
 	if end < ready || !lease.current(pending, end) {

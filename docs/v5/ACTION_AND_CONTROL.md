@@ -224,6 +224,13 @@ The reader does not contact the firewall. The caller must authenticate
 the evidence, resolve the exact target and plan, and supply trusted time
 again before disclosure. No state in this projection authorizes a write.
 
+Before looking up any private record, validate the [block selection](../../src/core/syswarden-core/contracts/v5/block_review.go).
+It requires nonzero SHA-256 digests for the policy, approved plan and
+control target as well as the four record digests. An all-zero reference
+cannot identify a resolved object even when the historical records agree.
+Obtain the missing binding from the trusted resolver. Preserve the original
+history and never fill the gap with a digest supplied by the viewer.
+
 ## Authorize a private terminal detail
 
 Use [ProjectBlockDetail](../../src/core/syswarden-core/contracts/v5/block_detail.go)

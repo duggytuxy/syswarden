@@ -48,10 +48,9 @@ class SourceFixture(unittest.TestCase):
         for name, count in source.WORKFLOWS.items():
             data = (SETUP + b"          go-version: '" + version + b"'\n") * count
             if name.endswith("/package.yml"):
-                data += b'[[ "$(go env GOVERSION)" == "go' + version + b'" ]]\n'
+                data += b"\n".join(source._package_compiler(version)) + b"\n"
             self.write(name, data)
-        self.write(source.BUILDER, b"GOTOOLCHAIN=go" + version + b" go env GOROOT\n"
-                   + b'go version go' + version + b' linux/amd64\n')
+        self.write(source.BUILDER, b"\n".join(source._local_compiler(version)) + b"\n")
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -140,6 +139,29 @@ class SourceReviewTests(SourceFixture):
                     self.review(self.commit(self.base), "1.27.1")
                 path.unlink()
                 self.pins(b"1.27.1")
+
+    def test_compiler_trial_keeps_local_selection_and_all_three_build_environments(self):
+        root = Path(__file__).resolve().parents[2]
+        # A compiler-only candidate must also be able to run this test.
+        baseline = (root / "go.work").read_bytes().split()[1]
+        trial = b"1.27.1" if baseline != b"1.27.1" else b"1.26.12"
+        for name in (source.BUILDER, ".github/workflows/package.yml"):
+            # Start from the actual package builder and workflow.
+            original = (root / name).read_bytes()
+            candidate = source._repin(name, original, baseline, trial)
+            source._toolchain(name, candidate, trial)
+            self.assertEqual(source._repin(name, candidate, trial, baseline), original)
+            for marker in (b"GOTOOLCHAIN", b"GOENV", b"GOEXPERIMENT", b"GOVERSION"):
+                for index, line in enumerate(candidate.splitlines(keepends=True)):
+                    if marker not in line:
+                        continue
+                    for replacement in (b"", b"# " + line, line * 2, line.replace(marker, b"IGNORED")):
+                        lines = candidate.splitlines(keepends=True)
+                        lines[index] = replacement
+                        with self.subTest(name=name, line=index), self.assertRaises(ValueError):
+                            source._toolchain(name, b"".join(lines), trial)
+            with self.assertRaises(ValueError):
+                source._toolchain(name, candidate + b"\nexport GOTOOLCHAIN=auto\n", trial)
 
     def test_squash_rechecks_content_modes_and_lineage(self):
         self.write("former", b"intermediate")

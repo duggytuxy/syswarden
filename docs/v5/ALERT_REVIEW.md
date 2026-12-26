@@ -146,7 +146,7 @@ receipt order even if source clocks disagree. Two events with the same
 IP need not involve the same person or share a cause. No count establishes
 that a rule remains active.
 
-## Follow one address through the visible receipts
+## Read the address history
 
 Press Enter on a receipt with a known source IP, then press `a` for the
 address history. The panel shows up to seven nearby receipts in arrival
@@ -154,9 +154,21 @@ order. The marker follows the selected receipt. Use `[` and `]` to move
 within that address. Press `a` or Escape for the selected detail, or `p`
 to resume following the feed.
 
-The counts follow the frozen table and its active filters. Pending rows,
-missed or evicted receipts and unavailable addresses do not contribute.
-A kernel observation does not confirm the duration or removal of a WAF ban.
+The totals cover all visible receipts for that address, including rows
+outside the seven shown. The frozen table and its active filters determine
+the population. Pending, missed and evicted receipts and unavailable
+addresses do not contribute.
+
+| Counter | Receipts included |
+| --- | --- |
+| WAF bans | Explicit ban reports |
+| Simulated | Simulated bans |
+| Shadow | Shadow alerts |
+| Other WAF | Other WAF observations, including detections, allowed events and unknown actions with a usable address |
+| Kernel | Kernel observations for the same address |
+
+Each receipt contributes to one counter. A simulation, shadow alert or
+kernel observation cannot confirm the duration or removal of a WAF ban.
 
 ## Read the context for an address
 

@@ -217,6 +217,13 @@ the frame revision separately from the membership revision. The reader
 checks the current report, scope, clock and private head before requesting
 records by their four approved digests. It checks them again after projection.
 
+For this private lookup, the synchronized agent observation must fall
+between the signed collector challenge and collection, including both
+endpoints. A current inventory row can still have a missing, stale or
+out-of-window observation. In that case the reader skips the private
+lookup. Request a new observation for the selected peer and check clock
+synchronization. A fresh collector receipt alone cannot renew agent data.
+
 A changed selection, a concurrent refresh, an expired observation or a
 lost head withholds the page. A cached report cannot supply this read.
 Do not retry against a different node. Reauthorize at delivery and pass

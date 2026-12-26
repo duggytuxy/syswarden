@@ -2042,6 +2042,9 @@ func linuxWrapperRulePresent(rule linuxWrapperRule, path string, owned, permanen
 	if err != nil {
 		return false, err
 	}
+	if rule.backend == "firewalld" {
+		return firewalldMembership(path, arguments...)
+	}
 	present, err := wrapperCommandPresent(path, arguments...)
 	if err != nil || present || owned || rule.backend != "iptables" && rule.backend != "ip6tables" {
 		return present, err
@@ -2105,7 +2108,11 @@ func (plan *linuxWrapperReconciliationPlan) removeLinuxWrapperRule(rule linuxWra
 		if err := plan.beforeFirewalldChange(rule); err != nil {
 			return removed, err
 		}
-		if output, err := runLinuxFirewallCommand(path, arguments...); err != nil {
+		output, err := runLinuxFirewallCommand(path, arguments...)
+		if rule.backend == "firewalld" && (err != nil || strings.TrimSpace(string(output)) != "success") {
+			return removed, errors.Join(err, errors.New("cannot remove wrapper rule with an ambiguous firewalld reply, preserve the current ownership receipt"))
+		}
+		if err != nil {
 			return removed, fmt.Errorf("remove wrapper rule %s through %s: %w: %s", rule.key(), path, err, strings.TrimSpace(string(output)))
 		}
 		removed = true

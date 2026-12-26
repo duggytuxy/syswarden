@@ -98,6 +98,7 @@ def _access_inventory(records, baseline, expectation):
 def check_continuity(records, campaign, used: set[str], *,
                      ssh_expectation: tuple[str, str] | None = None,
                      recovery_expectation: tuple[str, str] | None = None,
+                     configuration_expectation: tuple[str, str] | None = None,
                      unrelated_expectation: tuple[str, str] | None = None,
                      access_inventory: tuple[str, str, str] | None = None) -> dict:
     """Reserve evidence roles and count only the optional checks requested."""
@@ -115,6 +116,19 @@ def check_continuity(records, campaign, used: set[str], *,
     if recovery_expectation is not None and recovery_expectation != (image, baseline["route_sha256"]):
         raise ValueError("unexpected recovery image or access route")
     counts = {}
+    if configuration_expectation is not None:
+        # History checked every stage and kept the interrupted state unknown.
+        # A consistent conversion can still differ from the approved one.
+        original, migrated = configuration_expectation
+        compared = 0
+        for row in facts["observations"]:
+            if row["stage"] == "interrupted":
+                continue
+            expected = original if row["stage"] in history.V4_STAGES else migrated
+            if row["config_sha256"] != expected:
+                raise ValueError("unexpected configuration transition")
+            compared += 1
+        counts["configuration_exports_compared"] = compared
     if unrelated_expectation is not None:
         counts["unrelated_exports_compared"] = _unrelated_exports(records, baseline, unrelated_expectation)
     if access_inventory is not None:

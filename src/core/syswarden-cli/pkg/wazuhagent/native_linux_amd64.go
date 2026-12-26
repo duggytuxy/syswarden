@@ -90,7 +90,7 @@ func checkPristine(ctx context.Context, family string) error {
 		return errors.New("cannot establish absence of Wazuh service accounts")
 	}
 	if family == "deb" {
-		items, err := os.ReadDir("/var/lib/dpkg/updates")
+		items, err := os.ReadDir(debUpdates)
 		if err != nil || len(items) > 0 {
 			return errors.New("resolve pending dpkg updates before Wazuh installation")
 		}

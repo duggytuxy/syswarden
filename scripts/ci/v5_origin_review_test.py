@@ -154,6 +154,16 @@ class OriginUpgradeTests(OriginFixture, unittest.TestCase):
                 check.assert_called_once()
         self.assertEqual(self.rehearse()["sequence"], 2)
 
+    def test_inventory_requires_the_reviewed_upgrade_predecessor(self):
+        # A patch cannot stand in for the missed generation transition.
+        with patch.object(origin.delivery, "_review") as delivery:
+            for version in ("v4.10.3", "v4.10.4", "v4.99.0"):
+                with self.subTest(version=version), self.assertRaisesRegex(ValueError, "reviewed predecessor"):
+                    self.rehearse(installation="syswarden", installed_release=version)
+            delivery.assert_not_called()
+        self.assertTrue(self.rehearse(installation="syswarden", installed_release=self.previous)["mirror_compared"])
+        self.assertTrue(self.rehearse()["mirror_compared"])
+
     def test_documented_patch_preview_pins_all_verification_urls(self):
         checkout = Path(__file__).resolve().parents[2]
         guide = (checkout / "docs/v5/PACKAGE_ORIGIN_REHEARSAL.md").read_text(encoding="utf-8")

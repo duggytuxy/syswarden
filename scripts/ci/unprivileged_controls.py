@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 ROOT_TEST = "TestLocalUnprivilegedBoundary"
@@ -48,6 +49,20 @@ def required_tests() -> set[str]:
     return cases
 
 
+def _finite_number(token):
+    number = float(token)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite cross-UID value")
+    return number
+
+
+def _event_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous cross-UID event")
+    return fields
+
+
 def verify_tests(data: bytes, required: set[str]) -> int:
     if not data or len(data) > MAX_REPORT_BYTES:
         raise ValueError("empty or oversized cross-UID report")
@@ -56,13 +71,19 @@ def verify_tests(data: bytes, required: set[str]) -> int:
     package_started = False
     package_passed = False
     for line in data.splitlines():
-        event = json.loads(line)
+        event = json.loads(line.decode("utf-8"), object_pairs_hook=_event_fields,
+                           parse_constant=_finite_number, parse_float=_finite_number)
         if not isinstance(event, dict) or event.get("Package") != PACKAGE or package_passed:
             raise ValueError("invalid report envelope or data after package completion")
         action, test = event.get("Action"), event.get("Test")
+        if "Test" in event and (not isinstance(test, str) or not test):
+            raise ValueError("invalid test name")
         if action in ("skip", "fail"):
             raise ValueError("cross-UID evidence contains a skip or failure")
         if action == "output":
+            if (not package_started or not isinstance(event.get("Output"), str)
+                    or test is not None and (test not in started or test in passed)):
+                raise ValueError("output outside an active cross-UID test or package")
             continue
         if test is None:
             if action == "start" and not package_started:

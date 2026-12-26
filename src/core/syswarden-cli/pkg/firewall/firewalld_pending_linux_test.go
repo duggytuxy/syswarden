@@ -445,3 +445,44 @@ func TestFirewalldPreservesPortAppearingDuringFinalZoneProbe(t *testing.T) {
 		})
 	}
 }
+
+func TestFirewalldRemovalNeedsVerifiedMembershipAndSuccess(t *testing.T) {
+	const receipt = linuxWrapperStateVersion + "\nfirewalld\tport\t64123\twork\towned\n"
+	const admin = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	const both = admin + "work|port=64123/tcp\n"
+	const query = `selector="$zone|${argument#--query-}"`
+	const remove = `selector="$zone|${argument#--remove-}"`
+	for _, tc := range []struct {
+		name, point, hook string
+		changed           bool
+	}{
+		{"false positive", query, `printf 'no\n'; exit 0`, false},
+		{"unconfirmed absence", query, `printf 'private diagnostic\n'; exit 1`, false},
+		{"ambiguous removal", remove, `printf 'private diagnostic\n' >&2`, true},
+		{"ambiguous postcheck", query, `if [ -f "$state.changed" ]; then printf 'private diagnostic\n'; exit 1; fi
+        : > "$state.changed"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := strings.Replace(statefulFirewalldWrapperTestScript, tc.point, tc.point+"\n        "+tc.hook, 1)
+			f := newPendingFirewalldFixture(t, script)
+			f.write(t, f.receipt, receipt)
+			f.write(t, f.rules, both)
+			f.write(t, f.rules+".runtime", both)
+			err := applyLinuxFirewallWrappers(nil, nil)
+			if err == nil || !strings.Contains(err.Error(), "ambiguous") || strings.Contains(err.Error(), "private diagnostic") {
+				t.Fatal("uncertain response accepted or disclosed")
+			}
+			permanent := both
+			if tc.changed {
+				permanent = admin
+			} else {
+				f.assertNoMutation(t)
+			}
+			for path, want := range map[string]string{f.rules: permanent, f.rules + ".runtime": both, f.receipt: receipt} {
+				if string(readRootedTestFile(t, path)) != want {
+					t.Fatal("ambiguous response lost ownership evidence or changed an unrelated permission")
+				}
+			}
+		})
+	}
+}

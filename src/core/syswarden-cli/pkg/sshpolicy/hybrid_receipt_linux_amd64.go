@@ -4,7 +4,9 @@ package sshpolicy
 
 import (
 	"errors"
+	"net"
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -83,17 +85,60 @@ func AssessHybridAccessReceipt(mode HybridMode, pins HybridAccessPins, exchange 
 	return verified.assessHybridHops(mode, exchange.Hops)
 }
 
+// A signed route with a jump needs local TCP forwarding to the exact
+// numeric destination sent by the controller. Never resolve a name to
+// explain an otherwise incompatible PermitOpen restriction.
+func permitsHybridForward(values sshEffective, target string) bool {
+	if rows := values["disableforwarding"]; len(rows) != 0 && (len(rows) != 1 || rows[0] != "no") {
+		return false
+	}
+	if rows := values["allowtcpforwarding"]; len(rows) != 0 &&
+		(len(rows) != 1 || (rows[0] != "yes" && rows[0] != "all" && rows[0] != "local")) {
+		return false
+	}
+	rows := values["permitopen"]
+	if len(rows) == 0 || (len(rows) == 1 && rows[0] == "any") {
+		return true
+	}
+	wantHost, wantPort, err := net.SplitHostPort(target)
+	if len(rows) != 1 || err != nil {
+		return false
+	}
+	matched := false
+	for entry := range strings.SplitSeq(rows[0], " ") {
+		host, port, err := net.SplitHostPort(entry)
+		if err != nil || net.JoinHostPort(host, port) != entry {
+			return false
+		}
+		if host != "*" {
+			address, err := netip.ParseAddr(host)
+			if err != nil || address.Zone() != "" || address.String() != host {
+				return false
+			}
+		}
+		if port != "*" {
+			if _, err := canonicalSSHPort(port); err != nil {
+				return false
+			}
+		}
+		if (host == "*" || host == wantHost) && (port == "*" || port == wantPort) {
+			matched = true
+		}
+	}
+	return matched
+}
+
 func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []HybridAccessHop) ([]HybridHopReview, error) {
 	results := make([]HybridHopReview, 0, len(hops))
 	var refusal error
-	check := func(id string, jump bool, pin sshAccessPin, session string) bool {
+	check := func(id, jumpTarget string, pin sshAccessPin, session string) bool {
 		if len(results) >= len(hops) {
 			return false
 		}
 		h := hops[len(results)]
 		auth := h.Authentication
 		endpoint, err := netip.ParseAddrPort(pin.Address)
-		if err != nil || h.ContextID != id || h.Jump != jump || auth.SessionSHA256 != session ||
+		if err != nil || h.ContextID != id || h.Jump != (jumpTarget != "") || auth.SessionSHA256 != session ||
 			!matchesHybridKey(pin.HostKey, h.HostKeySHA256, auth.HostKey) || !matchesHybridClientKey(pin.ClientKey, auth) {
 			return false
 		}
@@ -104,7 +149,7 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 		}
 		reviews, err := AssessHybridSSH(mode, []HybridTransport{transport}, []HybridHopEvidence{evidence})
 		if len(reviews) != 1 || (err != nil && !errors.Is(err, ErrHybridKEXPolicy)) ||
-			!matchesHybridEndpointConfig(h.ServerConfig, endpoint, evidence) {
+			!matchesHybridEndpointConfig(h.ServerConfig, endpoint, evidence, jumpTarget) {
 			return false
 		}
 		if err != nil {
@@ -115,10 +160,10 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 	}
 	for i, route := range v.request.Routes {
 		observation := v.batch.Observations[i]
-		if route.Jump != nil && !check(route.Access.ID, true, *route.Jump, observation.JumpSessionSHA256) {
+		if route.Jump != nil && !check(route.Access.ID, route.Target.Address, *route.Jump, observation.JumpSessionSHA256) {
 			return nil, ErrHybridEvidence
 		}
-		if !check(route.Access.ID, false, route.Target, observation.SessionSHA256) {
+		if !check(route.Access.ID, "", route.Target, observation.SessionSHA256) {
 			return nil, ErrHybridEvidence
 		}
 	}

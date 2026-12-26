@@ -60,7 +60,12 @@ type BlockSelection struct {
 func (s BlockSelection) Validate() error {
 	subject := Subject{Kind: "ip", Address: Field{State: Present, Value: s.Address}}
 	if s.MaxAge <= 0 || s.MaxAge > MaxSnapshotLifetime || s.Attempt.validate() != nil ||
-		subject.validate() != nil || !identifier(s.PolicyRef) || !digest(s.PolicySHA256) || !identifier(s.ObserverID) {
+		subject.validate() != nil || !identifier(s.PolicyRef) || !identifier(s.ObserverID) {
+		return ErrBlockReview
+	}
+	// Historical schemas accept a well-formed digest. A private selection
+	// also requires a resolved policy, plan and target before record lookup.
+	if !triageDigest(s.PolicySHA256) || !triageDigest(s.Attempt.PlanSHA256) || !triageDigest(s.Attempt.ExpectedScope.TargetSHA256) {
 		return ErrBlockReview
 	}
 	for _, pin := range [][sha256.Size]byte{s.Pins.Event, s.Pins.Decision, s.Pins.Outcome, s.Pins.Control} {

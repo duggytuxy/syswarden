@@ -80,15 +80,29 @@ func TestSSHMountEventsNativeProcfsAndClose(t *testing.T) {
 	}
 }
 
+// Inject poll before establishing the first clean observation. A real poll
+// during setup can itself be interrupted before the intended fault runs.
+// NativeProcfsAndClose and NativeMountUnmountABA retain the real kernel path.
+func simulatedSSHMountFence(t *testing.T, b *sshProcessBinding) *sshMountEventFence {
+	t.Helper()
+	mounts, err := os.Open("/proc/self/mounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &sshMountEventFence{mounts: mounts, process: b,
+		poll: func([]unix.PollFd, int) (int, error) { return 0, nil }}
+	t.Cleanup(func() { _ = f.Close() })
+	if err := f.check(); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func TestSSHMountEventsPollFailuresStayPoisoned(t *testing.T) {
 	for _, scenario := range []string{"priority", "error-event", "hangup", "invalid", "unexpected-readable", "count-only", "event-without-count", "poll-error", "interrupted", "namespace-before", "namespace-during", "closed-file"} {
 		t.Run(scenario, func(t *testing.T) {
 			b := sshMountEventTestProcess(t)
-			f, err := pinSSHMountEvents(b)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
+			f := simulatedSSHMountFence(t, b)
 			calls := 0
 			original := b.namespaces["mnt"]
 			other, err := openSSHProcessLink(b.proc, "ns/net")
@@ -154,31 +168,51 @@ func TestSSHMountEventsPollFailuresStayPoisoned(t *testing.T) {
 }
 
 func TestSSHMountEventsGuardAndActivationNoReplay(t *testing.T) {
-	b := sshMountEventTestProcess(t)
-	f, err := pinSSHMountEvents(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	event := false
+	checkSSHMountDispatchRefusal(t, nil)
+}
+
+func TestSSHMountEventsInterruptedActivationNoReplay(t *testing.T) {
+	checkSSHMountDispatchRefusal(t, unix.EINTR)
+}
+
+func checkSSHMountDispatchRefusal(t *testing.T, fault error) {
+	t.Helper()
+	f := simulatedSSHMountFence(t, sshMountEventTestProcess(t))
+	armed, injected := false, false
+	polls, sends := 0, 0
 	f.poll = func(fds []unix.PollFd, _ int) (int, error) {
-		if event {
-			fds[0].Revents = unix.POLLPRI | unix.POLLERR
-			return 1, nil
+		polls++
+		if !armed {
+			return 0, nil
 		}
-		return 0, nil
+		injected = true
+		if fault != nil {
+			return -1, fault
+		}
+		fds[0].Revents = unix.POLLPRI | unix.POLLERR
+		return 1, nil
 	}
-	calls := 0
 	lease := &sshActivationTarget{ctx: context.Background(), target: strings.Repeat("a", 64),
 		verify:  func(context.Context) error { return f.check() },
-		preSend: func() error { return f.guard(func() error { event = true; return nil }) },
-		send:    func() error { calls++; return nil }, after: func(context.Context, func() error) error { return nil }, closeFn: f.Close}
+		preSend: func() error { return f.guard(func() error { armed = true; return nil }) },
+		send:    func() error { sends++; return nil }, after: func(context.Context, func() error) error { return nil }, closeFn: f.Close}
 	defer lease.Close()
-	if lease.request(context.Background(), func() error { return nil }) == nil || calls != 0 || !lease.attempted {
-		t.Fatal("mount change during final pre-send probe allowed dispatch")
+	err := lease.request(context.Background(), func() error { return nil })
+	if !injected || !errors.Is(err, ErrInventoryChanged) || sends != 0 || !lease.attempted ||
+		(fault != nil && !errors.Is(err, fault)) {
+		t.Fatal("final mount probe did not consume the lease and refuse dispatch", err)
 	}
-	event = false
-	if lease.request(context.Background(), func() error { return nil }) == nil || calls != 0 {
-		t.Fatal("mount failure allowed a second dispatch")
+	before := polls
+	armed = false
+	if err := f.check(); !errors.Is(err, ErrInventoryChanged) || (fault != nil && !errors.Is(err, fault)) || polls != before {
+		t.Fatal("a later check lost the mount failure", err)
+	}
+	err = lease.request(context.Background(), func() error {
+		t.Fatal("a second request reached the policy guard")
+		return nil
+	})
+	if !errors.Is(err, ErrInventoryClosed) || sends != 0 || polls != before {
+		t.Fatal("mount failure allowed a second dispatch", err)
 	}
 	if err := lease.Close(); err != nil || f.mounts != nil {
 		t.Fatal("activation did not release the mount fence", err)

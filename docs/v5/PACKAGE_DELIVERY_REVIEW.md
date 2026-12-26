@@ -133,6 +133,22 @@ individually. It cannot detect an omitted hook if the incomplete export
 was approved as supplied. Run the [member comparison](PACKAGE_ARCHIVE_REVIEW.md#run-the-comparison)
 for that additional check.
 
+## Check the historical verification instructions
+
+The [guidance reader](../../scripts/ci/v5_package_guidance.py) compares
+the complete shell example in the historical operator guide with the
+tracked baseline. It checks the unprivileged verifier, trusted checkout,
+pinned tag, package directory, manifest and detached signature arguments.
+The example must still tell readers to stop on failure and forbid using
+a downloaded CLI to authenticate itself. A changed command, extra fenced
+block or suppressed error requires review before relying on the example.
+
+The comparison reads committed text without running its commands. It
+does not validate the historical downloads, external pages or a v5
+installation. Retain the original version scope when auditing examples.
+Exercise the eventual public instructions with authenticated final assets
+on each supported platform before cutover.
+
 ## Remaining acceptance
 
 | Issue | Reviewed here | Outstanding |

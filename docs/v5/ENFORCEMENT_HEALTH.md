@@ -255,8 +255,14 @@ deadline and its causes. Investigate the current gap instead.
 
 The [timing projection](../../src/core/syswarden-core/alertview/block_timing_linux_amd64.go)
 uses the same assessment time as the private control review. It reports
-elapsed whole seconds since observation and rounds both remaining
-intervals down. The last fraction of a second reads **under 1s**.
-The review may end before the evidence expires. Neither duration predicts
-when a rule will disappear. A fresh absence observation has its own age
-and evidence deadline. A gap has neither timing estimate.
+elapsed whole seconds since observation and rounds remaining intervals
+down. The last fraction of a second reads **under 1s**. A review can end
+before the evidence expires.
+
+Only a finite, effective control supplies a time to reported expiry.
+That expiry must match or follow the evidence deadline. If the two times
+match, the evidence limits must include the block lifetime. A disagreement
+withholds the timing projection. Intervals longer than a day display
+**over 24h** alongside the separate exact UTC expiry. A fresh absence
+observation has its own age and evidence deadline. A gap has no timing
+estimate. Check the control again to establish actual removal.

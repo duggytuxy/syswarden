@@ -422,3 +422,87 @@ func TestFirstInstallPreservesIndependentAccountChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstInstallPreservesChangedPackageInventory(t *testing.T) {
+	for family, database := range map[string]string{"deb": debDatabase, "rpm": rpmDatabase} {
+		cases := []string{"before authorization", "replacement", "edit", "missing", "untrusted", "read only"}
+		if family == "deb" {
+			cases = append(cases, "updates changed", "updates linked")
+		}
+		for _, change := range cases {
+			t.Run(family+"/"+change, func(t *testing.T) {
+				f := newFirstInstall(t, family)
+				probe := fakeHostProbe(t, "", false)
+				stat := probe.lstat
+				late := false
+				probe.lstat = func(path string, st *unix.Stat_t) error {
+					err := stat(path, st)
+					if late {
+						switch path {
+						case database:
+							switch change {
+							case "before authorization", "replacement":
+								st.Ino++
+							case "edit":
+								st.Mtim.Nsec++
+							case "missing":
+								return unix.ENOENT
+							case "untrusted":
+								st.Mode |= 0020
+							case "read only":
+								st.Atim.Nsec++
+							}
+						case debUpdates:
+							switch change {
+							case "updates changed":
+								st.Ctim.Nsec++
+							case "updates linked":
+								st.Mode = unix.S_IFLNK | 0777
+							}
+						}
+					}
+					return err
+				}
+				run := f.engine.run
+				f.engine.run = func(ctx context.Context, plan review, file *os.File, check bool, confirm func() error) error {
+					if check {
+						return run(ctx, plan, file, check, confirm)
+					}
+					before, ok := probe.dispatchInventory(family)
+					if !ok || !before.current(probe) {
+						t.Fatal("initial inventory refused")
+					}
+					late = change == "before authorization"
+					if !before.current(probe) {
+						return errGuard
+					}
+					if err := confirm(); err != nil {
+						t.Fatal("clean authorization refused", err)
+					}
+					late = true
+					if !before.current(probe) {
+						return errGuard
+					}
+					return run(ctx, plan, file, check, confirm)
+				}
+				output, err := f.attempt(t.Context(), f.token)
+				if change == "read only" {
+					if err != nil || !slices.Equal(f.calls, []string{"check", "apply"}) {
+						t.Fatal("ordinary inventory read blocked dispatch", err)
+					}
+					f.assertFiles(intentName, outcomeName)
+					return
+				}
+				if !late || !errors.Is(err, errGuard) || !errors.Is(err, errPending) || strings.Contains(output+err.Error(), database) ||
+					!slices.Equal(f.calls, []string{"check"}) {
+					t.Fatal("changed package inventory allowed execution or lost recovery state")
+				}
+				f.assertFiles(intentName)
+				late = false
+				if _, err := f.attempt(t.Context(), f.token); !errors.Is(err, errPending) || !slices.Equal(f.calls, []string{"check"}) {
+					t.Fatal("restored inventory allowed replay")
+				}
+			})
+		}
+	}
+}

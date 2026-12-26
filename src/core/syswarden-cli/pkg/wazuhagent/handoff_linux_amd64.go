@@ -264,6 +264,42 @@ func isolateGuardInputs(archive, channel uintptr) bool {
 	return true
 }
 
+// Hold the inventory observation across the guard's package query,
+// authorization and final service, account and policy checks. A package
+// lock cannot prevent a private restore or a replacement of the database.
+type dispatchInventory struct {
+	family            string
+	database, updates fileIdentity
+}
+
+func (p hostProbe) dispatchInventory(family string) (dispatchInventory, bool) {
+	var database string
+	var updates fileIdentity
+	switch family {
+	case "deb":
+		database = debDatabase
+		var ok bool
+		updates, ok = p.trustedIdentity(debUpdates, unix.S_IFDIR)
+		if !ok {
+			return dispatchInventory{}, false
+		}
+	case "rpm":
+		database = rpmDatabase
+	default:
+		return dispatchInventory{}, false
+	}
+	db, ok := p.trustedIdentity(database, unix.S_IFREG)
+	if !ok {
+		return dispatchInventory{}, false
+	}
+	return dispatchInventory{family, db, updates}, true
+}
+
+func (before dispatchInventory) current(p hostProbe) bool {
+	after, ok := p.dispatchInventory(before.family)
+	return ok && after == before
+}
+
 // RunGuard accepts no paths, commands or approval from argv or environment.
 // Recompute the private request under exclusion and require the parent that
 // holds the activation lease to confirm it over this invocation's socket.
@@ -317,6 +353,11 @@ func RunGuard() error {
 		return errGuard
 	}
 	defer func() { _ = lock.Close() }()
+	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	inventory, ok := probe.dispatchInventory(request.Family)
+	if !ok {
+		return errGuard
+	}
 	observed, err := InspectHost(ctx)
 	if err != nil || checkPristine(ctx, request.Family) != nil {
 		return errGuard
@@ -334,9 +375,8 @@ func RunGuard() error {
 	if err != nil {
 		return errGuard
 	}
-	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
 	manager, trusted := probe.trustedIdentity(cmd.Path, unix.S_IFREG)
-	if !trusted {
+	if !trusted || !inventory.current(probe) {
 		return errGuard
 	}
 	if n, err := unix.Write(channel, []byte(digest)); err != nil || n != len(digest) {
@@ -348,7 +388,7 @@ func RunGuard() error {
 			return dispatchPolicyCurrent(ctx, "/etc/syswarden/config", request.Scope, observeDispatchAbsence)
 		}) ||
 		!dispatchStageCurrent(dir, intent, raw, openStage) || !sameLock(lock) || !trustedParent(channel) ||
-		!probe.unchangedFile(cmd.Path, manager) {
+		!probe.unchangedFile(cmd.Path, manager) || !inventory.current(probe) {
 		return errGuard
 	}
 	// Pass only the archive and native lock from the guard to the manager.

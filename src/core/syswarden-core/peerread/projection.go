@@ -12,6 +12,9 @@ type Row struct {
 	entry  v5.NodeStateInventoryEntry
 	cached bool
 	until  time.Time
+	// ReviewWindow checks the original collector challenge along with
+	// the rest of the selected row before a private lookup.
+	issuedAt time.Time
 	// Each successful refresh owns a distinct timestamp, even if the clock
 	// has not advanced. Holding one row retains no other peer's data.
 	assessment *time.Time
@@ -127,5 +130,5 @@ func (r *Reader) evaluate(p Peer, e v5.NodeStateInventoryEntry, reason string, n
 	if e.ReportState != v5.Present || !now.Before(until) {
 		return stale(e, "report_expired", false)
 	}
-	return Row{entry: e, until: until}
+	return Row{entry: e, until: until, issuedAt: p.IssuedAt}
 }

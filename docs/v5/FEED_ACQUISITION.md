@@ -55,6 +55,25 @@ parse messages in memory and count calls through the coordinator. They
 supply synthetic verification results. Actual source validation, transport
 authentication and durable interruption recovery remain separate checks.
 
+## Check a canonical network response
+
+For #455, use [`NetworkAcquisitionPolicy.AcquireOnce`](../../src/core/syswarden-core/internal/feedreview/coordinator_linux_amd64.go)
+for an explicitly selected `ipv4` or `ipv6` representation that already
+uses the [distribution network format](FLEET_FEED_REVIEW.md#what-the-offline-reader-checks).
+Bind one source, a positive entry range and an exact decimal address
+ceiling in the trusted catalog. Use a separate selection for each family.
+Missing or inconsistent limits stop the attempt before reservation.
+
+The reader checks the actual 200 body or the reserved bytes on a 304.
+It rejects noncanonical, overlapping, unsafe or out-of-budget entries even
+with a matching digest. Failure preserves the previous proof and bytes,
+enters backoff and discards rejected 304 validators. Reconcile any suspect
+cache independently. Source authentication and composition checks remain
+mandatory. This optional comparison cannot convert a provider's raw list,
+validate a combined publication or establish current enforcement.
+The [response tests](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64_test.go)
+use synthetic HTTP messages and count calls to the injected transport.
+
 ## Interpret one result
 
 `Finish` models one completed attempt. Independent validation supplies the
