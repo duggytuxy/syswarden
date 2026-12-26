@@ -17,9 +17,11 @@ from unittest.mock import patch
 
 if __package__:
     from . import v5_origin_build_test as builds
+    from . import v5_source_review as sources
     from .v5_origin_review_test import OriginAuditFixture, digest, encode, origin, write
 else:
     import v5_origin_build_test as builds
+    import v5_source_review as sources
     from v5_origin_review_test import OriginAuditFixture, digest, encode, origin, write
 
 
@@ -283,11 +285,153 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             self.compare(retained_builds=[row])
         self.assertEqual(len(self.reads), 24)
 
-    def documented_args(self, earlier=None):
+    def recovery_fixture(self, family="rpm", installation="syswarden-base", row=None):
+        if row is None:
+            _, row = self.earlier_exports()
+        root = self.origin.parent / ("recovery " + family + " " + installation)
+        root.mkdir(mode=0o700)
+        assets = root / "assets"
+        assets.mkdir(mode=0o700)
+
+        def entry(mirror, base, checkpoint, binding, pie, apk):
+            name, = (item.filename for item in origin.delivery.identity.identity_coordinates(mirror.name)
+                     if item.family == family and item.package_name == installation)
+            channel = origin.channel.decode((checkpoint / "channel.json").read_bytes())
+            source = sources.review(self.repository, base, channel.commit, "1.26.12")
+            return dict(release=mirror.name, filename=name, sha256=digest((mirror / name).read_bytes()),
+                        commit=channel.commit, inventory_sha256=channel.inventory_sha256, binding_sha256=binding,
+                        changes_sha256=source["changes_sha256"], go_version="1.26.12",
+                        builds={"pie": [pie[1], pie[3]], "static-apk": [apk[1], apk[3]]})
+
+        baseline = entry(self.copy_before, row[1], self.earliest, self.prior_pin, row[2:6], row[6:])
+        target = entry(self.version, self.base, self.latest, self.options["binding_sha256"],
+                       self.builds["pie_builds"], self.builds["apk_builds"])
+        plan = dict(schema="syswarden-patch-recovery/v1", family=family, installation=installation,
+                    baseline=baseline, patch=target)
+        names = [baseline["filename"], origin.delivery.MANIFEST, origin.delivery.SIGNATURE,
+                 origin.delivery.CHECKSUMS, "syswarden-sbom.spdx.json"]
+        if family == "deb":
+            names.append(baseline["filename"] + ".asc")
+        for name in names:
+            shutil.copyfile(self.copy_before / name, assets / name)
+        pin = write(root / "pair.json", encode(plan))
+        (root / "pair.json").chmod(0o600)
+        staged = self.transfer if target["filename"] == self.selected else self.stage(target["filename"])
+        options = dict(family=family, installation=installation, installed_sha256=baseline["sha256"],
+                       retained_builds=[row], staged=staged, recovery_copy=(str(root), pin))
+        return root, plan, options
+
+    def test_recovery_pair_keeps_the_patch_as_the_only_target(self):
+        root, plan, options = self.recovery_fixture()
+        report = self.compare(**options)
+        self.assertEqual(report["schema"], "syswarden-origin-recovery-preview/v1")
+        self.assertEqual(report["selected_url"], origin.BASE + self.release + "/" + self.selected)
+        self.assertEqual(report["installed_archive"]["filename"], self.installed)
+        self.assertIs(report["rollback_authorized"], False)
+        with patch.object(origin, "_candidate") as review:
+            for change in (dict(retained_builds=None), dict(staged=None), dict(installation="fresh"),
+                           dict(installed_release=self.release), dict(retained_builds=[])):
+                with self.subTest(field=next(iter(change))), self.assertRaises(ValueError):
+                    self.compare(**(options | change))
+            review.assert_not_called()
+        plan["baseline"], plan["patch"] = plan["patch"], plan["baseline"]
+        options["recovery_copy"] = (str(root), write(root / "pair.json", encode(plan)))
+        with self.assertRaisesRegex(ValueError, "reviewed patch pair"):
+            self.compare(**options)
+
+    def test_recovery_binds_both_impact_reviews_without_accepting_claims(self):
+        root, plan, options = self.recovery_fixture()
+        report = self.compare(**options)
+        self.assertTrue(report["historical_builds_compared"] and report["preview_only"])
+        for key in ("rollback_compatibility_verified", "configuration_recovery_verified", "data_recovery_verified",
+                    "native_installation_acceptance", "native_signatures_rechecked", "release_acceptance",
+                    "publishing", "provenance_verified"):
+            self.assertIs(report[key], False)
+        for role, other in (("baseline", "patch"), ("patch", "baseline")):
+            changed = plan | {role: plan[role] | dict(changes_sha256=plan[other]["changes_sha256"])}
+            options["recovery_copy"] = (str(root), write(root / "pair.json", encode(changed)))
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "reviewed patch pair"):
+                self.compare(**options)
+
+    def test_recovery_requires_an_independent_exact_pair_record(self):
+        root, plan, options = self.recovery_fixture()
+        path = root / "pair.json"
+        with patch.object(origin, "_candidate") as review:
+            path.write_bytes(encode(plan) + b"\n")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                self.compare(**options)
+            for data in (b'{"family":"rpm",' + encode(plan)[1:], b" " * 8193, encode(plan)):
+                options["recovery_copy"] = (str(root), write(path, data))
+                if data == encode(plan):
+                    path.chmod(0o644)
+                with self.assertRaises((ValueError, origin.delivery.identity.IdentityEvidenceError)):
+                    self.compare(**options)
+            review.assert_not_called()
+        path.chmod(0o600)
+        for changed in (plan | dict(release_acceptance=True),
+                        plan | dict(baseline=plan["baseline"] | dict(inventory_sha256="b" * 64)),
+                        plan | dict(patch=plan["patch"] | dict(binding_sha256=self.prior_pin))):
+            options["recovery_copy"] = (str(root), write(path, encode(changed)))
+            with self.assertRaisesRegex(ValueError, "reviewed patch pair"):
+                self.compare(**options)
+
+    def test_recovery_rejects_replaced_compiler_and_rebuild_records(self):
+        root, plan, options = self.recovery_fixture()
+        for role in ("baseline", "patch"):
+            changed = plan | {role: plan[role] | dict(go_version="1.27.1")}
+            options["recovery_copy"] = (str(root), write(root / "pair.json", encode(changed)))
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "reviewed patch pair"):
+                self.compare(**options)
+        options["recovery_copy"] = (str(root), write(root / "pair.json", encode(plan)))
+        # A later matching static build can pass ordinary comparison while
+        # differing from the build reviewed for this exact RPM recovery pair.
+        row, = options["retained_builds"]
+        path = Path(row[8]) / "builds.json"
+        rebuild = json.loads(path.read_bytes())
+        rebuild["stages"]["candidate"]["built_unix_ms"] += 1
+        row[9] = write(path, encode(rebuild))
+        self.assertTrue(self.compare(retained_builds=[row])["historical_builds_compared"])
+        with self.assertRaisesRegex(ValueError, "reviewed patch pair"):
+            self.compare(**options)
+
+    def test_recovery_transfer_matches_only_the_installed_package_and_verification_set(self):
+        _, row = self.earlier_exports()
+        for item in origin.delivery.identity.identity_coordinates(self.previous):
+            with self.subTest(name=item.filename):
+                root, plan, options = self.recovery_fixture(item.family, item.package_name, row)
+                report = self.compare(**options)
+                observed = {obj["filename"]: obj["sha256"] for obj in report["recovery_objects"]}
+                self.assertEqual(len(observed), 6 if item.family == "deb" else 5)
+                self.assertEqual(observed[item.filename], plan["baseline"]["sha256"])
+                self.assertEqual(report["selected_url"], origin.BASE + self.release + "/" + plan["patch"]["filename"])
+                name = item.filename + ".asc" if item.family == "deb" else origin.delivery.SIGNATURE
+                (root / "assets" / name).write_bytes(b"partial")
+                with self.assertRaisesRegex(ValueError, "recovery copy differs"):
+                    self.compare(**options)
+
+    def test_recovery_copy_and_plan_remain_under_observation_during_patch_review(self):
+        root, _, options = self.recovery_fixture()
+        for path in (root / "pair.json", root / "assets" / self.installed):
+            def replace_during_patch(assets, roots, release):
+                if release == self.release:
+                    replacement = path.with_suffix(".copy")
+                    shutil.copy2(path, replacement)
+                    replacement.replace(path)
+
+            self.reads.clear()
+            with self.subTest(name=path.name), patch.object(origin.delivery, "_check_updater",
+                                                            side_effect=replace_during_patch), \
+                    self.assertRaises((ValueError, origin.delivery.identity.IdentityEvidenceError)):
+                self.compare(**options)
+            self.assertEqual(len(self.reads), 24)
+
+    def documented_args(self, earlier=None, recovery=None):
         guide = builds.fixtures.REPO / "docs/v5/PACKAGE_ARCHIVE_RESTORE.md"
         heading = "## Check a staged maintenance patch against paired builds\n"
         if earlier is not None:
             heading = "## Compare archived builds for every retained version\n"
+        if recovery is not None:
+            heading = "## Compare a separate recovery copy before a maintenance patch\n"
         block = guide.read_text(encoding="utf-8").split(heading, 1)[1]
         command = block.split("```bash\n", 1)[1].split("\n```", 1)[0].replace("\\\n", " ")
         words = shlex.split(command)
@@ -305,6 +449,8 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                       BUILD_BASE=self.base)
         if earlier is not None:
             values["PRIOR_BASE"] = earlier[1]
+        if recovery is not None:
+            values["RECOVERY_COPY"], values["PAIR_SHA256"] = recovery
         for profile in ("pie", "apk"):
             for index, suffix in enumerate(("EXPORT", "SHA256", "REBUILD", "REBUILD_SHA256")):
                 name = profile.upper() + "_" + suffix
@@ -362,6 +508,19 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     self.assertEqual(report["schema"], "syswarden-origin-history-rebuild-preview/v1")
                     self.assertEqual(report["installed_archive"]["filename"], self.installed)
                     self.assertEqual(report["selected_url"], origin.BASE + self.release + "/" + self.selected)
+
+    def test_documented_recovery_comparison_stops_without_disclosing_private_pins(self):
+        root, _, options = self.recovery_fixture()
+        row, = options["retained_builds"]
+        recovery = options["recovery_copy"]
+        args = self.documented_args(row, recovery)
+        private = (str(self.root), *recovery, *row[2:], *self.builds["pie_builds"], *self.builds["apk_builds"])
+        report = self.run_documented(args, private, 0)
+        self.assertEqual(report["schema"], "syswarden-origin-recovery-preview/v1")
+        self.assertEqual(len(report["recovery_objects"]), 5)
+        self.run_documented(args + ["--recovery-copy", *recovery], private, 2)
+        (root / "assets" / self.installed).unlink()
+        self.run_documented(args, private, 1)
 
 
 if __name__ == "__main__":

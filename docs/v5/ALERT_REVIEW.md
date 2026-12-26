@@ -128,3 +128,20 @@ Both interactive and text output require an explicit `BANNED` action and
 a usable host address. Ambiguous action, address, jail or timestamp keys
 prevent a ban label. The receipt only records what the sensor reported.
 Check [current control evidence](ACTION_AND_CONTROL.md) independently.
+
+## Follow one address through visible receipts
+
+In `syswarden alerts`, press Enter on a receipt with a usable address.
+Press `[` for the previous visible receipt with the same address or `]`
+for the next one. Both keys stop at the edge. The current row number,
+reported WAF bans and kernel observations count only matching addresses
+in the frozen, filtered table. Press `b` or `n` in details to return to
+ordinary row navigation.
+
+A WAF ban filter limits this comparison to reported bans. To include
+both sources, press Esc and clear filters with `c` before reopening the
+row. Pending and evicted observations never contribute to the comparison.
+Ambiguous WAF keys cannot supply a join address. The viewer preserves
+receipt order even if source clocks disagree. Two events with the same
+IP need not involve the same person or share a cause. No count establishes
+that a rule remains active.

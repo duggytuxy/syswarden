@@ -181,7 +181,7 @@ const alertReviewHelp = `Local alerts | Keyboard help
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
-b  WAF bans in feed      b / n  Previous / next in detail
+b  WAF bans    Detail: b / n Rows    [ / ] Same IP
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
@@ -470,7 +470,7 @@ func (v *alertReview) showDetail(step int) {
 	v.paused = true
 	v.table.Select(target, 0)
 	v.updateStatus()
-	v.detail.SetText(fmt.Sprintf("Filtered row %d of %d | b Previous  n Next  Esc Back\n\n%s", target, n, item.details())).ScrollToBeginning()
+	v.detail.SetText(fmt.Sprintf("Filtered row %d of %d | b Previous  n Next  Esc Back\n\n%s", target, n, item.details()+v.addressSummary(target, item))).ScrollToBeginning()
 	v.pages.SwitchToPage("detail")
 }
 
@@ -539,6 +539,9 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	}
 	if page == "detail" && event.Key() == tcell.KeyRune {
 		switch event.Rune() {
+		case '[', ']':
+			v.stepAddress(event.Rune() == ']')
+			return nil
 		case 'b':
 			v.showDetail(-1)
 			return nil

@@ -24,6 +24,23 @@ import (
 // Historical proof must remain independent of current reachability.
 func reviewReader(t *testing.T, id v5.NodeIdentity, now func() time.Time) (*peerread.Reader, peerread.Row) {
 	t.Helper()
+	a := reviewAuthorization(t, id)
+	reader, err := peerread.New(func() (peerread.Authorization, error) { return a, nil }, now,
+		func(context.Context, v5.NodeIdentity) (peerread.Report, error) {
+			return peerread.Report{}, peerread.ErrDisconnected
+		}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := reader.Refresh(t.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatal("missing peer selection", err)
+	}
+	return reader, rows[0]
+}
+
+func reviewAuthorization(t *testing.T, id v5.NodeIdentity) peerread.Authorization {
+	t.Helper()
 	ref := func(s string) v5.RateReference { return v5.RateReference{Ref: s, SHA256: fingerprint([]byte(s))} }
 	g := v5.NodeRegistryGeneration{Schema: v5.NodeRegistryGenerationSchema, GenerationID: "generation", AuthorityID: "registry", LineageID: "lineage", Policy: ref("policy"), ClientTrust: ref("bundle"), Administration: ref("admin")}
 	gr, err := g.Reference()
@@ -56,18 +73,7 @@ func reviewReader(t *testing.T, id v5.NodeIdentity, now func() time.Time) (*peer
 		Snapshot: fleetregistry.Snapshot{Generation: g, Checkpoint: cp, Registry: registry},
 		Peers:    []peerread.Peer{{Member: v5.NodeStateInventoryMember{Identity: id}}},
 	}
-	reader, err := peerread.New(func() (peerread.Authorization, error) { return a, nil }, now,
-		func(context.Context, v5.NodeIdentity) (peerread.Report, error) {
-			return peerread.Report{}, peerread.ErrDisconnected
-		}, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := reader.Refresh(t.Context())
-	if err != nil || len(rows) != 1 {
-		t.Fatal("missing peer selection", err)
-	}
-	return reader, rows[0]
+	return a
 }
 
 type reviewCase struct {

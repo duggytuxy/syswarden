@@ -1,0 +1,101 @@
+package investigation
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/netip"
+	"slices"
+	"time"
+)
+
+// This private attachment belongs to one exact investigation. A node ID
+// alone is insufficient even when the visible row looks unchanged.
+type blockFrame struct {
+	Schema, Scope, Investigation  string
+	Revision                      uint64
+	At, Until                     int64
+	Cluster, Node, Epoch          string
+	Action, Attempt, History      string
+	Address, Layer, Reason, State string
+	Observed, Expires             string
+}
+
+func (v *View) clearBlock() {
+	v.block = blockFrame{}
+	v.showBlock = false
+}
+
+func (b blockFrame) valid(v *View, now time.Time) bool {
+	f := v.snapshot
+	r := f.Rows[v.index]
+	at := now.Unix()
+	if b.Schema != "syswarden.block-detail.v1" || b.Scope != f.Scope || b.Revision != f.Revision ||
+		b.Investigation != hex.EncodeToString(v.frameSHA256[:]) || !pin(b.Investigation) ||
+		b.Cluster != r.Cluster || b.Node != r.Node || b.Epoch != r.Epoch ||
+		r.History == "" || b.Action != r.Action || b.Attempt != r.Attempt || b.History != r.History ||
+		r.Report != "present" || r.Cached || r.Clock != "synchronized" || r.Reachability != "reachable" ||
+		b.At < f.At || b.At > at || b.Until <= at || b.Until > b.At+maxAge || b.Until > lastSecond ||
+		at >= r.Until || at-f.At >= maxAge || !id.MatchString(b.Reason) ||
+		!slices.Contains([]string{"L2", "L3", "L4", "L5", "L6", "L7"}, b.Layer) {
+		return false
+	}
+	ip, err := netip.ParseAddr(b.Address)
+	if err != nil || ip.Zone() != "" || ip.Is4In6() || ip.String() != b.Address {
+		return false
+	}
+	observed, err := time.Parse(time.RFC3339Nano, b.Observed)
+	if err != nil || observed.Unix() < 0 || observed.UTC().Format(time.RFC3339Nano) != b.Observed ||
+		observed.After(now.UTC()) || observed.Unix() > b.At || b.Until > observed.Add(24*time.Hour).Unix() {
+		return false
+	}
+	if b.State == "absent" {
+		return b.Expires == ""
+	}
+	if b.State != "effective" {
+		return false
+	}
+	if b.Expires == "" {
+		return true
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, b.Expires)
+	return err == nil && expiry.UTC().Format(time.RFC3339Nano) == b.Expires && expiry.Unix() >= b.Until
+}
+
+// AttachBlock requires a fresh authenticated digest for this disclosure.
+// Drop the previous selection even when the new read is refused.
+func (v *View) AttachBlock(raw []byte, expected [32]byte, now time.Time) error {
+	v.clearBlock()
+	v.advance(now.Unix())
+	var b blockFrame
+	if !v.detail || v.paused || len(v.snapshot.Rows) == 0 || v.snapshot.Revision != v.revision ||
+		len(raw) == 0 || len(raw) > 2048 || expected == [32]byte{} || sha256.Sum256(raw) != expected ||
+		json.Unmarshal(raw, &b) != nil || !b.valid(v, now) {
+		return ErrFrame
+	}
+	encoded, err := json.Marshal(b)
+	if err != nil || !bytes.Equal(encoded, raw) {
+		return ErrFrame
+	}
+	b.Until = min(b.Until, v.snapshot.Rows[v.index].Until, v.snapshot.At+maxAge)
+	v.block = b
+	return nil
+}
+
+func (b blockFrame) lines() []string {
+	expiry := b.Expires
+	if b.State == "absent" {
+		expiry = "not applicable"
+	} else if expiry == "" {
+		expiry = "no expiry"
+	}
+	return []string{
+		"Block decision | Layer: " + b.Layer + " | Recorded outcome: " + b.History,
+		"Source IP: " + b.Address,
+		"Selected control only: " + b.State,
+		"Observed: " + b.Observed,
+		"Control expiry: " + expiry,
+		"Review ends: " + time.Unix(b.Until, 0).UTC().Format(time.RFC3339),
+	}
+}

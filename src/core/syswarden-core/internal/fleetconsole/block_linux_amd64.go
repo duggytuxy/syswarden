@@ -2,6 +2,7 @@ package fleetconsole
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"strings"
 	"time"
@@ -64,7 +65,8 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 		return nil, alertview.ErrUnavailable
 	}
 	var out bytes.Buffer
-	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review}
+	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review,
+		BlockUntil: first.reviewUntil(review).Format(time.RFC3339Nano)}
 	if ratesPage.Execute(&out, view) != nil {
 		return nil, alertview.ErrUnavailable
 	}
@@ -83,4 +85,68 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 		return nil, alertview.ErrUnavailable
 	}
 	return out.Bytes(), nil
+}
+
+// This is an upper bound. An earlier revocation must still stop delivery.
+func (a BlockAccess) reviewUntil(review v5.BlockReview) time.Time {
+	s := a.Session
+	end := a.Grant.ValidUntil.UTC()
+	limits := []time.Time{s.ExpiresAt, s.LastInteraction.Add(15 * time.Minute), s.CheckedAt.Add(time.Minute),
+		s.AuthenticatedAt.Add(8 * time.Hour), review.EvidenceUntil}
+	if s.Role != "read-only" {
+		limits = append(limits, s.AuthenticatedAt.Add(5*time.Minute))
+	}
+	for _, limit := range limits {
+		if !limit.IsZero() && limit.Before(end) {
+			end = limit.UTC()
+		}
+	}
+	return end
+}
+
+// ReadBlockPage authorizes a private, synchronous read before consulting the
+// record store. Only independently resolved pins reach the backend. The
+// caller authenticates the session and must discard output on delivery loss.
+func ReadBlockPage(ctx context.Context, current func() (BlockAccess, time.Time, error),
+	resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+	if ctx == nil || ctx.Err() != nil || current == nil || resolve == nil {
+		return nil, alertview.ErrUnavailable
+	}
+	access, start, err := current()
+	access, start = access.utc(), start.UTC()
+	if _, ok := access.authorize(start); err != nil || !ok || ctx.Err() != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	selection := access.Grant.Selection
+	if selection.Validate() != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	records, err := resolve(ctx, selection.Pins)
+	if err != nil || ctx.Err() != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	initial, err := v5.ReviewBlock(records, selection, start)
+	if err != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	// Reject selection changes and both directions of a freshness transition
+	// during acquisition. RenderBlock checks again after template execution.
+	last := start
+	page, err := RenderBlock(records, func() (BlockAccess, time.Time, error) {
+		a, at, err := current()
+		a, at = a.utc(), at.UTC()
+		if err != nil || ctx.Err() != nil || at.Before(last) || a != access {
+			return BlockAccess{}, time.Time{}, alertview.ErrUnavailable
+		}
+		review, err := v5.ReviewBlock(records, selection, at)
+		if err != nil || review != initial {
+			return BlockAccess{}, time.Time{}, alertview.ErrUnavailable
+		}
+		last = at
+		return a, at, nil
+	})
+	if err != nil || ctx.Err() != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	return page, nil
 }

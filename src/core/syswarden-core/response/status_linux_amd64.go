@@ -48,7 +48,19 @@ func (r IncidentReview) ReadPending(source journal.CustodiedWindow, current func
 // and inspection pins independently on both calls. No inspection, receipt
 // or authority to export leaves this historical display.
 func (r IncidentReview) ReadOutcome(source journal.CustodiedWindow, files []*os.File, current func() (IncidentAccess, OutcomePins, error)) ([]byte, error) {
-	if current == nil {
+	return r.readInspections(source, files, confirmedOutcome, current)
+}
+
+// ReadExpiry checks the same three inspections as VerifyReceivedExpiry.
+// The authorized peer display keeps its existing redacted format. Only
+// the private offline comparison may report the measured owned state.
+func (r IncidentReview) ReadExpiry(source journal.CustodiedWindow, files []*os.File, current func() (IncidentAccess, OutcomePins, error)) ([]byte, error) {
+	return r.readInspections(source, files, networkExpiry, current)
+}
+
+func (r IncidentReview) readInspections(source journal.CustodiedWindow, files []*os.File, purpose inspectionPurpose,
+	current func() (IncidentAccess, OutcomePins, error)) ([]byte, error) {
+	if current == nil || purpose == networkExpiry && len(files) != 3 {
 		return nil, ErrProjection
 	}
 	raw, retained := watchInspections(files)
@@ -68,7 +80,7 @@ func (r IncidentReview) ReadOutcome(source journal.CustodiedWindow, files []*os.
 	}
 	checks := reviewChecks{sameInputs: same, status: func(receipt Receipt, _ int64) bool {
 		v := OfflineReview{Request: snapshot.Request, ApprovalSHA256: first.ApprovalSHA256, HeadSHA256: first.HeadSHA256}
-		outcome, err := v.reconstructOutcome(first, raw)
+		outcome, err := v.reconstructOutcome(first, raw, purpose)
 		return err == nil && len(outcome.Timeline) == len(raw)+1 && outcome.Timeline[len(raw)].Event == receipt.phase
 	}}
 	proof, alert, err := snapshot.verify(a, checks, func() bool {

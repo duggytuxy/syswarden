@@ -213,6 +213,20 @@ omitting the witness leaves two drifts and zero verified associations.
 Supplying a contradictory witness withholds both reports. The later match
 cannot remove the earlier [coverage gaps](OPTIONAL_OBSERVATION.md#apply-file-monitor-warnings).
 
+For [replay after restart](INTEGRITY_BASELINES.md#read-a-replacement-after-restart),
+supply every completed comparison and its terminal sequence. Retain the
+warning frames and the incomplete terminal event for a canceled scan.
+Do not invent a file row for that scan. A witness missing from the
+outset leaves attribution unknown. Losing a supplied witness during
+the read invalidates both reports.
+
+The [reopen fixture](../../src/core/syswarden-core/integrity/retained_linux_amd64_test.go)
+suppresses a notification, advances the test clock to the scan deadline
+and observes drift. It then simulates overflow and cancellation, rotates
+the operator key and reopens the local custody store. The earlier drift
+and incomplete scan remain visible beside the later match. These checks
+use synthetic timing and package evidence.
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

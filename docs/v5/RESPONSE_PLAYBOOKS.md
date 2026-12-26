@@ -100,6 +100,22 @@ ordinary recording path. A quarantine still needs separate restore approval.
 The [postcondition tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
 exercise substitutions without changing a host.
 
+## Measure an expired network effect
+
+For a separate [expiry review](RESPONSE_INVESTIGATION.md#investigate-a-network-deadline-after-restart),
+retain the original application and verification inspections. At or after
+the signed effect deadline, measure the exact owned state using the
+approved local expiry procedure. Call `Receipt.PrepareExpiry` with an
+`Expired` inspection and the independent unrelated policy digest. Protect
+the returned bytes and digest before recording the observation.
+
+The same target, owner, SSH, console, HA, exclusion and policy checks
+still apply. Only the original state or the approved effect can match.
+Preserve any other measurement through the ordinary recording path and
+reconcile it separately. The [inspection tests](../../src/core/syswarden-core/response/expiry_linux_amd64_test.go)
+reject early observations, changed safeguards and quarantine. This check
+neither arms a timer nor runs a compensation.
+
 ## Check a quarantine restore destination
 
 Before a [separate restore review](RESPONSE_INVESTIGATION.md#review-a-separate-restore-approval),

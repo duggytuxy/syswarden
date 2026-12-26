@@ -336,7 +336,7 @@ tr:hover { background: var(--tint) }
 </footer>
 {{else if .Block}}
 <div class="context"><h1 id="overview-title">Block details</h1><p class="scope">Read only</p></div>
-<small>Evidence assessed at <time>{{.ReadAt}}</time></small>
+<small>Evidence assessed at <time>{{.ReadAt}}</time>. Review ends by <time>{{.BlockUntil}}</time>.</small>
 {{with .Block}}
 <section class="block-state records" aria-labelledby="block-title">
 <div class="context"><h2 id="block-title">Source address</h2><strong>{{.Address}}</strong></div>

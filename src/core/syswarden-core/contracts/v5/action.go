@@ -97,15 +97,22 @@ func CheckActionOutcomeBinding(a ActionOutcome, context ActionReadContext) error
 	if err := a.Validate(); err != nil {
 		return err
 	}
-	if context.ExpectedIdentity.Validate() != nil || context.ExpectedScope.Validate() != nil ||
-		!identifier(context.ActionID) || !identifier(context.AttemptID) ||
-		!identifier(context.PlanRef) || !digest(context.PlanSHA256) {
-		return ErrInvalidActionContext
+	if err := context.validate(); err != nil {
+		return err
 	}
 	if a.Identity != context.ExpectedIdentity || a.Scope != context.ExpectedScope ||
 		a.ActionID != context.ActionID || a.AttemptID != context.AttemptID ||
 		a.PlanRef != context.PlanRef || a.PlanSHA256 != context.PlanSHA256 {
 		return ErrActionBindingMismatch
+	}
+	return nil
+}
+
+func (context ActionReadContext) validate() error {
+	if context.ExpectedIdentity.Validate() != nil || context.ExpectedScope.Validate() != nil ||
+		!identifier(context.ActionID) || !identifier(context.AttemptID) ||
+		!identifier(context.PlanRef) || !digest(context.PlanSHA256) {
+		return ErrInvalidActionContext
 	}
 	return nil
 }

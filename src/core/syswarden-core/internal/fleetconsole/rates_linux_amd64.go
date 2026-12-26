@@ -41,6 +41,7 @@ type indicator struct {
 }
 
 type panelData struct {
+	BlockUntil                      string
 	Block                           *v5.BlockReview
 	Group, MeasuredAt, ReadAt, Role string
 	Indicators                      [3]indicator

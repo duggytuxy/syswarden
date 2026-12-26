@@ -38,6 +38,7 @@ type Reader struct {
 	seen       map[v5.NodeIdentity]Peer
 	cache      map[v5.NodeIdentity]v5.NodeStateInventoryEntry
 	review     reviewBatch
+	replay     *replayLease
 }
 
 // Keep one private copy of the last returned rows and the exact selections
@@ -163,6 +164,16 @@ func (r *Reader) RefreshWithCheckpoints(ctx context.Context, between []v5.NodeRe
 	}
 	if err != nil {
 		return nil, err
+	}
+	if r.replay != nil {
+		if !r.commitReplay(latest, rows, now) {
+			r.cache = nil
+			return nil, ErrAuthority
+		}
+		if err := ctx.Err(); err != nil {
+			r.cache = nil
+			return nil, err
+		}
 	}
 	for i := range rows {
 		rows[i].assessment = &now

@@ -38,13 +38,6 @@ func signAuditCheckpoint(t *testing.T, cp contracts.JournalCheckpoint, key ed255
 
 func publishAuditFixture(t *testing.T, f *monitorFixture, anchor contracts.JournalCheckpointAnchor, end contracts.JournalCursor, inputs []AuditComparison, key ed25519.PrivateKey) AuditPublication {
 	t.Helper()
-	if err := f.m.Close(); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := f.log.Freeze(end)
-	if err != nil {
-		t.Fatal(err)
-	}
 	sequence := strconv.FormatUint(anchor.NextSequence, 10)
 	trust := contracts.JournalCheckpointContext{
 		Anchor: anchor,
@@ -52,6 +45,20 @@ func publishAuditFixture(t *testing.T, f *monitorFixture, anchor contracts.Journ
 			Identity: end.Identity, JournalID: end.JournalID, KeyID: "journal.fixture." + sequence,
 			PublicKey: key.Public().(ed25519.PublicKey), FirstSequence: anchor.NextSequence, LastSequence: anchor.NextSequence,
 		},
+	}
+	return publishAuditWithTrust(t, f, trust, end, inputs, key)
+}
+
+func publishAuditWithTrust(t *testing.T, f *monitorFixture, trust contracts.JournalCheckpointContext, end contracts.JournalCursor, inputs []AuditComparison, key ed25519.PrivateKey) AuditPublication {
+	t.Helper()
+	anchor := trust.Anchor
+	sequence := strconv.FormatUint(anchor.NextSequence, 10)
+	if err := f.m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := f.log.Freeze(end)
+	if err != nil {
+		t.Fatal(err)
 	}
 	position := func(c contracts.JournalCursor) contracts.JournalPosition {
 		return contracts.JournalPosition{NextSequence: strconv.FormatUint(c.NextSequence, 10), PreviousSHA256: c.PreviousSHA256}

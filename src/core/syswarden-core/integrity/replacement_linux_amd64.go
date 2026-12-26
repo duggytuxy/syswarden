@@ -30,9 +30,10 @@ type GenerationReport struct {
 }
 
 // ReplacementAudit holds only private reports, without approval or writer
-// authority. No input buffers or journal positions are retained for reuse.
+// authority. The private boundaries are used only to match assessments.
 type ReplacementAudit struct {
 	previous, replacement GenerationReport
+	boundaries            [3]contracts.JournalCheckpointAnchor
 }
 
 // VerifyReplacementAudit requires separate permission to review both
@@ -52,7 +53,10 @@ func VerifyReplacementAudit(previous, replacement AuditPublication) (Replacement
 	if err != nil {
 		return ReplacementAudit{}, err
 	}
-	return ReplacementAudit{previous: before, replacement: after}, nil
+	return ReplacementAudit{
+		previous: before, replacement: after,
+		boundaries: [3]contracts.JournalCheckpointAnchor{previous.Trust.Source.Anchor, previous.Trust.ExpectedNext, replacement.Trust.ExpectedNext},
+	}, nil
 }
 
 // A rotation may change keys within a role. Do not let a key cross roles
@@ -125,14 +129,50 @@ func (r ReplacementAudit) FileCoverage(a observation.Assessment) (observation.Di
 	if len(r.previous.Scans) == 0 || len(r.replacement.Scans) == 0 {
 		return "", observation.NativeSources{}, false
 	}
+	return a.CoverageWithFileGaps(r.previous.gaps().Merge(r.replacement.gaps()))
+}
+
+func (r GenerationReport) gaps() observation.FileGaps {
 	var gaps observation.FileGaps
-	for _, reports := range [][]ScanReport{r.previous.Scans, r.replacement.Scans} {
-		for _, scan := range reports {
-			gaps = gaps.Merge(observation.FileGaps{
-				Stale: scan.Stale, Overflow: scan.Overflow, Invalidated: scan.Invalidated,
-				ScanOnly: scan.ScanOnly, Incomplete: !scan.Complete,
-			})
-		}
+	for _, scan := range r.Scans {
+		gaps = gaps.Merge(observation.FileGaps{
+			Stale: scan.Stale, Overflow: scan.Overflow, Invalidated: scan.Invalidated,
+			ScanOnly: scan.ScanOnly, Incomplete: !scan.Complete,
+		})
 	}
-	return a.CoverageWithFileGaps(gaps)
+	return gaps
+}
+
+// PublicationAssessment requires independent authentication of the native
+// assessment and both checkpoint anchors for the same interval.
+type PublicationAssessment struct {
+	Start, End contracts.JournalCheckpointAnchor `json:"-"`
+	Assessment observation.Assessment            `json:"-"`
+}
+
+// GenerationCoverage describes just one historical generation. Neither
+// result by itself describes the combined interval.
+type GenerationCoverage struct {
+	Generation  uint64                    `json:"-"`
+	Disposition observation.Disposition   `json:"-"`
+	Native      observation.NativeSources `json:"-"`
+}
+
+// CoverageByGeneration preserves different native observations on either
+// side of a replacement. A missing or misbound input withholds both rows.
+func (r ReplacementAudit) CoverageByGeneration(previous, replacement PublicationAssessment) ([2]GenerationCoverage, bool) {
+	var out [2]GenerationCoverage
+	reports := [2]GenerationReport{r.previous, r.replacement}
+	for i, input := range [2]PublicationAssessment{previous, replacement} {
+		report := reports[i]
+		if len(report.Scans) == 0 || input.Start != r.boundaries[i] || input.End != r.boundaries[i+1] {
+			return [2]GenerationCoverage{}, false
+		}
+		disposition, native, ok := input.Assessment.CoverageWithFileGaps(report.gaps())
+		if !ok {
+			return [2]GenerationCoverage{}, false
+		}
+		out[i] = GenerationCoverage{Generation: report.Generation, Disposition: disposition, Native: native}
+	}
+	return out, true
 }
