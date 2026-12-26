@@ -1,6 +1,7 @@
 package v5
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,6 +24,40 @@ func blockFixture(t *testing.T) (BlockRecords, BlockSelection, time.Time) {
 	}
 	return r, BlockSelection{Pins: p, Attempt: actionContext(t), Address: r.Event.Subject.Address.Value,
 		PolicyRef: ctx.PolicyRef, PolicySHA256: ctx.PolicySHA256, ObserverID: r.Control.ObserverID, MaxAge: time.Minute}, controlContext(t).Now
+}
+
+func TestBlockSelectionRequiresResolvedPolicyPlanAndTarget(t *testing.T) {
+	for _, field := range []string{"policy", "plan", "target"} {
+		t.Run(field, func(t *testing.T) {
+			r, s, now := blockFixture(t)
+			empty := strings.Repeat("0", 64)
+			switch field {
+			case "policy":
+				s.PolicySHA256, r.Decision.PolicySHA256.Value = empty, empty
+			case "plan":
+				s.Attempt.PlanSHA256, r.Outcome.PlanSHA256 = empty, empty
+			case "target":
+				s.Attempt.ExpectedScope.TargetSHA256 = empty
+				r.Outcome.Scope.TargetSHA256, r.Control.Scope.TargetSHA256 = empty, empty
+			}
+			// Even matching historical records and freshly computed pins
+			// cannot supply a missing authority binding.
+			var err error
+			s.Pins, err = r.Pins()
+			if err != nil {
+				t.Fatal("historical record encoding changed", err)
+			}
+			g := BlockDisclosure{Selection: s, Scope: strings.Repeat("a", 64), Revision: 1,
+				InvestigationSHA256: [32]byte{1}, ValidFrom: now, ValidUntil: now.Add(time.Second),
+				ReadAddress: true, ReadReason: true, ReadControl: true}
+			if s.Validate() != ErrBlockReview || g.ValidateForRead(now) != ErrBlockReview {
+				t.Fatal("unresolved selection reached private lookup")
+			}
+			if got, err := ReviewBlock(r, s, now); err != ErrBlockReview || got != (BlockReview{}) {
+				t.Fatal("unresolved selection disclosed a review")
+			}
+		})
+	}
 }
 
 func TestBlockReviewRequiresExactRecords(t *testing.T) {

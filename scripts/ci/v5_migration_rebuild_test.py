@@ -58,6 +58,84 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         (self.evidence / "final_restore.unrelated_packages").unlink()
         self.reject()
 
+    def test_signed_rehearsal_checks_an_independent_configuration_transition(self):
+        pair = (signed.digest(b"synthetic:original config"), signed.digest(b"synthetic:migrated config"))
+        result = self.compare(configuration_expectation=pair)
+        self.assertEqual(result["configuration_exports_compared"], 7)
+        self.assertEqual(result["stages"][1]["status"], "interrupted")
+        for pin in pair:
+            self.assertNotIn(pin, json.dumps(result))
+        for invalid in (pair[::-1], (pair[0], pair[0]), pair[:1], list(pair), (pair[0], None)):
+            self.reject(configuration_expectation=invalid)
+        # A fresh seal over mutually consistent exports cannot approve a
+        # different conversion on behalf of the independent reviewer.
+        for stage in migration.history.V5_STAGES:
+            self.rows[stage]["config_sha256"] = self.retain(stage + ".config", b"different conversion")
+        self.sign()
+        self.assertNotIn("configuration_exports_compared", self.compare())
+        self.reject(configuration_expectation=pair)
+
+    def test_signed_hardened_baseline_checks_the_retained_recovery_image(self):
+        path = self.evidence.parent / "backup" / "recovery.img"
+        path.parent.mkdir(mode=0o700)
+        original = b"synthetic backup image"
+        path.write_bytes(original)
+        path.chmod(0o600)
+        result = self.compare(recovery_image=path)
+        self.assertTrue(result["recovery_image_compared"])
+        self.assertEqual(result["cold_restores_compared"], 2)
+        self.assertNotIn(str(path), json.dumps(result))
+        self.assertNotIn(signed.digest(original), json.dumps(result))
+        self.reject(recovery_image=path, recovery_expectation=None)
+        path.write_bytes(original[:-1] + b"!")
+        self.reject(recovery_image=path)
+        path.write_bytes(original)
+        recheck = migration.private.Records.recheck
+
+        def substitute(records):
+            recheck(records)
+            replacement = path.with_suffix(".copy")
+            replacement.write_bytes(original)
+            replacement.chmod(0o600)
+            replacement.replace(path)
+
+        with patch.object(migration.private.Records, "recheck", autospec=True, side_effect=substitute) as final:
+            self.reject(recovery_image=path)
+            final.assert_called_once()
+
+    def test_recovery_image_reader_bounds_private_regular_files(self):
+        path = self.evidence.parent / "backup" / "recovery.img"
+        path.parent.mkdir(mode=0o700)
+        original = b"x" * ((1 << 20) + 1)
+        path.write_bytes(original)
+        path.chmod(0o400)
+        pin = signed.digest(original)
+        observe = migration.private.observe_image
+        with observe(path, pin):
+            pass
+        with patch.object(migration.private, "MAX_IMAGE_BYTES", len(original) - 1), self.assertRaises(ValueError):
+            with observe(path, pin):
+                self.fail("oversized image accepted")
+        with self.assertRaises(ValueError):
+            with observe(Path(path.name), pin):
+                self.fail("relative image path accepted")
+        for mode in (0o644, 0o700):
+            path.chmod(mode)
+            with self.assertRaises(ValueError):
+                with observe(path, pin):
+                    self.fail("unsafe mode accepted")
+        path.chmod(0o600)
+        alias = path.with_suffix(".alias")
+        alias.symlink_to(path)
+        with self.assertRaises(ValueError):
+            with observe(alias, pin):
+                self.fail("symbolic link accepted")
+        alias.unlink()
+        alias.hardlink_to(path)
+        with self.assertRaises(ValueError):
+            with observe(path, pin):
+                self.fail("hard link accepted")
+
     def test_signed_review_rechecks_direct_parent_and_source_impact(self):
         for field in ("base", "content_sha256", "changes_sha256"):
             original = self.scope[field]
@@ -230,12 +308,21 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 for word in words[2:]]
 
     def test_documented_command_withholds_private_selectors_on_success_and_failure(self):
+        path = self.evidence.parent / "backup" / "recovery.img"
+        path.parent.mkdir(mode=0o700)
+        path.write_bytes(b"synthetic backup image")
+        path.chmod(0o400)
+        image = ["--recovery-image", str(path)]
+        configs = ["--configuration-expectation", signed.digest(b"synthetic:original config"),
+                   signed.digest(b"synthetic:migrated config")]
         args = self.documented_args()
-        private = [str(self.root), str(self.evidence), self.inputs["trusted_key_sha256"],
+        private = [str(self.root), str(self.evidence), *configs[1:], self.inputs["trusted_key_sha256"],
                    self.inputs["baseline_sha256"], self.inputs["ssh_expectation"][1],
                    *self.inputs["recovery_expectation"], *self.inputs["access_inventory"],
                    *self.inputs["unrelated_expectation"], *self.inputs["pie_builds"], *self.inputs["apk_builds"]]
         for extra, code in (([], 0), (["--revoked-key-sha256", self.inputs["trusted_key_sha256"]], 1),
+                            (image + configs, 0), (image * 2, 2), (configs * 2, 2), (configs[:-1], 2),
+                            (["--recovery-image", str(path.with_suffix(".missing"))], 1),
                             (["--build-base", self.base], 2), (["--apk-builds", *self.inputs["apk_builds"]], 2),
                             (["--pie-builds", *self.inputs["pie_builds"]], 2), (["--first"], 2)):
             out, err = io.StringIO(), io.StringIO()
@@ -256,6 +343,9 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                     self.assertEqual(result["schema"], "syswarden.deb-rebuild-comparison.v1")
                     self.assertTrue(result["review_signature_verified"])
                     self.assertEqual(result["rebuilds"]["archive_executables_compared"], 18)
+                    if extra:
+                        self.assertTrue(result["recovery_image_compared"])
+                        self.assertEqual(result["configuration_exports_compared"], 7)
                 for value in private:
                     self.assertNotIn(value, out.getvalue() + err.getvalue())
 

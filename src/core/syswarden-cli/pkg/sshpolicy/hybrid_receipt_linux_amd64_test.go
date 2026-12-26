@@ -266,7 +266,7 @@ func TestHybridAccessReceiptUsesExplicitListeners(t *testing.T) {
 	endpoint := netip.MustParseAddrPort("[2001:db8::1]:2222")
 	for listener, want := range map[string]bool{"[2001:db8::1]:2222": true, "[::]:2222": true, "0.0.0.0:2222": false} {
 		dump := []byte("Port 22\nAddressFamily any\nListenAddress " + listener + "\nKexAlgorithms " + testMLKEM + "\n")
-		if matchesHybridEndpointConfig(dump, endpoint, HybridHopEvidence{Server: HybridKEXLists{Effective: []string{testMLKEM}}}) != want {
+		if matchesHybridEndpointConfig(dump, endpoint, HybridHopEvidence{Server: HybridKEXLists{Effective: []string{testMLKEM}}}, "") != want {
 			t.Fatal("incorrect IPv6 endpoint match")
 		}
 	}
@@ -406,5 +406,38 @@ func TestHybridReceiptRequiresControllerAuthenticationPath(t *testing.T) {
 		if err != nil || len(got) != 1 || got[0].ClientAuthentication != HybridAuthClassical {
 			t.Fatal("operator signature rejected for a compatible method", err)
 		}
+	}
+}
+
+func TestHybridReceiptRequiresForwardingToEnrolledTarget(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		jump := &exchange.Hops[1]
+		original := string(jump.ServerConfig)
+		for _, row := range []string{
+			"disableforwarding yes", "allowtcpforwarding no", "allowtcpforwarding remote",
+			"allowtcpforwarding local\nallowtcpforwarding yes", "permitopen none",
+			"permitopen 192.0.2.11:22", "permitopen 192.0.2.12:2222", "permitopen *:022",
+			"permitopen any\npermitopen none", "permitopen *:22 malformed", "permitopen target.example:22",
+		} {
+			jump.ServerConfig = []byte(original + row + "\n")
+			refuseHybridReceipt(t, pins, exchange, now)
+		}
+		// Restrictions on the endpoint do not govern its incoming channel.
+		exchange.Hops[2].ServerConfig = append(exchange.Hops[2].ServerConfig, "disableforwarding yes\npermitopen none\n"...)
+		for _, row := range []string{"allowtcpforwarding local\npermitopen 192.0.2.12:22",
+			"allowtcpforwarding all\npermitopen any", "disableforwarding no\npermitopen 192.0.2.12:*",
+			"allowtcpforwarding yes\npermitopen [2001:db8::1]:443 *:22"} {
+			jump.ServerConfig = []byte(original + row + "\n")
+			got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+			if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback || got[2].KEX != KEXHybrid {
+				t.Fatal("compatible forwarding lost the jump fallback", err)
+			}
+		}
+	}
+	const target = "[2001:db8::1]:2222"
+	if !permitsHybridForward(sshEffective{"permitopen": {target}}, target) ||
+		permitsHybridForward(sshEffective{"permitopen": {"[2001:db8::2]:2222"}}, target) {
+		t.Fatal("IPv6 forwarding did not check the enrolled destination")
 	}
 }

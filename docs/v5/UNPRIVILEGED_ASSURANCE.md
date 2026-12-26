@@ -311,6 +311,12 @@ a product assertion pass.
 
 ## Native review matrix
 
+Use the [private isolation inventory](ISOLATION_REVIEW.md) to review both
+component streams and inspect native evidence by target, package, identity
+and lifecycle stage. Both component readers reject duplicate JSON fields,
+including contradictory results for the same event. Keep the original
+streams for independent review. This offline comparison grants no approval.
+
 These are the inherited v5 review targets from the
 [scope contract](SCOPE_AND_AUTHORITY.md), not a newly declared support matrix.
 Their unprivileged installed-product evidence remains pending.

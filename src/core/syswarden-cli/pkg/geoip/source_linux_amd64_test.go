@@ -401,3 +401,96 @@ func TestMaxMindCountryLocalRecoveryWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestMaxMindLocalRefreshKeepsBothReviewWindows(t *testing.T) {
+	const data = "next synthetic source"
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			previous, next := syntheticMaxMindRefresh(t, edition)
+			at := next.ReviewedAt
+			old := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, at + 5}
+			target := MaxMindRetentionLimit{next.Policy.GenerationSHA256, at + 8}
+			required := []netip.Prefix{next.Generation.Networks[0].Network, next.Generation.Networks[6].Network}
+			access, err := CheckMaxMindProtectedAccess(next, target, required, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := CompareRetainedMaxMindRefresh(previous, next, old, target, at+2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			dir, err := root.Open(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			if err := dir.Chmod(0700); err != nil {
+				t.Fatal(err)
+			}
+			name := edition + ".mmdb"
+			if err := root.WriteFile(name, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, fault := range []string{"valid", "old policy", "new policy", "review time", "omitted", "now blocked", "old expiry", "new expiry", "clock", "replaced"} {
+				t.Run(fault, func(t *testing.T) {
+					plan := MaxMindRefreshPlan{previous.Preview.PolicySHA256, next.Preview.PolicySHA256, access.RequiredSHA256, previous.ReviewedAt, next.ReviewedAt}
+					scope, limit := required, target
+					switch fault {
+					case "old policy":
+						plan.PreviousPolicy[0] ^= 1
+					case "new policy":
+						plan.NextPolicy[0] ^= 1
+					case "review time":
+						plan.TargetReviewedAt++
+					case "omitted":
+						scope = required[:1]
+					case "now blocked":
+						scope = []netip.Prefix{previous.Generation.Networks[4].Network}
+						before, err := CheckMaxMindProtectedAccess(previous, old, scope, at)
+						if err != nil {
+							t.Fatal(err)
+						}
+						plan.RequiredSHA256 = before.RequiredSHA256
+					case "new expiry":
+						limit.DeleteBy = at + 2
+					}
+					calls := 0
+					clock := func() int64 {
+						calls++
+						if calls == 3 {
+							switch fault {
+							case "old expiry":
+								return old.DeleteBy
+							case "clock":
+								return at
+							case "replaced":
+								if err := root.WriteFile("next", []byte(data), 0600); err != nil {
+									t.Fatal(err)
+								}
+								if err := root.Rename("next", name); err != nil {
+									t.Fatal(err)
+								}
+							}
+						}
+						return at + int64(calls-1)
+					}
+					local, got, err := plan.CheckLocal(dir, previous, next, old, limit, scope, clock)
+					if fault == "valid" {
+						if err != nil || got != want || got.ComparisonRemainingSeconds != 3 || local.Source.RemainingSeconds != 6 ||
+							local.Source.DatabaseSHA256 != next.Generation.DatabaseSHA256 || local.RequiredSHA256 != access.RequiredSHA256 ||
+							local.Source.PolicySHA256 != plan.NextPolicy {
+							t.Fatal("refresh lost reviewed coverage, access or elapsed time", err)
+						}
+					} else if err == nil || local != (MaxMindLocalAccess{}) || got != (MaxMindRetainedRefresh{}) {
+						t.Fatal("refusal exposed a source or comparison")
+					}
+				})
+			}
+		})
+	}
+}

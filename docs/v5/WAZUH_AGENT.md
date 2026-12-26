@@ -191,6 +191,17 @@ separate database journal. The
 [regression tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
 use synthetic inventories for both package families.
 
+For #541, the guard also compares the main package database across the
+entire authorization exchange under the native lock. It samples trusted
+metadata before inspecting installed packages, before asking for approval
+and after the final service, account and policy checks. On Debian it also
+compares the directory for pending package updates. A replacement, edit
+or loss of trust blocks dispatch and leaves the private request pending.
+Reconcile the package database and request together before recovery.
+The [handoff tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
+simulate both managers. A change confined to a separate RPM journal or
+one after the last sample remains outside this check.
+
 The guard excludes its sealed archive and private reply channel from
 external inventory commands. Under the package lock after authorization,
 it repeats the manager, unit directory and fixed service path checks.

@@ -59,6 +59,16 @@ arbitrary YAML. Keep the Go 1.27 evaluation separate from adoption. A
 matching patch still needs authenticated toolchain archives, binary
 metadata, protocol, performance, native and rollback evidence.
 
+Check how the package builders select the compiler as well as the patch
+number. The local lookup must keep the module proxy off and use the local
+toolchain for its version checks and exports. The package workflow must
+retain the local selection, disabled Go environment file and empty
+experiment list in its defaults, validation step and each of the download,
+verification and build environments. The source reader checks the ordered
+lines for those settings. A commented check, omitted assignment or extra
+override stops the comparison. Review the complete shell and workflow
+diff separately for changes outside these lines.
+
 The reader accepts at most 10,000 regular entries per tree, 8 MiB per file,
 128 MiB of file contents per tree and 1 MiB per commit object. Git metadata
 and tree listings are read from the trusted local repository. These limits

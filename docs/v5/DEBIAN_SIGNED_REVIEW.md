@@ -152,6 +152,25 @@ the existing review behavior. Record the invocation privately because the
 result intentionally omits the administrator pins. The check neither changes
 SSH settings nor verifies a live login or negotiated algorithms.
 
+### Compare the approved configuration transition
+
+To compare the product configuration with a separately approved conversion,
+add this option to a signed v3 or paired build review. Obtain the two exact
+export digests from the original configuration and the independently
+reviewed staged conversion. Keep them private and distinct.
+
+```sh
+--configuration-expectation "${V4_CONFIG_SHA256:?}" "${V5_CONFIG_SHA256:?}"
+```
+
+Require `configuration_exports_compared` equal to 7. The first digest
+must match the initial state and both cold restores. The second must match
+recovery, reload, reboot and the repeat upgrade. The interrupted stage
+remains unknown. A new review seal over four identical but unexpected v5
+exports still fails this comparison. Preserve the originals and investigate
+the conversion before retrying. Matching bytes cannot establish effective
+policy or prove a native rollback.
+
 ### Check unrelated packages and configuration
 
 The usual signed v3 comparison requires the unrelated package and
@@ -382,3 +401,27 @@ Provide each path and pin exactly once. Repeating even an identical scalar
 value is ambiguous and stops the command before the comparison. Multiple
 `--revoked-key-sha256` options still provide a revocation list. No image or
 route digest is returned on success or failure.
+
+### Compare a private recovery image
+
+To check the retained backup itself, add the following pair of options to
+the signed v3 or paired build command. Supply the recovery expectation only
+once. Use the independent image and route digests described above.
+
+```sh
+--recovery-expectation "${IMAGE_SHA256:?}" "${ROUTE_SHA256:?}" \
+--recovery-image "${PRIVATE_RECOVERY_IMAGE:?}"
+```
+
+Use an absolute path to a separate private copy outside the review
+directory. Preserve the original backup. The copy must be a nonempty
+regular file no larger than 64 GiB, owned by the reviewer with mode 0400
+or 0600 and one link. Keep it in a separate, quiescent directory owned by
+the reviewer with mode 0700. Exclude symbolic links throughout the path.
+
+The reader hashes the complete file in chunks of at most 1 MiB and checks
+its identity again at the end. Require `recovery_image_compared` to be true.
+A missing field means the image bytes were outside this comparison. On
+failure preserve the copy and original records, then recover a trusted copy
+before retrying. The reader never mounts or unpacks the image. Verify actual
+restoration, access and effective hardening separately.

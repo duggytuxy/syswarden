@@ -36,7 +36,14 @@ the two standard packages is installed. The reader rejects an equal or
 older version. Reinstallation, a change of package identity, a historical
 optional profile and a downgrade need separate review. Check the installed
 version, architecture and identity independently before choosing the inputs.
-This preview cannot determine whether a native migration is supported.
+
+For an upgrade, `--installed-release` must equal the `previous_version`
+of the reviewed transition in `binding.json`. The reader verifies that
+version against the transition parent. A machine still on v4.10.4 cannot
+use a v5.00.1 patch whose predecessor is v5.00.0. Stop and obtain a
+separately reviewed migration plan for the installed version. Do not select
+`fresh` to skip this check. Matching the version does not establish native
+compatibility, support status or rollback eligibility.
 
 One comparison covers **twelve objects**, even when selecting only one.
 The set contains six Linux AMD64 packages, two detached Debian signatures,
@@ -198,6 +205,15 @@ also stops the preview. Keep the prior checkpoint and investigate the
 originals on refusal. A simpler inventory or mirror preview cannot supply
 this evidence. Independent provenance, native signature verification,
 installed behavior, rollback and protected IVV remain separate checks.
+
+All four builds must finish strictly before the earliest discovery of the
+target in the supplied checkpoint pair. Compare the build timestamps in
+milliseconds with `issued_at` in seconds multiplied by 1,000. For the first
+sequence or a version change, use the new record. For replay or renewal,
+use the previous record. A signed migration also requires completion before
+its first approval. This command sees at most two records. Use the
+[complete history comparison](PACKAGE_ARCHIVE_RESTORE.md) to check older
+announcements. Preserve discrepancies and review the original clocks.
 
 The [paired migration command](DEBIAN_SIGNED_REVIEW.md#bind-paired-builds-to-the-signed-migration)
 also checks the signed Debian history. It keeps discovery and the version

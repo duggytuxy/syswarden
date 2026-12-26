@@ -104,6 +104,20 @@ PAM), host-based and GSSAPI with MIC methods. Unknown methods, empty factors
 and repeated settings invalidate the comparison when a client signature is
 reported. If signature evidence is absent the result remains unavailable.
 
+For #454, a signed ProxyJump route must also agree with explicit forwarding
+settings on its bastion. Check `DisableForwarding` and `AllowTcpForwarding`
+for local TCP forwarding. The reviewer accepts `PermitOpen any` or a
+single list of canonical numeric destinations and ports, including whole
+host or port wildcards. At least one entry must match the controller's
+exact destination. A name requiring resolution, an unsupported entry or a
+conflicting directive withholds the entire result. Restrictions at the
+destination do not apply to the bastion's outgoing channel.
+
+The [signed route tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64_test.go)
+cover synthetic activation and restoration receipts. Missing directives
+remain unchecked. Confirm forwarding independently with the installed
+daemon and the enrolled key, including any per-key restrictions.
+
 The installed parser tests use disposable configuration files. They check
 the effective policy and connection contexts without opening a listening
 socket. Parsing a list does not prove that a connection negotiated a method.

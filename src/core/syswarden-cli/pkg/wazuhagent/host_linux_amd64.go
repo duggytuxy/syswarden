@@ -60,6 +60,12 @@ type hostProbe struct {
 
 const releaseLimit = 64 << 10
 
+const (
+	debDatabase = "/var/lib/dpkg/status"
+	debUpdates  = "/var/lib/dpkg/updates"
+	rpmDatabase = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
+)
+
 // InspectHost observes existing state only. It never reads agent configuration.
 func InspectHost(ctx context.Context) (Host, error) {
 	probe := hostProbe{unix.Lstat, statAgentConfig, (*exec.Cmd).Run}
@@ -270,11 +276,11 @@ func (p hostProbe) agentVersion(ctx context.Context, family string) (string, err
 	var database string
 	switch family {
 	case "deb":
-		database = "/var/lib/dpkg/status"
+		database = debDatabase
 		cmd = exec.CommandContext(ctx, "/usr/bin/dpkg-query", "--no-pager", "--show",
 			"--showformat=${Package}\t${Architecture}\t${Status}\t${Version}\n")
 	case "rpm":
-		database = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
+		database = rpmDatabase
 		cmd = exec.CommandContext(ctx, "/usr/bin/rpm", "--noplugins", "--dbpath", "/usr/lib/sysimage/rpm",
 			"--query", "--all", "--queryformat", "%{NAME}\t%{ARCH}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\n")
 	default:

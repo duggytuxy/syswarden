@@ -1,6 +1,7 @@
 """Reconcile private build pairs with six synthetic archives without executing a package."""
 
 import contextlib
+from dataclasses import replace
 from datetime import datetime, timezone
 import io
 import json
@@ -142,6 +143,33 @@ class SingleChangedPackageTests(OriginBuildFixture, unittest.TestCase):
 
 
 class OriginBuildTests(OriginBuildFixture, unittest.TestCase):
+    def test_rebuild_must_predate_discovery_even_after_renewal(self):
+        checkpoint = self.origin.parent / "checkpoint"
+        checkpoint.mkdir(mode=0o700)
+        previous = self.issue(self.first, checkpoint)
+        renewal = replace(self.first, sequence=2, issued_at=self.first.issued_at + 10)
+        pin = self.issue(renewal, self.latest)
+        plan = Path(self.builds["apk_builds"][2]) / "builds.json"
+        data = json.loads(plan.read_bytes())
+        boundary = self.first.issued_at * 1000
+        for offset in (-1, 0, 1):
+            data["stages"]["candidate"]["built_unix_ms"] = boundary + offset
+            digest = fixtures.write(plan, fixtures.encode(data))
+            self.builds["apk_builds"] = (*self.builds["apk_builds"][:3], digest)
+            with self.subTest(offset=offset):
+                options = dict(first=False, previous=checkpoint, previous_sha256=previous,
+                               channel_sha256=pin, **self.builds)
+                if offset < 0:
+                    self.assertEqual(self.rehearse(**options)["rebuilds"]["matching_pairs"], 6)
+                else:
+                    with self.assertRaisesRegex(ValueError, "inconsistent build history"):
+                        self.rehearse(**options)
+        self.issue(self.first, self.latest)
+        with self.assertRaisesRegex(ValueError, "inconsistent build history"):
+            self.rehearse(**self.builds)
+        with self.assertRaisesRegex(ValueError, "explicit paired build selections"):
+            self.rehearse(compare_archives=True, build_exports=tuple(self.builds.values()))
+
     def test_exact_parent_and_all_four_plan_pins_required(self):
         for key in self.builds:
             with self.subTest(key=key), self.assertRaises(ValueError):

@@ -125,7 +125,7 @@ case "$argument" in
             done < "$target"
         fi
         /bin/mv "$target.next" "$target"
-        [ "$found" = "1" ] && exit 0
+        if [ "$found" = "1" ]; then printf 'success\n'; exit 0; fi
         exit 1
         ;;
 esac

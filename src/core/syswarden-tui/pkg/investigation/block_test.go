@@ -229,3 +229,76 @@ func TestBlockDetailMeasuresOnlyTheRemainingReview(t *testing.T) {
 		t.Fatal("rolled back review still shown")
 	}
 }
+
+func TestBlockDetailSeparatesReportedExpiryFromReview(t *testing.T) {
+	f, b := blockExample(t)
+	start := time.Unix(b.At, 0).UTC()
+	b.Until = b.At + 3
+	for _, spec := range []struct {
+		state, expiry, want string
+	}{
+		{"effective", b.Expires, "1m40s"},
+		{"effective", time.Unix(b.Until, 0).UTC().Format(time.RFC3339), "3s"},
+		{"effective", "9999-12-31T23:59:59.999999999Z", "over 24h"},
+		{"effective", "", ""},
+		{"absent", "", ""},
+	} {
+		var v View
+		update(t, &v, f)
+		v.Key("enter")
+		b.State, b.Expires = spec.state, spec.expiry
+		if err := attachBlock(t, &v, b, start); err != nil {
+			t.Fatal(err)
+		}
+		v.Key("b")
+		for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+			screen := v.Render(size[0], size[1], start)
+			if strings.Contains(screen, "Time to expiry:") != (spec.want != "") ||
+				spec.want != "" && !strings.Contains(screen, spec.expiry+" | Time to expiry: "+spec.want) ||
+				!strings.Contains(screen, "Left at draw: 3s") || !strings.Contains(screen, "Current enforcement: unverified") {
+				t.Fatal(screen)
+			}
+			for line := range strings.SplitSeq(screen, "\n") {
+				if len(line) > size[0] {
+					t.Fatal("overflow", line)
+				}
+			}
+		}
+		if spec.want == "3s" && !strings.Contains(v.Render(80, 24, time.Unix(b.Until, -1)), "Time to expiry: under 1s") {
+			t.Fatal("lost the final fraction of a second")
+		}
+		if strings.Contains(v.Render(80, 24, time.Unix(b.Until, 0)), b.Address) {
+			t.Fatal("block lifetime extended the review")
+		}
+	}
+}
+
+func TestBlockDetailRequiresPostExpiryObservation(t *testing.T) {
+	f, b := blockExample(t)
+	start := time.Unix(b.At, 0).UTC()
+	f.Rows[0].History, b.History = "expired", "expired"
+	for _, bound := range []int64{0, f.At + 1, f.At} {
+		f.Rows[0].EffectUntil = bound
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(raw)
+		b.Investigation = hex.EncodeToString(digest[:])
+		var v View
+		update(t, &v, f)
+		v.Key("enter")
+		for _, delta := range []int64{-1, 0} {
+			b.Observed = time.Unix(f.At, delta).UTC().Format(time.RFC3339Nano)
+			err := attachBlock(t, &v, b, start)
+			if bound == f.At && delta == 0 {
+				v.Key("b")
+				if err != nil || !strings.Contains(v.Render(80, 24, start), "Selected control only: effective") {
+					t.Fatal("lost an independent observation after expiry", err)
+				}
+			} else if err == nil || v.block != (blockFrame{}) {
+				t.Fatal("accepted impossible expiry history")
+			}
+		}
+	}
+}

@@ -65,7 +65,25 @@ def check_historical(text, baseline):
                         "syswarden-update-manifest-v1.json.sig"]
     tutorial = "https://syswarden.io/docs/deployment-reference/"
     install = tutorial + "#4-verify-and-install-one-package"
+    # Compare the copyable command as data. A tag and a filename list
+    # alone cannot detect a substituted verifier or ignored exit status.
+    command = "\n".join((
+        "```sh",
+        f"release_assets='/absolute/path/to/{baseline}-assets'",
+        "GOFLAGS=-mod=readonly go run ./scripts/ci/update_manifest.go verify \\",
+        '  --repository "$PWD" \\',
+        f"  --tag {baseline} \\",
+        '  --packages "$release_assets" \\',
+        '  --manifest "$release_assets/syswarden-update-manifest-v1.json" \\',
+        '  --signature "$release_assets/syswarden-update-manifest-v1.json.sig"',
+        "```", "",
+    ))
+    before, matched, after = section.partition(command)
     if (text.count(heading) != 1 or set(VERSION.findall(section)) != {baseline}
+            or not matched or not before.endswith("\n") or section.count("```") != 2 or "~~~" in section
+            or not after.startswith("\nStop on any nonzero result. ")
+            or "must run without sudo." not in before
+            or "Do not run a newly downloaded CLI as the bootstrap verifier for itself." not in after
             or text.count(f"[deployment tutorial]({tutorial})") != 1
             or section.count(f"[{baseline} release]({REPOSITORY}/releases/tag/{baseline})") != 1
             or section.count(f"[installation procedure]({install})") != 1

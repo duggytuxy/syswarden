@@ -20,6 +20,11 @@ func TestRecordedBlockHandoffRequiresFullSecond(t *testing.T) {
 	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage, "one second", "short grant", "late grant", "late observation")
 }
 
+func TestRecordedBlockRequiresObservationWithinChallenge(t *testing.T) {
+	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage,
+		"current", "at challenge", "before challenge", "after collection", "missing observation", "stale observation")
+}
+
 func TestRecordedBlockReauthorizesBeforeAndAfterStaging(t *testing.T) {
 	checkRecordedBlock(t, 2, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
 		staged := false
@@ -113,6 +118,18 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				t.Fatal(err)
 			}
 			snapshot.ObservedAt.Value = snapshot.CollectedAt
+			switch test {
+			case "at challenge":
+				snapshot.ObservedAt.Value = f.auth.Peers[0].IssuedAt.Format(time.RFC3339Nano)
+			case "before challenge":
+				snapshot.ObservedAt.Value = f.auth.Peers[0].IssuedAt.Add(-time.Nanosecond).Format(time.RFC3339Nano)
+			case "after collection":
+				snapshot.ObservedAt.Value = f.now.Add(-8*time.Second + time.Nanosecond).Format(time.RFC3339Nano)
+			case "missing observation":
+				snapshot.ObservedAt = v5.Field{State: v5.Missing}
+			case "stale observation":
+				snapshot.ObservedAt.State = v5.Stale
+			}
 			snapshot.ClockQuality.Value = "synchronized"
 			snapshot.ValidUntil = f.now.Add(50 * time.Second).Format(time.RFC3339)
 			f.signSnapshot(t, 0, snapshot)
@@ -185,7 +202,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				}
 				return copy, nil
 			})
-			if test == "current" || test == "one second" {
+			if test == "current" || test == "one second" || test == "at challenge" {
 				if err != nil || calls != successfulChecks || reads != 1 || !bytes.Equal(got, want) {
 					t.Fatalf("paired projection %d %d %v %s", calls, reads, err, got)
 				}
@@ -195,6 +212,10 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				t.Fatal("unapproved page delivered")
 			}
 			switch test {
+			case "before challenge", "after collection", "missing observation", "stale observation":
+				if row.entry.ReportState != v5.Present || reads != 0 {
+					t.Fatal("expected current inventory and no private lookup")
+				}
 			case "short grant", "report", "history", "permission", "disconnected", "unrecorded":
 				if reads != 0 {
 					t.Fatal("premature lookup")

@@ -61,6 +61,28 @@ func replaceSecureConfigFile(directory, name string, content []byte, expected *s
 	return replaceSecureConfigFileUsing(directory, name, content, expected, preCommit, prePublish, postCommit, defaultConfigReplacementOps())
 }
 
+// Report only the exact stage created for this exchange to both inventory
+// checks. The replacement primitive separately verifies the stage identity
+// and contents before publication and before cleanup or rollback.
+func replaceReportingFile(root string, target tomlEditTarget, content []byte, expected *secureFileIdentity, before, after func() error) error {
+	directory := target.directory(root)
+	ops := defaultConfigReplacementOps()
+	var stage string
+	ops.markCreated = func(_ *os.Root, file *os.File) error {
+		stage = filepath.Join(directory, filepath.Base(file.Name()))
+		return nil
+	}
+	check := func(validate func() error) func() error {
+		return func() error {
+			if err := validate(); err != nil {
+				return err
+			}
+			return refuseOtherReportingStages(root, stage)
+		}
+	}
+	return replaceSecureConfigFileUsing(directory, target.name, content, expected, check(before), nil, check(after), ops)
+}
+
 // Default callers receive atomic replacement and in-process rollback. Reviewed
 // edits attach durable journal hooks before exchange and before cleanup. Neither
 // mode serializes arbitrary privileged writers through pathname checks; observed

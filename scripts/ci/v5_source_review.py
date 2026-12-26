@@ -89,6 +89,32 @@ def _blobs(repository, entries):
         raise ValueError("unexpected blob data")
 
 
+def _compiler_lines(data):
+    """Keep declarations and checks in order, including repeated build environments."""
+    return [line for line in data.splitlines()
+            if any(key in line for key in (b"GOTOOLCHAIN", b"GOENV", b"GOEXPERIMENT", b"GOVERSION"))]
+
+
+def _local_compiler(version):
+    return [
+        b"GO_TOOLCHAIN_ROOT=\"$(GOENV=off GOFLAGS='' GOWORK=off GOEXPERIMENT='' GOAMD64=v1 \\",
+        b'    GOTOOLCHAIN=go' + version + b' GOPROXY=off go env GOROOT)" || {',
+        b'[ "$(GOTOOLCHAIN=local "${GO_BIN}" version)" = "go version go' + version + b' linux/amd64" ] || {',
+        b"""if ! GOTOOLCHAIN=local "${GO_BIN}" version -m "${NFPM_BIN}" | LC_ALL=C awk '""",
+        b"export GOTOOLCHAIN=local", b"export GOENV=off", b"export GOEXPERIMENT=",
+    ]
+
+
+def _package_compiler(version):
+    return [
+        b"  GOENV: 'off'", b"  GOEXPERIMENT: ''", b"  GOTOOLCHAIN: 'local'",
+        b'          [[ "$(go env GOVERSION)" == "go' + version + b'" ]]',
+        b'          [[ "${GOENV}" == "off" ]]', b'          [[ "${GOTOOLCHAIN}" == "local" ]]',
+        b'          [[ -z "${GOEXPERIMENT}" ]]',
+    ] + [b"                GOENV=off \\", b"                GOEXPERIMENT= \\",
+         b"                GOTOOLCHAIN=local \\"] * 3
+
+
 def _toolchain(name, data, version):
     if name in MODULES:
         directives = [line.split() for line in data.splitlines()
@@ -96,7 +122,7 @@ def _toolchain(name, data, version):
         if directives != [[b"go", version]]:
             raise ValueError("unexpected module pin")
     elif name == BUILDER:
-        if (re.findall(rb"\bGOTOOLCHAIN=go(\S+)", data) != [version]
+        if (_compiler_lines(data) != _local_compiler(version)
                 or re.findall(rb"go version go(\S+) linux/amd64", data) != [version]):
             raise ValueError("unexpected local builder pin")
     elif name in WORKFLOWS:
@@ -112,7 +138,7 @@ def _toolchain(name, data, version):
                     or lines[i + 1] != b"        with:"
                     or lines[i + 2] != b"          go-version: '" + version + b"'"):
                 raise ValueError("unexpected setup step")
-        if name.endswith("/package.yml") and re.findall(rb'go env GOVERSION\)" == "go([^"]+)"', data) != [version]:
+        if name.endswith("/package.yml") and _compiler_lines(data) != _package_compiler(version):
             raise ValueError("unexpected builder version check")
     elif (Path(name).name in ("go.mod", "go.work")
           or (name.startswith(".github/workflows/")

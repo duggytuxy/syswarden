@@ -7,9 +7,11 @@ the calling profile. A verified seal authorizes no runtime operation.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
+from pathlib import Path
 import stat
 
 if __package__:
@@ -23,6 +25,42 @@ else:
 
 
 MAX_RECORDS = 192
+MAX_IMAGE_BYTES = 64 << 30
+
+
+def _private_file(directory, device, name):
+    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if (info.st_dev != device or info.st_uid != os.geteuid()
+            or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)):
+        raise ValueError("unsafe private record")
+    return info
+
+
+@contextmanager
+def observe_image(path: Path, pin: str):
+    """Hash a separate private backup as opaque bytes. Never mount or unpack it."""
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise ValueError("absolute recovery image path required")
+    expected = delivery._require_pin(pin)
+    with files._private_root(path.parent) as (directory, root):
+        before = _private_file(directory, root.st_dev, path.name)
+        remaining = before.st_size
+        if not 0 < remaining <= MAX_IMAGE_BYTES:
+            raise ValueError("invalid recovery image size")
+        with files._opened(directory, path.name, before) as fd:
+            digest = hashlib.sha256()
+            while remaining:
+                block = os.read(fd, min(remaining, 1 << 20))
+                if not block:
+                    raise ValueError("truncated recovery image")
+                digest.update(block)
+                remaining -= len(block)
+            if os.read(fd, 1) or digest.hexdigest() != expected:
+                raise ValueError("recovery image differs from the baseline")
+            yield
+            if files._stamp(_private_file(directory, root.st_dev, path.name)) != files._stamp(before):
+                raise ValueError("recovery image changed during review")
 
 
 class Records:
@@ -34,12 +72,7 @@ class Records:
         self._seen = {}
 
     def _stat(self, name):
-        info = os.stat(name, dir_fd=self._directory, follow_symlinks=False)
-        if (info.st_dev != self._device or info.st_uid != os.geteuid()
-                or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)):
-            raise ValueError("unsafe private record")
-        return info
+        return _private_file(self._directory, self._device, name)
 
     def read(self, name: str, limit: int, pin: str | None = None) -> bytes:
         if (not name or name in (".", "..") or "/" in name or name in self._seen

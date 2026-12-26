@@ -265,3 +265,51 @@ func TestBlockPageShowsTimingAtAssessmentOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockPageSeparatesReportedExpiryFromReview(t *testing.T) {
+	for _, test := range []struct{ name, duration, state string }{
+		{"finite", "1m45s", "Active"},
+		{"last fraction", "under 1s", "Active"},
+		{"indefinite", "", "No expiry"},
+		{"absent", "", "Not applicable"},
+		{"expired", "", "Unverified"},
+		{"unknown", "", "Unverified"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			switch test.name {
+			case "last fraction":
+				r.Control.EffectExpiresAt.Value = at.Add(time.Nanosecond).Format(time.RFC3339Nano)
+			case "indefinite", "absent":
+				if test.name == "absent" {
+					r.Control.State.Value = "absent"
+				}
+				r.Control.EffectExpiresAt = v5.Field{State: v5.NotApplicable}
+			case "expired":
+				r.Control.EffectExpiresAt.Value = at.Format(time.RFC3339Nano)
+			case "unknown":
+				r.Control.EffectExpiresAt = v5.Field{State: v5.Missing}
+			}
+			pins, err := r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Grant.Selection.Pins = pins
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) { return a, at, nil })
+			if err != nil || !bytes.Contains(page, []byte("<dd>"+test.state+"</dd>")) {
+				t.Fatal("wrong control state", err)
+			}
+			const label = "<dt>Until reported block expiry</dt>"
+			if bytes.Contains(page, []byte(label)) != (test.duration != "") {
+				t.Fatal("incorrect expiry disclosure")
+			}
+			if test.duration != "" && (!bytes.Contains(page, []byte(label+"<dd>"+test.duration+"</dd>")) ||
+				!bytes.Contains(page, []byte("<time>"+r.Control.EffectExpiresAt.Value+"</time>"))) {
+				t.Fatal("missing relative or absolute expiry")
+			}
+			if test.name == "finite" && !bytes.Contains(page, []byte("Review left at assessment</dt><dd>30s")) {
+				t.Fatal("viewer deadline inherited the control lifetime")
+			}
+		})
+	}
+}

@@ -26,9 +26,9 @@ func (p *receiptPosition) add(row, selected int) {
 // must never contribute to a count or to a navigation target.
 type addressWindow struct {
 	receiptPosition
-	context, bans receiptPosition
-	kernel        int
-	wideContext   bool
+	context, bans                       receiptPosition
+	kernel, simulated, shadow, otherWAF int
+	wideContext                         bool
 }
 
 func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
@@ -55,10 +55,16 @@ func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
 		if knownContext && r.source == item.source && r.contextKey == item.contextKey {
 			w.context.add(i, row)
 		}
-		if r.reportedBan() {
+		switch {
+		case r.reportedBan():
 			w.bans.add(i, row)
-		}
-		if r.source == "KERNEL" {
+		case r.source == "WAF" && r.code == "SIMULATED-BAN":
+			w.simulated++
+		case r.source == "WAF" && r.code == "SHADOW-ALERT":
+			w.shadow++
+		case r.source == "WAF":
+			w.otherWAF++
+		case r.source == "KERNEL":
 			w.kernel++
 		}
 	}
@@ -136,12 +142,14 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	if w.bans.index > 0 {
 		fmt.Fprintf(&out, " | Ban report %d of %d", w.bans.index, w.bans.total)
 	}
-	fmt.Fprintf(&out, "\nWAF bans: %d | Kernel: %d | Visible receipts %d to %d\n", w.bans.total, w.kernel, first, last)
+	fmt.Fprintf(&out, "\nWAF bans: %d | Simulated: %d | Shadow: %d | Other WAF: %d | Kernel: %d\n",
+		w.bans.total, w.simulated, w.shadow, w.otherWAF, w.kernel)
+	fmt.Fprintf(&out, "Visible receipts %d to %d", first, last)
 	if v.filter != "" || v.contextKey != "" || v.address != "" {
-		out.WriteString("Filters active. ")
+		out.WriteString(" | Filters active")
 	}
 	if v.evicted != 0 || v.missed != 0 {
-		out.WriteString("Session gaps. Missing rows cannot be assigned to this IP.")
+		out.WriteString(" | Session gaps, IPs unknown")
 	}
 	out.WriteString("\n  Received UTC        Source Observation   Context\n")
 	pos := 0

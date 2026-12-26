@@ -6,10 +6,10 @@ import (
 	v5 "syswarden-core/contracts/v5"
 )
 
-// BlockTiming is private display text at one assessment instant. A duration
-// cannot renew access or establish the remaining lifetime of a control.
+// BlockTiming is private display text at one assessment instant. ControlLeft
+// describes a reported expiry only. It cannot renew evidence or access.
 type BlockTiming struct {
-	ObservationAge, EvidenceLeft, ReviewLeft string `json:"-"`
+	ObservationAge, EvidenceLeft, ReviewLeft, ControlLeft string `json:"-"`
 }
 
 // ProjectBlockTiming requires the result of an independently authorized
@@ -30,11 +30,28 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 		if d < time.Second {
 			return "under 1s"
 		}
+		// Keep long leases bounded even beyond the range of time.Duration.
+		// The separate absolute timestamp retains the exact reported expiry.
+		if d > 24*time.Hour {
+			return "over 24h"
+		}
 		return d.Truncate(time.Second).String()
+	}
+	var control string
+	if review.ExpiresAt != "" {
+		expiry, err := time.Parse(time.RFC3339Nano, review.ExpiresAt)
+		if err != nil || expiry.UTC().Format(time.RFC3339Nano) != review.ExpiresAt || review.Current != "effective" ||
+			expiry.Before(review.EvidenceUntil) || review.Limits.Effect != expiry.Equal(review.EvidenceUntil) {
+			return BlockTiming{}, ErrInvalidView
+		}
+		control = left(expiry)
+	} else if review.Limits.Effect {
+		return BlockTiming{}, ErrInvalidView
 	}
 	return BlockTiming{
 		ObservationAge: at.Sub(observed).Truncate(time.Second).String(),
 		EvidenceLeft:   left(review.EvidenceUntil),
 		ReviewLeft:     left(until),
+		ControlLeft:    control,
 	}, nil
 }

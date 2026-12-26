@@ -434,3 +434,57 @@ func TestHistoricalAdmissionDoesNotEchoInvalidInput(t *testing.T) {
 	}
 	assertFileContent(t, user, raw)
 }
+
+func TestRetirementRefusesASecondStageDuringExchange(t *testing.T) {
+	for _, target := range []string{"config.toml", "modules/" + userModuleName} {
+		for _, phase := range []string{"review", "before publication", "after exchange"} {
+			t.Run(target+"/"+phase, func(t *testing.T) {
+				root, user := initializedUserModule(t)
+				const keep = "[user]\nprofile_name='operator'\n"
+				original := keep + "[integrations." + retiredReporter + "]\nenabled=true\napi_key='" + reportingSentinel + "'\n"
+				if err := writeV4ReportingFixture(user, []byte(original), 0600); err != nil {
+					t.Fatal(err)
+				}
+				before := intentFixtureFiles(t, root)
+				stage := filepath.Join(root, filepath.Dir(target), "."+filepath.Base(target)+".tmp-"+strings.Repeat("c", 32))
+				observed := false
+				err := RemoveRetiredReportingConfigurationWithPreflight(t.Context(), root, func() error {
+					if observed {
+						return nil
+					}
+					state := intentFixtureFiles(t, root)
+					staged := len(state) > len(before)
+					if phase == "review" && staged || phase == "before publication" && (!staged || state[user] != original) ||
+						phase == "after exchange" && state[user] != keep {
+						return nil
+					}
+					observed = true
+					return writeV4ReportingFixture(stage, []byte(reportingSentinel), 0600)
+				})
+				if !observed || err == nil || !strings.Contains(err.Error(), "pending configuration stage") || strings.Contains(err.Error(), reportingSentinel) {
+					t.Fatal("late private stage ignored or disclosed")
+				}
+				before[stage] = reportingSentinel
+				if !reflect.DeepEqual(before, intentFixtureFiles(t, root)) {
+					t.Fatal("interrupted exchange changed the original or the unrelated private stage")
+				}
+				if err := ReviewRetiredReportingConfiguration(root); err == nil || strings.Contains(err.Error(), reportingSentinel) {
+					t.Fatal("reopened review accepted an unresolved restore or exposed private data")
+				}
+				// Model independently reviewed private retention outside active configuration.
+				backup := filepath.Join(filepath.Dir(root), "private-original")
+				if err := os.Rename(stage, backup); err != nil {
+					t.Fatal(err)
+				}
+				if err := RemoveRetiredReportingConfiguration(root); err != nil {
+					t.Fatal(err)
+				}
+				assertFileContent(t, backup, reportingSentinel)
+				assertFileContent(t, user, keep)
+				if _, err := CaptureActivationPolicy(t.Context(), root); err != nil {
+					t.Fatal("clean policy failed to reopen", err)
+				}
+			})
+		}
+	}
+}

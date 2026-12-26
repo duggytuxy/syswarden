@@ -98,3 +98,86 @@ func TestFeedAcquireResponseRetainsUncertainRetryOnRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedAcquireValidatesReceivedAndReusedNetworks(t *testing.T) {
+	for _, tc := range []struct {
+		name, family, body, limit string
+		valid                     bool
+	}{
+		{"IPv4", "ipv4", "1.1.1.1\n8.8.8.0/24\n", "257", true},
+		{"IPv6", "ipv6", "2400:1::/64\n2400:2::1\n", "18446744073709551617", true},
+		{"IPv4 expansion", "ipv4", "1.1.1.1\n8.8.8.0/24\n", "256", false},
+		{"IPv6 expansion", "ipv6", "2400:1::/64\n2400:2::1\n", "18446744073709551616", false},
+		{"overlap", "ipv4", "8.8.8.0/24\n8.8.8.1\n", "257", false},
+		{"mixed", "ipv6", "1.1.1.1\n2400:1::1\n", "2", false},
+		{"unsafe", "ipv4", "1.1.1.1\n10.0.0.1\n", "2", false},
+		{"truncated", "ipv4", "1.1.1.1\n8.8.8.8", "2", false},
+		{"excess", "ipv4", "1.1.1.1\n8.8.8.8\n9.9.9.9\n", "3", false},
+	} {
+		for _, status := range []string{"200 OK", "304 Not Modified"} {
+			t.Run(tc.name+"/"+status, func(t *testing.T) {
+				l, owner := leaseFixture()
+				policy := NetworkAcquisitionPolicy{owner.Source, tc.family, FeedEntryRange{2, 2}, tc.limit}
+				original := l.caches[owner.Source].clone()
+				body, want := tc.body, "changed"
+				if status == "304 Not Modified" {
+					body, want = "", "reused"
+					original.Bytes = []byte(tc.body)
+					original.Proof.SHA256 = fingerprint(original.Bytes)
+					l.caches[owner.Source] = original.clone()
+				}
+				calls := 0
+				fetch := func(ctx context.Context, s FeedSource, c Conditions) (FetchResponse, VerifiedFeed) {
+					calls++
+					if c.IfNoneMatch != original.ETag {
+						t.Fatal("missing reserved validator")
+					}
+					raw := "HTTP/1.1 " + status + "\r\n\r\n" + body
+					resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw)), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Even an exact digest cannot approve unsafe network entries.
+					return ReadAcquisitionResponse(ctx, s, resp), VerifiedFeed{s, fingerprint([]byte(tc.body)), acquisitionNow, acquisitionNow + 600}
+				}
+				got, err := policy.AcquireOnce(t.Context(), l, owner, fixedClock, fetch)
+				after := l.caches[owner.Source]
+				if err != nil || calls != 1 {
+					t.Fatal("attempt count or ledger error", calls, err)
+				}
+				if tc.valid {
+					if got != want || string(after.Bytes) != tc.body || want == "reused" && !after.same(original) {
+						t.Fatal("valid network response lost data or renewed cached evidence", got)
+					}
+					return
+				}
+				if want == "reused" {
+					original.ETag, original.LastModified = "", ""
+				}
+				if got != "retry" || !after.same(original) {
+					t.Fatal("invalid feed replaced the saved cache", got)
+				}
+				if _, err := policy.AcquireOnce(t.Context(), l, owner, fixedClock, fetch); err != ErrCoolingDown || calls != 1 {
+					t.Fatal("invalid network response permitted an immediate retry")
+				}
+			})
+		}
+	}
+	l, owner := leaseFixture()
+	bad := owner.Source
+	bad.RepresentationSHA256 = reviewRef("other").SHA256
+	for _, p := range []NetworkAcquisitionPolicy{
+		{bad, "ipv4", FeedEntryRange{1, 1}, "1"},
+		{owner.Source, "any", FeedEntryRange{1, 1}, "1"},
+		{owner.Source, "ipv4", FeedEntryRange{}, "1"},
+		{owner.Source, "ipv6", FeedEntryRange{1, 1}, ""},
+		{owner.Source, "ipv4", FeedEntryRange{2, 2}, "1"},
+	} {
+		if _, err := p.AcquireOnce(t.Context(), l, owner, fixedClock, func(context.Context, FeedSource, Conditions) (FetchResponse, VerifiedFeed) {
+			t.Fatal("invalid policy issued a request")
+			return FetchResponse{}, VerifiedFeed{}
+		}); err != ErrUnavailable || l.writes != 0 {
+			t.Fatal("invalid policy altered the reservation")
+		}
+	}
+}

@@ -53,6 +53,17 @@ If a private exchange stage remains, treat it as potentially sensitive.
 Compare its identity and contents against the independently retained original
 and the active file. Keep any ambiguous pair private for recovery. A file
 name does not establish ownership or authorize deletion.
+
+The migration checks both configuration directories again before and
+after each exchange. Only the exact temporary name created by the current
+edit is excluded. Its identity and bytes are checked separately. Another
+stage can stop publication or trigger rollback of the current file while
+earlier edits remain in place. Preserve both the live state and any
+additional stage for independent review. The [migration tests](../../src/core/syswarden-cli/config/reporting_retirement_test.go)
+simulate an interrupted restore during each phase and recheck the active
+settings after separate recovery. They cannot exclude changes between
+observations or verify effective firewall behavior on an installed system.
+
 Resolve any remaining protected inputs before reviewing activation.
 Keep rollback originals and operator archives outside active configuration.
 

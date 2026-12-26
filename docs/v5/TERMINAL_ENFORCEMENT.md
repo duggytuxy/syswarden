@@ -164,6 +164,14 @@ terminal recomputes these values on each draw and drops the disclosure
 on clock reversal, including within one second. A printed page shows
 the values at rendering only.
 
+**Time to expiry** appears beside the UTC expiry for a finite control.
+For example, the control can have 1 minute and 40 seconds until its
+reported expiry while access to the detail ends in 3 seconds. A longer
+interval reads **over 24h** when it exceeds one day. An absent control
+or a control without expiry has no countdown. An `expired` attempt
+requires an elapsed deadline and a measurement at or after that deadline.
+If the selected control still appears effective, verify cleanup separately.
+
 The caller supplies the [private attachment](ACTION_AND_CONTROL.md) and
 its independent digest through `View.AttachBlock`. The current node report
 must be fresh, reachable and synchronized. The selected attempt, recorded

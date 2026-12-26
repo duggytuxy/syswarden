@@ -199,6 +199,18 @@ second and the target in three, with both builds fresh throughout, the
 two windows have one and three seconds left respectively. Neither interval
 grants retention rights or establishes which policy is active.
 
+For #453, use [`MaxMindRefreshPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
+to check a forward refresh against a local target file and required public
+access. Keep both policy digests, both original review times and the complete
+required network digest independently. Supply both retention limits, the
+two retained reviews, the required networks and a trusted UTC clock.
+
+The comparison charges the access check and file read to both windows.
+If the earlier one closes, the reviewer withholds all results even if the
+target is still fresh. Keep existing protection in place and review the
+expired generation separately. The [local refresh tests](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
+use synthetic files. They cannot establish live access or authorize an update.
+
 ## Review a recovery without renewing a database
 
 For retained inputs use [`CompareRetainedMaxMindRecovery`](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64.go).

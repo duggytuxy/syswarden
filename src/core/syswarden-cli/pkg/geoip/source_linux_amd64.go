@@ -134,6 +134,40 @@ func checkLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRe
 	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, change, nil
 }
 
+// MaxMindRefreshPlan binds both reviews and the public ingress list to
+// independently retained approvals for an ordinary forward refresh.
+type MaxMindRefreshPlan struct {
+	PreviousPolicy, NextPolicy, RequiredSHA256 [sha256.Size]byte
+	PreviousReviewedAt, TargetReviewedAt       int64
+}
+
+// CheckLocal withholds the entire comparison if either generation expires
+// during access validation or the target file read. Keep all inputs immutable.
+func (plan MaxMindRefreshPlan) CheckLocal(dir *os.File, previous, target MaxMindReview,
+	previousLimit, targetLimit MaxMindRetentionLimit, required []netip.Prefix,
+	clock func() int64) (MaxMindLocalAccess, MaxMindRetainedRefresh, error) {
+	var empty MaxMindLocalAccess
+	if dir == nil || clock == nil || len(required) == 0 || len(required) > MaxMindAccessLimit ||
+		plan.RequiredSHA256 == [sha256.Size]byte{} || plan.PreviousPolicy != previous.Preview.PolicySHA256 ||
+		plan.NextPolicy != target.Preview.PolicySHA256 || plan.PreviousReviewedAt != previous.ReviewedAt ||
+		plan.TargetReviewedAt != target.ReviewedAt {
+		return empty, MaxMindRetainedRefresh{}, errMaxMindSource
+	}
+	start := clock()
+	change, err := CompareRetainedMaxMindRefresh(previous, target, previousLimit, targetLimit, start)
+	if err != nil {
+		return empty, MaxMindRetainedRefresh{}, err
+	}
+	access, elapsed, err := checkLocalMaxMindTarget(dir, target.Preview, required, plan.RequiredSHA256,
+		start, change.ComparisonRemainingSeconds, change.TargetRemainingSeconds, clock)
+	if err != nil {
+		return empty, MaxMindRetainedRefresh{}, err
+	}
+	change.ComparisonRemainingSeconds -= elapsed
+	change.TargetRemainingSeconds = access.Source.RemainingSeconds
+	return access, change, nil
+}
+
 // CheckLocal compares retained generations and checks the exact target file
 // against the same protected ingress review. Keep all inputs immutable. The
 // independently approved plan can expire before the target itself expires.
@@ -149,25 +183,36 @@ func (plan MaxMindRecoveryPlan) CheckLocal(dir *os.File, previous, target MaxMin
 	if err != nil {
 		return empty, MaxMindRecovery{}, err
 	}
-	access, err := checkMaxMindProtectedNetworks(target.Preview, required, change.TargetRemainingSeconds)
+	access, elapsed, err := checkLocalMaxMindTarget(dir, target.Preview, required, approvedRequiredSHA256,
+		start, plan.ValidUntil-start, change.TargetRemainingSeconds, clock)
 	if err != nil {
 		return empty, MaxMindRecovery{}, err
+	}
+	change.PreviousAgeSeconds += elapsed
+	change.TargetRemainingSeconds = access.Source.RemainingSeconds
+	return access, change, nil
+}
+
+// Both retained projections and the access list length have already been
+// checked. Enforce the shorter comparison window across the file read but
+// report the target's independent remaining lifetime on success.
+func checkLocalMaxMindTarget(dir *os.File, target MaxMindCountryPreview, required []netip.Prefix,
+	approvedRequiredSHA256 [sha256.Size]byte, start, window, targetLeft int64, clock func() int64) (MaxMindLocalAccess, int64, error) {
+	var empty MaxMindLocalAccess
+	access, err := checkMaxMindProtectedNetworks(target, required, targetLeft)
+	if err != nil {
+		return empty, 0, err
 	}
 	if access.RequiredSHA256 != approvedRequiredSHA256 {
-		return empty, MaxMindRecovery{}, errors.New("MaxMind protected access scope changed")
+		return empty, 0, errors.New("MaxMind protected access scope changed")
 	}
-	// The approved interval already fits inside both retention limits and
-	// target freshness. Enforce it before opening the file and after hashing.
-	window := plan.ValidUntil - start
-	source, err := checkLocalMaxMindFile(dir, target.Preview, start, window, clock)
+	source, err := checkLocalMaxMindFile(dir, target, start, window, clock)
 	if err != nil {
-		return empty, MaxMindRecovery{}, err
+		return empty, 0, err
 	}
 	elapsed := window - source.RemainingSeconds
-	change.PreviousAgeSeconds += elapsed
-	change.TargetRemainingSeconds -= elapsed
-	source.RemainingSeconds = change.TargetRemainingSeconds
-	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, change, nil
+	source.RemainingSeconds = targetLeft - elapsed
+	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, elapsed, nil
 }
 
 // Callers revalidate the preview at start and bound its lifetime by

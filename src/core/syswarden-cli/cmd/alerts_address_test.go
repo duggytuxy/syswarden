@@ -355,3 +355,68 @@ func TestAlertHistoryKeepsLongKernelKeysAndBanShortcutsVisible(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertHistorySeparatesVisibleSimulationAndShadowCounts(t *testing.T) {
+	v := newAlertReview()
+	at := time.Unix(1767225620, 0)
+	waf := func(line string) terminalAlert {
+		t.Helper()
+		item, ok := wafTerminalRow(line, alertPhaseLive, at)
+		if !ok {
+			t.Fatal("invalid fixture")
+		}
+		return item
+	}
+	simulation := waf(`{"action":"SIMULATED-BAN","ip":"2001:db8::8","jail":"login"}`)
+	for _, row := range []terminalAlert{
+		simulation, simulation,
+		waf(`{"action":"SHADOW-ALERT","ip":"2001:db8:0::8","jail":"login"}`),
+		waf(`{"action":"DETECTED","ip":"2001:db8::8"}`),
+		waf(`{"action":"UNKNOWN","ip":"2001:db8::8"}`),
+		waf(`{"action":"ALLOWED","ip":"2001:db8::8"}`),
+		waf(`{"action":"SHADOW-ALERT","ip":"2001:db8::9"}`),
+		waf(`{"action":"BANNED","action":"SIMULATED-BAN","ip":"2001:db8::8"}`),
+		{source: "KERNEL", code: "OBSERVATION", received: at, ip: simulation.ip},
+		waf(`{"action":"BANNED","ip":"2001:db8::8","jail":"login"}`),
+	} {
+		v.receive(row)
+	}
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	show := func() {
+		reviewKey(v, tcell.KeyEnter, 0)
+		key('a')
+	}
+	show()
+	for range alertReviewLimit + 1 {
+		v.receive(simulation)
+	}
+	key('[')
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	screen.SetSize(80, 24)
+	check := func(counts string) {
+		t.Helper()
+		screen.Clear()
+		v.pages.SetRect(1, 7, 78, 14)
+		v.pages.Draw(screen)
+		got := alertScreenText(screen)
+		for _, label := range []string{counts, "Session gaps", "Current enforcement: unverified", "Receipt order only"} {
+			if !strings.Contains(got, label) {
+				t.Fatal(label, got)
+			}
+		}
+	}
+	check("WAF bans: 1 | Simulated: 2 | Shadow: 1 | Other WAF: 3 | Kernel: 1")
+	key('>')
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('s')
+	show()
+	check("WAF bans: 1 | Simulated: 2 | Shadow: 1 | Other WAF: 0 | Kernel: 0")
+	if v.selected != 10 || v.count != alertReviewLimit || v.missed != 1 || !v.paused {
+		t.Fatal("history crossed the frozen selection")
+	}
+}

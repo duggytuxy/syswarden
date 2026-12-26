@@ -229,6 +229,9 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 	if err := verify(); err != nil {
 		return err
 	}
+	if err := refuseRetainedReportingStages(root); err != nil {
+		return err
+	}
 	if err := requireCompleteActivationPolicy(snapshot); err != nil {
 		return err
 	}
@@ -248,8 +251,7 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 			}
 			return snapshot.revalidateTarget(root, target, edit.content)
 		}
-		if err := replaceSecureFileAtomicallyIfUnchangedValidated(target.directory(root), target.name,
-			edit.content, snapshot.identity(target), verify, nil, after); err != nil {
+		if err := replaceReportingFile(root, target, edit.content, snapshot.identity(target), verify, after); err != nil {
 			return err
 		}
 		next, content, err := captureModuleInputs(root, target, nil)
@@ -274,6 +276,10 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 // input under a private staging name. A name alone cannot authorize removal.
 // Check both locations even when the active configuration is already clean.
 func refuseRetainedReportingStages(root string) error {
+	return refuseOtherReportingStages(root, "")
+}
+
+func refuseOtherReportingStages(root, active string) error {
 	for _, parent := range []string{root, filepath.Join(root, "modules")} {
 		dir, err := openConfigDirectory(parent, false, 0)
 		if errors.Is(err, os.ErrNotExist) {
@@ -291,7 +297,7 @@ func refuseRetainedReportingStages(root string) error {
 		for {
 			names, readErr := file.Readdirnames(128)
 			for _, name := range names {
-				if len(name) <= 32 || !strings.HasPrefix(name, ".") {
+				if len(name) <= 32 || !strings.HasPrefix(name, ".") || filepath.Join(parent, name) == active {
 					continue
 				}
 				prefix, suffix := name[:len(name)-32], name[len(name)-32:]

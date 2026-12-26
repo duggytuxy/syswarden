@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from unprivileged_controls import MAX_REPORT_BYTES, PACKAGE, verify_tests
+if __package__:
+    from .unprivileged_controls import MAX_REPORT_BYTES, PACKAGE, verify_tests
+else:
+    from unprivileged_controls import MAX_REPORT_BYTES, PACKAGE, verify_tests
 
 ROOT_TEST = "TestAuthorityExecutableBoundary"
 

@@ -207,6 +207,8 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
     _selection(release, installation, installed_release)
     with delivery.v5_package_payload._private_root(support):
         binding, sbom = _support(repository, support, binding_sha256, release, commit, rechecks)
+    if installation != "fresh" and installed_release != binding["originating_transition"]["previous_version"]:
+        raise ValueError("installation differs from the reviewed predecessor")
     catalog_bytes = delivery._committed(repository, commit, CATALOG)
     catalog = hashlib.sha256(catalog_bytes).hexdigest()
     result, objects = delivery._review(
@@ -275,6 +277,8 @@ def _checkpoint(stack, path, pin, latest):
 def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha256=None,
              build_base=None, pie_builds=None, apk_builds=None, retain=None, **options):
     """Resolve the candidate once. Never follow a locator supplied by a mirror."""
+    if "build_exports" in options:
+        raise ValueError("use explicit paired build selections")
     if type(first) is not bool or not (first and previous is None and previous_sha256 is None
                                       or not first and previous is not None and previous_sha256 is not None):
         raise ValueError("explicit bootstrap or complete previous pin required")
@@ -294,7 +298,16 @@ def rehearse(*, origin, channel_sha256, first=False, previous=None, previous_sha
         if any(value is not None for value in exports):
             if any(value is None for value in exports):
                 raise ValueError("complete source and build selections required")
-            options.update(compare_archives=True, build_exports=exports)
+            # A renewal cannot move an earlier observed deadline. A signed
+            # migration can impose a still earlier maintenance approval.
+            notice = old if old is not None and old.release == current.release else current
+            deadline = notice.issued_at * 1000
+            approved = options.get("build_before_ms")
+            if approved is not None:
+                if type(approved) is not int or not 0 < approved <= start // 1_000_000:
+                    raise ValueError("invalid review deadline")
+                deadline = min(deadline, approved)
+            options.update(compare_archives=True, build_exports=exports, build_before_ms=deadline)
         report = _candidate(current, options | {"rechecks": rechecks})
         if old is not None and current.release != old.release:
             _retained_sources(options["repository"], [old, current])

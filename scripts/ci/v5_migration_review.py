@@ -207,6 +207,7 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
+            recovery_image, configuration_expectation,
             unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
@@ -230,7 +231,9 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                 or type(ssh_expectation[1]) is not str):
             raise ValueError("invalid SSH expectation")
         delivery._require_pin(ssh_expectation[1])
-    for pair in (recovery_expectation, unrelated_expectation):
+    if recovery_image is not None and recovery_expectation is None:
+        raise ValueError("independent image and route pins required")
+    for pair in (recovery_expectation, configuration_expectation, unrelated_expectation):
         if pair is None:
             continue
         if (not hardened or type(pair) is not tuple or len(pair) != 2
@@ -241,7 +244,8 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
     if not signed and (revoked_key_sha256 != () or hardened):
         raise ValueError("revocation and baseline checks require a reviewer pin")
     observed = delivery.identity._ObservedFiles()
-    with delivery.v5_package_payload._private_root(evidence) as (fd, _), ExitStack() as retained:
+    with (ExitStack() as images, delivery.v5_package_payload._private_root(evidence) as (fd, _),
+          ExitStack() as retained):
         records = private.Records(fd)
         raw = records.read("campaign.json", delivery.gate.MAX_JSON_BYTES, evidence_sha256)
         fields = {"schema", "commit", "binding_sha256", "inventory_sha256", "go_version",
@@ -310,9 +314,13 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         if hardened:
             counts.update(continuity.check_continuity(
                 records, campaign, pins, ssh_expectation=ssh_expectation,
+                configuration_expectation=configuration_expectation,
                 recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                 access_inventory=access_inventory,
             ))
+            if recovery_image is not None:
+                images.enter_context(private.observe_image(recovery_image, recovery_expectation[0]))
+                counts["recovery_image_compared"] = True
         firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
         _check_records(records, campaign, package)
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
@@ -364,6 +372,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            trusted_key_sha256: str | None = None, revoked_key_sha256: tuple[str, ...] = (),
            baseline_sha256: str | None = None, ssh_expectation: tuple[str, str] | None = None,
            recovery_expectation: tuple[str, str] | None = None,
+           recovery_image: Path | None = None, configuration_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
            build_base: str | None = None, pie_builds: tuple[str, ...] | None = None,
@@ -376,6 +385,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        previous=previous, previous_sha256=previous_sha256,
                        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
+                       recovery_image=recovery_image, configuration_expectation=configuration_expectation,
                        recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                        access_inventory=access_inventory, build_base=build_base,
                        pie_builds=pie_builds, apk_builds=apk_builds)
@@ -412,6 +422,10 @@ def main() -> int:
                         help="Require the independent undeclared or disabled choice and SSH policy digest.")
     parser.add_argument("--recovery-expectation", nargs=2, action=_Once, metavar=("IMAGE_SHA256", "ROUTE_SHA256"),
                         help="Require a signed review matching the independent backup image and access route.")
+    parser.add_argument("--recovery-image", type=Path, action=_Once,
+                        help="Also compare a separate private backup file with the approved image digest.")
+    parser.add_argument("--configuration-expectation", nargs=2, action=_Once, metavar=("V4_SHA256", "V5_SHA256"),
+                        help="Require the independent original and migrated configuration digests.")
     parser.add_argument("--unrelated-expectation", nargs=2, action=_Once, metavar=("PACKAGES_SHA256", "CONFIG_SHA256"),
                         help="Compare signed unrelated package and configuration exports at each stage.")
     parser.add_argument("--access-inventory", nargs=3, action=_Once,
@@ -424,7 +438,8 @@ def main() -> int:
     mode.add_argument("--previous", type=Path, action=_Once)
     parser.add_argument("--previous-sha256", action=_Once)
     options = vars(parser.parse_args())
-    for name in ("ssh_expectation", "recovery_expectation", "unrelated_expectation", "access_inventory",
+    for name in ("ssh_expectation", "recovery_expectation", "configuration_expectation",
+                 "unrelated_expectation", "access_inventory",
                  "pie_builds", "apk_builds"):
         if options[name] is not None:
             options[name] = tuple(options[name])
