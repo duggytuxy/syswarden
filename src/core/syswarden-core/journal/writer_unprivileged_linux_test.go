@@ -54,6 +54,7 @@ func probeWriterPlacement(t *testing.T, canary *os.Root, attack, entry string) e
 
 func testActiveWriterBoundary(t *testing.T, work, canary string) {
 	t.Helper()
+	review := reviewedPublications(t, work)
 	path := filepath.Join(work, activeWriterDirectory)
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
@@ -75,7 +76,9 @@ func testActiveWriterBoundary(t *testing.T, work, canary string) {
 	for _, op := range []string{"create", "symlink"} {
 		for _, target := range []struct{ label, name string }{{"pending", pending}, {"final", final}} {
 			t.Run(op+"-"+target.label, func(t *testing.T) {
-				runAdversary(t, canary, "writer-"+op, target.name, nil)
+				review.duringReadback(t, func() {
+					runAdversary(t, canary, "writer-"+op, target.name, nil)
+				})
 				requireAdversarialSnapshot(t, original, dirs)
 				if err := writer.VerifyWriter(before.End); err != nil {
 					t.Fatal("writer custody lost after a denied placement", err)

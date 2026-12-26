@@ -266,7 +266,7 @@ func TestHybridAccessReceiptUsesExplicitListeners(t *testing.T) {
 	endpoint := netip.MustParseAddrPort("[2001:db8::1]:2222")
 	for listener, want := range map[string]bool{"[2001:db8::1]:2222": true, "[::]:2222": true, "0.0.0.0:2222": false} {
 		dump := []byte("Port 22\nAddressFamily any\nListenAddress " + listener + "\nKexAlgorithms " + testMLKEM + "\n")
-		if matchesHybridEndpointConfig(dump, []string{testMLKEM}, endpoint) != want {
+		if matchesHybridEndpointConfig(dump, []string{testMLKEM}, endpoint, nil) != want {
 			t.Fatal("incorrect IPv6 endpoint match")
 		}
 	}
@@ -325,5 +325,52 @@ func TestSSHChallengeIssuanceCannotPredateEnrollment(t *testing.T) {
 		if err != nil || !valid.IssuanceDurable || !valid.RecoveryRequired || len(valid.Challenge) == 0 {
 			t.Fatal("fresh challenge refused after safe rejection", err)
 		}
+	}
+}
+
+func TestHybridAccessReceiptRejectsContradictoryAuthentication(t *testing.T) {
+	x := newHybridActivationFixture(t, testClassical, true)
+	pins := x.pins.HybridAccessPins
+	record, _, err := readSSHAccessIssuance(t.Context(), x.journal, pins.PlanSHA256, x.deps.parserDigest, x.authority,
+		x.pins.IssuanceSHA256, x.pins.IssuanceImageSHA256, func() time.Time { return x.now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange := HybridAccessExchange{x.authority.image.data, record.Request, record.Challenge, x.receipt, x.hops}
+	const valid = "hostkeyalgorithms rsa-sha2-512,ssh-ed25519\npubkeyauthentication yes\npubkeyacceptedalgorithms ssh-ed25519,rsa-sha2-256\n"
+	for i := range exchange.Hops {
+		h := &exchange.Hops[i]
+		original := string(h.ServerConfig)
+		for _, incompatible := range []string{
+			"hostkeyalgorithms rsa-sha2-512\n",
+			"hostkeyalgorithms ssh-ed25519,ssh-ed25519\n",
+			"pubkeyauthentication no\n",
+			"pubkeyacceptedalgorithms ssh-ed25519-cert-v01@openssh.com\n",
+			"pubkeyacceptedkeytypes rsa-sha2-256\n",
+			"pubkeyacceptedalgorithms +ssh-ed25519,ssh-ed25519\n",
+			valid + "pubkeyacceptedkeytypes ssh-ed25519\n",
+			valid + "pubkeyauthentication yes\n",
+		} {
+			h.ServerConfig = []byte(original + incompatible)
+			refuseHybridReceipt(t, pins, exchange, x.now)
+		}
+		h.ServerConfig = []byte(original + valid)
+	}
+	if got, err := AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, x.now); err != ErrHybridKEXPolicy || len(got) != 3 || got[1].KEX != KEXClassical {
+		t.Fatal("valid authentication hid the classical jump", err)
+	}
+	// A caller lacking client signature evidence cannot infer it from
+	// either a positive or a negative server setting.
+	route := []HybridTransport{{"direct", HybridController}}
+	evidence := []HybridHopEvidence{hybridFixture(route[0])}
+	const dump = "Port 22\nAddressFamily inet\nKexAlgorithms " + testSNTRUP + "," + testMLKEM + "\nHostKeyAlgorithms ssh-ed25519\nPubkeyAuthentication no\n"
+	dumps := map[string][]byte{"direct": []byte(dump)}
+	got, err := AssessHybridSSHWithServerConfig(HybridRequireKEX, route, evidence, dumps)
+	if err != nil || len(got) != 1 || got[0].ClientAuthentication != HybridAuthUnavailable {
+		t.Fatal("inferred client authentication from the daemon dump", err)
+	}
+	evidence[0].Fresh.ClientSignature = "ssh-ed25519"
+	if got, err := AssessHybridSSHWithServerConfig(HybridRequireKEX, route, evidence, dumps); !errors.Is(err, ErrHybridEvidence) || got != nil {
+		t.Fatal("disabled public key authentication accepted", err)
 	}
 }

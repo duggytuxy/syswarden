@@ -84,3 +84,45 @@ func TestAlertAddressNavigationRefusesAmbiguousSource(t *testing.T) {
 		t.Fatal("joined unknown subjects")
 	}
 }
+
+func TestAlertAddressHistoryKeepsSelectedReceipt(t *testing.T) {
+	v := newAlertReview()
+	at := time.Unix(1767225600, 0).UTC()
+	for i := range 10 {
+		v.receive(terminalAlert{received: at.Add(time.Duration(i) * time.Second), source: "WAF", code: "BANNED", ip: "192.0.2.18", reported: at.Add(-time.Duration(i) * time.Second)})
+	}
+	v.receive(terminalAlert{received: at, source: "KERNEL", ip: "192.0.2.19", code: "OTHER"})
+	v.receive(terminalAlert{received: at.Add(11 * time.Second), source: "KERNEL", ip: "192.0.2.18", code: "DROP"})
+	reviewKey(v, tcell.KeyEnter, 0)
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	key('a')
+	check := func(expected, marker string) {
+		t.Helper()
+		text := v.detail.GetText(false)
+		if !strings.Contains(text, expected) || !strings.Contains(text, marker) || !strings.Contains(text, "Current enforcement: unverified") ||
+			strings.Contains(text, "OTHER") || strings.Contains(text, "PENDING") || strings.Count(text, "2026-01-01") != 7 {
+			t.Fatal(text)
+		}
+	}
+	check("11 of 11", "> 2026-01-01 00:00:11")
+	v.receive(terminalAlert{received: at, source: "WAF", ip: "192.0.2.18", code: "PENDING"})
+	for range 6 {
+		key('[')
+	}
+	check("5 of 11", "> 2026-01-01 00:00:04")
+	key(']')
+	check("6 of 11", "> 2026-01-01 00:00:05")
+	reviewKey(v, tcell.KeyEscape, 0)
+	if v.showAddress || !strings.Contains(v.detail.GetText(false), "Session row 6 |") {
+		t.Fatal("lost selected receipt")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('b')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	check("6 of 10", "Kernel: 0")
+	key('p')
+	if v.showAddress || v.paused {
+		t.Fatal("history crossed resume")
+	}
+}

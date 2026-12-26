@@ -153,6 +153,23 @@ withholds all results. The [local fixtures](../../src/core/syswarden-cli/pkg/geo
 use synthetic bytes for both editions. This comparison cannot attest
 the MMDB decoder, grant an exception or verify connectivity.
 
+## Recheck a proposed local switch
+
+For #453, retain both embedded selections, the approved target policy
+digest and the required network digest independently. Supply these to
+[`MaxMindSwitchPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
+alongside the trusted directory, candidate review, retention limit,
+required networks and UTC clock. A new freshness limit changes the policy
+digest even if the country choices and local database stay the same.
+
+The comparison rebuilds both embedded selections and checks protected
+access before reading the file. The reported coverage changes and local
+source identity share one remaining lifetime. Expiry or a changed file
+withholds both results. Preserve current protection and review the changed
+inputs together before retrying. The [synthetic switch tests](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
+cover both editions. This step cannot identify live rules or activate a
+provider.
+
 ## Compare a database refresh
 
 Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`

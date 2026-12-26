@@ -1,6 +1,9 @@
 package cmd
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Scan only the frozen, filtered table. Pending receipts and evicted data
 // must never contribute to a count or to a navigation target.
@@ -47,7 +50,7 @@ func (v *alertReview) addressSummary(row int, item terminalAlert) string {
 	if w.index == 0 {
 		return ""
 	}
-	return fmt.Sprintf("\n\nSame IP in view: %d of %d | WAF bans: %d | Kernel: %d\n[ Previous   ] Next   Receipt order only", w.index, w.total, w.bans, w.kernel)
+	return fmt.Sprintf("\n\nSame IP in view: %d of %d | WAF bans: %d | Kernel: %d\n[ Previous   ] Next   Receipt order only   a History", w.index, w.total, w.bans, w.kernel)
 }
 
 func (v *alertReview) stepAddress(forward bool) {
@@ -67,4 +70,41 @@ func (v *alertReview) stepAddress(forward bool) {
 	if w.index > 0 && next > 0 {
 		v.showDetail(next - row)
 	}
+}
+
+// Show a bounded neighborhood in receipt order. Source clocks are not
+// comparable and a later observation cannot revoke or confirm a ban.
+func (v *alertReview) addressHistory(row int, item terminalAlert) string {
+	w := v.addressWindow(row, item)
+	if w.index == 0 {
+		return ""
+	}
+	const limit = 7
+	first := max(1, min(w.index-limit/2, w.total-limit+1))
+	last := min(first+limit-1, w.total)
+	var out strings.Builder
+	fmt.Fprintf(&out, "Address history | %d of %d | READ ONLY\nSource IP: %s\n", w.index, w.total, item.ip)
+	fmt.Fprintf(&out, "WAF bans: %d | Kernel: %d | Visible receipts %d to %d\n\n", w.bans, w.kernel, first, last)
+	out.WriteString("  Received UTC          Source   Observation\n")
+	pos := 0
+	for i := 1; i < v.table.GetRowCount(); i++ {
+		entry, ok := v.table.GetCell(i, 0).GetReference().(terminalAlert)
+		if !ok || !v.matches(entry) {
+			return ""
+		}
+		if entry.ip != item.ip {
+			continue
+		}
+		pos++
+		if pos < first || pos > last {
+			continue
+		}
+		marker := " "
+		if i == row {
+			marker = ">"
+		}
+		fmt.Fprintf(&out, "%s %s  %-7s  %s\n", marker, entry.received.UTC().Format("2006-01-02 15:04:05"), entry.source, entry.code)
+	}
+	out.WriteString("\nReceipt order only. Current enforcement: unverified.\n[ Previous   ] Next   a / Esc Detail   p Resume")
+	return out.String()
 }

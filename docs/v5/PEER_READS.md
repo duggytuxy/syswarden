@@ -207,3 +207,19 @@ than 64 intermediate records or an inactive step and reconcile the history
 with the authority. Never discard the reader to bypass a failed check.
 Once the new checkpoint has been accepted, use ordinary refresh for a
 transport retry. Checkpoint acceptance can precede a failed delivery.
+
+## Read one current block page
+
+Use `Reader.ReadBlockPage` after a successful refresh under independent
+replay custody. Supply the selected row, the one-node investigation and a
+current viewer grant bound to the exact report selection. The grant binds
+the frame revision separately from the membership revision. The reader
+checks the current report, scope, clock and private head before requesting
+records by their four approved digests. It checks them again after projection.
+
+A changed selection, a concurrent refresh, an expired observation or a
+lost head withholds the page. A cached report cannot supply this read.
+Do not retry against a different node. Reauthorize at delivery and pass
+the independent [launcher grant](TERMINAL_ENFORCEMENT.md) separately.
+The development reader supplies neither an enrollment service nor a
+production replay store.

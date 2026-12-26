@@ -210,6 +210,25 @@ The [recovery fixture](../../src/core/syswarden-core/journal/adjacent_linux_amd6
 simulates a failure before custody completion and verifies a fresh read
 only after independent approval and successful recovery.
 
+### Rotate after restart
+
+Use [`CustodiedWindow.CreateNextSegment`](../../src/core/syswarden-core/journal/restart_rotation_linux_amd64.go)
+under an independent rotation grant. Supply the entire retained interval
+in order, its original limits, an unused name and the new writer limits.
+Every retained checkpoint transition must match the end of the continuity
+ledger. The current signer must cover the last publication and the next
+checkpoint. A pending intent, full ledger, missing history or storage
+pressure blocks rotation. The coordinator checks custody again under
+both local locks before creating the file.
+
+On success the new writer holds the directory lock. Its first append must
+start at the committed cursor. Sign, publish, close and commit separately.
+If the lease fails to close after creation, preserve the empty successor
+alongside its predecessors. The [rotation tests](../../src/core/syswarden-core/journal/restart_rotation_linux_amd64_test.go)
+show why automatic retry is unsafe. The new name can already exist while
+the retained head has not advanced. Stop and reconcile the full inventory
+under independent recovery authority before attempting further writes.
+
 ## Interrupted-operation matrix
 
 | Last independently retained state | Observed local state | Permitted behavior |

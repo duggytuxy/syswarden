@@ -312,3 +312,52 @@ func TestFeedAcquireRecoveryChecksResponseSource(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedAcquireCombinedRetryFieldsPreserveSuspension(t *testing.T) {
+	deadline := acquisitionDate(acquisitionNow + 600)
+	for _, tc := range []struct {
+		name, field string
+		suspend     bool
+	}{
+		{"two delays", "120, 600", true},
+		{"date and delay", deadline + ", 120", true},
+		{"two dates", deadline + ", " + acquisitionDate(acquisitionNow+720), true},
+		{"broken line", "120\r\n 600", true},
+		{"single date", deadline, false},
+		{"single delay", "600", false},
+	} {
+		for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+			t.Run(http.StatusText(status)+"/"+tc.name, func(t *testing.T) {
+				l, owner := leaseFixture()
+				cache := l.caches[owner.Source].clone()
+				requests := 0
+				fetch := func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
+					requests++
+					return FetchResponse{Source: s, Failed: true, Status: status, RetryAfter: []string{tc.field}}, VerifiedFeed{}
+				}
+				result, err := AcquireOnce(t.Context(), l, owner, fixedClock, fetch)
+				gate := l.checkpoint.Gate
+				if err != nil || requests != 1 || gate.Suspended != tc.suspend || !cache.same(l.caches[owner.Source]) ||
+					(tc.suspend && result != "suspended") || (!tc.suspend && (result != "retry" || gate.RetryAt != acquisitionNow+600)) {
+					t.Fatal("incorrect retry decision for an incomplete transport response", err)
+				}
+				recovered, _, record, next := interruptedAttempt(t)
+				record.Status, record.RetryAfter = status, []string{tc.field}
+				if err := RecoverInterruptedAcquisition(t.Context(), recovered, record, next, fixedClock); err != nil ||
+					recovered.checkpoint.Gate != gate || !cache.same(recovered.caches[next.Source]) {
+					t.Fatal("recovered response changed the cooldown or prior cache", err)
+				}
+				next.Source.SourceSHA256 = reviewRef("another source").SHA256
+				at := func() int64 { return acquisitionNow + 599 }
+				want := ErrCoolingDown
+				if tc.suspend {
+					want = ErrSuspended
+					at = func() int64 { return acquisitionNow + 1000 }
+				}
+				if _, err := AcquireOnce(t.Context(), recovered, next, at, fetch); !errors.Is(err, want) || requests != 1 {
+					t.Fatal("another feed escaped the shared retry restriction")
+				}
+			})
+		}
+	}
+}

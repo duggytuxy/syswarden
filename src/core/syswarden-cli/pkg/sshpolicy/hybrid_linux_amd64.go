@@ -155,25 +155,58 @@ func AssessHybridSSHWithServerConfig(mode HybridMode, route []HybridTransport, e
 		return nil, ErrHybridEvidence
 	}
 	for i, transport := range route {
-		if !matchesHybridServerConfig(dumps[transport.ID], evidence[i].Server.Effective) {
+		if !matchesHybridEndpointConfig(dumps[transport.ID], evidence[i].Server.Effective, netip.AddrPort{}, evidence[i].Fresh) {
 			return nil, fmt.Errorf("%w at hop %d: inconsistent effective server configuration", ErrHybridEvidence, i+1)
 		}
 	}
 	return results, err
 }
 
-func matchesHybridServerConfig(output []byte, effective []string) bool {
-	return matchesHybridEndpointConfig(output, effective, netip.AddrPort{})
+// Only compare observed signatures with explicit effective restrictions.
+// Older dumps can omit these rows. An allowed name alone proves neither
+// authentication nor support for a signature or certificate format.
+func matchesHybridAuthentication(values sshEffective, fresh *HybridNegotiation) bool {
+	if fresh == nil {
+		return true
+	}
+	allows := func(rows []string, method string) bool {
+		if method == "" || len(rows) == 0 {
+			return true
+		}
+		if len(rows) != 1 {
+			return false
+		}
+		seen := make(map[string]bool)
+		for name := range strings.SplitSeq(rows[0], ",") {
+			if name == "" || seen[name] || strings.ContainsAny(name, " \t\r*?!") || name[0] == '+' || name[0] == '-' || name[0] == '^' {
+				return false
+			}
+			seen[name] = true
+		}
+		return seen[method]
+	}
+	if !allows(values["hostkeyalgorithms"], fresh.ServerSignature) {
+		return false
+	}
+	if fresh.ClientSignature == "" {
+		return true
+	}
+	if enabled := values["pubkeyauthentication"]; len(enabled) != 0 && !slices.Equal(enabled, []string{"yes"}) {
+		return false
+	}
+	// The historical name and current name represent one effective setting.
+	client, legacy := values["pubkeyacceptedalgorithms"], values["pubkeyacceptedkeytypes"]
+	return len(client)+len(legacy) <= 1 && allows(client, fresh.ClientSignature) && allows(legacy, fresh.ClientSignature)
 }
 
-func matchesHybridEndpointConfig(output []byte, effective []string, endpoint netip.AddrPort) bool {
+func matchesHybridEndpointConfig(output []byte, effective []string, endpoint netip.AddrPort, fresh *HybridNegotiation) bool {
 	if !bytes.HasSuffix(output, []byte("\n")) ||
 		(!bytes.HasPrefix(output, []byte("port ")) && !bytes.HasPrefix(output, []byte("Port "))) {
 		return false
 	}
 	values, err := parseEffective(output)
 	if err != nil || len(values["addressfamily"]) != 1 || len(values["kexalgorithms"]) != 1 ||
-		values["kexalgorithms"][0] != strings.Join(effective, ",") {
+		values["kexalgorithms"][0] != strings.Join(effective, ",") || !matchesHybridAuthentication(values, fresh) {
 		return false
 	}
 	switch values["addressfamily"][0] {

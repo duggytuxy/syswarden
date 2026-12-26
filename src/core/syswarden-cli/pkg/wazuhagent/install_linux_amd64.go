@@ -131,9 +131,10 @@ func Install(ctx context.Context, w io.Writer, scope Scope, approval string, gua
 		return errors.New("Wazuh installation requires guarded administrator review")
 	}
 	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	manager := nativeManager{probe: probe, dispatch: transact}
 	return (installer{
 		inspect: InspectHost, service: probe.serviceState, guard: guard, stage: openStage,
-		copy: snapshot, pristine: checkPristine, run: runNative, now: time.Now,
+		copy: snapshot, pristine: checkPristine, run: manager.run, now: time.Now,
 	}).execute(ctx, w, scope, approval)
 }
 

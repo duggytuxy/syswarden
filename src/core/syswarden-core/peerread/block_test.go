@@ -1,0 +1,151 @@
+package peerread
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	v5 "syswarden-core/contracts/v5"
+)
+
+func TestRecordedBlockPageRechecksSelectedPeer(t *testing.T) {
+	load := func(b []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.TrimSuffix(b, []byte("\n"))
+	}
+	parent, want := load(os.ReadFile("../../../../testdata/contracts/v5-block-investigation.json")), load(os.ReadFile("../../../../testdata/contracts/v5-block-page.json"))
+	e, err := v5.DecodeEvent(load(os.ReadFile("../contracts/v5/testdata/native-ip.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := v5.DecodePolicyDecision(load(os.ReadFile("../contracts/v5/testdata/decision-block.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := v5.DecodeActionOutcome(load(os.ReadFile("../contracts/v5/testdata/action-verified.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := v5.DecodeControlSnapshot(load(os.ReadFile("../contracts/v5/testdata/control-effective.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ActionRef = v5.Field{State: v5.Present, Value: a.ActionID}
+	e.ControlRef = v5.Field{State: v5.Present, Value: c.Scope.ControlID}
+	e.PolicyRef = d.PolicyRef
+	c.ActionRef = v5.Field{State: v5.Present, Value: a.OutcomeID}
+	d.Input.EventSHA256, err = v5.DecisionEventSHA256(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.RecordedAt = "2026-01-01T00:00:03Z"
+	a.ClockQuality, d.ClockQuality = "synchronized", "synchronized"
+	rec := v5.BlockRecords{Event: e, Decision: d, Outcome: a, Control: c}
+	pins, err := rec.Pins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := v5.BlockSelection{Pins: pins, Address: e.Subject.Address.Value, PolicyRef: d.PolicyRef.Value, PolicySHA256: d.PolicySHA256.Value,
+		ObserverID: c.ObserverID, MaxAge: time.Minute, Attempt: v5.ActionReadContext{ExpectedIdentity: a.Identity, ExpectedScope: a.Scope, ActionID: a.ActionID, AttemptID: a.AttemptID, PlanRef: a.PlanRef, PlanSHA256: a.PlanSHA256}}
+	for _, test := range []string{"current", "withdrawn", "expired", "clock", "replaced", "canceled", "report", "history", "permission", "revoked", "record", "disconnected", "unrecorded"} {
+		t.Run(test, func(t *testing.T) {
+			f := setup(t, 1)
+			f.now = time.Unix(1767225620, 0).UTC()
+			f.auth.Trust.ValidFrom, f.auth.Trust.ValidUntil = f.now.Add(-time.Hour), f.now.Add(time.Hour)
+			f.auth.Trust.Expected = v5.NodeRegistryContinuityContext{}
+			f.auth.Peers[0].Member.Identity = a.Identity
+			f.registry(t, []v5.NodeAdmissionMember{{Identity: a.Identity, Status: "active"}})
+			f.report(t, 0, 1, f.now.Add(-8*time.Second))
+			snapshot, err := v5.DecodeNodeSnapshot(f.reports[a.Identity].Document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot.ObservedAt.Value = snapshot.CollectedAt
+			snapshot.ClockQuality.Value = "synchronized"
+			snapshot.ValidUntil = f.now.Add(50 * time.Second).Format(time.RFC3339)
+			f.signSnapshot(t, 0, snapshot)
+			if test == "disconnected" {
+				delete(f.reports, a.Identity)
+			}
+			store := replayTestStore(t)
+			reader, err := NewRecorded(f.current, f.clock, f.fetch, time.Second, store.custody(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test == "unrecorded" {
+				reader = f.reader(t)
+			}
+			row := read(t, reader, 1)[0]
+			input := parent
+			if test == "history" {
+				input = bytes.Replace(parent, []byte(`"History":"verified"`), []byte(`"History":"unknown"`), 1)
+			}
+			g := BlockAccess{PeerRevision: f.auth.Trust.Revision, Report: f.auth.Peers[0].Member.Selection, Disclosure: v5.BlockDisclosure{
+				Scope: strings.Repeat("a", 64), Revision: 7, InvestigationSHA256: sha256.Sum256(input), Selection: sel, ReadAddress: true, ReadControl: true, ReadReason: true,
+				ValidFrom: f.now, ValidUntil: f.now.Add(30 * time.Second)}}
+			if test == "report" {
+				g.Report.SnapshotID = "other"
+			}
+			if test == "permission" {
+				g.Disclosure.ReadReason = false
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls, reads := 0, 0
+			got, err := reader.ReadBlockPage(ctx, row, input, func() (BlockAccess, error) {
+				calls++
+				if test == "revoked" && calls == 2 {
+					g.Disclosure.ReadAddress = false
+				}
+				return g, nil
+			}, func(bound context.Context, p v5.BlockPins) (v5.BlockRecords, error) {
+				reads++
+				if p != pins || bound != ctx {
+					t.Fatal("unexpected lookup")
+				}
+				copy := rec
+				switch test {
+				case "withdrawn":
+					store.head[0] ^= 1
+				case "expired":
+					f.now = g.Disclosure.ValidUntil
+				case "clock":
+					f.now = f.now.Add(-time.Nanosecond)
+				case "replaced":
+					f.report(t, 0, 2, f.now)
+				case "canceled":
+					cancel()
+				case "record":
+					copy.Control.ObserverID = "other"
+				}
+				return copy, nil
+			})
+			if test == "current" {
+				if err != nil || calls != 2 || reads != 1 || !bytes.Equal(got, want) {
+					t.Fatalf("paired projection %d %d %v %s", calls, reads, err, got)
+				}
+				return
+			}
+			if err == nil || got != nil {
+				t.Fatal("unapproved page delivered")
+			}
+			switch test {
+			case "report", "history", "permission", "disconnected", "unrecorded":
+				if reads != 0 {
+					t.Fatal("premature lookup")
+				}
+			default:
+				if reads != 1 {
+					t.Fatal("did not exercise recheck")
+				}
+			}
+		})
+	}
+}

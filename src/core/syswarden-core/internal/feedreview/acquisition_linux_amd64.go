@@ -260,6 +260,12 @@ func retryDelay(fields []string, date string, at int64) (int64, bool) {
 	}
 	deadline, err := http.ParseTime(raw)
 	if err != nil {
+		// An adapter may have combined multiple fields into one string.
+		// A single HTTP date can contain a comma, so parse it first.
+		// Never shorten an ambiguous deadline to ordinary local backoff.
+		if strings.ContainsAny(raw, ",\r\n\x00") {
+			return 0, true
+		}
 		return 0, false
 	}
 	delay := deadline.Unix() - at

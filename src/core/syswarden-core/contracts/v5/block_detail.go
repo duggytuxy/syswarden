@@ -30,18 +30,26 @@ type blockDetail struct {
 	Observed, Expires             string
 }
 
-// ProjectBlockDetail emits a bounded attachment, never a stand-alone verdict.
-// Authenticate its digest independently on every delivery. A historical
-// outcome remains available through the ordinary investigation if this fails.
-func ProjectBlockDetail(r BlockRecords, g BlockDisclosure, now time.Time) ([]byte, error) {
-	now = now.UTC()
+func (g BlockDisclosure) permits(now time.Time) bool {
 	from, end := g.ValidFrom.UTC(), g.ValidUntil.UTC()
 	if !g.ReadAddress || !g.ReadReason || !g.ReadControl || g.Revision == 0 ||
 		g.InvestigationSHA256 == [sha256.Size]byte{} || !digest(g.Scope) || strings.Trim(g.Scope, "0") == "" ||
 		!timestamp(from.Format(time.RFC3339Nano)) || !timestamp(end.Format(time.RFC3339Nano)) ||
 		now.Before(from) || !now.Before(end) || end.Sub(from) > TriageSeconds*time.Second {
+		return false
+	}
+	return true
+}
+
+// ProjectBlockDetail emits a bounded attachment, never a stand-alone verdict.
+// Authenticate its digest independently on every delivery. A historical
+// outcome remains available through the ordinary investigation if this fails.
+func ProjectBlockDetail(r BlockRecords, g BlockDisclosure, now time.Time) ([]byte, error) {
+	now = now.UTC()
+	if g.ValidateForRead(now) != nil {
 		return nil, ErrBlockReview
 	}
+	end := g.ValidUntil.UTC()
 	view, err := ReviewBlock(r, g.Selection, now)
 	if err != nil || view.Current == "unverified" || view.Outcome == "unknown" || r.Event.Layer.State != Present {
 		return nil, ErrBlockReview

@@ -51,6 +51,16 @@ agent configuration still match the intended choices. The
 for #252 uses a temporary v4.10.4 integration module, its cleaned variant
 and simulated package actions.
 
+A restore can occur while the final service query runs, after the parent
+has approved the request. Before invoking the package manager the guard
+now reads the complete TOML policy again. It requires the same source
+and host identities, explicit selection and evidence of absent activation
+history. A mismatch leaves the private request pending. Keep the restored
+files private and follow the retirement procedure before reviewing the
+transaction. The [#252 restore tests](../../src/core/syswarden-cli/pkg/wazuhagent/retirement_linux_amd64_test.go)
+use temporary configuration files, a simulated service query and a
+simulated activation history check.
+
 If a backup returns during installation, keep the request and any result
 private. Restoring settings during native execution can leave only the
 request. Restoring them during the final service check can leave both
@@ -202,6 +212,17 @@ prevent confirmation. Existing installations require no staging directory.
 ```sh
 sudo syswarden config install-wazuh-agent --approve-plan "${REVIEWED_SHA256:?}"
 ```
+
+Keep the native package manager unchanged during the maintenance window.
+The [installer](../../src/core/syswarden-cli/pkg/wazuhagent/native_linux_amd64.go)
+compares the executable metadata before and after the package test and
+during authorization under the lock. The guard checks its own observation
+again after inspecting the service and policy. A replacement or metadata
+change can stop installation even when the path stays the same. Access
+time alone does not invalidate the observation. Investigate any concurrent
+package update and preserve an existing request. The [#541 handoff tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
+simulate both managers with sealed input. Metadata samples cannot establish
+continuous custody or rule out changes after the last check.
 
 Only this separate activation can dispatch a live install. Ordinary policy
 activation, installation and reload cannot fulfill a pending request.

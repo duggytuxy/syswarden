@@ -257,7 +257,9 @@ func acceptSSHRestoredSession(ctx context.Context, plan, recovery, enrollment st
 		return "", false, err
 	}
 	defer func() { err = errors.Join(err, s.close()) }()
-	issuance, image, err := readSSHRestoredAccessIssuance(s.journal, s.authority, issued.IssuanceSHA256, issued.IssuanceImageSHA256, s.clock())
+	var issuance sshRestoredAccessIssuance
+	authorize, last := sshRestoredAccessClockGuard(ctx, s.authority, s.clock, &issuance.Challenge)
+	issuance, image, err := readSSHRestoredAccessIssuance(s.journal, s.authority, issued.IssuanceSHA256, issued.IssuanceImageSHA256, *last)
 	if err != nil {
 		return "", false, err
 	}
@@ -273,7 +275,6 @@ func acceptSSHRestoredSession(ctx context.Context, plan, recovery, enrollment st
 	if err != nil || !bytes.Equal(canonical, evidenceImage.data) {
 		return "", false, errors.Join(ErrInventoryUnsafe, err)
 	}
-	authorize, last := sshRestoredAccessClockGuard(ctx, s.authority, s.clock, &issuance.Challenge)
 	input := sshAccessReceiptInput{issuance.Request, issuance.Challenge, evidence.Receipt, digestBytes(issuance.Challenge), s.authority.controller}
 	check := func() error {
 		authErr := authorize()

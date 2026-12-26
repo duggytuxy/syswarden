@@ -148,7 +148,7 @@ func TestInvestigationWireAgreement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(investigation{"syswarden.investigation.v1", strings.Repeat("a", 64), 1, testStart, []summary{item}})
+	data, err := json.Marshal(investigation{Schema: "syswarden.investigation.v1", Scope: strings.Repeat("a", 64), Revision: 1, At: testStart, Rows: []summary{item}})
 	if err != nil {
 		t.Fatal(err)
 	}

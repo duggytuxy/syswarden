@@ -43,29 +43,27 @@ func assessSystemdHybridRestoredAccess(ctx context.Context, mode HybridMode, pin
 	var policy error
 	err := withSSHRestoredAccessSession(ctx, pins.PlanSHA256, pins.RecoverySHA256, pins.EnrollmentSHA256,
 		sshRestorationGenerationOpener(open, pins.GenerationSHA256), func(s *sshAccessSession) error {
-			var challenge []byte
-			authorize, now := sshRestoredAccessClockGuard(ctx, s.authority, s.clock, &challenge)
+			var record sshRestoredAccessIssuance
+			authorize, now := sshRestoredAccessClockGuard(ctx, s.authority, s.clock, &record.Challenge)
 			record, image, err := readSSHRestoredAccessIssuance(s.journal, s.authority, pins.IssuanceSHA256, pins.IssuanceImageSHA256, *now)
 			if err != nil || record.Schema != sshRestorationExchangeVersion(s.journal) ||
 				digestBytes(record.Request) != pins.RequestSHA256 || digestBytes(record.Challenge) != pins.ChallengeSHA256 {
 				return errors.Join(ErrHybridEvidence, err)
 			}
-			challenge = record.Challenge
 			check := func() error { return errors.Join(s.check(), authorize()) }
-			live := make(hybridLiveConfigs)
-			_, err = withSSHRestoredAccessAssessment(ctx, s.journal, pins.PlanSHA256, pins.RecoverySHA256, s.parser, live.capture(s.run),
+			_, err = withSSHRestoredAccessAssessment(ctx, s.journal, pins.PlanSHA256, pins.RecoverySHA256, s.parser, s.run,
 				check, s.observe, &image, nil, func(a *sshRestoredAccessAssessment, summary RecoveryAssessment, guard func() error) error {
 					if err := matchSSHRestoredAccessIssuance(a, summary, s.parser, s.authority, record); err != nil {
 						return err
 					}
 					exchange := HybridAccessExchange{
-						Enrollment: s.authority.image.data, Request: record.Request, Challenge: challenge, Receipt: receipt, Hops: hops,
+						Enrollment: s.authority.image.data, Request: record.Request, Challenge: record.Challenge, Receipt: receipt, Hops: hops,
 					}
 					reviews, policy = AssessHybridAccessReceipt(mode, pins.HybridAccessPins, exchange, *now)
 					if policy != nil && !errors.Is(policy, ErrHybridKEXPolicy) {
 						return policy
 					}
-					if !live.matches(a.plan.intent.Contexts, hops) {
+					if !a.live.matches(a.plan.intent.Contexts, hops) {
 						return ErrHybridEvidence
 					}
 					return guard()
@@ -80,28 +78,9 @@ func assessSystemdHybridRestoredAccess(ctx context.Context, mode HybridMode, pin
 	return reviews, policy
 }
 
-type hybridLiveConfigs map[string]string
-
-// Capture only the live per-context output from the existing guarded
-// comparison with the sealed publication or restored original. A global
-// default cannot substitute for an administrator context.
-func (live hybridLiveConfigs) capture(run sshParserRun) sshParserRun {
-	return func(ctx context.Context, image *parserImage, mode, access string) ([]byte, error) {
-		out, err := run(ctx, image, mode, access)
-		if err == nil && image == nil && mode == "effective" && access != "" {
-			digest := digestBytes(out)
-			if previous, ok := live[access]; ok && previous != digest {
-				return nil, ErrInventoryChanged
-			}
-			live[access] = digest
-		}
-		return out, err
-	}
-}
-
 // AssessHybridAccessReceipt has already matched every hop to its approved
 // route. A jump daemon runs elsewhere and needs independent verification.
-func (live hybridLiveConfigs) matches(contexts []accessContext, hops []HybridAccessHop) bool {
+func (live sshLiveAccessConfigs) matches(contexts []accessContext, hops []HybridAccessHop) bool {
 	expected := make(map[string]string, len(contexts))
 	for _, access := range contexts {
 		expected[access.ID] = live[access.sshdArgument()]

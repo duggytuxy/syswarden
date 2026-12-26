@@ -77,6 +77,17 @@ route, even when a different hop already failed policy. The caller must
 establish that each dump belongs to the reviewed daemon and context.
 The comparison neither invokes the daemon nor authenticates the dump.
 
+When a signature method is observed, compare it with the effective
+restrictions for that hop. An explicit `HostKeyAlgorithms` list must include
+the server method. An observed client signature conflicts with disabled
+`PubkeyAuthentication` or an explicit `PubkeyAcceptedAlgorithms` list that
+excludes the method. The older `PubkeyAcceptedKeyTypes` name can appear
+alone. Both names together are ambiguous. A conflict at any hop discards
+the whole result, including fallback diagnostics. Missing rows in older
+dumps leave those restrictions unchecked. An allowed method supplies no
+missing signature evidence. The [signed fixture checks](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64_test.go)
+for #454 do not establish live signature support or key lifecycle safety.
+
 The installed parser tests use disposable configuration files. They check
 the effective policy and connection contexts without opening a listening
 socket. Parsing a list does not prove that a connection negotiated a method.
@@ -210,6 +221,17 @@ requests for their original workflow. They cannot establish this binding.
    any other failure, keep the original records and review the current
    target and [recovery options](SSH_RUNTIME_RECOVERY.md) independently.
    Never remove a record to obtain a new attempt.
+
+For the hardened Debian 13 trial in #265, keep the direct and forwarded
+administration routes available throughout the operation. During an observed
+activation or restoration, the access checks repeat the effective lookup
+for each declared target context after the listener rechecks. A change to
+a single `Match` block can invalidate the result while every socket stays
+the same. If this happens after a durable write, keep the record and inspect
+the occupied slot before recovery. Never replay a receipt to replace it.
+The [context tests](../../src/core/syswarden-cli/pkg/sshpolicy/access_context_linux_amd64_test.go)
+simulate changes before and after recording. They cannot establish uninterrupted
+access or the compatibility of a particular installed baseline.
 
 Both activation review and recording check that time has not moved
 backward between reading the issuance and validating the receipt.

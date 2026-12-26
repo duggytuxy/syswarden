@@ -2306,6 +2306,29 @@ type linuxWrapperReconciliationPlan struct {
 	expectedState           map[string]linuxWrapperRule
 }
 
+// Even a plan without obsolete pending ports depends on its original
+// ownership receipt. Never use a stale owned entry as deletion authority
+// or overwrite an administrator's intervening change with a promotion.
+func (plan *linuxWrapperReconciliationPlan) verifyReceipt() error {
+	current, exists, migration, err := readLinuxWrapperState(linuxWrapperStateFile)
+	if err != nil {
+		return err
+	}
+	if exists != plan.stateExists || migration != plan.stateMigrationRequired || !sameLinuxWrapperRules(current, plan.expectedState) {
+		return fmt.Errorf("wrapper ownership state changed during reconciliation")
+	}
+	return nil
+}
+
+func (plan *linuxWrapperReconciliationPlan) publishReceipt(rules map[string]linuxWrapperRule) error {
+	if err := writeLinuxWrapperState(linuxWrapperStateFile, rules); err != nil {
+		return err
+	}
+	plan.expectedState = rules
+	plan.stateExists, plan.stateMigrationRequired = true, false
+	return plan.verifyReceipt()
+}
+
 func sameLinuxWrapperPaths(left, right map[string]string) bool {
 	if len(left) != len(right) {
 		return false
@@ -2356,7 +2379,10 @@ func reattestLinuxWrapperPlan(plan *linuxWrapperReconciliationPlan) error {
 			}
 		}
 	}
-	return reattestAbsentPendingFirewalldPorts(plan)
+	if err := reattestAbsentPendingFirewalldPorts(plan); err != nil {
+		return err
+	}
+	return plan.verifyReceipt()
 }
 
 func prepareLinuxFirewallWrapperReconciliation(trustedSubnets, ports []string) (*linuxWrapperReconciliationPlan, error) {
@@ -2488,7 +2514,7 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 	stateMigrationRequired := plan.stateMigrationRequired
 	if len(desired) == 0 && len(previous) == 0 {
 		if stateExists && stateMigrationRequired {
-			return writeLinuxWrapperState(linuxWrapperStateFile, previous)
+			return plan.publishReceipt(previous)
 		}
 		return nil
 	}
@@ -2563,10 +2589,9 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 		return fmt.Errorf("reinspect compatibility wrappers immediately before mutation: %w", err)
 	}
 	if !stateExists || stateMigrationRequired || !sameLinuxWrapperRules(previous, pendingOwned) {
-		if err := writeLinuxWrapperState(linuxWrapperStateFile, pendingOwned); err != nil {
+		if err := plan.publishReceipt(pendingOwned); err != nil {
 			return err
 		}
-		plan.expectedState = pendingOwned
 	}
 
 	// Only runtime changes actually performed and verified by this
@@ -2662,9 +2687,7 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 		return fmt.Errorf("reinspect compatibility wrappers after reconciliation: %w", err)
 	}
 	if !sameLinuxWrapperRules(pendingOwned, finalOwned) {
-		if err := writeLinuxWrapperState(linuxWrapperStateFile, finalOwned); err != nil {
-			return err
-		}
+		return plan.publishReceipt(finalOwned)
 	}
 	return nil
 }

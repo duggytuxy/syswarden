@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -194,6 +195,111 @@ func TestRetiredReportingRestorePreventsWazuhConfirmation(t *testing.T) {
 					t.Fatal("a different policy adopted or replayed recovery evidence")
 				}
 				f.assertFiles(want...)
+			})
+		}
+	}
+}
+
+// Simulate the guard after the coordinator has approved a pending request.
+// The service query and inactive-state witness are synthetic. Configuration
+// recapture and journal custody use real files in private temporary trees.
+func TestRetiredReportingRestoreAfterWazuhAuthorization(t *testing.T) {
+	for _, family := range []string{"deb", "rpm"} {
+		for _, when := range []string{"service", "absence", "activation", "withdrawn"} {
+			t.Run(family+"/"+when, func(t *testing.T) {
+				ctx := t.Context()
+				root, write, restored, clean := retirementFixture(t)
+				write(retirementModule, clean)
+				write(retirementUser, retirementInstall)
+				policy, err := config.CaptureActivationPolicy(ctx, root)
+				if err != nil {
+					t.Fatal("clean policy refused")
+				}
+				host, err := policy.HostSHA256()
+				if err != nil {
+					t.Fatal("missing host binding")
+				}
+				scope := Scope{Policy: policy.Review().Digest, Host: host, Absence: strings.Repeat("c", 64)}
+				f := newFirstInstallWithScope(t, family, scope)
+				f.engine.guard = policy.Revalidate
+				witness := func(context.Context, *config.ActivationPolicy) (string, error) { return scope.Absence, nil }
+				if !dispatchPolicyCurrent(ctx, root, scope, witness) {
+					t.Fatal("clean handoff refused")
+				}
+				unitRoot := t.TempDir()
+				run := f.engine.run
+				reached := false
+				f.engine.run = func(ctx context.Context, plan review, file *os.File, check bool, confirm func() error) error {
+					if check {
+						return run(ctx, plan, file, check, confirm)
+					}
+					if err := confirm(); err != nil {
+						t.Fatal("clean parent confirmation failed")
+					}
+					probe := managerFixture(t, func() string {
+						if when == "service" {
+							write(retirementModule, restored)
+						}
+						if when == "withdrawn" {
+							write(retirementUser, retirementIndependent)
+						}
+						return managerReady
+					})
+					if err := probe.checkAgentServices(ctx, unitRoot, os.Geteuid()); err != nil {
+						t.Fatal("simulated service check failed", err)
+					}
+					reached = true
+					permitted := dispatchPolicyCurrent(ctx, root, plan.Scope, func(ctx context.Context, p *config.ActivationPolicy) (string, error) {
+						switch when {
+						case "absence":
+							write(retirementModule, restored)
+						case "activation":
+							return strings.Repeat("d", 64), nil
+						default:
+							t.Fatal("changed policy reached the inactive-state check")
+						}
+						return witness(ctx, p)
+					})
+					if permitted {
+						t.Fatal("stale authorization permitted native execution")
+					}
+					return errGuard
+				}
+				output, err := f.attempt(ctx, f.token)
+				if !reached || !errors.Is(err, errGuard) || !errors.Is(err, errPending) || strings.Contains(output+err.Error(), retirementMarker) ||
+					strings.Contains(output, " installed.") || !slices.Equal(f.calls, []string{"check"}) {
+					t.Fatal("last handoff leaked restored settings or lost pending state")
+				}
+				f.assertFiles(intentName)
+				if when == "service" || when == "absence" {
+					raw, err := fixtureRoot(t, root).ReadFile(retirementModule)
+					if err != nil || string(raw) != restored {
+						t.Fatal("guard overwrote the restored source")
+					}
+					write(retirementModule, clean)
+				}
+				if when != "withdrawn" {
+					write(retirementUser, retirementIndependent)
+				}
+				reopened, err := config.CaptureActivationPolicy(ctx, root)
+				if err != nil {
+					t.Fatal("clean configuration could not reopen")
+				}
+				c, err := reopened.Configuration(ctx)
+				if err != nil || !c.EnableWazuh || c.WazuhInstallAgent || c.WazuhAgentVersion != "" || c.ListChoice != "1" || c.FirewallPolicyMode != "lists" {
+					t.Fatal("independent selection or list policy changed")
+				}
+				write(retirementUser, retirementInstall)
+				next, err := config.CaptureActivationPolicy(ctx, root)
+				if err != nil {
+					t.Fatal("fresh request unavailable")
+				}
+				f.engine.guard = next.Revalidate
+				f.scope.Policy = next.Review().Digest
+				if _, err := f.attempt(ctx, ""); !errors.Is(err, errPending) || !slices.Equal(f.calls, []string{"check"}) {
+					t.Fatal("reopened request allowed replay")
+				}
+				f.assertFiles(intentName)
 			})
 		}
 	}

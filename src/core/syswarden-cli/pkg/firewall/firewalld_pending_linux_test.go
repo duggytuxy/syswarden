@@ -252,3 +252,83 @@ func TestStalePendingFirewalldPortNftTransactionBoundaries_SW_FW_001(t *testing.
 		})
 	}
 }
+
+func TestFirewalldReconciliationRechecksOrdinaryOwnership(t *testing.T) {
+	const header = linuxWrapperStateVersion + "\n"
+	const owned = "firewalld\tport\t64123\twork\towned\n"
+	const other = "firewalld\tport\t64124\twork\towned\n"
+	const rules = "trusted|port=8443/tcp\nwork|port=64123/tcp\n"
+	for _, tc := range []struct {
+		name, before, after string
+		ports               []string
+	}{
+		{"ownership withdrawn before removal", header + owned, header + pendingTestReceipt, nil},
+		{"receipt disappeared before removal", header + owned, "", nil},
+		{"receipt appeared after preflight", "", header + other, []string{pendingTestPort}},
+		{"desired pending port gained ownership", header + pendingTestReceipt, header + owned, []string{pendingTestPort}},
+		{"another port added", header + owned, header + owned + other, []string{pendingTestPort}},
+		{"migration status changed", zonedLinuxWrapperStateVersion + "\nfirewalld\tport\t64123\twork\n", header + owned, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "work\n  interfaces: sw0\ncontainer\n  interfaces: br-test")
+			for _, path := range []string{f.rules, f.rules + ".runtime"} {
+				f.write(t, path, rules)
+			}
+			setReceipt := func(content string) {
+				t.Helper()
+				if content != "" {
+					f.write(t, f.receipt, content)
+				} else if err := os.Remove(f.receipt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setReceipt(tc.before)
+			plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, tc.ports, []string{"sw0"})
+			if err != nil || len(plan.absentPending) != 0 {
+				t.Fatal("ordinary preflight failed", err)
+			}
+			setReceipt(tc.after)
+			if err := reconcileLinuxFirewallWrapperPlan(plan); err == nil || !strings.Contains(err.Error(), "ownership state changed") {
+				t.Fatal("stale ownership survived reconciliation", err)
+			}
+			f.assertNoMutation(t)
+			for _, path := range []string{f.rules, f.rules + ".runtime"} {
+				if got := string(readRootedTestFile(t, path)); got != rules {
+					t.Fatal("refusal changed existing permissions")
+				}
+			}
+			if tc.after == "" {
+				if _, err := os.Lstat(f.receipt); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("refusal restored a withdrawn receipt")
+				}
+			} else if got := string(readRootedTestFile(t, f.receipt)); got != tc.after {
+				t.Fatal("refusal overwrote changed ownership")
+			}
+		})
+	}
+}
+
+func TestFirewalldLateReceiptChangePreventsPromotion(t *testing.T) {
+	// Simulate an independent receipt update after the runtime write.
+	// Keep both the pending record and the added ownership entry intact.
+	const extra = "firewalld\tport\t64124\twork\towned\n"
+	const hook = `if [ "$permanent" = "0" ]; then
+            printf 'firewalld\tport\t64124\twork\towned\n' >> "${state%/*}/ownership.state"
+        fi
+        selector="$zone|${argument#--add-}"`
+	script := strings.Replace(statefulFirewalldWrapperTestScript, `selector="$zone|${argument#--add-}"`, hook, 1)
+	f := newPendingFirewalldFixture(t, script)
+	t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "work\n  interfaces: sw0")
+	if err := applyLinuxFirewallWrappers(nil, []string{pendingTestPort}); err == nil || !strings.Contains(err.Error(), "ownership state changed") {
+		t.Fatal("late receipt change did not stop pending promotion", err)
+	}
+	if got := string(readRootedTestFile(t, f.receipt)); got != linuxWrapperStateVersion+"\n"+pendingTestReceipt+extra {
+		t.Fatal("final write replaced changed receipt")
+	}
+	for _, path := range []string{f.rules, f.rules + ".runtime"} {
+		if got := string(readRootedTestFile(t, path)); got != "trusted|port=8443/tcp\nwork|port=64123/tcp\n" {
+			t.Fatal("late refusal lost administrator or pending permission")
+		}
+	}
+}

@@ -126,6 +126,17 @@ These eight substitutions exercise identity checks across lock boundaries.
 They add no distinct-user cases to the mandatory gate and cannot establish
 installed access control or resistance to changes between observations.
 
+The four mandatory active writer probes also exercise a
+[separate retained pair](../../src/core/syswarden-core/journal/adjacent_unprivileged_linux_amd64_test.go)
+during the final custody lookup. The same children attempt truncation
+and rename over each segment and checkpoint. Each operation must first
+succeed on a disposable file. Require a visible protected directory,
+no inherited descriptor into it, a permission denial, both local locks,
+unchanged inventories and a verified read of both publications.
+These checks preserve the 152 named cases and use synthetic custody.
+The ordinary owner test checks the positive controls and lock timing
+only. A distinct identity still requires the dedicated gate.
+
 The nine existing anchor probes now run during the last custody lookup of
 a resume. The harness requires a competing ledger open to report a held
 lock, exactly one ordinary-user probe, a verified resume at the expected

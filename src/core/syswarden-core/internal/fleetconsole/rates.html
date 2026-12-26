@@ -363,7 +363,13 @@ tr:hover { background: var(--tint) }
 <div><dt>Block expiry</dt><dd>{{if .ExpiresAt}}<time>{{.ExpiresAt}}</time>{{else if eq .Current "absent"}}Not applicable{{else}}No expiry{{end}}</dd></div>
 <div><dt>Recheck before</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
 </dl>
-{{else}}<p class="hint">No current verification for this attempt. A previous outcome cannot confirm that a block is still active or has been removed.</p>{{end}}
+{{else}}
+<p class="hint">{{if eq .Gap "stale"}}The observation is too old. Request a fresh check for this owner.
+{{else if eq .Gap "chronology"}}The timestamps or clock quality cannot establish the order of events.
+{{else if eq .Gap "effect_elapsed"}}The reported block lifetime elapsed. Check whether the control is still present.
+{{else if eq .Gap "effect_unknown"}}The verifier could not establish the block lifetime.
+{{else}}The live verification record is incomplete.{{end}}</p>
+<p class="hint">No current verification for this attempt. A previous outcome cannot confirm that a block is still active or has been removed.</p>{{end}}
 </section>
 {{end}}
 <footer>Private snapshot. Refresh before relying on the control state. This page never changes a firewall rule.</footer>

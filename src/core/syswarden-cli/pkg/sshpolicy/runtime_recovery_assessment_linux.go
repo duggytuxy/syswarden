@@ -52,6 +52,7 @@ func assessSSHRuntimeRecovery(ctx context.Context, journal *sshJournal, original
 }
 
 type sshRestoredAccessAssessment struct {
+	live       sshLiveAccessConfigs
 	journal    *sshJournal
 	plan       migrationPlan
 	records    map[string]string
@@ -169,7 +170,8 @@ func readSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, o
 	if err := verifySSHRollbackCandidates(ctx, plan, run, guard); err != nil {
 		return RecoveryAssessment{}, err
 	}
-	if err := verifySSHOriginal(ctx, plan, run, guard); err != nil {
+	a.live = make(sshLiveAccessConfigs)
+	if err := verifySSHOriginal(ctx, plan, a.live.capture(run), guard); err != nil {
 		return RecoveryAssessment{}, err
 	}
 	inventory, err := collectInventory(journal.root, journal.uid)
@@ -216,7 +218,7 @@ func readSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, o
 			if err != nil || !reflect.DeepEqual(observed, endpoints) {
 				return errors.Join(ErrInventoryChanged, err)
 			}
-			return errors.Join(ctx.Err(), guard())
+			return a.live.recheck(ctx, plan.intent.Contexts, run, guard)
 		}
 		if err := action(a, summary, actionGuard); err != nil {
 			return RecoveryAssessment{}, err

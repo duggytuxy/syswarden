@@ -34,6 +34,7 @@ type GenerationReport struct {
 type ReplacementAudit struct {
 	previous, replacement GenerationReport
 	boundaries            [3]contracts.JournalCheckpointAnchor
+	restart               AuditPosition
 }
 
 // VerifyReplacementAudit requires separate permission to review both
@@ -49,12 +50,13 @@ func VerifyReplacementAudit(previous, replacement AuditPublication) (Replacement
 	if err != nil {
 		return ReplacementAudit{}, err
 	}
-	after, _, err := replacement.verify(floor)
+	after, latest, err := replacement.verify(floor)
 	if err != nil {
 		return ReplacementAudit{}, err
 	}
 	return ReplacementAudit{
 		previous: before, replacement: after,
+		restart:    AuditPosition{head: replacement.Approval.Expected, cursor: replacement.Trust.ExpectedNext.Cursor, notBefore: latest, first: true},
 		boundaries: [3]contracts.JournalCheckpointAnchor{previous.Trust.Source.Anchor, previous.Trust.ExpectedNext, replacement.Trust.ExpectedNext},
 	}, nil
 }

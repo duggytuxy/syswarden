@@ -61,7 +61,13 @@ Decimal seconds start at completion. For HTTP dates, use the larger delay
 relative to local completion and the server's `Date`, if present. A missing
 or malformed retry value falls back to local backoff. Multiple fields, a
 retry field over 128 bytes, an invalid server clock for an absolute deadline
-or an unrepresentable delay require review. Delays over 24 hours suspend
+or an unrepresentable delay require review. A comma in a valid HTTP
+date is allowed. A value such as `120, 600` could combine two deadlines
+in one field. An unparseable value containing a comma, a line break or
+a null byte suspends automatic attempts, including during interrupted
+response recovery. Preserve the original fields privately and verify
+the deadline before resuming the shared scope.
+Delays over 24 hours suspend
 automatic attempts without shortening the server delay. A suspension has
 no automatic reset. Reject planning before the last check and suspend on
 clock rollback during an attempt.

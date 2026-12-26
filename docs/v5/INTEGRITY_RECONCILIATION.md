@@ -227,6 +227,24 @@ the operator key and reopens the local custody store. The earlier drift
 and incomplete scan remain visible beside the later match. These checks
 use synthetic timing and package evidence.
 
+### Compare after a replacement restart
+
+After [restarting the monitor](INTEGRITY_BASELINES.md#restart-monitoring-after-an-approved-replacement),
+resolve the head again and call `Poll` immediately. The first call
+compares the full selection even without a notification. Retain the
+stale warning alongside the result. A clock earlier than the last
+verified comparison or later recorded interruption stops the monitor
+with incomplete coverage. Approval time alone cannot establish that
+boundary. Schedule the next poll by `NextScan` and close the monitor
+before freezing its writer.
+
+For private replay, start with `ReplacementAudit.RestartPosition()`
+and use `VerifyScan` with independently authenticated frames and end
+positions. The [restart tests](../../src/core/syswarden-core/integrity/restart_linux_amd64_test.go)
+change a file while monitoring is stopped, suppress a later rename hint
+and advance a synthetic clock to the deadline. They verify the signed
+successor after commit. They do not measure installed scheduling delays.
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

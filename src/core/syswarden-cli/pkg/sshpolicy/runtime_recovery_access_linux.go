@@ -193,7 +193,9 @@ type sshRestoredAccessEvidence struct {
 }
 
 // Guard every use of enrolled authority and challenge against expiry and both
-// wall-clock and monotonic regression. The caller adds protected file guards.
+// wall-clock and monotonic regression. Start before reading the issuance and
+// pass the address of the record's challenge field, populated by the read.
+// The caller adds protected file guards.
 func sshRestoredAccessClockGuard(ctx context.Context, authority *sshAccessAuthority, clock func() time.Time, challenge *[]byte) (func() error, *time.Time) {
 	last := clock()
 	guard := func() error {
@@ -370,11 +372,12 @@ func recordSSHAuthorizedRestoredAccessEvidence(ctx context.Context, journal *ssh
 		return result, ErrInventoryUnsafe
 	}
 	receipt = bytes.Clone(receipt)
-	record, image, err := readSSHRestoredAccessIssuance(journal, authority, approvedIssuance, approvedImage, clock())
+	var record sshRestoredAccessIssuance
+	authorize, last := sshRestoredAccessClockGuard(ctx, authority, clock, &record.Challenge)
+	record, image, err := readSSHRestoredAccessIssuance(journal, authority, approvedIssuance, approvedImage, *last)
 	if err != nil {
 		return result, err
 	}
-	authorize, last := sshRestoredAccessClockGuard(ctx, authority, clock, &record.Challenge)
 	defer func() {
 		if result.RecoveryRequired {
 			journal.poisoned = true
@@ -440,7 +443,9 @@ func inspectSSHAuthorizedRestoredAccess(ctx context.Context, journal *sshJournal
 	if err := validSSHRestoredAccessAuthority(ctx, journal, plan, recovery, authority, parserCheck, clock); err != nil {
 		return result, err
 	}
-	record, image, err := readSSHRestoredAccessIssuance(journal, authority, approvedIssuance, approvedImage, clock())
+	var record sshRestoredAccessIssuance
+	authorize, last := sshRestoredAccessClockGuard(ctx, authority, clock, &record.Challenge)
+	record, image, err := readSSHRestoredAccessIssuance(journal, authority, approvedIssuance, approvedImage, *last)
 	if err != nil {
 		return result, err
 	}
@@ -463,7 +468,6 @@ func inspectSSHAuthorizedRestoredAccess(ctx context.Context, journal *sshJournal
 		}
 		evidenceImage = &got
 	}
-	authorize, last := sshRestoredAccessClockGuard(ctx, authority, clock, &record.Challenge)
 	_, err = readSSHRestoredAccessAssessment(ctx, journal, plan, recovery, parser, run,
 		func() error { return errors.Join(authorize(), parserCheck()) }, observe, &image, evidenceImage, true,
 		func(a *sshRestoredAccessAssessment, summary RecoveryAssessment, guard func() error) error {

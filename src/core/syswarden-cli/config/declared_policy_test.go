@@ -117,3 +117,64 @@ func TestOperatorPolicyReattestationRejectsModeAndRuleLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestOperatorPolicyRefusesLateConfigurationChanges(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	dir := operatorPolicyFixture(t, validTransportOperatorPolicyModule)
+	if err := loadModularConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+	activation, err := CaptureActivationPolicy(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, err := activation.Configuration(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := InspectOperatorPolicyForRecovery(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	const retained = "unresolved transaction"
+	for _, change := range []string{moduleEditIntentName, migrationMarkerName, "environment"} {
+		t.Run(change, func(t *testing.T) {
+			if change == "environment" {
+				t.Setenv("SYSWARDEN_OPERATOR_POLICY_RULES", "[]")
+			} else {
+				if err := root.WriteFile(change, []byte(retained), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := root.Remove(change); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			for _, candidate := range []*Config{GlobalConfig, captured, recovery} {
+				if err := ReattestOperatorPolicySource(candidate); err == nil {
+					t.Fatal("late configuration change passed source reinspection")
+				}
+				if path, err := OperatorPolicySourcePath(candidate); err == nil || path != "" {
+					t.Fatal("unresolved source released a recovery path")
+				}
+			}
+			if raw, err := root.ReadFile(operatorPolicyModulePath); err != nil || string(raw) != validTransportOperatorPolicyModule {
+				t.Fatal("refusal changed the operator module")
+			}
+			if change != "environment" {
+				if raw, err := root.ReadFile(change); err != nil || string(raw) != retained {
+					t.Fatal("refusal changed the pending transaction")
+				}
+			}
+		})
+		if err := ReattestOperatorPolicySource(recovery); err != nil {
+			t.Fatal("unchanged source was unavailable after resolution", err)
+		}
+	}
+}

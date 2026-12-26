@@ -96,12 +96,38 @@ func nativeEnvironment() []string {
 	return []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "XDG_CONFIG_HOME=/nonexistent", "LANG=C", "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive"}
 }
 
-func runNative(ctx context.Context, plan review, file *os.File, dryRun bool, confirm func() error) error {
+// Keep the dry-run executable identity private to a single installation.
+// A later application consumes that observation even when handoff fails.
+type nativeManager struct {
+	probe    hostProbe
+	dispatch func(context.Context, review, *os.File, func() error) error
+	tested   struct {
+		tool    fileIdentity
+		path    string
+		plan    review
+		archive *os.File
+	}
+}
+
+func (m *nativeManager) run(ctx context.Context, plan review, file *os.File, dryRun bool, confirm func() error) error {
+	tested := m.tested
+	m.tested.archive = nil
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if !dryRun {
-		return transact(ctx, plan, file, confirm)
+		if confirm == nil || file == nil || tested.archive != file || tested.plan != plan || !m.probe.unchangedFile(tested.path, tested.tool) {
+			return errGuard
+		}
+		return m.dispatch(ctx, plan, file, func() error {
+			if err := confirm(); err != nil {
+				return err
+			}
+			if !m.probe.unchangedFile(tested.path, tested.tool) {
+				return errGuard
+			}
+			return ctx.Err()
+		})
 	}
 	limited, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -109,11 +135,13 @@ func runNative(ctx context.Context, plan review, file *os.File, dryRun bool, con
 	if err != nil {
 		return err
 	}
-	if !(hostProbe{lstat: unix.Lstat}).trusted(cmd.Path, unix.S_IFREG) {
+	tool, ok := m.probe.trustedIdentity(cmd.Path, unix.S_IFREG)
+	if !ok {
 		return errors.New("native package tool is not trusted")
 	}
-	if err := cmd.Run(); err != nil {
+	if err := m.probe.run(cmd); err != nil || limited.Err() != nil || !m.probe.unchangedFile(cmd.Path, tool) {
 		return errors.New("native Wazuh transaction check failed, review package prerequisites and signing trust")
 	}
+	m.tested.path, m.tested.tool, m.tested.plan, m.tested.archive = cmd.Path, tool, plan, file
 	return nil
 }

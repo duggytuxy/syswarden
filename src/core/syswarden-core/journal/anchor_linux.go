@@ -123,10 +123,17 @@ func anchorTransition(before, after contracts.JournalCheckpointAnchor) bool {
 }
 
 func scanAnchors(data []byte, initial contracts.JournalCheckpointAnchor) (anchorState, error) {
+	return scanAnchorHistory(data, initial, nil)
+}
+
+// If history is supplied, require its exact transitions at the end of
+// the ledger. Earlier archived records remain part of the checked chain.
+func scanAnchorHistory(data []byte, initial contracts.JournalCheckpointAnchor, history []RetainedSegment) (anchorState, error) {
 	if len(data) == 0 || len(data) > maxAnchorFile {
 		return anchorState{}, ErrAnchorFormat
 	}
 	var state anchorState
+	checked := 0
 	for offset := 0; offset < len(data); {
 		if state.count >= MaxAnchorRecords || len(data)-offset < 4 {
 			return anchorState{}, ErrAnchorFormat
@@ -141,6 +148,12 @@ func scanAnchors(data []byte, initial contracts.JournalCheckpointAnchor) (anchor
 		if err != nil || (state.count == 0 && a != initial) || (state.count > 0 && !anchorTransition(state.head, a)) {
 			return anchorState{}, ErrAnchorFormat
 		}
+		if state.count > 0 && len(history) > 0 && state.head.NextSequence >= history[0].Trust.Source.Anchor.NextSequence {
+			if checked == len(history) || history[checked].Trust.Source.Anchor != state.head || history[checked].Trust.ExpectedNext != a {
+				return anchorState{}, ErrAnchorConflict
+			}
+			checked++
+		}
 		digest := anchorHash(state.hash, doc)
 		if !bytes.Equal(data[end:end+sha256.Size], digest[:]) {
 			return anchorState{}, ErrAnchorFormat
@@ -149,6 +162,9 @@ func scanAnchors(data []byte, initial contracts.JournalCheckpointAnchor) (anchor
 		state.head, state.hash = a, digest
 		state.count++
 		offset = end + sha256.Size
+	}
+	if checked != len(history) {
+		return anchorState{}, ErrAnchorConflict
 	}
 	state.bytes = len(data)
 	return state, nil

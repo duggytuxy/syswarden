@@ -54,8 +54,7 @@ func assessSystemdHybridActivationAccess(ctx context.Context, mode HybridMode, p
 			return errors.Join(ErrHybridEvidence, err)
 		}
 		input := sshAccessReceiptInput{record.Request, record.Challenge, receipt, pins.ChallengeSHA256, s.authority.controller}
-		live := make(hybridLiveConfigs)
-		_, err = withSSHIssuedAccessReceipt(ctx, s.journal, pins.PlanSHA256, s.parser, live.capture(s.run), s.check,
+		_, err = withSSHIssuedAccessReceipt(ctx, s.journal, pins.PlanSHA256, s.parser, s.run, s.check,
 			s.observe, s.authority.pins, input, s.clock, s.authority.recheck, issuance,
 			func(a *sshActivationAssessment, frozen sshAccessReceiptInput, now time.Time, guard func() error) error {
 				// The guarded comparison has regenerated the exact request.
@@ -70,7 +69,7 @@ func assessSystemdHybridActivationAccess(ctx context.Context, mode HybridMode, p
 				if policy != nil && !errors.Is(policy, ErrHybridKEXPolicy) {
 					return policy
 				}
-				if !live.matches(a.owned.plan.intent.Contexts, hops) {
+				if !a.live.matches(a.owned.plan.intent.Contexts, hops) {
 					return ErrHybridEvidence
 				}
 				return guard()

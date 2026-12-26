@@ -38,7 +38,7 @@ func reattestAbsentPendingFirewalldPorts(plan *linuxWrapperReconciliationPlan) e
 	if len(plan.absentPending) == 0 {
 		return nil
 	}
-	if err := requirePendingFirewalldReceipt(plan); err != nil {
+	if err := plan.verifyReceipt(); err != nil {
 		return err
 	}
 	for key, rule := range plan.absentPending {
@@ -48,17 +48,6 @@ func reattestAbsentPendingFirewalldPorts(plan *linuxWrapperReconciliationPlan) e
 		if err := requireAbsentPendingFirewalldPort(plan.paths["firewalld"], rule); err != nil {
 			return err
 		}
-	}
-	return requirePendingFirewalldReceipt(plan)
-}
-
-func requirePendingFirewalldReceipt(plan *linuxWrapperReconciliationPlan) error {
-	current, exists, migration, err := readLinuxWrapperState(linuxWrapperStateFile)
-	if err != nil {
-		return err
-	}
-	if !exists || migration || !sameLinuxWrapperRules(current, plan.expectedState) {
-		return fmt.Errorf("wrapper ownership state changed during pending firewalld port recovery")
 	}
 	return nil
 }
