@@ -304,3 +304,61 @@ func TestRetiredReportingRestoreAfterWazuhAuthorization(t *testing.T) {
 		}
 	}
 }
+
+// An interrupted exchange can leave the old document outside the active
+// TOML inventory. Preserve the private stage, including its exact bytes.
+func TestRetirementStageStopsPackageApproval(t *testing.T) {
+	for _, path := range []string{".config.toml.tmp-", "modules/.40-integrations.toml.tmp-"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			root, write, restored, clean := retirementFixture(t)
+			files := fixtureRoot(t, root)
+			write(retirementModule, clean)
+			write(retirementUser, retirementInstall)
+			stage := path + strings.Repeat("c", 32)
+			policy, err := config.CaptureActivationPolicy(ctx, root)
+			if err != nil {
+				t.Fatal("clean policy refused", err)
+			}
+			f := newFirstInstallWithPolicy(t, "deb", policy.Review().Digest)
+			f.engine.guard = policy.Revalidate
+			f.preflight = func() error { write(stage, restored); return nil }
+			output, err := f.attempt(ctx, f.token)
+			if err == nil || !strings.Contains(err.Error(), "pending configuration stage") ||
+				strings.Contains(output+err.Error(), retirementMarker) || !slices.Equal(f.calls, []string{"check"}) {
+				t.Fatal("interrupted exchange allowed dispatch or exposed the original")
+			}
+			f.assertFiles()
+			if preview, err := config.PreviewConfiguration(ctx, root); err == nil || len(preview.Effects)+len(preview.ModulePlan) != 0 ||
+				strings.Contains(err.Error(), retirementMarker) {
+				t.Fatal("preview exposed an unresolved exchange")
+			}
+			if fresh, err := config.CaptureActivationPolicy(ctx, root); err == nil || fresh != nil || strings.Contains(err.Error(), retirementMarker) {
+				t.Fatal("restart accepted an unresolved exchange")
+			}
+			for name, want := range map[string]string{stage: restored, retirementUser: retirementInstall, retirementModule: clean} {
+				if raw, err := files.ReadFile(name); err != nil || string(raw) != want {
+					t.Fatal("refusal changed private or active configuration")
+				}
+			}
+			// Simulate independent review and retention outside the active
+			// configuration. A separate backup is not an unfinished exchange.
+			if err := files.Rename(stage, "private-backup"); err != nil {
+				t.Fatal(err)
+			}
+			write(retirementUser, retirementIndependent)
+			fresh, err := config.CaptureActivationPolicy(ctx, root)
+			if err != nil {
+				t.Fatal("reviewed configuration refused")
+			}
+			c, err := fresh.Configuration(ctx)
+			if err != nil || !c.EnableWazuh || c.WazuhInstallAgent || c.WazuhAgentVersion != "" ||
+				c.ListChoice != "1" || c.FirewallPolicyMode != "lists" {
+				t.Fatal("independent choices changed after recovery")
+			}
+			if raw, err := files.ReadFile("private-backup"); err != nil || string(raw) != restored {
+				t.Fatal("recovery altered private evidence")
+			}
+		})
+	}
+}

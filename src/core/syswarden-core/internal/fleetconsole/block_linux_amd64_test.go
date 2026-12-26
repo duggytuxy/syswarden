@@ -180,3 +180,46 @@ func TestBlockReviewUsesEarliestViewerOrEvidenceDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockPageExplainsEvidenceDeadline(t *testing.T) {
+	for _, test := range []string{"age", "report", "effect", "tie", "stale"} {
+		t.Run(test, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			limit := at.Add(10 * time.Second).Format(time.RFC3339Nano)
+			if test == "report" || test == "tie" {
+				r.Control.ValidUntil = limit
+			}
+			if test == "effect" || test == "tie" {
+				r.Control.EffectExpiresAt.Value = limit
+			}
+			if test == "tie" {
+				a.Grant.Selection.MaxAge = 17 * time.Second
+			}
+			if test == "stale" {
+				a.Grant.Selection.MaxAge = 7 * time.Second
+			}
+			pins, err := r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Grant.Selection.Pins = pins
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) { return a, at, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			for clock, phrase := range map[string]string{
+				"age":    "observation reaches its age limit",
+				"report": "verifier report expires",
+				"effect": "reported block lifetime ends",
+			} {
+				if bytes.Contains(page, []byte(phrase)) != (test == clock || test == "tie") {
+					t.Fatal("wrong deadline explanation", clock)
+				}
+			}
+			if bytes.Contains(page, []byte("At the evidence deadline")) == (test == "stale") ||
+				bytes.Contains(page, []byte(r.Control.ObserverID)) {
+				t.Fatal("unverified or private detail escaped")
+			}
+		})
+	}
+}

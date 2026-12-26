@@ -269,3 +269,10 @@ The page and grant are private inputs. The pair does not marshal into a
 public report. Never create a grant from a page submitted by a viewer.
 The [recorded reader](PEER_READS.md) stages both inputs before rechecking
 the selected peer. An authenticated launcher still controls delivery.
+
+The investigation time also bounds its historical outcome. The outcome
+must have been recorded at or before the investigation's whole-second
+timestamp. A fractional second after that boundary is too late. Obtain
+a new authorized investigation if the records cannot be ordered. A newer
+verifier observation may update the current control state without
+changing the earlier outcome.

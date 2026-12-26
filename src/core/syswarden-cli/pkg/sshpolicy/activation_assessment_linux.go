@@ -255,6 +255,9 @@ func withSSHActivationAccessAssessment(ctx context.Context, journal *sshJournal,
 		if err := actionGuard(); err != nil {
 			return ActivationAssessment{}, err
 		}
+	} else if err := a.live.recheck(ctx, a.owned.plan.intent.Contexts, run, guard); err != nil {
+		// Read-only inspection has no publication guard to repeat this check.
+		return ActivationAssessment{}, err
 	}
 	if err := guard(); err != nil {
 		return ActivationAssessment{}, err

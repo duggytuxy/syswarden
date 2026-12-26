@@ -71,12 +71,19 @@ func (s BlockSelection) Validate() error {
 	return nil
 }
 
+// BlockEvidenceLimits identifies every constraint at the earliest deadline.
+// An unverified observation has no deadline and no limiting constraints.
+type BlockEvidenceLimits struct {
+	Age, Report, Effect bool
+}
+
 // BlockReview is for a private single-address detail view. EvidenceUntil is
 // exclusive. It limits a current reading, not the lifetime of the block.
 type BlockReview struct {
-	Address, Layer, Reason, Outcome, RecordedAt string    `json:"-"`
-	Current, ObservedAt, ExpiresAt, Gap         string    `json:"-"`
-	EvidenceUntil                               time.Time `json:"-"`
+	Address, Layer, Reason, Outcome, RecordedAt string              `json:"-"`
+	Current, ObservedAt, ExpiresAt, Gap         string              `json:"-"`
+	EvidenceUntil                               time.Time           `json:"-"`
+	Limits                                      BlockEvidenceLimits `json:"-"`
 }
 
 func (r BlockRecords) matches(s BlockSelection) bool {
@@ -131,16 +138,21 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 		result.Gap = "chronology"
 		return result, nil
 	}
-	until, _ := time.Parse(time.RFC3339Nano, c.ValidUntil)
-	if age := observed.Add(selection.MaxAge); age.Before(until) {
+	report, _ := time.Parse(time.RFC3339Nano, c.ValidUntil)
+	age := observed.Add(selection.MaxAge)
+	until := report
+	if age.Before(until) {
 		until = age
 	}
+	var expiry time.Time
 	if c.EffectExpiresAt.State == Present {
 		result.ExpiresAt = c.EffectExpiresAt.Value
-		if expiry, _ := time.Parse(time.RFC3339Nano, result.ExpiresAt); expiry.Before(until) {
+		expiry, _ = time.Parse(time.RFC3339Nano, result.ExpiresAt)
+		if expiry.Before(until) {
 			until = expiry
 		}
 	}
+	result.Limits = BlockEvidenceLimits{Age: age.Equal(until), Report: report.Equal(until), Effect: expiry.Equal(until)}
 	result.Current, result.ObservedAt, result.EvidenceUntil = c.State.Value, c.ObservedAt.Value, until
 	return result, nil
 }

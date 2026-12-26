@@ -350,11 +350,6 @@ jobs:
           done
           dist/bin/syswarden-cli --help >/dev/null
 
-      - name: Set up Ruby for FPM
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
-        with:
-          ruby-version: '3.2'
-
       - name: Install FPM and RPM build tools
         run: |
           set -euo pipefail
@@ -362,8 +357,10 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list \
             /etc/apt/sources.list.d/google-chrome.sources
           sudo apt-get update
-          sudo apt-get install -y cpio rpm
-          gem install --no-document fpm -v 1.17.0
+          sudo apt-get install --yes --no-install-recommends cpio rpm ruby3.2
+          fpm_bin="$(python3 -I scripts/ci/fpm_tools.py --root "${RUNNER_TEMP:?}")"
+          test "$("${fpm_bin}" --version)" = "1.17.0"
+          printf '%s\n' "${fpm_bin%/*}" >> "${GITHUB_PATH}"
 
       - name: Create Isolated Packaging Workspace
         id: package_workspace

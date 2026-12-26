@@ -164,6 +164,8 @@ type FetchResponse struct {
 	Failed                   bool
 	ETag, LastModified, Date string
 	RetryAfter               []string
+	RetryUncertain           bool  // incomplete retry metadata requires review
+	RepresentationBytes      int64 // optional 304 length, zero when absent
 	Bytes                    []byte
 }
 
@@ -182,6 +184,7 @@ func (p FetchAttempt) Finish(at int64, r FetchResponse, proof VerifiedFeed) (Acq
 		switch r.Status {
 		case http.StatusNotModified:
 			if p.conditions != (Conditions{}) && len(r.Bytes) == 0 && c.matches(at) &&
+				(r.RepresentationBytes == 0 || r.RepresentationBytes == int64(len(c.Bytes))) &&
 				(r.ETag == "" || r.ETag == c.ETag) &&
 				(r.LastModified == "" || r.LastModified == c.LastModified) {
 				return next, "reused"
@@ -225,7 +228,7 @@ func (g Cooldown) failure(at int64, r FetchResponse) Cooldown {
 	if r.Status == http.StatusTooManyRequests || r.Status == http.StatusServiceUnavailable {
 		// An adapter unable to attribute the rate limit cannot establish
 		// when this origin may retry. Never import another scope's clock.
-		if r.Source.Scope != g.Scope {
+		if r.Source.Scope != g.Scope || r.RetryUncertain {
 			g.Suspended, g.RetryAt = true, 0
 			return g
 		}

@@ -50,7 +50,8 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 			return BlockAccess{}, time.Time{}, ErrAuthority
 		}
 		now, bound, err := r.ReviewWindow(row, g.Scope, access.PeerRevision)
-		if err != nil || ctx.Err() != nil || row.until.After(bound) || g.CheckInvestigation(parent, now, collected, row.until) != nil {
+		if err != nil || ctx.Err() != nil || row.until.After(bound) || !blockTimeLeft(now, min(row.until.Unix(), g.ValidUntil.Unix())) ||
+			g.CheckInvestigation(parent, now, collected, row.until) != nil {
 			return BlockAccess{}, time.Time{}, ErrAuthority
 		}
 		return access, now, nil
@@ -64,20 +65,25 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		return nil, ErrAuthority
 	}
 	delivery, err := v5.ProjectBlockDelivery(records, first.Disclosure, parent, at, collected, row.until)
-	if err != nil || ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil || !blockTimeLeft(at, delivery.Until) {
 		return nil, ErrAuthority
 	}
 	if stage != nil && (stage(delivery) != nil || ctx.Err() != nil) {
 		return nil, ErrAuthority
 	}
 	last, end, err := check()
-	if err != nil || last != first || end.Before(at) || end.Unix() >= delivery.Until {
+	if err != nil || last != first || end.Before(at) || !blockTimeLeft(end, delivery.Until) {
 		return nil, ErrAuthority
 	}
-	// A page must remain usable for at least one full clock tick at handoff.
 	review, err := v5.ReviewBlock(records, first.Disclosure.Selection, end)
 	if err != nil || end.Unix() >= review.EvidenceUntil.Unix() || end.Unix() >= last.Disclosure.ValidUntil.Unix() || ctx.Err() != nil {
 		return nil, ErrAuthority
 	}
 	return delivery.Page, nil
+}
+
+// The terminal reads whole seconds. Round down only the deadline. Rounding
+// down the handoff time could leave a single nanosecond for the launcher.
+func blockTimeLeft(now time.Time, until int64) bool {
+	return time.Unix(until, 0).Sub(now) >= time.Second
 }

@@ -888,6 +888,21 @@ class OriginReviewTests(OriginFixture, unittest.TestCase):
             origin._lineage(self.repository, self.track | {"candidate_commit": wrong, "transition_commit": wrong},
                             dict(commit=wrong, release=RELEASE, originating_transition=self.transition | {"commit": wrong}))
 
+    def test_origin_requires_committed_fpm_pair(self):
+        tree = self.origin.parent / "package-source"
+        shutil.copytree(self.repository, tree)
+        pins = tree / "scripts/ci/fpm/archives.sha256"
+        original = pins.read_bytes()
+        write(pins, original.replace(b"fpm-1.17.0.gem", b"fpm-0.0.0.gem"))
+        origin._modules(tree, self.commit)
+        origin._git(tree, "add", "scripts/ci/fpm/archives.sha256")
+        changed = origin._git(tree, "write-tree").decode().strip()
+        head = origin._git(tree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                           "commit-tree", changed, "-p", self.commit, "-m", "Changed archive set").decode().strip()
+        write(pins, original)
+        with self.assertRaisesRegex(ValueError, "Bundler inventory"):
+            origin._modules(tree, head)
+
     def test_unlisted_source_module(self):
         # Use a private clone so the subsequent source tests retain the original commit.
         copy = self.origin.parent / "other-source"

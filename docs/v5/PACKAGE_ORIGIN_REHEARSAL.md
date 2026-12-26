@@ -86,7 +86,11 @@ The support directory uses mode 0700. Preserve the bytes of these files.
   version controller and protected IVV process remain separate.
 * `syswarden-sbom.spdx.json` is the exact source SBOM, at most 4 MiB.
   The five reviewed Go application paths must agree with the committed
-  modules. The catalog in all six package exports must match the committed
+  modules. The sixth application is `scripts/ci/fpm/Gemfile.lock`. The
+  reviewer compares its package names and versions with the checksum list
+  from that same commit. An edited worktree cannot supply a missing lock.
+  Verify the [tool archives](PACKAGE_BUILD_TOOLS.md) independently.
+  The catalog in all six package exports must match the committed
   `src/core/syswarden-core/signatures.json`.
 
 ## Inspect the inventory

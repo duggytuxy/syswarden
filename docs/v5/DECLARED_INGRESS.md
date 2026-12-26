@@ -100,6 +100,16 @@ Changing that mode or clearing a previously nonempty rule list in memory
 fails the source check used before firewall changes and product removal.
 An installation without operator rules still needs no rule attestation.
 
+An unchanged `99-user.toml` alone cannot establish that the wider host
+policy is still current. For a nonempty rule set the CLI rechecks the
+configuration directories, master file, TOML module list and identities
+used in the merge. A replacement network or integration module can change
+trusted sources or reserved ports. Review all such changes before loading
+the configuration again. A verified historical HA normalization updates
+only the identity of the rewritten file. A later restore invalidates that
+review. The separate recovery reader can still inspect the administrator
+module after product modules have been retired.
+
 Preserve the module and existing protection on refusal. Review the intended
 mode and rules together and load the approved configuration again. The
 [component tests](../../src/core/syswarden-cli/config/declared_policy_test.go)

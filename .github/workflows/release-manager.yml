@@ -41,7 +41,11 @@ concurrency:
 jobs:
   coordinate-release:
     name: Coordinate Exact Tag Gates
-    if: ${{ github.event_name == 'workflow_run' }}
+    if: >-
+      ${{ github.event_name == 'workflow_run'
+          && github.event.workflow_run.event == 'push'
+          && github.event.workflow_run.head_repository.full_name == github.repository
+          && github.event.workflow_run.head_repository.id == github.event.repository.id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -58,6 +62,7 @@ jobs:
         id: context
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           TRIGGER_BRANCH: ${{ github.event.workflow_run.head_branch }}
           TRIGGER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
@@ -81,10 +86,30 @@ jobs:
             echo "ERROR: invalid release commit SHA: ${TRIGGER_SHA}." >&2
             exit 1
           fi
+
+          # Resolve the canonical tag without checking out or running repository code.
+          tag_object_sha="$(
+            gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TRIGGER_BRANCH}" |
+              jq -er --arg ref "refs/tags/${TRIGGER_BRANCH}" '
+                select(.ref == $ref and .object.type == "tag") | .object.sha'
+          )"
+          [[ "${tag_object_sha}" =~ ^[0-9a-f]{40}$ && "${tag_object_sha}" != "${TRIGGER_SHA}" ]]
+          release_sha="$(
+            gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}" |
+              jq -er --arg tag "${TRIGGER_BRANCH}" --arg sha "${tag_object_sha}" '
+                select(.tag == $tag and .sha == $sha and .object.type == "commit"
+                  and .verification.verified == true and .verification.reason == "valid")
+                | .object.sha'
+          )"
+          if [[ "${release_sha}" != "${TRIGGER_SHA}" ]]; then
+            echo "ERROR: signed release tag does not match the upstream commit." >&2
+            exit 1
+          fi
           {
             echo "candidate=true"
             echo "release_tag=${TRIGGER_BRANCH}"
-            echo "release_sha=${TRIGGER_SHA}"
+            echo "release_sha=${release_sha}"
+            echo "tag_object_sha=${tag_object_sha}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Checkout Exact Release Commit
@@ -94,6 +119,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ steps.context.outputs.release_sha }}
+
+      - name: Verify Release Ancestry Before Running Repository Code
+        if: ${{ steps.context.outputs.candidate == 'true' }}
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ steps.context.outputs.release_sha }}
+          RELEASE_TAG: ${{ steps.context.outputs.release_tag }}
+          TAG_OBJECT_SHA: ${{ steps.context.outputs.tag_object_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify "HEAD^{commit}")" = "${RELEASE_SHA}"
+          test "$(git rev-parse --verify "refs/tags/${RELEASE_TAG}")" = "${TAG_OBJECT_SHA}"
+          test "$(git rev-parse --verify "${TAG_OBJECT_SHA}^{commit}")" = "${RELEASE_SHA}"
+          git merge-base --is-ancestor "${RELEASE_SHA}" refs/remotes/origin/main
 
       - name: Set up Go
         if: ${{ steps.context.outputs.candidate == 'true' }}

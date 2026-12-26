@@ -155,7 +155,7 @@ func AssessHybridSSHWithServerConfig(mode HybridMode, route []HybridTransport, e
 		return nil, ErrHybridEvidence
 	}
 	for i, transport := range route {
-		if !matchesHybridEndpointConfig(dumps[transport.ID], evidence[i].Server.Effective, netip.AddrPort{}, evidence[i].Fresh) {
+		if !matchesHybridEndpointConfig(dumps[transport.ID], netip.AddrPort{}, evidence[i]) {
 			return nil, fmt.Errorf("%w at hop %d: inconsistent effective server configuration", ErrHybridEvidence, i+1)
 		}
 	}
@@ -165,7 +165,8 @@ func AssessHybridSSHWithServerConfig(mode HybridMode, route []HybridTransport, e
 // Only compare observed signatures with explicit effective restrictions.
 // Older dumps can omit these rows. An allowed name alone proves neither
 // authentication nor support for a signature or certificate format.
-func matchesHybridAuthentication(values sshEffective, fresh *HybridNegotiation) bool {
+func matchesHybridAuthentication(values sshEffective, hop HybridHopEvidence) bool {
+	fresh := hop.Fresh
 	if fresh == nil {
 		return true
 	}
@@ -194,19 +195,49 @@ func matchesHybridAuthentication(values sshEffective, fresh *HybridNegotiation) 
 	if enabled := values["pubkeyauthentication"]; len(enabled) != 0 && !slices.Equal(enabled, []string{"yes"}) {
 		return false
 	}
+	if !permitsHybridPublicKey(values["authenticationmethods"], hop.Transport.Client) {
+		return false
+	}
 	// The historical name and current name represent one effective setting.
 	client, legacy := values["pubkeyacceptedalgorithms"], values["pubkeyacceptedkeytypes"]
 	return len(client)+len(legacy) <= 1 && allows(client, fresh.ClientSignature) && allows(legacy, fresh.ClientSignature)
 }
 
-func matchesHybridEndpointConfig(output []byte, effective []string, endpoint netip.AddrPort, fresh *HybridNegotiation) bool {
+// AuthenticationMethods separates alternatives with spaces and required
+// factors with commas. The access controller offers exactly one enrolled key.
+// Other clients can attest a key used as one factor in a longer sequence.
+func permitsHybridPublicKey(rows []string, client HybridClient) bool {
+	if len(rows) == 0 || slices.Equal(rows, []string{"any"}) {
+		return true
+	}
+	if len(rows) != 1 {
+		return false
+	}
+	allowed := false
+	for sequence := range strings.SplitSeq(rows[0], " ") {
+		for method := range strings.SplitSeq(sequence, ",") {
+			switch method {
+			case "publickey":
+				if client != HybridController || sequence == "publickey" {
+					allowed = true
+				}
+			case "password", "keyboard-interactive", "keyboard-interactive:pam", "hostbased", "gssapi-with-mic":
+			default:
+				return false
+			}
+		}
+	}
+	return allowed
+}
+
+func matchesHybridEndpointConfig(output []byte, endpoint netip.AddrPort, hop HybridHopEvidence) bool {
 	if !bytes.HasSuffix(output, []byte("\n")) ||
 		(!bytes.HasPrefix(output, []byte("port ")) && !bytes.HasPrefix(output, []byte("Port "))) {
 		return false
 	}
 	values, err := parseEffective(output)
 	if err != nil || len(values["addressfamily"]) != 1 || len(values["kexalgorithms"]) != 1 ||
-		values["kexalgorithms"][0] != strings.Join(effective, ",") || !matchesHybridAuthentication(values, fresh) {
+		values["kexalgorithms"][0] != strings.Join(hop.Server.Effective, ",") || !matchesHybridAuthentication(values, hop) {
 		return false
 	}
 	switch values["addressfamily"][0] {

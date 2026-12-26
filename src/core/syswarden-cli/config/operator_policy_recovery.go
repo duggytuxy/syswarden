@@ -51,7 +51,7 @@ func InspectOperatorPolicyForRecovery(configDir string) (*Config, error) {
 	}
 	candidate := NewFailSafeConfig()
 	candidate.OperatorPolicy = cloneOperatorPolicy(policy)
-	candidate.bindOperatorPolicySource(modulesDir, identity)
+	candidate.bindOperatorPolicySource(modulesDir, identity, nil)
 	if err := ReattestOperatorPolicySource(candidate); err != nil {
 		return nil, err
 	}

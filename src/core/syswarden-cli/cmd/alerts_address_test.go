@@ -179,3 +179,77 @@ func TestAlertHistoryShowsOnlyReviewedContext(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertHistoryJumpsWithinExactAddressContext(t *testing.T) {
+	v := newAlertReview()
+	at := time.Unix(1767225620, 0)
+	kernel := func(fields string) terminalAlert {
+		t.Helper()
+		row, ok := kernelTerminalRow("kernel: [SYSWARDEN-DROP] "+fields, alertPhaseLive, at)
+		if !ok {
+			t.Fatal("kernel receipt")
+		}
+		return row
+	}
+	waf := func(line string) terminalAlert {
+		t.Helper()
+		row, ok := wafTerminalRow(line, alertPhaseLive, at)
+		if !ok {
+			t.Fatal("WAF receipt")
+		}
+		return row
+	}
+	tcp := kernel("SRC=2001:db8::8 PROTO=TCP DPT=443")
+	ban := waf(`{"action":"BANNED","ip":"2001:db8::8","jail":"login"}`)
+	for _, r := range []terminalAlert{
+		tcp,
+		ban,
+		kernel("SRC=2001:db8::8 PROTO=UDP DPT=443"),
+		kernel("SRC=2001:db8::9 PROTO=TCP DPT=443"),
+		kernel("SRC=2001:db8::8 PROTO=TCP PROTO=UDP DPT=443"),
+		waf(`{"action":"DETECTED","ip":"2001:db8::8","jail":"login"}`),
+		waf(`{"action":"BANNED","ip":"2001:db8::8","jail":"other"}`),
+		ban,
+		tcp,
+	} {
+		v.receive(r)
+	}
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	v.receive(tcp)
+	check := func(number uint64, position string) {
+		t.Helper()
+		text := v.detail.GetText(false)
+		if !v.paused || !v.showAddress || v.count != 1 || v.selected != number ||
+			!strings.Contains(text, "Current enforcement: unverified") ||
+			(position == "" && strings.Contains(text, "Same IP and context")) ||
+			(position != "" && !strings.Contains(text, "Same IP and context: "+position)) {
+			t.Fatal(v.selected, text)
+		}
+	}
+	check(9, "2 of 2")
+	key('{')
+	key('{')
+	check(1, "1 of 2")
+	key('}')
+	key('}')
+	check(9, "2 of 2")
+	key('[')
+	check(8, "3 of 3")
+	key('{')
+	check(6, "2 of 3")
+	key('[')
+	key('{')
+	key('}')
+	check(5, "")
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('b')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	key('{')
+	check(2, "1 of 2")
+	key('}')
+	check(8, "2 of 2")
+}

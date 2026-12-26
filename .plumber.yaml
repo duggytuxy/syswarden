@@ -21,6 +21,5 @@ github:
         - docker/build-push-action
         - ossf/scorecard-action
         - anchore/scan-action
-        - ruby/setup-ruby
         - gitleaks/gitleaks-action
         - golangci/golangci-lint-action

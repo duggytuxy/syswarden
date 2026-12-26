@@ -68,7 +68,8 @@ func (g BlockDisclosure) investigation(raw []byte, now, collected, until time.Ti
 	if err != nil || !bytes.Equal(encoded, raw) || id != a.ExpectedIdentity || r.Action != a.ActionID || r.Attempt != a.AttemptID ||
 		!member("pending", "applied", "verified", "partial", "failed", "expired", "rolled_back")(r.History) ||
 		!identifier(r.Incident) || !triageDigest(r.Head) || r.Report != Present || r.Reason != "" || r.Cached ||
-		r.Reachability != "reachable" || r.Clock != "synchronized" || r.Collected != collected.Unix() || r.Collected <= 0 || r.Collected > f.At ||
+		r.Reachability != "reachable" || r.Clock != "synchronized" || collected.After(now) ||
+		r.Collected != collected.Unix() || r.Collected <= 0 || r.Collected > f.At ||
 		r.Until != until.Unix() || r.Until <= now.Unix() || r.Until > f.At+TriageSeconds || r.EffectUntil < 0 || r.EffectUntil > 253402300799 {
 		return Investigation{}, ErrBlockReview
 	}
@@ -96,6 +97,13 @@ type BlockDelivery struct {
 func ProjectBlockDelivery(records BlockRecords, g BlockDisclosure, raw []byte, now, collected, until time.Time) (BlockDelivery, error) {
 	f, err := g.investigation(raw, now, collected, until)
 	if err != nil || f.Rows[0].History != records.Outcome.State {
+		return BlockDelivery{}, ErrBlockReview
+	}
+	// A later observation may refresh the control, but it cannot insert a
+	// later outcome into the history of an earlier investigation. The frame
+	// records whole seconds. Do not round the outcome down to make it fit.
+	recorded, err := time.Parse(time.RFC3339Nano, records.Outcome.RecordedAt)
+	if err != nil || recorded.After(time.Unix(f.At, 0)) {
 		return BlockDelivery{}, ErrBlockReview
 	}
 	detail, err := ProjectBlockDetail(records, g, now)

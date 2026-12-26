@@ -144,6 +144,13 @@ conflicting source fields, malformed objects and trailing text. A trusted
 service expression cannot substitute an address from the message body.
 An interface zone on an address also prevents attribution to that address.
 
+Use the exact top-level source names `ClientHost`, `ClientAddr`, `client_ip`,
+`remoteAddr` or `remote_ip`. A spelling that differs only by case leaves
+the source unresolved, even if a correctly spelled field is also present.
+Different readers could otherwise select different sources. The bundled
+login regression checks both collector paths, including an escaped key.
+Nested fields cannot supply or override a top-level source.
+
 Check the collector's record format if a match lacks a host. Preserve
 the original record privately and verify the source independently.
 The [source tests](../../src/core/syswarden-core/engine/source_authority_test.go)

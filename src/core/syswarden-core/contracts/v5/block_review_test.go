@@ -152,3 +152,52 @@ func TestBlockVerificationGapNeverConfirmsRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockEvidenceIdentifiesAllLimitingClocks(t *testing.T) {
+	orig, sel, now := blockFixture(t)
+	for _, test := range []struct {
+		name   string
+		limits BlockEvidenceLimits
+	}{
+		{"age", BlockEvidenceLimits{Age: true}},
+		{"report", BlockEvidenceLimits{Report: true}},
+		{"effect", BlockEvidenceLimits{Effect: true}},
+		{"all", BlockEvidenceLimits{Age: true, Report: true, Effect: true}},
+		{"age and report", BlockEvidenceLimits{Age: true, Report: true}},
+		{"absence", BlockEvidenceLimits{Report: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, s := orig, sel
+			if test.name == "absence" {
+				r.Control = controlFixture(t, "control-absent.json")
+				r.Control.ActionRef = Field{Present, r.Outcome.OutcomeID}
+			}
+			observed, err := time.Parse(time.RFC3339Nano, r.Control.ObservedAt.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := now.Add(5*time.Second + time.Nanosecond)
+			if test.limits.Age {
+				s.MaxAge = end.Sub(observed)
+			}
+			if test.limits.Report {
+				r.Control.ValidUntil = end.Format(time.RFC3339Nano)
+			}
+			if test.limits.Effect {
+				r.Control.EffectExpiresAt.Value = end.Format(time.RFC3339Nano)
+			}
+			s.Pins, err = r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReviewBlock(r, s, end.Add(-time.Nanosecond))
+			if err != nil || got.Current != r.Control.State.Value || got.Limits != test.limits || !got.EvidenceUntil.Equal(end) {
+				t.Fatal("wrong limiting clock", got, err)
+			}
+			got, err = ReviewBlock(r, s, end)
+			if err != nil || got.Outcome != "verified" || got.Current != "unverified" || got.Limits != (BlockEvidenceLimits{}) || !got.EvidenceUntil.IsZero() {
+				t.Fatal("limit survived loss of verification", got, err)
+			}
+		})
+	}
+}

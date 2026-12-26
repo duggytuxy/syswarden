@@ -27,6 +27,18 @@ func CheckMaxMindProtectedAccess(review MaxMindReview, limit MaxMindRetentionLim
 	if !limit.permits(review.Policy, now) || len(required) == 0 || len(required) > MaxMindAccessLimit {
 		return empty, errors.New("invalid MaxMind access scope or retention limit")
 	}
+	fresh, err := review.Preview.Revalidate(review.Generation, review.Policy, review.ReviewedAt, now)
+	if err != nil {
+		return empty, err
+	}
+	remaining := min(review.Policy.MaxAgeSeconds-fresh.AgeSeconds, limit.DeleteBy-now)
+	return checkMaxMindProtectedNetworks(fresh, required, remaining)
+}
+
+// The caller has revalidated the complete projection, its lifetime and the
+// size of the required set. Do not decode a second generation for access.
+func checkMaxMindProtectedNetworks(fresh MaxMindCountryPreview, required []netip.Prefix, remaining int64) (MaxMindAccessCheck, error) {
+	var empty MaxMindAccessCheck
 	prefixes := slices.Clone(required)
 	sortPrefixes(prefixes)
 	var ipv4, ipv6 []string
@@ -44,10 +56,6 @@ func CheckMaxMindProtectedAccess(review MaxMindReview, limit MaxMindRetentionLim
 			ipv6 = append(ipv6, raw)
 		}
 	}
-	fresh, err := review.Preview.Revalidate(review.Generation, review.Policy, review.ReviewedAt, now)
-	if err != nil {
-		return empty, err
-	}
 	for _, family := range []struct{ required, allow, block []string }{
 		{ipv4, fresh.Allow.IPv4, fresh.Block.IPv4},
 		{ipv6, fresh.Allow.IPv6, fresh.Block.IPv6},
@@ -64,6 +72,6 @@ func CheckMaxMindProtectedAccess(review MaxMindReview, limit MaxMindRetentionLim
 	}
 	return MaxMindAccessCheck{
 		PolicySHA256: fresh.PolicySHA256, RequiredSHA256: [sha256.Size]byte(hash.Sum(nil)),
-		RemainingSeconds: min(review.Policy.MaxAgeSeconds-fresh.AgeSeconds, limit.DeleteBy-now),
+		RemainingSeconds: remaining,
 	}, nil
 }

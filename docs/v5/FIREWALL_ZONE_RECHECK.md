@@ -36,6 +36,30 @@ The [receipt tests](../../src/core/syswarden-cli/pkg/firewall/firewalld_pending_
 use simulated changes between checks. They do not prove exclusive access
 against a concurrent writer or detect a replacement with equivalent entries.
 
+## Recover from a partial change
+
+The CLI updates permanent policy before runtime policy. Immediately before
+each firewalld addition or removal it checks the receipt again and, when
+the plan selects an API zone, compares its current bindings. A bridge
+joining the zone or a withdrawn ownership entry can stop the runtime
+operation after permanent policy has changed. A subsequent reload might
+bring the partial change into effect.
+
+After checking the zone, the CLI queries the exact permission again before
+adding it. If the permission appears during that check, an outstanding
+request stays pending. A successful exit with an extra warning or an
+ambiguous response cannot establish ownership either. Check both scopes
+independently even if a subsequent query reports that the port is open.
+
+Before reloading, inspect the exact permission in each scope and preserve
+the current receipt. Keep independent access available. Review the
+intended zone with its administrator and resolve any partial permission
+from independently established ownership before retrying. The CLI does
+not revert a shared permission automatically. The
+[transition test](../../src/core/syswarden-cli/pkg/firewall/firewalld_pending_linux_test.go)
+simulates a bridge joining during addition and ownership withdrawal
+during removal. A change after the last check can still race a write.
+
 ## Verification scope
 
 For issue #376, the CLI compares the zone name, interface names and source

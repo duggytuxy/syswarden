@@ -58,15 +58,29 @@ def verify_statement(wire: bytes,current) -> None:
           f'https://github.com/{REPO}/actions/runs/{run}/attempts/1','wrong product run or retry')
 
 
-def product_sbom_includes_gosec(repository: Path, commit: str) -> bool:
-    """Select the exact source inventory of the authenticated product, including its tools."""
+def product_sbom_applications(repository: Path, commit: str) -> list[str]:
+    """Derive one known inventory from the authenticated product tree."""
     require(isinstance(commit, str) and frozen.SHA.fullmatch(commit), 'exact product commit required for SBOM')
-    manifests = frozen.git(repository, 'ls-tree', '-r', '--name-only', commit)
-    applications = {p for p in manifests.splitlines() if p == 'go.mod' or p.endswith('/go.mod')}
-    if applications == release_gate.HISTORICAL_SBOM_APPLICATIONS:
-        return False
-    equal(applications, release_gate.EXPECTED_SBOM_APPLICATIONS, 'unknown product Go module inventory')
-    return True
+    tree = frozen.git(repository, 'ls-tree', '-r', '-z', commit)
+    require(tree.endswith('\0'), 'incomplete product tree')
+    applications = []
+    for row in tree[:-1].split('\0'):
+        metadata, separator, path = row.partition('\t')
+        require(separator and path, 'invalid product tree entry')
+        if path.rsplit('/', 1)[-1] in ('go.mod', 'Gemfile.lock'):
+            require(metadata.startswith(('100644 blob ', '100755 blob ')), 'non-regular product manifest')
+            applications.append(path)
+    applications.sort()
+    layouts = (release_gate.HISTORICAL_SBOM_APPLICATIONS, release_gate.GO_SBOM_APPLICATIONS,
+               release_gate.EXPECTED_SBOM_APPLICATIONS)
+    require(any(applications == sorted(layout) for layout in layouts), 'unknown product application inventory')
+    return applications
+
+
+def verify_product_sbom(repository: Path, commit: str, sbom: Path) -> None:
+    # Only an authenticated archived product can select the intermediate Go-only layout.
+    expected = product_sbom_applications(repository, commit)
+    equal(release_gate.sbom_applications(sbom), expected, 'SPDX application inventory differs from product')
 
 
 def verify(repository: Path,root: Path,current) -> dict:
@@ -79,8 +93,7 @@ def verify(repository: Path,root: Path,current) -> dict:
         wires[row['file']['path']]=frozen.read_anchored(root,row['file'],MAX_BYTES)
     bundle=root/'syswarden-release.tar.gz'
     release_gate.validate_bundle(bundle)
-    release_gate.validate_sbom(root/'syswarden-sbom.spdx.json',
-                               includes_gosec=product_sbom_includes_gosec(repository, current.PRODUCT))
+    verify_product_sbom(repository, current.PRODUCT, root/release_gate.SBOM_NAME)
     expected={r['path']:r for r in plan['product_bundle_members']};seen=set()
     with tarfile.open(fileobj=io.BytesIO(wires[bundle.name]),mode='r:gz') as archive:
         for member in archive.getmembers():

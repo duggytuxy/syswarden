@@ -16,7 +16,11 @@ func TestRecordedBlockPageRechecksSelectedPeer(t *testing.T) {
 	checkRecordedBlock(t, (*Reader).ReadBlockPage)
 }
 
-func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row, []byte, func() (BlockAccess, error), func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error)) {
+func TestRecordedBlockHandoffRequiresFullSecond(t *testing.T) {
+	checkRecordedBlock(t, (*Reader).ReadBlockPage, "one second", "short grant", "late grant", "late observation")
+}
+
+func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row, []byte, func() (BlockAccess, error), func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error), scenarios ...string) {
 	t.Helper()
 	load := func(b []byte, err error) []byte {
 		t.Helper()
@@ -59,7 +63,10 @@ func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row
 	}
 	sel := v5.BlockSelection{Pins: pins, Address: e.Subject.Address.Value, PolicyRef: d.PolicyRef.Value, PolicySHA256: d.PolicySHA256.Value,
 		ObserverID: c.ObserverID, MaxAge: time.Minute, Attempt: v5.ActionReadContext{ExpectedIdentity: a.Identity, ExpectedScope: a.Scope, ActionID: a.ActionID, AttemptID: a.AttemptID, PlanRef: a.PlanRef, PlanSHA256: a.PlanSHA256}}
-	for _, test := range []string{"current", "withdrawn", "expired", "clock", "replaced", "canceled", "report", "history", "permission", "revoked", "record", "disconnected", "unrecorded"} {
+	if len(scenarios) == 0 {
+		scenarios = []string{"current", "withdrawn", "expired", "clock", "replaced", "canceled", "report", "history", "permission", "revoked", "record", "disconnected", "unrecorded"}
+	}
+	for _, test := range scenarios {
 		t.Run(test, func(t *testing.T) {
 			f := setup(t, 1)
 			f.now = time.Unix(1767225620, 0).UTC()
@@ -95,6 +102,13 @@ func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row
 			g := BlockAccess{PeerRevision: f.auth.Trust.Revision, Report: f.auth.Peers[0].Member.Selection, Disclosure: v5.BlockDisclosure{
 				Scope: strings.Repeat("a", 64), Revision: 7, InvestigationSHA256: sha256.Sum256(input), Selection: sel, ReadAddress: true, ReadControl: true, ReadReason: true,
 				ValidFrom: f.now, ValidUntil: f.now.Add(30 * time.Second)}}
+			switch test {
+			case "short grant":
+				g.Disclosure.ValidUntil = f.now.Add(1900 * time.Millisecond)
+				f.now = f.now.Add(time.Nanosecond)
+			case "late observation":
+				g.Disclosure.Selection.MaxAge = 17 * time.Second
+			}
 			if test == "report" {
 				g.Report.SnapshotID = "other"
 			}
@@ -121,6 +135,12 @@ func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row
 					store.head[0] ^= 1
 				case "expired":
 					f.now = g.Disclosure.ValidUntil
+				case "one second":
+					f.now = g.Disclosure.ValidUntil.Add(-time.Second)
+				case "late grant":
+					f.now = g.Disclosure.ValidUntil.Add(-time.Second + time.Nanosecond)
+				case "late observation":
+					f.now = f.now.Add(4*time.Second + time.Nanosecond)
 				case "clock":
 					f.now = f.now.Add(-time.Nanosecond)
 				case "replaced":
@@ -132,7 +152,7 @@ func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row
 				}
 				return copy, nil
 			})
-			if test == "current" {
+			if test == "current" || test == "one second" {
 				if err != nil || calls != 2 || reads != 1 || !bytes.Equal(got, want) {
 					t.Fatalf("paired projection %d %d %v %s", calls, reads, err, got)
 				}
@@ -142,7 +162,7 @@ func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row
 				t.Fatal("unapproved page delivered")
 			}
 			switch test {
-			case "report", "history", "permission", "disconnected", "unrecorded":
+			case "short grant", "report", "history", "permission", "disconnected", "unrecorded":
 				if reads != 0 {
 					t.Fatal("premature lookup")
 				}

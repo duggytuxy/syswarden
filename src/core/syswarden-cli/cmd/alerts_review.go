@@ -176,21 +176,20 @@ func (item terminalAlert) details() string {
 		reported, item.code, item.ip, item.context, cmp.Or(item.contextKey, "unavailable"), notice)
 }
 
-const alertReviewHelp = `Local alerts | Keyboard help
-
+const alertReviewHelp = `Local alerts | Keyboard help   ? Toggle help   Ctrl+C Exit
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
-b  WAF bans   Detail: b/n Rows   [ ] Same IP   a IP history
+b            WAF bans          b / n        Detail rows
+[ ] Same IP   { } Same IP and context   a IP history
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
-m            Receipt ages   [ ] Pick band   Enter Last retained
+m            Receipt ages   [ ] Pick band   Enter Last
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
-i            Toggle selected IP (+IP)          c  Clear filters
-?            Toggle help       Ctrl+C       Stop both followers
+i            Toggle selected IP (+IP)      c Clear filters
 
 Review pauses the display. Collection and source status continue.
 Rows show matches / retained. Counts cover both sources this session.
@@ -556,8 +555,8 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			v.showAddress = !v.showAddress
 			v.showDetail(0)
 			return nil
-		case '[', ']':
-			v.stepAddress(event.Rune() == ']')
+		case '[', ']', '{', '}':
+			v.stepAddress(event.Rune())
 			return nil
 		case 'b':
 			v.showAddress = false

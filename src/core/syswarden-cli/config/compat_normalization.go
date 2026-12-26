@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,6 +89,20 @@ func normalizeHistoricalModularHA(candidate *ModularConfig, sources []modularCon
 	if persist {
 		if err := replaceSecureFileAtomicallyIfUnchanged(filepath.Dir(target.path), filepath.Base(target.path), rewritten, target.identity); err != nil {
 			return fmt.Errorf("persist historical HA compatibility normalization: %w", err)
+		}
+		if len(candidate.OperatorPolicy.Rules) != 0 {
+			// Bind only this verified replacement. The other merged inputs
+			// must retain the identities used during loading.
+			parent, err := openConfigDirectory(filepath.Dir(target.path), false, 0)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = parent.Close() }()
+			raw, identity, err := readSecureRegularFileIdentity(parent, filepath.Base(target.path), target.path)
+			if err != nil || !bytes.Equal(raw, rewritten) {
+				return fmt.Errorf("historical HA configuration changed after normalization")
+			}
+			target.content, target.identity = raw, identity
 		}
 	}
 	// Inspection retains every eligibility check and the same safe in-memory

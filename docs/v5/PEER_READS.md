@@ -241,3 +241,10 @@ The [terminal command](TERMINAL_ENFORCEMENT.md) checks both inputs again.
 This path requires working procfs and kernel support for non-executable
 sealed memory files. It avoids named input files. Swap, privileged
 inspection and output capture remain host policy concerns.
+
+The reader requires at least one full second before the exclusive
+terminal deadline at handoff. It rounds the deadline down to a whole
+second and retains the full precision of the review clock. A short
+grant or row can stop the read before the private lookup. A delay
+during lookup or staging can also leave too little time. Obtain a fresh
+review in that case. The handoff check cannot guarantee launch latency.

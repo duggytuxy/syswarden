@@ -332,3 +332,116 @@ func TestFirewalldLateReceiptChangePreventsPromotion(t *testing.T) {
 		}
 	}
 }
+
+func TestFirewalldStopsBeforeUnapprovedRuntimeChange(t *testing.T) {
+	const zones = "work\n  interfaces: sw0\npublic\n  interfaces: br-test"
+	const other = "trusted|port=8443/tcp\npublic|port=64123/tcp\n"
+	const selected = "work|port=64123/tcp\n"
+	const header = linuxWrapperStateVersion + "\n"
+	const owned = "firewalld\tport\t64123\twork\towned\n"
+	for _, change := range []string{"bridge joins", "ownership withdrawn"} {
+		t.Run(change, func(t *testing.T) {
+			script := statefulFirewalldWrapperTestScript
+			if change == "ownership withdrawn" {
+				// Replace the receipt during the final runtime presence query.
+				const hook = `if [ "$permanent" = "0" ]; then
+            printf '%s\n' "$SYSWARDEN_TEST_HEADER" > "${state%/*}/ownership.state"
+        fi
+        selector="$zone|${argument#--query-}"`
+				script = strings.Replace(script, `selector="$zone|${argument#--query-}"`, hook, 1)
+				t.Setenv("SYSWARDEN_TEST_HEADER", linuxWrapperStateVersion)
+			}
+			f := newPendingFirewalldFixture(t, script)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", zones)
+			ports := []string{pendingTestPort}
+			wantPermanent, wantRuntime := other+selected, other
+			wantReceipt, wantError := header+pendingTestReceipt, "interface bindings"
+			if change == "bridge joins" {
+				t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", "5")
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", "work\n  interfaces: sw0 br-test")
+			} else {
+				f.write(t, f.receipt, header+owned)
+				ports = nil
+				wantPermanent, wantRuntime = other, other+selected
+				wantReceipt, wantError = header, "ownership state changed"
+			}
+			f.write(t, f.rules, wantRuntime)
+			f.write(t, f.rules+".runtime", wantRuntime)
+			plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, ports, []string{"sw0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := reconcileLinuxFirewallWrapperPlan(plan); err == nil || !strings.Contains(err.Error(), wantError) {
+				t.Fatal("late scope or receipt change did not stop reconciliation", err)
+			}
+			for path, want := range map[string]string{f.rules: wantPermanent, f.rules + ".runtime": wantRuntime, f.receipt: wantReceipt} {
+				if got := string(readRootedTestFile(t, path)); got != want {
+					t.Fatalf("unexpected state after partial reconciliation: %q", got)
+				}
+			}
+		})
+	}
+}
+
+func TestFirewalldPreservesPortAppearingDuringFinalZoneProbe(t *testing.T) {
+	const runtimeAdd = "firewall-cmd --zone=work --add-port=64123/tcp"
+	const permission = "work|port=64123/tcp\n"
+	const admin = "trusted|port=8443/tcp\n"
+	for _, tc := range []struct {
+		name, diagnostic string
+	}{
+		{"existing port reports success", ""},
+		{"warning despite success", "Warning: ALREADY_ENABLED"},
+		{"ambiguous diagnostic", "unexpected diagnostic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A duplicate add can exit successfully without creating a rule.
+			const hook = `if [ "$permanent" = "0" ]; then
+            if [ -n "$SYSWARDEN_TEST_DIAGNOSTIC" ]; then
+                printf '%s\n' "$selector" >> "$runtime"
+                printf '%s\n' "$SYSWARDEN_TEST_DIAGNOSTIC" >&2
+            fi
+            printf 'success\n'
+            exit 0
+        fi
+        printf '%s\n' "$selector" >> "$target"`
+			script := strings.Replace(statefulFirewalldWrapperTestScript, `printf '%s\n' "$selector" >> "$target"
+        printf 'success\n'`, hook+"\n"+`        printf 'success\n'`, 1)
+			if tc.diagnostic == "" {
+				const appear = `if [ "$probe" = "5" ]; then
+            printf 'work|port=64123/tcp\n' >> "$runtime"
+        fi`
+				script = strings.Replace(script, `probe=$((probe + 1))`, `probe=$((probe + 1))`+"\n"+appear, 1)
+			}
+			f := newPendingFirewalldFixture(t, script)
+			t.Setenv("SYSWARDEN_TEST_DIAGNOSTIC", tc.diagnostic)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "work\n  interfaces: sw0")
+			err := applyLinuxFirewallWrappers(nil, []string{pendingTestPort})
+			if err == nil {
+				t.Fatal("administrator permission was promoted to owned")
+			}
+			calls := string(readRootedTestFile(t, f.log))
+			if tc.diagnostic == "" {
+				if !strings.Contains(err.Error(), "appeared after the ownership preflight") || strings.Contains(calls, runtimeAdd) {
+					t.Fatal("runtime permission was added again after the zone probe", err)
+				}
+			} else if !strings.Contains(err.Error(), "unambiguous success") || strings.Contains(err.Error(), tc.diagnostic) ||
+				!strings.Contains(calls, runtimeAdd) {
+				t.Fatal("ambiguous response was accepted or disclosed", err)
+			}
+			if err := applyLinuxFirewallWrappers(nil, nil); err == nil {
+				t.Fatal("pending ownership authorized removal")
+			}
+			if got := string(readRootedTestFile(t, f.receipt)); got != linuxWrapperStateVersion+"\n"+pendingTestReceipt {
+				t.Fatal("pending attribution changed")
+			}
+			for _, name := range []string{f.rules, f.rules + ".runtime"} {
+				if got := string(readRootedTestFile(t, name)); got != admin+permission {
+					t.Fatal("unattributed permission or unrelated rule changed")
+				}
+			}
+		})
+	}
+}

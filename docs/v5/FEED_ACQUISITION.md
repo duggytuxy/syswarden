@@ -4,7 +4,8 @@
 [offline model](../../src/core/syswarden-core/internal/feedreview/acquisition_linux_amd64.go)
 takes transport results and a caller-supplied UTC clock. Its optional
 [coordinator](../../src/core/syswarden-core/internal/feedreview/coordinator_linux_amd64.go)
-uses injected storage and transport. Only the local tests provide adapters.
+uses injected storage and transport. A response reader handles a single
+already obtained HTTP response.
 There is no production transport, persistent backend or scheduler. The existing
 standalone downloader and fresh installation defaults stay unchanged.
 
@@ -28,6 +29,31 @@ quoted ASCII entity tag of at most 256 bytes, including an optional `W/`
 prefix, and a canonical HTTP modification date no later than the check.
 Missing, damaged or expired bytes require a full response. Invalid metadata
 or a mismatched selection blocks planning.
+
+## Read an independently authorized response
+
+For #455, [`ReadAcquisitionResponse`](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64.go)
+consumes and closes the response from one GET. The caller must independently
+verify its origin and credential scope, bound the headers and request time,
+and prevent redirects and automatic decompression. No endpoint is selected
+or contacted by this reader.
+
+For a 200, supply a nonempty identity representation of at most 8 MiB.
+If present, the media type must be `text/plain` or `application/octet-stream`.
+Partial, compressed, truncated and oversized data cannot supply a body for
+validation. Repeated validators and trailer fields also prevent cache reuse.
+A 304 carries no body. A declared `Content-Length` on that response must
+match the size of the previously verified bytes. A mismatch drops the
+validators and delays a full request.
+
+The reader preserves retry fields even on a failed response. Multiple
+server dates, an empty date or declared trailers on a 429 or 503 suspend
+automatic retries until the timing is independently reconciled. Preserve
+`RetryUncertain` alongside the original fields in an authenticated
+interruption record so a successor keeps that suspension. The [HTTP response tests](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64_test.go)
+parse messages in memory and count calls through the coordinator. They
+supply synthetic verification results. Actual source validation, transport
+authentication and durable interruption recovery remain separate checks.
 
 ## Interpret one result
 

@@ -20,11 +20,12 @@ import tempfile
 import time
 
 if __package__:
-    from . import release_gate, release_ivv_common as ivv
+    from . import fpm_tools, release_gate, release_ivv_common as ivv
     from . import v5_delivery_review as delivery
     from . import v5_origin_channel as channel
     from . import v5_origin_files as files
 else:
+    import fpm_tools
     import release_gate
     import release_ivv_common as ivv
     import v5_delivery_review as delivery
@@ -84,11 +85,19 @@ def _version_at(repository, commit, version):
 
 def _modules(repository, commit):
     names = _git(repository, "ls-tree", "-r", "-z", "--name-only", commit)
-    modules = [path for path in names.split(b"\0") if path.rsplit(b"/", 1)[-1] == b"go.mod"]
+    modules = [path for path in names.split(b"\0")
+               if path.rsplit(b"/", 1)[-1] in (b"go.mod", b"Gemfile.lock")]
     if sorted(modules) != sorted(name.encode("ascii") for name in release_gate.EXPECTED_SBOM_APPLICATIONS):
         raise ValueError("unexpected source module inventory")
+    lock = release_gate.SBOM_FPM_LOCK
     for name in modules:
-        delivery._committed(repository, commit, name.decode("ascii"))
+        if name != lock.encode("ascii"):
+            delivery._committed(repository, commit, name.decode("ascii"))
+    # Read both inventories from the same commit, never from a restored worktree.
+    fpm_tools.parse_lock(
+        delivery._committed(repository, commit, "scripts/ci/fpm/archives.sha256").decode("ascii"),
+        delivery._committed(repository, commit, lock).decode("ascii"),
+    )
 
 
 def _lineage(repository, track, scope):
