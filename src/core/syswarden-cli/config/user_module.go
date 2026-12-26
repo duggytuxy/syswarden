@@ -228,6 +228,31 @@ func (snapshot *mergedConfigSnapshot) revalidate(configDir string, published boo
 }
 
 func (snapshot *mergedConfigSnapshot) revalidateTarget(configDir string, publishedTarget tomlEditTarget, publishedContent []byte) error {
+	return snapshot.revalidateWithInventory(configDir, publishedTarget, publishedContent, verifyEditInventory)
+}
+
+func verifyEditInventory(directory *os.File, expectedNames []string) error {
+	entries, err := readBoundedEditEntries(directory)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) == ".toml" {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Strings(names)
+	if !reflect.DeepEqual(names, expectedNames) {
+		return fmt.Errorf("TOML module inventory changed during user-module transaction")
+	}
+	return nil
+}
+
+// Share the directory and file identity checks while preserving each
+// caller's inventory contract. All publication paths use the edit limits.
+func (snapshot *mergedConfigSnapshot) revalidateWithInventory(configDir string, publishedTarget tomlEditTarget,
+	publishedContent []byte, verifyInventory func(*os.File, []string) error) error {
 	if snapshot == nil {
 		return fmt.Errorf("merged configuration snapshot is missing")
 	}
@@ -270,25 +295,15 @@ func (snapshot *mergedConfigSnapshot) revalidateTarget(configDir string, publish
 	if err != nil {
 		return err
 	}
-	entries, err := readBoundedEditEntries(directory)
-	_ = directory.Close()
-	if err != nil {
-		return err
-	}
-	var names []string
-	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) == ".toml" {
-			names = append(names, entry.Name())
-		}
-	}
-	sort.Strings(names)
 	expectedNames := append([]string(nil), snapshot.moduleNames...)
 	if publishedTarget.relative != "" && !publishedTarget.master && snapshot.identity(publishedTarget) == nil {
 		expectedNames = append(expectedNames, publishedTarget.name)
 		sort.Strings(expectedNames)
 	}
-	if !reflect.DeepEqual(names, expectedNames) {
-		return fmt.Errorf("TOML module inventory changed during user-module transaction")
+	err = verifyInventory(directory, expectedNames)
+	_ = directory.Close()
+	if err != nil {
+		return err
 	}
 	for name, identity := range snapshot.modules {
 		if publishedTarget.relative != "" && !publishedTarget.master && name == publishedTarget.name {

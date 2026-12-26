@@ -11,9 +11,9 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPOSITORY / ".github" / "workflows"
-PLUMBER_VERSION = "v0.7.39"
+PLUMBER_VERSION = "v0.7.40"
 PLUMBER_ACTION = (
-    "getplumber/plumber@09facb2dc36d715eaa31dc0a4a97008cde99cf5e"
+    "getplumber/plumber@f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d"
     f" # {PLUMBER_VERSION}"
 )
 OFFICIAL_LOGO_SHA256 = (
@@ -438,7 +438,6 @@ github:
         - docker/build-push-action
         - ossf/scorecard-action
         - anchore/scan-action
-        - ruby/setup-ruby
         - gitleaks/gitleaks-action
         - golangci/golangci-lint-action
 """

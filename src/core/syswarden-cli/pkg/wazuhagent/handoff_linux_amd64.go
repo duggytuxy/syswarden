@@ -344,7 +344,9 @@ func RunGuard() error {
 	}
 	if !authorizedReply(channel, raw, os.Getppid()) || !trustedParent(channel) ||
 		!dispatchInputsCurrent(ctx, probe, "/", 0, dir, intent, raw, openStage) ||
-		!dispatchPolicyCurrent(ctx, "/etc/syswarden/config", request.Scope, observeDispatchAbsence) ||
+		!probe.verifyAgentAccounts(ctx, systemAccounts(), func() bool {
+			return dispatchPolicyCurrent(ctx, "/etc/syswarden/config", request.Scope, observeDispatchAbsence)
+		}) ||
 		!dispatchStageCurrent(dir, intent, raw, openStage) || !sameLock(lock) || !trustedParent(channel) ||
 		!probe.unchangedFile(cmd.Path, manager) {
 		return errGuard

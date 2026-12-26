@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -321,6 +323,100 @@ func TestFirstInstallBindsTestedNativeManager(t *testing.T) {
 				}
 				if err := apply(); !errors.Is(err, errGuard) || applied > 1 {
 					t.Fatal("consumed native check was replayed")
+				}
+			})
+		}
+	}
+}
+
+func TestFirstInstallPreservesIndependentAccountChanges(t *testing.T) {
+	for _, family := range []string{"deb", "rpm"} {
+		for _, change := range []string{"account", "group", "lookup error", "wrong absence", "passwd", "group file"} {
+			t.Run(family+"/"+change, func(t *testing.T) {
+				dir := t.TempDir()
+				files := fixtureRoot(t, dir)
+				for _, name := range []string{"passwd", "group"} {
+					if err := files.WriteFile(name, []byte("fixture\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				probe := hostProbe{lstat: func(path string, st *unix.Stat_t) error {
+					switch path {
+					case "/", "/etc":
+						*st = unix.Stat_t{Mode: unix.S_IFDIR | 0755}
+					case "/etc/passwd", "/etc/group":
+						if err := unix.Lstat(filepath.Join(dir, filepath.Base(path)), st); err != nil {
+							return err
+						}
+						st.Uid = 0 // Simulate the trusted system owner.
+					default:
+						t.Fatal("unexpected account path")
+					}
+					return nil
+				}}
+				late := false
+				lookup := accountLookup{
+					account: func(name string) (*user.User, error) {
+						if late && change == "account" {
+							return &user.User{Username: name}, nil
+						}
+						if late && change == "wrong absence" {
+							return nil, user.UnknownUserError("other")
+						}
+						return nil, user.UnknownUserError(name)
+					},
+					group: func(name string) (*user.Group, error) {
+						if late && change == "group" {
+							return &user.Group{Name: name}, nil
+						}
+						if late && change == "lookup error" {
+							return nil, errors.New("private account details")
+						}
+						return nil, user.UnknownGroupError(name)
+					},
+				}
+				f := newFirstInstall(t, family)
+				f.engine.pristine = func(ctx context.Context, _ string) error {
+					if !probe.verifyAgentAccounts(ctx, lookup, nil) {
+						t.Fatal("clean negative control refused")
+					}
+					return nil
+				}
+				run := f.engine.run
+				f.engine.run = func(ctx context.Context, plan review, file *os.File, check bool, confirm func() error) error {
+					if check {
+						return run(ctx, plan, file, check, confirm)
+					}
+					if err := confirm(); err != nil {
+						t.Fatal("clean authorization refused", err)
+					}
+					late = true
+					if probe.verifyAgentAccounts(ctx, lookup, func() bool {
+						if change != "passwd" && change != "group file" {
+							t.Fatal("uncertain account lookup reached final authorization")
+						}
+						name := strings.TrimSuffix(change, " file")
+						if err := files.WriteFile("next", []byte("fixture\n"), 0600); err != nil {
+							t.Fatal(err)
+						}
+						if err := files.Rename("next", name); err != nil {
+							t.Fatal(err)
+						}
+						return true
+					}) {
+						t.Fatal("agent could reuse a late account or stale inventory")
+					}
+					return errGuard
+				}
+				output, err := f.attempt(t.Context(), f.token)
+				if !late || !errors.Is(err, errPending) || !errors.Is(err, errGuard) ||
+					strings.Contains(output+err.Error(), "private account details") || !slices.Equal(f.calls, []string{"check"}) {
+					t.Fatal("account change lost recovery state or reached native execution")
+				}
+				f.assertFiles(intentName)
+				late = false
+				if _, err := f.attempt(t.Context(), f.token); !errors.Is(err, errPending) || !slices.Equal(f.calls, []string{"check"}) {
+					t.Fatal("later account absence allowed replay")
 				}
 			})
 		}

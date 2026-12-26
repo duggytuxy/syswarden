@@ -195,6 +195,7 @@ type InterruptedAttempt struct {
 	Status         int
 	Date           string
 	RetryAfter     []string
+	RetryUncertain bool // preserve ambiguous clocks or incomplete retry fields
 }
 
 // RecoverInterruptedAcquisition requires an externally fenced former
@@ -256,7 +257,8 @@ func handoffPublisher(ctx context.Context, ledger AcquisitionLedger, expected Or
 			return ErrUnavailable
 		}
 		recovered, _ := plan.Finish(record.FinishedAt, FetchResponse{
-			Source: record.ResponseSource, Failed: true, Status: record.Status, Date: record.Date, RetryAfter: record.RetryAfter,
+			Source: record.ResponseSource, Failed: true, Status: record.Status,
+			Date: record.Date, RetryAfter: record.RetryAfter, RetryUncertain: record.RetryUncertain,
 		}, VerifiedFeed{})
 		next.Gate, snapshot = recovered.Gate, recovered.Cache
 		next.clearReservation()

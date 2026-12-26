@@ -6,6 +6,20 @@ new pins and repeat the review. The same procedure works after a squash
 merge with the actual merge commit and its direct parent. Compare the
 content digest before and after the merge separately from the commit IDs.
 
+## Identify the source inventory
+
+Check the [package build tools](PACKAGE_BUILD_TOOLS.md) separately from
+the compiler. The current source SBOM requires the five Go manifests and
+the FPM lock. A package dependency listed as a library cannot replace the
+lock application. Compare the exact paths, including duplicates, against the
+reviewed tree.
+
+For original IVV evidence, use the authenticated product commit. Historical
+trees with four Go manifests and intermediate trees with five each retain
+their own exact inventories. Do not select a layout by inspecting the
+submitted report or substitute the current publication checkout. Reject an
+unrecognized tree. A new review never changes the verdict of an older run.
+
 ## Check the committed inventory
 
 Run the [reviewer](../../scripts/ci/v5_source_review.py) from a trusted copy.

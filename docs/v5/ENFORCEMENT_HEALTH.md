@@ -235,3 +235,18 @@ A binding failure withholds the review, including the diagnostic.
 For every gap, obtain a fresh observation from the approved verifier.
 An elapsed lifetime alone proves neither removal nor continued enforcement.
 Keep the historical outcome separate from the current state.
+
+## Find the next control check
+
+For a verified observation, `ReviewBlock` identifies every limit reached
+at **Evidence valid until**. The first deadline wins, including ties.
+
+| Limit | What to check |
+| --- | --- |
+| Observation age | Obtain a sample within the authorized maximum age |
+| Report validity | Request a new report from the approved verifier |
+| Block lifetime | Verify the current state for the same owner after the reported expiry |
+
+An absence observation can reach its age or report limit. It has no
+block lifetime. Once verification lapses, the review withholds the
+deadline and its causes. Investigate the current gap instead.

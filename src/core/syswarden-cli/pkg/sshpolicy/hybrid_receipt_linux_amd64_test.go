@@ -266,7 +266,7 @@ func TestHybridAccessReceiptUsesExplicitListeners(t *testing.T) {
 	endpoint := netip.MustParseAddrPort("[2001:db8::1]:2222")
 	for listener, want := range map[string]bool{"[2001:db8::1]:2222": true, "[::]:2222": true, "0.0.0.0:2222": false} {
 		dump := []byte("Port 22\nAddressFamily any\nListenAddress " + listener + "\nKexAlgorithms " + testMLKEM + "\n")
-		if matchesHybridEndpointConfig(dump, []string{testMLKEM}, endpoint, nil) != want {
+		if matchesHybridEndpointConfig(dump, endpoint, HybridHopEvidence{Server: HybridKEXLists{Effective: []string{testMLKEM}}}) != want {
 			t.Fatal("incorrect IPv6 endpoint match")
 		}
 	}
@@ -372,5 +372,39 @@ func TestHybridAccessReceiptRejectsContradictoryAuthentication(t *testing.T) {
 	evidence[0].Fresh.ClientSignature = "ssh-ed25519"
 	if got, err := AssessHybridSSHWithServerConfig(HybridRequireKEX, route, evidence, dumps); !errors.Is(err, ErrHybridEvidence) || got != nil {
 		t.Fatal("disabled public key authentication accepted", err)
+	}
+}
+
+func TestHybridReceiptRequiresControllerAuthenticationPath(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		for i := range exchange.Hops {
+			h := &exchange.Hops[i]
+			original := string(h.ServerConfig)
+			for _, methods := range []string{
+				"password", "keyboard-interactive:pam", "publickey,publickey",
+				"publickey,keyboard-interactive:pam password", "password,publickey", "any publickey",
+				"publickey,", "publickey  password", "publickey unknown", "publickey\nauthenticationmethods publickey",
+			} {
+				h.ServerConfig = []byte(original + "authenticationmethods " + methods + "\n")
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			h.ServerConfig = []byte(original + "authenticationmethods password,keyboard-interactive:pam publickey\n")
+		}
+		got, err := AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+		if !errors.Is(err, ErrHybridKEXPolicy) || len(got) != 3 || got[1].KEX != KEXClassical {
+			t.Fatal("compatible method hid the jump fallback", err)
+		}
+	}
+	route := []HybridTransport{{"direct", HybridOperator}}
+	evidence := []HybridHopEvidence{hybridFixture(route[0])}
+	evidence[0].Fresh.ClientSignature = "ssh-ed25519"
+	const config = "Port 22\nAddressFamily inet\nKexAlgorithms " + testSNTRUP + "," + testMLKEM + "\nAuthenticationMethods "
+	for _, methods := range []string{"any", "publickey,keyboard-interactive:pam", "password publickey,publickey"} {
+		dumps := map[string][]byte{"direct": []byte(config + methods + "\n")}
+		got, err := AssessHybridSSHWithServerConfig(HybridRequireKEX, route, evidence, dumps)
+		if err != nil || len(got) != 1 || got[0].ClientAuthentication != HybridAuthClassical {
+			t.Fatal("operator signature rejected for a compatible method", err)
+		}
 	}
 }

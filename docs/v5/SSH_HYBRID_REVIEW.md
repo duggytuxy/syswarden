@@ -88,6 +88,22 @@ dumps leave those restrictions unchecked. An allowed method supplies no
 missing signature evidence. The [signed fixture checks](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64_test.go)
 for #454 do not establish live signature support or key lifecycle safety.
 
+An observed client signature also has to fit an explicit
+`AuthenticationMethods` setting. Check each hop independently, including
+the bastion. Spaces separate alternatives and commas join required factors.
+The controller presents one enrolled key. It can use `any` or a standalone
+`publickey` alternative. A chain such as `publickey,keyboard-interactive:pam`
+or `publickey,publickey` alone cannot explain its successful login.
+Keep the existing server requirements and arrange a separately qualified
+access path if the controller cannot meet them.
+
+For an operator or automation client a public key can be one factor in a
+longer sequence. The signature comparison cannot verify additional factors.
+The reviewer recognizes public key, password, keyboard-interactive (including
+PAM), host-based and GSSAPI with MIC methods. Unknown methods, empty factors
+and repeated settings invalidate the comparison when a client signature is
+reported. If signature evidence is absent the result remains unavailable.
+
 The installed parser tests use disposable configuration files. They check
 the effective policy and connection contexts without opening a listening
 socket. Parsing a list does not prove that a connection negotiated a method.

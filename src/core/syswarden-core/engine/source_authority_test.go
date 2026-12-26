@@ -115,3 +115,37 @@ func TestRecordConflictingTrustedCapturesRemainUnattributed(t *testing.T) {
 		}
 	}
 }
+
+func TestBundledLoginRejectsAmbiguousJSONSources(t *testing.T) {
+	e := newProductionTestEngine(t)
+	const message = `"message":"Login failed: test (Remote IP: '192.0.2.3')"`
+	for _, fields := range []string{
+		`"remoteAddr":"192.0.2.1","RemoteAddr":"192.0.2.2"`,
+		`"REMOTEADDR":"192.0.2.2","remoteAddr":"192.0.2.1"`,
+		`"remoteAddr":"192.0.2.1","CLIENT_IP":"192.0.2.1"`,
+		`"remoteAddr":"2001:db8::1","Remote_IP":null`,
+		`"ClientHost":"2001:db8::1","clienthost":"192.0.2.2"`,
+		`"ClientAddr":"192.0.2.1","client\u0041ddr":"2001:db8::2"`,
+	} {
+		line := "{" + fields + "," + message + "}"
+		for _, source := range []IngressSource{IngressSourceDirect, IngressSourceUDS} {
+			match := e.ScanIngress(source, line+"\r\n")
+			if match == nil || match.RuleID != "nextcloud-login" || match.Service != "nextcloud" ||
+				match.Action != "track" || match.Payload != line || match.Host.IsValid() || ExtractIP(line) != "" || e.ingressCount != 0 {
+				t.Fatal("ambiguous record lost its detection or acquired a target")
+			}
+		}
+	}
+	for _, fields := range []string{
+		`"remoteAddr":"192.0.2.1","metadata":{"RemoteAddr":"192.0.2.2"}`,
+		`"client_ip":"192.0.2.1","remote_ip":"::ffff:192.0.2.1"`,
+		`"remoteAddr":"192.0.2.1","remoteAddrPort":8080`,
+	} {
+		line := "{" + fields + "," + message + "}"
+		match := e.ScanIngress(IngressSourceDirect, line)
+		if match == nil || match.Host != netip.MustParseAddr("192.0.2.1") || match.RuleID != "nextcloud-login" ||
+			e.ScanIngress(IngressSourceUDS, line) != nil || e.ingressCount != 0 {
+			t.Fatal("unambiguous source lost attribution or pairing")
+		}
+	}
+}

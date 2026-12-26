@@ -170,3 +170,15 @@ that the queue or retained window has dropped receipts. Those gaps cannot
 be assigned to the selected address. Pending receipts remain outside the
 frozen history. Use `[` and `]` to move and Esc to return to the detail.
 A reported ban still needs independent verification of its current state.
+
+## Follow one service for an address
+
+In a receipt detail or its address history, press `{` for the previous
+receipt with the same IP and context or `}` for the next. The history
+shows the position among those matches when more than one exists.
+Other visible receipts stay in place. The feed filters do not change.
+
+The match requires the same source and exact WAF service or kernel
+context. For example, TCP and UDP receipts for the same port stay
+separate. Missing or ambiguous context disables these jumps. Use
+`[` and `]` to compare all visible receipts for the IP again.

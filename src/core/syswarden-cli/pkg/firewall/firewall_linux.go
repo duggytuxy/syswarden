@@ -1829,18 +1829,55 @@ func wrapperCommandPresent(path string, arguments ...string) (bool, error) {
 	return false, fmt.Errorf("query %s %s: %w: %s", path, strings.Join(arguments, " "), err, strings.TrimSpace(string(output)))
 }
 
-func ensureWrapperCommand(path string, queryArguments, addArguments []string) (bool, error) {
-	present, err := wrapperCommandPresent(path, queryArguments...)
+// A query exit code alone cannot establish the exact state needed for
+// claiming a new permission. Reject warnings and contradictory replies.
+func firewalldMembership(path string, arguments ...string) (bool, error) {
+	output, err := runLinuxFirewallCommand(path, arguments...)
+	reply := strings.TrimSpace(string(output))
+	if err == nil && reply == "yes" {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && reply == "no" {
+		return false, nil
+	}
+	return false, errors.Join(err, fmt.Errorf("firewalld membership response is ambiguous"))
+}
+
+func (plan *linuxWrapperReconciliationPlan) ensureWrapperCommand(rule linuxWrapperRule, path string, queryArguments, addArguments []string) (bool, error) {
+	query := wrapperCommandPresent
+	if rule.backend == "firewalld" {
+		query = firewalldMembership
+	}
+	present, err := query(path, queryArguments...)
 	if err != nil {
 		return false, err
 	}
 	if present {
 		return false, nil
 	}
-	if output, err := runLinuxFirewallCommand(path, addArguments...); err != nil {
+	if err := plan.beforeFirewalldChange(rule); err != nil {
+		return false, err
+	}
+	if rule.backend == "firewalld" {
+		// The zone probe can outlive the earlier absence observation.
+		// A successful add for an already present permission proves nothing.
+		present, err = query(path, queryArguments...)
+		if err != nil || present {
+			return false, err
+		}
+		if err := plan.verifyReceipt(); err != nil {
+			return false, err
+		}
+	}
+	output, err := runLinuxFirewallCommand(path, addArguments...)
+	if rule.backend == "firewalld" && (err != nil || strings.TrimSpace(string(output)) != "success") {
+		return false, errors.Join(err, fmt.Errorf("firewalld addition has no unambiguous success response, preserve the current ownership receipt"))
+	}
+	if err != nil {
 		return false, fmt.Errorf("add wrapper rule through %s: %w: %s", path, err, strings.TrimSpace(string(output)))
 	}
-	present, err = wrapperCommandPresent(path, queryArguments...)
+	present, err = query(path, queryArguments...)
 	if err != nil {
 		return false, err
 	}
@@ -2021,7 +2058,7 @@ func linuxWrapperRulePresent(rule linuxWrapperRule, path string, owned, permanen
 	return wrapperCommandPresent(path, body...)
 }
 
-func ensureLinuxWrapperRule(rule linuxWrapperRule, path string, permanent bool) (bool, error) {
+func (plan *linuxWrapperReconciliationPlan) ensureLinuxWrapperRule(rule linuxWrapperRule, path string, permanent bool) (bool, error) {
 	if rule.backend == "ufw" {
 		present, err := linuxWrapperRulePresent(rule, path, true, false)
 		if err != nil || present {
@@ -2048,10 +2085,10 @@ func ensureLinuxWrapperRule(rule linuxWrapperRule, path string, permanent bool) 
 	if err != nil {
 		return false, err
 	}
-	return ensureWrapperCommand(path, query, add)
+	return plan.ensureWrapperCommand(rule, path, query, add)
 }
 
-func removeLinuxWrapperRule(rule linuxWrapperRule, path string, permanent bool) (bool, error) {
+func (plan *linuxWrapperReconciliationPlan) removeLinuxWrapperRule(rule linuxWrapperRule, path string, permanent bool) (bool, error) {
 	removed := false
 	for attempt := 0; attempt < 256; attempt++ {
 		present, err := linuxWrapperRulePresent(rule, path, true, permanent)
@@ -2063,6 +2100,9 @@ func removeLinuxWrapperRule(rule linuxWrapperRule, path string, permanent bool) 
 		}
 		arguments, err := linuxWrapperRuleArguments(rule, "remove", permanent)
 		if err != nil {
+			return removed, err
+		}
+		if err := plan.beforeFirewalldChange(rule); err != nil {
 			return removed, err
 		}
 		if output, err := runLinuxFirewallCommand(path, arguments...); err != nil {
@@ -2341,6 +2381,42 @@ func sameLinuxWrapperPaths(left, right map[string]string) bool {
 	return true
 }
 
+func (plan *linuxWrapperReconciliationPlan) verifyPortZone() error {
+	if plan.firewalldPortZone.name != "" {
+		currentZone, err := resolveFirewalldPortZone(plan.paths["firewalld"], plan.firewalldPortInterfaces)
+		if err != nil {
+			return err
+		}
+		if currentZone.name != plan.firewalldPortZone.name {
+			return fmt.Errorf(
+				"active firewalld port zone changed from %q to %q after preflight",
+				plan.firewalldPortZone.name,
+				currentZone.name,
+			)
+		}
+		if !slices.Equal(currentZone.sources, plan.firewalldPortZone.sources) {
+			return fmt.Errorf("source bindings in firewalld port zone %q changed after preflight", currentZone.name)
+		}
+		if !slices.Equal(currentZone.interfaces, plan.firewalldPortZone.interfaces) {
+			return fmt.Errorf("interface bindings in firewalld port zone %q changed after preflight", currentZone.name)
+		}
+	}
+	return nil
+}
+
+// Permanent and runtime permissions are separate operations. A change
+// during the first write or the second query invalidates the next write.
+// Keep any partial result for attribution instead of guessing at rollback.
+func (plan *linuxWrapperReconciliationPlan) beforeFirewalldChange(rule linuxWrapperRule) error {
+	if rule.backend != "firewalld" {
+		return nil
+	}
+	if err := plan.verifyPortZone(); err != nil {
+		return err
+	}
+	return plan.verifyReceipt()
+}
+
 func reattestLinuxWrapperPlan(plan *linuxWrapperReconciliationPlan) error {
 	if plan == nil {
 		return fmt.Errorf("prepared wrapper reconciliation plan is unavailable")
@@ -2359,24 +2435,8 @@ func reattestLinuxWrapperPlan(plan *linuxWrapperReconciliationPlan) error {
 		if err := validateFirewalldWrapperZones(firewalldPath, plan.desired, plan.previous); err != nil {
 			return err
 		}
-		if plan.firewalldPortZone.name != "" {
-			currentZone, err := resolveFirewalldPortZone(firewalldPath, plan.firewalldPortInterfaces)
-			if err != nil {
-				return err
-			}
-			if currentZone.name != plan.firewalldPortZone.name {
-				return fmt.Errorf(
-					"active firewalld port zone changed from %q to %q after preflight",
-					plan.firewalldPortZone.name,
-					currentZone.name,
-				)
-			}
-			if !slices.Equal(currentZone.sources, plan.firewalldPortZone.sources) {
-				return fmt.Errorf("source bindings in firewalld port zone %q changed after preflight", currentZone.name)
-			}
-			if !slices.Equal(currentZone.interfaces, plan.firewalldPortZone.interfaces) {
-				return fmt.Errorf("interface bindings in firewalld port zone %q changed after preflight", currentZone.name)
-			}
+		if err := plan.verifyPortZone(); err != nil {
+			return err
 		}
 	}
 	if err := reattestAbsentPendingFirewalldPorts(plan); err != nil {
@@ -2616,9 +2676,12 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 			path = cleanupPaths[rule.backend]
 		}
 		for _, permanent := range linuxWrapperRuleScopes(rule) {
-			removed, removeErr := removeLinuxWrapperRule(rule, path, permanent)
+			removed, removeErr := finalPlan.removeLinuxWrapperRule(rule, path, permanent)
 			if removeErr != nil {
 				errs = append(errs, removeErr)
+				if rule.backend == "firewalld" {
+					return errors.Join(errs...)
+				}
 				break
 			}
 			if removed && !permanent {
@@ -2631,9 +2694,12 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 			continue
 		}
 		for _, permanent := range linuxWrapperRuleScopes(rule) {
-			added, ensureErr := ensureLinuxWrapperRule(rule, paths[rule.backend], permanent)
+			added, ensureErr := finalPlan.ensureLinuxWrapperRule(rule, paths[rule.backend], permanent)
 			if ensureErr != nil {
 				errs = append(errs, ensureErr)
+				if rule.backend == "firewalld" {
+					return errors.Join(errs...)
+				}
 				break
 			}
 			if added && !permanent {
