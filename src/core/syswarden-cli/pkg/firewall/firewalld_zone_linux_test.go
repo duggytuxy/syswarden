@@ -123,10 +123,10 @@ func TestFirewalldSelectedZoneSourceCollision(t *testing.T) {
 }
 
 func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T) {
-	// The sixth probe is the final reinspection after the nft commit and the
+	// The eighth probe is the final reinspection after the nft commit and the
 	// permanent/runtime port mutations. Earlier probes cover the same race at
 	// the precommit and pre-mutation boundaries.
-	for _, probe := range []int{2, 3, 4, 5, 6} {
+	for _, probe := range []int{2, 3, 4, 5, 6, 7, 8} {
 		t.Run(strconv.Itoa(probe), func(t *testing.T) {
 			directory := t.TempDir()
 			ownership := filepath.Join(directory, "ownership.state")
@@ -158,7 +158,7 @@ func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T
 			if got := string(readRootedTestFile(t, ownership)); got != linuxWrapperStateVersion+"\nfirewalld\tport\t62028\tpublic\towned\n" {
 				t.Fatalf("final ownership was not verified: %q", got)
 			}
-			if got := strings.TrimSpace(string(readRootedTestFile(t, filepath.Join(directory, "probes")))); got != "6" {
+			if got := strings.TrimSpace(string(readRootedTestFile(t, filepath.Join(directory, "probes")))); got != "8" {
 				t.Fatalf("final reinspection was not exercised: %q", got)
 			}
 			commands := string(readRootedTestFile(t, logPath))
@@ -281,12 +281,12 @@ func TestFirewalldZoneInterfaceDrift_SW_FW_001(t *testing.T) {
 	}{
 		{name: "source added before commit", probe: 2, sourceChange: true, after: initialWithSources + " ipset:extra"},
 		{name: "source removed before persistence", probe: 3, sourceChange: true, after: initial, wantApply: 1, wantRollback: 1},
-		{name: "source replaced during final verification", probe: 6, sourceChange: true, after: strings.Replace(initialWithSources, "ipset:api", "ipset:other", 1), wantApply: 1},
+		{name: "source replaced during final verification", probe: 8, sourceChange: true, after: strings.Replace(initialWithSources, "ipset:api", "ipset:other", 1), wantApply: 1},
 		{name: "bridge joins before commit", probe: 2, after: expanded},
 		{name: "peer leaves before persistence", probe: 3, after: "work\n  interfaces: br-api0\npublic\n  interfaces: docker0 br-test", wantApply: 1, wantRollback: 1},
 		{name: "peer replaced before reconciliation", probe: 4, after: "work\n  interfaces: br-api0 br-test\npublic\n  interfaces: docker0", wantApply: 1},
 		{name: "unique zone changes interfaces before mutation", probe: 5, unscoped: true, after: "work\n  interfaces: docker0", wantApply: 1},
-		{name: "bridge joins during final verification", probe: 6, after: expanded, wantApply: 1},
+		{name: "bridge joins during final verification", probe: 8, after: expanded, wantApply: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
@@ -333,7 +333,7 @@ func TestFirewalldZoneInterfaceDrift_SW_FW_001(t *testing.T) {
 				t.Fatalf("scope change lost or promoted pending ownership: %q", got)
 			}
 			want := otherRules
-			if test.probe == 6 {
+			if test.probe == 8 {
 				// Final verification runs after both port writes. Preserve the
 				// permission and pending receipt for verified attribution.
 				want += "work|port=64123/tcp\n"
@@ -353,25 +353,32 @@ func TestFirewalldTrustedZoneTracksVerifiedSourceChanges(t *testing.T) {
 	dir := t.TempDir()
 	ownership := filepath.Join(dir, "ownership.state")
 	useLinuxWrapperStateFile(t, ownership)
-	writeRootedExecutableTestFile(t, filepath.Join(dir, "firewall-cmd"), []byte(statefulFirewalldWrapperTestScript))
+	// Derive the observed binding from runtime policy so the same test
+	// covers either ordering of the port and source operations.
+	const hook = `if [ "$1" = "--get-active-zones" ]; then
+        printf 'trusted\n  interfaces: eth0\n  sources: ipset:admin'
+        if [ -f "$runtime" ]; then
+            while IFS= read -r line; do
+                [ "$line" = 'trusted|source=192.0.2.0/24' ] && printf ' 192.0.2.0/24'
+            done < "$runtime"
+        fi
+        printf '\n'
+        exit 0
+    fi`
+	script := strings.Replace(statefulFirewalldWrapperTestScript, `if [ "$1" = "--get-active-zones" ]; then`, hook+"\n"+`if [ "$1" = "--get-active-zones" ]; then`, 1)
+	writeRootedExecutableTestFile(t, filepath.Join(dir, "firewall-cmd"), []byte(script))
 	t.Setenv("PATH", dir)
 	t.Setenv("SYSWARDEN_WRAPPER_STATE", filepath.Join(dir, "rules"))
 	t.Setenv("SYSWARDEN_WRAPPER_LOG", filepath.Join(dir, "commands.log"))
 	const prefix = "192.0.2.0/24"
-	const original = "trusted\n  interfaces: eth0\n  sources: ipset:admin"
-	const expanded = original + " " + prefix
 	for _, test := range []struct {
-		name, before, after string
-		trusted             []string
+		name    string
+		trusted []string
 	}{
-		{"add", original, expanded, []string{prefix}},
-		{"remove", expanded, original, nil},
+		{"add", []string{prefix}},
+		{"remove", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(dir, test.name))
-			t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", "6")
-			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", test.before)
-			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", test.after)
 			verification := minimalVerificationPlan(0)
 			runner := newFakeNFTRunner(verification)
 			var plan *linuxWrapperReconciliationPlan

@@ -1,16 +1,16 @@
 # Plumber control coverage
 
-Both GitHub jobs pin the Plumber action to the full v0.7.39 commit and
-explicitly request scanner v0.7.39. Keep the action commit, release tag
+Both GitHub jobs pin the Plumber action to the full v0.7.40 commit and
+explicitly request scanner v0.7.40. Keep the action commit, release tag
 and scanner input in sync. The Linux AMD64 scanner must pass checksum
 and build-provenance verification. Checkout remains pinned to v7.0.1
 with credential persistence disabled.
 
-For v0.7.39, the [release run](https://github.com/getplumber/plumber/actions/runs/50354576179)
+For v0.7.40, the [release run](https://github.com/getplumber/plumber/actions/runs/51188979325)
 attested the Linux AMD64 binary at source revision
-`48d7d58ccbbfbcf49badd7c30a2be96c9f9738a0`. Its SHA-256 is
-`7e9f3fb216b18ba4b5b7baef8a751c95ec651d867820873907c17b52700ff375`.
-The [release commit](https://github.com/getplumber/plumber/compare/48d7d58ccbbfbcf49badd7c30a2be96c9f9738a0...09facb2dc36d715eaa31dc0a4a97008cde99cf5e)
+`160897ad365b6aeb813af909fc838d6128de5c63`. Its SHA-256 is
+`795610988b613014534eda98e6e3b503db8ce80f62287a08e3cb5b3faf7cc591`.
+The [release commit](https://github.com/getplumber/plumber/compare/160897ad365b6aeb813af909fc838d6128de5c63...f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d)
 updates the changelog, action version and GitLab component template.
 Verify the binary against the attested source and pin the action to the
 release commit. Check both identities again on the next upgrade.
@@ -32,13 +32,22 @@ new workflow-validity and untrusted-cache-write checks. The current default
 policy includes those checks and revised checkout analysis. SYSwarden also
 requires the presence of Plumber, Scorecard and build-provenance actions as
 one mandatory group. This presence check complements the workflow contract
-tests; it does not prove that every action executed on every event.
+tests. Verify each event separately.
 
 The gate remains 100 points, with warnings treated as failures. There is no
 soft failure, skipped-control list or finding exemption. Pull requests have
 read-only repository and Actions permissions. Score publication and SARIF
 upload run only on push or schedule with their dedicated permissions.
 Publication jobs cannot replace the pull-request check, or conversely.
+
+## Package tool inputs
+
+Version 0.7.40 follows checkout references passed through step and job
+outputs. The package and historical compiler workflows use distribution
+Ruby with [locked FPM archives](../v5/PACKAGE_BUILD_TOOLS.md). The former
+Ruby setup action is absent from both workflows and the allowlist. Check
+the effective policy and the two action pins independently of the tag
+name. Preserve the results of earlier runs, including failed checks.
 
 ## Direct Trivy execution
 
@@ -54,7 +63,7 @@ Markdown lint retains the bundled v23.2.0 action code, including
 markdownlint-cli2 v0.22.1. The runner downloads its immutable Git blob through
 the GitHub API, decodes base64 and verifies SHA-256 before Node executes it.
 This avoids a source-fetch failure in the scanner and preserves control bytes.
-Node is pinned to 24.19.0; no package installation or mutable dependency
+Node is pinned to 24.19.0. No package installation or mutable dependency
 resolution occurs. Incorrect runtime, download, digest or lint results fail
 the step. The temporary bundle is removed after execution or refusal.
 
@@ -72,7 +81,7 @@ type, path, duplicate, compression and declared/actual size checks remain in
 place. A compressed ZIP size is not evidence of bounded extracted content.
 
 Historical sealed reports are not rewritten. The isolated GitLab template
-has a separate component and registry-digest contract; its old mirrored
+has a separate component and registry-digest contract. Its old mirrored
 v0.4.55 image is not silently relabelled as this GitHub scanner upgrade.
 Updating it requires verification of the replacement component and image.
 
@@ -84,8 +93,8 @@ still prove the GitHub token permissions, OIDC publication and uploaded
 artifacts on the exact candidate commit. A CI compliance score is not final
 SYSwarden v5.00.0 IVV acceptance.
 
-References:
+## References
 
-- [Plumber v0.7.39 release](https://github.com/getplumber/plumber/releases/tag/v0.7.39)
-- [Pinned action and inputs](https://github.com/getplumber/plumber/blob/09facb2dc36d715eaa31dc0a4a97008cde99cf5e/action.yml)
-- [Pinned default policy](https://github.com/getplumber/plumber/blob/09facb2dc36d715eaa31dc0a4a97008cde99cf5e/defaultConfig/.plumber.yaml)
+- [Plumber v0.7.40 release](https://github.com/getplumber/plumber/releases/tag/v0.7.40)
+- [Pinned action and inputs](https://github.com/getplumber/plumber/blob/f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d/action.yml)
+- [Pinned default policy](https://github.com/getplumber/plumber/blob/f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d/defaultConfig/.plumber.yaml)

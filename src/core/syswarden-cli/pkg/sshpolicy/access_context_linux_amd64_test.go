@@ -159,3 +159,37 @@ func TestSSHRecheckRequiresCapturedArgument(t *testing.T) {
 		t.Fatal("changed live output passed recheck", err)
 	}
 }
+
+func TestSSHReadOnlyAssessmentRechecksAdministratorContexts(t *testing.T) {
+	for _, phase := range []string{"activation", "restoration"} {
+		t.Run(phase, func(t *testing.T) {
+			var x sshIssuanceFixture
+			var recovery string
+			if phase == "activation" {
+				_, x.plan, x.deps, x.journal = activationAssessmentFixture(t, true)
+			} else {
+				_, x.plan, x.deps, x.journal, recovery = recoveryAssessmentFixture(t, true)
+			}
+			x.run, x.observe = ownedEndpointParser(x.deps.run), ownedEndpointListener(x.deps.parserDigest)
+			read := func(run sshParserRun, observe sshEndpointObserver) (bool, error) {
+				if phase == "activation" {
+					got, err := assessSSHActivation(t.Context(), x.journal, x.plan.summary.PlanSHA256, x.deps.parserDigest, run, x.deps.checkParser, observe)
+					return got == (ActivationAssessment{}), err
+				}
+				got, err := assessSSHRuntimeRecovery(t.Context(), x.journal, x.plan.summary.PlanSHA256, recovery, x.deps.parserDigest, run, x.deps.checkParser, observe)
+				return got == (RecoveryAssessment{}), err
+			}
+			if len(x.plan.intent.Contexts) == 0 {
+				t.Fatal("missing administrator context")
+			}
+			for i := range x.plan.intent.Contexts {
+				if empty, err := read(driftAfterListener(&x, i, 1)); !errors.Is(err, ErrInventoryChanged) || !empty {
+					t.Fatal("late context change returned a read-only assessment", err)
+				}
+			}
+			if empty, err := read(x.run, x.observe); err != nil || empty {
+				t.Fatal("refusal changed the original history", err)
+			}
+		})
+	}
+}

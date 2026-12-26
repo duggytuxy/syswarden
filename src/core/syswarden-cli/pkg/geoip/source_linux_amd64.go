@@ -134,7 +134,43 @@ func checkLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRe
 	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, change, nil
 }
 
-// Both callers revalidate the preview at start and bound its lifetime by
+// CheckLocal compares retained generations and checks the exact target file
+// against the same protected ingress review. Keep all inputs immutable. The
+// independently approved plan can expire before the target itself expires.
+func (plan MaxMindRecoveryPlan) CheckLocal(dir *os.File, previous, target MaxMindReview,
+	previousLimit, targetLimit MaxMindRetentionLimit, required []netip.Prefix,
+	approvedRequiredSHA256 [sha256.Size]byte, clock func() int64) (MaxMindLocalAccess, MaxMindRecovery, error) {
+	var empty MaxMindLocalAccess
+	if dir == nil || clock == nil || len(required) == 0 || len(required) > MaxMindAccessLimit || approvedRequiredSHA256 == [sha256.Size]byte{} {
+		return empty, MaxMindRecovery{}, errMaxMindSource
+	}
+	start := clock()
+	change, err := CompareRetainedMaxMindRecovery(previous, target, plan, previousLimit, targetLimit, start)
+	if err != nil {
+		return empty, MaxMindRecovery{}, err
+	}
+	access, err := checkMaxMindProtectedNetworks(target.Preview, required, change.TargetRemainingSeconds)
+	if err != nil {
+		return empty, MaxMindRecovery{}, err
+	}
+	if access.RequiredSHA256 != approvedRequiredSHA256 {
+		return empty, MaxMindRecovery{}, errors.New("MaxMind protected access scope changed")
+	}
+	// The approved interval already fits inside both retention limits and
+	// target freshness. Enforce it before opening the file and after hashing.
+	window := plan.ValidUntil - start
+	source, err := checkLocalMaxMindFile(dir, target.Preview, start, window, clock)
+	if err != nil {
+		return empty, MaxMindRecovery{}, err
+	}
+	elapsed := window - source.RemainingSeconds
+	change.PreviousAgeSeconds += elapsed
+	change.TargetRemainingSeconds -= elapsed
+	source.RemainingSeconds = change.TargetRemainingSeconds
+	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, change, nil
+}
+
+// Callers revalidate the preview at start and bound its lifetime by
 // freshness and retention. Charge the review and file read to that window.
 func checkLocalMaxMindFile(dir *os.File, fresh MaxMindCountryPreview, start, lifetime int64, clock func() int64) (MaxMindLocalSource, error) {
 	var empty MaxMindLocalSource

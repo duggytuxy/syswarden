@@ -302,9 +302,9 @@ class ReleaseGateTests(unittest.TestCase):
     def make_sbom(self, *, for_tag: str | None = None) -> Path:
         directory = self.root / "sbom"
         directory.mkdir()
-        names = set(release_gate.EXPECTED_SBOM_APPLICATIONS)
+        names = release_gate.EXPECTED_SBOM_APPLICATIONS
         if for_tag is not None and not release_gate.release_sbom_requires_gosec(for_tag):
-            names.remove(release_gate.SBOM_GOSEC_MODULE)
+            names = release_gate.HISTORICAL_SBOM_APPLICATIONS
         (directory / release_gate.SBOM_NAME).write_text(
             json.dumps(
                 {
@@ -879,7 +879,7 @@ class ReleaseGateTests(unittest.TestCase):
         sbom = self.make_sbom() / release_gate.SBOM_NAME
         document = json.loads(sbom.read_bytes())
         product = {f"src/core/syswarden-{role}/go.mod" for role in ("cli", "core", "tui")}
-        tools = {"scripts/versionctl/go.mod", "scripts/gosecscan/go.mod"}
+        tools = {"scripts/versionctl/go.mod", "scripts/gosecscan/go.mod", "scripts/ci/fpm/Gemfile.lock"}
         self.assertEqual({r["name"] for r in document["packages"]}, product | tools)
         original = document["packages"]
         by_name = {r["name"]: r for r in original}
@@ -900,6 +900,28 @@ class ReleaseGateTests(unittest.TestCase):
         ]
         sbom.write_text(json.dumps(document), encoding="utf-8")
         with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
+            release_gate.validate_sbom(sbom)
+
+    def test_v5_sbom_requires_exact_fpm_lock_application(self) -> None:
+        sbom = self.make_sbom(for_tag="v5.00.0") / release_gate.SBOM_NAME
+        document = json.loads(sbom.read_bytes())
+        lock = {"name": "scripts/ci/fpm/Gemfile.lock", "primaryPackagePurpose": "APPLICATION"}
+        go = [row for row in document["packages"] if row != lock]
+        self.assertEqual(len(go), 5)
+        release_gate.validate_sbom(sbom)
+        for records in (
+            [], [lock, lock], [dict(lock, name="Gemfile.lock")],
+            [dict(lock, name="scripts/ci/fpm/Gemfile")], [dict(lock, primaryPackagePurpose="LIBRARY")],
+        ):
+            with self.subTest(records=records):
+                document["packages"] = go + records
+                sbom.write_text(json.dumps(document), encoding="utf-8")
+                with self.assertRaisesRegex(release_gate.ReleaseGateError, "inventory mismatch"):
+                    release_gate.validate_sbom(sbom)
+        document["packages"] = go + [lock]
+        ambiguous = json.dumps(document).replace('"packages":', '"packages": [], "packages":')
+        sbom.write_text(ambiguous, encoding="utf-8")
+        with self.assertRaisesRegex(release_gate.ReleaseGateError, "duplicate JSON key"):
             release_gate.validate_sbom(sbom)
 
     def test_sbom_keeps_historical_release_inventory_exact(self) -> None:

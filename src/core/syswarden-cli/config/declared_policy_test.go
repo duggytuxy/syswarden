@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,6 +176,125 @@ func TestOperatorPolicyRefusesLateConfigurationChanges(t *testing.T) {
 		})
 		if err := ReattestOperatorPolicySource(recovery); err != nil {
 			t.Fatal("unchanged source was unavailable after resolution", err)
+		}
+	}
+}
+
+func TestOperatorPolicyPreservesMergedIngressDuringTransition(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	module := strings.Replace(validTransportOperatorPolicyModule, `"host"`, `"declared"`, 1)
+	for _, change := range []string{"config.toml", "modules/10-network.toml", "modules/40-integrations.toml", "modules/98-new.toml"} {
+		t.Run(change, func(t *testing.T) {
+			dir := operatorPolicyFixture(t, module)
+			if err := loadModularConfig(dir); err != nil {
+				t.Fatal(err)
+			}
+			activation, err := CaptureActivationPolicy(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			captured, err := activation.Configuration(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			for _, policy := range []*Config{GlobalConfig, captured} {
+				if err := ReattestOperatorPolicySource(policy); err != nil {
+					t.Fatal("unchanged effective inputs refused", err)
+				}
+			}
+			const override = "[network]\nwhitelist_ips = ['192.0.2.12']\n"
+			if err := root.WriteFile("next", []byte(override), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := root.Rename("next", change); err != nil {
+				t.Fatal(err)
+			}
+			for _, policy := range []*Config{GlobalConfig, captured} {
+				if path, err := OperatorPolicySourcePath(policy); err == nil || path != "" {
+					t.Fatal("changed input retained live policy authority")
+				}
+			}
+			// A separate source-only review must still work when product
+			// modules have already been replaced or retired.
+			recovery, err := InspectOperatorPolicyForRecovery(dir)
+			if err != nil || !operatorPoliciesEqual(recovery.OperatorPolicy, captured.OperatorPolicy) {
+				t.Fatal("independent typed recovery was lost", err)
+			}
+			for name, expected := range map[string]string{operatorPolicyModulePath: module, change: override} {
+				if got, err := root.ReadFile(name); err != nil || string(got) != expected {
+					t.Fatal("inspection altered a retained file")
+				}
+			}
+		})
+	}
+}
+
+func TestOperatorPolicyBindsNormalizedIntegration(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	dir := operatorPolicyFixture(t, validTransportOperatorPolicyModule)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	const path = "modules/40-integrations.toml"
+	const prior = "[integrations.ha]\nenabled = true\ntoken = ''\npeer_ips = []\n"
+	if err := root.WriteFile(path, []byte(prior), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadModularConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReattestOperatorPolicySource(GlobalConfig); err != nil {
+		t.Fatal("verified compatibility rewrite invalidated the merged source", err)
+	}
+	if err := root.WriteFile(path, []byte(prior), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReattestOperatorPolicySource(GlobalConfig); err == nil {
+		t.Fatal("restoring the historical module revived a stale policy")
+	}
+}
+
+func TestOperatorPolicyRuntimeIgnoresUnrelatedDirectoryEntries(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	dir := operatorPolicyFixture(t, validTransportOperatorPolicyModule)
+	if err := loadModularConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+	before := GlobalConfig
+	modules, err := os.OpenRoot(filepath.Join(dir, "modules"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = modules.Close() }()
+	for i := 0; i < maximumModuleEditInputs+16; i++ {
+		if err := modules.WriteFile(fmt.Sprintf("unrelated-%03d.toml.bak", i), []byte("unrelated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := loadModularConfig(dir); err != nil {
+		t.Fatal("runtime loader refused unrelated names", err)
+	}
+	for _, policy := range []*Config{before, GlobalConfig} {
+		if path, err := OperatorPolicySourcePath(policy); err != nil || path != filepath.Join(dir, operatorPolicyModulePath) {
+			t.Fatal("unrelated names prevented runtime reinspection", err)
+		}
+	}
+	if _, err := PreviewConfiguration(t.Context(), dir); err == nil || !strings.Contains(err.Error(), "inventory limit") {
+		t.Fatal("runtime inventory relaxed the preview limit", err)
+	}
+	if err := modules.WriteFile("98-added.toml", []byte("# late module\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []*Config{before, GlobalConfig} {
+		if path, err := OperatorPolicySourcePath(policy); err == nil || !strings.Contains(err.Error(), "inventory changed") || path != "" {
+			t.Fatal("late TOML module escaped runtime reinspection", err)
 		}
 	}
 }

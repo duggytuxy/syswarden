@@ -309,3 +309,95 @@ func TestLocalMaxMindSwitchRequiresSameReviewedInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestMaxMindCountryLocalRecoveryWindow(t *testing.T) {
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		for _, mode := range []string{"replace_expired", "rollback"} {
+			t.Run(edition+"/"+mode, func(t *testing.T) {
+				previous, target := syntheticMaxMindRefresh(t, edition)
+				at := previous.Generation.BuildEpoch + previous.Policy.MaxAgeSeconds
+				data := "next synthetic source"
+				if mode == "rollback" {
+					previous, target = target, previous
+					at = previous.ReviewedAt + 1
+					data = "synthetic country source"
+				}
+				plan := recoveryPlan(mode, previous, target, at)
+				plan.ValidUntil = at + 3
+				old := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, at + 5}
+				next := MaxMindRetentionLimit{target.Policy.GenerationSHA256, at + 8}
+				required := []netip.Prefix{target.Generation.Networks[0].Network, target.Generation.Networks[6].Network}
+				access, err := CheckMaxMindProtectedAccess(target, next, required, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := CompareRetainedMaxMindRecovery(previous, target, plan, old, next, at+2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root, err := os.OpenRoot(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = root.Close() }()
+				dir, err := root.Open(".")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = dir.Close() }()
+				if err := dir.Chmod(0700); err != nil {
+					t.Fatal(err)
+				}
+				name := edition + ".mmdb"
+				if err := root.WriteFile(name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+				for _, fault := range []string{"baseline", "scope", "blocked", "expired before read", "expired after read", "clock", "replaced", "valid"} {
+					t.Run(fault, func(t *testing.T) {
+						scope, retained := required, old
+						switch fault {
+						case "baseline":
+							retained.DeleteBy = plan.ValidUntil - 1
+						case "scope":
+							scope = required[:1]
+						case "blocked":
+							scope = []netip.Prefix{target.Generation.Networks[1].Network}
+						}
+						calls := 0
+						clock := func() int64 {
+							calls++
+							if calls == 2 && fault == "expired before read" {
+								return plan.ValidUntil
+							}
+							if calls == 3 {
+								switch fault {
+								case "expired after read":
+									return plan.ValidUntil
+								case "clock":
+									return at
+								case "replaced":
+									if err := root.WriteFile("next", []byte(data), 0600); err != nil {
+										t.Fatal(err)
+									}
+									if err := root.Rename("next", name); err != nil {
+										t.Fatal(err)
+									}
+								}
+							}
+							return at + int64(calls-1)
+						}
+						local, got, err := plan.CheckLocal(dir, previous, target, retained, next, scope, access.RequiredSHA256, clock)
+						if fault == "valid" {
+							if err != nil || got != want || local.Source.RemainingSeconds != 6 || local.Source.DatabaseSHA256 != target.Generation.DatabaseSHA256 ||
+								local.RequiredSHA256 != access.RequiredSHA256 || local.Source.PolicySHA256 != plan.NextPolicy {
+								t.Fatal("local recovery lost the source, coverage or independent deadlines", err)
+							}
+						} else if err == nil || got != (MaxMindRecovery{}) || local != (MaxMindLocalAccess{}) {
+							t.Fatal("invalid recovery exposed a comparison or source")
+						}
+					})
+				}
+			})
+		}
+	}
+}

@@ -105,6 +105,7 @@ case "$argument" in
         target="$runtime"
         [ "$permanent" = "1" ] && target="$state"
         printf '%s\n' "$selector" >> "$target"
+        printf 'success\n'
         exit 0
         ;;
     --remove-*)
@@ -1601,7 +1602,7 @@ func TestFirewalldFinalZoneReinspectionPreventsFalseSuccess_SW_FW_001(t *testing
 	t.Setenv("SYSWARDEN_WRAPPER_STATE", rulesPath)
 	t.Setenv("SYSWARDEN_WRAPPER_LOG", logPath)
 	t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", zoneProbePath)
-	t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", "4")
+	t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", "6")
 	t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", "work\n  interfaces: eth0")
 
 	verification := minimalVerificationPlan(0)

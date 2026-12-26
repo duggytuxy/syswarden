@@ -3,7 +3,6 @@ package feedreview
 import (
 	"context"
 	"errors"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -157,9 +156,7 @@ func TestFeedAcquireOneRequestAcrossSources(t *testing.T) {
 			t.Error(err)
 			return FetchResponse{Failed: true}, VerifiedFeed{}
 		}
-		defer res.Body.Close()
-		data, err := io.ReadAll(io.LimitReader(res.Body, 64))
-		return FetchResponse{Source: s, Status: res.StatusCode, Bytes: data, Failed: err != nil, RetryAfter: res.Header.Values("Retry-After")},
+		return ReadAcquisitionResponse(ctx, s, res),
 			VerifiedFeed{Source: s, SHA256: reviewRef("alternate bytes").SHA256, ObservedAt: acquisitionNow + 120, ExpiresAt: acquisitionNow + 300}
 	}
 	done := make(chan bool, 1)

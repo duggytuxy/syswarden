@@ -418,3 +418,10 @@ The private page explains which review to repeat. If both limits
 coincide or verification is unavailable, check access and obtain a fresh
 observation. Rendering stops if the first deadline is reached before
 delivery. The static page cannot revoke an already delivered copy.
+
+Under **Control verification**, the page explains why the evidence
+expires. Check the observation age, verifier report or reported block
+lifetime as indicated. If several limits coincide, the page lists each
+one. The explanation comes from the [control review](ENFORCEMENT_HEALTH.md).
+An unverified control shows the evidence gap instead. Obtain a fresh
+observation before drawing conclusions about removal.

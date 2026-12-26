@@ -39,6 +39,46 @@ func (probe hostProbe) checkAgentServices(ctx context.Context, root string, owne
 	return ctx.Err()
 }
 
+type accountLookup struct {
+	account func(string) (*user.User, error)
+	group   func(string) (*user.Group, error)
+}
+
+func systemAccounts() accountLookup {
+	return accountLookup{account: user.Lookup, group: user.LookupGroup}
+}
+
+// Package exclusion does not serialize account administration. Require
+// explicit absence for both names and trusted, unchanged local databases
+// across the lookups and the final policy check. Never read shadow data or
+// copy identity values into the installation plan or recovery records.
+func (probe hostProbe) verifyAgentAccounts(ctx context.Context, lookup accountLookup, confirm func() bool) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	passwd, ok := probe.trustedIdentity("/etc/passwd", unix.S_IFREG)
+	if !ok {
+		return false
+	}
+	groups, ok := probe.trustedIdentity("/etc/group", unix.S_IFREG)
+	if !ok {
+		return false
+	}
+	const name = "wazuh"
+	account, userErr := lookup.account(name)
+	var u user.UnknownUserError
+	if account != nil || !errors.As(userErr, &u) || string(u) != name || ctx.Err() != nil {
+		return false
+	}
+	group, groupErr := lookup.group(name)
+	var g user.UnknownGroupError
+	if group != nil || !errors.As(groupErr, &g) || string(g) != name || ctx.Err() != nil {
+		return false
+	}
+	return (confirm == nil || confirm()) && probe.unchangedFile("/etc/group", groups) &&
+		probe.unchangedFile("/etc/passwd", passwd) && ctx.Err() == nil
+}
+
 // Vendor scripts can reuse an existing account or replace an old service
 // definition even on first install. Neither case is part of this grant.
 func checkPristine(ctx context.Context, family string) error {
@@ -46,11 +86,7 @@ func checkPristine(ctx context.Context, family string) error {
 	if err := probe.checkAgentServices(ctx, "/", 0); err != nil {
 		return err
 	}
-	_, userErr := user.Lookup("wazuh")
-	_, groupErr := user.LookupGroup("wazuh")
-	var u user.UnknownUserError
-	var g user.UnknownGroupError
-	if !errors.As(userErr, &u) || !errors.As(groupErr, &g) {
+	if !probe.verifyAgentAccounts(ctx, systemAccounts(), nil) {
 		return errors.New("cannot establish absence of Wazuh service accounts")
 	}
 	if family == "deb" {

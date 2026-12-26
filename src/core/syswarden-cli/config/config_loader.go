@@ -122,7 +122,9 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 
 	// Load modules in priority order
 	modulesDir := filepath.Join(configDir, "modules")
+	var modulesInfo os.FileInfo
 	if info, err := configRoot.Lstat("modules"); err == nil {
+		modulesInfo = info
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return fmt.Errorf("modules path %s is not a real directory", modulesDir)
 		}
@@ -200,21 +202,35 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 
 	candidate := mapModularToLegacy(&modConfig)
 	if len(candidate.OperatorPolicy.Rules) != 0 {
-		var source *modularConfigSource
-		for index := range sources {
-			if sources[index].relative == operatorPolicyModulePath {
-				source = &sources[index]
-				break
+		// Keep identities from the actual merge. Recapturing the directory
+		// here could bind old policy to a newer set of reservations.
+		rootInfo, err := rootDirectoryInfo(configRoot)
+		if err != nil {
+			return err
+		}
+		inputs := &mergedConfigSnapshot{configRootInfo: rootInfo, modulesRootInfo: modulesInfo,
+			modules: make(map[string]*secureFileIdentity)}
+		for _, source := range sources {
+			if source.relative == "config.toml" {
+				inputs.master = source.identity
+				continue
+			}
+			name := filepath.Base(source.relative)
+			inputs.moduleNames = append(inputs.moduleNames, name)
+			if name == userModuleName {
+				inputs.user = source.identity
+			} else {
+				inputs.modules[name] = source.identity
 			}
 		}
-		if source == nil || source.identity == nil {
+		if inputs.user == nil {
 			return fmt.Errorf("non-empty operator policy has no validated %s source", operatorPolicyModulePath)
 		}
 		modulesDir, err := filepath.Abs(filepath.Join(configDir, "modules"))
 		if err != nil {
 			return fmt.Errorf("resolve operator policy source directory: %w", err)
 		}
-		candidate.bindOperatorPolicySource(modulesDir, source.identity)
+		candidate.bindOperatorPolicySource(modulesDir, inputs.user, inputs)
 	}
 	logRetiredUnspecifiedWhitelistEntries(retiredWhitelistEntries)
 	if err := RefusePendingModuleEdit(configDir); err != nil {

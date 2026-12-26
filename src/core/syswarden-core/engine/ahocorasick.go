@@ -1284,6 +1284,13 @@ func extractTopLevelJSONAddr(logLine string) (netip.Addr, bool) {
 			return netip.Addr{}, false
 		}
 		if _, supported := jsonIPFieldNames[key]; !supported {
+			// A case-insensitive JSON reader could select a different source.
+			// Do not accept aliases or let them shadow an exact field.
+			for name := range jsonIPFieldNames {
+				if strings.EqualFold(name, key) {
+					return netip.Addr{}, false
+				}
+			}
 			continue
 		}
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -68,15 +69,16 @@ type validatedOperatorPolicyRule struct {
 type operatorPolicySourceAttestation struct {
 	modulesDir string
 	identity   *secureFileIdentity
+	inputs     *mergedConfigSnapshot
 	mode       string
 	policy     OperatorPolicyConfig
 }
 
 // Bind the effective mode too. Switching out of declared mode can enable
 // listener discovery even when every typed rule remains identical.
-func (c *Config) bindOperatorPolicySource(modulesDir string, identity *secureFileIdentity) {
+func (c *Config) bindOperatorPolicySource(modulesDir string, identity *secureFileIdentity, inputs *mergedConfigSnapshot) {
 	c.operatorPolicySource = &operatorPolicySourceAttestation{
-		modulesDir: filepath.Clean(modulesDir), identity: identity,
+		modulesDir: filepath.Clean(modulesDir), identity: identity, inputs: inputs,
 		mode: c.FirewallPolicyMode, policy: cloneOperatorPolicy(c.OperatorPolicy),
 	}
 }
@@ -301,6 +303,37 @@ func ValidateOperatorPolicy(policy OperatorPolicyConfig) error {
 	return nil
 }
 
+// Runtime loading ignores unrelated entries. Scan names in bounded batches
+// and keep only the original TOML inventory, even if the directory grows.
+func verifyOperatorPolicyInventory(directory *os.File, expectedNames []string) error {
+	remaining := make(map[string]struct{}, len(expectedNames))
+	for _, name := range expectedNames {
+		remaining[name] = struct{}{}
+	}
+	for {
+		names, err := directory.Readdirnames(128)
+		for _, name := range names {
+			if filepath.Ext(name) != ".toml" {
+				continue
+			}
+			if _, ok := remaining[name]; !ok {
+				return fmt.Errorf("TOML module inventory changed after policy validation")
+			}
+			delete(remaining, name)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("TOML module inventory changed after policy validation")
+	}
+	return nil
+}
+
 // ReattestOperatorPolicySource checks the retained mode, rules and exact
 // descriptor-rooted 99-user.toml identity. Only a policy that was empty
 // from the start may omit the source check.
@@ -325,21 +358,22 @@ func ReattestOperatorPolicySource(config *Config) error {
 	if err := rejectMigrationInProgress(configDir); err != nil {
 		return err
 	}
-	root, err := openConfigDirectory(attestation.modulesDir, false, 0)
-	if err != nil {
-		return fmt.Errorf("open operator policy source directory: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-	content, current, err := readSecureRegularFileIdentity(
-		root,
-		userModuleName,
-		filepath.Join(attestation.modulesDir, userModuleName),
-	)
-	if err != nil {
-		return fmt.Errorf("reattest operator policy source: %w", err)
-	}
-	if !attestation.identity.matches(content, current.info) {
-		return fmt.Errorf("operator policy source identity changed after validation")
+	// The effective policy can also depend on SSH, HA, trusted networks
+	// and other exceptions supplied outside the administrator module.
+	// Only recovery after retirement can rely on the typed source alone.
+	if attestation.inputs != nil {
+		if err := attestation.inputs.revalidateWithInventory(configDir, tomlEditTarget{}, nil, verifyOperatorPolicyInventory); err != nil {
+			return fmt.Errorf("operator policy source identity changed after validation: %w", err)
+		}
+	} else {
+		root, err := openConfigDirectory(attestation.modulesDir, false, 0)
+		if err != nil {
+			return fmt.Errorf("open operator policy source directory: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+		if err := revalidateOptionalSecureFile(root, userModuleName, filepath.Join(attestation.modulesDir, userModuleName), attestation.identity); err != nil {
+			return fmt.Errorf("operator policy source identity changed after validation: %w", err)
+		}
 	}
 	if err := rejectOperatorPolicyEnvironment(); err != nil {
 		return err

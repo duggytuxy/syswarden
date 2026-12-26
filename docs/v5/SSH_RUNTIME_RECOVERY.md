@@ -112,6 +112,21 @@ checks the original graph, parser and current endpoints without repairing or
 replaying the request. A visible intent, including one left before a failed
 directory sync or dispatch, never becomes a successful runtime acknowledgement.
 
+For #265, the read-only activation and restoration assessments also
+repeat the effective configuration check for every declared administrator
+context after observing the listeners. A change confined to a `Match`
+block can leave every socket unchanged. If a context changes, the assessment
+returns no summary. Preserve the journal and the independent recovery
+session. Check the original and current per-context settings privately
+before repeating inspection. Never replay a reload to clear a refusal.
+
+The [assessment regression](../../src/core/syswarden-cli/pkg/sshpolicy/access_context_linux_amd64_test.go)
+uses temporary journals and simulated parser and listener observations.
+Before a hardened Debian 13 trial, record the approved inventory, baseline
+and verified backup restoration separately. Recheck direct and forwarded
+access against that baseline after the native lifecycle and final restore.
+Those native checks remain open.
+
 ## Validation boundary
 
 Filesystem tests cover original inode and evidence preservation, independent

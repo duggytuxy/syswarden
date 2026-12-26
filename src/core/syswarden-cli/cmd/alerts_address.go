@@ -6,11 +6,28 @@ import (
 	"strings"
 )
 
+type receiptPosition struct {
+	index, total, previous, next int
+}
+
+func (p *receiptPosition) add(row, selected int) {
+	p.total++
+	switch {
+	case row < selected:
+		p.previous = row
+	case row == selected:
+		p.index = p.total
+	case p.next == 0:
+		p.next = row
+	}
+}
+
 // Scan only the frozen, filtered table. Pending receipts and evicted data
 // must never contribute to a count or to a navigation target.
 type addressWindow struct {
-	index, total, previous, next int
-	bans, kernel                 int
+	receiptPosition
+	context      receiptPosition
+	bans, kernel int
 }
 
 func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
@@ -19,6 +36,7 @@ func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
 		row < 1 || row >= v.table.GetRowCount() || v.marker == nil || v.table.GetCell(row, 0) != v.marker {
 		return w
 	}
+	knownContext := item.historyContext() != "unavailable"
 	for i := 1; i < v.table.GetRowCount(); i++ {
 		r, ok := v.table.GetCell(i, 0).GetReference().(terminalAlert)
 		if !ok || !v.matches(r) || (i == row && (r.number != v.selected || r != item)) {
@@ -27,20 +45,17 @@ func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
 		if r.ip != item.ip {
 			continue
 		}
-		w.total++
+		w.add(i, row)
+		// The key includes the source and, when available, both the port
+		// and protocol. Two identical display labels need not share a key.
+		if knownContext && r.source == item.source && r.contextKey == item.contextKey {
+			w.context.add(i, row)
+		}
 		if r.source == "WAF" && r.code == "BANNED" {
 			w.bans++
 		}
 		if r.source == "KERNEL" {
 			w.kernel++
-		}
-		switch {
-		case i < row:
-			w.previous = i
-		case i == row:
-			w.index = w.total
-		case w.next == 0:
-			w.next = i
 		}
 	}
 	return w
@@ -54,7 +69,7 @@ func (v *alertReview) addressSummary(row int, item terminalAlert) string {
 	return fmt.Sprintf("\n\nSame IP in view: %d of %d | WAF bans: %d | Kernel: %d\n[ Previous   ] Next   Receipt order only   a History", w.index, w.total, w.bans, w.kernel)
 }
 
-func (v *alertReview) stepAddress(forward bool) {
+func (v *alertReview) stepAddress(key rune) {
 	if v.marker == nil {
 		return
 	}
@@ -64,9 +79,16 @@ func (v *alertReview) stepAddress(forward bool) {
 	}
 	row, _ := v.table.GetSelection()
 	w := v.addressWindow(row, item)
-	next := w.previous
-	if forward {
+	var next int
+	switch key {
+	case '[':
+		next = w.previous
+	case ']':
 		next = w.next
+	case '{':
+		next = w.context.previous
+	case '}':
+		next = w.context.next
 	}
 	if w.index > 0 && next > 0 {
 		v.showDetail(next - row)
@@ -124,6 +146,9 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 			marker = ">"
 		}
 		fmt.Fprintf(&out, "%s %s  %-7s  %-13s  %s\n", marker, entry.received.UTC().Format("2006-01-02 15:04:05"), entry.source, entry.code, entry.historyContext())
+	}
+	if w.context.total > 1 {
+		fmt.Fprintf(&out, "\nSame IP and context: %d of %d   { Previous   } Next", w.context.index, w.context.total)
 	}
 	out.WriteString("\nReceipt order only. Current enforcement: unverified.\n[ Previous   ] Next   a / Esc Detail   p Resume")
 	return out.String()

@@ -226,6 +226,9 @@ func readSSHRestoredAccessAssessment(ctx context.Context, journal *sshJournal, o
 		if err := actionGuard(); err != nil {
 			return RecoveryAssessment{}, err
 		}
+	} else if err := a.live.recheck(ctx, plan.intent.Contexts, run, guard); err != nil {
+		// Read-only inspection has no publication guard to repeat this check.
+		return RecoveryAssessment{}, err
 	}
 	if err := guard(); err != nil {
 		return RecoveryAssessment{}, err

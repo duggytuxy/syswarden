@@ -242,6 +242,25 @@ has at most two seconds left. A successful comparison returns no installable
 sets. It cannot establish which generation is active, prove approval or
 extend retention.
 
+### Check the local recovery target
+
+For #453, use [`MaxMindRecoveryPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
+to compare both retained projections and inspect the target file in one
+operation. Supply the trusted open target directory, both reviews and
+deletion limits in order, and the complete required public ingress list
+with its independently approved digest. The same target must cover that
+list under the allow policy without intersecting the block policy.
+
+The file check must start and finish before the plan deadline. For example,
+if the plan has three seconds left and the target has eight, a two-second
+review leaves one second on the plan and six on the target. An expired
+plan, a backward clock step or a changed target file suppresses both the
+source identity and the comparison. Preserve current protection and obtain
+fresh evidence before retrying. The [synthetic cases](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
+exercise replacement and rollback for both editions. Checking a local file
+digest cannot establish that the reviewed projections came from its MMDB
+records. Authenticated traversal and atomic activation remain open.
+
 ## Reproducing the component checks
 
 From `src/core/syswarden-cli`, use the

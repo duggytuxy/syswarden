@@ -364,6 +364,7 @@ tr:hover { background: var(--tint) }
 <div><dt>Block expiry</dt><dd>{{if .ExpiresAt}}<time>{{.ExpiresAt}}</time>{{else if eq .Current "absent"}}Not applicable{{else}}No expiry{{end}}</dd></div>
 <div><dt>Evidence valid until</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
 </dl>
+<p class="hint">At the evidence deadline, check again.{{if .Limits.Age}} The observation reaches its age limit.{{end}}{{if .Limits.Report}} The verifier report expires.{{end}}{{if .Limits.Effect}} The reported block lifetime ends. Confirm the control state before assuming removal.{{end}}</p>
 {{else}}
 <p class="hint">{{if eq .Gap "stale"}}The observation is too old. Request a fresh check for this owner.
 {{else if eq .Gap "chronology"}}The timestamps or clock quality cannot establish the order of events.

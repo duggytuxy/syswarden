@@ -52,6 +52,9 @@ func PreviewConfiguration(ctx context.Context, root string) (ConfigurationPrevie
 	if err := before.revalidate(root, false, nil); err != nil {
 		return ConfigurationPreview{}, err
 	}
+	if err := refuseRetainedReportingStages(root); err != nil {
+		return ConfigurationPreview{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return ConfigurationPreview{}, err
 	}

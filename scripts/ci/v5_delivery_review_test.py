@@ -72,6 +72,9 @@ def source(root, key, release, previous, prefix, *, prepare=None, commit_time=No
     for module in ("src/core/syswarden-cli", "src/core/syswarden-core", "src/core/syswarden-tui",
                    "scripts/versionctl", "scripts/gosecscan"):
         write(root / module / "go.mod", ("module " + module.split("/")[-1] + "\n").encode())
+    for filename in ("Gemfile.lock", "archives.sha256"):
+        path = Path("scripts/ci/fpm") / filename
+        write(root / path, (REPO / path).read_bytes())
     if prepare is not None:
         prepare(root)
     git("init", "--quiet", "--object-format=sha1")

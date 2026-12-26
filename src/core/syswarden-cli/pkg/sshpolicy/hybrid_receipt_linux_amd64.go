@@ -104,7 +104,7 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 		}
 		reviews, err := AssessHybridSSH(mode, []HybridTransport{transport}, []HybridHopEvidence{evidence})
 		if len(reviews) != 1 || (err != nil && !errors.Is(err, ErrHybridKEXPolicy)) ||
-			!matchesHybridEndpointConfig(h.ServerConfig, h.Server.Effective, endpoint, evidence.Fresh) {
+			!matchesHybridEndpointConfig(h.ServerConfig, endpoint, evidence) {
 			return false
 		}
 		if err != nil {

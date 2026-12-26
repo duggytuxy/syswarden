@@ -91,3 +91,68 @@ func TestBlockDeliveryBindsGrantToApprovedPage(t *testing.T) {
 		t.Fatal("partial release")
 	}
 }
+
+func TestBlockDeliveryRequiresContemporaneousHistory(t *testing.T) {
+	r, s, now := blockFixture(t)
+	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-investigation.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := bytes.TrimSpace(raw)
+	var parent Investigation
+	if err := json.Unmarshal(frame, &parent); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(parent.At, 0).UTC()
+	// The separate verifier supplied a newer post-attempt observation.
+	r.Control.ObservedAt.Value = at.Add(2 * time.Second).Format(time.RFC3339Nano)
+	r.Control.CollectedAt = at.Add(3 * time.Second).Format(time.RFC3339Nano)
+	for _, delta := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond, time.Second} {
+		r.Outcome.RecordedAt = at.Add(delta).Format(time.RFC3339Nano)
+		s.Pins, err = r.Pins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := BlockDisclosure{Selection: s, InvestigationSHA256: sha256.Sum256(frame), Scope: parent.Scope, Revision: parent.Revision,
+			ValidFrom: now, ValidUntil: now.Add(30 * time.Second), ReadAddress: true, ReadReason: true, ReadControl: true}
+		if _, err := ProjectBlockDetail(r, g, now); err != nil {
+			t.Fatal("standalone observation should be current", err)
+		}
+		got, err := ProjectBlockDelivery(r, g, frame, now, now.Add(-8*time.Second), now.Add(50*time.Second))
+		if delta <= 0 {
+			if err != nil || len(got.Grant) == 0 || len(got.Page) == 0 {
+				t.Fatal("valid prior outcome rejected", err)
+			}
+		} else if err == nil || got.Page != nil || got.Grant != nil || got.Until != 0 {
+			t.Fatal("future outcome inserted into historical investigation")
+		}
+	}
+}
+
+func TestBlockReportCollectionWithinCurrentSecond(t *testing.T) {
+	_, s, now := blockFixture(t)
+	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-investigation.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parent Investigation
+	if err := json.Unmarshal(raw, &parent); err != nil {
+		t.Fatal(err)
+	}
+	parent.At = now.Unix()
+	parent.Rows[0].Collected = parent.At
+	frame, err := json.Marshal(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := BlockDisclosure{Selection: s, InvestigationSHA256: sha256.Sum256(frame), Scope: parent.Scope, Revision: parent.Revision,
+		ValidFrom: now, ValidUntil: now.Add(30 * time.Second), ReadAddress: true, ReadReason: true, ReadControl: true}
+	expiry := time.Unix(parent.Rows[0].Until, 0)
+	collected := now.Add(time.Nanosecond)
+	if g.CheckInvestigation(frame, now, collected, expiry) == nil {
+		t.Fatal("accepted a future collection within the same second")
+	}
+	if err := g.CheckInvestigation(frame, collected, collected, expiry); err != nil {
+		t.Fatal("current subsecond collection refused", err)
+	}
+}

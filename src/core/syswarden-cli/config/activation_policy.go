@@ -144,6 +144,12 @@ func (policy *ActivationPolicy) Revalidate(ctx context.Context) error {
 	if err := policy.snapshot.revalidate(policy.root, false, nil); err != nil {
 		return fmt.Errorf("activation policy changed since capture: %w", err)
 	}
+	// A completed-looking configuration can coexist with a displaced
+	// original after an interrupted credential retirement. The stage is
+	// outside the TOML inventory and must remain private for recovery.
+	if err := refuseRetainedReportingStages(policy.root); err != nil {
+		return err
+	}
 	if err := RefusePendingModuleEdit(policy.root); err != nil {
 		return err
 	}
@@ -169,6 +175,24 @@ func (policy *ActivationPolicy) Configuration(ctx context.Context) (*Config, err
 		if source.identity != nil {
 			identity := *source.identity
 			cloned.identity = &identity
+		}
+		if inputs := source.inputs; inputs != nil {
+			cloneIdentity := func(id *secureFileIdentity) *secureFileIdentity {
+				if id == nil {
+					return nil
+				}
+				identity := *id
+				return &identity
+			}
+			cloned.inputs = &mergedConfigSnapshot{
+				configRootInfo: inputs.configRootInfo, modulesRootInfo: inputs.modulesRootInfo,
+				master: cloneIdentity(inputs.master), user: cloned.identity,
+				moduleNames: append([]string(nil), inputs.moduleNames...),
+				modules:     make(map[string]*secureFileIdentity, len(inputs.modules)),
+			}
+			for name, identity := range inputs.modules {
+				cloned.inputs.modules[name] = cloneIdentity(identity)
+			}
 		}
 		copy.operatorPolicySource = &cloned
 	}
@@ -255,7 +279,7 @@ func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*Modul
 		if snapshot.user == nil {
 			return nil, nil, errors.New("activation operator policy has no captured user-module source")
 		}
-		candidate.bindOperatorPolicySource(filepath.Join(root, "modules"), snapshot.user)
+		candidate.bindOperatorPolicySource(filepath.Join(root, "modules"), snapshot.user, snapshot)
 	}
 	return &modular, candidate, nil
 }

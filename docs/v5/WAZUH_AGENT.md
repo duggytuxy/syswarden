@@ -51,6 +51,16 @@ agent configuration still match the intended choices. The
 for #252 uses a temporary v4.10.4 integration module, its cleaned variant
 and simulated package actions.
 
+A clean active file can coexist with the displaced original after an
+interrupted configuration exchange. Preview and activation reinspection
+refuse a private TOML stage in the configuration root or modules directory,
+even when the active policy looks complete. The check uses the staging
+name without reading the displaced document. Preserve it privately and
+follow the recovery procedure before requesting approval again. Its name
+alone cannot establish ownership or authorize deletion. The
+[stage test](../../src/core/syswarden-cli/pkg/wazuhagent/retirement_linux_amd64_test.go)
+covers both locations and a fresh review after separate private retention.
+
 A restore can occur while the final service query runs, after the parent
 has approved the request. Before invoking the package manager the guard
 now reads the complete TOML policy again. It requires the same source
@@ -118,6 +128,18 @@ root ownership, mode 0400 or 0600 and one link. Do not overwrite an existing
 directory or follow symlinks. Review possible service, account and policy
 changes from vendor scripts, including local and directory-backed identities.
 Check that service names and paths are unused and maintenance is exclusive.
+
+The package lock does not prevent independent account administration.
+The [account check](../../src/core/syswarden-cli/pkg/wazuhagent/native_linux_amd64.go)
+requires an explicit absence result for both the `wazuh` user and group.
+It repeats these lookups after authorization and checks trusted metadata
+for `/etc/passwd` and `/etc/group` across the lookups and final policy
+review. A new account, an uncertain lookup or a changed local database
+can leave a request pending. Preserve existing identities and the request
+for review. A later absence result grants no retry. The
+[account tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
+use temporary files and simulated lookups. They cannot establish remote
+directory consistency or rule out a change after the final check.
 
 The [first-install check](../../src/core/syswarden-cli/pkg/wazuhagent/service_policy_linux_amd64.go)
 looks for existing systemd policy that could take effect when the agent
