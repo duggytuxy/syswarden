@@ -106,7 +106,9 @@ def _check_elf(fd, size, *, static_apk=False):
         raise ValueError
 
 
-def _check_metadata(fd, name, go_version, commit, stamp, *, static_apk=False):
+def _check_metadata(fd, name, go_version, commit, stamp, *, static_apk=False, module=None):
+    if module is None:
+        module = name
     # The bounded reader runs in another process. Keep our descriptor open
     # throughout the inspection and never give it a path from the archive.
     raw = _output(
@@ -117,7 +119,7 @@ def _check_metadata(fd, name, go_version, commit, stamp, *, static_apk=False):
     info = delivery.gate.decode_json(raw, "build information")
     main = info.get("Main")
     if (info.get("GoVersion") != go_version or info.get("Path") != name
-            or not isinstance(main, dict) or main.get("Path") != name or "Replace" in main
+            or not isinstance(main, dict) or main.get("Path") != module or "Replace" in main
             or not isinstance(info.get("Settings"), list)):
         raise ValueError
     required = {

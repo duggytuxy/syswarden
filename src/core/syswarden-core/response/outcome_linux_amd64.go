@@ -79,6 +79,7 @@ const (
 	networkExpiry
 	unresolvedRollback
 	unverifiedApplication
+	unverifiedExpiry
 )
 
 // On a disposable copy, require the unaffected-policy pin to be separate
@@ -101,13 +102,20 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 	switch check.Event {
 	case Applied, Verified:
 	case Expired:
-		if r.phase != Verified || p.Kind == Quarantine {
+		if p.Kind == Quarantine {
+			return Receipt{}, Observation{}, nil, ErrTransition
+		}
+		if purpose == unverifiedExpiry {
+			if r.phase != started && r.phase != Applied {
+				return Receipt{}, Observation{}, nil, ErrTransition
+			}
+		} else if r.phase != Verified {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
 		procedure = p.Access.LocalExpirySHA256
-		// Only the separate expiry comparison can inspect an original
+		// Only the separate expiry comparisons can inspect an original
 		// state here. A rollback history requires a lingering effect.
-		if purpose == networkExpiry && check.StateSHA256 == p.BeforeSHA256 {
+		if (purpose == networkExpiry || purpose == unverifiedExpiry) && check.StateSHA256 == p.BeforeSHA256 {
 			state = p.BeforeSHA256
 		}
 	case RollbackStarted:
@@ -185,8 +193,9 @@ type ExpiryReview struct {
 
 type inspectionReview struct {
 	OutcomeReview
-	expiryState string
-	history     string
+	expiryState  string
+	expiryAppend Observation
+	history      string
 }
 
 // Reconstruct the entire chain without reading the disputed transaction.
@@ -221,7 +230,13 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 		result.Timeline = append(result.Timeline, OutcomeStep{Event: observation.Event, At: observation.At})
 		r = next
 	}
-	if r.head != v.HeadSHA256 {
+	// For an unverified expiry the review pins the signed prefix, while
+	// the fresh private inspection pins the exact successor.
+	if purpose == unverifiedExpiry {
+		if r.head != pins.HeadSHA256 || r.observed.PreviousSHA256 != v.HeadSHA256 {
+			return inspectionReview{}, ErrProjection
+		}
+	} else if r.head != v.HeadSHA256 {
 		return inspectionReview{}, ErrProjection
 	}
 	result.history = r.State()
@@ -231,9 +246,13 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 			return inspectionReview{}, ErrProjection
 		}
 		result.RestoredAtOrAfterExpiry = r.phase == RolledBack && r.at >= r.plan.EffectExpiresAt
-	case networkExpiry:
-		if r.phase != Expired || len(raw) != 3 {
+	case networkExpiry, unverifiedExpiry:
+		if r.phase != Expired || (purpose == networkExpiry && len(raw) != 3) ||
+			(purpose == unverifiedExpiry && (len(raw) < 1 || len(raw) > 2)) {
 			return inspectionReview{}, ErrProjection
+		}
+		if purpose == unverifiedExpiry {
+			result.expiryAppend = r.observed
 		}
 		result.expiryState = "effect_present"
 		if r.observed.StateSHA256 == r.plan.BeforeSHA256 {
@@ -268,7 +287,7 @@ func (v OfflineReview) VerifyReceivedOutcome(directory, incoming *os.File, basis
 // one immutable lease. No rollback verdict, receipt or transfer is issued.
 func (v OfflineReview) VerifyReceivedExpiry(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
 	source journal.CustodiedWindow, current func() (OutcomePins, time.Time, error)) (ExpiryReview, error) {
-	result, err := v.verifyInspections(directory, incoming, basis.WithCustody(source), files, networkExpiry, nil, current)
+	result, err := v.verifyInspections(directory, incoming, basis.WithCustody(source), files, networkExpiry, inspectionBindings{}, current)
 	if err != nil {
 		return ExpiryReview{}, ErrProjection
 	}
@@ -281,7 +300,7 @@ func (v OfflineReview) VerifyReceivedExpiry(directory, incoming *os.File, basis 
 func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, func() bool) {
 	minFiles, maxFiles := 2, len(OutcomePins{}.InspectionSHA256)
 	switch purpose {
-	case unverifiedApplication:
+	case unverifiedApplication, unverifiedExpiry:
 		minFiles, maxFiles = 1, 2
 	case networkExpiry:
 		minFiles, maxFiles = 3, 3
@@ -323,13 +342,20 @@ func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, fu
 // current approver key. Recheck them alongside the private files.
 func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
 	approval func() bool, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
-	result, err := v.verifyInspections(directory, incoming, basis, files, confirmedOutcome, approval, current)
+	result, err := v.verifyInspections(directory, incoming, basis, files, confirmedOutcome, inspectionBindings{approval: approval}, current)
 	return result.OutcomeReview, err
 }
 
+// A quarantine restore borrows an additional approval. An expiry without
+// verification must extend a separately pinned and signed prefix by one step.
+type inspectionBindings struct {
+	approval  func() bool
+	successor *os.File
+}
+
 func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
-	purpose inspectionPurpose, approval func() bool, current func() (OutcomePins, time.Time, error)) (inspectionReview, error) {
-	if current == nil {
+	purpose inspectionPurpose, bindings inspectionBindings, current func() (OutcomePins, time.Time, error)) (inspectionReview, error) {
+	if current == nil || (bindings.successor != nil) != (purpose == unverifiedExpiry) {
 		return inspectionReview{}, ErrProjection
 	}
 	raw, retained := watchInspections(files, purpose)
@@ -337,15 +363,18 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		return inspectionReview{}, ErrProjection
 	}
 	checks := offlineChecks{inspections: func() bool {
-		return (approval == nil || approval()) && retained()
+		return (bindings.approval == nil || bindings.approval()) && retained()
 	}}
 	var result inspectionReview
 	var first OutcomePins
 	// Check the journal, approval, terminal head, trust, file stability
 	// and clock around the same two lookups as an incident comparison.
-	report, err := v.verifyReceivedIncident(directory, incoming, nil, basis, checks, func() (OfflineAppendPins, time.Time, error) {
+	report, err := v.verifyReceivedIncident(directory, incoming, bindings.successor, basis, checks, func() (OfflineAppendPins, time.Time, error) {
 		pins, now, err := current()
-		if err != nil || pins.ApprovalSHA256 != v.ApprovalSHA256 || pins.HeadSHA256 != v.HeadSHA256 || pins.CapsuleSHA256 != v.CapsuleSHA256 {
+		if err != nil || pins.ApprovalSHA256 != v.ApprovalSHA256 {
+			return OfflineAppendPins{}, time.Time{}, ErrProjection
+		}
+		if purpose != unverifiedExpiry && (pins.HeadSHA256 != v.HeadSHA256 || pins.CapsuleSHA256 != v.CapsuleSHA256) {
 			return OfflineAppendPins{}, time.Time{}, ErrProjection
 		}
 		if result.Timeline == nil {
@@ -354,7 +383,12 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		} else if pins != first {
 			err = ErrProjection
 		}
-		return OfflineAppendPins{IncidentPins: pins.IncidentPins}, now, err
+		appendPins := OfflineAppendPins{IncidentPins: pins.IncidentPins}
+		if purpose == unverifiedExpiry {
+			appendPins.Proposed = result.expiryAppend
+			appendPins.NextHeadSHA256, appendPins.NextCapsuleSHA256 = pins.HeadSHA256, pins.CapsuleSHA256
+		}
+		return appendPins, now, err
 	})
 	rollback := capsule.NotApplicable
 	if purpose == unresolvedRollback {
@@ -364,7 +398,7 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 	}
 	if err != nil || len(result.Timeline) != len(raw)+1 || report.History != result.history ||
 		report.Evidence.Observation != capsule.Redacted ||
-		(purpose == networkExpiry && (!report.Evidence.EffectExpired || !report.Evidence.ApprovalExpired)) ||
+		((purpose == networkExpiry || purpose == unverifiedExpiry) && (!report.Evidence.EffectExpired || !report.Evidence.ApprovalExpired)) ||
 		report.Evidence.RollbackResult != rollback {
 		return inspectionReview{}, ErrProjection
 	}

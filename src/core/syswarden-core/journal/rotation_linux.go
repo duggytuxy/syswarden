@@ -99,9 +99,10 @@ func verifyRotation(ctx context.Context, dir *os.File, name string, history []Re
 	}
 	files := make(map[string]unix.Stat_t, 2*len(history))
 	seen := map[string]bool{name: true}
+	var expected contracts.JournalCheckpointAnchor
 	for i, entry := range history {
 		if seen[entry.Name] || !validName(entry.Name) ||
-			i > 0 && entry.Trust.Source.Anchor != history[i-1].Trust.ExpectedNext {
+			i > 0 && entry.Trust.Source.Anchor != expected {
 			return ErrRotationHistory
 		}
 		seen[entry.Name] = true
@@ -125,6 +126,7 @@ func verifyRotation(ctx context.Context, dir *os.File, name string, history []Re
 		_, checkpoint := checkpointNames(entry.Name)
 		files[entry.Name] = s.stamp
 		files[checkpoint] = publication.checkpointStamp
+		expected = entry.Trust.ExpectedNext
 	}
 	// Inspect allocation after reading history, as close to O_EXCL as possible.
 	// All required names were opened once. Count equality excludes extras.

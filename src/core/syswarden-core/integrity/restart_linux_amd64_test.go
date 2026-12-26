@@ -76,7 +76,7 @@ func TestRestartRechecksProtectedAuthorityAcrossReplay(t *testing.T) {
 			if change == "unchanged" {
 				run := f.restartWithPlan(t, plan)
 				run.now = f.last.Approval.Authority.Until.Add(time.Hour)
-				if calls != 2 || !run.scan(t, nil).Complete {
+				if calls != 3 || !run.scan(t, nil).Complete {
 					t.Fatal("fresh trust did not release a usable restart")
 				}
 				return
@@ -336,5 +336,50 @@ func TestRestartMonitorPreservesLastComparisonTime(t *testing.T) {
 	}
 	if _, err := run.m.Poll(t.Context(), run.record.Expected, nil); !errors.Is(err, ErrMonitor) {
 		t.Fatal("clock reversal did not stop the monitor", err)
+	}
+}
+
+func TestRestartRechecksEnrollmentAtWriterHandoff(t *testing.T) {
+	for _, change := range []string{"revocation", "head", "grant", "cancellation"} {
+		t.Run(change, func(t *testing.T) {
+			f := retainedReplacementUntil(t, 3, time.Minute)
+			plan := f.restartPlan()
+			resolve := plan.Resolve
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			closes, calls := 0, 0
+			f.custody.Custody = afterCustody{f.custody.Custody, func() { closes++ }}
+			want := ErrApproval
+			plan.Resolve = func(ctx context.Context) (Head, Authority, error) {
+				calls++
+				head, auth, err := resolve(ctx)
+				if closes == 2 {
+					switch change {
+					case "revocation":
+						err = errors.New("private registry refused renewal")
+					case "head":
+						head, want = plan.Previous.Approval.Expected, ErrHistory
+					case "grant":
+						auth.Until = auth.Until.Add(time.Second)
+					case "cancellation":
+						cancel()
+						want = context.Canceled
+					}
+				}
+				return head, auth, err
+			}
+			m, writer, err := f.policy.RestartMonitor(ctx, f.parent, f.directory, f.custody, plan)
+			if calls != 3 || closes != 2 || m.state != nil || writer != nil ||
+				!errors.Is(err, journal.ErrCommitUncertain) || !errors.Is(err, want) {
+				t.Fatal("late authority change released a monitor or lost its failure", err)
+			}
+			var st unix.Stat_t
+			capacity, err := journal.InspectRotationCapacity(f.directory, plan.Limits)
+			if err != nil || !capacity.RecoveryRequired || capacity.Segments != 3 ||
+				unix.Fstatat(int(f.directory.Fd()), plan.Name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Size != 0 {
+				t.Fatal("late refusal lost the empty successor or retained the lock", err)
+			}
+			f.review(t)
+		})
 	}
 }

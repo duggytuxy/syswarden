@@ -7,8 +7,10 @@ import unittest
 from unittest import mock
 
 if __package__:
+    from . import v5_migration_build_test as builds
     from . import v5_isolation_review as isolation, v5_package_records_test as packages
 else:
+    import v5_migration_build_test as builds
     import v5_isolation_review as isolation
     import v5_package_records_test as packages
 
@@ -119,6 +121,73 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(stages["remove"]["failed"], 1)
         self.assertEqual(stages["purge"]["incomplete"], 1)
         self.assertNotIn("record_sha256", json.dumps(summary))
+
+    def test_gaps_preserve_individual_checks_and_removal_paths(self):
+        rows = self.doc["cells"][0]["rows"]
+        tail = b"".join(attach(rows[i], f"private {i}".encode()) for i in (0, 5, 6, 7, 14))
+        rows[5]["checks"]["recovery"] = "skipped"
+        rows[6]["checks"].update(identity="failed", recovery="timed_out")
+        rows[7]["checks"]["expected_refusal"] = "unsupported"
+        result = self.review(tail)
+        gaps = result["cells"][0]["gaps"]
+        self.assertEqual(len(gaps), 22)
+        self.assertEqual(gaps[0], dict(identity="ordinary_user", stage="migration", status="missing", checks={}))
+        self.assertEqual(gaps[4]["checks"], {"recovery": "skipped"})
+        self.assertEqual(gaps[5], dict(identity="ordinary_user", stage="remove", status="failed",
+                                       checks={"identity": "failed", "recovery": "timed_out"}))
+        self.assertEqual(gaps[6]["checks"], {"expected_refusal": "unsupported"})
+        self.assertFalse(any(g["stage"] == "remove" and g["identity"] == "unrelated_service" for g in gaps))
+        self.assertEqual(sum(len(cell["gaps"]) for cell in result["cells"]), 382)
+        self.assertNotIn("private", json.dumps(result))
+        self.assertNotIn(rows[6]["record_sha256"], json.dumps(result))
+
+    def test_review_binds_all_three_component_builds_to_approved_index(self):
+        tools = isolation.TOOLS
+        files = [builds.elf(name, static_apk=True) for name in tools]
+        base = dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(self.inventory),
+                    executables=dict(zip(tools, map(pin, files), strict=True)))
+
+        def compare(plan=base, bodies=files, trusted=None, **changes):
+            raw = json.dumps(plan).encode()
+            data = self.prefix + frame(self.inventory) + frame(raw) + b"".join(map(frame, bodies))
+
+            def metadata(command, environment):
+                self.assertEqual(command[:4], ["go", "version", "-m", "-json"])
+                with open(command[4], "rb") as stream:
+                    name = tools[files.index(stream.read())]
+                values = builds.SETTINGS | {"-buildmode": "exe", "vcs.time": "2026-10-24T00:00:00Z"}
+                info = dict(GoVersion="go1.26.12", Path="syswarden-core/cmd/" + name,
+                            Main={"Path": "syswarden-core", "Version": "(devel)"},
+                            Settings=[dict(Key=k, Value=v) for k, v in values.items()])
+                if name == tools[-1]:
+                    info.update(changes)
+                return json.dumps(info).encode()
+
+            with mock.patch.object(isolation.build, "_output", side_effect=metadata):
+                return isolation.review(io.BytesIO(data), *self.pins, pin(self.inventory), trusted or pin(raw))
+
+        result = compare()
+        self.assertEqual(result["component_builds_compared"], 3)
+        self.assertEqual(result["native"]["missing"], 384)
+        self.assertFalse(result["execution_verified"] or result["release_acceptance"])
+        self.assertNotIn("component_builds_compared", self.review())
+        with mock.patch.object(isolation.os, "memfd_create", side_effect=AttributeError):
+            with self.assertRaisesRegex(ValueError, "component build comparison failed"):
+                compare()
+        for invalid in (dict(trusted="f" * 64), dict(bodies=files[::-1]), dict(bodies=files[:-1]),
+                        dict(plan=base | {"index_sha256": "a" * 64}), dict(plan=base | {"other": True}),
+                        dict(Main={"Path": "syswarden-cli"}), dict(Path="syswarden-core/cmd/" + tools[0]),
+                        dict(GoVersion="go1.26.11")):
+            with self.assertRaises(ValueError):
+                compare(**invalid)
+        for key in ("vcs.time", "vcs.revision", "vcs.modified", "GOOS", "GOARCH", "-buildmode"):
+            bad = builds.SETTINGS | {"-buildmode": "exe", "vcs.time": "2026-10-24T00:00:00Z", key: "invalid"}
+            with self.assertRaises(ValueError):
+                compare(Settings=[dict(Key=k, Value=v) for k, v in bad.items()])
+        for body in (files[0], self.exe, b"invalid", builds.elf(tools[-1])):
+            wrong = base | {"executables": base["executables"] | {tools[-1]: pin(body)}}
+            with self.assertRaises(ValueError):
+                compare(wrong, [*files[:-1], body])
 
     def test_repinned_index_cannot_change_inventory(self):
         changes = (

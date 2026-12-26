@@ -321,3 +321,36 @@ func TestRequestTargetRefusesAmbiguousFieldCasing(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestScopeRequiresLosslessJSONEscapes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.json")
+	const catalog = `{"rules":[{"id":"status","type":"regex","pattern":"^/status","service":"http","action":"detect","match_scope":"request-target"}]}`
+	if err := os.WriteFile(path, []byte(catalog), 0600); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewEngine(path, 3, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fields := range []string{
+		`"path":"/status\ud800"`, `"request":"GET /status\udfff HTTP/1.1"`,
+		`"path":"/status","meta":["\ud800\\udc00"]`,
+		`"request":"GET /status HTTP/1.1","meta":{"\udc00":0}`,
+	} {
+		line := `{"client_ip":"192.0.2.10",` + fields + "}"
+		if target, ok := extractRequestTarget(line); ok || target != "" || engine.Scan(line) != nil {
+			t.Fatal("lossy JSON reached a target-scoped rule")
+		}
+	}
+	for line, want := range map[string]string{
+		`{"path":"/status\ud83d\ude00"}`:            "/status\U0001f600",
+		`{"request":"GET /status\\udc00 HTTP/1.1"}`: `/status\udc00`,
+		`{"path":"/status\ufffd"}`:                  "/status\ufffd",
+	} {
+		got := engine.Scan(line)
+		if target, ok := extractRequestTarget(line); !ok || target != want || got == nil ||
+			got.Payload != line || got.RuleID != "status" || got.Action != "detect" {
+			t.Fatal("valid JSON lost its target or detection-only action")
+		}
+	}
+}

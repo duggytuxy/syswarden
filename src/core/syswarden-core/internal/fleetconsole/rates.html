@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-on20wQhUW6iIWRAmH5jE9kGwkYLTu5j3MQlZUEHPUjU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-ZOKdr9jcgVJPJ/9Bno14cmw11CnPMsK+/VeMH/OCbzI='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -159,9 +159,9 @@ tr:hover { background: var(--tint) }
 .receipt-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-top: 1.15rem }
 .receipt-filters .hint { flex-basis: 100%; margin: 0 }
 .history details { border-top: 1px solid var(--line); font-variant-numeric: tabular-nums }
-.history summary { padding: .95rem 1.25rem; cursor: pointer; color: var(--blue); font-weight: 600 }
-.history summary:hover,.history details[open] summary { background: var(--tint) }
-.history summary:focus-visible { outline: 3px solid var(--blue); outline-offset: -3px }
+.history summary,.block-state summary { padding: .95rem 1.25rem; cursor: pointer; color: var(--blue); font-weight: 600 }
+.history summary:hover,.history details[open] summary,.block-state summary:hover,.block-state details[open] summary { background: var(--tint) }
+.history summary:focus-visible,.block-state summary:focus-visible { outline: 3px solid var(--blue); outline-offset: -3px }
 .history summary span { display: inline-block; font-weight: 400; color: var(--muted); margin-left: .5rem }
 .history ol { margin: 0; padding: 0 1.25rem .4rem; list-style: none }
 .history li { display: grid; grid-template-columns: minmax(5rem,1fr) 3fr minmax(5rem,1fr); align-items: center; gap: .45rem; padding: .85rem 0 }
@@ -228,6 +228,8 @@ tr:hover { background: var(--tint) }
 .block-state { padding: clamp(1rem, 3vw, 1.65rem); overflow-wrap: anywhere }
 .block-state h2,.block-state .hint { margin: 0; padding: 0 }
 .block-state .hint { margin-top: .75rem }
+.block-state details { margin-top: 1rem; border-top: 1px solid var(--line) }
+.block-state .metrics { margin-block: .75rem }
 .block-state strong { color: var(--blue); font-size: 1.28rem }
 .block-facts { margin-top: 1.2rem; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap: .9rem }
 .block-facts div { min-width: 0; padding: .95rem; display: grid; gap: .45rem; border: 0; background: var(--canvas); border-radius: .75rem }
@@ -374,6 +376,16 @@ tr:hover { background: var(--tint) }
 <div><dt>Evidence valid until</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
 </dl>
 <p class="hint">At the evidence deadline, check again.{{if .Limits.Age}} The observation reaches its age limit.{{end}}{{if .Limits.Report}} The verifier report expires.{{end}}{{if .Limits.Effect}} The reported block lifetime ends. Confirm the control state before assuming removal.{{end}}</p>
+{{with $.BlockTiming}}
+<details>
+<summary>Observation age breakdown</summary>
+<dl class="metrics" aria-label="Verifier report timing">
+<div><dt>Observation to collection</dt><dd>{{.ObservationToCollection}}</dd></div>
+<div><dt>Collection to assessment</dt><dd>{{.CollectionToAssessment}}</dd></div>
+</dl>
+<p class="hint">Both intervals use the verifier report. Each rounds down separately. Collection does not reset the observation age.</p>
+</details>
+{{end}}
 {{else}}
 <p class="hint">{{if eq .Gap "stale"}}The observation is too old. Request a fresh check for this owner.
 {{else if eq .Gap "chronology"}}The timestamps or clock quality cannot establish the order of events.

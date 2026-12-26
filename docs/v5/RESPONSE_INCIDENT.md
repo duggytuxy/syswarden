@@ -71,6 +71,12 @@ time withholds the response link regardless of delivery order. Keep the
 originals available for historical replay and investigate clock quality
 separately. Never edit timestamps to force agreement.
 
+A relationship must also be recorded at or after both available endpoints
+and its supporting evidence descriptor. Compare the receipt time for an
+event and the recorded, evaluation or collection time for other inputs.
+Missing inputs remain visible as gaps. An unrelated later decision within
+the plan window does not change this relationship's earliest possible time.
+
 ## Investigate a lost acknowledgement
 
 For an incident-linked attempt, call `IncidentReview.InspectAcknowledgement`.

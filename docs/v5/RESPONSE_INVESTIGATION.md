@@ -160,6 +160,21 @@ The [restart tests](../../src/core/syswarden-core/response/expiry_linux_amd64_te
 model a delayed inspection by reopening the local transaction. They do
 not exercise a host reboot or an installed timer.
 
+## Review expiry before verification
+
+When a block or isolation reaches its deadline directly from `pending`
+or `applied`, keep the signed prefix and the later `expired` record.
+Use [both capsules](EVIDENCE_CAPSULE.md#compare-a-signed-expiry-after-an-interruption)
+with the current custodied incident journal. Require one exact expiry
+append and [two fresh inspections](RESPONSE_PLAYBOOKS.md#measure-an-expired-network-effect)
+that agree across replay.
+
+Read `ExpiryInspectionState` at the final timeline entry, which can be
+later than `EffectUntil`. Compare it with `ObservedState` at `ObservedAt`.
+The states can differ. The [restart tests](../../src/core/syswarden-core/response/unverified_expiry_linux_amd64_test.go)
+preserve both measurements without inferring application, timely cleanup
+or rollback. The history remains `expired` and grants no retry or export.
+
 ## Inspect an unresolved network rollback
 
 After an interruption, a protected head can end at rollback intent

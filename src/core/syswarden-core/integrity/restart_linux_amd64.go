@@ -6,7 +6,9 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"time"
 
+	contracts "syswarden-core/contracts/v5"
 	"syswarden-core/journal"
 )
 
@@ -89,7 +91,7 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		}
 	}
 	var grant, current Authority
-	authorize := func() error {
+	checkGrant := func() error {
 		resolved, err := plan.verifyAuthority(ctx)
 		if err != nil {
 			return err
@@ -102,6 +104,12 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 			return ErrApproval
 		}
 		current = resolved
+		return nil
+	}
+	authorize := func() error {
+		if err := checkGrant(); err != nil {
+			return err
+		}
 		if !anchor() || !reflect.DeepEqual(history, plan.History) {
 			return ErrHistory
 		}
@@ -119,6 +127,12 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		if len(review.replacement.Scans) >= MaxAuditScans {
 			return ErrHistory
 		}
+		// Even a match with no extra warnings needs two frames. Use
+		// the shortest timestamp and fixed-width digest for this floor.
+		minimum := Observation{Head: plan.Current, Complete: true, Stale: true, ObservationSHA256: plan.Current.RecordSHA256}
+		if _, err := fitRestartGroup(plan.Limits, review.restart.cursor, time.Unix(0, 0), minimum.events()); err != nil {
+			return err
+		}
 		if err := authorize(); err != nil {
 			return err
 		}
@@ -126,7 +140,7 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 			return err
 		}
 		var err error
-		writer, err = custody.CreateNextSegment(ctx, directory, plan.Name, history, plan.Limits)
+		writer, err = custody.CreateReviewedNextSegment(ctx, directory, plan.Name, history, plan.Limits, checkGrant)
 		if err != nil {
 			return err
 		}
@@ -147,6 +161,7 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		// backward clock authorize a comparison before that later event.
 		monitor.state.last = scanInstant(review.restart.notBefore)
 		monitor.state.remaining = MaxAuditScans - len(review.replacement.Scans)
+		monitor.state.capacity = plan.Limits
 		return nil
 	}
 	_, err = p.readReplacementAudit(parent, directory, custody, plan.Previous, plan.Replacement, plan.Successors, authorize, rotate)
@@ -164,4 +179,30 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 // The group must begin with a stale warning even after a prior match.
 func (r ReplacementAudit) RestartPosition() AuditPosition {
 	return r.restart
+}
+
+// A restarted monitor starts with an empty, exclusively held successor.
+// Use the actual frame codec to budget complete groups, including the
+// sequence width and attribution. This cannot reserve physical storage.
+func fitRestartGroup(left journal.Limits, cursor contracts.JournalCursor, at time.Time, group []scanEvent) (journal.Limits, error) {
+	if len(group) > left.MaxFrames {
+		return journal.Limits{}, journal.ErrFull
+	}
+	for _, event := range group {
+		data, err := encodeIntegrityEvent(cursor, at, event.code, event.ref, event.attr)
+		if err != nil {
+			return journal.Limits{}, err
+		}
+		frame, next, err := contracts.EncodeEventJournalFrame(data, cursor)
+		if err != nil {
+			return journal.Limits{}, err
+		}
+		if len(frame) > left.MaxBytes {
+			return journal.Limits{}, journal.ErrFull
+		}
+		left.MaxFrames--
+		left.MaxBytes -= len(frame)
+		cursor = next
+	}
+	return left, nil
 }

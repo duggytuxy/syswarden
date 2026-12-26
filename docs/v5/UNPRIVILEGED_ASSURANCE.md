@@ -149,6 +149,15 @@ change earlier bytes during the same lookup and require the entire
 history to be withheld. A distinct identity still requires the dedicated
 gate. Installed service accounts and native lifecycle checks remain open.
 
+The [private expiry tests](../../src/core/syswarden-core/response/unverified_expiry_linux_amd64_test.go)
+exercise the two signed capsules and both inspections during the last
+custody lookup. For each file the fixture owner grants group read access
+or creates a second hard link. Each change must withhold the full report.
+The tests confirm the changed mode or shared inode, reverse only the
+fixture change and require identical bytes and a fresh authenticated
+comparison. These eight owner controls add no separate-user denials to
+the mandatory gate. Installed file permissions still need verification.
+
 The nine existing anchor probes now run during the last custody lookup of
 a resume. The harness requires a competing ledger open to report a held
 lock, exactly one ordinary-user probe, a verified resume at the expected

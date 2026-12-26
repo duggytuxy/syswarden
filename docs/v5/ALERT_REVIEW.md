@@ -170,6 +170,18 @@ addresses do not contribute.
 Each receipt contributes to one counter. A simulation, shadow alert or
 kernel observation cannot confirm the duration or removal of a WAF ban.
 
+## Compare receipt and event times
+
+Press `t` in address history to switch from context to times. **Reported
+UTC** shows the source timestamp when available. **Since prior** compares
+local receipt times for consecutive matches in the frozen, filtered
+history. The previous match can be above the seven displayed rows.
+**First** marks the first match in the view. **Earlier** means the local
+receipt time went backward. Keep the receipt order even if clocks disagree.
+
+These intervals cannot establish a ban lifetime. Press `t` again for the
+context columns or Esc for the selected detail. Neither changes the filters.
+
 ## Read the context for an address
 
 In a paused receipt detail, press `a` to see the service or kernel

@@ -294,18 +294,17 @@ cancellation and avoid calling back into the journal. Reading the
 historical record itself cannot establish current authorization.
 
 The monitor verifies the signed replacement against `Current` and the
-resolved authority before and after replay. Both lookups must agree on
-the whole grant, including its time and generation ranges. Hold independent
-authorization through handoff. No registry lookup runs after rotation
-starts. The monitor pins the retained files across both lookups, then
-rotation authenticates the complete interval before creating a writer.
+resolved authority before and after replay. A third lookup runs after
+rotation custody closes, while the writer still holds the journal directory
+lock. All three must agree on the whole grant, including its time and
+generation ranges. Hold independent authorization through handoff.
 
-The [restart fixture](../../src/core/syswarden-core/integrity/restart_linux_amd64_test.go)
-changes the grant, revokes authorization, substitutes identical files or
-rewrites bytes without changing their length. Each refusal leaves the
-successor name unused. The fixture uses an in-memory registry. Installed
-key custody, revocation distribution and protected head recovery still
-require tests.
+In the [restart fixture](../../src/core/syswarden-core/integrity/restart_linux_amd64_test.go),
+an early grant change or file substitution leaves the successor name
+unused. Revocation, a new head, a changed grant or cancellation at the
+last lookup withholds both handles and leaves an empty successor for
+review. The fixture uses an in-memory registry. Installed key custody,
+revocation distribution and protected head recovery still require tests.
 
 For each restart since the replacement, add its signed publication to
 `Successors` in order. Supply the unchanged replacement approval and the

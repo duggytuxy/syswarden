@@ -360,6 +360,9 @@ func (v *View) Render(width, height int, now time.Time) string {
 		lines = append(lines, "Collected: "+collected+"  "+r.Reason)
 		switch {
 		case v.showBlock:
+			// Both stamps have whole-second precision. Neither contact nor
+			// projection refreshes the independent verifier observation.
+			lines = append(lines, fmt.Sprintf("Node report age: %ds | Review snapshot age: %ds", at-r.Collected, at-v.block.At))
 			lines = append(lines, v.block.lines(now)...)
 			field("Policy reason: ", v.block.Reason)
 		case v.showAlert:

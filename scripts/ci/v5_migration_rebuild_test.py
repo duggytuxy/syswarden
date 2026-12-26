@@ -75,6 +75,66 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         self.assertNotIn("configuration_exports_compared", self.compare())
         self.reject(configuration_expectation=pair)
 
+    def rollback_copy(self):
+        directory = self.evidence.parent / "rollback"
+        directory.mkdir(mode=0o700)
+        for name in (migration.SOURCE, "initial.config", "route.bin", "backup-manifest.bin"):
+            path = directory / name
+            path.write_bytes((self.evidence / name).read_bytes())
+            path.chmod(0o400)
+        return directory
+
+    def test_rollback_copy_requires_original_bytes_separate_from_the_campaign(self):
+        directory = self.rollback_copy()
+        image = self.evidence.parent / "backup" / "recovery.img"
+        image.parent.mkdir(mode=0o700)
+        image.write_bytes(b"synthetic backup image")
+        image.chmod(0o400)
+        pair = (signed.digest(b"synthetic:original config"), signed.digest(b"synthetic:migrated config"))
+        options = dict(rollback_directory=directory, configuration_expectation=pair, recovery_image=image)
+        result = self.compare(**options)
+        self.assertEqual(result["rollback_files_compared"], 4)
+        self.assertTrue(result["recovery_image_compared"])
+        self.assertFalse(result["release_acceptance"])
+        self.assertNotIn(str(directory), json.dumps(result))
+        for key in ("configuration_expectation", "recovery_image", "recovery_expectation"):
+            self.reject(**(options | {key: None}))
+        for invalid in (self.evidence, Path("rollback"), str(directory)):
+            self.reject(**(options | dict(rollback_directory=invalid)))
+        for path in sorted(directory.iterdir()):
+            with self.subTest(role=path.name):
+                original = path.read_bytes()
+                path.unlink()
+                self.reject(**options)
+                path.symlink_to(self.evidence / path.name)
+                self.reject(**options)
+                path.unlink()
+                path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                path.chmod(0o600)
+                self.reject(**options)
+                path.write_bytes(original)
+        extra = directory / "extra"
+        extra.write_bytes(b"unexpected")
+        extra.chmod(0o600)
+        self.reject(**options)
+        extra.unlink()
+        recheck = migration.private.Records.recheck
+        replaced = []
+
+        def replace_copy(records):
+            recheck(records)
+            if not replaced:
+                path = directory / "initial.config"
+                extra.write_bytes(path.read_bytes())
+                extra.chmod(0o600)
+                extra.replace(path)
+                replaced.append(True)
+
+        with patch.object(migration.private.Records, "recheck", autospec=True, side_effect=replace_copy):
+            self.reject(**options)
+            self.assertEqual(replaced, [True])
+        self.assertEqual(self.compare(**options)["rollback_files_compared"], 4)
+
     def test_signed_hardened_baseline_checks_the_retained_recovery_image(self):
         path = self.evidence.parent / "backup" / "recovery.img"
         path.parent.mkdir(mode=0o700)
@@ -313,6 +373,7 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         path.write_bytes(b"synthetic backup image")
         path.chmod(0o400)
         image = ["--recovery-image", str(path)]
+        rollback = ["--rollback-directory", str(self.rollback_copy())]
         configs = ["--configuration-expectation", signed.digest(b"synthetic:original config"),
                    signed.digest(b"synthetic:migrated config")]
         args = self.documented_args()
@@ -321,6 +382,8 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                    *self.inputs["recovery_expectation"], *self.inputs["access_inventory"],
                    *self.inputs["unrelated_expectation"], *self.inputs["pie_builds"], *self.inputs["apk_builds"]]
         for extra, code in (([], 0), (["--revoked-key-sha256", self.inputs["trusted_key_sha256"]], 1),
+                            (image + configs + rollback, 0), (image + rollback, 1),
+                            (image + configs + rollback + rollback, 2),
                             (image + configs, 0), (image * 2, 2), (configs * 2, 2), (configs[:-1], 2),
                             (["--recovery-image", str(path.with_suffix(".missing"))], 1),
                             (["--build-base", self.base], 2), (["--apk-builds", *self.inputs["apk_builds"]], 2),
@@ -343,6 +406,10 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                     self.assertEqual(result["schema"], "syswarden.deb-rebuild-comparison.v1")
                     self.assertTrue(result["review_signature_verified"])
                     self.assertEqual(result["rebuilds"]["archive_executables_compared"], 18)
+                    if "--rollback-directory" in extra:
+                        self.assertEqual(result["rollback_files_compared"], 4)
+                    else:
+                        self.assertNotIn("rollback_files_compared", result)
                     if extra:
                         self.assertTrue(result["recovery_image_compared"])
                         self.assertEqual(result["configuration_exports_compared"], 7)

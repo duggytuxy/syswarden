@@ -98,3 +98,55 @@ records, establish freshness or prove the machine booted the intended image.
 It returns `ivv` as `not_assessed` and `release_acceptance` as false, even
 with complete counts. Follow the [validation plan](VALIDATION_PLAN.md)
 before making any release claim.
+
+## Find the next observation to collect
+
+Read each cell's `gaps` array alongside its stage totals. Each entry gives
+the account category, stage and status. An empty `checks` object on a
+missing row means no observation was supplied. Otherwise it lists every
+check that did not pass, including skipped and timed-out checks on a row
+that also failed. For example, a failed identity check and a recovery
+timeout require follow-up on both. Recheck that particular package,
+profile, identity and stage. Keep earlier records and supply a new
+independently reviewed index for a later attempt.
+
+## Compare the three executable files
+
+Use `review-builds` when the trusted reviewer also retained the exact
+Linux AMD64 static component binaries. This option needs Linux with
+procfs, sealed memory files and a trusted Go reader that supports
+`go version -m -json`. Keep the toolchain directory on a trusted PATH.
+The reader inspects the binaries without running them.
+
+Have the reviewer approve a separate UTF-8 JSON plan of at most 4096 bytes.
+Use the following fields and replace each placeholder with an independently
+reviewed lowercase SHA-256 digest. The index covers the original two
+component reports and the signed-header qualification summary.
+
+```json
+{
+  "schema": "syswarden.isolation-builds.v1",
+  "index_sha256": "<approved index digest>",
+  "executables": {
+    "syswarden-authority": "<authority digest>",
+    "syswarden-authority-exec": "<bootstrap digest>",
+    "syswarden-authority-launch": "<launcher digest>"
+  }
+}
+```
+
+Supply the first four frames of the ordinary review, followed by the plan,
+then the authority, bootstrap and launcher bytes in that order. Each
+executable is limited to 32 MiB. Append any native records as usual.
+Obtain the plan digest independently.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py review-builds \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" < "${PRIVATE_BUILD_STREAM:?}"
+```
+
+Require `component_builds_compared` equal to 3. The tool compares file
+digests, static ELF headers, command paths, module, target, toolchain,
+source revision, source time and clean build settings. A mismatched input
+stops the comparison. The ordinary review omits this field.

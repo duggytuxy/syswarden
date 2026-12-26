@@ -277,6 +277,23 @@ reject a substituted measurement even with its revised file digest.
 Neither `VerifyReceivedOutcome` nor `ExportOutcome` accepts this expiry
 history as a confirmed outcome.
 
+## Compare a signed expiry after an interruption
+
+For [expiry before verification](RESPONSE_INVESTIGATION.md#review-expiry-before-verification),
+authorize all private reads and retain exclusive custody throughout
+[`OfflineReview.ReviewUnverifiedExpiry`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go).
+Pin the original approval, prefix head and prefix capsule in `OfflineReview`.
+At both lookups supply the same approval, successor head, successor capsule
+and private inspection digests in `EffectInspection.OutcomePins`.
+
+The pending prefix keeps its missing observation. An applied prefix
+requires the original application inspection first. End with the expiry
+inspection and leave unused slots empty. Both capsules must use the
+redacted disclosure under one current trust snapshot. The inspection
+time must fall between the two signatures, inclusive. The [offline tests](../../src/core/syswarden-core/response/unverified_expiry_linux_amd64_test.go)
+reject a torn append, changed pins and disclosed commitments. Keep both
+states and the timeline private. The capsule remains incomplete.
+
 ## Verify an unresolved rollback
 
 For the [local restart comparison](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback),

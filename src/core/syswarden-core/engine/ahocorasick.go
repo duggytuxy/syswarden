@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"syswarden-core/internal/jsontext"
+
 	goahocorasick "github.com/duggytuxy/ahocorasick"
 )
 
@@ -1024,7 +1026,7 @@ func shadowsJSONField(key string, fields map[string]struct{}) bool {
 }
 
 func extractTopLevelJSONRequestTarget(logLine string) (string, bool) {
-	if !utf8.ValidString(logLine) {
+	if !utf8.ValidString(logLine) || !jsontext.ValidSurrogates(logLine) {
 		return "", false
 	}
 	decoder := json.NewDecoder(strings.NewReader(logLine))
@@ -1275,9 +1277,9 @@ func authoritativeRecordHost(logLine string) (netip.Addr, bool) {
 }
 
 func extractTopLevelJSONAddr(logLine string) (netip.Addr, bool) {
-	// encoding/json replaces malformed UTF-8 bytes during decoding.
+	// encoding/json repairs both malformed UTF-8 and unpaired escapes.
 	// Keep the raw observation but never attribute a repaired document.
-	if !utf8.ValidString(logLine) {
+	if !utf8.ValidString(logLine) || !jsontext.ValidSurrogates(logLine) {
 		return netip.Addr{}, false
 	}
 	decoder := json.NewDecoder(strings.NewReader(logLine))

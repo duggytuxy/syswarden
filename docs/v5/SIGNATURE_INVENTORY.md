@@ -244,6 +244,13 @@ applies even when both values agree. An independent, unambiguous source
 field and unrelated record-scoped detections retain their own meaning.
 Nested metadata does not act as a request target.
 
+An unpaired UTF-16 escape makes the entire JSON record unsuitable for
+target selection, even if it appears outside the request field. The
+[scope tests](../../src/core/syswarden-core/engine/request_target_scope_test.go)
+use a detection-only status path to check both direct targets and request
+lines. Valid pairs, escaped backslashes and an explicitly encoded replacement
+character preserve their decoded values. Retain the original bytes for review.
+
 Check a producer change using ordinary requests with each supported key,
 mixed-case duplicates, malformed encoding and a non-ASCII control. Review
 the [retained checks](ALERT_RECORD_REVIEW.md) by rule and category. They

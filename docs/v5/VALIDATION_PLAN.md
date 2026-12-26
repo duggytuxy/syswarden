@@ -631,3 +631,15 @@ the component outcomes separate from complete rule counts. Preserve each
 original index and record. Require separate proof of interrupted migration,
 repeat upgrade, rollback and each removal path. A successful byte comparison
 cannot establish that an operation took place or authorize a release.
+
+### Verify the executables retained with isolation evidence
+
+Use the [component build comparison](ISOLATION_REVIEW.md#compare-the-three-executable-files)
+for a private handoff that includes the authority, bootstrap and launcher.
+Preserve the independent approval of the index and binary digests. Check
+that the recorded compiler and source epoch match the actual reviewed build.
+The comparison covers only the three supplied files. It cannot establish
+that a particular guest ran those bytes or authenticate the test harness.
+Require independent evidence of the launch, guest identity and capture.
+The result keeps `execution_verified` and `release_acceptance` false.
+Retain all gaps and verify installed lifecycle effects separately.

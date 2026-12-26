@@ -224,6 +224,13 @@ out-of-window observation. In that case the reader skips the private
 lookup. Request a new observation for the selected peer and check clock
 synchronization. A fresh collector receipt alone cannot renew agent data.
 
+The private record store receives a child context with the reader's
+per-peer timeout. An earlier caller deadline, grant expiry or row expiry
+shortens that budget. The reader rounds the grant and row deadlines down
+to whole seconds and discards late results. The store must honor
+cancellation. A synchronous resolver that ignores it can still delay the
+caller. Allow extra time for the final authorization and handoff checks.
+
 A changed selection, a concurrent refresh, an expired observation or a
 lost head withholds the page. A cached report cannot supply this read.
 Do not retry against a different node. Reauthorize at delivery and pass

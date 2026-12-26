@@ -59,11 +59,12 @@ func observeSuffix(directory *os.File, history []RetainedSegment) ([]Publication
 	seen := make(map[string]bool, len(history))
 	bytesLeft := int64(2 * contracts.MaxJournalScanBytes)
 	framesLeft := uint64(2 * contracts.MaxJournalScanFrames)
+	var expected contracts.JournalCheckpointAnchor
 	for i, entry := range history {
 		trust := entry.Trust
 		start, end := trust.Source.Anchor.Cursor, trust.ExpectedNext.Cursor
 		limits := Limits{MaxBytes: trust.MaxBytes, MaxFrames: trust.MaxFrames}
-		if seen[entry.Name] || i > 0 && history[i-1].Trust.ExpectedNext != trust.Source.Anchor ||
+		if seen[entry.Name] || i > 0 && expected != trust.Source.Anchor ||
 			validateOptions(entry.Name, start, limits) != nil || end.NextSequence < start.NextSequence {
 			return nil, ErrInvalidOptions
 		}
@@ -79,6 +80,7 @@ func observeSuffix(directory *os.File, history []RetainedSegment) ([]Publication
 		bytesLeft -= file.segment.Size
 		framesLeft -= frames
 		files[i] = file
+		expected = entry.Trust.ExpectedNext
 	}
 	return files, nil
 }

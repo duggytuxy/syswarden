@@ -266,8 +266,22 @@ All copies stop polling and the next restart refuses a new writer.
 The [limit test](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
 replays the final drift or interruption after two restarts and checks
 that another call records no extra frame. Standalone monitors still
-require the scheduler to track the review budget. Frame and byte limits
-can interrupt a group earlier on any writer.
+require the scheduler to track the review budget.
+
+Before rotation, the restarted monitor checks that the new writer could
+at least hold the stale warning and a minimal match. Budget extra space
+for warnings, timestamps and package attribution. Before each append
+group the monitor checks the exact encoded size against both remaining
+limits. If either is insufficient, it stops without writing part of the
+group. Record the coverage gap separately. No append attempt or scan
+result exists for that group. Preserve the earlier complete groups and
+reconcile before resuming.
+
+The [capacity tests](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
+reopen the signed prefix after refusals one frame or one byte short.
+With exact capacity, the overflow and incomplete scan survive reopening.
+Physical storage failures can still interrupt a write. Standalone
+monitors retain their existing per-frame checks.
 
 The [repeated restart fixture](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
 reopens private custody after each commit. It verifies two observations

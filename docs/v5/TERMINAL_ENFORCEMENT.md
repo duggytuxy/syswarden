@@ -155,10 +155,16 @@ to return. The overall enforcement warning remains visible. An effective
 control applies only to the selected owner and target. An absent control
 does not rule out a block owned by another policy.
 
+**Node report age** counts seconds since peer collection.
+**Review snapshot age** counts seconds since the private detail was
+prepared. Both use the whole-second timestamps in the supplied documents.
+Compare them with **Age at draw**. A new review can show an older
+measurement, even when the peer is reachable.
+
 **Age at draw** starts at the verifier observation. **Left at draw**
 measures the remaining private review time, including the selected
-peer deadline. Both use whole seconds. A final fraction of a second
-appears as **under 1s**. Compare these with the separate control expiry.
+peer deadline. Both use whole seconds. A positive fraction shorter than
+a second appears as **under 1s**. Compare these with the separate control expiry.
 An indefinite control can have only seconds of review time left. The
 terminal recomputes these values on each draw and drops the disclosure
 on clock reversal, including within one second. A printed page shows

@@ -130,10 +130,6 @@ type responseReceipt struct {
 // Compare declared collection times only after authenticated replay. A
 // missing input has no time to compare and remains visible as a gap.
 func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.ResolvedIncidentRecord) bool {
-	byIssue := func(stamp string) bool {
-		at, err := time.Parse(time.RFC3339Nano, stamp)
-		return err == nil && !at.After(issued)
-	}
 	sealed, err := time.Parse(time.RFC3339Nano, checkpoint)
 	if err != nil || sealed.After(issued) {
 		return false
@@ -141,57 +137,68 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 	// A receipt is part of the signed journal. The corresponding input
 	// cannot first arrive after the checkpoint or its own evaluation.
 	receipts := make(map[string]responseReceipt, len(t.Observations))
+	available := make(map[recordKey]time.Time, len(t.Observations)+len(records))
 	for _, event := range t.Observations {
 		at, err := time.Parse(time.RFC3339Nano, event.ReceivedAt)
 		if err != nil || at.After(sealed) {
 			return false
 		}
 		receipts[event.Ref.RecordID] = responseReceipt{digest: event.Ref.SHA256, at: at}
-	}
-	for _, group := range t.Incidents {
-		for _, link := range group.Links {
-			if !byIssue(link.Relation.RecordedAt) {
-				return false
-			}
-		}
+		available[recordKey{v5.EventSchema, event.Ref.RecordID}] = at
 	}
 	for _, record := range records {
-		stamp, err := recordTime(record, receipts)
-		if err != nil || !byIssue(stamp) {
+		id, stamp, err := recordTime(record, receipts)
+		at, parseErr := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || parseErr != nil || at.After(issued) {
 			return false
+		}
+		available[recordKey{record.Schema, id}] = at
+	}
+	// Replay already verified each present input's digest. Compare only
+	// that relationship's typed inputs, regardless of delivery order.
+	for _, group := range t.Incidents {
+		for _, link := range group.Links {
+			r := link.Relation
+			at, err := time.Parse(time.RFC3339Nano, r.RecordedAt)
+			if err != nil || at.After(issued) ||
+				available[recordKey{r.From.Schema, r.From.RecordID}].After(at) ||
+				available[recordKey{r.To.Schema, r.To.RecordID}].After(at) ||
+				available[recordKey{v5.EvidenceDescriptorSchema, r.Evidence.Ref.Value}].After(at) {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-func recordTime(record v5.ResolvedIncidentRecord, receipts map[string]responseReceipt) (string, error) {
+func recordTime(record v5.ResolvedIncidentRecord, receipts map[string]responseReceipt) (string, string, error) {
 	switch record.Schema {
 	case v5.PolicyDecisionSchema:
 		v, err := v5.DecodePolicyDecision(record.Data)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if event, ok := receipts[v.Input.EventID]; ok {
 			evaluated, err := time.Parse(time.RFC3339Nano, v.EvaluatedAt)
 			if event.digest != v.Input.EventSHA256 || err != nil || evaluated.Before(event.at) {
-				return "", ErrInvalidPlan
+				return "", "", ErrInvalidPlan
 			}
 		}
-		return v.EvaluatedAt, nil
+		return v.DecisionID, v.EvaluatedAt, nil
 	case v5.NodeSnapshotSchema:
 		v, err := v5.DecodeNodeSnapshot(record.Data)
-		return v.CollectedAt, err
+		return v.SnapshotID, v.CollectedAt, err
 	case v5.ControlSnapshotSchema:
 		v, err := v5.DecodeControlSnapshot(record.Data)
-		return v.CollectedAt, err
+		return v.SnapshotID, v.CollectedAt, err
 	case v5.ActionOutcomeSchema:
 		v, err := v5.DecodeActionOutcome(record.Data)
-		return v.RecordedAt, err
+		return v.OutcomeID, v.RecordedAt, err
 	case v5.EvidenceDescriptorSchema:
 		v, err := v5.DecodeEvidenceDescriptor(record.Data)
-		return v.CollectedAt, err
+		return v.EvidenceID, v.CollectedAt, err
 	default:
-		return "", ErrInvalidRecord
+		return "", "", ErrInvalidRecord
 	}
 }
 

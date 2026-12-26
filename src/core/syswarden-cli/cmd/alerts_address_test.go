@@ -356,6 +356,86 @@ func TestAlertHistoryKeepsLongKernelKeysAndBanShortcutsVisible(t *testing.T) {
 	}
 }
 
+func TestAlertAddressTimesUseOnlyPriorVisibleReceipts(t *testing.T) {
+	v := newAlertReview()
+	start := time.Unix(1767225600, 0).UTC()
+	ban, ok := wafTerminalRow(`{"action":"BANNED","ip":"2001:db8::8","jail":"login","timestamp":"2026-01-01T01:00:00+01:00"}`, alertPhaseLive, start)
+	if !ok {
+		t.Fatal("ban fixture")
+	}
+	v.receive(ban)
+	other := ban
+	other.ip, other.received = "2001:db8::9", start.Add(5*time.Second)
+	v.receive(other)
+	other = ban
+	other.received, other.contextKey = start.Add(7*time.Second), "WAF http"
+	v.receive(other)
+	drift, ok := wafTerminalRow(`{"action":"COMPLIANCE-DRIFT","ip":"2001:db8::8","jail":"login","payload":"hidden","timestamp":"2025-12-31T23:59:58Z"}`, alertPhaseLive, start.Add(10*time.Second))
+	if !ok {
+		t.Fatal("drift fixture")
+	}
+	v.receive(drift)
+	for _, offset := range []time.Duration{10*time.Second + time.Millisecond, 10*time.Second + time.Millisecond, 9 * time.Second, 25 * time.Hour} {
+		ban.received = start.Add(offset)
+		v.receive(ban)
+	}
+	v.receive(terminalAlert{received: start.Add(25*time.Hour + time.Second), source: "KERNEL", code: "OBSERVATION", ip: ban.ip})
+	ban.received = start.Add(25*time.Hour + 3*time.Second)
+	v.receive(ban)
+	key := func(r rune) { reviewKey(v, tcell.KeyRune, r) }
+	show := func() {
+		reviewKey(v, tcell.KeyEnter, 0)
+		key('a')
+		key('t')
+	}
+	show()
+	for range alertReviewLimit + 1 {
+		v.receive(ban)
+	}
+	key('?')
+	reviewKey(v, tcell.KeyEscape, 0)
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+		screen.SetSize(size[0], size[1])
+		screen.Clear()
+		v.pages.SetRect(1, 7, size[0]-2, size[1]-10)
+		v.pages.Draw(screen)
+		got := alertScreenText(screen)
+		for _, label := range []string{"Visible receipts 3 to 9", "Reported UTC", "Since prior", "2025-12-31 23:59:58 3s",
+			"COMPLIANCE-DRIFT", "under 1s", "00:00:00 0s", "earlier", "over 24h", "unavailable", "> 2026-01-02 01:00:03",
+			"Current enforcement: unverified", "t Context", "Receipt order only"} {
+			if !strings.Contains(got, label) || strings.Contains(got, "hidden") {
+				t.Fatal(label, got)
+			}
+		}
+	}
+	key('<')
+	if v.selected != 8 || !v.showAddressTimes || v.count != alertReviewLimit || v.missed != 1 {
+		t.Fatal("time view changed the selection or pending queue")
+	}
+	key('>')
+	key('t')
+	if !strings.Contains(v.detail.GetText(false), "t Times") || v.showAddressTimes || v.selected != 10 {
+		t.Fatal("context toggle lost the selected receipt")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('s')
+	show()
+	if got := v.detail.GetText(false); !strings.Contains(got, "2025-12-31 23:59:58 10s") ||
+		!strings.Contains(got, "first") || !strings.Contains(got, "Filters active") || strings.Contains(got, "KERNEL") {
+		t.Fatal("interval crossed the service or address filter", got)
+	}
+	key('p')
+	if v.showAddressTimes || v.showAddress || v.paused {
+		t.Fatal("retained timing after resume")
+	}
+}
+
 func TestAlertHistorySeparatesVisibleSimulationAndShadowCounts(t *testing.T) {
 	v := newAlertReview()
 	at := time.Unix(1767225620, 0)

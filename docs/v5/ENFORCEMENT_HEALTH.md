@@ -259,6 +259,12 @@ elapsed whole seconds since observation and rounds remaining intervals
 down. The last fraction of a second reads **under 1s**. A review can end
 before the evidence expires.
 
+The observation age includes time from observation to verifier collection
+and from collection to assessment. Both intervals round down separately.
+Positive intervals shorter than one second read **under 1s**. Identical
+timestamps give **0s**. Missing, out-of-order or noncanonical timestamps
+withhold the timing projection. Collection cannot extend evidence validity.
+
 Only a finite, effective control supplies a time to reported expiry.
 That expiry must match or follow the evidence deadline. If the two times
 match, the evidence limits must include the block lifetime. A disagreement

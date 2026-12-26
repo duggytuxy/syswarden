@@ -91,6 +91,12 @@ class Records:
         self._seen[name] = files._stamp(before)
         return raw
 
+    def require_separate_copy(self, originals: Records) -> None:
+        """Reject aliases of any retained original, including single-file bind mounts."""
+        original_files = {stamp[:2] for stamp in originals._seen.values()}
+        if any(stamp[:2] in original_files for stamp in self._seen.values()):
+            raise ValueError("rollback copy shares a retained file")
+
     def recheck(self) -> None:
         remaining = self._seen.copy()
         with os.scandir(self._directory) as entries:

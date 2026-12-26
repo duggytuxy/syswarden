@@ -1,6 +1,7 @@
 package v5
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,7 @@ func TestBlockVerificationGapNeverConfirmsRemoval(t *testing.T) {
 			sel.Pins = pins
 			view, err := ReviewBlock(x, sel, now)
 			if err != nil || view.Gap != gap || view.Current != "unverified" || view.Outcome != "verified" ||
-				view.ObservedAt != "" || view.ExpiresAt != "" || !view.EvidenceUntil.IsZero() {
+				view.ObservedAt != "" || view.CollectedAt != "" || view.ExpiresAt != "" || !view.EvidenceUntil.IsZero() {
 				t.Fatal(view, err)
 			}
 			sel.Pins.Event[0] ^= 1
@@ -185,6 +186,45 @@ func TestBlockVerificationGapNeverConfirmsRemoval(t *testing.T) {
 				t.Fatal("unbound diagnostic")
 			}
 		})
+	}
+}
+
+func TestBlockReviewBindsPrivateCollectionTime(t *testing.T) {
+	r, selection, now := blockFixture(t)
+	observed, err := time.Parse(time.RFC3339Nano, r.Control.ObservedAt.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"effective", "absent"} {
+		r.Control.State.Value = state
+		if state == "absent" {
+			r.Control.EffectExpiresAt = Field{State: NotApplicable}
+		}
+		for _, collected := range []time.Time{observed.Add(-time.Nanosecond), observed, now, now.Add(time.Nanosecond)} {
+			r.Control.CollectedAt = collected.UTC().Format(time.RFC3339Nano)
+			if got, err := ReviewBlock(r, selection, now); err != ErrBlockReview || got != (BlockReview{}) {
+				t.Fatal("collection changed without a new binding")
+			}
+			selection.Pins, err = r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := ReviewBlock(r, selection, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if collected.Before(observed) || collected.After(now) {
+				if view.Current != "unverified" || view.Gap != "chronology" || view.CollectedAt != "" || view.ObservedAt != "" {
+					t.Fatal("unverified report disclosed timing")
+				}
+			} else if view.Current != state || view.CollectedAt != r.Control.CollectedAt ||
+				!view.EvidenceUntil.Equal(observed.Add(selection.MaxAge)) {
+				t.Fatal("collection renewed or replaced the observation")
+			}
+			if raw, err := json.Marshal(view); err != nil || string(raw) != "{}" {
+				t.Fatal("private review escaped through JSON")
+			}
+		}
 	}
 }
 

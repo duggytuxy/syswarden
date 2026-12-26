@@ -114,6 +114,16 @@ func TestRetainedWindowsEnforceLimitsAndStableInputs(t *testing.T) {
 			t.Fatal("disputed history released a partial read or the wrong failure", err)
 		}
 	}
+	// A matching cursor and counter cannot compensate for a different
+	// predecessor. Check both boundaries and a suffix with its own start.
+	for i := 1; i < len(history); i++ {
+		broken := slices.Clone(history)
+		broken[i].Trust.Source.Anchor.PreviousSHA256 = entry.Trust.ExpectedNext.PreviousSHA256
+		refuse(broken, ErrInvalidOptions)
+	}
+	if files, err := observeSuffix(f.dir, history[1:]); err != nil || len(files) != 2 {
+		t.Fatal("valid suffix did not retain both publications", err)
+	}
 	bad := slices.Clone(history)
 	// Each advertised interval fits its own limits. Together they exceed
 	// the pair budget by one frame, before any private payload is opened.
