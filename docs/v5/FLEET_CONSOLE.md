@@ -387,3 +387,20 @@ disclosure grant and available observation. **Block expiry** describes the
 control itself. The control can outlive the review. The page cannot erase
 itself and a revocation can occur sooner. The delivery service must suppress
 caching and reauthorize at handoff. This component creates no listener.
+
+## Deliver a private block view
+
+The unmounted `BlockHandler` accepts a same-origin GET to `/review/block`
+on an explicitly configured TLS host. It opens no listener. An embedding
+server must authenticate the session, bind the selected viewer and
+attempt to the request context, and recheck permissions at every lookup.
+Never use a browser parameter to select an address, owner or record.
+An unsupported browser without the required same-origin fetch metadata
+receives the same empty refusal as an unauthorized reader.
+
+Requests with a body, query, alternate path, foreign origin or expired
+session return no record. Keep the route out of caches, compression and
+body logging. Set a finite request read deadline before checking that
+the request body is empty. Do not retry a partial write. A prior verified outcome
+can appear alongside a [current verification gap](ENFORCEMENT_HEALTH.md).
+This component has no production identity provider or installed endpoint.

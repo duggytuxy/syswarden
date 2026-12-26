@@ -223,3 +223,15 @@ launch with the launch itself, then with the start of the actual probe.
 A reversal between those reads invalidates the reply even when the clock
 has caught up by completion. A tick during a valid probe does not replace
 the earlier comparison point.
+
+## Explain a missing current block verdict
+
+The private block review distinguishes an incomplete live observation,
+an inconsistent sequence of timestamps, stale evidence, an elapsed
+control lifetime and an unknown lifetime. These reasons describe only
+a selected attempt whose records match all independently authorized pins.
+A binding failure withholds the review, including the diagnostic.
+
+For every gap, obtain a fresh observation from the approved verifier.
+An elapsed lifetime alone proves neither removal nor continued enforcement.
+Keep the historical outcome separate from the current state.

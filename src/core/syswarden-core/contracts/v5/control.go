@@ -136,16 +136,27 @@ func CheckCurrentControlSnapshot(s ControlSnapshot, context ControlReadContext) 
 	if s.Identity != context.ExpectedIdentity || s.Scope != context.ExpectedScope {
 		return ErrControlScopeMismatch
 	}
+	if s.verificationGap(context) != "" {
+		return ErrControlNotCurrent
+	}
+	return nil
+}
+
+// Only call after validating the snapshot, context and expected owner.
+// Report a bounded reason without disclosing any private verifier fields.
+func (s ControlSnapshot) verificationGap(context ControlReadContext) string {
 	if s.Basis != "live_verification" || s.State.State != Present ||
 		s.ObservedAt.State != Present || s.EvidenceRef.State != Present || s.ClockQuality != "synchronized" {
-		return ErrControlNotCurrent
+		return "incomplete"
 	}
 	collected, _ := time.Parse(time.RFC3339Nano, s.CollectedAt)
 	until, _ := time.Parse(time.RFC3339Nano, s.ValidUntil)
 	observed, _ := time.Parse(time.RFC3339Nano, s.ObservedAt.Value)
-	if observed.After(collected) || context.Now.Before(collected) ||
-		!context.Now.Before(until) || context.Now.Sub(observed) >= context.MaxAge {
-		return ErrControlNotCurrent
+	if observed.After(collected) || context.Now.Before(collected) {
+		return "chronology"
+	}
+	if !context.Now.Before(until) || context.Now.Sub(observed) >= context.MaxAge {
+		return "stale"
 	}
 	// A fresh report cannot outlive the independently observed control TTL.
 	// NotApplicable is a positive verifier statement that this control has no
@@ -155,12 +166,12 @@ func CheckCurrentControlSnapshot(s ControlSnapshot, context ControlReadContext) 
 		case Present:
 			expires, _ := time.Parse(time.RFC3339Nano, s.EffectExpiresAt.Value)
 			if !expires.After(observed) || !context.Now.Before(expires) {
-				return ErrControlNotCurrent
+				return "effect_elapsed"
 			}
 		case NotApplicable:
 		default:
-			return ErrControlNotCurrent
+			return "effect_unknown"
 		}
 	}
-	return nil
+	return ""
 }

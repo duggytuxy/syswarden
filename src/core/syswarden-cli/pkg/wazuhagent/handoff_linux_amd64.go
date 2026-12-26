@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"time"
 
+	"syswarden-cli/config"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -216,6 +218,40 @@ func dispatchInputsCurrent(ctx context.Context, probe hostProbe, root string, ow
 		dispatchStageCurrent(dir, intent, raw, reopen)
 }
 
+// The parent retains its publication lease. Observe its original absence
+// witness without trying to acquire a second exclusive lease in the guard.
+func observeDispatchAbsence(ctx context.Context, policy *config.ActivationPolicy) (string, error) {
+	absence, err := policy.ObserveActivationAbsent(ctx)
+	if err != nil {
+		return "", errGuard
+	}
+	return absence.SHA256(), errors.Join(absence.Revalidate(ctx), absence.Close())
+}
+
+// Re-read the complete policy after the final service query. A restore
+// during that query must not borrow the parent's earlier authorization.
+// Never return source contents or validation diagnostics to the coordinator.
+func dispatchPolicyCurrent(ctx context.Context, root string, scope Scope, observe func(context.Context, *config.ActivationPolicy) (string, error)) bool {
+	policy, err := config.CaptureActivationPolicy(ctx, root)
+	if err != nil {
+		return false
+	}
+	current := policy.Review()
+	if current.Digest != scope.Policy || current.UnknownKeyCount != 0 || current.DeprecatedKeyCount != 0 {
+		return false
+	}
+	host, err := policy.HostSHA256()
+	if err != nil || host != scope.Host {
+		return false
+	}
+	selected, err := policy.Configuration(ctx)
+	if err != nil || !selected.EnableWazuh || !selected.WazuhInstallAgent || selected.WazuhAgentVersion != config.ApprovedWazuhAgentVersion {
+		return false
+	}
+	absence, err := observe(ctx, policy)
+	return err == nil && absence == scope.Absence && policy.Revalidate(ctx) == nil
+}
+
 // Only the final native process needs the approved archive descriptor.
 // Neither the archive nor the private reply socket belongs in an inventory
 // query, including the manager check made after the parent replies.
@@ -295,15 +331,22 @@ func RunGuard() error {
 		return errGuard
 	}
 	cmd, err := nativeCommand(ctx, request.Family, archive, false)
-	if err != nil || !(hostProbe{lstat: unix.Lstat}).trusted(cmd.Path, unix.S_IFREG) {
+	if err != nil {
+		return errGuard
+	}
+	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	manager, trusted := probe.trustedIdentity(cmd.Path, unix.S_IFREG)
+	if !trusted {
 		return errGuard
 	}
 	if n, err := unix.Write(channel, []byte(digest)); err != nil || n != len(digest) {
 		return errGuard
 	}
-	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
 	if !authorizedReply(channel, raw, os.Getppid()) || !trustedParent(channel) ||
-		!dispatchInputsCurrent(ctx, probe, "/", 0, dir, intent, raw, openStage) || !sameLock(lock) || !trustedParent(channel) {
+		!dispatchInputsCurrent(ctx, probe, "/", 0, dir, intent, raw, openStage) ||
+		!dispatchPolicyCurrent(ctx, "/etc/syswarden/config", request.Scope, observeDispatchAbsence) ||
+		!dispatchStageCurrent(dir, intent, raw, openStage) || !sameLock(lock) || !trustedParent(channel) ||
+		!probe.unchangedFile(cmd.Path, manager) {
 		return errGuard
 	}
 	// Pass only the archive and native lock from the guard to the manager.

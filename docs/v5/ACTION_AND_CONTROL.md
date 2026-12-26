@@ -241,3 +241,17 @@ the grant and measurement deadlines down to whole seconds and discard any
 partial final second. The [terminal](TERMINAL_ENFORCEMENT.md) further
 limits display by the node report and investigation lifetime. This read
 does not authorize an action or make the whole node healthy.
+
+## Pair one investigation with a block detail
+
+A `syswarden.block-page.v1` document contains exactly one investigation,
+its private detail and the earliest exclusive deadline. The [producer](../../src/core/syswarden-core/contracts/v5/block_page.go)
+checks canonical bytes, grant scope, frame revision, cluster, node, epoch,
+action, attempt and historical state. A record digest cannot grant access.
+The parent must match the selected report's collection time and deadline.
+Use the [recorded reader](PEER_READS.md) to recheck the authenticated
+selection. Keep both documents private and never join them by address.
+
+The launcher must independently authorize the page and the detail for
+this viewer. A summary permission cannot disclose a source address.
+Withdraw the whole pair on any disagreement or loss of authority.

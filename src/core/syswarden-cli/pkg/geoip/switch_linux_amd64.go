@@ -33,6 +33,13 @@ func CompareEmbeddedMaxMind(allow, block Selection, candidate MaxMindReview, lim
 	if err != nil {
 		return MaxMindSwitch{}, err
 	}
+	left := min(p.MaxAgeSeconds-fresh.AgeSeconds, limit.DeleteBy-now)
+	return compareEmbeddedSelections(allow, block, p, fresh, left)
+}
+
+// Both callers revalidate the entire candidate first. Rebuild both embedded
+// directions and compute the differences while the review inputs are held.
+func compareEmbeddedSelections(allow, block Selection, p MaxMindCountryPolicy, fresh MaxMindCountryPreview, left int64) (MaxMindSwitch, error) {
 	before := func(saved Selection, countries string) (Selection, bool) {
 		current, err := Select(countries)
 		return current, err == nil && saved.SnapshotID == current.SnapshotID &&
@@ -50,7 +57,7 @@ func CompareEmbeddedMaxMind(allow, block Selection, candidate MaxMindReview, lim
 	return MaxMindSwitch{
 		EmbeddedSnapshot:       a.SnapshotID,
 		TargetPolicy:           fresh.PolicySHA256,
-		TargetRemainingSeconds: min(p.MaxAgeSeconds-fresh.AgeSeconds, limit.DeleteBy-now),
+		TargetRemainingSeconds: left,
 		AllowIPv4:              addressChanges(a.IPv4, fresh.Allow.IPv4),
 		AllowIPv6:              addressChanges(a.IPv6, fresh.Allow.IPv6),
 		BlockIPv4:              addressChanges(b.IPv4, fresh.Block.IPv4),

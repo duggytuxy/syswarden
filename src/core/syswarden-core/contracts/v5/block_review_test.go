@@ -117,3 +117,38 @@ func TestBlockReviewExpiresAtEarliestBoundary(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestBlockVerificationGapNeverConfirmsRemoval(t *testing.T) {
+	r, s, now := blockFixture(t)
+	for _, gap := range []string{"stale", "incomplete", "chronology", "effect_elapsed", "effect_unknown"} {
+		t.Run(gap, func(t *testing.T) {
+			x, sel := r, s
+			switch gap {
+			case "stale":
+				sel.MaxAge = 12 * time.Second
+			case "incomplete":
+				x.Control.ClockQuality = "unknown"
+			case "chronology":
+				x.Control.ObservedAt.Value = "2026-01-01T00:00:02Z"
+			case "effect_elapsed":
+				x.Control.EffectExpiresAt.Value = now.UTC().Format(time.RFC3339)
+			case "effect_unknown":
+				x.Control.EffectExpiresAt = Field{State: Missing}
+			}
+			pins, err := x.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sel.Pins = pins
+			view, err := ReviewBlock(x, sel, now)
+			if err != nil || view.Gap != gap || view.Current != "unverified" || view.Outcome != "verified" ||
+				view.ObservedAt != "" || view.ExpiresAt != "" || !view.EvidenceUntil.IsZero() {
+				t.Fatal(view, err)
+			}
+			sel.Pins.Event[0] ^= 1
+			if leaked, err := ReviewBlock(x, sel, now); err == nil || leaked != (BlockReview{}) {
+				t.Fatal("unbound diagnostic")
+			}
+		})
+	}
+}

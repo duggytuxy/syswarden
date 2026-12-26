@@ -81,23 +81,57 @@ type MaxMindLocalAccess struct {
 // list independently. Keep the directory open and all inputs immutable.
 func CheckLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRetentionLimit,
 	required []netip.Prefix, approvedRequiredSHA256 [sha256.Size]byte, clock func() int64) (MaxMindLocalAccess, error) {
+	access, _, err := checkLocalMaxMindAccess(dir, review, limit, required, approvedRequiredSHA256, clock, nil)
+	return access, err
+}
+
+// MaxMindSwitchPlan carries the independently retained embedded selections
+// and pins for the target policy and the required public ingress networks.
+type MaxMindSwitchPlan struct {
+	Allow, Block                 Selection
+	TargetPolicy, RequiredSHA256 [sha256.Size]byte
+}
+
+// CheckLocal rechecks the local file, protected access and proposed switch in
+// one review window. A refusal withholds both the identity and the differences.
+// Keep all inputs immutable. Success does not establish the active firewall.
+func (plan MaxMindSwitchPlan) CheckLocal(dir *os.File, review MaxMindReview, limit MaxMindRetentionLimit,
+	required []netip.Prefix, clock func() int64) (MaxMindLocalAccess, MaxMindSwitch, error) {
+	return checkLocalMaxMindAccess(dir, review, limit, required, plan.RequiredSHA256, clock, &plan)
+}
+
+func checkLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRetentionLimit,
+	required []netip.Prefix, approvedRequiredSHA256 [sha256.Size]byte, clock func() int64, plan *MaxMindSwitchPlan) (MaxMindLocalAccess, MaxMindSwitch, error) {
 	var empty MaxMindLocalAccess
 	if dir == nil || clock == nil || approvedRequiredSHA256 == [sha256.Size]byte{} {
-		return empty, errMaxMindSource
+		return empty, MaxMindSwitch{}, errMaxMindSource
 	}
 	start := clock()
 	access, err := CheckMaxMindProtectedAccess(review, limit, required, start)
 	if err != nil {
-		return empty, err
+		return empty, MaxMindSwitch{}, err
 	}
 	if access.RequiredSHA256 != approvedRequiredSHA256 {
-		return empty, errors.New("MaxMind protected access scope changed")
+		return empty, MaxMindSwitch{}, errors.New("MaxMind protected access scope changed")
+	}
+	var change MaxMindSwitch
+	if plan != nil {
+		if plan.TargetPolicy == [sha256.Size]byte{} || plan.TargetPolicy != access.PolicySHA256 {
+			return empty, MaxMindSwitch{}, errors.New("MaxMind switch target policy changed")
+		}
+		change, err = compareEmbeddedSelections(plan.Allow, plan.Block, review.Policy, review.Preview, access.RemainingSeconds)
+		if err != nil {
+			return empty, MaxMindSwitch{}, err
+		}
 	}
 	source, err := checkLocalMaxMindFile(dir, review.Preview, start, access.RemainingSeconds, clock)
 	if err != nil {
-		return empty, err
+		return empty, MaxMindSwitch{}, err
 	}
-	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, nil
+	if plan != nil {
+		change.TargetRemainingSeconds = source.RemainingSeconds
+	}
+	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, change, nil
 }
 
 // Both callers revalidate the preview at start and bound its lifetime by

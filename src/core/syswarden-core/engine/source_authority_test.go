@@ -76,3 +76,42 @@ func TestRecordEndpointReservesSourceAttribution(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordConflictingTrustedCapturesRemainUnattributed(t *testing.T) {
+	const first = `{"id":"notice","type":"regex","pattern":"^.*notice from <HOST>","service":"test","action":"track","trusted_host_capture":true}`
+	const second = `{"id":"peer","type":"regex","pattern":"^.*peer <HOST>","service":"test","action":"detect","trusted_host_capture":true}`
+	for _, rules := range []string{first + "," + second, second + "," + first} {
+		path := filepath.Join(t.TempDir(), "catalog.json")
+		if err := os.WriteFile(path, []byte(`{"rules":[`+rules+`]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		e, err := NewEngine(path, 3, 60)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{
+			"service notice from 192.0.2.1 peer 192.0.2.2",
+			"service notice from 2001:db8::1 peer 2001:db8::2",
+			"service notice from 192.0.2.1 peer 2001:db8::2",
+		} {
+			for _, source := range []IngressSource{IngressSourceDirect, IngressSourceUDS} {
+				got := e.ScanIngress(source, line)
+				if got == nil || got.Payload != line || got.RuleID != "notice" || got.Action != "track" ||
+					got.Host.IsValid() || ExtractIP(line) != "" || e.ingressCount != 0 {
+					t.Fatal("catalog order attributed, paired or lost an ambiguous observation")
+				}
+			}
+		}
+		for line, want := range map[string]string{
+			"service notice from 192.0.2.1 peer 192.0.2.1":                                 "192.0.2.1",
+			"service notice from 2001:0DB8::1 peer 2001:db8::1":                            "2001:db8::1",
+			"192.0.2.3 notice from 192.0.2.1 peer 192.0.2.2":                               "192.0.2.3",
+			`{"client_ip":"2001:db8::3","message":"notice from 192.0.2.1 peer 192.0.2.2"}`: "2001:db8::3",
+		} {
+			got := e.Scan(line)
+			if got == nil || got.Host != netip.MustParseAddr(want) || got.RuleID != "notice" {
+				t.Fatal("equivalent captures or an authoritative record source lost attribution")
+			}
+		}
+	}
+}

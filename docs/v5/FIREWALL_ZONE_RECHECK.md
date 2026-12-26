@@ -21,6 +21,21 @@ container bindings. Check the transaction outcome before retrying.
   open. Preserve any pending receipt and verify ownership before taking action.
   A pending receipt alone never authorizes deleting a permission.
 
+## Preserve the ownership receipt
+
+The CLI rechecks the shared wrapper receipt even if no obsolete pending
+port needs recovery. It compares receipt presence, the need for migration
+and every parsed entry, including its zone and ownership status. It reads
+back its own pending and final writes. A withdrawn ownership entry can
+therefore stop removal even when the port still exists in both scopes.
+
+If ownership changes during reconciliation, preserve the current receipt.
+Check runtime and permanent policy against independent administrator
+records before retrying. Do not reconstruct ownership from a visible port.
+The [receipt tests](../../src/core/syswarden-cli/pkg/firewall/firewalld_pending_linux_test.go)
+use simulated changes between checks. They do not prove exclusive access
+against a concurrent writer or detect a replacement with equivalent entries.
+
 ## Verification scope
 
 For issue #376, the CLI compares the zone name, interface names and source

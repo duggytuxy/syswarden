@@ -20,11 +20,16 @@ type adjacentFixture struct {
 // Publish both windows but leave the second commitment to the test.
 func adjacentPublications(t *testing.T) adjacentFixture {
 	t.Helper()
+	dir, path := testDirectory(t)
+	return adjacentPublicationsIn(t, dir, path)
+}
+
+func adjacentPublicationsIn(t *testing.T, dir *os.File, path string) adjacentFixture {
+	t.Helper()
 	a, anchors, anchorPath := anchorFixture(t)
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	dir, path := testDirectory(t)
 	s := create(t, dir, testLimits())
 	appendEvent(t, s)
 	appendEvent(t, s)

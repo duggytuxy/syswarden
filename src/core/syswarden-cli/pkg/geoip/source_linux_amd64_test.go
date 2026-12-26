@@ -212,3 +212,100 @@ func TestLocalMaxMindAccessBindsProtectedScope(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalMaxMindSwitchRequiresSameReviewedInputs(t *testing.T) {
+	allow, err := Select("fr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := Select("de")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			dir, err := root.Open(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			if err := dir.Chmod(0700); err != nil {
+				t.Fatal(err)
+			}
+			const data = "synthetic country source"
+			name := edition + ".mmdb"
+			if err := root.WriteFile(name, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			g, policy := syntheticMaxMind(t, edition)
+			review := syntheticMaxMindReview(t, g, policy)
+			start := review.ReviewedAt
+			limit := MaxMindRetentionLimit{review.Policy.GenerationSHA256, start + 10}
+			required := []netip.Prefix{g.Networks[0].Network, g.Networks[4].Network}
+			access, err := CheckMaxMindProtectedAccess(review, limit, required, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := CompareEmbeddedMaxMind(allow, block, review, limit, start+2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cause := range []string{"valid", "embedded allow", "embedded block", "missing pin", "new policy", "partial scope", "expired", "rollback", "replaced file"} {
+				t.Run(cause, func(t *testing.T) {
+					plan := MaxMindSwitchPlan{Allow: allow, Block: block, TargetPolicy: access.PolicySHA256, RequiredSHA256: access.RequiredSHA256}
+					target, scope := review, required
+					switch cause {
+					case "embedded allow":
+						plan.Allow.IPv4 = nil
+					case "embedded block":
+						plan.Block.IPv6 = nil
+					case "missing pin":
+						plan.TargetPolicy = [32]byte{}
+					case "new policy":
+						// Same file, country selections and access, different approved lifetime.
+						other := policy
+						other.MaxAgeSeconds++
+						target = syntheticMaxMindReview(t, g, other)
+					case "partial scope":
+						scope = required[:1]
+					}
+					calls := 0
+					clock := func() int64 {
+						calls++
+						if calls == 3 {
+							switch cause {
+							case "expired":
+								return limit.DeleteBy
+							case "rollback":
+								return start
+							case "replaced file":
+								if err := root.WriteFile("replacement", []byte(data), 0600); err != nil {
+									t.Fatal(err)
+								}
+								if err := root.Rename("replacement", name); err != nil {
+									t.Fatal(err)
+								}
+							}
+						}
+						return start + int64(calls-1)
+					}
+					local, change, err := plan.CheckLocal(dir, target, limit, scope, clock)
+					if cause == "valid" {
+						if err != nil || change != want || local.RequiredSHA256 != access.RequiredSHA256 ||
+							local.Source.DatabaseSHA256 != g.DatabaseSHA256 || local.Source.PolicySHA256 != change.TargetPolicy ||
+							local.Source.RemainingSeconds != 8 || change.TargetRemainingSeconds != 8 {
+							t.Fatal("local switch lost reviewed coverage, source identity or elapsed time", err)
+						}
+					} else if err == nil || local != (MaxMindLocalAccess{}) || change != (MaxMindSwitch{}) {
+						t.Fatal("refusal returned partial switch evidence")
+					}
+				})
+			}
+		})
+	}
+}

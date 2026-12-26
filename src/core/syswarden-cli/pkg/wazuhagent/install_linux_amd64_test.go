@@ -43,9 +43,14 @@ func newFirstInstall(t *testing.T, family string) *firstInstallFixture {
 
 func newFirstInstallWithPolicy(t *testing.T, family, policy string) *firstInstallFixture {
 	t.Helper()
+	return newFirstInstallWithScope(t, family, Scope{Policy: policy, Host: strings.Repeat("b", 64), Absence: strings.Repeat("c", 64)})
+}
+
+func newFirstInstallWithScope(t *testing.T, family string, scope Scope) *firstInstallFixture {
+	t.Helper()
 	f := &firstInstallFixture{
 		t: t, clock: time.Date(2026, 11, 18, 12, 1, 0, 0, time.UTC),
-		scope: Scope{Policy: policy, Host: strings.Repeat("b", 64), Absence: strings.Repeat("c", 64)},
+		scope: scope,
 		host:  Host{Family: family, Platform: map[string]string{"deb": "debian-13", "rpm": "almalinux-10"}[family]},
 		dir:   t.TempDir(), input: filepath.Join(t.TempDir(), "operator-private-input"),
 	}

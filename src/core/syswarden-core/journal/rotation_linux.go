@@ -29,12 +29,15 @@ type RetainedSegment struct {
 // the interval and committed head outside this directory. There is no implicit
 // bootstrap, eviction, repair or durable adoption of a publication here.
 func CreateNextSegment(ctx context.Context, directory *os.File, name string, history []RetainedSegment, limits Limits) (*Segment, error) {
-	if ctx == nil || len(history) == 0 || len(history) > rotationSegments {
+	return createNextSegment(ctx, directory, name, history, limits, nil)
+}
+
+// CopyRetainedHistory snapshots bounded rotation inputs, including the
+// borrowed public keys. Only rotation verifies the history and its files.
+func CopyRetainedHistory(history []RetainedSegment) ([]RetainedSegment, error) {
+	if len(history) == 0 || len(history) > rotationSegments {
 		return nil, ErrInvalidOptions
 	}
-	// Keep the head used for creation and the inputs used for verification
-	// together, even if a cancellation check refreshes caller-owned buffers.
-	original := history
 	history = slices.Clone(history)
 	for i := range history {
 		key := &history[i].Trust.Source.Authority.PublicKey
@@ -42,6 +45,19 @@ func CreateNextSegment(ctx context.Context, directory *os.File, name string, his
 			return nil, ErrRotationHistory
 		}
 		*key = bytes.Clone(*key)
+	}
+	return history, nil
+}
+
+func createNextSegment(ctx context.Context, directory *os.File, name string, original []RetainedSegment, limits Limits, check func() error) (*Segment, error) {
+	if ctx == nil {
+		return nil, ErrInvalidOptions
+	}
+	// Keep the head used for creation and the inputs used for verification
+	// together, even if a cancellation check refreshes caller-owned buffers.
+	history, err := CopyRetainedHistory(original)
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -60,7 +76,7 @@ func CreateNextSegment(ctx context.Context, directory *os.File, name string, his
 	if err != nil {
 		return nil, err
 	}
-	if err = verifyRotation(ctx, dir, name, history, limits); err != nil {
+	if err = verifyRotation(ctx, dir, name, history, limits, check); err != nil {
 		return nil, errors.Join(err, dir.Close())
 	}
 	if !reflect.DeepEqual(history, original) {
@@ -75,7 +91,7 @@ func CreateNextSegment(ctx context.Context, directory *os.File, name string, his
 	return finishCreation(s)
 }
 
-func verifyRotation(ctx context.Context, dir *os.File, name string, history []RetainedSegment, limits Limits) error {
+func verifyRotation(ctx context.Context, dir *os.File, name string, history []RetainedSegment, limits Limits, check func() error) error {
 	fd := int(dir.Fd())
 	var before unix.Stat_t
 	if err := unix.Fstat(fd, &before); err != nil || !privateDirectory(before) {
@@ -124,6 +140,13 @@ func verifyRotation(ctx context.Context, dir *os.File, name string, history []Re
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// A restart also requires fresh independent custody while both
+	// local locks are held. Recheck all names after that lookup.
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	// The allocation scan alone cannot tell a replacement from the pair
 	// authenticated earlier. Require those exact identities through the

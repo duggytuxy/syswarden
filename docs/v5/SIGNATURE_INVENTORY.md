@@ -163,6 +163,14 @@ collector paths with a synthetic notice, including ordinary service
 prefixes. The original observation survives without a pairing entry for
 an unsupported endpoint. The bundled catalog stays unchanged.
 
+If two trusted service expressions start at the same earliest position
+and capture different hosts, the engine keeps the detection without
+choosing a target by rule order. Inspect the service format and the original
+record privately before attributing the event. Equivalent address spellings
+remain usable. A valid leading address or unambiguous JSON source still
+takes precedence. `TestRecordConflictingTrustedCapturesRemainUnattributed`
+checks both rule orders and both collector paths with synthetic notices.
+
 ## Benign controls
 
 Run the [ordinary event controls](../../src/core/syswarden-core/engine/benign_catalog_test.go)

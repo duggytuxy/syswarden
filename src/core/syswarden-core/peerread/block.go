@@ -1,0 +1,72 @@
+package peerread
+
+import (
+	"bytes"
+	"context"
+	"time"
+
+	v5 "syswarden-core/contracts/v5"
+)
+
+// BlockAccess comes from the authenticated viewer authority for a single
+// exact node report. The frame and membership revisions are independent.
+type BlockAccess struct {
+	Disclosure   v5.BlockDisclosure    `json:"-"`
+	PeerRevision uint64                `json:"-"`
+	Report       v5.NodeStateSelection `json:"-"`
+}
+
+// ReadBlockPage accepts only an uncached current row under recorded replay
+// custody. Recheck the same report, membership and disclosure after lookup
+// and projection. The trusted launcher checks authorization again at use.
+func (r *Reader) ReadBlockPage(ctx context.Context, row Row, investigation []byte,
+	current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+	if r == nil || r.replay == nil || ctx == nil || ctx.Err() != nil || current == nil || resolve == nil ||
+		len(investigation) == 0 || len(investigation) > v5.MaxBlockInvestigationBytes {
+		return nil, ErrAuthority
+	}
+	e := row.entry
+	if row.cached || e.ReportState != v5.Present || e.CurrentReachability != "reachable" ||
+		e.ClockQuality.State != v5.Present || e.ClockQuality.Reported.Value != "synchronized" {
+		return nil, ErrAuthority
+	}
+	collected, err := time.Parse(time.RFC3339Nano, e.CollectedAt)
+	if err != nil {
+		return nil, ErrAuthority
+	}
+	parent := bytes.Clone(investigation)
+	check := func() (BlockAccess, time.Time, error) {
+		access, err := current()
+		g := access.Disclosure
+		if err != nil || ctx.Err() != nil || access.Report != e.Selection || e.Identity != g.Selection.Attempt.ExpectedIdentity {
+			return BlockAccess{}, time.Time{}, ErrAuthority
+		}
+		now, bound, err := r.ReviewWindow(row, g.Scope, access.PeerRevision)
+		if err != nil || ctx.Err() != nil || row.until.After(bound) || g.CheckInvestigation(parent, now, collected, row.until) != nil {
+			return BlockAccess{}, time.Time{}, ErrAuthority
+		}
+		return access, now, nil
+	}
+	first, at, err := check()
+	if err != nil {
+		return nil, ErrAuthority
+	}
+	records, err := resolve(ctx, first.Disclosure.Selection.Pins)
+	if err != nil || ctx.Err() != nil {
+		return nil, ErrAuthority
+	}
+	page, err := v5.ProjectBlockPage(records, first.Disclosure, parent, at, collected, row.until)
+	if err != nil || ctx.Err() != nil {
+		return nil, ErrAuthority
+	}
+	last, end, err := check()
+	if err != nil || last != first || end.Before(at) {
+		return nil, ErrAuthority
+	}
+	// A page must remain usable for at least one full clock tick at handoff.
+	review, err := v5.ReviewBlock(records, first.Disclosure.Selection, end)
+	if err != nil || end.Unix() >= review.EvidenceUntil.Unix() || end.Unix() >= last.Disclosure.ValidUntil.Unix() || ctx.Err() != nil {
+		return nil, ErrAuthority
+	}
+	return page, nil
+}

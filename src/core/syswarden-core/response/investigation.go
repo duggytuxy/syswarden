@@ -18,23 +18,8 @@ type Selection struct {
 	History Receipt
 }
 
-type investigation struct {
-	Schema   string
-	Scope    string
-	Revision uint64
-	At       int64
-	Rows     []summary
-}
-
-type summary struct {
-	Cluster, Reason                          string
-	Collected                                int64
-	Node, Epoch, Report, Reachability, Clock string
-	Cached                                   bool
-	Until                                    int64
-	Incident, Action, Attempt, History, Head string
-	EffectUntil                              int64
-}
+type investigation = v5.Investigation
+type summary = v5.InvestigationRow
 
 // ProjectInvestigation is a private disclosure for a single authorized viewer.
 // The caller authenticates the complete ordered population, scope and revision,
@@ -44,7 +29,7 @@ func ProjectInvestigation(scope string, revision uint64, at time.Time, items []S
 	if !nonzeroPin(scope) || revision == 0 || at.Unix() <= 0 || at.Unix() > maxPlanTime || len(items) > peerread.MaxPeers {
 		return nil, ErrProjection
 	}
-	frame := investigation{"syswarden.investigation.v1", scope, revision, at.Unix(), make([]summary, 0, len(items))}
+	frame := investigation{Schema: "syswarden.investigation.v1", Scope: scope, Revision: revision, At: at.Unix(), Rows: make([]summary, 0, len(items))}
 	seen := make(map[string]bool, len(items))
 	var cluster string
 	for _, item := range items {

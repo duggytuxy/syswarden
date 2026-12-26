@@ -106,6 +106,14 @@ mode and rules together and load the approved configuration again. The
 cover loaded, captured and recovery snapshots. Recovery inspects the typed
 rules alone and cannot establish the active mode or independent preservation.
 
+A pending module edit or migration also prevents reinspection of a
+nonempty policy, even when the administrator module still has its original
+bytes. The same applies if a forbidden operator policy environment override
+appears after loading. Preserve the transaction files and the existing
+rules. Resolve the [configuration transaction](CONFIGURATION_LIFECYCLE.md)
+and reload the approved inputs before retrying. The checks surrounding a
+file read cannot exclude a later concurrent write.
+
 ## Review port reservations before activation
 
 Configuration preview and loading reject declared TCP rules that overlap

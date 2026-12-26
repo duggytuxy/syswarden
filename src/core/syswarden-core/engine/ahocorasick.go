@@ -467,12 +467,20 @@ func (e *Engine) Scan(logLine string) *Match {
 	// signature. Later attacker-controlled text may match another service's
 	// signature, but it cannot replace that record-level authority.
 	var capturedAuthority netip.Addr
-	if !structuralHost.IsValid() {
+	ambiguous := false
+	if !hasSourceField {
 		authorityStart := len(logLine) + 1
 		for _, candidate := range regexCandidates {
-			if candidate.match.Host.IsValid() && candidate.start < authorityStart {
-				capturedAuthority = candidate.match.Host
-				authorityStart = candidate.start
+			host := candidate.match.Host
+			if !host.IsValid() {
+				continue
+			}
+			if candidate.start < authorityStart {
+				capturedAuthority, authorityStart, ambiguous = host, candidate.start, false
+			} else if candidate.start == authorityStart && host != capturedAuthority {
+				// Catalog order cannot settle conflicting captures at the
+				// same offset. Keep the detection without a target.
+				ambiguous = true
 			}
 		}
 	}
@@ -484,7 +492,9 @@ func (e *Engine) Scan(logLine string) *Match {
 		riskAttribution = preferHigherRiskMatch(riskAttribution, candidate)
 	}
 	for _, candidate := range regexCandidates {
-		if capturedAuthority.IsValid() && candidate.match.Host.IsValid() && candidate.match.Host != capturedAuthority {
+		if ambiguous {
+			candidate.match.Host = netip.Addr{}
+		} else if capturedAuthority.IsValid() && candidate.match.Host.IsValid() && candidate.match.Host != capturedAuthority {
 			continue
 		}
 		consider(candidate.match)

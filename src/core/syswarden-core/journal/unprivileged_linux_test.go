@@ -416,6 +416,9 @@ func TestLocalUnprivilegedChild(t *testing.T) {
 	switch attack {
 	case "writer-create", "writer-symlink":
 		err = probeWriterPlacement(t, canary, attack, target)
+		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
+			probeRetainedPublications(t, canary, attack, target)
+		}
 	case "quota-hold", "quota-denied":
 		quotaAdversary(t, target, attack)
 		println("cross-UID attacker completed")

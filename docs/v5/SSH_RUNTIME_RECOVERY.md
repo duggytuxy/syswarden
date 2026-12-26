@@ -195,6 +195,17 @@ durability and refuses expired enrollment or challenges. Even valid freshly
 authenticated restored access leaves `recovery_required=true`; policy consumption
 and terminal recovery acceptance require separate qualification.
 
+For #235, restored access inspection, receipt recording and terminal
+acceptance now begin their clock checks before reading the issuance. Even
+a backward step within the same second invalidates the operation. Preserve
+the original journal and check the clock independently. Reopen with the
+original approvals and inspect the receipt slot before considering any
+continuation. A time correction cannot renew an expired challenge.
+The [restoration clock test](../../src/core/syswarden-cli/pkg/sshpolicy/access_context_linux_amd64_test.go)
+uses a temporary journal and simulated time for the original exchange and
+a separately approved retry. It covers inspection and recording. Native
+clock changes, terminal acceptance and reboot still need verification.
+
 Before recording a receipt, the optional [hybrid exchange review](SSH_HYBRID_REVIEW.md#review-restored-access-before-recording-a-receipt)
 can compare the signed observations with the current restoration enrollment,
 issued challenge and effective daemon configuration for each target context.

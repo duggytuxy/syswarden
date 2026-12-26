@@ -102,7 +102,11 @@ func (v viewer) run(args []string, out *os.File) bool {
 	args = args[1:]
 	schema := "syswarden.triage-grant.v1"
 	pageLimit := int64(512 << 10)
-	if len(args) == 1 && args[0] == "--integrity" {
+	if len(args) == 1 && args[0] == "--block" {
+		schema = "syswarden.block-page-grant.v1"
+		pageLimit = investigation.MaxBlockPageBytes
+		args = nil
+	} else if len(args) == 1 && args[0] == "--integrity" {
 		schema = "syswarden.integrity-page-grant.v1"
 		pageLimit = investigation.MaxIntegrityPageBytes
 		args = nil
@@ -142,6 +146,8 @@ func (v viewer) run(args []string, out *os.File) bool {
 	start := v.now().UTC()
 	var text string
 	switch schema {
+	case "syswarden.block-page-grant.v1":
+		text, err = investigation.BlockPageText(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start)
 	case "syswarden.integrity-page-grant.v1":
 		text, err = investigation.IntegrityPageText(raw, [32]byte(hash), g.Scope, g.Selection, g.Revision, start, false)
 	case "syswarden.triage-grant.v2":

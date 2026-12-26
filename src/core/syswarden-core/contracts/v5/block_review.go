@@ -75,7 +75,7 @@ func (s BlockSelection) Validate() error {
 // exclusive. It limits a current reading, not the lifetime of the block.
 type BlockReview struct {
 	Address, Layer, Reason, Outcome, RecordedAt string    `json:"-"`
-	Current, ObservedAt, ExpiresAt              string    `json:"-"`
+	Current, ObservedAt, ExpiresAt, Gap         string    `json:"-"`
 	EvidenceUntil                               time.Time `json:"-"`
 }
 
@@ -115,6 +115,7 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 		ExpectedScope: selection.Attempt.ExpectedScope, Now: now, MaxAge: selection.MaxAge}
 	if err := CheckCurrentControlSnapshot(c, ctx); err != nil {
 		if errors.Is(err, ErrControlNotCurrent) {
+			result.Gap = c.verificationGap(ctx)
 			return result, nil
 		}
 		return BlockReview{}, ErrBlockReview
@@ -127,6 +128,7 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 	received, _ := time.Parse(time.RFC3339Nano, e.ReceivedAt)
 	if a.ClockQuality != "synchronized" || d.ClockQuality != "synchronized" ||
 		observed.Before(action) || action.Before(decision) || decision.Before(received) {
+		result.Gap = "chronology"
 		return result, nil
 	}
 	until, _ := time.Parse(time.RFC3339Nano, c.ValidUntil)

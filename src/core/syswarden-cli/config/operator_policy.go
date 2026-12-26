@@ -318,6 +318,13 @@ func ReattestOperatorPolicySource(config *Config) error {
 	if config.FirewallPolicyMode != attestation.mode || !operatorPoliciesEqual(config.OperatorPolicy, attestation.policy) {
 		return fmt.Errorf("operator policy snapshot changed after validation")
 	}
+	// A pending edit or migration can leave the original module in place
+	// while the rest of the configuration is in transition. Check both
+	// sides of the read without attempting transaction recovery.
+	configDir := filepath.Dir(attestation.modulesDir)
+	if err := rejectMigrationInProgress(configDir); err != nil {
+		return err
+	}
 	root, err := openConfigDirectory(attestation.modulesDir, false, 0)
 	if err != nil {
 		return fmt.Errorf("open operator policy source directory: %w", err)
@@ -334,7 +341,10 @@ func ReattestOperatorPolicySource(config *Config) error {
 	if !attestation.identity.matches(content, current.info) {
 		return fmt.Errorf("operator policy source identity changed after validation")
 	}
-	return nil
+	if err := rejectOperatorPolicyEnvironment(); err != nil {
+		return err
+	}
+	return rejectMigrationInProgress(configDir)
 }
 
 func canonicalOperatorPolicySource(value string, family OperatorPolicyFamily) (netip.Prefix, error) {

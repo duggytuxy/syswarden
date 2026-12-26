@@ -33,6 +33,7 @@ type ActivationAssessment struct {
 }
 
 type sshActivationAssessment struct {
+	live        sshLiveAccessConfigs
 	owned       *sshOwnedPublication
 	intent      sshFileImage
 	target      string
@@ -188,7 +189,8 @@ func withSSHActivationAccessAssessment(ctx context.Context, journal *sshJournal,
 	if err := verifySSHRollbackCandidates(ctx, a.owned.plan, run, guard); err != nil {
 		return ActivationAssessment{}, err
 	}
-	if err := verifySSHCurrentPublication(ctx, a.owned.plan, run, guard); err != nil {
+	a.live = make(sshLiveAccessConfigs)
+	if err := verifySSHCurrentPublication(ctx, a.owned.plan, a.live.capture(run), guard); err != nil {
 		return ActivationAssessment{}, err
 	}
 	inventory, err := collectInventory(journal.root, journal.uid)
@@ -244,7 +246,7 @@ func withSSHActivationAccessAssessment(ctx context.Context, journal *sshJournal,
 				if err != nil || !reflect.DeepEqual(current, endpoints) {
 					return errors.Join(ErrInventoryChanged, err)
 				}
-				return guard()
+				return a.live.recheck(ctx, a.owned.plan.intent.Contexts, run, guard)
 			}
 		}
 		if err := action(ctx, a, summary, actionGuard); err != nil {

@@ -276,6 +276,24 @@ enrollment independently before another read. Never substitute weaker
 location checks or derive new pins from the disputed tree. A successful
 read cannot restore a writer or attest to current monitored file contents.
 
+### Restart monitoring after an approved replacement
+
+Use [`LocationPolicy.RestartMonitor`](../../src/core/syswarden-core/integrity/restart_linux_amd64.go)
+only with explicit review, rotation and monitoring grants. Resolve the
+current baseline head separately. Supply both original approvals and
+comparisons, the full retained interval and a fresh writer name and limits
+in `MonitorRestart`. Its last two journal entries must match the reviewed
+pair exactly. Keep the parent, enrollment and inputs under exclusive
+custody across both the replay and [rotation](JOURNAL_CUSTODY.md#rotate-after-restart).
+
+A disputed location, changed approval or substituted policy withholds
+both handles. A late refusal can leave an empty successor. Preserve it,
+the original approvals and the prior publications for independent review.
+Do not fall back to descriptor-only monitoring. On success, immediately
+[reconcile the selection](INTEGRITY_RECONCILIATION.md#compare-after-a-replacement-restart).
+This path requires two adjacent approval publications. A later scan-only
+publication requires separate recovery of its history.
+
 ## Reproduce the component tests
 
 Run from the repository root on Linux AMD64 with the pinned Go toolchain.

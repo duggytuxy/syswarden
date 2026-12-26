@@ -254,3 +254,75 @@ func TestFirstInstallRefusesLateServiceRestore(t *testing.T) {
 		})
 	}
 }
+
+// No native tool or child process runs. Use a sealed fixture and change
+// only metadata returned by the host observer around simulated commands.
+func TestFirstInstallBindsTestedNativeManager(t *testing.T) {
+	for family, tool := range map[string]string{"deb": "/usr/bin/dpkg", "rpm": "/usr/bin/rpm"} {
+		for _, when := range []string{"test", "handoff", "lock", "metadata", "unchanged"} {
+			t.Run(family+"/"+when, func(t *testing.T) {
+				dir, _, a, uid := stagedInput(t)
+				archive, err := snapshot(dir, a, uid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = archive.Close() }()
+				current := unix.Stat_t{Mode: unix.S_IFREG | 0755, Size: 4096, Ino: 7, Nlink: 1}
+				probe := hostProbe{lstat: func(path string, st *unix.Stat_t) error {
+					if path == tool {
+						*st = current
+						return nil
+					}
+					st.Mode = unix.S_IFDIR | 0755
+					return nil
+				}}
+				tests, applied := 0, 0
+				probe.run = func(cmd *exec.Cmd) error {
+					tests++
+					if cmd.Path != tool || (!slices.Contains(cmd.Args, "--no-act") && !slices.Contains(cmd.Args, "--test")) {
+						t.Fatal("unexpected package command")
+					}
+					if when == "test" {
+						current.Ino++
+					}
+					return nil
+				}
+				manager := nativeManager{probe: probe, dispatch: func(_ context.Context, _ review, _ *os.File, confirm func() error) error {
+					if err := confirmNativeLock(confirm, func() bool {
+						switch when {
+						case "lock":
+							current.Ino++
+						case "metadata":
+							current.Ctim.Nsec++
+						case "unchanged":
+							current.Atim.Nsec++
+						}
+						return true
+					}); err != nil {
+						return err
+					}
+					applied++
+					return nil
+				}}
+				plan := review{Family: family}
+				apply := func() error { return manager.run(t.Context(), plan, archive, false, func() error { return nil }) }
+				if err := apply(); !errors.Is(err, errGuard) {
+					t.Fatal("missing native test authorized dispatch")
+				}
+				err = manager.run(t.Context(), plan, archive, true, nil)
+				if tests != 1 || (err != nil) != (when == "test") {
+					t.Fatal("incorrect native test result", err)
+				}
+				if when == "handoff" {
+					current.Ino++
+				}
+				if err := apply(); (err == nil) != (when == "unchanged") || (applied == 1) != (when == "unchanged") {
+					t.Fatal("manager continuity result differs", err, applied)
+				}
+				if err := apply(); !errors.Is(err, errGuard) || applied > 1 {
+					t.Fatal("consumed native check was replayed")
+				}
+			})
+		}
+	}
+}

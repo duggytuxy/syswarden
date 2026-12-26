@@ -163,3 +163,19 @@ replacement, failed attachment, expired lease or invalidation discards
 the detail. Invalidate the view immediately on logout or connection loss.
 The component has no live transport. A host registry entry alone cannot
 supply this attachment.
+
+## Read a private block page with the triage command
+
+The development command accepts `syswarden-triage --trusted-fd=3 --block`
+from a trusted launcher. The launcher passes the paired page on standard
+input and a canonical `syswarden.block-page-grant.v1` document on descriptor
+3. Both descriptors must be separate, private, read-only regular files
+positioned at the start. The grant binds the viewer scope, frame revision,
+SHA256 of the entire page and, in `Selection`, SHA256 of the exact detail.
+The launcher must resolve and authenticate both digests independently
+of the supplied page. Never derive authority from the input file.
+
+The command renders one 80 by 24 view and rechecks the deadline and
+descriptors immediately before delivery. A mismatch suppresses output.
+Never send the result to shared logs. Delivered text cannot be recalled.
+The command neither connects to a live collector nor changes a rule.

@@ -47,6 +47,11 @@ func (f retainedFixture) refuse(t *testing.T, want error) {
 // the private custody store after both synchronized commitments.
 func retainedReplacement(t *testing.T) retainedFixture {
 	t.Helper()
+	return retainedReplacementUntil(t, 2, 0)
+}
+
+func retainedReplacementUntil(t *testing.T, lastSequence uint64, delay time.Duration) retainedFixture {
+	t.Helper()
 	files, parent, chain, scope := enrollChain(t, "group", "settings", "approved")
 	p := inspectPolicy(t, files, chain, scope)
 	_, directory := auditDirectory(t)
@@ -57,7 +62,7 @@ func retainedReplacement(t *testing.T) retainedFixture {
 	enrollment := journal.CustodyEnrollment{
 		Initial: start, Authority: contracts.JournalCheckpointAuthority{
 			Identity: start.Cursor.Identity, JournalID: start.Cursor.JournalID, KeyID: "journal.fixture",
-			PublicKey: key.Public().(ed25519.PublicKey), FirstSequence: 1, LastSequence: 2,
+			PublicKey: key.Public().(ed25519.PublicKey), FirstSequence: 1, LastSequence: lastSequence,
 		},
 	}
 	store, err := journal.CreateAnchorStore(anchors, start)
@@ -94,7 +99,7 @@ func retainedReplacement(t *testing.T) retainedFixture {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = log.Close() })
-		record, inputs, end := retainedScans(t, files, parent, p, log, start.Cursor, authorityFor(scope, now), before, &now)
+		record, inputs, end := retainedScans(t, files, parent, p, log, start.Cursor, authorityFor(scope, now), before, &now, delay)
 		m := &monitorFixture{approvalFixture: &approvalFixture{log: log, now: now}, record: record}
 		pub := publishAuditWithTrust(t, m, contracts.JournalCheckpointContext{Anchor: start, Authority: enrollment.Authority}, end, inputs, key)
 		if err = log.Close(); err != nil {
@@ -113,7 +118,7 @@ func retainedReplacement(t *testing.T) retainedFixture {
 	return retainedFixture{files, parent, directory, p, journal.CustodiedWindow{Custody: open(), AnchorDirectory: anchors}, retained[0], retained[1]}
 }
 
-func retainedScans(t *testing.T, files *os.Root, parent *os.File, p LocationPolicy, log *journal.Segment, start contracts.JournalCursor, auth Authority, before Head, now *time.Time) (BaselineRecord, []AuditComparison, contracts.JournalCursor) {
+func retainedScans(t *testing.T, files *os.Root, parent *os.File, p LocationPolicy, log *journal.Segment, start contracts.JournalCursor, auth Authority, before Head, now *time.Time, delay time.Duration) (BaselineRecord, []AuditComparison, contracts.JournalCursor) {
 	t.Helper()
 	operator := fixtureKey()
 	if before.Generation > 0 {
@@ -150,6 +155,9 @@ func retainedScans(t *testing.T, files *os.Root, parent *os.File, p LocationPoli
 	}
 	defer func() { _ = monitor.Close() }()
 	monitor.state.now = func() time.Time { return *now }
+	if before.Generation > 0 {
+		*now = now.Add(delay)
+	}
 	f := &monitorFixture{approvalFixture: &approvalFixture{now: *now}, record: record, m: monitor}
 	first := f.scan(t, nil)
 	inputs := []AuditComparison{{Sequence: first.Cursor.NextSequence - 1, Files: first.PrivateFiles()}}
