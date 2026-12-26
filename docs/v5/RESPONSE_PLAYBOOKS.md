@@ -116,6 +116,24 @@ reconcile it separately. The [inspection tests](../../src/core/syswarden-core/re
 reject early observations, changed safeguards and quarantine. This check
 neither arms a timer nor runs a compensation.
 
+## Inspect a network rollback failure
+
+For an acknowledged rollback intent, an independent verifier may report
+a failed rollback while the original block or isolation remains in place.
+Use [`Receipt.PrepareRollbackFailure`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go)
+only for that observation. Require the exact rollback procedure, owned
+effect, unaffected policy and preserved access. Protect the private
+bytes and digest before calling `Record`. Preserve any other failure
+through ordinary recording and investigate it separately.
+
+For a [fresh comparison](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback),
+resolve the signed plan again at each lookup. Check the incident, epoch,
+target, owner, SSH, console, HA, exclusions, timer and unrelated policy
+against independently measured inputs. Supplying the expected plan alone
+cannot establish any of these facts. A different target with a newly
+computed digest still fails the [comparison](../../src/core/syswarden-core/response/unresolved_linux_amd64_test.go).
+Quarantine requires its own separate restore process.
+
 ## Check a quarantine restore destination
 
 Before a [separate restore review](RESPONSE_INVESTIGATION.md#review-a-separate-restore-approval),

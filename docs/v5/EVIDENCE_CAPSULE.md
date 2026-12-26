@@ -98,7 +98,9 @@ the attempt history, including failures.
 - `expired` requires a nonzero effect deadline reached by signing time.
   Expiry alone supplies no observation.
 - `partial` and `failed` preserve uncertain effects. An attempted rollback
-  without a confirmed result stays incomplete.
+  without a confirmed result requires the missing marker. The
+  [signer and verifier](../../src/core/syswarden-core/capsule/capsule_test.go)
+  reject a redaction marker that would imply a recorded confirmation.
 - `rolled_back` requires a redacted result or a present pair matching
   the original precondition. Only plans with a separate effect deadline
   support rollback in this profile.
@@ -265,6 +267,23 @@ withholds that measurement. The [verification tests](../../src/core/syswarden-co
 reject a substituted measurement even with its revised file digest.
 Neither `VerifyReceivedOutcome` nor `ExportOutcome` accepts this expiry
 history as a confirmed outcome.
+
+## Verify an unresolved rollback
+
+For the [local restart comparison](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback),
+use the same [private file and pin requirements](#compare-a-complete-inspection-history).
+Supply the original application, verification and rollback intent
+inspections in order. Include a recorded expiry before rollback intent
+and a recorded failure after it. This requires three to five files.
+The redacted capsule must match the protected head, the redacted primary
+observation and the **missing** rollback result.
+
+The [comparison](../../src/core/syswarden-core/response/unresolved_linux_amd64_test.go)
+checks each private file against the history. It refuses a substituted
+failure inspection even with a revised file digest. A fresh measurement
+remains separate from the signed history. Preserve it privately and
+leave export withheld. Installed disclosure testing and operational key
+custody remain open.
 
 ## Authorize a redacted outcome export
 

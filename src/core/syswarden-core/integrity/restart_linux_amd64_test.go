@@ -23,7 +23,11 @@ func (f retainedFixture) restartPlan() MonitorRestart {
 
 func (f retainedFixture) restartMonitor(t *testing.T) *monitorFixture {
 	t.Helper()
-	plan := f.restartPlan()
+	return f.restartWithPlan(t, f.restartPlan())
+}
+
+func (f retainedFixture) restartWithPlan(t *testing.T, plan MonitorRestart) *monitorFixture {
+	t.Helper()
 	m, writer, err := f.policy.RestartMonitor(t.Context(), f.parent, f.directory, f.custody, plan)
 	if err != nil {
 		t.Fatal(err)

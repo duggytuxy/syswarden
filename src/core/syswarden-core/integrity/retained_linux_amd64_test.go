@@ -24,6 +24,7 @@ type retainedFixture struct {
 	policy            LocationPolicy
 	custody           journal.CustodiedWindow
 	first, last       RetainedAudit
+	open              func() *journal.LocalCustody
 }
 
 func (f retainedFixture) review(t *testing.T) ReplacementAudit {
@@ -115,7 +116,7 @@ func retainedReplacementUntil(t *testing.T, lastSequence uint64, delay time.Dura
 	if err = b.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return retainedFixture{files, parent, directory, p, journal.CustodiedWindow{Custody: open(), AnchorDirectory: anchors}, retained[0], retained[1]}
+	return retainedFixture{files, parent, directory, p, journal.CustodiedWindow{Custody: open(), AnchorDirectory: anchors}, retained[0], retained[1], open}
 }
 
 func retainedScans(t *testing.T, files *os.Root, parent *os.File, p LocationPolicy, log *journal.Segment, start contracts.JournalCursor, auth Authority, before Head, now *time.Time, delay time.Duration) (BaselineRecord, []AuditComparison, contracts.JournalCursor) {

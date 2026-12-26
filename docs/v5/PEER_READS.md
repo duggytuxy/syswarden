@@ -223,3 +223,21 @@ Do not retry against a different node. Reauthorize at delivery and pass
 the independent [launcher grant](TERMINAL_ENFORCEMENT.md) separately.
 The development reader supplies neither an enrollment service nor a
 production replay store.
+
+## Prepare a terminal read without named files
+
+On Linux AMD64, `Reader.OpenBlockFiles` returns the page and grant as
+separate read-only descriptors. It creates anonymous, non-executable
+memory files, seals the contents and size, then compares the immutable
+bytes with the authorized projection. Both descriptors start at offset
+zero and close on exec unless the launcher explicitly passes them.
+
+The final authorization runs after staging. A changed head, lost
+permission, cancellation or expired review releases neither descriptor.
+The caller closes both on completion or launch failure. Reauthorize a
+delayed launch. Never retry by silently switching to named files.
+The [terminal command](TERMINAL_ENFORCEMENT.md) checks both inputs again.
+
+This path requires working procfs and kernel support for non-executable
+sealed memory files. It avoids named input files. Swap, privileged
+inspection and output capture remain host policy concerns.

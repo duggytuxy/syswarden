@@ -104,7 +104,7 @@ func (e Evidence) Validate() error {
 	if e.BeforeSHA256 == e.AfterSHA256 || !o.valid() || o.Status == NotApplicable || !r.valid() ||
 		(r.Status != NotApplicable && (e.EffectExpiresAt == 0 ||
 			(e.State != "partial" && e.State != "failed" && e.State != "rolled_back"))) ||
-		(r.Status == Present && e.State != "rolled_back") {
+		((r.Status == Present || r.Status == Redacted) && e.State != "rolled_back") {
 		return ErrEvidence
 	}
 	switch e.State {

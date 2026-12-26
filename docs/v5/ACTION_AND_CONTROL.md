@@ -255,3 +255,17 @@ selection. Keep both documents private and never join them by address.
 The launcher must independently authorize the page and the detail for
 this viewer. A summary permission cannot disclose a source address.
 Withdraw the whole pair on any disagreement or loss of authority.
+
+## Bind a private block review to one terminal launch
+
+Use `ProjectBlockDelivery` only after authenticating the viewer and selecting
+the four records independently. The projection checks the one-node
+investigation against the disclosure. Its exclusive deadline is the
+earliest of the observation, disclosure, row and investigation limits.
+The returned grant binds the complete page and the embedded detail
+separately. A change to the authorized interval can change both digests.
+
+The page and grant are private inputs. The pair does not marshal into a
+public report. Never create a grant from a page submitted by a viewer.
+The [recorded reader](PEER_READS.md) stages both inputs before rechecking
+the selected peer. An authenticated launcher still controls delivery.

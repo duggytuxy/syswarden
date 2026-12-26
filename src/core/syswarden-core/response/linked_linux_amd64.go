@@ -34,19 +34,9 @@ func (pin IncidentPins) match(q Request, basis incident.ResponseBasis) (incident
 		!acceptedKey(journalKey) || bytes.Equal(journalKey, q.Trust.PublicKey) || bytes.Equal(journalKey, q.Grant.PublicKey) {
 		return incident.AlertExplanation{}, ErrApproval
 	}
-	review, digest, err := basis.Replay()
+	review, digest, err := basis.ReplayAtIssue(p.IssuedAt)
 	if err != nil || digest != pin.IncidentSHA256 || review.IncidentID != p.IncidentID {
 		return incident.AlertExplanation{}, ErrApproval
-	}
-	// Do not infer order from an upstream sensor's observation clock. Refuse
-	// declared future receipts, evaluations or checkpoints. These timestamps
-	// do not independently establish a trusted publication time.
-	issued := time.Unix(p.IssuedAt, 0)
-	for _, stamp := range []string{review.Observation.ReceivedAt, review.EvaluatedAt, review.CheckpointAt} {
-		at, err := time.Parse(time.RFC3339Nano, stamp)
-		if err != nil || at.After(issued) {
-			return incident.AlertExplanation{}, ErrApproval
-		}
 	}
 	return review, nil
 }

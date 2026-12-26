@@ -106,13 +106,10 @@ func anchorFrame(a contracts.JournalCheckpointAnchor, previous [sha256.Size]byte
 }
 
 type anchorState struct {
-	// Keep the two preceding anchors for a read of the latest adjacent
-	// publications. These are derived during scanning, never serialized.
-	previous, beforePrevious contracts.JournalCheckpointAnchor
-	head                     contracts.JournalCheckpointAnchor
-	hash                     [sha256.Size]byte
-	count                    int
-	bytes                    int
+	head  contracts.JournalCheckpointAnchor
+	hash  [sha256.Size]byte
+	count int
+	bytes int
 }
 
 func anchorTransition(before, after contracts.JournalCheckpointAnchor) bool {
@@ -158,7 +155,6 @@ func scanAnchorHistory(data []byte, initial contracts.JournalCheckpointAnchor, h
 		if !bytes.Equal(data[end:end+sha256.Size], digest[:]) {
 			return anchorState{}, ErrAnchorFormat
 		}
-		state.beforePrevious, state.previous = state.previous, state.head
 		state.head, state.hash = a, digest
 		state.count++
 		offset = end + sha256.Size

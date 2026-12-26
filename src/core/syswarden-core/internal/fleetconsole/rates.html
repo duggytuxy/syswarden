@@ -337,6 +337,7 @@ tr:hover { background: var(--tint) }
 {{else if .Block}}
 <div class="context"><h1 id="overview-title">Block details</h1><p class="scope">Read only</p></div>
 <small>Evidence assessed at <time>{{.ReadAt}}</time>. Review ends by <time>{{.BlockUntil}}</time>.</small>
+<p class="hint">{{.BlockNext}}</p>
 {{with .Block}}
 <section class="block-state records" aria-labelledby="block-title">
 <div class="context"><h2 id="block-title">Source address</h2><strong>{{.Address}}</strong></div>
@@ -361,7 +362,7 @@ tr:hover { background: var(--tint) }
 <dl class="block-facts">
 <div><dt>Observed at</dt><dd><time>{{.ObservedAt}}</time></dd></div>
 <div><dt>Block expiry</dt><dd>{{if .ExpiresAt}}<time>{{.ExpiresAt}}</time>{{else if eq .Current "absent"}}Not applicable{{else}}No expiry{{end}}</dd></div>
-<div><dt>Recheck before</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
+<div><dt>Evidence valid until</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
 </dl>
 {{else}}
 <p class="hint">{{if eq .Gap "stale"}}The observation is too old. Request a fresh check for this owner.

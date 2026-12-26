@@ -1,7 +1,6 @@
 package integrity
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"slices"
 	"time"
@@ -63,25 +62,27 @@ func VerifyReplacementAudit(previous, replacement AuditPublication) (Replacement
 
 // A rotation may change keys within a role. Do not let a key cross roles
 // at the publication boundary, including a witness for an earlier change.
-func separateAuditKeys(previous, replacement AuditPublication) bool {
-	publications := [2]*AuditPublication{&previous, &replacement}
-	for _, p := range publications {
-		if len(p.Comparisons) > MaxAuditScans || len(p.Approval.Authority.PublicKey) != ed25519.PublicKeySize ||
-			len(p.Trust.Source.Authority.PublicKey) != ed25519.PublicKeySize {
+func separateAuditKeys(publications ...AuditPublication) bool {
+	roles := make(map[string]string)
+	allow := func(key ed25519.PublicKey, role string) bool {
+		if len(key) != ed25519.PublicKeySize {
 			return false
 		}
+		if previous, ok := roles[string(key)]; ok {
+			return previous == role
+		}
+		roles[string(key)] = role
+		return true
 	}
-	for _, p := range publications {
-		operator, signer := p.Approval.Authority.PublicKey, p.Trust.Source.Authority.PublicKey
-		for _, other := range publications {
-			if bytes.Equal(operator, other.Trust.Source.Authority.PublicKey) {
+	for i := range publications {
+		p := &publications[i]
+		if len(p.Comparisons) > MaxAuditScans || !allow(p.Approval.Authority.PublicKey, "operator") ||
+			!allow(p.Trust.Source.Authority.PublicKey, "journal") {
+			return false
+		}
+		for _, input := range p.Comparisons {
+			if proof := input.Package; proof != nil && !allow(proof.Authority.PublicKey, "package") {
 				return false
-			}
-			for _, input := range other.Comparisons {
-				if proof := input.Package; proof != nil &&
-					(bytes.Equal(operator, proof.Authority.PublicKey) || bytes.Equal(signer, proof.Authority.PublicKey)) {
-					return false
-				}
 			}
 		}
 	}
@@ -89,32 +90,40 @@ func separateAuditKeys(previous, replacement AuditPublication) bool {
 }
 
 func (p AuditPublication) verify(floor time.Time) (GenerationReport, time.Time, error) {
-	record, trust, window := p.Approval, p.Trust, p.Window
+	record, trust := p.Approval, p.Trust
 	statement, err := VerifyBaseline(record.Document, record.Signature, record.Authority, record.Before, record.Expected)
 	if err != nil {
 		return GenerationReport{}, time.Time{}, err
 	}
 	issued, _, _ := statement.times()
-	if issued.Before(floor) || trust.MaxBytes > contracts.MaxJournalScanBytes || trust.MaxFrames > contracts.MaxJournalScanFrames {
+	if issued.Before(floor) {
 		return GenerationReport{}, time.Time{}, ErrAudit
 	}
-	scan, next, err := contracts.ReadAuthenticatedJournalSegment(window.Data, window.Checkpoint, window.Signature, trust.Source,
-		min(trust.MaxBytes, maxAuditFrames*(32<<10)), min(trust.MaxFrames, maxAuditFrames))
-	if err != nil || next != trust.ExpectedNext {
-		return GenerationReport{}, time.Time{}, ErrAudit
-	}
-	entries, err := decodeAuditGroup(trust.Source.Anchor.Cursor, scan)
+	entries, err := p.entries()
 	if err != nil {
 		return GenerationReport{}, time.Time{}, err
 	}
 	var review auditWindow
-	reports, err := review.replay(record, statement, entries, next.Cursor, p.Comparisons)
+	reports, err := review.replay(record, statement, entries, trust.ExpectedNext.Cursor, p.Comparisons)
 	if err != nil {
 		return GenerationReport{}, time.Time{}, err
 	}
 	return GenerationReport{
 		Generation: record.Expected.Generation, Scans: reports, Drifts: review.drifts, Attributed: review.attributed,
 	}, review.last.notBefore, nil
+}
+
+func (p AuditPublication) entries() ([]auditEntry, error) {
+	trust, window := p.Trust, p.Window
+	if trust.MaxBytes > contracts.MaxJournalScanBytes || trust.MaxFrames > contracts.MaxJournalScanFrames {
+		return nil, ErrAudit
+	}
+	scan, next, err := contracts.ReadAuthenticatedJournalSegment(window.Data, window.Checkpoint, window.Signature, trust.Source,
+		min(trust.MaxBytes, maxAuditFrames*(32<<10)), min(trust.MaxFrames, maxAuditFrames))
+	if err != nil || next != trust.ExpectedNext {
+		return nil, ErrAudit
+	}
+	return decodeAuditGroup(trust.Source.Anchor.Cursor, scan)
 }
 
 // Reports returns owned copies in generation order. A failed review has

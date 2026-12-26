@@ -425,13 +425,127 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                 self.compare(**options)
             self.assertEqual(len(self.reads), 24)
 
-    def documented_args(self, earlier=None, recovery=None):
+    def captures_fixture(self, family="rpm", installation="syswarden-base", row=None):
+        _, plan, options = self.recovery_fixture(family, installation, row)
+        paths = []
+        for stage, source, role in (("baseline", self.snapshot_before, "baseline"),
+                                    ("patch", self.directory, "patch"),
+                                    ("restored", self.snapshot_before, "baseline")):
+            copy = self.origin.parent / f"{family} {installation} {stage}"
+            copy.mkdir(mode=0o700)
+            tree = source / "payloads" / plan[role]["filename"] / "opt/syswarden"
+            for name in builds.NAMES:
+                shutil.copyfile(tree / "bin" / name, copy / name)
+            shutil.copyfile(tree / "signatures.json", copy / "signatures.json")
+            paths.append(copy)
+        return options | dict(patch_captures=paths)
+
+    def test_patch_captures_require_original_bytes_after_return(self):
+        options = self.captures_fixture()
+        before, applied, restored = options["patch_captures"]
+        with patch.object(origin, "_candidate") as review:
+            for change in (dict(recovery_copy=None), dict(patch_captures=[before, applied]),
+                           dict(patch_captures=[before, applied, before])):
+                with self.subTest(field=next(iter(change))), self.assertRaises(ValueError):
+                    self.compare(**(options | change))
+            review.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "patch capture differs"):
+            self.compare(**(options | dict(patch_captures=[applied, before, restored])))
+        # A partial return left one of the patched executables in place.
+        shutil.copyfile(applied / "syswarden-core", restored / "syswarden-core")
+        with self.assertRaisesRegex(ValueError, "patch capture differs"):
+            self.compare(**options)
+
+    def test_capture_report_keeps_observations_separate_from_acceptance(self):
+        options = self.captures_fixture()
+        result = self.compare(**options)
+        self.assertEqual(result["schema"], "syswarden-origin-patch-captures-preview/v1")
+        self.assertEqual(result["selected_url"], origin.BASE + self.release + "/" + self.selected)
+        stages = result["patch_captures"]
+        self.assertEqual([(r["stage"], r["release"], r["commit"]) for r in stages],
+                         [("baseline", self.previous, self.prior.commit), ("patch", self.release, self.commit),
+                          ("restored", self.previous, self.prior.commit)])
+        for stage, path in zip(stages, options["patch_captures"], strict=True):
+            self.assertEqual(stage["files_compared"], 4)
+            self.assertEqual(stage["bytes_compared"], sum(p.stat().st_size for p in path.iterdir()))
+        for key in ("capture_origin_verified", "rollback_authorized", "rollback_compatibility_verified",
+                    "configuration_recovery_verified", "data_recovery_verified", "native_installation_acceptance",
+                    "native_signatures_rechecked", "release_acceptance", "publishing", "provenance_verified"):
+            self.assertIs(result[key], False)
+
+    def test_capture_replacement_after_comparison_invalidates_the_result(self):
+        options = self.captures_fixture()
+        early = options["patch_captures"][0] / "syswarden-cli"
+        compare = origin._check_captures
+
+        def intervene(*args):
+            result = compare(*args)
+            other = early.with_suffix(".copy")
+            shutil.copy2(early, other)
+            other.replace(early)
+            return result
+
+        with patch.object(origin, "_check_captures", side_effect=intervene) as checked, self.assertRaises(ValueError):
+            self.compare(**options)
+        checked.assert_called_once()
+        self.assertEqual(len(self.reads), 24)
+
+    def test_capture_profile_must_match_reviewed_pie_or_static_rebuild(self):
+        _, row = self.earlier_exports()
+        for family, wrong in (("rpm", "apk"), ("apk", "pie")):
+            options = self.captures_fixture(family, row=row)
+            applied = options["patch_captures"][1]
+            binary = "syswarden-tui"
+            (applied / binary).write_bytes(self.executable_bytes(binary, wrong))
+            with self.subTest(family=family), self.assertRaisesRegex(ValueError, "patch capture differs"):
+                self.compare(**options)
+
+    def test_captures_bind_all_six_selections_to_packaged_binaries_and_catalog(self):
+        _, row = self.earlier_exports()
+        for item in origin.delivery.identity.identity_coordinates(self.previous):
+            with self.subTest(name=item.filename):
+                options = self.captures_fixture(item.family, item.package_name, row)
+                report = self.compare(**options)
+                self.assertEqual(report["installed_archive"]["filename"], item.filename)
+                for stage in report["patch_captures"]:
+                    self.assertEqual(stage["profile"], "static-apk" if item.family == "apk" else "pie")
+                    self.assertEqual(stage["go_version"], "1.26.12")
+                if item.package_name == "syswarden-base":
+                    catalog = options["patch_captures"][2] / "signatures.json"
+                    catalog.write_bytes(catalog.read_bytes().replace(b"true", b"null"))
+                    with self.assertRaisesRegex(ValueError, "patch capture differs"):
+                        self.compare(**options)
+
+    def test_capture_reader_rejects_links_extra_files_and_shared_directories(self):
+        options = self.captures_fixture()
+        before, _, restored = options["patch_captures"]
+        target = restored / "signatures.json"
+        with patch.object(origin, "_candidate") as review:
+            restored.chmod(0o750)
+            with self.assertRaises(ValueError):
+                self.compare(**options)
+            restored.chmod(0o700)
+            target.unlink()
+            for link in (target.symlink_to, target.hardlink_to):
+                link(before / "signatures.json")
+                with self.assertRaises(ValueError):
+                    self.compare(**options)
+                target.unlink()
+            shutil.copyfile(before / "signatures.json", target)
+            (restored / "extra").write_bytes(b"unexpected")
+            with self.assertRaises(ValueError):
+                self.compare(**options)
+            review.assert_not_called()
+
+    def documented_args(self, earlier=None, recovery=None, captures=None):
         guide = builds.fixtures.REPO / "docs/v5/PACKAGE_ARCHIVE_RESTORE.md"
         heading = "## Check a staged maintenance patch against paired builds\n"
         if earlier is not None:
             heading = "## Compare archived builds for every retained version\n"
         if recovery is not None:
             heading = "## Compare a separate recovery copy before a maintenance patch\n"
+        if captures is not None:
+            heading = "## Check the files captured during a patch and return\n"
         block = guide.read_text(encoding="utf-8").split(heading, 1)[1]
         command = block.split("```bash\n", 1)[1].split("\n```", 1)[0].replace("\\\n", " ")
         words = shlex.split(command)
@@ -451,6 +565,8 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             values["PRIOR_BASE"] = earlier[1]
         if recovery is not None:
             values["RECOVERY_COPY"], values["PAIR_SHA256"] = recovery
+        if captures is not None:
+            values["BASELINE_CAPTURE"], values["PATCH_CAPTURE"], values["RESTORED_CAPTURE"] = captures
         for profile in ("pie", "apk"):
             for index, suffix in enumerate(("EXPORT", "SHA256", "REBUILD", "REBUILD_SHA256")):
                 name = profile.upper() + "_" + suffix
@@ -520,6 +636,20 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         self.assertEqual(len(report["recovery_objects"]), 5)
         self.run_documented(args + ["--recovery-copy", *recovery], private, 2)
         (root / "assets" / self.installed).unlink()
+        self.run_documented(args, private, 1)
+
+    def test_documented_capture_command_stops_on_missing_inputs_without_private_output(self):
+        options = self.captures_fixture()
+        row, = options["retained_builds"]
+        recovery, captures = options["recovery_copy"], options["patch_captures"]
+        args = self.documented_args(row, recovery, captures)
+        private = (str(self.root), *recovery, *row[2:], *self.builds["pie_builds"], *self.builds["apk_builds"])
+        report = self.run_documented(args, private, 0)
+        self.assertEqual(report["schema"], "syswarden-origin-patch-captures-preview/v1")
+        self.assertEqual([r["stage"] for r in report["patch_captures"]], ["baseline", "patch", "restored"])
+        self.run_documented(args + ["--patch-captures", *map(str, captures)], private, 2)
+        self.run_documented(args[:-1], private, 2)
+        (captures[2] / "signatures.json").unlink()
         self.run_documented(args, private, 1)
 
 

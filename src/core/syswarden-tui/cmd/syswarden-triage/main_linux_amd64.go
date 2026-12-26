@@ -34,16 +34,29 @@ func main() {
 	}
 }
 
+func fullySealed(seals int) bool {
+	const required = unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL | unix.F_SEAL_EXEC
+	return seals&required == required
+}
+
 // Inputs must be distinct stable private files beginning at offset zero.
 // A caller-provided digest on the same input as the page is not authority.
-func inspect(f *os.File, limit int64) (syscall.Stat_t, bool) {
+func inspect(f *os.File, limit int64, sealed bool) (syscall.Stat_t, bool) {
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit {
 		return syscall.Stat_t{}, false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Nlink != 1 || (st.Uid != 0 && int64(st.Uid) != int64(os.Geteuid())) ||
+	if !ok || (st.Uid != 0 && int64(st.Uid) != int64(os.Geteuid())) ||
 		(st.Mode != unix.S_IFREG|0400 && st.Mode != unix.S_IFREG|0600) {
+		return syscall.Stat_t{}, false
+	}
+	if sealed {
+		seals, err := unix.FcntlInt(f.Fd(), unix.F_GET_SEALS, 0)
+		if err != nil || st.Nlink != 0 || st.Mode != unix.S_IFREG|0400 || !fullySealed(seals) {
+			return syscall.Stat_t{}, false
+		}
+	} else if st.Nlink != 1 {
 		return syscall.Stat_t{}, false
 	}
 	flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
@@ -77,8 +90,11 @@ func destination(out *os.File) (syscall.Stat_t, bool) {
 		return syscall.Stat_t{}, false
 	}
 	if !info.Mode().IsRegular() {
+		// Keep stable device and inode identity across the render. Pipe
+		// traffic and terminal output may independently change timestamps.
+		identity := syscall.Stat_t{Dev: st.Dev, Ino: st.Ino, Rdev: st.Rdev, Mode: st.Mode, Uid: st.Uid, Gid: st.Gid}
 		if info.Mode()&os.ModeNamedPipe != 0 {
-			return syscall.Stat_t{}, true
+			return identity, true
 		}
 		if info.Mode()&os.ModeCharDevice != 0 {
 			fd := out.Fd()
@@ -86,7 +102,7 @@ func destination(out *os.File) (syscall.Stat_t, bool) {
 				return syscall.Stat_t{}, false
 			}
 			_, err := unix.IoctlGetTermios(int(fd), unix.TCGETS)
-			return syscall.Stat_t{}, err == nil
+			return identity, err == nil
 		}
 		return syscall.Stat_t{}, false
 	}
@@ -102,7 +118,10 @@ func (v viewer) run(args []string, out *os.File) bool {
 	args = args[1:]
 	schema := "syswarden.triage-grant.v1"
 	pageLimit := int64(512 << 10)
-	if len(args) == 1 && args[0] == "--block" {
+	// This transport requires two anonymous, read-only, fully sealed files.
+	// Never fall back to ordinary files if either descriptor lacks a seal.
+	sealed := len(args) == 1 && args[0] == "--sealed-block"
+	if sealed || len(args) == 1 && args[0] == "--block" {
 		schema = "syswarden.block-page-grant.v1"
 		pageLimit = investigation.MaxBlockPageBytes
 		args = nil
@@ -118,11 +137,11 @@ func (v viewer) run(args []string, out *os.File) bool {
 	if err != nil {
 		return false
 	}
-	page, ok := inspect(v.page, pageLimit)
+	page, ok := inspect(v.page, pageLimit, sealed)
 	if !ok {
 		return false
 	}
-	trust, ok := inspect(v.trust, 1024)
+	trust, ok := inspect(v.trust, 1024, sealed)
 	if !ok || page.Dev == trust.Dev && page.Ino == trust.Ino {
 		return false
 	}
@@ -169,10 +188,10 @@ func (v viewer) run(args []string, out *os.File) bool {
 		return false
 	}
 	// Recheck all three descriptors after the final clock observation.
-	if final, ok := inspect(v.page, pageLimit); !ok || final != page {
+	if final, ok := inspect(v.page, pageLimit, sealed); !ok || final != page {
 		return false
 	}
-	if final, ok := inspect(v.trust, 1024); !ok || final != trust {
+	if final, ok := inspect(v.trust, 1024, sealed); !ok || final != trust {
 		return false
 	}
 	if final, ok := destination(out); !ok || final != initial {

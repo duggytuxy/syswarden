@@ -11,7 +11,12 @@ import (
 
 const reviewedDirectory = "reviewed-publications"
 
-func reviewedPublications(t *testing.T, work string) adjacentFixture {
+type reviewedHistory struct {
+	adjacentFixture
+	history []RetainedSegment
+}
+
+func reviewedPublications(t *testing.T, work string) reviewedHistory {
 	t.Helper()
 	path := filepath.Join(work, reviewedDirectory)
 	if err := os.Mkdir(path, 0700); err != nil {
@@ -24,17 +29,28 @@ func reviewedPublications(t *testing.T, work string) adjacentFixture {
 	t.Cleanup(func() { _ = dir.Close() })
 	f := adjacentPublicationsIn(t, dir, path)
 	f.commit(t)
-	return f
+	history := []RetainedSegment{f.first, f.last}
+	s, err := f.source.CreateNextSegment(t.Context(), dir, thirdSegment, history, testLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendEvent(t, s)
+	entry := sealForRotation(t, s, f.last.Trust.ExpectedNext)
+	head, err := CommitCustodiedPublication(f.backend, f.source.AnchorDirectory, dir, entry.Name, testLimits())
+	if err != nil || head != entry.Trust.ExpectedNext {
+		t.Fatal("successor commitment failed", err)
+	}
+	return reviewedHistory{f, append(history, entry)}
 }
 
 // Exercise the existing mandatory writer probes during the final custody
 // lookup. Require both locks, the full original inventory and a successful
-// authenticated read of both windows after the child exits.
-func (f adjacentFixture) duringReadback(t *testing.T, probe func()) {
+// authenticated read of all three windows after the child exits.
+func (f reviewedHistory) duringReadback(t *testing.T, probe func()) {
 	t.Helper()
 	dirs := []string{f.anchorPath, f.path}
 	before := adversarialSnapshot(t, dirs)
-	if len(before) != 7 {
+	if len(before) != 9 {
 		t.Fatal("incomplete retained inventory")
 	}
 	calls, lookup := 0, f.backend.loads+2
@@ -51,14 +67,14 @@ func (f adjacentFixture) duringReadback(t *testing.T, probe func()) {
 		calls++
 	}
 	defer func() { f.backend.hook = nil }()
-	f.verify(t)
+	verifyRetainedWindows(t, f.source, f.dir, f.history)
 	if calls != 1 {
 		t.Fatal("missing or repeated retained publication probe")
 	}
 	requireAdversarialSnapshot(t, before, dirs)
 }
 
-// Both operations first run on a disposable file under the same parent.
+// All operations first run on a disposable file under the same parent.
 // The caller attests the child's identity and compares the protected files.
 func probeRetainedPublications(t *testing.T, canary *os.Root, attack, entry string) {
 	t.Helper()
@@ -81,12 +97,27 @@ func probeRetainedPublications(t *testing.T, canary *os.Root, attack, entry stri
 		name = otherName
 	}
 	_, checkpoint := checkpointNames(name)
-	for _, target := range []string{name, checkpoint} {
-		checkRetainedControl(t, work, canary, attack, target)
-		err := attemptRetainedChange(t, work, attack, filepath.Join(reviewedDirectory, target))
+	check := func(action, target string) {
+		t.Helper()
+		checkRetainedControl(t, work, canary, action, target)
+		err := attemptRetainedChange(t, work, action, filepath.Join(reviewedDirectory, target))
 		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
-			t.Fatal("retained change was not denied by access control", err)
+			t.Fatal("retained operation was not denied by access control", err)
 		}
+	}
+	check(attack, name)
+	check(attack, checkpoint)
+	_, latest := checkpointNames(thirdSegment)
+	if entry == pending {
+		check(attack, thirdSegment)
+		check(attack, latest)
+	} else {
+		action := "read"
+		if attack == "writer-symlink" {
+			action = "unlink"
+		}
+		check(action, thirdSegment)
+		check(action, latest)
 	}
 }
 
@@ -98,7 +129,16 @@ func checkRetainedControl(t *testing.T, work, canary *os.Root, attack, target st
 	if err := attemptRetainedChange(t, work, attack, filepath.Join("attacker", target)); err != nil {
 		t.Fatal("positive control failed", err)
 	}
+	if attack == "unlink" {
+		if _, err := canary.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("positive control still exists", err)
+		}
+		return
+	}
 	want := ""
+	if attack == "read" {
+		want = "original"
+	}
 	if attack == "writer-symlink" {
 		want = "replacement"
 	}
@@ -113,6 +153,11 @@ func checkRetainedControl(t *testing.T, work, canary *os.Root, attack, target st
 func attemptRetainedChange(t *testing.T, work *os.Root, attack, target string) error {
 	t.Helper()
 	switch attack {
+	case "read":
+		_, err := work.ReadFile(target)
+		return err
+	case "unlink":
+		return work.Remove(target)
 	case "writer-create":
 		f, err := work.OpenFile(target, os.O_WRONLY|os.O_TRUNC, 0)
 		if err != nil {
@@ -133,21 +178,7 @@ func attemptRetainedChange(t *testing.T, work *os.Root, attack, target string) e
 }
 
 func TestRetainedProbeChecksLockedPairAndPositiveControls(t *testing.T) {
-	work := t.TempDir()
-	root, err := os.OpenRoot(work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Mkdir("attacker", 0700); err != nil {
-		t.Fatal(err)
-	}
-	canary, err := root.OpenRoot("attacker")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = canary.Close() }()
-	f := reviewedPublications(t, work)
+	f, root, canary := probeHistoryFixture(t)
 	for _, name := range []string{testName, otherName} {
 		_, checkpoint := checkpointNames(name)
 		for _, entry := range []string{name, checkpoint} {
@@ -156,6 +187,37 @@ func TestRetainedProbeChecksLockedPairAndPositiveControls(t *testing.T) {
 					checkRetainedControl(t, root, canary, attack, entry)
 				})
 			}
+		}
+	}
+}
+
+func probeHistoryFixture(t *testing.T) (reviewedHistory, *os.Root, *os.Root) {
+	t.Helper()
+	work := t.TempDir()
+	root, err := os.OpenRoot(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := root.Mkdir("attacker", 0700); err != nil {
+		t.Fatal(err)
+	}
+	canary, err := root.OpenRoot("attacker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = canary.Close() })
+	return reviewedPublications(t, work), root, canary
+}
+
+func TestRetainedSuccessorControlsDuringReadback(t *testing.T) {
+	f, root, canary := probeHistoryFixture(t)
+	_, checkpoint := checkpointNames(thirdSegment)
+	for _, entry := range []string{thirdSegment, checkpoint} {
+		for _, action := range []string{"writer-create", "writer-symlink", "read", "unlink"} {
+			f.duringReadback(t, func() {
+				checkRetainedControl(t, root, canary, action, entry)
+			})
 		}
 	}
 }

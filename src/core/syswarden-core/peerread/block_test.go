@@ -13,6 +13,11 @@ import (
 )
 
 func TestRecordedBlockPageRechecksSelectedPeer(t *testing.T) {
+	checkRecordedBlock(t, (*Reader).ReadBlockPage)
+}
+
+func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row, []byte, func() (BlockAccess, error), func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error)) {
+	t.Helper()
 	load := func(b []byte, err error) []byte {
 		t.Helper()
 		if err != nil {
@@ -99,7 +104,7 @@ func TestRecordedBlockPageRechecksSelectedPeer(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			calls, reads := 0, 0
-			got, err := reader.ReadBlockPage(ctx, row, input, func() (BlockAccess, error) {
+			got, err := deliver(reader, ctx, row, input, func() (BlockAccess, error) {
 				calls++
 				if test == "revoked" && calls == 2 {
 					g.Disclosure.ReadAddress = false

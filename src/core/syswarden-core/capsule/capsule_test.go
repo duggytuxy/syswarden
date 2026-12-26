@@ -315,6 +315,29 @@ func TestDisclosureAndRollback(t *testing.T) {
 	}
 }
 
+func TestUnconfirmedRollbackCannotClaimRedaction(t *testing.T) {
+	e := projection()
+	trust := provision(t, snapshot(e))
+	e.Observation = capsule.Observation{Status: capsule.Redacted}
+	for _, state := range []string{"partial", "failed"} {
+		e.State = state
+		e.RollbackResult = capsule.Observation{Status: capsule.Missing}
+		raw := sign(t, e, trust)
+		got, err := capsule.Verify(raw, e, trust, 120)
+		if err != nil || !got.Authentic || got.Complete || got.RollbackResult != capsule.Missing {
+			t.Fatal("lost the absent rollback result", state, err)
+		}
+		e.RollbackResult.Status = capsule.Redacted
+		if e.Validate() != capsule.ErrEvidence {
+			t.Fatal("an unresolved rollback claimed a withheld confirmation", state)
+		}
+		if data, err := capsule.Sign(e, trust, 120, key(2)); err != capsule.ErrEvidence || data != nil {
+			t.Fatal("signed an invented rollback result", state, err)
+		}
+		refuse(t, raw, e, trust, 120)
+	}
+}
+
 func TestUncertainEffectsAndDeadlines(t *testing.T) {
 	e := projection()
 	trust := provision(t, snapshot(e))

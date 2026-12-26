@@ -109,7 +109,7 @@ func (w CustodiedWindow) CheckHead(trust contracts.JournalExportContext) error {
 	return err
 }
 
-func (w CustodiedWindow) current(directory *os.File, name string, trust contracts.JournalExportContext, previous *precedingWindow) (*verifiedPublication, error) {
+func (w CustodiedWindow) current(directory *os.File, name string, trust contracts.JournalExportContext, read *retainedRead) (*verifiedPublication, error) {
 	original := trust.Source.Authority.PublicKey
 	if w.AnchorDirectory == nil || len(original) != ed25519.PublicKeySize {
 		return nil, ErrInvalidOptions
@@ -134,7 +134,7 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 		if err != nil {
 			return nil, err
 		}
-		out, err := c.readWindow(a, directory, name, trust, previous)
+		out, err := c.readWindow(a, directory, name, trust, read)
 		return out, errors.Join(err, a.Close())
 	})
 	if !bytes.Equal(original, trust.Source.Authority.PublicKey) {
@@ -146,19 +146,21 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 	return result, err
 }
 
-func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name string, trust contracts.JournalExportContext, previous *precedingWindow) (*verifiedPublication, error) {
+func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name string, trust contracts.JournalExportContext, read *retainedRead) (*verifiedPublication, error) {
 	data, err := a.readExact()
 	if err != nil {
 		return nil, err
 	}
-	// The same bounded parser used for a disputed last append verifies
-	// every record and requires exactly one step after the supplied start.
-	state, err := inspectRecoveryTail(data, c.state.Initial, trust.Source.Anchor)
+	// Verify every transition in the requested suffix, including empty
+	// publications whose event cursor did not change.
+	var state anchorState
+	if read != nil {
+		state, err = scanAnchorHistory(data, c.state.Initial, read.history)
+	} else {
+		state, err = inspectRecoveryTail(data, c.state.Initial, trust.Source.Anchor)
+	}
 	if err != nil || state.head != c.state.Head {
 		return nil, errors.Join(ErrAnchorConflict, err)
-	}
-	if previous != nil && (state.count < 3 || previous.Trust.Source.Anchor != state.beforePrevious || previous.Trust.ExpectedNext != state.previous) {
-		return nil, ErrAnchorConflict
 	}
 	a.state = state
 	check := func() error {
@@ -176,14 +178,20 @@ func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name str
 	if err != nil {
 		return nil, err
 	}
-	if previous != nil {
-		if err = previous.readLocked(s.directory); err != nil {
+	if read != nil {
+		if !sameStamp(read.files[len(read.files)-1].segment, s.stamp) {
+			return nil, errors.Join(ErrUnsafeStorage, s.Close())
+		}
+		if err = read.visitEarlier(s.directory, false); err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
 	}
 	out, err := s.exportPublication(trust)
 	if err == nil {
 		err = check()
+	}
+	if err == nil && read != nil {
+		err = read.visitEarlier(s.directory, true)
 	}
 	if err == nil {
 		var bundle []byte

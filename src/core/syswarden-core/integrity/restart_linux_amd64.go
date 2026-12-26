@@ -11,10 +11,12 @@ import (
 
 // MonitorRestart requires a freshly resolved baseline head, both reviewed
 // approvals, the full retained rotation interval and an unused writer name.
-// The last two entries must match the independent review inputs exactly.
+// Include all scan-only restart publications after the two approvals.
+// The entire reviewed suffix must match the independent inputs exactly.
 type MonitorRestart struct {
 	Current               Head                      `json:"-"`
 	Previous, Replacement RetainedAudit             `json:"-"`
+	Successors            []RetainedAudit           `json:"-"`
 	History               []journal.RetainedSegment `json:"-"`
 	Name                  string                    `json:"-"`
 	Limits                journal.Limits            `json:"-"`
@@ -29,9 +31,17 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		return Monitor{}, nil, ErrHistory
 	}
 	history, err := journal.CopyRetainedHistory(plan.History)
-	if err != nil || len(history) < 2 || !reflect.DeepEqual(history[len(history)-2], plan.Previous.Segment) ||
-		!reflect.DeepEqual(history[len(history)-1], plan.Replacement.Segment) {
+	if err != nil || len(history) < 2 || len(plan.Successors) > len(history)-2 {
 		return Monitor{}, nil, errors.Join(ErrHistory, err)
+	}
+	suffix := history[len(history)-2-len(plan.Successors):]
+	if !reflect.DeepEqual(suffix[0], plan.Previous.Segment) || !reflect.DeepEqual(suffix[1], plan.Replacement.Segment) {
+		return Monitor{}, nil, ErrHistory
+	}
+	for i, successor := range plan.Successors {
+		if !reflect.DeepEqual(suffix[i+2], successor.Segment) {
+			return Monitor{}, nil, ErrHistory
+		}
 	}
 	anchor := custody.WatchAnchor()
 	if anchor == nil {
@@ -41,6 +51,10 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 	var writer *journal.Segment
 	rotate := func(review ReplacementAudit, recheck func() error) error {
 		if !anchor() || !reflect.DeepEqual(history, plan.History) {
+			return ErrHistory
+		}
+		// Reserve room for at least the mandatory first reconciliation.
+		if len(review.replacement.Scans) >= MaxAuditScans {
 			return ErrHistory
 		}
 		var err error
@@ -63,7 +77,7 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		monitor.state.last = scanInstant(review.restart.notBefore)
 		return nil
 	}
-	_, err = p.readReplacementAudit(parent, directory, custody, plan.Previous, plan.Replacement, rotate)
+	_, err = p.readReplacementAudit(parent, directory, custody, plan.Previous, plan.Replacement, plan.Successors, rotate)
 	if err != nil {
 		if writer != nil {
 			err = errors.Join(err, journal.ErrCommitUncertain, monitor.Close(), writer.Close())

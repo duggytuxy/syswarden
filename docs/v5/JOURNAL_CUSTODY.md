@@ -210,6 +210,25 @@ The [recovery fixture](../../src/core/syswarden-core/journal/adjacent_linux_amd6
 simulates a failure before custody completion and verifies a fresh read
 only after independent approval and successful recovery.
 
+### Read a longer history after recovery
+
+Use `CustodiedWindow.ReadRetainedWindows` to verify a continuous interval
+ending at the current commitment. Authorize the complete private read
+and supply each segment, signer, anchor and limit in order. Up to 60
+publications share a total of 16 MiB of event data and 2,048 frames.
+The reader checks each transition against the continuity ledger, including
+checkpoints with no events. It rechecks the segment and checkpoint bytes
+under the journal lock after the final custody lookup. A failed check
+or lease close withholds the entire interval.
+
+The [recovery test](../../src/core/syswarden-core/journal/retained_linux_amd64_test.go)
+interrupts the third commit after the anchor append and reopens local
+custody. The unresolved intent blocks the read. After independent approval,
+recovery and another reopen, all three original publications must verify.
+Omitting the empty middle publication still fails. This simulates a failed
+completion call. Installed crash recovery and physical storage failures
+require separate tests.
+
 ### Rotate after restart
 
 Use [`CustodiedWindow.CreateNextSegment`](../../src/core/syswarden-core/journal/restart_rotation_linux_amd64.go)

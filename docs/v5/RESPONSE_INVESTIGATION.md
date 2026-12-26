@@ -128,6 +128,34 @@ The [restart tests](../../src/core/syswarden-core/response/expiry_linux_amd64_te
 model a delayed inspection by reopening the local transaction. They do
 not exercise a host reboot or an installed timer.
 
+## Inspect an unresolved network rollback
+
+After an interruption, a protected head can end at rollback intent
+(`partial`) or a recorded failure (`failed`). Keep the original deadline.
+If the head itself is disputed, first
+[reconcile the acknowledgement](RESPONSE_INCIDENT.md#investigate-a-lost-acknowledgement).
+
+1. Authorize the private reads and retain exclusive custody. Obtain the
+   [redacted capsule and inspection files](EVIDENCE_CAPSULE.md#verify-an-unresolved-rollback)
+   and the latest committed incident journal.
+2. Call [`OfflineReview.ReviewUnresolvedRollback`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go).
+   On both sides of replay, independently check the current grant,
+   [target and policy](RESPONSE_PLAYBOOKS.md#inspect-a-network-rollback-failure)
+   and trusted time. Each inspection must match its lookup second.
+   Keep any [native coverage report](OPTIONAL_OBSERVATION.md#check-coverage-during-rollback-review)
+   separate from evidence of the owned effect.
+3. Read the timeline and signed history alongside the latest measurement
+   time. `original_state` means the owned state matched the original
+   baseline at both checks. `effect_present` means it still matched
+   the approved effect. Neither establishes when the state changed or
+   whether rollback ran. Preserve the missing result in both cases.
+
+On disagreement, preserve the files and reconcile access, ownership and
+the local timer independently. No result grants a retry, an append or
+an export. The [synthetic restart checks](../../src/core/syswarden-core/response/unresolved_linux_amd64_test.go)
+reopen an existing log. Native rollback and interruption during storage
+synchronization remain unverified.
+
 ## Review a separate restore approval
 
 For one verified quarantine, authorize access to the private records and

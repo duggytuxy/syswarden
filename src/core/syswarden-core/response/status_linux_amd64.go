@@ -58,6 +58,13 @@ func (r IncidentReview) ReadExpiry(source journal.CustodiedWindow, files []*os.F
 	return r.readInspections(source, files, networkExpiry, current)
 }
 
+// ReadUnresolvedRollback reconstructs a network rollback intent with no
+// confirmed result. Only the historical explanation and missing result
+// reach the display. A separate local comparison requires fresh inspection.
+func (r IncidentReview) ReadUnresolvedRollback(source journal.CustodiedWindow, files []*os.File, current func() (IncidentAccess, OutcomePins, error)) ([]byte, error) {
+	return r.readInspections(source, files, unresolvedRollback, current)
+}
+
 func (r IncidentReview) readInspections(source journal.CustodiedWindow, files []*os.File, purpose inspectionPurpose,
 	current func() (IncidentAccess, OutcomePins, error)) ([]byte, error) {
 	if current == nil || purpose == networkExpiry && len(files) != 3 {

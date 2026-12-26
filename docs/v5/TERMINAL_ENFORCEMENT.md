@@ -179,3 +179,20 @@ The command renders one 80 by 24 view and rechecks the deadline and
 descriptors immediately before delivery. A mismatch suppresses output.
 Never send the result to shared logs. Delivered text cannot be recalled.
 The command neither connects to a live collector nor changes a rule.
+
+### Sealed input mode
+
+A trusted Linux AMD64 launcher can invoke
+`syswarden-triage --trusted-fd=3 --sealed-block` with the two descriptors
+returned by [OpenBlockFiles](PEER_READS.md). Map the page to standard input
+and the separate grant to descriptor 3. Use a private terminal or pipe.
+Close the parent's copies after handoff. No address or grant belongs in a
+command argument or environment variable.
+
+Both inputs must be distinct anonymous files with mode 0400. The viewer
+requires seals against writes, growth, shrinking, executable permission
+changes and further seals. Mixing a named file and a sealed descriptor
+fails. The original `--block` mode still requires two named private files.
+The viewer rechecks the input metadata and output device and inode before
+writing. A failed check produces no report. A caller that replaces an
+endpoint after the final check remains outside the trusted launcher model.
