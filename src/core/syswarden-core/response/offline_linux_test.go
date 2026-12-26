@@ -255,6 +255,16 @@ func TestOfflineReviewRejectsInventedRollbackObservation(t *testing.T) {
 	}
 	// A signer cannot turn a missing confirmation into a withheld one.
 	e.RollbackResult.Status = capsule.Redacted
+	if data, err := capsule.Sign(e, v.Trust, r.at, key); !errors.Is(err, capsule.ErrEvidence) || data != nil {
+		t.Fatal("signed an invented result for a failed rollback", err)
+	}
+
+	// An internally consistent signed claim must still fail when the
+	// independent receipt history ends in failure instead of completion.
+	e.State = string(RolledBack)
 	raw := signOffline(t, &v, key, e, r.at)
+	if report, err := capsule.Verify(raw, e, v.Trust, r.at); err != nil || !report.Authentic || report.RollbackResult != capsule.Redacted {
+		t.Fatal("expected an authentic rollback claim", err)
+	}
 	refuseOffline(t, v, history, raw, r.at)
 }

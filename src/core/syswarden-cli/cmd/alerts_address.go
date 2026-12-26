@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -72,6 +73,19 @@ func (v *alertReview) stepAddress(forward bool) {
 	}
 }
 
+// Only display context derived from an exact, supported parser key. Never
+// fall back to a source line or to the abbreviated label used by the feed.
+var historyKernelKey = regexp.MustCompile(`^(?:CATCH ALL|[A-Za-z0-9][A-Za-z0-9_-]{0,31}) (?:PORT: [0-9]{1,5}(?: PROTO: [A-Za-z0-9]{1,12})?|PROTO: [A-Za-z0-9]{1,12})$`)
+
+func (item terminalAlert) historyContext() string {
+	value, ok := strings.CutPrefix(item.contextKey, item.source+" ")
+	if ok && ((item.source == "WAF" && alertLabel.MatchString(value)) ||
+		(item.source == "KERNEL" && historyKernelKey.MatchString(value))) {
+		return value
+	}
+	return "unavailable"
+}
+
 // Show a bounded neighborhood in receipt order. Source clocks are not
 // comparable and a later observation cannot revoke or confirm a ban.
 func (v *alertReview) addressHistory(row int, item terminalAlert) string {
@@ -85,7 +99,13 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Address history | %d of %d | READ ONLY\nSource IP: %s\n", w.index, w.total, item.ip)
 	fmt.Fprintf(&out, "WAF bans: %d | Kernel: %d | Visible receipts %d to %d\n\n", w.bans, w.kernel, first, last)
-	out.WriteString("  Received UTC          Source   Observation\n")
+	if v.filter != "" || v.contextKey != "" || v.address != "" {
+		out.WriteString("Filters active. Totals cover matching receipts only.\n")
+	}
+	if v.evicted != 0 || v.missed != 0 {
+		out.WriteString("Session gaps. Missing receipts cannot be attributed to this IP.\n")
+	}
+	out.WriteString("  Received UTC          Source   Observation    Context\n")
 	pos := 0
 	for i := 1; i < v.table.GetRowCount(); i++ {
 		entry, ok := v.table.GetCell(i, 0).GetReference().(terminalAlert)
@@ -103,7 +123,7 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 		if i == row {
 			marker = ">"
 		}
-		fmt.Fprintf(&out, "%s %s  %-7s  %s\n", marker, entry.received.UTC().Format("2006-01-02 15:04:05"), entry.source, entry.code)
+		fmt.Fprintf(&out, "%s %s  %-7s  %-13s  %s\n", marker, entry.received.UTC().Format("2006-01-02 15:04:05"), entry.source, entry.code, entry.historyContext())
 	}
 	out.WriteString("\nReceipt order only. Current enforcement: unverified.\n[ Previous   ] Next   a / Esc Detail   p Resume")
 	return out.String()

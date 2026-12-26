@@ -58,9 +58,18 @@ func (w *auditWindow) replay(record BaselineRecord, statement Statement, entries
 	if err != nil {
 		return nil, err
 	}
+	return w.replayScans(record, position, entries[2:], end, comparisons)
+}
+
+// A successor begins directly with scan evidence. The verified position
+// retains the time floor and requires a fresh stale warning after restart.
+func (w *auditWindow) replayScans(record BaselineRecord, position AuditPosition, entries []auditEntry, end contracts.JournalCursor, comparisons []AuditComparison) ([]ScanReport, error) {
+	if len(entries) == 0 || position.head != record.Expected {
+		return nil, ErrAudit
+	}
 	var reports []ScanReport
-	begin := 2
-	for i := begin; i < len(entries); i++ {
+	begin := 0
+	for i := range entries {
 		if len(reports) == MaxAuditScans || i-begin >= 5 {
 			return nil, ErrAudit
 		}

@@ -3,6 +3,7 @@ package v5
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"time"
 )
@@ -77,17 +78,47 @@ func (g BlockDisclosure) investigation(raw []byte, now, collected, until time.Ti
 // ProjectBlockPage combines two independently authorized documents. Bind
 // the resulting page and detail hashes to a separate private launcher grant.
 func ProjectBlockPage(records BlockRecords, g BlockDisclosure, raw []byte, now, collected, until time.Time) ([]byte, error) {
+	result, err := ProjectBlockDelivery(records, g, raw, now, collected, until)
+	return result.Page, err
+}
+
+// BlockDelivery contains two private documents for one trusted launcher.
+// Neither is a bearer credential. Keep the grant separate from the page and
+// authenticate the launch channel. Do not send the pair to a remote viewer.
+type BlockDelivery struct {
+	Page, Grant []byte `json:"-"`
+	Until       int64  `json:"-"`
+}
+
+// ProjectBlockDelivery accepts the independently authorized records, never
+// a terminal page or digest supplied by a viewer. The launcher can only
+// deliver the exact detail selected under the disclosure and its parent.
+func ProjectBlockDelivery(records BlockRecords, g BlockDisclosure, raw []byte, now, collected, until time.Time) (BlockDelivery, error) {
 	f, err := g.investigation(raw, now, collected, until)
 	if err != nil || f.Rows[0].History != records.Outcome.State {
-		return nil, ErrBlockReview
+		return BlockDelivery{}, ErrBlockReview
 	}
 	detail, err := ProjectBlockDetail(records, g, now)
 	if err != nil {
-		return nil, ErrBlockReview
+		return BlockDelivery{}, ErrBlockReview
 	}
 	var bound struct{ Until int64 }
 	if json.Unmarshal(detail, &bound) != nil {
-		return nil, ErrBlockReview
+		return BlockDelivery{}, ErrBlockReview
 	}
-	return json.Marshal(blockPage{Schema: "syswarden.block-page.v1", Until: min(bound.Until, until.Unix(), f.At+TriageSeconds), Investigation: raw, Detail: detail})
+	end := min(bound.Until, until.Unix(), f.At+TriageSeconds)
+	page, err := json.Marshal(blockPage{Schema: "syswarden.block-page.v1", Until: end, Investigation: raw, Detail: detail})
+	if err != nil || len(page) > 8192 {
+		return BlockDelivery{}, ErrBlockReview
+	}
+	selection, digest := sha256.Sum256(detail), sha256.Sum256(page)
+	grant, err := json.Marshal(struct {
+		Schema, Scope, Selection string
+		Revision                 uint64
+		SHA256                   string
+	}{"syswarden.block-page-grant.v1", g.Scope, hex.EncodeToString(selection[:]), g.Revision, hex.EncodeToString(digest[:])})
+	if err != nil || len(grant) > 1024 {
+		return BlockDelivery{}, ErrBlockReview
+	}
+	return BlockDelivery{Page: page, Grant: grant, Until: end}, nil
 }

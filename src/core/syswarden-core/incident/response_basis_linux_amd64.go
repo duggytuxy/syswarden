@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"time"
 
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/journal"
@@ -60,6 +61,20 @@ func (b ResponseBasis) WatchPublication() func() bool {
 // the same locked journal read. Other gaps and contradictions remain visible.
 // The digest grants no permission and says nothing about action execution.
 func (b ResponseBasis) Replay() (AlertExplanation, string, error) {
+	return b.replay(time.Time{})
+}
+
+// ReplayAtIssue checks the entire response window against the signed plan's
+// issue time. Even another event or decision can change the gap counts.
+// The sensor observation clock cannot establish receipt or causal order.
+func (b ResponseBasis) ReplayAtIssue(issuedAt int64) (AlertExplanation, string, error) {
+	if issuedAt <= 0 || issuedAt > 253402300799 {
+		return AlertExplanation{}, "", ErrInvalidPlan
+	}
+	return b.replay(time.Unix(issuedAt, 0))
+}
+
+func (b ResponseBasis) replay(issued time.Time) (AlertExplanation, string, error) {
 	in := Input{
 		Identity:              b.Trust.Source.Anchor.Cursor.Identity,
 		RequiredNativeSources: b.RequiredNativeSources, Expected: b.Expected,
@@ -80,7 +95,11 @@ func (b ResponseBasis) Replay() (AlertExplanation, string, error) {
 		Data: window.Data, Checkpoint: window.Checkpoint, Signature: window.Signature,
 		Context: b.Trust.Source, Expected: b.Trust.ExpectedNext,
 	}
-	review, err := ReviewAlert(in, b.Selected)
+	timeline, err := Replay(in)
+	if err != nil {
+		return AlertExplanation{}, "", err
+	}
+	review, err := timeline.reviewAlert(in, b.Selected)
 	if err != nil {
 		return AlertExplanation{}, "", err
 	}
@@ -93,11 +112,67 @@ func (b ResponseBasis) Replay() (AlertExplanation, string, error) {
 	}
 	// The receipt already commits to the complete signed checkpoint.
 	review.CheckpointAt = checkpoint.RecordedAt
+	if !issued.IsZero() && !timeline.availableBy(issued, checkpoint.RecordedAt, in.Records) {
+		return AlertExplanation{}, "", ErrInvalidPlan
+	}
 	digest, err := b.digest(receipt, review)
 	if err != nil {
 		return AlertExplanation{}, "", err
 	}
 	return review, digest, nil
+}
+
+// Compare declared collection times only after authenticated replay. A
+// missing input has no time to compare and remains visible as a gap.
+func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.ResolvedIncidentRecord) bool {
+	byIssue := func(stamp string) bool {
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		return err == nil && !at.After(issued)
+	}
+	if !byIssue(checkpoint) {
+		return false
+	}
+	for _, event := range t.Observations {
+		if !byIssue(event.ReceivedAt) {
+			return false
+		}
+	}
+	for _, group := range t.Incidents {
+		for _, link := range group.Links {
+			if !byIssue(link.Relation.RecordedAt) {
+				return false
+			}
+		}
+	}
+	for _, record := range records {
+		stamp, err := recordTime(record)
+		if err != nil || !byIssue(stamp) {
+			return false
+		}
+	}
+	return true
+}
+
+func recordTime(record v5.ResolvedIncidentRecord) (string, error) {
+	switch record.Schema {
+	case v5.PolicyDecisionSchema:
+		v, err := v5.DecodePolicyDecision(record.Data)
+		return v.EvaluatedAt, err
+	case v5.NodeSnapshotSchema:
+		v, err := v5.DecodeNodeSnapshot(record.Data)
+		return v.CollectedAt, err
+	case v5.ControlSnapshotSchema:
+		v, err := v5.DecodeControlSnapshot(record.Data)
+		return v.CollectedAt, err
+	case v5.ActionOutcomeSchema:
+		v, err := v5.DecodeActionOutcome(record.Data)
+		return v.RecordedAt, err
+	case v5.EvidenceDescriptorSchema:
+		v, err := v5.DecodeEvidenceDescriptor(record.Data)
+		return v.CollectedAt, err
+	default:
+		return "", ErrInvalidRecord
+	}
 }
 
 // ReviewAlert has bounded and validated every item. Relation and decision

@@ -1,6 +1,54 @@
 package observation
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+
+	v5 "syswarden-core/contracts/v5"
+)
+
+func TestLocalCoverageRequiresCurrentEpochAndTime(t *testing.T) {
+	id := v5.NodeIdentity{ClusterID: "test", NodeID: "node", Epoch: "one"}
+	const now = 1234
+	a := LocalAssessment{}
+	if got, ok := a.At(id, now); !ok || !got.Missing || !got.ReducedCoverage || got.Native != (NativeSources{}) {
+		t.Fatal("missing report implied native coverage")
+	}
+	sources := NativeSources{Logs: NativeObserved, Audit: NativeUnavailable, Notifications: NativeObserved,
+		Reconciliation: NativeObserved, Filtering: NativeDegraded}
+	a = LocalAssessment{Identity: id, ObservedAt: now, Assessment: Assess(Request{}, sources),
+		Gaps: FileGaps{Overflow: true, Incomplete: true}}
+	want := sources
+	want.Notifications, want.Reconciliation = NativeDegraded, NativeDegraded
+	for _, disposition := range []Disposition{NotRequested, Deferred} {
+		if disposition == Deferred {
+			a.Assessment = Assessment{Disposition: Deferred, ReducedCoverage: true, Native: sources,
+				Metadata: BTFMatched, Capabilities: CapabilitiesMatched}
+		}
+		got, ok := a.At(id, now)
+		if !ok || got.Missing || !got.ReducedCoverage || got.Disposition != disposition || got.Native != want {
+			t.Fatal("diagnostics changed fallback coverage")
+		}
+		for _, private := range []any{a, got} {
+			if raw, err := json.Marshal(private); err != nil || string(raw) != "{}" {
+				t.Fatal("local coverage was disclosed")
+			}
+		}
+	}
+	for _, change := range []func(*LocalAssessment){
+		func(a *LocalAssessment) { a.Identity.Epoch = "two" },
+		func(a *LocalAssessment) { a.ObservedAt-- },
+		func(a *LocalAssessment) { a.ObservedAt++ },
+		func(a *LocalAssessment) { a.Assessment.ReducedCoverage = false },
+		func(a *LocalAssessment) { a.Assessment = Assessment{} },
+	} {
+		bad := a
+		change(&bad)
+		if got, ok := bad.At(id, now); ok || got != (LocalCoverage{}) {
+			t.Fatal("unbound source status reached the review")
+		}
+	}
+}
 
 func TestAssessmentCoverageWithoutAuthority(t *testing.T) {
 	sources := NativeSources{Logs: NativeObserved, Audit: NativeUnavailable, Notifications: NativeDegraded, Reconciliation: NativeObserved}

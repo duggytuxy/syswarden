@@ -36,9 +36,7 @@ reader reports the gap alongside the selected decision.
    under the existing exclusive execution lease. The resolver must check
    authority, revocation, ownership and current time on both calls. A
    change to any input invalidates the lease. A clock reversal or crossing
-   the inspection's Unix second requires a fresh inspection. A receipt,
-   evaluation or checkpoint dated after plan issuance prevents the link.
-   These are declared timestamps, not independent proof of wall clock time.
+   the inspection's Unix second requires a fresh inspection.
 5. On success, preserve the pending receipt and protected head. Follow the
    [transaction procedure](RESPONSE_INVESTIGATION.md#record-one-attempt)
    for each authenticated observation. On an uncertain write, preserve
@@ -48,6 +46,21 @@ reader reports the gap alongside the selected decision.
 The profile uses existing plan fields and leaves older review formats
 unchanged. A digest that cannot be reconstructed cannot be upgraded by
 matching only a verdict, a name or the latest event.
+
+### Check the whole window at plan issuance
+
+The response reader uses `ResponseBasis.ReplayAtIssue` for admission and
+later comparisons. It checks the checkpoint, every journal receipt,
+recorded relationship and supplied decision, action outcome, snapshot
+or evidence descriptor against the plan's issue time. A later input
+withholds the link even if the selected verdict is unchanged. For example,
+a later event could hide a missing source. Use the original private window
+and preserve any later records separately.
+
+The [timing checks](../../src/core/syswarden-core/incident/response_basis_linux_amd64_test.go)
+use declared receipt, evaluation, recording and collection times. The
+source observation clock does not determine order. A successful comparison
+cannot independently prove publication time or repair a missing record.
 
 ## Investigate a lost acknowledgement
 
@@ -250,9 +263,10 @@ check, use one of the [status readers](../../src/core/syswarden-core/response/st
 | --- | --- | --- |
 | Does the proposal still pass inspection? | [`ReadPending`](RESPONSE_INVESTIGATION.md#display-an-inspected-proposal) | Current target, access, ownership and approval checks |
 | Can the expiry observation be reconstructed? | [`ReadExpiry`](EVIDENCE_CAPSULE.md#compare-a-network-expiry) | Original application, verification and expiry inspections |
+| Did rollback lack a confirmation? | [`ReadUnresolvedRollback`](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback) | Original inspections through rollback intent and any recorded failure |
 | Can the observed outcome be reconstructed? | [`ReadOutcome`](EVIDENCE_CAPSULE.md#display-a-reconstructed-outcome) | Original private inspections through verification or confirmed rollback |
 
-All three require the latest committed journal under independent custody.
+All four require the latest committed journal under independent custody.
 Authorize all private reads before entry. Supply the selected peer, signed
 redacted capsule and independently resolved disclosure grant. After restart
 the protected head and approval must still be available. The in-memory
@@ -276,6 +290,16 @@ a rule changed. The [agreement tests](../../src/core/syswarden-core/response/exp
 show that dropping a missing source withholds both results. When using
 [recorded peer reads](PEER_READS.md#resume-with-private-replay-history),
 a conflicting replay head at the final peer check also blocks the display.
+
+### Compare an unresolved rollback
+
+For a signed `partial` or `failed` network rollback, compare the six
+historical explanation lines from `IncidentReview.ReadUnresolvedRollback`
+with the [private inspection](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback).
+Keep missing sources visible. The display checks the original files
+and the peer grant. It omits the fresh local measurement and native
+source states. The [restart tests](../../src/core/syswarden-core/response/unresolved_linux_amd64_test.go)
+withhold both comparisons if the original missing source is omitted.
 
 ## Reproduce the checks
 

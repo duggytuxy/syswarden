@@ -64,15 +64,19 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 	if err != nil {
 		return nil, alertview.ErrUnavailable
 	}
+	until, next := first.reviewWindow(review)
+	if !at.Before(until) {
+		return nil, alertview.ErrUnavailable
+	}
 	var out bytes.Buffer
 	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review,
-		BlockUntil: first.reviewUntil(review).Format(time.RFC3339Nano)}
+		BlockUntil: until.Format(time.RFC3339Nano), BlockNext: next}
 	if ratesPage.Execute(&out, view) != nil {
 		return nil, alertview.ErrUnavailable
 	}
 	last, end, err := current()
 	last, end = last.utc(), end.UTC()
-	if err != nil || first != last || end.Before(at) {
+	if err != nil || first != last || end.Before(at) || !end.Before(until) {
 		return nil, alertview.ErrUnavailable
 	}
 	if _, ok := last.authorize(end); !ok {
@@ -88,11 +92,11 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 }
 
 // This is an upper bound. An earlier revocation must still stop delivery.
-func (a BlockAccess) reviewUntil(review v5.BlockReview) time.Time {
+func (a BlockAccess) reviewWindow(review v5.BlockReview) (time.Time, string) {
 	s := a.Session
 	end := a.Grant.ValidUntil.UTC()
 	limits := []time.Time{s.ExpiresAt, s.LastInteraction.Add(15 * time.Minute), s.CheckedAt.Add(time.Minute),
-		s.AuthenticatedAt.Add(8 * time.Hour), review.EvidenceUntil}
+		s.AuthenticatedAt.Add(8 * time.Hour)}
 	if s.Role != "read-only" {
 		limits = append(limits, s.AuthenticatedAt.Add(5*time.Minute))
 	}
@@ -101,7 +105,17 @@ func (a BlockAccess) reviewUntil(review v5.BlockReview) time.Time {
 			end = limit.UTC()
 		}
 	}
-	return end
+	// A viewer deadline never extends the control observation. Name both
+	// requirements on a tie, without exposing session metadata.
+	evidence := review.EvidenceUntil.UTC()
+	switch {
+	case evidence.IsZero(), evidence.Equal(end):
+		return end, "Check access and request a fresh observation before the next review."
+	case evidence.Before(end):
+		return evidence, "Request a fresh observation before using this result again."
+	default:
+		return end, "Confirm access again before the next review. The control may outlast this view."
+	}
 }
 
 // ReadBlockPage authorizes a private, synchronous read before consulting the

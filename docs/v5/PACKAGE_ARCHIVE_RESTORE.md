@@ -343,15 +343,79 @@ status for the pair, native signatures, configuration and data compatibility,
 backups and a native restoration exercise. Keep the two source comparisons
 and remaining IVV obligations separate.
 
+## Check the files captured during a patch and return
+
+Use this offline comparison after an independently authorized native
+exercise. The example uses the same standard RPM and all inputs from the
+[recovery comparison](#compare-a-separate-recovery-copy-before-a-maintenance-patch).
+Keep three separate, private captures from the same test installation.
+Record the package identity, timing, machine and chain of custody privately
+at each step. Preserve the originals.
+
+| Directory | Capture point | Expected package version |
+| --- | --- | --- |
+| `BASELINE_CAPTURE` | Before applying the patch | `v5.00.0` |
+| `PATCH_CAPTURE` | After applying the patch | `v5.00.1` |
+| `RESTORED_CAPTURE` | After returning to the baseline | `v5.00.0` |
+
+For each input use an absolute path to a separate, quiescent directory
+with mode `0700`. Place four regular files directly in it, preserving the
+bytes and basenames of `/opt/syswarden/bin/syswarden-cli`,
+`/opt/syswarden/bin/syswarden-core`, `/opt/syswarden/bin/syswarden-tui`
+and `/opt/syswarden/signatures.json`. Use reviewer-owned copies without
+links, special permission bits or group or other write access. Never
+substitute files extracted from a package or a second copy of the
+baseline for a missing observation.
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_origin_review.py audit-restore \
+  --repository "${CANDIDATE_REPO:?}" --commit "${SOURCE_COMMIT:?}" \
+  --release "${RELEASE_TAG:?}" --directory "${PRIVATE_SNAPSHOT:?}" \
+  --support "${REVIEW_SUPPORT:?}" --binding-sha256 "${BINDING_SHA256:?}" \
+  --family rpm --installation syswarden-base --installed-release v5.00.0 \
+  --installed-sha256 "${INSTALLED_SHA256:?}" --staged "${STAGED_COPY:?}" \
+  --origin "${RESTORED_MIRROR:?}" --channel-sha256 "${CHANNEL_SHA256:?}" \
+  --earlier "${FIRST_CHECKPOINT:?}" "${FIRST_SHA256:?}" \
+  --previous "${CHECKPOINT:?}" --previous-sha256 "${PREVIOUS_SHA256:?}" \
+  --retained "${PRIOR_SNAPSHOT:?}" "${PRIOR_SUPPORT:?}" "${PRIOR_BINDING_SHA256:?}" \
+  --retained-builds v5.00.0 "${PRIOR_BASE:?}" \
+    "${PRIOR_PIE_EXPORT:?}" "${PRIOR_PIE_SHA256:?}" "${PRIOR_PIE_REBUILD:?}" "${PRIOR_PIE_REBUILD_SHA256:?}" \
+    "${PRIOR_APK_EXPORT:?}" "${PRIOR_APK_SHA256:?}" "${PRIOR_APK_REBUILD:?}" "${PRIOR_APK_REBUILD_SHA256:?}" \
+  --build-base "${BUILD_BASE:?}" \
+  --pie-builds "${PIE_EXPORT:?}" "${PIE_SHA256:?}" "${PIE_REBUILD:?}" "${PIE_REBUILD_SHA256:?}" \
+  --apk-builds "${APK_EXPORT:?}" "${APK_SHA256:?}" "${APK_REBUILD:?}" "${APK_REBUILD_SHA256:?}" \
+  --recovery-copy "${RECOVERY_COPY:?}" "${PAIR_SHA256:?}" \
+  --patch-captures "${BASELINE_CAPTURE:?}" "${PATCH_CAPTURE:?}" "${RESTORED_CAPTURE:?}" || exit 1
+```
+
+Require exit status zero and schema
+`syswarden-origin-patch-captures-preview/v1`. Apply every recovery check
+above. In `patch_captures` expect `baseline`, `patch` and `restored` in
+that order. Check four files per stage, their combined byte counts and
+each release, commit, compiler and build profile. DEB and RPM use `pie`.
+APK uses `static-apk`. The reader compares the size and SHA-256 of each
+executable with the paired builds checked against the archives. It
+compares the catalog with that release's committed and packaged copy.
+Any mismatch, missing file or observed replacement stops selection.
+Keep the failed captures and investigate the difference. Never omit
+a failed stage when repeating the check.
+
+A matching copy cannot establish when or where it was collected.
+`capture_origin_verified` remains false. Independently verify the
+installation records, running processes, permissions, service behavior,
+configuration, data and recovery after reboot. This command grants no
+rollback, installation or release approval.
+
 ## Remaining acceptance
 
 | Issue | Rehearsed here | Remaining acceptance |
 | --- | --- | --- |
-| #221 | Check the ordered build history and the exact installed version paired with a direct patch | Verify a supported maintenance transition, rollback and LTS terms |
-| #222 | Compare each source impact with its recovery plan entry and keep untested claims explicit | Review the remaining work packages and milestone evidence |
+| #221 | Compare the original and returned files with the direct patch predecessor | Verify a supported maintenance transition, rollback and LTS terms |
+| #222 | Report file counts and bytes for each stage separately from acceptance | Review the remaining work packages and milestone evidence |
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
-| #236 | Recheck updater signatures and compare both inventories and build records with an independently pinned plan | Protected IVV, native authentication, provenance and public verification |
+| #236 | Recheck updater signatures, both inventories and observed file stability | Protected IVV, native authentication, provenance and public verification |
 | #252 | Screen both rebuild profiles and the archived files, including unselected packages | Effective protection, configuration and traffic after installed upgrades and restores |
-| #264 | Check each compiler, commit and epoch and preserve both versions' original build plans | Authenticate toolchains and evaluate compatibility, performance and rollback |
-| #266 | Preserve original build deadlines and compare the selected transfer and separate recovery copy | Approved routing, retention, outages and live origin checks |
-| #267 | Exercise staged and recovery comparisons and check that results omit private build and recovery pins | Complete public guidance inventory and native examples after verified publication |
+| #264 | Bind the three executable captures to the reviewed PIE or static builds | Authenticate toolchains and evaluate compatibility, performance and rollback |
+| #266 | Compare staged and recovery transfers and four captured files per stage | Approved routing, retention, outages and live origin checks |
+| #267 | Exercise the capture command, required inputs and private output boundaries | Complete public guidance inventory and native examples after verified publication |

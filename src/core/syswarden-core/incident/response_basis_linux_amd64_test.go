@@ -95,6 +95,68 @@ func TestResponseBasisReplay(t *testing.T) {
 	}
 }
 
+func TestResponseWindowCannotBorrowLaterEvidence(t *testing.T) {
+	b := responseBasisFixture(t)
+	want, digest, err := b.Replay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The receipt, selected decision and checkpoint all precede both
+	// signed relationship claims. Check every claim at the issue boundary.
+	issued := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC).Unix()
+	for _, earlier := range []int64{0, issued - 1} {
+		if got, pin, err := b.ReplayAtIssue(earlier); err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+			t.Fatal("released a response based on a later relationship", err)
+		}
+	}
+	if got, pin, err := b.ReplayAtIssue(issued); err != nil || got != want || pin != digest {
+		t.Fatal("issue boundary changed the original explanation", err)
+	}
+
+	// A second, independently bound evaluation can have the same verdict
+	// and leave the six displayed lines unchanged.
+	other, err := v5.DecodePolicyDecision(b.Records[1].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.EvaluatedAt = "2026-01-01T00:00:15.000000001Z"
+	b.Records[1], b.Evaluations[1].Decision = evaluationRecord(t, other)
+	for range 2 {
+		if got, pin, err := b.Replay(); err != nil || got != want || pin == digest {
+			t.Fatal("historical replay lost the later decision", err)
+		}
+		if got, pin, err := b.ReplayAtIssue(issued); err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+			t.Fatal("released an explanation using a future decision", err)
+		}
+		slices.Reverse(b.Records)
+		slices.Reverse(b.Evaluations)
+	}
+}
+
+func TestResponseWindowUsesCollectionTimes(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stamp := at.Format(time.RFC3339)
+	for schema, file := range map[string]string{
+		v5.ActionOutcomeSchema: "action-verified.json", v5.ControlSnapshotSchema: "control-cached.json",
+		v5.NodeSnapshotSchema: "node-reachable.json", v5.EvidenceDescriptorSchema: "evidence-redacted.json",
+	} {
+		t.Run(file, func(t *testing.T) {
+			records := []v5.ResolvedIncidentRecord{{Schema: schema, Data: bindingData(t, file)}}
+			timeline := Timeline{Observations: []Observation{{ReceivedAt: stamp}}}
+			if !timeline.availableBy(at.Add(time.Minute), stamp, records) {
+				t.Fatal("invalid fixture")
+			}
+			if timeline.availableBy(at.Add(-time.Second), "2025-12-31T23:59:58Z", records) {
+				t.Fatal("accepted a later receipt")
+			}
+			timeline.Observations = nil
+			if timeline.availableBy(at.Add(-time.Second), "2025-12-31T23:59:58Z", records) {
+				t.Fatal("accepted a later collection")
+			}
+		})
+	}
+}
+
 func TestResponseBasisBindsInputsEvenWhenReviewMatches(t *testing.T) {
 	source := responseBasisFixture(t)
 	review, digest, err := source.Replay()

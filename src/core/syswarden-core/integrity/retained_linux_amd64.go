@@ -25,23 +25,25 @@ type RetainedAudit struct {
 // the monitored location and the relationship throughout. No file contents
 // are rescanned and the result cannot start or restore a monitor.
 func (p LocationPolicy) ReadReplacementAudit(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit) (ReplacementAudit, error) {
-	return p.readReplacementAudit(parent, directory, custody, previous, replacement, nil)
+	return p.ReadReplacementHistory(parent, directory, custody, previous, replacement, nil)
+}
+
+// ReadReplacementHistory extends private review through every committed
+// restart under the same replacement approval. Grant access to all these
+// records and their relationship. Each successor must start stale. No
+// earlier report is released if a later comparison cannot be verified.
+func (p LocationPolicy) ReadReplacementHistory(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, successors []RetainedAudit) (ReplacementAudit, error) {
+	return p.readReplacementAudit(parent, directory, custody, previous, replacement, successors, nil)
 }
 
 // An authorized restart can keep every location pin through rotation.
 // Recheck the borrowed inputs and original descriptors after lease closure.
-func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, rotate func(ReplacementAudit, func() error) error) (ReplacementAudit, error) {
-	before, err := previous.snapshot()
+func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, successors []RetainedAudit, rotate func(ReplacementAudit, func() error) error) (ReplacementAudit, error) {
+	pinned, err := snapshotHistory(previous, replacement, successors)
 	if err != nil {
 		return ReplacementAudit{}, err
 	}
-	after, err := replacement.snapshot()
-	if err != nil {
-		return ReplacementAudit{}, err
-	}
-	if before.Approval.Expected != after.Approval.Before || !separateAuditKeys(before.publication(), after.publication()) {
-		return ReplacementAudit{}, ErrAudit
-	}
+	before, after := pinned[0], pinned[1]
 	binding, root, err := openLocation(parent, p.Chain, after.Approval.Authority.Scope)
 	if err != nil {
 		return ReplacementAudit{}, err
@@ -50,19 +52,22 @@ func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody
 		return ReplacementAudit{}, errors.Join(ErrCaptureScope, root.Close(), binding.close())
 	}
 	chain := slices.Clone(p.Chain)
-	windows, err := custody.ReadAdjacentWindows(directory, before.boundedSegment(), after.boundedSegment())
+	segments := make([]journal.RetainedSegment, len(pinned))
+	for i, entry := range pinned {
+		segments[i] = entry.boundedSegment()
+	}
+	windows, err := custody.ReadRetainedWindows(directory, segments)
 	var review ReplacementAudit
 	unchanged := func() bool {
 		return slices.Equal(chain, p.Chain) && slices.Equal(binding.attrs, p.XAttrsSHA256) &&
-			reflect.DeepEqual(before, previous) && reflect.DeepEqual(after, replacement)
+			reflect.DeepEqual(before, previous) && reflect.DeepEqual(after, replacement) &&
+			(len(successors) == 0 || reflect.DeepEqual(pinned[2:], successors))
 	}
 	if err == nil && !unchanged() {
 		err = ErrAudit
 	}
 	if err == nil {
-		first, last := before.publication(), after.publication()
-		first.Window, last.Window = windows[0], windows[1]
-		review, err = VerifyReplacementAudit(first, last)
+		review, err = replayHistory(pinned, windows)
 	}
 	if err == nil && rotate != nil {
 		recheck := func() error {
@@ -86,7 +91,7 @@ func (p RetainedAudit) publication() AuditPublication {
 	return AuditPublication{Approval: p.Approval, Trust: p.Segment.Trust, Comparisons: p.Comparisons}
 }
 
-// Apply the tighter audit limits before reading either private segment.
+// Apply the tighter audit limits before reading each private segment.
 func (p RetainedAudit) boundedSegment() journal.RetainedSegment {
 	p.Segment.Trust.MaxBytes = min(p.Segment.Trust.MaxBytes, maxAuditFrames*(32<<10))
 	p.Segment.Trust.MaxFrames = min(p.Segment.Trust.MaxFrames, maxAuditFrames)

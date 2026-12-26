@@ -157,3 +157,16 @@ to resume following the feed.
 The counts follow the frozen table and its active filters. Pending rows,
 missed or evicted receipts and unavailable addresses do not contribute.
 A kernel observation does not confirm the duration or removal of a WAF ban.
+
+## Read the context for an address
+
+In a paused receipt detail, press `a` to see the service or kernel
+context next to each receipt. A validated kernel context can retain
+both the port and protocol. Missing or ambiguous context appears as
+`unavailable`. The history does not print source lines or WAF payloads.
+
+The filter notice applies to counts and navigation. A session gap warns
+that the queue or retained window has dropped receipts. Those gaps cannot
+be assigned to the selected address. Pending receipts remain outside the
+frozen history. Use `[` and `]` to move and Esc to return to the detail.
+A reported ban still needs independent verification of its current state.

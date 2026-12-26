@@ -1,5 +1,44 @@
 package observation
 
+import v5 "syswarden-core/contracts/v5"
+
+// LocalAssessment is independent input for a private inspection. Resolve
+// the node, epoch, capture time and file interruptions at the source. A
+// zero value means the caller has no report for this inspection.
+type LocalAssessment struct {
+	Identity   v5.NodeIdentity `json:"-"`
+	ObservedAt int64           `json:"-"`
+	Assessment Assessment      `json:"-"`
+	Gaps       FileGaps        `json:"-"`
+}
+
+// LocalCoverage omits diagnostic details and never establishes an effect.
+type LocalCoverage struct {
+	Missing, ReducedCoverage bool          `json:"-"`
+	Disposition              Disposition   `json:"-"`
+	Native                   NativeSources `json:"-"`
+}
+
+// At requires the same enrolled node and inspection second. An unavailable
+// report leaves every source unknown. A malformed or stale report cannot
+// be treated as an absent one.
+func (a LocalAssessment) At(identity v5.NodeIdentity, now int64) (LocalCoverage, bool) {
+	if identity.Validate() != nil || now <= 0 || now > 253402300799 {
+		return LocalCoverage{}, false
+	}
+	if a == (LocalAssessment{}) {
+		return LocalCoverage{Missing: true, ReducedCoverage: true}, true
+	}
+	if a.Identity != identity || a.ObservedAt != now {
+		return LocalCoverage{}, false
+	}
+	disposition, sources, ok := a.Assessment.CoverageWithFileGaps(a.Gaps)
+	if !ok {
+		return LocalCoverage{}, false
+	}
+	return LocalCoverage{ReducedCoverage: true, Disposition: disposition, Native: sources}, true
+}
+
 // FileGaps records reported interruptions in one authorized historical
 // window. A false field cannot establish continuous monitoring.
 type FileGaps struct {

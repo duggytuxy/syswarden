@@ -29,6 +29,10 @@ func ReviewAlert(in Input, pin EvaluationPin) (AlertExplanation, error) {
 	if err != nil {
 		return AlertExplanation{}, err
 	}
+	return window.reviewAlert(in, pin)
+}
+
+func (window Timeline) reviewAlert(in Input, pin EvaluationPin) (AlertExplanation, error) {
 	id, err := EvaluationIncidentID(window.Identity, pin.Event)
 	if err != nil {
 		return AlertExplanation{}, err

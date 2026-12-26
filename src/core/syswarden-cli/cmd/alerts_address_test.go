@@ -126,3 +126,56 @@ func TestAlertAddressHistoryKeepsSelectedReceipt(t *testing.T) {
 		t.Fatal("history crossed resume")
 	}
 }
+
+func TestAlertHistoryShowsOnlyReviewedContext(t *testing.T) {
+	v := newAlertReview()
+	at := time.Unix(1767225620, 0)
+	kernel, ok := kernelTerminalRow("kernel: [SYSWARDEN-DROP] SRC=2001:db8::8 PROTO=TCP DPT=443", alertPhaseLive, at)
+	if !ok {
+		t.Fatal("kernel receipt")
+	}
+	for range alertReviewLimit + 1 {
+		v.receive(kernel)
+	}
+	for _, line := range []string{
+		`{"action":"BANNED","ip":"2001:db8::8","jail":"login","payload":"hidden"}`,
+		`{"action":"BANNED","ip":"2001:db8::8","jail":"invalid[red]"}`,
+		`{"action":"DETECTED","ip":"2001:db8::8","jail":"other-service"}`,
+	} {
+		row, ok := wafTerminalRow(line, alertPhaseLive, at)
+		if !ok {
+			t.Fatal("WAF receipt")
+		}
+		v.receive(row)
+	}
+	key := func(r rune) { reviewKey(v, tcell.KeyRune, r) }
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	check := func(expected, excluded []string) {
+		t.Helper()
+		text := v.detail.GetText(false)
+		for _, s := range expected {
+			if !strings.Contains(text, s) {
+				t.Fatal("missing", s, text)
+			}
+		}
+		for _, s := range excluded {
+			if strings.Contains(text, s) {
+				t.Fatal("unexpected context", s)
+			}
+		}
+	}
+	check([]string{"Session gaps", "login", "unavailable", "DROP PORT: 443 PROTO: TCP", "other-service"}, []string{"invalid", "hidden", "Filters active"})
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('b')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	check([]string{"Filters active", "login", "WAF bans: 2", "unavailable"}, []string{"other-service", "PROTO", "hidden", "invalid"})
+	for _, source := range []string{"WAF", "KERNEL"} {
+		item := terminalAlert{source: source, contextKey: source + " unsafe\nfield", context: "private"}
+		if item.historyContext() != "unavailable" {
+			t.Fatal("unreviewed context displayed")
+		}
+	}
+}

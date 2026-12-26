@@ -245,6 +245,27 @@ change a file while monitoring is stopped, suppress a later rename hint
 and advance a synthetic clock to the deadline. They verify the signed
 successor after commit. They do not measure installed scheduling delays.
 
+For repeated restarts, retain each signed publication and use
+`ReadReplacementHistory` with the [original approvals](INTEGRITY_BASELINES.md#restart-monitoring-after-an-approved-replacement).
+Each later publication must start with a stale warning and contain at
+least one complete group. A group can end in `fim_incomplete`. Preserve
+its time and warnings even when there are no comparison rows. The
+replacement generation report includes all these groups. When checking
+coverage by generation, use the latest committed end anchor for the
+second assessment.
+
+Budget 32 groups across the replacement and its successors, including
+failed scans. The reader accepts the last group at that limit. The
+restart path then refuses a new writer. The scheduler must track the
+remaining allowance while a writer is live. Stop before exceeding it
+and preserve the complete history for separate review.
+
+The [repeated restart fixture](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
+reopens private custody after each commit. It verifies two observations
+of drift, one synthetic package association, a canceled scan after a
+simulated overflow and a backward clock step. A later comparison still
+reports drift without inheriting the earlier package association.
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

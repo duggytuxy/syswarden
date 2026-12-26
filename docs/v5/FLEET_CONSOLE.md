@@ -404,3 +404,17 @@ body logging. Set a finite request read deadline before checking that
 the request body is empty. Do not retry a partial write. A prior verified outcome
 can appear alongside a [current verification gap](ENFORCEMENT_HEALTH.md).
 This component has no production identity provider or installed endpoint.
+
+## Interpret the end of a block review
+
+**Review ends by** is the earliest limit for this viewer, including
+the grant, session, authentication freshness and control observation.
+**Evidence valid until** bounds the observation alone. A later evidence
+deadline cannot extend access. Neither deadline proves when a block was
+removed. Check the separate block expiry and request a new observation
+when the evidence ends first.
+
+The private page explains which review to repeat. If both limits
+coincide or verification is unavailable, check access and obtain a fresh
+observation. Rendering stops if the first deadline is reached before
+delivery. The static page cannot revoke an already delivered copy.

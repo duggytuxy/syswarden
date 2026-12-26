@@ -37,7 +37,7 @@ type OutcomeInspection struct {
 	AccessPreserved                  bool
 }
 
-// Only PrepareOutcome and PrepareExpiry produce private storage documents.
+// Only the inspection preparation methods produce private storage documents.
 // Accidental use in a JSON response must not disclose a target or address.
 func (OutcomeInspection) MarshalJSON() ([]byte, error) { return nil, ErrProjection }
 
@@ -77,6 +77,7 @@ type inspectionPurpose uint8
 const (
 	confirmedOutcome inspectionPurpose = iota + 1
 	networkExpiry
+	unresolvedRollback
 )
 
 // On a disposable copy, require the unaffected-policy pin to be separate
@@ -115,6 +116,11 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 		procedure = p.RollbackSHA256
 	case RolledBack:
 		procedure, state = p.RollbackSHA256, p.BeforeSHA256
+	case Failed:
+		if purpose != unresolvedRollback || r.phase != RollbackStarted {
+			return Receipt{}, Observation{}, nil, ErrTransition
+		}
+		procedure = p.RollbackSHA256
 	default:
 		return Receipt{}, Observation{}, nil, ErrTransition
 	}
@@ -171,6 +177,7 @@ type ExpiryReview struct {
 type inspectionReview struct {
 	OutcomeReview
 	expiryState string
+	history     string
 }
 
 // Reconstruct the entire chain without reading the disputed transaction.
@@ -208,6 +215,7 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 	if r.head != v.HeadSHA256 {
 		return inspectionReview{}, ErrProjection
 	}
+	result.history = r.State()
 	switch purpose {
 	case confirmedOutcome:
 		if r.phase != Verified && r.phase != RolledBack {
@@ -221,6 +229,10 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 		result.expiryState = "effect_present"
 		if r.observed.StateSHA256 == r.plan.BeforeSHA256 {
 			result.expiryState = "original_state"
+		}
+	case unresolvedRollback:
+		if r.phase != RollbackStarted && (r.phase != Failed || r.rollback.Event != Failed) {
+			return inspectionReview{}, ErrProjection
 		}
 	default:
 		return inspectionReview{}, ErrProjection
@@ -319,11 +331,16 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		}
 		return OfflineAppendPins{IncidentPins: pins.IncidentPins}, now, err
 	})
-	if err != nil || len(result.Timeline) != len(raw)+1 || report.History != string(result.Timeline[len(raw)].Event) ||
+	rollback := capsule.NotApplicable
+	if purpose == unresolvedRollback {
+		rollback = capsule.Missing
+	} else if result.history == string(RolledBack) {
+		rollback = capsule.Redacted
+	}
+	if err != nil || len(result.Timeline) != len(raw)+1 || report.History != result.history ||
 		report.Evidence.Observation != capsule.Redacted ||
 		(purpose == networkExpiry && (!report.Evidence.EffectExpired || !report.Evidence.ApprovalExpired)) ||
-		(report.History != string(RolledBack) && report.Evidence.RollbackResult != capsule.NotApplicable) ||
-		(report.History == string(RolledBack) && report.Evidence.RollbackResult != capsule.Redacted) {
+		report.Evidence.RollbackResult != rollback {
 		return inspectionReview{}, ErrProjection
 	}
 	result.OfflineIncidentReport = report

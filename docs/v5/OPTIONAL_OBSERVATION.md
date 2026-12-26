@@ -74,6 +74,22 @@ authorized assessments without running the diagnostic on a viewer read.
 A missing assessment contributes to the missing peer count. It cannot
 establish an observed native state or an enabled optional sensor.
 
+## Check coverage during rollback review
+
+For a [private rollback comparison](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback),
+supply an independently authorized `LocalAssessment` at each inspection.
+Use the same node, membership epoch and lookup second. Include verified
+file interruptions in `Gaps`. The [coverage check](../../src/core/syswarden-core/observation/coverage_linux_amd64.go)
+preserves each native state and applies file warnings before returning
+the private result. No diagnostic runs during replay.
+
+Leave the entire input empty when no report exists. This keeps all five
+sources unknown and marks coverage missing. A stale report, a different
+epoch or a change between lookups withholds the comparison. Even matching
+prerequisites leave optional coverage reduced. The [synthetic tests](../../src/core/syswarden-core/observation/coverage_linux_amd64_test.go)
+exercise default and deferred assessments. Neither establishes a network
+effect or permits a sensor load.
+
 ## Apply file monitor warnings
 
 After an [authorized scan audit](INTEGRITY_HISTORY_REVIEW.md#audit-every-scan),

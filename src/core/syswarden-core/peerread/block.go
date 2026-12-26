@@ -21,6 +21,14 @@ type BlockAccess struct {
 // and projection. The trusted launcher checks authorization again at use.
 func (r *Reader) ReadBlockPage(ctx context.Context, row Row, investigation []byte,
 	current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+	return r.readBlock(ctx, row, investigation, current, resolve, nil)
+}
+
+// Stage only in private storage. The caller must discard both descriptors
+// on any error, including a failure of the post-staging custody check.
+func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
+	current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error),
+	stage func(v5.BlockDelivery) error) ([]byte, error) {
 	if r == nil || r.replay == nil || ctx == nil || ctx.Err() != nil || current == nil || resolve == nil ||
 		len(investigation) == 0 || len(investigation) > v5.MaxBlockInvestigationBytes {
 		return nil, ErrAuthority
@@ -55,12 +63,15 @@ func (r *Reader) ReadBlockPage(ctx context.Context, row Row, investigation []byt
 	if err != nil || ctx.Err() != nil {
 		return nil, ErrAuthority
 	}
-	page, err := v5.ProjectBlockPage(records, first.Disclosure, parent, at, collected, row.until)
+	delivery, err := v5.ProjectBlockDelivery(records, first.Disclosure, parent, at, collected, row.until)
 	if err != nil || ctx.Err() != nil {
 		return nil, ErrAuthority
 	}
+	if stage != nil && (stage(delivery) != nil || ctx.Err() != nil) {
+		return nil, ErrAuthority
+	}
 	last, end, err := check()
-	if err != nil || last != first || end.Before(at) {
+	if err != nil || last != first || end.Before(at) || end.Unix() >= delivery.Until {
 		return nil, ErrAuthority
 	}
 	// A page must remain usable for at least one full clock tick at handoff.
@@ -68,5 +79,5 @@ func (r *Reader) ReadBlockPage(ctx context.Context, row Row, investigation []byt
 	if err != nil || end.Unix() >= review.EvidenceUntil.Unix() || end.Unix() >= last.Disclosure.ValidUntil.Unix() || ctx.Err() != nil {
 		return nil, ErrAuthority
 	}
-	return page, nil
+	return delivery.Page, nil
 }

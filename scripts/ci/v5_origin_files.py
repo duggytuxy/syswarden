@@ -61,7 +61,7 @@ def _observe(path, sizes, *, discovery, seen=None):
         if seen is not None:
             identity = (metadata.st_dev, metadata.st_ino)
             if identity in seen:
-                raise ValueError("each discovery record needs a separate directory")
+                raise ValueError("each observation needs a separate directory")
             seen.add(identity)
         before = _inventory(root, metadata, sizes, maximum)
         for name, info in before.items():
@@ -86,11 +86,11 @@ def _observe(path, sizes, *, discovery, seen=None):
 
 
 @contextmanager
-def observe_directory(path: Path, names: set[str]):
+def observe_directory(path: Path, names: set[str], *, seen=None):
     """Measure fixed names for comparison against an independently pinned inventory."""
     if type(names) is not set or not 0 < len(names) <= MAX_ENTRIES:
         raise ValueError("invalid origin file list")
-    with _observe(path, dict.fromkeys(names), discovery=False) as (measured, _):
+    with _observe(path, dict.fromkeys(names), discovery=False, seen=seen) as (measured, _):
         yield measured
 
 

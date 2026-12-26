@@ -282,17 +282,29 @@ Use [`LocationPolicy.RestartMonitor`](../../src/core/syswarden-core/integrity/re
 only with explicit review, rotation and monitoring grants. Resolve the
 current baseline head separately. Supply both original approvals and
 comparisons, the full retained interval and a fresh writer name and limits
-in `MonitorRestart`. Its last two journal entries must match the reviewed
-pair exactly. Keep the parent, enrollment and inputs under exclusive
-custody across both the replay and [rotation](JOURNAL_CUSTODY.md#rotate-after-restart).
+in `MonitorRestart`. The two adjacent approval publications and every
+later scan publication must match the end of `History` exactly. Keep
+the parent, enrollment and inputs under exclusive custody across both
+the replay and [rotation](JOURNAL_CUSTODY.md#rotate-after-restart).
+
+For each restart since the replacement, add its signed publication to
+`Successors` in order. Supply the unchanged replacement approval and the
+private comparisons for that publication. Keep the operator, journal
+and package witness keys separate across the entire history. Use
+`LocationPolicy.ReadReplacementHistory` for a read without rotation.
+It checks the [committed interval](JOURNAL_CUSTODY.md#read-a-longer-history-after-recovery)
+under one restart lease. A scan can report drift or a coverage gap.
+Only a fresh operator approval can change the baseline.
 
 A disputed location, changed approval or substituted policy withholds
 both handles. A late refusal can leave an empty successor. Preserve it,
 the original approvals and the prior publications for independent review.
 Do not fall back to descriptor-only monitoring. On success, immediately
 [reconcile the selection](INTEGRITY_RECONCILIATION.md#compare-after-a-replacement-restart).
-This path requires two adjacent approval publications. A later scan-only
-publication requires separate recovery of its history.
+The [successor tests](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
+substitute an earlier valid approval and withdraw a comparison before
+rotation. They also change the supplied approval during the final lease
+close and require the uncertain writer to remain unavailable.
 
 ## Reproduce the component tests
 

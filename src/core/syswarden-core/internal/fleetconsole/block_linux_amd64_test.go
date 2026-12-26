@@ -135,3 +135,48 @@ func TestBlockPageRequiresPositiveExpiryEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockReviewUsesEarliestViewerOrEvidenceDeadline(t *testing.T) {
+	for _, phase := range []string{"session", "check", "privilege", "grant", "evidence", "tie"} {
+		t.Run(phase, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			end := at.Add(3*time.Second + time.Millisecond)
+			a.Grant.ValidUntil = at.Add(60 * time.Second)
+			want := "Confirm access again"
+			switch phase {
+			case "session":
+				a.Session.ExpiresAt = end
+			case "check":
+				a.Session.CheckedAt = end.Add(-time.Minute)
+			case "privilege":
+				a.Session.AuthenticatedAt = end.Add(-5 * time.Minute)
+			case "grant":
+				a.Grant.ValidUntil = end
+			case "evidence", "tie":
+				end = time.Date(2026, 1, 1, 0, 1, 8, 0, time.UTC)
+				want = "Request a fresh observation"
+				if phase == "tie" {
+					a.Grant.ValidUntil = end
+					want = "Check access and request a fresh observation"
+				}
+			}
+			render := func(last time.Time) ([]byte, error) {
+				i := 0
+				return RenderBlock(r, func() (BlockAccess, time.Time, error) {
+					i++
+					if i == 1 {
+						return a, at, nil
+					}
+					return a, last, nil
+				})
+			}
+			got, err := render(end.Add(-time.Nanosecond))
+			if err != nil || !bytes.Contains(got, []byte(want)) || !bytes.Contains(got, []byte("Review ends by <time>"+end.Format(time.RFC3339Nano))) || !bytes.Contains(got, []byte("Evidence valid until")) {
+				t.Fatal("wrong review guidance", err)
+			}
+			if got, err := render(end); err == nil || got != nil {
+				t.Fatal("expired view escaped")
+			}
+		})
+	}
+}
