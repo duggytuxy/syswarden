@@ -83,7 +83,7 @@ func assessSystemdHybridRestoredAccess(ctx context.Context, mode HybridMode, pin
 func (live sshLiveAccessConfigs) matches(contexts []accessContext, hops []HybridAccessHop) bool {
 	expected := make(map[string]string, len(contexts))
 	for _, access := range contexts {
-		expected[access.ID] = live[access.sshdArgument()]
+		expected[access.ID] = live[access.sshdArgument()].digest
 	}
 	for _, hop := range hops {
 		if !hop.Jump && digestBytes(hop.ServerConfig) != expected[hop.ContextID] {

@@ -119,3 +119,43 @@ func TestSSHAdministratorContextAfterListenerCheck(t *testing.T) {
 	}
 	y.assertHistory(t)
 }
+
+func TestSSHRecheckRequiresCapturedArgument(t *testing.T) {
+	original := accessContext{ID: "admin", Route: "direct", User: "admin", Host: "host.example", Address: "2001:db8::1", LocalAddress: "2001:db8::2", LocalPort: 22}
+	second := original
+	second.ID, second.Route = "jump", "proxyjump"
+	live := make(sshLiveAccessConfigs)
+	calls, guards := 0, 0
+	guard := func() error { guards++; return nil }
+	run := func(_ context.Context, image *parserImage, mode, argument string) ([]byte, error) {
+		calls++
+		if image != nil || mode != "effective" || argument != original.sshdArgument() {
+			t.Fatal("unexpected SSH parser invocation")
+		}
+		return []byte("port 22\n"), nil
+	}
+	if err := live.recheck(t.Context(), []accessContext{original}, run, guard); !errors.Is(err, ErrInventoryChanged) || calls != 0 {
+		t.Fatal("uncaptured argument reached parser", err)
+	}
+	if _, err := live.capture(run)(t.Context(), nil, "effective", original.sshdArgument()); err != nil {
+		t.Fatal(err)
+	}
+	changed := original
+	changed.LocalPort++
+	if err := live.recheck(t.Context(), []accessContext{changed}, run, guard); !errors.Is(err, ErrInventoryChanged) || calls != 1 {
+		t.Fatal("unobserved port reached parser", err)
+	}
+	guards = 0
+	if err := live.recheck(t.Context(), []accessContext{original, second}, run, guard); err != nil || calls != 3 || guards != 5 {
+		t.Fatal("identical parser arguments lost a route or guard", err, calls, guards)
+	}
+	different := func(context.Context, *parserImage, string, string) ([]byte, error) {
+		return []byte("port 2222\n"), nil
+	}
+	if _, err := live.capture(different)(t.Context(), nil, "effective", original.sshdArgument()); !errors.Is(err, ErrInventoryChanged) {
+		t.Fatal("inconsistent duplicate capture replaced initial observation", err)
+	}
+	if err := live.recheck(t.Context(), []accessContext{original}, different, guard); !errors.Is(err, ErrInventoryChanged) {
+		t.Fatal("changed live output passed recheck", err)
+	}
+}
