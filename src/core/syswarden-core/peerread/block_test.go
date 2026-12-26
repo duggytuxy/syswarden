@@ -13,14 +13,47 @@ import (
 )
 
 func TestRecordedBlockPageRechecksSelectedPeer(t *testing.T) {
-	checkRecordedBlock(t, (*Reader).ReadBlockPage)
+	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage)
 }
 
 func TestRecordedBlockHandoffRequiresFullSecond(t *testing.T) {
-	checkRecordedBlock(t, (*Reader).ReadBlockPage, "one second", "short grant", "late grant", "late observation")
+	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage, "one second", "short grant", "late grant", "late observation")
 }
 
-func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row, []byte, func() (BlockAccess, error), func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error), scenarios ...string) {
+func TestRecordedBlockReauthorizesBeforeAndAfterStaging(t *testing.T) {
+	checkRecordedBlock(t, 2, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+		staged := false
+		page, err := r.readBlock(ctx, row, raw, current, resolve, func(v5.BlockDelivery) error {
+			staged = true
+			return nil
+		})
+		if staged {
+			t.Fatal("staged private data after access or evidence changed during lookup")
+		}
+		return page, err
+	}, "revoked", "replaced", "withdrawn", "late observation", "late grant")
+
+	checkRecordedBlock(t, 2, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+		staged, rechecked := false, false
+		page, err := r.readBlock(ctx, row, raw, func() (BlockAccess, error) {
+			a, err := current()
+			if staged {
+				rechecked = true
+				a.Disclosure.ReadControl = false
+			}
+			return a, err
+		}, resolve, func(v5.BlockDelivery) error {
+			staged = true
+			return nil
+		})
+		if !staged || !rechecked {
+			t.Fatal("missing check after staging")
+		}
+		return page, err
+	}, "revoked during staging")
+}
+
+func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader, context.Context, Row, []byte, func() (BlockAccess, error), func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error), scenarios ...string) {
 	t.Helper()
 	load := func(b []byte, err error) []byte {
 		t.Helper()
@@ -153,7 +186,7 @@ func checkRecordedBlock(t *testing.T, deliver func(*Reader, context.Context, Row
 				return copy, nil
 			})
 			if test == "current" || test == "one second" {
-				if err != nil || calls != 2 || reads != 1 || !bytes.Equal(got, want) {
+				if err != nil || calls != successfulChecks || reads != 1 || !bytes.Equal(got, want) {
 					t.Fatalf("paired projection %d %d %v %s", calls, reads, err, got)
 				}
 				return

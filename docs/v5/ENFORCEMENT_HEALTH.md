@@ -250,3 +250,13 @@ at **Evidence valid until**. The first deadline wins, including ties.
 An absence observation can reach its age or report limit. It has no
 block lifetime. Once verification lapses, the review withholds the
 deadline and its causes. Investigate the current gap instead.
+
+## Compare observation age and remaining time
+
+The [timing projection](../../src/core/syswarden-core/alertview/block_timing_linux_amd64.go)
+uses the same assessment time as the private control review. It reports
+elapsed whole seconds since observation and rounds both remaining
+intervals down. The last fraction of a second reads **under 1s**.
+The review may end before the evidence expires. Neither duration predicts
+when a rule will disappear. A fresh absence observation has its own age
+and evidence deadline. A gap has neither timing estimate.

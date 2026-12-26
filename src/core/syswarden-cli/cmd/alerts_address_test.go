@@ -253,3 +253,105 @@ func TestAlertHistoryJumpsWithinExactAddressContext(t *testing.T) {
 	key('}')
 	check(8, "2 of 2")
 }
+
+func TestAlertHistoryJumpsBetweenVisibleWAFBanReports(t *testing.T) {
+	v := newAlertReview()
+	at := time.Unix(1767225620, 0).UTC()
+	waf := func(line string) terminalAlert {
+		t.Helper()
+		item, ok := wafTerminalRow(line, alertPhaseLive, at)
+		if !ok {
+			t.Fatal("invalid receipt fixture")
+		}
+		return item
+	}
+	ban := waf(`{"action":"BANNED","ip":"2001:db8::8","jail":"login","payload":"hidden"}`)
+	for _, row := range []terminalAlert{
+		ban,
+		waf(`{"action":"SIMULATED-BAN","ip":"2001:db8::8","jail":"login"}`),
+		waf(`{"action":"BANNED","ip":"2001:db8::8","ip":"2001:db8::8"}`),
+		waf(`{"action":"BANNED","ip":"2001:db8::9","jail":"login"}`),
+		waf(`{"action":"SHADOW-ALERT","ip":"2001:db8::8","jail":"login"}`),
+		{source: "KERNEL", received: at, ip: ban.ip, code: "BANNED"},
+		waf(`{"action":"DETECTED","ip":"2001:db8::8","jail":"login"}`),
+		waf(`{"action":"BANNED","ip":"2001:db8:0::8","jail":"other"}`),
+		waf(`{"action":"ALLOWED","ip":"2001:db8::8","jail":"login"}`),
+	} {
+		v.receive(row)
+	}
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	key('i')
+	reviewKey(v, tcell.KeyEnter, 0)
+	for range alertReviewLimit + 1 {
+		v.receive(ban)
+	}
+	key('<')
+	if v.selected != 8 || !strings.Contains(v.detail.GetText(false), "WAF reported a ban") {
+		t.Fatal("wrong reported ban from detail")
+	}
+	key('a')
+	key('<')
+	key('<')
+	if v.selected != 1 || !v.showAddress || !strings.Contains(v.detail.GetText(false), "Ban report 1 of 2") {
+		t.Fatal("jump crossed the first visible report")
+	}
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+		screen.SetSize(size[0], size[1])
+		v.pages.SetRect(1, 7, size[0]-2, size[1]-10)
+		v.pages.Draw(screen)
+		got := alertScreenText(screen)
+		for _, label := range []string{"Ban report 1 of 2", "Current enforcement: unverified", "Session gaps", "Filters active",
+			"SIMULATED-BAN", "SHADOW-ALERT", "Same IP and context", "< > WAF bans", "Receipt order only"} {
+			if !strings.Contains(got, label) || strings.Contains(got, "hidden") {
+				t.Fatal(label, got)
+			}
+		}
+	}
+	key('>')
+	key('>')
+	if v.selected != 8 || !v.paused || !v.showAddress || v.missed != 1 || v.count != alertReviewLimit ||
+		v.address != ban.ip || v.table.GetRowCount() != 8 || !strings.Contains(v.detail.GetText(false), "Ban report 2 of 2") {
+		t.Fatal("jump changed the frozen view or used pending arrivals")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('s')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('<')
+	if v.selected != 8 || !strings.Contains(v.detail.GetText(false), "WAF bans: 1") {
+		t.Fatal("jump crossed the service filter")
+	}
+}
+
+func TestAlertHistoryKeepsLongKernelKeysAndBanShortcutsVisible(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	screen.SetSize(80, 24)
+	v := newAlertReview()
+	module := strings.Repeat("X", 32)
+	k, ok := kernelTerminalRow("kernel: [SYSWARDEN-"+module+"] SRC=2001:db8::8 PROTO=TCP DPT=65535", alertPhaseLive, time.Unix(1, 0))
+	if !ok || k.historyContext() != module+" PORT: 65535 PROTO: TCP" {
+		t.Fatal("unexpected context")
+	}
+	for range 8 {
+		v.receive(k)
+	}
+	reviewKey(v, tcell.KeyEnter, 0)
+	reviewKey(v, tcell.KeyRune, 'a')
+	v.pages.SetRect(1, 7, 78, 14)
+	v.pages.Draw(screen)
+	got := alertScreenText(screen)
+	for _, s := range []string{"Visible receipts 6 to 8", module, "PROTO: TCP", "< > WAF bans", "Current enforcement: unverified"} {
+		if !strings.Contains(got, s) {
+			t.Fatal(s, got)
+		}
+	}
+}

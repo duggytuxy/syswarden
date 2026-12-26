@@ -71,6 +71,9 @@ func replayHistory(pinned []RetainedAudit, windows []journal.PublishedWindow) (R
 		review.replacement.Drifts += scan.drifts
 		review.replacement.Attributed += scan.attributed
 		review.boundaries[2] = p.Trust.ExpectedNext
+		review.publications = append(review.publications, publicationCoverage{
+			end: p.Trust.ExpectedNext, gaps: GenerationReport{Scans: reports}.gaps(),
+		})
 		review.restart = scan.last
 		review.restart.first = true
 	}

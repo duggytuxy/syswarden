@@ -45,14 +45,10 @@ func (w CustodiedWindow) ReadRetainedWindows(directory *os.File, history []Retai
 	if !reflect.DeepEqual(history, pinned) {
 		return nil, ErrCustodyState
 	}
-	// The backend may perform I/O during lease acquisition and closure.
-	// Keep every name bound across those unlocked intervals.
-	for i, entry := range pinned {
-		if !files[i].Matches(directory, entry.Name) {
-			return nil, ErrUnsafeStorage
-		}
-	}
 	read.windows[len(pinned)-1] = result.window
+	if err := read.recheckClosed(directory); err != nil {
+		return nil, err
+	}
 	return read.windows, nil
 }
 
@@ -93,11 +89,28 @@ type retainedRead struct {
 	windows []PublishedWindow
 }
 
-// Borrow the latest directory lock. Open one earlier file at a time.
-// The second pass checks exact bytes after the last custody lookup even
-// when filesystem timestamps cannot distinguish a same-length rewrite.
-func (r *retainedRead) visitEarlier(directory *os.File, recheck bool) error {
-	for i, entry := range r.history[:len(r.history)-1] {
+// A custody backend may perform I/O on release, after both local locks
+// have closed. Reacquire the publication lock without waiting and compare
+// all bytes again. Metadata alone can miss same-length rewrites.
+func (r *retainedRead) recheckClosed(directory *os.File) error {
+	dir, err := openDirectory(directory)
+	if err != nil {
+		return err
+	}
+	err = r.visit(dir, len(r.history), true)
+	for i, entry := range r.history {
+		if !r.files[i].Matches(dir, entry.Name) {
+			err = errors.Join(err, ErrUnsafeStorage)
+			break
+		}
+	}
+	return errors.Join(err, dir.Close())
+}
+
+// Borrow the directory lock and open one file at a time. While the
+// latest segment is already held, visit only the earlier publications.
+func (r *retainedRead) visit(directory *os.File, count int, recheck bool) error {
+	for i, entry := range r.history[:count] {
 		file := r.files[i]
 		limits := Limits{MaxBytes: entry.Trust.MaxBytes, MaxFrames: entry.Trust.MaxFrames}
 		s, err := openSegmentLocked(directory, entry.Name, entry.Trust.Source.Anchor.Cursor, limits, false)

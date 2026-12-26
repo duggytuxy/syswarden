@@ -168,9 +168,9 @@ func (item terminalAlert) details() string {
 			notice = "Simulation or shadow report. No block can be inferred.\n"
 		}
 	}
-	return fmt.Sprintf("Session row %d | %s | READ ONLY\n\n"+
+	return fmt.Sprintf("Session row %d | %s | READ ONLY\n"+
 		"Received: %s\nReported event time: %s\n"+
-		"Observation: %s\nSource IP: %s\nContext: %s\nFilter key: %s\n\n"+
+		"Observation: %s\nSource IP: %s\nContext: %s\nFilter key: %s\n"+
 		"%sSeverity and policy: unavailable\nEnforcement and current state: unverified",
 		item.number, item.source, item.received.UTC().Format(time.RFC3339),
 		reported, item.code, item.ip, item.context, cmp.Or(item.contextKey, "unavailable"), notice)
@@ -181,7 +181,7 @@ j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
 b            WAF bans          b / n        Detail rows
-[ ] Same IP   { } Same IP and context   a IP history
+[ ] Same IP   { } Same IP and context   < > WAF bans for IP   a IP history
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
@@ -297,10 +297,14 @@ func (v *alertReview) resetTable() {
 	}
 }
 
+func (item terminalAlert) reportedBan() bool {
+	return item.source == "WAF" && item.code == "BANNED"
+}
+
 func (v *alertReview) matches(item terminalAlert) bool {
 	source := v.filter == "" || item.source == v.filter
 	if v.filter == "WAF BANS" {
-		source = item.source == "WAF" && item.code == "BANNED"
+		source = item.reportedBan()
 	}
 	return source && (v.address == "" || item.ip == v.address) &&
 		(v.contextKey == "" || item.contextKey == v.contextKey)
@@ -477,7 +481,7 @@ func (v *alertReview) showDetail(step int) {
 		v.showAddress = text != ""
 	}
 	if !v.showAddress {
-		text = fmt.Sprintf("Filtered row %d of %d | b Previous  n Next  Esc Back\n\n%s", target, n, item.details()+v.addressSummary(target, item))
+		text = fmt.Sprintf("Filtered row %d of %d | b Previous  n Next  Esc Back\n%s", target, n, item.details()+v.addressSummary(target, item))
 	}
 	v.detail.SetText(text).ScrollToBeginning()
 	v.pages.SwitchToPage("detail")
@@ -555,7 +559,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			v.showAddress = !v.showAddress
 			v.showDetail(0)
 			return nil
-		case '[', ']', '{', '}':
+		case '[', ']', '{', '}', '<', '>':
 			v.stepAddress(event.Rune())
 			return nil
 		case 'b':

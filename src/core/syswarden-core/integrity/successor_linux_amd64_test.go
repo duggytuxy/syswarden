@@ -227,3 +227,76 @@ func TestSuccessorHistoryRequiresStaleAndBoundedGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartMonitorStopsAtLastReplayableScan(t *testing.T) {
+	for _, terminal := range []string{"drift", "interrupted"} {
+		t.Run(terminal, func(t *testing.T) {
+			f := retainedReplacementUntil(t, 5, time.Minute)
+			plan := f.restartPlan()
+			plan.Limits.MaxFrames = maxAuditFrames
+			at := f.review(t).RestartPosition().notBefore.Add(ScanInterval)
+			run := f.restartWithPlan(t, plan)
+			run.now = at
+			var inputs []AuditComparison
+			var end contracts.JournalCursor
+			// The replacement already contains one group. Leave two
+			// available after reopening the next signed publication.
+			for range MaxAuditScans - 3 {
+				o := run.scan(t, nil)
+				if o.HistoryFull {
+					t.Fatal("restart stopped before the replay limit")
+				}
+				inputs = append(inputs, retainedComparison(o, nil))
+				run.now, end = o.NextScan, o.Cursor
+			}
+			f.commitRestart(t, &plan, run, end, inputs...)
+			at = run.now
+			run = f.restartWithPlan(t, plan)
+			run.now = at
+			first := run.scan(t, nil)
+			inputs = []AuditComparison{retainedComparison(first, nil)}
+			run.hints(t, Hints{}, nil)
+			copyMonitor := run.m
+			if idle, err := copyMonitor.Poll(t.Context(), plan.Current, nil); err != nil || idle.Scanned || idle.HistoryFull {
+				t.Fatal("idle poll consumed the final group", err)
+			}
+			run.now = first.NextScan
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if terminal == "interrupted" {
+				run.hints(t, Hints{Overflow: true, Invalidated: true}, nil)
+				cancel()
+			} else {
+				captureWrite(t, f.files, "group/settings/approved/example.conf", []byte("last change"))
+			}
+			last, err := run.m.Reconcile(ctx, plan.Current, nil)
+			if !last.HistoryFull || !last.NextScan.IsZero() || last.Cursor == first.Cursor {
+				t.Fatal("missing terminal coverage boundary", err)
+			}
+			if terminal == "interrupted" {
+				if !errors.Is(err, context.Canceled) || last.Complete || !last.Hints.Overflow {
+					t.Fatal("lost the final interruption", err)
+				}
+			} else {
+				if err != nil || !last.Complete || !slices.Equal(last.Changes, []Change{{Content: true}}) {
+					t.Fatal("lost the final drift", err)
+				}
+				inputs = append(inputs, retainedComparison(last, nil))
+			}
+			before := run.log.AppendAccounting()
+			for _, poll := range []func(context.Context, Head, *PackageEvidence) (Observation, error){run.m.Reconcile, copyMonitor.Poll} {
+				if got, err := poll(t.Context(), plan.Current, nil); !errors.Is(err, ErrMonitor) ||
+					!reflect.DeepEqual(got, Observation{}) || run.log.AppendAccounting() != before {
+					t.Fatal("monitor copy exceeded the verified history", err)
+				}
+			}
+			f.commitRestart(t, &plan, run, last.Cursor, inputs...)
+			_, current := f.readHistory(t, plan).Reports()
+			if len(current.Scans) != MaxAuditScans || current.Scans[MaxAuditScans-1].Complete != last.Complete ||
+				current.Scans[MaxAuditScans-1].Overflow != last.Hints.Overflow {
+				t.Fatal("last acknowledged group did not replay")
+			}
+			f.refuseRestart(t, plan, 4, ErrHistory)
+		})
+	}
+}

@@ -233,3 +233,18 @@ The checker never rewrites the baseline. Preserve previous evidence and bind
 new observed results to the exact candidate and artifacts. Required checks
 remain incomplete until the reviewed IVV plan has the applicable evidence
 and protected acceptance succeeds.
+
+## Ambiguous request fields
+
+For a JSON access record, the engine accepts only the documented exact
+spellings of target and request-line keys at the top level. If an unknown
+spelling compares equal to a supported key under Unicode case folding, the
+target is ambiguous. A target-scoped rule cannot select either value. This
+applies even when both values agree. An independent, unambiguous source
+field and unrelated record-scoped detections retain their own meaning.
+Nested metadata does not act as a request target.
+
+Check a producer change using ordinary requests with each supported key,
+mixed-case duplicates, malformed encoding and a non-ASCII control. Review
+the [retained checks](ALERT_RECORD_REVIEW.md) by rule and category. They
+do not establish a corpus detection rate.

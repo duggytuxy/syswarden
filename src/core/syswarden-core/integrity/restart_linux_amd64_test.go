@@ -1,10 +1,14 @@
 package integrity
 
 import (
+	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,10 +18,144 @@ import (
 )
 
 func (f retainedFixture) restartPlan() MonitorRestart {
+	// Simulate separately held registry state, including independent
+	// storage for the key and scope if a caller reuses its input buffers.
+	head, authority := f.last.Approval.Expected, f.last.Approval.Authority
+	authority.PublicKey = slices.Clone(authority.PublicKey)
+	authority.Scope.Paths = slices.Clone(authority.Scope.Paths)
 	return MonitorRestart{
 		Current: f.last.Approval.Expected, Previous: f.first, Replacement: f.last,
+		Resolve: func(context.Context) (Head, Authority, error) { return head, authority, nil },
 		History: []journal.RetainedSegment{f.first.Segment, f.last.Segment},
 		Name:    "segment-2123456789abcdef0123456789abcdef.swj", Limits: journal.Limits{MaxBytes: 1 << 20, MaxFrames: 16},
+	}
+}
+
+func TestRestartRechecksProtectedAuthorityAcrossReplay(t *testing.T) {
+	for _, change := range []string{"missing", "revoked", "stale head", "key", "scope", "late revocation", "late head",
+		"late key", "late start", "late end", "late first", "late last", "late cancellation", "unchanged"} {
+		t.Run(change, func(t *testing.T) {
+			f := retainedReplacementUntil(t, 3, time.Minute)
+			plan := f.restartPlan()
+			resolve := plan.Resolve
+			late := strings.HasPrefix(change, "late ")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			plan.Resolve = func(ctx context.Context) (Head, Authority, error) {
+				calls++
+				head, auth, err := resolve(ctx)
+				if calls == 1 && late {
+					return head, auth, err
+				}
+				switch change {
+				case "revoked", "late revocation":
+					err = errors.New("private registry refusal")
+				case "stale head", "late head":
+					head = plan.Previous.Approval.Expected
+				case "key", "late key":
+					auth.PublicKey = replacementKey(0x44).Public().(ed25519.PublicKey)
+				case "scope":
+					auth.Scope.Paths = []string{"different.conf"}
+				case "late start":
+					auth.From = auth.From.Add(time.Second)
+				case "late end":
+					auth.Until = auth.Until.Add(time.Second)
+				case "late first":
+					auth.FirstGeneration++
+				case "late last":
+					auth.LastGeneration--
+				case "late cancellation":
+					cancel()
+				}
+				return head, auth, err
+			}
+			if change == "missing" {
+				plan.Resolve = nil
+			}
+			if change == "unchanged" {
+				run := f.restartWithPlan(t, plan)
+				run.now = f.last.Approval.Authority.Until.Add(time.Hour)
+				if calls != 2 || !run.scan(t, nil).Complete {
+					t.Fatal("fresh trust did not release a usable restart")
+				}
+				return
+			}
+			m, writer, err := f.policy.RestartMonitor(ctx, f.parent, f.directory, f.custody, plan)
+			want := ErrApproval
+			if change == "stale head" || change == "late head" {
+				want = ErrHistory
+			} else if change == "late cancellation" {
+				want = context.Canceled
+			}
+			if m.state != nil || writer != nil || !errors.Is(err, want) || errors.Is(err, journal.ErrCommitUncertain) {
+				t.Fatal("untrusted restart returned a handle or lost its failure stage", err)
+			}
+			lookups := 1
+			if late {
+				lookups = 2
+			} else if change == "missing" {
+				lookups = 0
+			}
+			capacity, err := journal.InspectRotationCapacity(f.directory, plan.Limits)
+			if err != nil || calls != lookups || capacity.Segments != 2 || capacity.RecoveryRequired {
+				t.Fatal("unexpected registry calls or recovery state", err)
+			}
+			f.review(t)
+		})
+	}
+}
+
+func TestRestartBindsPublicationsAcrossAuthorityLookups(t *testing.T) {
+	for index, when := range []string{"before replay", "after replay"} {
+		for _, change := range []string{"replace segment", "replace checkpoint", "rewrite segment", "rewrite checkpoint"} {
+			t.Run(when+"/"+change, func(t *testing.T) {
+				f := retainedReplacementUntil(t, 3, time.Minute)
+				plan := f.restartPlan()
+				resolve := plan.Resolve
+				name := plan.Previous.Segment.Name
+				if strings.HasSuffix(change, "checkpoint") {
+					name = plan.Replacement.Segment.Name + ".checkpoint"
+				}
+				root, err := os.OpenRoot(f.directory.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = root.Close() }()
+				data, err := root.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := 0
+				plan.Resolve = func(ctx context.Context) (Head, Authority, error) {
+					calls++
+					if calls == index+1 {
+						if strings.HasPrefix(change, "replace") {
+							// Exchange identical bytes without leaving an extra
+							// directory entry that would itself block rotation.
+							captureWrite(t, root, "staged", data)
+							if err := root.Rename("staged", name); err != nil {
+								t.Fatal(err)
+							}
+						} else {
+							data[len(data)-1] ^= 1
+							captureWrite(t, root, name, data)
+						}
+					}
+					return resolve(ctx)
+				}
+				m, writer, err := f.policy.RestartMonitor(t.Context(), f.parent, f.directory, f.custody, plan)
+				if calls != index+1 || m.state != nil || writer != nil || err == nil || errors.Is(err, journal.ErrCommitUncertain) {
+					t.Fatal("lookup changed the publication before handoff", err)
+				}
+				if _, err := root.Lstat(plan.Name); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("an untrusted lookup consumed the next segment", err)
+				}
+				if got, err := root.ReadFile(name); err != nil || !slices.Equal(got, data) {
+					t.Fatal("disputed publication was altered", err)
+				}
+			})
+		}
 	}
 }
 

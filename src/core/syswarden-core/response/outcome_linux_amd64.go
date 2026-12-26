@@ -78,6 +78,7 @@ const (
 	confirmedOutcome inspectionPurpose = iota + 1
 	networkExpiry
 	unresolvedRollback
+	unverifiedApplication
 )
 
 // On a disposable copy, require the unaffected-policy pin to be separate
@@ -116,11 +117,19 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 		procedure = p.RollbackSHA256
 	case RolledBack:
 		procedure, state = p.RollbackSHA256, p.BeforeSHA256
-	case Failed:
-		if purpose != unresolvedRollback || r.phase != RollbackStarted {
+	case Partial, Failed:
+		switch {
+		case purpose == unresolvedRollback && check.Event == Failed && r.phase == RollbackStarted:
+			procedure = p.RollbackSHA256
+		case purpose == unverifiedApplication && (r.phase == started || r.phase == Applied):
+			// A failed operation may have effects. Preserve either exact
+			// measurement without upgrading an incomplete application.
+			if check.StateSHA256 == p.BeforeSHA256 {
+				state = p.BeforeSHA256
+			}
+		default:
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
-		procedure = p.RollbackSHA256
 	default:
 		return Receipt{}, Observation{}, nil, ErrTransition
 	}
@@ -234,6 +243,10 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 		if r.phase != RollbackStarted && (r.phase != Failed || r.rollback.Event != Failed) {
 			return inspectionReview{}, ErrProjection
 		}
+	case unverifiedApplication:
+		if r.rollback.Event != "" || (r.phase != Applied && r.phase != Partial && r.phase != Failed) {
+			return inspectionReview{}, ErrProjection
+		}
 	default:
 		return inspectionReview{}, ErrProjection
 	}
@@ -265,8 +278,20 @@ func (v OfflineReview) VerifyReceivedExpiry(directory, incoming *os.File, basis 
 
 // Both offline verification and peer disclosure require the same bounded,
 // distinct, read-only inspection files through the last authority lookup.
-func watchInspections(files []*os.File) ([][]byte, func() bool) {
-	if len(files) < 2 || len(files) > len(OutcomePins{}.InspectionSHA256) {
+func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, func() bool) {
+	minFiles, maxFiles := 2, len(OutcomePins{}.InspectionSHA256)
+	switch purpose {
+	case unverifiedApplication:
+		minFiles, maxFiles = 1, 2
+	case networkExpiry:
+		minFiles, maxFiles = 3, 3
+	case unresolvedRollback:
+		minFiles = 3
+	case confirmedOutcome:
+	default:
+		return nil, nil
+	}
+	if len(files) < minFiles || len(files) > maxFiles {
 		return nil, nil
 	}
 	raw := make([][]byte, len(files))
@@ -304,10 +329,10 @@ func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis
 
 func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
 	purpose inspectionPurpose, approval func() bool, current func() (OutcomePins, time.Time, error)) (inspectionReview, error) {
-	if current == nil || purpose == networkExpiry && len(files) != 3 {
+	if current == nil {
 		return inspectionReview{}, ErrProjection
 	}
-	raw, retained := watchInspections(files)
+	raw, retained := watchInspections(files, purpose)
 	if retained == nil {
 		return inspectionReview{}, ErrProjection
 	}

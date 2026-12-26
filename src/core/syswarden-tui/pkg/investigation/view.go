@@ -116,6 +116,7 @@ type View struct {
 	scope          string
 	revision       uint64
 	last, assessed int64
+	lastNanos      int
 	proof          responseProof
 	response       responseFrame
 	showEvidence   bool
@@ -148,11 +149,9 @@ func (v *View) Replace(data []byte, expected [32]byte, scope string, now time.Ti
 	v.clearAttachments()
 	var f frame
 	at := now.Unix()
-	previous := v.last
-	v.last = max(v.last, at)
-	if len(data) == 0 || len(data) > maxBytes || !pin(scope) || v.scope != "" && scope != v.scope ||
+	if !v.advance(now) || len(data) == 0 || len(data) > maxBytes || !pin(scope) || v.scope != "" && scope != v.scope ||
 		sha256.Sum256(data) != expected || json.Unmarshal(data, &f) != nil ||
-		f.Schema != "syswarden.investigation.v1" || f.Scope != scope || f.At <= 0 || f.At > at || at > lastSecond || at < previous ||
+		f.Schema != "syswarden.investigation.v1" || f.Scope != scope || f.At <= 0 || f.At > at ||
 		at-f.At >= maxAge || f.At < v.assessed || f.Revision <= v.revision || f.Rows == nil || len(f.Rows) > maxPeers {
 		v.clear()
 		return ErrFrame
@@ -281,11 +280,19 @@ func effective(r row, at int64, paused bool) row {
 	return r
 }
 
-func (v *View) advance(at int64) {
-	if at < v.last || at > lastSecond {
+// Deadlines use whole seconds, but a clock reversal inside a second can
+// also move the display behind a verifier observation. Keep both parts.
+func (v *View) advance(now time.Time) bool {
+	at := now.Unix()
+	if at < v.last || at == v.last && now.Nanosecond() < v.lastNanos {
 		v.clear()
+		return false
 	}
-	v.last = max(at, v.last)
+	v.last, v.lastNanos = at, now.Nanosecond()
+	if at > lastSecond {
+		v.clear()
+		return false
+	}
 	if v.block.Until > 0 && at >= v.block.Until {
 		v.clearBlock()
 	}
@@ -295,6 +302,7 @@ func (v *View) advance(at int64) {
 	if v.alert.Until > 0 && (at >= v.alert.Until || at-v.snapshot.At >= maxAge) {
 		v.clearAlert()
 	}
+	return true
 }
 
 func effectDeadline(until, at int64) string {
@@ -312,7 +320,7 @@ func effectDeadline(until, at int64) string {
 // caller handles authorization and terminal lifecycle. All output is ASCII.
 func (v *View) Render(width, height int, now time.Time) string {
 	at := now.Unix()
-	v.advance(at)
+	v.advance(now)
 	if width < 80 || height < 24 {
 		if width < 3 || height < 1 {
 			return ""
@@ -352,7 +360,7 @@ func (v *View) Render(width, height int, now time.Time) string {
 		lines = append(lines, "Collected: "+collected+"  "+r.Reason)
 		switch {
 		case v.showBlock:
-			lines = append(lines, v.block.lines()...)
+			lines = append(lines, v.block.lines(now)...)
 			field("Policy reason: ", v.block.Reason)
 		case v.showAlert:
 			lines = append(lines, v.alert.Lines...)

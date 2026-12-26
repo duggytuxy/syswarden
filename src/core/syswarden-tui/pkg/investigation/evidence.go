@@ -98,7 +98,7 @@ type evidenceAttachment interface {
 func (v *View) decodeEvidence(raw []byte, expected [32]byte, now time.Time, p evidenceAttachment) error {
 	v.clearEvidence()
 	at := now.Unix()
-	v.advance(at)
+	v.advance(now)
 	f := v.snapshot
 	if !v.detail || v.paused || f.Revision != v.revision || len(f.Rows) == 0 || f.Rows[v.index].History == "" ||
 		len(raw) == 0 || len(raw) > 2048 || expected == [32]byte{} || sha256.Sum256(raw) != expected ||

@@ -292,3 +292,32 @@ func TestMatchScopeCatalogValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestTargetRefusesAmbiguousFieldCasing(t *testing.T) {
+	const prefix = `{"client_ip":"192.0.2.10",`
+	for _, fields := range []string{
+		`"path":"/status","Path":"/catalog"`,
+		`"URI":null,"uri":"/status"`,
+		`"requestURI":"/status","requesturi":"/status"`,
+		`"RequestLine":"GET /status HTTP/1.1","requestline":false`,
+		`"REQUEST":"GET /catalog HTTP/1.1","path":"/status"`,
+		`"path":"/status","reque\u017ft_target":"/catalog"`,
+	} {
+		line := prefix + fields + "}"
+		if _, ok := extractRequestTarget(line); ok || ExtractIP(line) != "192.0.2.10" {
+			t.Fatal("ambiguous request fields supplied a target or affected independent source parsing")
+		}
+	}
+	for name := range jsonRequestTargetFieldNames {
+		line := prefix + `"` + name + `":"/status","extra":{"Path":"/catalog"}}`
+		if target, ok := extractRequestTarget(line); !ok || target != "/status" {
+			t.Errorf("supported target key %q was lost", name)
+		}
+	}
+	for name := range jsonRequestLineFieldNames {
+		line := prefix + `"` + name + `":"GET /status HTTP/1.1","RequestPath":"/status"}`
+		if target, ok := extractRequestTarget(line); !ok || target != "/status" {
+			t.Errorf("supported request key %q was lost", name)
+		}
+	}
+}

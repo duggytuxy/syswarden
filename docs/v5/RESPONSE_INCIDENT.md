@@ -62,6 +62,15 @@ use declared receipt, evaluation, recording and collection times. The
 source observation clock does not determine order. A successful comparison
 cannot independently prove publication time or repair a missing record.
 
+For a response, each receipt must also precede or coincide with its
+checkpoint. Each supplied decision referring to a journal event must
+identify the same event bytes and have an evaluation time at or after
+receipt. The [order checks](../../src/core/syswarden-core/incident/response_basis_linux_amd64_test.go)
+include decisions outside the selected pair. A conflicting declared
+time withholds the response link regardless of delivery order. Keep the
+originals available for historical replay and investigate clock quality
+separately. Never edit timestamps to force agreement.
+
 ## Investigate a lost acknowledgement
 
 For an incident-linked attempt, call `IncidentReview.InspectAcknowledgement`.

@@ -149,3 +149,24 @@ func TestBundledLoginRejectsAmbiguousJSONSources(t *testing.T) {
 		}
 	}
 }
+
+func TestMalformedJSONEncodingCannotAuthorizeAnAddress(t *testing.T) {
+	e := newNoticeEngine(t)
+	for _, addr := range []string{"192.0.2.1", "2001:db8::1"} {
+		line := `{"client_ip":"` + addr + `","path":"/status","note":"notice from 192.0.2.2","detail":"` + "\xff" + `"}`
+		for _, source := range []IngressSource{IngressSourceDirect, IngressSourceUDS} {
+			got := e.ScanIngress(source, line)
+			if got == nil || got.Payload != line || got.Host.IsValid() || ExtractIP(line) != "" || e.ingressCount != 0 {
+				t.Fatal("invalid JSON encoding was repaired into attribution or lost the original record")
+			}
+			if _, ok := extractRequestTarget(line); ok {
+				t.Fatal("invalid JSON encoding supplied an authoritative request target")
+			}
+		}
+		valid := `{"client_ip":"` + addr + `","path":"/status","detail":"café"}`
+		target, ok := extractRequestTarget(valid)
+		if !ok || target != "/status" || ExtractIP(valid) != addr {
+			t.Fatal("valid non-ASCII metadata changed the address or request target")
+		}
+	}
+}

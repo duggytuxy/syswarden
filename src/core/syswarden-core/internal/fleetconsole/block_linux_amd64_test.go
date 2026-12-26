@@ -223,3 +223,45 @@ func TestBlockPageExplainsEvidenceDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockPageShowsTimingAtAssessmentOnly(t *testing.T) {
+	for _, scenario := range []string{"grant", "evidence", "absence", "expired"} {
+		t.Run(scenario, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			evidence, review := "53s", "30s"
+			switch scenario {
+			case "evidence":
+				a.Grant.Selection.MaxAge = 7*time.Second + time.Nanosecond
+				evidence, review = "under 1s", "under 1s"
+			case "absence":
+				r.Control.State.Value = "absent"
+				r.Control.EffectExpiresAt = v5.Field{State: v5.NotApplicable}
+				pins, err := r.Pins()
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Grant.Selection.Pins = pins
+			case "expired":
+				a.Grant.Selection.MaxAge = 7 * time.Second
+			}
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) { return a, at, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			for label, value := range map[string]string{
+				"Observation age": "7s", "Evidence left at assessment": evidence, "Review left at assessment": review,
+			} {
+				if scenario == "expired" {
+					if bytes.Contains(page, []byte(label)) || !bytes.Contains(page, []byte("<dd>Unverified</dd>")) {
+						t.Fatal("expired review retained a duration", label)
+					}
+				} else if !bytes.Contains(page, []byte("<dt>"+label+"</dt><dd>"+value+"</dd>")) {
+					t.Fatal("incorrect duration", label)
+				}
+			}
+			if scenario == "absence" && !bytes.Contains(page, []byte("<dd>Absent</dd>")) {
+				t.Fatal("absence must remain explicit")
+			}
+		})
+	}
+}

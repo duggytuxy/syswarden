@@ -33,7 +33,15 @@ type GenerationReport struct {
 type ReplacementAudit struct {
 	previous, replacement GenerationReport
 	boundaries            [3]contracts.JournalCheckpointAnchor
+	publications          []publicationCoverage
 	restart               AuditPosition
+}
+
+// Preserve each publication's warnings separately from the generation
+// totals. Read-only projections cannot erase them by editing a report.
+type publicationCoverage struct {
+	end  contracts.JournalCheckpointAnchor
+	gaps observation.FileGaps
 }
 
 // VerifyReplacementAudit requires separate permission to review both
@@ -57,6 +65,10 @@ func VerifyReplacementAudit(previous, replacement AuditPublication) (Replacement
 		previous: before, replacement: after,
 		restart:    AuditPosition{head: replacement.Approval.Expected, cursor: replacement.Trust.ExpectedNext.Cursor, notBefore: latest, first: true},
 		boundaries: [3]contracts.JournalCheckpointAnchor{previous.Trust.Source.Anchor, previous.Trust.ExpectedNext, replacement.Trust.ExpectedNext},
+		publications: []publicationCoverage{
+			{previous.Trust.ExpectedNext, before.gaps()},
+			{replacement.Trust.ExpectedNext, after.gaps()},
+		},
 	}, nil
 }
 
@@ -184,6 +196,35 @@ func (r ReplacementAudit) CoverageByGeneration(previous, replacement Publication
 			return [2]GenerationCoverage{}, false
 		}
 		out[i] = GenerationCoverage{Generation: report.Generation, Disposition: disposition, Native: native}
+	}
+	return out, true
+}
+
+// CoverageByPublication requires one independently authenticated assessment
+// for each verified publication, including every restart. Keep rows in
+// order. Repeated generation numbers identify separate scan intervals.
+// No row establishes sensor availability or coverage outside its interval.
+func (r ReplacementAudit) CoverageByPublication(inputs []PublicationAssessment) ([]GenerationCoverage, bool) {
+	if len(r.publications) < 2 || len(inputs) != len(r.publications) {
+		return nil, false
+	}
+	start := r.boundaries[0]
+	out := make([]GenerationCoverage, len(inputs))
+	for i, span := range r.publications {
+		input := inputs[i]
+		if input.Start != start || input.End != span.end {
+			return nil, false
+		}
+		disposition, native, ok := input.Assessment.CoverageWithFileGaps(span.gaps)
+		if !ok {
+			return nil, false
+		}
+		generation := r.replacement.Generation
+		if i == 0 {
+			generation = r.previous.Generation
+		}
+		out[i] = GenerationCoverage{Generation: generation, Disposition: disposition, Native: native}
+		start = span.end
 	}
 	return out, true
 }

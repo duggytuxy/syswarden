@@ -26,8 +26,9 @@ func (p *receiptPosition) add(row, selected int) {
 // must never contribute to a count or to a navigation target.
 type addressWindow struct {
 	receiptPosition
-	context      receiptPosition
-	bans, kernel int
+	context, bans receiptPosition
+	kernel        int
+	wideContext   bool
 }
 
 func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
@@ -46,13 +47,16 @@ func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
 			continue
 		}
 		w.add(i, row)
+		if len(r.historyContext()) > 35 {
+			w.wideContext = true
+		}
 		// The key includes the source and, when available, both the port
 		// and protocol. Two identical display labels need not share a key.
 		if knownContext && r.source == item.source && r.contextKey == item.contextKey {
 			w.context.add(i, row)
 		}
-		if r.source == "WAF" && r.code == "BANNED" {
-			w.bans++
+		if r.reportedBan() {
+			w.bans.add(i, row)
 		}
 		if r.source == "KERNEL" {
 			w.kernel++
@@ -66,7 +70,7 @@ func (v *alertReview) addressSummary(row int, item terminalAlert) string {
 	if w.index == 0 {
 		return ""
 	}
-	return fmt.Sprintf("\n\nSame IP in view: %d of %d | WAF bans: %d | Kernel: %d\n[ Previous   ] Next   Receipt order only   a History", w.index, w.total, w.bans, w.kernel)
+	return fmt.Sprintf("\nSame IP in view: %d of %d | WAF bans: %d | Kernel: %d\n[ ] Same IP   < > WAF bans   a History   Receipt order only", w.index, w.total, w.bans.total, w.kernel)
 }
 
 func (v *alertReview) stepAddress(key rune) {
@@ -89,6 +93,10 @@ func (v *alertReview) stepAddress(key rune) {
 		next = w.context.previous
 	case '}':
 		next = w.context.next
+	case '<':
+		next = w.bans.previous
+	case '>':
+		next = w.bans.next
 	}
 	if w.index > 0 && next > 0 {
 		v.showDetail(next - row)
@@ -115,19 +123,27 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	if w.index == 0 {
 		return ""
 	}
-	const limit = 7
+	// At 80 columns, 43 of the 78 inner cells precede the context.
+	// Reserve a second line for long kernel keys without shortening them.
+	limit := 7
+	if w.wideContext {
+		limit = 3
+	}
 	first := max(1, min(w.index-limit/2, w.total-limit+1))
 	last := min(first+limit-1, w.total)
 	var out strings.Builder
-	fmt.Fprintf(&out, "Address history | %d of %d | READ ONLY\nSource IP: %s\n", w.index, w.total, item.ip)
-	fmt.Fprintf(&out, "WAF bans: %d | Kernel: %d | Visible receipts %d to %d\n\n", w.bans, w.kernel, first, last)
+	fmt.Fprintf(&out, "Address history | %d of %d | READ ONLY | Current enforcement: unverified.\nSource IP: %s", w.index, w.total, item.ip)
+	if w.bans.index > 0 {
+		fmt.Fprintf(&out, " | Ban report %d of %d", w.bans.index, w.bans.total)
+	}
+	fmt.Fprintf(&out, "\nWAF bans: %d | Kernel: %d | Visible receipts %d to %d\n", w.bans.total, w.kernel, first, last)
 	if v.filter != "" || v.contextKey != "" || v.address != "" {
-		out.WriteString("Filters active. Totals cover matching receipts only.\n")
+		out.WriteString("Filters active. ")
 	}
 	if v.evicted != 0 || v.missed != 0 {
-		out.WriteString("Session gaps. Missing receipts cannot be attributed to this IP.\n")
+		out.WriteString("Session gaps. Missing rows cannot be assigned to this IP.")
 	}
-	out.WriteString("  Received UTC          Source   Observation    Context\n")
+	out.WriteString("\n  Received UTC        Source Observation   Context\n")
 	pos := 0
 	for i := 1; i < v.table.GetRowCount(); i++ {
 		entry, ok := v.table.GetCell(i, 0).GetReference().(terminalAlert)
@@ -145,11 +161,11 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 		if i == row {
 			marker = ">"
 		}
-		fmt.Fprintf(&out, "%s %s  %-7s  %-13s  %s\n", marker, entry.received.UTC().Format("2006-01-02 15:04:05"), entry.source, entry.code, entry.historyContext())
+		fmt.Fprintf(&out, "%s %s %-6s %-13s %s\n", marker, entry.received.UTC().Format("2006-01-02 15:04:05"), entry.source, entry.code, entry.historyContext())
 	}
 	if w.context.total > 1 {
-		fmt.Fprintf(&out, "\nSame IP and context: %d of %d   { Previous   } Next", w.context.index, w.context.total)
+		fmt.Fprintf(&out, "Same IP and context: %d of %d   { Previous   } Next\n", w.context.index, w.context.total)
 	}
-	out.WriteString("\nReceipt order only. Current enforcement: unverified.\n[ Previous   ] Next   a / Esc Detail   p Resume")
+	out.WriteString("[ ] Same IP   < > WAF bans   a / Esc Detail   p Resume   Receipt order only")
 	return out.String()
 }

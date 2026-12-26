@@ -100,6 +100,32 @@ ordinary recording path. A quarantine still needs separate restore approval.
 The [postcondition tests](../../src/core/syswarden-core/response/outcome_linux_amd64_test.go)
 exercise substitutions without changing a host.
 
+## Inspect an incomplete application
+
+Before verification, use [`Receipt.PrepareApplicationFailure`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go)
+for a `Partial` or `Failed` inspection immediately after intent or
+application. Use the approved verification procedure, confirmed ownership,
+preserved access and unchanged unrelated policy. Record the original
+owned state or the proposed effect only when independently measured.
+Protect the returned bytes and digest before calling `Record`. Preserve
+unexpected states or lost access through ordinary failure recording and
+investigate separately. For application alone keep the original
+`PrepareOutcome` inspection.
+
+For the [restart comparison](RESPONSE_INVESTIGATION.md#review-an-application-interrupted-before-verification),
+resolve a fresh `EffectInspection` at each lookup. Check the original
+incident, owner, target, safeguards and unrelated policy under one lease.
+For a block, verify the exact address. For isolation, verify the selected
+scope. Check SSH, console recovery, HA, exclusions and local expiry on
+both. For quarantine, resolve the exact object, metadata, evidence and
+independent recovery copy. Stop on any change between measurements or
+any observation outside its lookup second.
+
+The [synthetic substitution tests](../../src/core/syswarden-core/response/application_linux_amd64_test.go)
+include a replacement object with unchanged content and a recomputed
+target digest. This inspection cannot reserve a target, authorize a
+restore or verify native ownership at the point of effect.
+
 ## Measure an expired network effect
 
 For a separate [expiry review](RESPONSE_INVESTIGATION.md#investigate-a-network-deadline-after-restart),

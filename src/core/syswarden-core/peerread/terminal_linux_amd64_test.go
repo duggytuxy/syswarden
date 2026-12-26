@@ -11,7 +11,7 @@ import (
 )
 
 func TestRecordedBlockSealsBeforeFinalAuthorization(t *testing.T) {
-	checkRecordedBlock(t, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+	checkRecordedBlock(t, 3, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
 		page, grant, err := r.OpenBlockFiles(ctx, row, raw, current, resolve)
 		if err != nil {
 			if page != nil || grant != nil {

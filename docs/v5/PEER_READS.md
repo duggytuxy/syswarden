@@ -232,8 +232,11 @@ memory files, seals the contents and size, then compares the immutable
 bytes with the authorized projection. Both descriptors start at offset
 zero and close on exec unless the launcher explicitly passes them.
 
-The final authorization runs after staging. A changed head, lost
-permission, cancellation or expired review releases neither descriptor.
+The reader checks the same grant, report, replay custody and evidence
+after lookup and before creating either descriptor. It repeats that
+check after sealing. A changed head, lost permission, cancellation or
+expired review releases neither descriptor. Both checks use the original
+deadline. Staging cannot renew the review.
 The caller closes both on completion or launch failure. Reauthorize a
 delayed launch. Never retry by silently switching to named files.
 The [terminal command](TERMINAL_ENFORCEMENT.md) checks both inputs again.

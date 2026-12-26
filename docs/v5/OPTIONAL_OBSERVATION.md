@@ -139,6 +139,23 @@ in both rows. Keep both rows with their respective `not_requested` or
 `deferred` disposition. The second row alone cannot describe the whole
 interval. No diagnostic runs and no sensor is activated by this review.
 
+### Compare fallback coverage across restarts
+
+After [replaying a replacement and its successors](INTEGRITY_RECONCILIATION.md#compare-after-a-replacement-restart),
+use [`CoverageByPublication`](../../src/core/syswarden-core/integrity/replacement_linux_amd64.go)
+when the available native sources changed between restarts. Supply one
+independently authenticated assessment per publication in order, including
+both approval publications. Check the returned boolean before using any
+row. An omitted or disputed interval withholds the whole result.
+
+Keep the rows in publication order even when the generation repeats.
+The [restart test](../../src/core/syswarden-core/integrity/retained_linux_amd64_test.go)
+preserves a simulated overflow, missing logs and degraded filtering in
+one interval while a later watch reports observed notifications.
+Each startup retains its stale warning. These private results describe
+the reviewed intervals only. They establish no installed performance,
+sensor isolation or removal evidence.
+
 ## Stop input before a final drain
 
 For an orderly shutdown of a synthetic stream, stop the producer, deliver

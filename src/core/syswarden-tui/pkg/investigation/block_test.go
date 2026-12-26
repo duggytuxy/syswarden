@@ -192,3 +192,40 @@ func TestBlockDetailCannotOutliveObservation(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockDetailMeasuresOnlyTheRemainingReview(t *testing.T) {
+	f, b := blockExample(t)
+	start := time.Unix(b.At, 500_000_000).UTC()
+	b.Observed = start.Add(-12 * time.Second).Format(time.RFC3339Nano)
+	b.Until = b.At + 3
+	b.Expires = ""
+	var v View
+	update(t, &v, f)
+	v.Key("enter")
+	if err := attachBlock(t, &v, b, start); err != nil {
+		t.Fatal(err)
+	}
+	v.Key("b")
+	for _, step := range []struct {
+		at        time.Time
+		age, left string
+	}{
+		{start, "12s", "2s"},
+		{time.Unix(b.Until, -1), "14s", "under 1s"},
+	} {
+		screen := v.Render(80, 24, step.at)
+		for _, label := range []string{"Age at draw: " + step.age, "Left at draw: " + step.left,
+			"Control expiry: no expiry", "Current enforcement: unverified", "b Block"} {
+			if !strings.Contains(screen, label) {
+				t.Fatal(label, screen)
+			}
+		}
+	}
+	// A clock reversal on a narrow draw must discard the disclosure even
+	// when the truncated seconds are unchanged.
+	v.Render(40, 10, time.Unix(b.Until, -2))
+	screen := v.Render(80, 24, time.Unix(b.Until, -1))
+	if v.block != (blockFrame{}) || strings.Contains(screen, b.Address) || strings.Contains(screen, "Left at draw") {
+		t.Fatal("rolled back review still shown")
+	}
+}

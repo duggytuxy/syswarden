@@ -25,7 +25,7 @@ func (r *Reader) ReadBlockPage(ctx context.Context, row Row, investigation []byt
 }
 
 // Stage only in private storage. The caller must discard both descriptors
-// on any error, including a failure of the post-staging custody check.
+// on any error, including a failure of the final custody check.
 func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 	current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error),
 	stage func(v5.BlockDelivery) error) ([]byte, error) {
@@ -68,15 +68,20 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 	if err != nil || ctx.Err() != nil || !blockTimeLeft(at, delivery.Until) {
 		return nil, ErrAuthority
 	}
-	if stage != nil && (stage(delivery) != nil || ctx.Err() != nil) {
+	// A lookup can outlast the grant or lose replay custody. Check the
+	// original projection before copying any private bytes into descriptors.
+	recheck := func() bool {
+		last, end, err := check()
+		if err != nil || last != first || end.Before(at) || !blockTimeLeft(end, delivery.Until) {
+			return false
+		}
+		review, err := v5.ReviewBlock(records, first.Disclosure.Selection, end)
+		return err == nil && end.Before(review.EvidenceUntil) && end.Before(last.Disclosure.ValidUntil) && ctx.Err() == nil
+	}
+	if !recheck() {
 		return nil, ErrAuthority
 	}
-	last, end, err := check()
-	if err != nil || last != first || end.Before(at) || !blockTimeLeft(end, delivery.Until) {
-		return nil, ErrAuthority
-	}
-	review, err := v5.ReviewBlock(records, first.Disclosure.Selection, end)
-	if err != nil || end.Unix() >= review.EvidenceUntil.Unix() || end.Unix() >= last.Disclosure.ValidUntil.Unix() || ctx.Err() != nil {
+	if stage != nil && (stage(delivery) != nil || ctx.Err() != nil || !recheck()) {
 		return nil, ErrAuthority
 	}
 	return delivery.Page, nil

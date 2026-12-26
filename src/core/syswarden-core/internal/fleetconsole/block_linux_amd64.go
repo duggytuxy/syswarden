@@ -71,6 +71,13 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 	var out bytes.Buffer
 	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review,
 		BlockUntil: until.Format(time.RFC3339Nano), BlockNext: next}
+	if review.Current != "unverified" {
+		timing, err := alertview.ProjectBlockTiming(review, at, until)
+		if err != nil {
+			return nil, alertview.ErrUnavailable
+		}
+		view.BlockTiming = &timing
+	}
 	if ratesPage.Execute(&out, view) != nil {
 		return nil, alertview.ErrUnavailable
 	}

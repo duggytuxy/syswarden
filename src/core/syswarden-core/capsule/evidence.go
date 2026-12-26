@@ -46,6 +46,11 @@ type Evidence struct {
 	Observation, RollbackResult               Observation
 }
 
+// Never serialize the local projection, even for a redacted transfer.
+// Only the signed manifest commits to these inputs without copying them.
+func (Evidence) MarshalJSON() ([]byte, error)    { return nil, ErrEvidence }
+func (Observation) MarshalJSON() ([]byte, error) { return nil, ErrEvidence }
+
 func validDigest(s string) bool {
 	if len(s) != 64 || s == strings.Repeat("0", 64) {
 		return false
@@ -86,6 +91,23 @@ func (e Evidence) pins() [9]string {
 		e.PlanSHA256, e.ApprovalSHA256, e.BeforeSHA256, e.AfterSHA256, e.RollbackSHA256}
 }
 
+// A verifier record must be independent of the state it measures and
+// the attempt's other commitments, including any earlier observation.
+func (e Evidence) independent(o Observation) bool {
+	if o.Status != Present {
+		return true
+	}
+	if o.EvidenceSHA256 == o.StateSHA256 || o.EvidenceSHA256 == e.Scope.TargetSHA256 {
+		return false
+	}
+	for _, pin := range e.pins() {
+		if o.EvidenceSHA256 == pin {
+			return false
+		}
+	}
+	return true
+}
+
 // Validate checks the projection only. Producers must resolve the plan, input
 // history, approval, observation lineage and disclosure policy independently.
 func (e Evidence) Validate() error {
@@ -102,6 +124,8 @@ func (e Evidence) Validate() error {
 	}
 	o, r := e.Observation, e.RollbackResult
 	if e.BeforeSHA256 == e.AfterSHA256 || !o.valid() || o.Status == NotApplicable || !r.valid() ||
+		!e.independent(o) || !e.independent(r) ||
+		(r.Status == Present && (r.EvidenceSHA256 == o.EvidenceSHA256 || r.EvidenceSHA256 == o.StateSHA256)) ||
 		(r.Status != NotApplicable && (e.EffectExpiresAt == 0 ||
 			(e.State != "partial" && e.State != "failed" && e.State != "rolled_back"))) ||
 		((r.Status == Present || r.Status == Redacted) && e.State != "rolled_back") {
