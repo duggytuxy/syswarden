@@ -49,6 +49,18 @@ Ruby setup action is absent from both workflows and the allowlist. Check
 the effective policy and the two action pins independently of the tag
 name. Preserve the results of earlier runs, including failed checks.
 
+## Release coordination
+
+Plumber 0.7.40 follows the upstream commit through job and step outputs.
+The read-only coordinator accepts only push runs from the same repository.
+Before checkout it resolves the exact annotated tag through the GitHub API
+and requires a valid signature and a direct match to the successful run's
+commit. Before running any project script it checks the fetched tag object,
+the checked out commit and its ancestry on main. A missing or inconsistent
+tag stops coordination. Review the upstream run and signed tag before
+retrying. Keep dispatch in its separate job and retain the independent
+publication checks for the tag, ruleset, qualification and provenance.
+
 ## Direct Trivy execution
 
 The security workflow already installs Trivy 0.70.0 from a SHA-256-pinned

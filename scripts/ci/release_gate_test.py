@@ -2385,6 +2385,131 @@ exit 64
         self.assertIn("SYSWARDEN_RULESET_READ_TOKEN must be", result.stderr)
         self.assertIn("Repository Administration: write", result.stderr)
 
+    def test_release_coordinator_requires_same_repository_push_before_checkout(self) -> None:
+        workflow = RELEASE_MANAGER_WORKFLOW.read_text(encoding="utf-8")
+        job = workflow.split("  coordinate-release:\n", 1)[1].split("  dispatch-release:\n", 1)[0]
+        header, steps = job.split("    steps:\n", 1)
+        guard = header.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertEqual(" ".join(guard.split()), (
+            "${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' "
+            "&& github.event.workflow_run.head_repository.full_name == github.repository "
+            "&& github.event.workflow_run.head_repository.id == github.event.repository.id }}"
+        ))
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n", header)
+        self.assertNotIn(": write", header)
+        names = re.findall(r"^      - name: (.+)$", steps, re.M)
+        self.assertEqual(names[:4], [
+            "Resolve Tag Release Context", "Checkout Exact Release Commit",
+            "Verify Release Ancestry Before Running Repository Code", "Set up Go",
+        ])
+        context, checkout, ancestry = steps.split("      - name: ")[1:4]
+        self.assertIn('echo "release_sha=${release_sha}"', context)
+        self.assertIn("ref: ${{ steps.context.outputs.release_sha }}", checkout)
+        self.assertIn("fetch-depth: 0", checkout)
+        self.assertIn("persist-credentials: false", checkout)
+        for step in (checkout, ancestry):
+            self.assertIn("if: ${{ steps.context.outputs.candidate == 'true' }}", step)
+        for key in ("RELEASE_SHA", "RELEASE_TAG", "TAG_OBJECT_SHA"):
+            self.assertIn(key + ": ${{ steps.context.outputs." + key.lower() + " }}", ancestry)
+
+    def test_release_coordinator_resolves_exact_signed_tag_before_checkout(self) -> None:
+        workflow = RELEASE_MANAGER_WORKFLOW.read_text(encoding="utf-8")
+        script = workflow_step_script(workflow, "Resolve Tag Release Context")
+        tag, commit, oid = "v5.00.0", "a" * 40, "b" * 40
+        ref = {"ref": f"refs/tags/{tag}", "object": {"type": "tag", "sha": oid}}
+        signed = {"tag": tag, "sha": oid, "object": {"type": "commit", "sha": commit},
+                  "verification": {"verified": True, "reason": "valid"}}
+        calls, output = self.root / "calls", self.root / "output"
+        # Restrict command lookup to this fixture even when temporary files cannot execute.
+        tools = """
+jq() { /usr/bin/jq "$@"; }
+gh() {
+  printf '%s\\n' "$*" >> calls
+  case "$*" in
+    "api repos/owner/project/git/ref/tags/v5.00.0") echo "$REF_JSON" ;;
+    "api repos/owner/project/git/tags/$EXPECTED_OID") echo "$TAG_JSON" ;;
+    *) return 64 ;;
+  esac
+  [[ "$2" != "$FAIL_API" ]]
+}
+"""
+        endpoints = [f"repos/owner/project/git/ref/tags/{tag}", f"repos/owner/project/git/tags/{oid}"]
+
+        def resolve(reference=ref, document=signed, **overrides):
+            calls.write_bytes(b"")
+            output.write_bytes(b"")
+            env = dict(PATH=str(self.root), HOME=str(self.root), GH_TOKEN="fixture", GITHUB_OUTPUT=str(output),
+                       GITHUB_REPOSITORY="owner/project", TRIGGER_BRANCH=tag, TRIGGER_SHA=commit,
+                       TRIGGER_EVENT="push", TRIGGER_CONCLUSION="success", EXPECTED_OID=oid,
+                       REF_JSON=json.dumps(reference), TAG_JSON=json.dumps(document), FAIL_API="")
+            return subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", tools + script],
+                                  cwd=self.root, env=env | overrides, stdin=subprocess.DEVNULL,
+                                  text=True, capture_output=True, timeout=10)
+
+        result = resolve()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls.read_text().splitlines(), ["api " + path for path in endpoints])
+        self.assertCountEqual(output.read_text().splitlines(), [
+            "candidate=true", f"release_tag={tag}", f"release_sha={commit}", f"tag_object_sha={oid}",
+        ])
+        self.assertEqual(resolve(TRIGGER_BRANCH="main").returncode, 0)
+        self.assertEqual(output.read_text(), "candidate=false\n")
+        self.assertEqual(calls.read_bytes(), b"")
+        for override in (dict(TRIGGER_EVENT="pull_request"), dict(TRIGGER_CONCLUSION="failure"),
+                         dict(TRIGGER_SHA="HEAD")):
+            with self.subTest(override=override):
+                self.assertNotEqual(resolve(**override).returncode, 0)
+                self.assertEqual(calls.read_bytes(), b"")
+                self.assertEqual(output.read_bytes(), b"")
+        for override in (
+            dict(FAIL_API=endpoints[0]), dict(FAIL_API=endpoints[1]),
+            dict(reference=dict(ref, ref="refs/heads/" + tag)),
+            dict(reference=dict(ref, object=dict(type="commit", sha=oid))),
+            dict(document=dict(signed, tag="v5.00.1")),
+            dict(document=dict(signed, sha="c" * 40)),
+            dict(document=dict(signed, object=dict(type="tag", sha=commit))),
+            dict(document=dict(signed, object=dict(type="commit", sha="c" * 40))),
+            dict(document=dict(signed, verification=dict(verified=False, reason="valid"))),
+            dict(document=dict(signed, verification=dict(verified=True, reason="unsigned"))),
+        ):
+            with self.subTest(override=override):
+                self.assertNotEqual(resolve(**override).returncode, 0)
+                self.assertEqual(output.read_bytes(), b"")
+
+    def test_release_coordinator_checks_local_tag_and_main_ancestry(self) -> None:
+        script = workflow_step_script(RELEASE_MANAGER_WORKFLOW.read_text(encoding="utf-8"),
+                                      "Verify Release Ancestry Before Running Repository Code")
+        env = dict(PATH=os.defpath, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1")
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+                cwd=self.root, env=env, text=True, timeout=10,
+            ).strip()
+
+        git("init", "-q", "--initial-branch=main")
+        git("commit", "-q", "--allow-empty", "-m", "Parent")
+        git("commit", "-q", "--allow-empty", "-m", "Release")
+        tag, commit = "v5.00.0", git("rev-parse", "HEAD")
+        git("tag", "-a", tag, "-m", "Release")
+        git("update-ref", "refs/remotes/origin/main", commit)
+        env.update(RELEASE_SHA=commit, RELEASE_TAG=tag, TAG_OBJECT_SHA=git("rev-parse", tag))
+
+        def verify(**overrides):
+            return subprocess.run(["bash", "-c", script], cwd=self.root, env=env | overrides,
+                                  text=True, capture_output=True, timeout=10).returncode
+
+        self.assertEqual(verify(), 0)
+        self.assertNotEqual(verify(TAG_OBJECT_SHA="c" * 40), 0)
+        git("update-ref", "refs/remotes/origin/main", "HEAD^")
+        self.assertNotEqual(verify(), 0)
+        git("update-ref", "refs/remotes/origin/main", commit)
+        git("checkout", "-q", "--detach", "HEAD^")
+        self.assertNotEqual(verify(), 0)
+        git("checkout", "-q", "--detach", commit)
+        git("tag", "-fa", tag, "-m", "Different target", "HEAD^")
+        self.assertNotEqual(verify(TAG_OBJECT_SHA=git("rev-parse", tag)), 0)
+
     def test_release_workflow_binds_one_exact_pre_tag_qualification_run(self) -> None:
         workflow = (
             Path(__file__).resolve().parents[2]
