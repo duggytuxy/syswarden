@@ -101,6 +101,16 @@ authenticity. Keep local `Evidence` and `Observation` values private even
 when selecting redaction. JSON encoding of either value fails. Only the
 authorized signed bytes are eligible for transfer.
 
+For a redacted response, start with the original private observation
+pairs. `Receipt.Evidence(true)` uses `Evidence.Redact` to validate the
+projection before removing either pair. It preserves missing and
+inapplicable observations. An invalid pair, a reused verifier record or
+an already masked input cannot supply a new redaction. Resolve missing
+private originals under custody before trying again. The
+[projection tests](../../src/core/syswarden-core/capsule/redaction_linux_amd64_test.go)
+check the original and redacted records independently. Keep the original
+bytes private and unchanged.
+
 - `pending` requires a missing primary observation.
 - `applied` and `verified` require a redacted observation or a present pair
   matching the planned postcondition.
@@ -309,6 +319,22 @@ reconstructs that exact append and checks the current custodied journal.
 A reordered history, additional result or changed inspection invalidates
 the comparison. Keep the missing rollback result and all measurements
 private. No export or confirmed outcome is available through this path.
+
+## Compare a failure after rollback intent
+
+For [failure review without an earlier verification](RESPONSE_INVESTIGATION.md#reconcile-a-disputed-failure-after-an-unverified-rollback-intent),
+pin the redacted rollback intent capsule and its head independently.
+Require a distinct redacted successor for exactly one failure. Its
+observation time must fall between the two signatures, inclusive.
+Reconfirm the successor pins and current trust throughout the comparison.
+
+Supply three or four separately pinned private files in order. Start
+with the application inspection, the partial inspection or both. Follow
+with the rollback intent and failure inspections. The primary observation
+is redacted and the rollback result stays missing in both capsules.
+The [comparison tests](../../src/core/syswarden-core/response/unverified_failure_linux_amd64_test.go)
+reject mismatched histories, disclosed commitments, substituted inspections
+and interrupted custody. This comparison authorizes no disclosure.
 
 ## Verify an unresolved rollback
 

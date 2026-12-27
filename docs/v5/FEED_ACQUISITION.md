@@ -124,6 +124,13 @@ nonempty object up to 8 MiB. Validity lasts at most 24 hours.
 | Invalid 304 or rejected condition (412) | Keep previous bytes and proof. Drop the rejected conditions and wait before a full attempt. |
 | Other failure | Keep previous bytes and proof. Enter backoff or suspension. |
 
+For HTTP 200, compare the proof's observation time with the retained
+observation even when the digests agree. An older proof enters backoff.
+It cannot repair missing or damaged bytes, replace request validators,
+clear a rejected strong tag or restore freshness. Keep the last accepted
+proof and wait for the shared retry deadline. The [publisher tests](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64_test.go)
+check that handoff preserves this deadline and the original comparison.
+
 A verified 200 with a different digest and the same strong ETag as the
 previous observation suspends the shared origin and credential scope.
 The checkpoint retains the prior cache and has no automatic retry time,

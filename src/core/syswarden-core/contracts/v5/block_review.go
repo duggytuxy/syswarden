@@ -183,24 +183,58 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 		}
 	}
 	result.AttemptDeadline = deadline
-	// Compare the actual UTC instants before any terminal rounding. A
-	// discrepancy can inform a recheck, never imply renewal or removal.
-	switch {
-	case deadline.IsZero():
-		result.ExpiryRelation = "no_deadline"
-	case c.State.Value == "absent":
-		result.ExpiryRelation = "absent"
-	case expiry.IsZero():
-		result.ExpiryRelation = "no_expiry"
-	case expiry.Before(deadline):
-		result.ExpiryRelation = "earlier"
-	case expiry.After(deadline):
-		result.ExpiryRelation = "later"
-	default:
-		result.ExpiryRelation = "aligned"
-	}
+	result.ExpiryRelation = blockExpiryRelation(c.State.Value, deadline, expiry)
 	result.Limits = BlockEvidenceLimits{Age: age.Equal(until), Report: report.Equal(until), Effect: expiry.Equal(until), Attempt: deadline.Equal(until)}
 	result.Current, result.ObservedAt, result.CollectedAt = c.State.Value, c.ObservedAt.Value, c.CollectedAt
 	result.EvidenceUntil = until
 	return result, nil
+}
+
+// Compare exact UTC times before rounding any display intervals.
+func blockExpiryRelation(state string, deadline, expiry time.Time) string {
+	switch {
+	case deadline.IsZero():
+		return "no_deadline"
+	case state == "absent":
+		return "absent"
+	case expiry.IsZero():
+		return "no_expiry"
+	case expiry.Before(deadline):
+		return "earlier"
+	case expiry.After(deadline):
+		return "later"
+	default:
+		return "aligned"
+	}
+}
+
+// CheckExpiry checks the comparison on a private ReviewBlock result and
+// returns the reported expiry and its distance from the attempt deadline.
+// Use the distance only when both instants are present. Sub saturates
+// beyond the duration range. Keep the UTC times for precision and never
+// use the distance to renew access or evidence.
+func (r BlockReview) CheckExpiry() (expiry time.Time, distance time.Duration, err error) {
+	deadline := r.AttemptDeadline
+	if r.Gap != "" || r.EvidenceUntil.IsZero() || r.Current != "effective" && r.Current != "absent" ||
+		!deadline.IsZero() && (deadline.Location() != time.UTC || deadline.Unix() <= 0 || deadline.Year() > 9999 || deadline.Nanosecond() != 0) {
+		return time.Time{}, 0, ErrBlockReview
+	}
+	if r.ExpiresAt != "" {
+		expiry, err = time.Parse(time.RFC3339Nano, r.ExpiresAt)
+		if err != nil || expiry.UTC().Format(time.RFC3339Nano) != r.ExpiresAt || r.Current != "effective" ||
+			expiry.Before(r.EvidenceUntil) {
+			return time.Time{}, 0, ErrBlockReview
+		}
+	}
+	if r.ExpiryRelation != blockExpiryRelation(r.Current, deadline, expiry) ||
+		r.Limits.Effect != expiry.Equal(r.EvidenceUntil) || r.Limits.Attempt != deadline.Equal(r.EvidenceUntil) {
+		return time.Time{}, 0, ErrBlockReview
+	}
+	switch r.ExpiryRelation {
+	case "earlier":
+		distance = deadline.Sub(expiry)
+	case "later":
+		distance = expiry.Sub(deadline)
+	}
+	return expiry, distance, nil
 }

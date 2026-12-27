@@ -12,7 +12,8 @@ import (
 )
 
 // PrepareRollbackFailure prepares a private record for a failed network
-// rollback with the owned effect still measured. Keep the bytes private.
+// rollback with the same owned effect at application or expiry, rollback
+// intent and failure. Keep the bytes private.
 // Other failures and uncertain effects require ordinary failure recording.
 func (r Receipt) PrepareRollbackFailure(unrelatedSHA256 string, check OutcomeInspection) (Observation, []byte, error) {
 	if r.reviewOnly || check.Event != Failed {
@@ -119,6 +120,19 @@ func (v OfflineReview) ReviewUnverifiedRollbackIntent(directory, prefix, success
 		return EffectReview{}, ErrProjection
 	}
 	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, unverifiedRollbackIntent, current)
+}
+
+// ReviewUnverifiedRollbackFailure compares a signed network rollback intent
+// with one disputed failure after an unverified application. Authorize both
+// capsules and all private reads under one exclusive lease. A fresh return
+// to the original state cannot supply a missing rollback confirmation.
+func (v OfflineReview) ReviewUnverifiedRollbackFailure(directory, prefix, successor *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	kind := v.Request.Trust.Expected.Kind
+	if kind != Block && kind != Isolate {
+		return EffectReview{}, ErrProjection
+	}
+	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, unverifiedRollbackFailure, current)
 }
 
 // ReviewUnresolvedRollback compares two fresh local inspections around

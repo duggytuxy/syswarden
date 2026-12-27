@@ -260,8 +260,16 @@ authorize the stream, node and epoch, then supply the inspection second
 and `LocalAssessment`. The first accepted call binds the subscription
 to that identity. A stale report, earlier inspection second, different
 epoch or retired subscription returns no result and consumes no interval.
-A missing assessment leaves native states unknown. Use a separate monitor
-for ordinary polls.
+A missing assessment leaves native states unknown.
+
+Use a separate monitor for ordinary polls. The first successful poll
+reserves the polling method across all copies and queue replacements.
+On an ordinary subscription, `PollCoverage` returns false. On a coverage
+subscription, `Poll` returns the unavailable status, with `Closed` and
+`Degraded` set and no final totals. This result says nothing about the
+producer's actual shutdown. Neither mistake consumes a loss interval.
+Return to the original polling method and keep the next report, including
+any shutdown discards.
 
 The [fallback test](../../src/core/syswarden-core/observation/coverage_linux_amd64_test.go)
 keeps producer drops, sequence gaps and shutdown discards separate

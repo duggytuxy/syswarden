@@ -156,6 +156,23 @@ func (e Evidence) Validate() error {
 	return nil
 }
 
+// Redact checks the private projection before removing observation pairs.
+// Start with the original observations so a withheld value cannot hide
+// invalid evidence. Missing and inapplicable observations stay distinct.
+// The returned local projection still requires separate export approval.
+func (e Evidence) Redact() (Evidence, error) {
+	if e.Observation.Status == Redacted || e.RollbackResult.Status == Redacted || e.Validate() != nil {
+		return Evidence{}, ErrEvidence
+	}
+	if e.Observation.Status == Present {
+		e.Observation = Observation{Status: Redacted}
+	}
+	if e.RollbackResult.Status == Present {
+		e.RollbackResult = Observation{Status: Redacted}
+	}
+	return e, nil
+}
+
 // The ordered tuple is length delimited even when every member is an ID.
 // No local identifier or user-supplied digest is copied to the wire.
 func commitment(fields ...string) []byte {

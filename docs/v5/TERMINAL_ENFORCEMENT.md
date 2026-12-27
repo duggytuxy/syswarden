@@ -188,7 +188,13 @@ the line below **Policy reason** compares the reported expiry with the
 attempt deadline. If the reported expiry comes first, check the control
 at that earlier time. For a later or indefinite expiry, check the owner
 and any renewal. Even matching deadlines need a fresh removal check.
-The terminal keeps both timestamps and the separate review cutoff visible.
+
+For a finite control and a timed attempt, the v2 and v3 details show
+how far apart the two deadlines are. A difference of **under 1s**
+still means the deadlines differ. Only an exact match gives **0s**.
+The difference stays fixed while **Time to expiry** and **Left at draw**
+count down. The terminal keeps both UTC times and the separate review
+cutoff visible.
 
 With [v3 detail](ACTION_AND_CONTROL.md#show-when-the-outcome-was-recorded),
 **Recorded** gives the outcome time. **Outcome to observation** measures

@@ -122,11 +122,6 @@ func (b ResponseBasis) replay(issued time.Time) (AlertExplanation, string, error
 	return review, digest, nil
 }
 
-type responseReceipt struct {
-	digest string
-	at     time.Time
-}
-
 // Compare declared collection times only after authenticated replay. A
 // missing input has no time to compare and remains visible as a gap.
 func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.ResolvedIncidentRecord) bool {
@@ -136,19 +131,18 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 	}
 	// A receipt is part of the signed journal. The corresponding input
 	// cannot first arrive after the checkpoint or its own evaluation.
-	receipts := make(map[string]responseReceipt, len(t.Observations))
+	refs := make(map[recordKey]string, len(t.Observations))
 	available := make(map[recordKey]time.Time, len(t.Observations)+len(records))
 	for _, event := range t.Observations {
 		at, err := time.Parse(time.RFC3339Nano, event.ReceivedAt)
-		if err != nil || at.After(sealed) {
+		if err != nil || at.After(sealed) || pinRecord(refs, event.Ref) != nil {
 			return false
 		}
-		receipts[event.Ref.RecordID] = responseReceipt{digest: event.Ref.SHA256, at: at}
 		available[recordKey{v5.EventSchema, event.Ref.RecordID}] = at
 	}
 	descriptors := make(map[string]v5.EvidenceDescriptor)
 	for _, record := range records {
-		id, stamp, err := recordTime(record, receipts, descriptors)
+		id, stamp, err := recordTime(record, refs, available, descriptors)
 		at, parseErr := time.Parse(time.RFC3339Nano, stamp)
 		if err != nil || parseErr != nil || at.After(issued) {
 			return false
@@ -158,7 +152,6 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 	// A derived or redacted descriptor pins its own parent separately
 	// from the incident relationship. Compare after indexing the complete
 	// window so delivery order cannot hide a later or substituted parent.
-	refs := make(map[recordKey]string)
 	for id, child := range descriptors {
 		if child.Parent.Ref.State != v5.Present {
 			continue
@@ -183,6 +176,13 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 	// Replay already verified each present input's digest. Compare only
 	// that relationship's typed inputs, regardless of delivery order.
 	for _, group := range t.Incidents {
+		// A missing event has no receipt time. Its expected digest
+		// must still agree with every supplemental decision input.
+		for _, evaluation := range group.Evaluations {
+			if pinRecord(refs, evaluation.Pin.Event) != nil {
+				return false
+			}
+		}
 		for _, link := range group.Links {
 			r := link.Relation
 			at, err := time.Parse(time.RFC3339Nano, r.RecordedAt)
@@ -197,16 +197,22 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 	return true
 }
 
-func recordTime(record v5.ResolvedIncidentRecord, receipts map[string]responseReceipt, descriptors map[string]v5.EvidenceDescriptor) (string, string, error) {
+func recordTime(record v5.ResolvedIncidentRecord, refs map[recordKey]string,
+	available map[recordKey]time.Time, descriptors map[string]v5.EvidenceDescriptor,
+) (string, string, error) {
 	switch record.Schema {
 	case v5.PolicyDecisionSchema:
 		v, err := v5.DecodePolicyDecision(record.Data)
 		if err != nil {
 			return "", "", err
 		}
-		if event, ok := receipts[v.Input.EventID]; ok {
+		event := v5.IncidentRecordReference{Schema: v5.EventSchema, RecordID: v.Input.EventID, SHA256: v.Input.EventSHA256}
+		if pinRecord(refs, event) != nil {
+			return "", "", ErrInvalidPlan
+		}
+		if receipt, ok := available[recordKey{event.Schema, event.RecordID}]; ok {
 			evaluated, err := time.Parse(time.RFC3339Nano, v.EvaluatedAt)
-			if event.digest != v.Input.EventSHA256 || err != nil || evaluated.Before(event.at) {
+			if err != nil || evaluated.Before(receipt) {
 				return "", "", ErrInvalidPlan
 			}
 		}

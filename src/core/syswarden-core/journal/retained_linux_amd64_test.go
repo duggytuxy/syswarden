@@ -187,6 +187,77 @@ func TestRetainedWindowsRecheckEarlierBytesAfterLookup(t *testing.T) {
 	}
 }
 
+func TestCustodiedReadsCheckEachBudgetBeforeAcquisition(t *testing.T) {
+	f := adjacentPublications(t)
+	f.commit(t)
+	history := []RetainedSegment{f.first, f.last}
+	dirs := []string{f.anchorPath, f.path}
+	before := adversarialSnapshot(t, dirs)
+	for i, entry := range history {
+		window, err := ReadPublishedWindow(f.dir, entry.Name, entry.Trust)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history[i].Trust.MaxBytes = len(window.Data)
+	}
+	history[0].Trust.MaxFrames, history[1].Trust.MaxFrames = 2, 1
+	f.backend.hook = func(string) { t.Fatal("an individual budget failure reached custody") }
+	for i := range history {
+		for _, kind := range []string{"bytes", "frames"} {
+			bad := slices.Clone(history)
+			want := ErrUnsafeStorage
+			switch kind {
+			case "bytes":
+				bad[i].Trust.MaxBytes--
+			case "frames":
+				want = ErrFull
+				if i == 0 {
+					bad[i].Trust.MaxFrames--
+				} else {
+					bad[i].Trust.ExpectedNext.Cursor.NextSequence++
+				}
+			}
+			if got, err := f.source.ReadRetainedWindows(f.dir, bad); got != nil || !errors.Is(err, want) {
+				t.Fatal("over-budget interval released evidence or returned an unexpected error", err)
+			}
+			got, pin, err := f.source.ReadBoundWindow(f.dir, bad[i].Name, bad[i].Trust)
+			if !errors.Is(err, want) || pin != "" || !reflect.DeepEqual(got, PublishedWindow{}) {
+				t.Fatal("over-budget single read released evidence or returned an unexpected error", err)
+			}
+		}
+	}
+	f.backend.hook = nil
+	verifyRetainedWindows(t, f.source, f.dir, history)
+	if _, pin, err := f.source.ReadBoundWindow(f.dir, f.last.Name, history[1].Trust); err != nil || pin == "" {
+		t.Fatal("exact limits blocked the latest receipt", err)
+	}
+	requireAdversarialSnapshot(t, before, dirs)
+
+	// A separate synthetic publication exceeds only the checkpoint
+	// ceiling. Leave both signed originals in place.
+	root, err := os.OpenRoot(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	_, checkpoint := checkpointNames(thirdSegment)
+	if err := root.WriteFile(thirdSegment, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(checkpoint, make([]byte, maxCheckpointBundleBytes+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bad := []RetainedSegment{f.first, {Name: thirdSegment, Trust: f.last.Trust}}
+	f.backend.hook = func(string) { t.Fatal("oversized checkpoint reached custody") }
+	if got, err := f.source.ReadRetainedWindows(f.dir, bad); got != nil || !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatal("oversized checkpoint released a retained interval", err)
+	}
+	got, pin, err := f.source.ReadBoundWindow(f.dir, thirdSegment, f.last.Trust)
+	if !errors.Is(err, ErrUnsafeStorage) || pin != "" || !reflect.DeepEqual(got, PublishedWindow{}) {
+		t.Fatal("oversized checkpoint released a window or receipt", err)
+	}
+}
+
 func TestRetainedWindowsRejectAggregateBytesBeforeAcquisition(t *testing.T) {
 	f, root, _ := probeHistoryFixture(t)
 	for i, entry := range f.history {

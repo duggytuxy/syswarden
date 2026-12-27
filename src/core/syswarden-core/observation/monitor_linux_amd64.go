@@ -12,6 +12,7 @@ type monitorCursor struct {
 	stream     *bufferState
 	previous   BufferStatus // Protected by stream.mu, including across copies.
 	handedOff  bool
+	ordinary   bool // First successful poll reserves the subscription mode.
 	identity   v5.NodeIdentity
 	observedAt int64
 }
@@ -27,14 +28,20 @@ func (b *Buffer) Monitor() Monitor {
 
 // Poll reports changes since this monitor's last poll. The first poll
 // covers the stream since creation. All drains count as ConsumedElsewhere.
-// A zero monitor reports a closed, degraded stream with no final report.
+// A zero monitor or a subscription reserved for PollCoverage returns the
+// unavailable status without advancing any interval.
 func (m Monitor) Poll() Interval {
+	unavailable := Interval{Current: BufferStatus{Closed: true, Degraded: true}}
 	if m.cursor == nil {
-		return Interval{Current: BufferStatus{Closed: true, Degraded: true}}
+		return unavailable
 	}
 	s := m.cursor.stream
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if m.cursor.observedAt != 0 {
+		return unavailable
+	}
+	m.cursor.ordinary = true
 	return m.pollLocked()
 }
 
@@ -49,7 +56,7 @@ func (m Monitor) pollLocked() Interval {
 // and creates an independent monitor of this open replacement buffer.
 // Check the returned final accounting, including missing producer totals.
 // The first new poll counts from creation, never from the previous stream.
-// A coverage subscription retains its node, epoch and last inspection time.
+// The subscription retains its poll mode and any enrollment and inspection time.
 // Use a fresh subscription for a new enrollment.
 // Copies of previous stay on the closed stream and can hand off only once.
 // A refusal consumes no interval and changes neither buffer.
@@ -80,6 +87,7 @@ func (b *Buffer) ContinueMonitor(previous Monitor) (Monitor, Interval, bool) {
 		return Monitor{}, Interval{}, false
 	}
 	replacement := b.Monitor()
+	replacement.cursor.ordinary = previous.cursor.ordinary
 	replacement.cursor.identity = previous.cursor.identity
 	replacement.cursor.observedAt = previous.cursor.observedAt
 	previous.cursor.handedOff = true
@@ -134,7 +142,7 @@ func (m Monitor) PollCoverage(identity v5.NodeIdentity, now int64, report LocalA
 	c := m.cursor
 	c.stream.mu.Lock()
 	defer c.stream.mu.Unlock()
-	if c.handedOff || now < c.observedAt || c.observedAt != 0 && c.identity != identity {
+	if c.ordinary || c.handedOff || now < c.observedAt || c.observedAt != 0 && c.identity != identity {
 		return CoverageInterval{}, false
 	}
 	c.identity, c.observedAt = identity, now

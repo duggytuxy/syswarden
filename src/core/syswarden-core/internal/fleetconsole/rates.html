@@ -388,6 +388,7 @@ tr:hover { background: var(--tint) }
 <div><dt>Evidence valid until</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
 </dl>
 <h3>Expiry comparison</h3>
+{{with $.BlockTiming.ExpiryDifference}}<p><strong>Difference from attempt deadline</strong> {{.}}</p>{{end}}
 <p class="hint">
 {{if eq .ExpiryRelation "earlier"}}Reported expiry precedes the attempt deadline. Recheck at the earlier time if protection is still required.
 {{else if eq .ExpiryRelation "aligned"}}Reported expiry matches the attempt deadline. Confirm removal with a new observation.

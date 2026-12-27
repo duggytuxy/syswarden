@@ -78,7 +78,7 @@ func recordExpiryHarness(t *testing.T, run string) {
 	if err != nil || n < 1 || n > limit {
 		t.Fatal("invalid response harness")
 	}
-	t.Logf("SYSWARDEN_PRIVATE_EXPIRY_V1 %s %x", run, h.Sum(nil))
+	t.Logf("SYSWARDEN_PRIVATE_EXPIRY_V2 %s %x", run, h.Sum(nil))
 }
 
 // Create one exclusive, read-only control per identity beside the private
@@ -110,9 +110,86 @@ func createExpiryControl(t *testing.T, root *os.Root, identity expiryIdentity) {
 	}
 }
 
+// The owner keeps the descriptor so that the child cannot substitute
+// another file for the positive write control during its check.
+func expiryWriteControl(t *testing.T, root *os.Root, name string, uid int) *os.File {
+	t.Helper()
+	f, err := root.OpenFile(name+".probe", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if uid != os.Geteuid() {
+		if err := f.Chown(uid, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// Write only to an empty, singly linked fixture owned by this process.
+// Never request creation, truncation or a write to the protected evidence.
+func writeExpiryProbe(dir int, role string) bool {
+	fd, err := unix.Openat(dir, role+".probe", unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_WRONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var info unix.Stat_t
+	if unix.Fstat(fd, &info) != nil || info.Mode != unix.S_IFREG|0600 || info.Nlink != 1 ||
+		int(info.Uid) != unix.Geteuid() || info.Size != 0 {
+		return false
+	}
+	n, err := unix.Pwrite(fd, []byte{1}, 0)
+	return err == nil && n == 1
+}
+
+func expiryProbeObserved(f, parent *os.File, role string) bool {
+	var named, held unix.Stat_t
+	var data [2]byte
+	n, err := f.ReadAt(data[:], 0)
+	return n == 1 && errors.Is(err, io.EOF) && data[0] == 1 &&
+		unix.Fstat(int(f.Fd()), &held) == nil && held.Size == 1 && held.Nlink == 1 &&
+		unix.Fstatat(int(parent.Fd()), role+".probe", &named, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+		held.Dev == named.Dev && held.Ino == named.Ino
+}
+
+func TestExpiryWriteProbeRequiresFreshOwnedControl(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	parent, err := root.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+	const role = "fixture"
+	fd := int(parent.Fd())
+	if writeExpiryProbe(fd, role) {
+		t.Fatal("missing probe accepted")
+	}
+	f := expiryWriteControl(t, root, role, os.Geteuid())
+	if expiryProbeObserved(f, parent, role) || !writeExpiryProbe(fd, role) ||
+		!expiryProbeObserved(f, parent, role) || writeExpiryProbe(fd, role) {
+		t.Fatal("expected exactly one write to a new control")
+	}
+	if err := root.Rename(role+".probe", "previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(role+".probe", []byte{1}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if expiryProbeObserved(f, parent, role) {
+		t.Fatal("replacement control accepted")
+	}
+}
+
 func checkPrivateExpiryFiles(t *testing.T, c *unverifiedAppendCase) {
 	files := []*os.File{c.prefix, c.capsule, c.files[0], c.files[1]}
 	var parents []*os.File
+	probes := make(map[string][]*os.File)
 	var original []unix.Stat_t
 	for _, f := range files {
 		_, st, ok := readPrivateEvidence(f, 1<<20)
@@ -147,6 +224,7 @@ func checkPrivateExpiryFiles(t *testing.T, c *unverifiedAppendCase) {
 		}
 		for _, identity := range expiryIdentities {
 			createExpiryControl(t, root, identity)
+			probes[identity.name] = append(probes[identity.name], expiryWriteControl(t, root, identity.name, int(identity.uid)))
 		}
 	}
 	for _, identity := range expiryIdentities {
@@ -163,6 +241,9 @@ func checkPrivateExpiryFiles(t *testing.T, c *unverifiedAppendCase) {
 				t.Fatal("guest permission checks did not complete", err)
 			}
 			for i, f := range files {
+				if !expiryProbeObserved(probes[identity.name][i], parents[i], identity.name) {
+					t.Fatal("positive write control missing or replaced")
+				}
 				_, after, ok := readPrivateEvidence(f, 1<<20)
 				var named unix.Stat_t
 				if !ok || after != original[i] || unix.Fstatat(int(parents[i].Fd()), "received", &named, unix.AT_SYMLINK_NOFOLLOW) != nil ||
@@ -170,6 +251,7 @@ func checkPrivateExpiryFiles(t *testing.T, c *unverifiedAppendCase) {
 					t.Fatal("private fixture changed")
 				}
 			}
+			t.Logf("SYSWARDEN_PRIVATE_EXPIRY_WRITE_V2 %s %d", identity.name, len(files))
 		}) {
 			return
 		}
@@ -222,6 +304,19 @@ func checkExpiryIdentity(t *testing.T, role string) {
 		}
 		if !errors.Is(err, unix.EACCES) || !errors.Is(unix.Faccessat2(dir, "received", unix.W_OK, unix.AT_EACCESS), unix.EACCES) {
 			t.Fatal("expected read and write permission denial")
+		}
+		if !writeExpiryProbe(dir, role) {
+			t.Fatal("positive write control unavailable")
+		}
+		if !errors.Is(unix.Faccessat2(dir, ".", unix.W_OK, unix.AT_EACCESS), unix.EACCES) {
+			t.Fatal("expected parent write permission denial")
+		}
+		fd, err = unix.Openat(dir, "received", unix.O_NOFOLLOW|unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+		if !errors.Is(err, unix.EACCES) {
+			t.Fatal("expected write open denial")
 		}
 	}
 	fmt.Println("expiry permissions checked")

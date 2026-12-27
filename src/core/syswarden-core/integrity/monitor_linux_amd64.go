@@ -227,15 +227,14 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	if st.root == nil || st.failed {
 		return Observation{}, ErrMonitor
 	}
-	start := scanInstant(st.now())
+	entered := scanInstant(st.now())
 	out := Observation{Head: st.head, Manager: "unknown", NextScan: st.due.wall, Cursor: st.cursor}
-	if current != st.head || start.reversed(st.last) || start.wall.IsZero() {
+	if current != st.head || entered.reversed(st.last) || entered.wall.IsZero() {
 		out.Stale = true
 		out.NextScan = time.Time{}
 		st.failed = true
-		return st.publish(out, start.wall, ErrStale)
+		return st.publish(out, entered.wall, ErrStale)
 	}
-	st.last = start
 	// Even if the directory is already detached, preserve pending
 	// loss signals from the bounded queue without reading any files.
 	detached := st.binding != nil && st.binding.check() != nil
@@ -248,7 +247,7 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	}
 	out.ScanOnly = st.watch == nil
 	if detached || st.binding != nil && st.binding.check() != nil {
-		return st.lostLocation(out, start.wall)
+		return st.lostLocation(out, entered.wall)
 	}
 	// Draining a watch can overlap a custody change. An idle result also
 	// carries a cursor and deadline, even though no Append will check them.
@@ -256,21 +255,18 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 		st.failed = true
 		return Observation{}, err
 	}
+	// A scheduled comparison, retry or dirty hint can also start late.
+	// Sample both clocks after the drain and writer check on every path.
+	start := scanInstant(st.now())
+	if start.reversed(entered) {
+		out.Stale = true
+		out.NextScan = time.Time{}
+		st.failed = true
+		return st.publish(out, start.wall, ErrStale)
+	}
+	st.last = start
 	if !scheduled && !st.retry && !start.reached(st.due) && !out.Hints.Dirty && !out.Hints.Invalidated && !out.Hints.Overflow {
-		// Draining hints and checking the journal can consume the rest of
-		// the interval. Keep the final clock sample even on an idle return.
-		ready := scanInstant(st.now())
-		if ready.reversed(start) {
-			out.Stale = true
-			out.NextScan = time.Time{}
-			st.failed = true
-			return st.publish(out, ready.wall, ErrStale)
-		}
-		st.last = ready
-		if !ready.reached(st.due) {
-			return out, nil
-		}
-		start = ready
+		return out, nil
 	}
 	out.Stale = st.due.wall.IsZero() || start.late(st.due)
 	if out.Hints.Invalidated || out.Hints.Overflow {
@@ -280,6 +276,16 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 			out.NextScan = time.Time{}
 			return st.publish(out, start.wall, errors.Join(ErrMonitor, err))
 		}
+	}
+	// Do not open a new watch or read any file if the drain and writer
+	// check already consumed this call's entire work budget.
+	deadline := scanInstant(entered.raw.Add(ScanInterval))
+	if start.reached(deadline) {
+		out.Stale = true
+		out.ScanOnly = st.watch == nil
+		out.NextScan = time.Time{}
+		st.retry = true
+		return st.publish(out, start.wall, ErrStale)
 	}
 	if st.watch == nil && ctx != nil && ctx.Err() == nil {
 		if watch, err := openNotifications(st.root, st.scope); err == nil {
@@ -298,7 +304,6 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	if detached {
 		return st.lostLocation(out, out.Finished)
 	}
-	deadline := scanInstant(start.raw.Add(ScanInterval))
 	if finish.reversed(start) || finish.reached(deadline) {
 		st.failed = finish.reversed(start)
 		out.Stale = true
@@ -317,8 +322,8 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	if len(out.Changes) > 0 {
 		out.Manager, out.TransactionSHA256 = attributeChange(proof, st.scope, st.head, out.ObservationSHA256, out.Finished, st.operator)
 	}
-	st.due = deadline
-	out.NextScan = deadline.wall
+	st.due = scanInstant(start.raw.Add(ScanInterval))
+	out.NextScan = st.due.wall
 	return st.publish(out, out.Finished, nil)
 }
 

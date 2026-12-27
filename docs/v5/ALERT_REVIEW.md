@@ -234,6 +234,18 @@ Press `r` again to restore the previous columns. Pending arrivals stay
 outside the review. An allowed observation after a ban report cannot
 establish expiry, removal or a failure to block.
 
+On a later receipt, **To selected receipt** measures local receipt
+time from the visible ban report to the selection. It ignores source
+timestamps. **Clock reversed** means the selected row arrived later
+in the stream but has an earlier local timestamp. **Unavailable**
+means a required receipt time is missing. Keep the receipt order.
+Changing filters can change the starting report and the interval.
+If the pending queue overflows during review, the session gap warning
+appears without moving the selection or closing help.
+
+For a later WAF receipt, **Selected service** shows which group below
+includes that row. A kernel receipt has no WAF service comparison.
+
 **WAF service** compares each later WAF receipt with the service on
 the ban report. **Same** requires an exact service match, even when
 two short feed labels look alike. **Other** counts a different known

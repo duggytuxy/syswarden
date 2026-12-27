@@ -193,6 +193,26 @@ The [restart checks](../../src/core/syswarden-core/response/unverified_rollback_
 use synthetic measurements. This comparison cannot authorize a retry,
 confirm rollback or release a verified outcome.
 
+## Reconcile a disputed failure after an unverified rollback intent
+
+An acknowledged network rollback intent can be followed by a failure
+whose receipt was lost. When the application was never verified, use
+`OfflineReview.ReviewUnverifiedRollbackFailure` under one private lease.
+Start from the independently protected intent head. Keep the two
+[signed capsules and original inspections](EVIDENCE_CAPSULE.md#compare-a-failure-after-rollback-intent)
+and the latest custodied incident publication available throughout.
+
+Repeat the [network checks](RESPONSE_PLAYBOOKS.md#inspect-a-network-rollback-failure)
+before and after replay. The timeline must end in `rollback_intent` then
+`failed`. Compare the fresh state and measurement time with the original
+deadline separately. Even an `original_state` measurement after expiry
+leaves the signed failure intact and the rollback result missing.
+
+If any check fails, keep the records private and reconcile ownership,
+access and the timer independently. The [restart tests](../../src/core/syswarden-core/response/unverified_failure_linux_amd64_test.go)
+use synthetic observations. This review issues no writer receipt, export
+or permission to repeat the operation.
+
 ## Inspect an unresolved network rollback
 
 After an interruption, a protected head can end at rollback intent

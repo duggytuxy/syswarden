@@ -545,3 +545,55 @@ func TestBlockPageComparesExpiryWithoutExtendingReview(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockPageShowsExpiryDifferenceOnlyWithBothDeadlines(t *testing.T) {
+	const label = "<strong>Difference from attempt deadline</strong> "
+	for _, test := range []struct {
+		name, difference string
+	}{
+		{"early", "under 1s earlier"}, {"aligned", "0s"}, {"later", "59s later"},
+		{"no deadline", ""}, {"absent", ""}, {"indefinite", ""}, {"stale", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			deadline := at.Add(105 * time.Second)
+			a.Grant.Selection.AttemptUntil = deadline.Unix()
+			switch test.name {
+			case "early":
+				r.Control.EffectExpiresAt.Value = deadline.Add(-time.Nanosecond).Format(time.RFC3339Nano)
+			case "later":
+				r.Control.EffectExpiresAt.Value = deadline.Add(time.Minute - time.Nanosecond).Format(time.RFC3339Nano)
+			case "no deadline":
+				a.Grant.Selection.AttemptUntil = 0
+			case "absent", "indefinite":
+				r.Control.EffectExpiresAt = v5.Field{State: v5.NotApplicable}
+				if test.name == "absent" {
+					r.Control.State.Value = "absent"
+				}
+			case "stale":
+				a.Grant.Selection.MaxAge = 7 * time.Second
+			}
+			pins, err := r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Grant.Selection.Pins = pins
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) { return a, at, nil })
+			if err != nil || bytes.Contains(page, []byte(label)) != (test.difference != "") ||
+				test.difference != "" && (!bytes.Contains(page, []byte(label+test.difference+"</p>")) ||
+					!bytes.Contains(page, []byte("Review left at assessment</dt><dd>30s")) ||
+					!bytes.Contains(page, []byte(r.Control.EffectExpiresAt.Value))) {
+				t.Fatal("incorrect difference or changed review window", err)
+			}
+			calls := 0
+			page, err = RenderBlock(r, func() (BlockAccess, time.Time, error) {
+				calls++
+				a.Grant.ReadControl = calls == 1
+				return a, at, nil
+			})
+			if err == nil || page != nil || calls != 2 {
+				t.Fatal("comparison survived access loss")
+			}
+		})
+	}
+}

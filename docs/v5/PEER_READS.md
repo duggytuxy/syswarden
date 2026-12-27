@@ -236,6 +236,14 @@ discards late results. The store runs in a separate goroutine. When the
 lookup times out or the caller cancels, the reader stops waiting. A
 late response can never stage a terminal page or renew a review.
 
+Waiting after refresh also consumes the available time for this private
+read. For example, if the grant ends 30 seconds after assessment and
+28 seconds pass before lookup, the store has at most two seconds left,
+even if the review clock stalls. The reader needs one full second left
+at handoff. If less remains at the first access check, it skips lookup.
+An earlier evidence deadline discovered during lookup can still prevent
+staging. Refresh the peer and obtain a new grant before trying again.
+
 Each reader allows one private lookup per cluster, node and epoch, with
 at most 32 in progress. A store that ignores cancellation keeps its
 slot until it returns. A duplicate or excess lookup fails immediately.

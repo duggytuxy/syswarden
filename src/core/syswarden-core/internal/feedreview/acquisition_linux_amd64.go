@@ -218,6 +218,11 @@ func (p FetchAttempt) Finish(at int64, r FetchResponse, proof VerifiedFeed) (Acq
 					a.Gate.Suspended, a.Gate.RetryAt = true, 0
 					return a, "suspended"
 				}
+				// Even when bytes match, an older proof cannot repair the
+				// cache or change validators for a later observation.
+				if proof.ObservedAt < c.Proof.ObservedAt {
+					break
+				}
 				c.Bytes = r.Bytes
 				// Neither a missing validator nor a repeat of the rejected
 				// one on unchanged bytes can restore conditional requests.

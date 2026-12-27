@@ -21,6 +21,36 @@ func newNoticeEngine(t *testing.T) *Engine {
 	return e
 }
 
+func TestCollectorKeepsAmbiguousTextUnattributed(t *testing.T) {
+	e := newNoticeEngine(t)
+	for _, address := range []string{"192.0.2.1", "2001:db8::1"} {
+		for _, line := range []string{
+			"\ufeff" + address + " notice from 192.0.2.3",
+			" \t\u00a0" + address + " notice from 192.0.2.3",
+			address + "\vGET /status HTTP/1.1 notice from 192.0.2.3",
+			address + "\u00a0notice from 192.0.2.3",
+			address + " notice from 192.0.2.3\nsecond",
+			address + " notice from 192.0.2.3\rsecond",
+			"service notice from " + address + "\x00second",
+		} {
+			for _, source := range []IngressSource{IngressSourceDirect, IngressSourceUDS} {
+				got := e.ScanIngress(source, line+"\r\n")
+				if got == nil || got.Payload != line || got.RuleID != "notice" || got.Action != "track" ||
+					got.Host.IsValid() || ExtractIP(line) != "" || e.ingressCount != 0 {
+					t.Fatal("ambiguous text gained a source, paired or lost its original observation")
+				}
+			}
+		}
+		for _, line := range []string{" \t" + address + "\tnotice from 192.0.2.3", "service notice from " + address} {
+			got := e.ScanIngress(IngressSourceUDS, line+"\r\n")
+			if got == nil || got.Host.String() != address || got.Payload != line ||
+				e.ScanIngress(IngressSourceDirect, line) != nil || e.ingressCount != 0 {
+				t.Fatal("single-line text lost attribution or pairing")
+			}
+		}
+	}
+}
+
 func TestRecordHostRefusesCaptureFallback(t *testing.T) {
 	e := newNoticeEngine(t)
 	for _, line := range []string{

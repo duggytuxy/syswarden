@@ -393,6 +393,14 @@ func (v *alertReview) receive(item terminalAlert) {
 			v.missedBy.add(v.pending[slot].source)
 			v.first = (v.first + 1) % alertReviewLimit
 			v.missed++
+			// The first gap changes the warning even when the operator
+			// never moves. Keep an open help or health page in front.
+			if v.missed == 1 && v.evicted == 0 && v.showAddress && v.marker != nil {
+				row, _ := v.table.GetSelection()
+				if selected, ok := v.marker.GetReference().(terminalAlert); ok {
+					v.detail.SetText(v.addressHistory(row, selected))
+				}
+			}
 		} else {
 			v.count++
 		}

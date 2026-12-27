@@ -2,6 +2,7 @@ package observation
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 
 	v5 "syswarden-core/contracts/v5"
@@ -83,6 +84,69 @@ func TestAssessmentCoverageWithoutAuthority(t *testing.T) {
 	unrecognized := sources
 	unrecognized.Filtering = 255
 	check(t, Assess(Request{}, unrecognized), NotRequested)
+}
+
+func TestMonitorReservesLossIntervalsAcrossPollModes(t *testing.T) {
+	id := v5.NodeIdentity{ClusterID: "test", NodeID: "node", Epoch: "one"}
+	buffer := NewBuffer()
+	coverage, ordinary := buffer.Monitor(), buffer.Monitor()
+	if _, ok := coverage.PollCoverage(id, 1, LocalAssessment{}); !ok {
+		t.Fatal("initial coverage unavailable")
+	}
+	ordinary.Poll()
+	for _, now := range []int64{2, 3} {
+		buffer.ReportLoss(3)
+		if !buffer.Offer(Sample{Sequence: 4, Kind: File}) {
+			t.Fatal("missing sample")
+		}
+		before := buffer.Status()
+		copyCoverage, copyOrdinary := coverage, ordinary
+		if got := copyCoverage.Poll(); got != (Monitor{}).Poll() {
+			t.Fatal("an ordinary poll took the coverage interval")
+		}
+		if got, ok := copyOrdinary.PollCoverage(id, now, LocalAssessment{}); ok || got != (CoverageInterval{}) {
+			t.Fatal("coverage took the ordinary interval")
+		}
+		want := Interval{Current: before, ProducerDrops: 3, SequenceGaps: 3}
+		got, ok := coverage.PollCoverage(id, now, LocalAssessment{})
+		if !ok || !got.Fallback.Missing || got.Queue != want || ordinary.Poll() != want || buffer.Status() != before {
+			t.Fatal("cross-mode calls lost drops or changed the independent queue")
+		}
+		buffer.Close()
+		if copyCoverage.Poll() != (Monitor{}).Poll() {
+			t.Fatal("an ordinary poll took the terminal coverage interval")
+		}
+		next := NewBuffer()
+		var final Interval
+		coverage, final, ok = next.ContinueMonitor(coverage)
+		if !ok || final.DiscardedOnClose != 1 || final.ProducerDrops != 0 {
+			t.Fatal("lost the terminal discard or repeated an earlier loss")
+		}
+		ordinary, final, ok = next.ContinueMonitor(ordinary)
+		if !ok || final.DiscardedOnClose != 1 || final.ProducerDrops != 0 {
+			t.Fatal("independent terminal interval changed")
+		}
+		buffer = next
+	}
+
+	// Whichever mode wins the first poll, only one receives the loss.
+	buffer.ReportLoss(5)
+	reader := buffer.Monitor()
+	var plain Interval
+	var enrolled CoverageInterval
+	var ok bool
+	var readers sync.WaitGroup
+	readers.Go(func() { plain = reader.Poll() })
+	readers.Go(func() { enrolled, ok = reader.PollCoverage(id, 4, LocalAssessment{}) })
+	readers.Wait()
+	want := Interval{Current: buffer.Status(), ProducerDrops: 5}
+	if ok {
+		if enrolled.Queue != want || plain != (Monitor{}).Poll() {
+			t.Fatal("ordinary poll interfered with enrollment")
+		}
+	} else if plain != want || enrolled != (CoverageInterval{}) {
+		t.Fatal("enrollment interfered with ordinary polling")
+	}
 }
 
 func TestCoverageHandoffKeepsEnrollmentAndInspectionTime(t *testing.T) {

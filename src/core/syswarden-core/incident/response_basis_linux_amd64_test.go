@@ -203,6 +203,64 @@ func TestResponseWindowOrdersReceiptsBeforeEvaluations(t *testing.T) {
 	}
 }
 
+func TestResponseRequiresConsistentMissingEventInputs(t *testing.T) {
+	issued := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC).Unix()
+	for _, source := range []string{"decision", "evaluation", "relationship"} {
+		t.Run(source, func(t *testing.T) {
+			for _, conflict := range []bool{false, true} {
+				b := responseBasisFixture(t)
+				v, err := v5.DecodePolicyDecision(b.Records[0].Data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v.DecisionID = "supplemental.one"
+				v.Input = v5.DecisionInput{EventID: "missing.event", EventSHA256: strings.Repeat("a", 64)}
+				rec, _ := evaluationRecord(t, v)
+				b.Records = append(b.Records, rec)
+				ref := v5.IncidentRecordReference{Schema: v5.EventSchema, RecordID: v.Input.EventID, SHA256: v.Input.EventSHA256}
+				if conflict {
+					ref.SHA256 = strings.Repeat("b", 64)
+				}
+				switch source {
+				case "decision":
+					v.DecisionID = "supplemental.two"
+					v.Input.EventSHA256 = ref.SHA256
+					rec, _ = evaluationRecord(t, v)
+					b.Records = append(b.Records, rec)
+				case "evaluation":
+					b.Evaluations[2].Event = ref
+				case "relationship":
+					relation, err := v5.DecodeIncidentRelation(b.Claims[0])
+					if err != nil {
+						t.Fatal(err)
+					}
+					relation.From = ref
+					var plan Input
+					addReplayClaim(t, &plan, relation)
+					b.Claims[0], b.Expected[0] = plan.Claims[0], plan.Expected[0]
+				}
+				want, digest, err := b.Replay()
+				if err != nil || !want.Degraded || !want.Bound || digest == "" {
+					t.Fatal("historical replay lost a bound decision or hid a gap", err)
+				}
+				for range 2 {
+					got, pin, err := b.ReplayAtIssue(issued)
+					if conflict {
+						if err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+							t.Fatal("absent event concealed conflicting digests", err)
+						}
+					} else if err != nil || got != want || pin != digest {
+						t.Fatal("matching references changed historical replay", err)
+					}
+					slices.Reverse(b.Records)
+					slices.Reverse(b.Evaluations)
+					slices.Reverse(b.Claims)
+				}
+			}
+		})
+	}
+}
+
 func TestResponseBasisBindsInputsEvenWhenReviewMatches(t *testing.T) {
 	source := responseBasisFixture(t)
 	review, digest, err := source.Replay()

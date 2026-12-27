@@ -63,6 +63,46 @@ func TestRecordedBlockLimitsElapsedHandoffTime(t *testing.T) {
 	}
 }
 
+func TestRecordedBlockCountsTimeSinceRefresh(t *testing.T) {
+	// Keep the trusted review clock fixed and vary elapsed process time
+	// before starting the private read and inside its first access check.
+	for _, spec := range []struct {
+		name         string
+		idle, access time.Duration
+		staged       bool
+	}{
+		{"elapsed idle boundary", 28 * time.Second, time.Second, true},
+		{"elapsed idle overrun", 29*time.Second + time.Nanosecond, 0, false},
+		{"elapsed access overrun", 28 * time.Second, time.Second + time.Nanosecond, false},
+		{"elapsed idle timeout", 28 * time.Second, 500 * time.Millisecond, false},
+		{"elapsed evidence overrun", 4*time.Second + time.Nanosecond, 0, false},
+	} {
+		checkRecordedBlock(t, 3, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+			time.Sleep(spec.idle)
+			calls, staged := 0, false
+			page, err := r.readBlock(ctx, row, raw, func() (BlockAccess, error) {
+				calls++
+				if calls == 1 {
+					time.Sleep(spec.access)
+				}
+				a, err := current()
+				if spec.name == "elapsed evidence overrun" {
+					// The measurement is already twelve seconds old at refresh.
+					a.Disclosure.Selection.MaxAge = 17 * time.Second
+				}
+				return a, err
+			}, resolve, func(v5.BlockDelivery) error {
+				staged = true
+				return nil
+			})
+			if staged != spec.staged {
+				t.Error("unexpected private staging", spec.name)
+			}
+			return page, err
+		}, spec.name)
+	}
+}
+
 func TestRecordedBlockIsolatesStalledResolvers(t *testing.T) {
 	checkRecordedBlock(t, 2, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
 		release := make(chan struct{})
@@ -263,7 +303,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			}
 			store := replayTestStore(t)
 			timeout := time.Second
-			if test == "grant timeout" || test == "row timeout" || test == "attempt timeout" {
+			if test == "grant timeout" || test == "row timeout" || test == "attempt timeout" || test == "elapsed idle timeout" {
 				timeout = MaxRefresh
 			}
 			reader, err := NewRecorded(f.current, f.clock, f.fetch, timeout, store.custody(), nil)
@@ -343,10 +383,11 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				switch test {
 				case "attempt crossed":
 					f.now = f.now.Add(2 * time.Second)
-				case "store timeout", "grant timeout", "row timeout", "parent timeout", "attempt timeout":
+				case "store timeout", "grant timeout", "row timeout", "parent timeout", "attempt timeout", "elapsed idle timeout":
 					want := map[string]time.Duration{
-						"attempt timeout": 2 * time.Second,
-						"store timeout":   time.Second, "grant timeout": 2 * time.Second,
+						"attempt timeout":      2 * time.Second,
+						"elapsed idle timeout": 1500 * time.Millisecond,
+						"store timeout":        time.Second, "grant timeout": 2 * time.Second,
 						"row timeout": 3 * time.Second, "parent timeout": 500 * time.Millisecond,
 					}
 					if time.Until(deadline) != want[test] {
@@ -401,7 +442,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				return
 			}
 			if test == "current" || test == "one second" || test == "at challenge" || test == "elapsed boundary" ||
-				test == "elapsed after advance boundary" || test == "outcome time" {
+				test == "elapsed after advance boundary" || test == "elapsed idle boundary" || test == "outcome time" {
 				expected := want
 				if test == "outcome time" {
 					expected = load(os.ReadFile("../../../../testdata/contracts/v5-block-timing.json"))
@@ -419,7 +460,8 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				if row.entry.ReportState != v5.Present || reads != 0 {
 					t.Fatal("expected current inventory and no private lookup")
 				}
-			case "attempt conflict", "short grant", "report", "history", "permission", "disconnected", "unrecorded", "missing comparison":
+			case "attempt conflict", "short grant", "report", "history", "permission", "disconnected", "unrecorded", "missing comparison",
+				"elapsed idle overrun", "elapsed access overrun":
 				if reads != 0 {
 					t.Fatal("premature lookup")
 				}

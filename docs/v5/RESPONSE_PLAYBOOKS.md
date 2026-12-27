@@ -175,9 +175,20 @@ For an acknowledged rollback intent, an independent verifier may report
 a failed rollback while the original block or isolation remains in place.
 Use [`Receipt.PrepareRollbackFailure`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go)
 only for that observation. Require the exact rollback procedure, owned
-effect, unaffected policy and preserved access. Protect the private
-bytes and digest before calling `Record`. Preserve any other failure
-through ordinary recording and investigate it separately.
+effect, unaffected policy and preserved access. Check the original plan,
+owner, effect and access at each recorded point. The last application,
+verification or expiry observation and the rollback intent must both
+support the failure inspection. A later sighting of the owned effect
+cannot establish who owned an earlier partial result. Protect the private
+bytes and digest before calling `Record`. Preserve any other failure through
+ordinary recording and investigate it separately.
+
+For a [disputed failure before verification](RESPONSE_INVESTIGATION.md#reconcile-a-disputed-failure-after-an-unverified-rollback-intent),
+retain the original applied or partial inspection and the acknowledged
+rollback intent. The [ownership tests](../../src/core/syswarden-core/response/unverified_failure_linux_amd64_test.go)
+also exercise ordinary failure recording when the earlier owner, access
+or effect is uncertain. This review cannot confirm uninterrupted access
+between measurements.
 
 For a [fresh comparison](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback),
 resolve the signed plan again at each lookup. Check the incident, epoch,
