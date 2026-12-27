@@ -441,3 +441,28 @@ func TestHybridReceiptRequiresForwardingToEnrolledTarget(t *testing.T) {
 		t.Fatal("IPv6 forwarding did not check the enrolled destination")
 	}
 }
+
+func TestHybridReceiptRequiresDestinationCommandSession(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		// The jump only opens a direct TCP channel to the enrolled target.
+		jump := &exchange.Hops[1]
+		jump.ServerConfig = append(jump.ServerConfig, "maxsessions 0\nforcecommand internal-sftp\n"...)
+		for _, i := range []int{0, 2} {
+			endpoint := &exchange.Hops[i]
+			original := string(endpoint.ServerConfig)
+			for _, row := range []string{
+				"maxsessions 0", "maxsessions 01", "maxsessions -1", "maxsessions 1\nmaxsessions 0",
+				"forcecommand internal-sftp", "forcecommand private-wrapper", "forcecommand none\nforcecommand none",
+			} {
+				endpoint.ServerConfig = []byte(original + row + "\n")
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			endpoint.ServerConfig = []byte(original + "maxsessions 1\nforcecommand none\n")
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback || got[2].KEX != KEXHybrid {
+			t.Fatal("forwarding-only jump or single-session destination lost its comparison", err)
+		}
+	}
+}

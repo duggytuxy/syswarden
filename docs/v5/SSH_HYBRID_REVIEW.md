@@ -113,6 +113,12 @@ exact destination. A name requiring resolution, an unsupported entry or a
 conflicting directive withholds the entire result. Restrictions at the
 destination do not apply to the bastion's outgoing channel.
 
+For each direct or forwarded destination the controller opens a session
+and runs its challenge command. When present in the effective dump,
+`MaxSessions` must permit at least one session and `ForceCommand` must
+be `none`. An administrator wrapper needs independent verification.
+A forwarding-only jump can prohibit command sessions.
+
 The [signed route tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64_test.go)
 cover synthetic activation and restoration receipts. Missing directives
 remain unchecked. Confirm forwarding independently with the installed

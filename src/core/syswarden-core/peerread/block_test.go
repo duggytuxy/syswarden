@@ -26,6 +26,11 @@ func TestRecordedBlockBoundsPrivateLookup(t *testing.T) {
 		"current", "store timeout", "grant timeout", "row timeout", "parent timeout", "canceled")
 }
 
+func TestRecordedBlockEnforcesAttemptDeadline(t *testing.T) {
+	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage, "attempt conflict", "attempt timeout",
+		"attempt crossed", "attempt bounded", "attempt elapsed", "new measurement")
+}
+
 func TestRecordedBlockRequiresObservationWithinChallenge(t *testing.T) {
 	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage,
 		"current", "at challenge", "before challenge", "after collection", "missing observation", "stale observation")
@@ -147,7 +152,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			}
 			store := replayTestStore(t)
 			timeout := time.Second
-			if test == "grant timeout" || test == "row timeout" {
+			if test == "grant timeout" || test == "row timeout" || test == "attempt timeout" {
 				timeout = MaxRefresh
 			}
 			reader, err := NewRecorded(f.current, f.clock, f.fetch, timeout, store.custody(), nil)
@@ -165,10 +170,20 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			if test == "history" {
 				input = bytes.Replace(parent, []byte(`"History":"verified"`), []byte(`"History":"unknown"`), 1)
 			}
+			switch test {
+			case "attempt timeout", "attempt crossed", "attempt bounded":
+				input = bytes.Replace(parent, []byte(`"EffectUntil":1767225720`), []byte(`"EffectUntil":1767225622`), 1)
+			case "attempt elapsed":
+				input = bytes.Replace(parent, []byte(`"EffectUntil":1767225720`), []byte(`"EffectUntil":1767225620`), 1)
+			case "new measurement":
+				input = bytes.Replace(parent, []byte(`"EffectUntil":1767225720`), []byte(`"EffectUntil":1767225608`), 1)
+			}
 			g := BlockAccess{PeerRevision: f.auth.Trust.Revision, Report: f.auth.Peers[0].Member.Selection, Disclosure: v5.BlockDisclosure{
 				Scope: strings.Repeat("a", 64), Revision: 7, InvestigationSHA256: sha256.Sum256(input), Selection: sel, ReadAddress: true, ReadControl: true, ReadReason: true,
 				ValidFrom: f.now, ValidUntil: f.now.Add(30 * time.Second)}}
 			switch test {
+			case "attempt conflict":
+				g.Disclosure.Selection.AttemptUntil = f.now.Unix() + 1
 			case "grant timeout":
 				g.Disclosure.ValidUntil = f.now.Add(2*time.Second + time.Nanosecond)
 			case "short grant":
@@ -208,9 +223,12 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				}
 				copy := rec
 				switch test {
-				case "store timeout", "grant timeout", "row timeout", "parent timeout":
+				case "attempt crossed":
+					f.now = f.now.Add(2 * time.Second)
+				case "store timeout", "grant timeout", "row timeout", "parent timeout", "attempt timeout":
 					want := map[string]time.Duration{
-						"store timeout": time.Second, "grant timeout": 2 * time.Second,
+						"attempt timeout": 2 * time.Second,
+						"store timeout":   time.Second, "grant timeout": 2 * time.Second,
 						"row timeout": 3 * time.Second, "parent timeout": 500 * time.Millisecond,
 					}
 					if time.Until(deadline) != want[test] {
@@ -246,6 +264,17 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			if lookup != nil && lookup.Err() == nil {
 				t.Fatal("lookup context outlived record acquisition")
 			}
+			if test == "attempt bounded" || test == "new measurement" {
+				expected := []byte(`"Until":1767225622`)
+				if test == "new measurement" {
+					expected = []byte(`"Until":1767225650`)
+				}
+				if err != nil || calls != successfulChecks || reads != 1 || !bytes.Contains(got, input) ||
+					bytes.Count(got, expected) != 2 || !bytes.Contains(got, []byte(`"State":"effective"`)) {
+					t.Fatal("wrong deadline in page or detail", err)
+				}
+				return
+			}
 			if test == "current" || test == "one second" || test == "at challenge" {
 				if err != nil || calls != successfulChecks || reads != 1 || !bytes.Equal(got, want) {
 					t.Fatalf("paired projection %d %d %v %s", calls, reads, err, got)
@@ -260,7 +289,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				if row.entry.ReportState != v5.Present || reads != 0 {
 					t.Fatal("expected current inventory and no private lookup")
 				}
-			case "short grant", "report", "history", "permission", "disconnected", "unrecorded":
+			case "attempt conflict", "short grant", "report", "history", "permission", "disconnected", "unrecorded":
 				if reads != 0 {
 					t.Fatal("premature lookup")
 				}
@@ -272,7 +301,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 		}
 		t.Run(test, func(t *testing.T) {
 			switch test {
-			case "store timeout", "grant timeout", "row timeout", "parent timeout":
+			case "store timeout", "grant timeout", "row timeout", "parent timeout", "attempt timeout":
 				synctest.Test(t, run)
 			default:
 				run(t)

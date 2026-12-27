@@ -340,3 +340,71 @@ func TestBlockDetailRequiresPostExpiryObservation(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockDetailSeparatesAttemptAndControlDeadlines(t *testing.T) {
+	f, sample := blockExample(t)
+	now := time.Unix(sample.At, 0).UTC()
+	deadline := now.Add(2 * time.Second)
+	f.Rows[0].EffectUntil = deadline.Unix()
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(raw)
+	sample.Investigation = hex.EncodeToString(digest[:])
+	for _, state := range []string{"effective", "absent"} {
+		var v View
+		update(t, &v, f)
+		v.Key("enter")
+		b := sample
+		b.State = state
+		if state == "absent" {
+			b.Expires = ""
+		}
+		if attachBlock(t, &v, b, now) != ErrFrame {
+			t.Fatal("accepted a measurement spanning the attempt deadline")
+		}
+		b.Until = deadline.Unix()
+		if err := attachBlock(t, &v, b, now); err != nil {
+			t.Fatal(err)
+		}
+		v.Key("b")
+		if screen := v.Render(80, 24, deadline.Add(-time.Nanosecond)); !strings.Contains(screen, "Attempt deadline: "+deadline.Format(time.RFC3339)) ||
+			strings.Contains(screen, "at or after") || !strings.Contains(screen, "Recorded outcome: verified") {
+			t.Fatal(screen)
+		}
+		if screen := v.Render(80, 24, deadline); strings.Contains(screen, b.Address) || v.block != (blockFrame{}) {
+			t.Fatal("private detail outlived the deadline")
+		}
+		b.At, b.Until = deadline.Unix(), sample.Until
+		b.Observed = deadline.Add(-time.Nanosecond).Format(time.RFC3339Nano)
+		if attachBlock(t, &v, b, deadline) != ErrFrame {
+			t.Fatal("accepted a late review of an earlier sample")
+		}
+		b.Observed = deadline.Format(time.RFC3339)
+		if err := attachBlock(t, &v, b, deadline); err != nil {
+			t.Fatal(err)
+		}
+		v.Key("b")
+		advice := "Active at or after the attempt deadline. Check ownership"
+		if state == "absent" {
+			advice = "Absent at or after the attempt deadline. Other owners"
+		}
+		for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+			screen := v.Render(size[0], size[1], deadline)
+			for _, label := range []string{advice, "Recorded outcome: verified", "Current enforcement: unverified", "Selected control only: " + state} {
+				if !strings.Contains(screen, label) {
+					t.Fatal("missing", label, screen)
+				}
+			}
+			if strings.Count(screen, "\n") >= size[1] {
+				t.Fatal("lost footer")
+			}
+			for line := range strings.SplitSeq(screen, "\n") {
+				if len(line) > size[0] {
+					t.Fatal("overflow", line)
+				}
+			}
+		}
+	}
+}

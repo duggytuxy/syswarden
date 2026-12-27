@@ -53,6 +53,17 @@ func (g BlockDisclosure) CheckInvestigation(raw []byte, now time.Time, collected
 	return err
 }
 
+// InvestigationSelection takes the attempt deadline from the exact
+// authorized parent. The underlying grant remains immutable for rechecks.
+func (g BlockDisclosure) InvestigationSelection(raw []byte, now, collected, until time.Time) (BlockSelection, error) {
+	f, err := g.investigation(raw, now, collected, until)
+	if err != nil {
+		return BlockSelection{}, err
+	}
+	g.Selection.AttemptUntil = f.Rows[0].EffectUntil
+	return g.Selection, nil
+}
+
 func (g BlockDisclosure) investigation(raw []byte, now, collected, until time.Time) (Investigation, error) {
 	if len(raw) == 0 || len(raw) > MaxBlockInvestigationBytes || sha256.Sum256(raw) != g.InvestigationSHA256 || g.ValidateForRead(now) != nil {
 		return Investigation{}, ErrBlockReview
@@ -75,7 +86,8 @@ func (g BlockDisclosure) investigation(raw []byte, now, collected, until time.Ti
 	}
 	// Refuse an impossible expiry before the private address lookup.
 	// An elapsed deadline alone never changes another recorded state.
-	if r.History == "expired" && (r.EffectUntil == 0 || r.EffectUntil > f.At) {
+	if g.Selection.AttemptUntil != 0 && g.Selection.AttemptUntil != r.EffectUntil ||
+		r.History == "expired" && (r.EffectUntil == 0 || r.EffectUntil > f.At) {
 		return Investigation{}, ErrBlockReview
 	}
 	return f, nil
@@ -108,10 +120,10 @@ func ProjectBlockDelivery(records BlockRecords, g BlockDisclosure, raw []byte, n
 	// later outcome into the history of an earlier investigation. The frame
 	// records whole seconds. Do not round the outcome down to make it fit.
 	recorded, err := time.Parse(time.RFC3339Nano, records.Outcome.RecordedAt)
-	if err != nil || recorded.After(time.Unix(f.At, 0)) ||
-		(records.Outcome.State == "expired" && recorded.Before(time.Unix(f.Rows[0].EffectUntil, 0))) {
+	if err != nil || recorded.After(time.Unix(f.At, 0)) {
 		return BlockDelivery{}, ErrBlockReview
 	}
+	g.Selection.AttemptUntil = f.Rows[0].EffectUntil
 	detail, err := ProjectBlockDetail(records, g, now)
 	if err != nil {
 		return BlockDelivery{}, ErrBlockReview

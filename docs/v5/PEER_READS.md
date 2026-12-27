@@ -225,8 +225,13 @@ lookup. Request a new observation for the selected peer and check clock
 synchronization. A fresh collector receipt alone cannot renew agent data.
 
 The private record store receives a child context with the reader's
-per-peer timeout. An earlier caller deadline, grant expiry or row expiry
-shortens that budget. The reader rounds the grant and row deadlines down
+per-peer timeout. An earlier caller deadline, grant expiry, row expiry
+or upcoming attempt deadline shortens that budget. Conflicting attempt
+deadlines in the grant and authorized investigation stop the read before
+lookup. If the attempt deadline passes during lookup or staging, start
+a new review with a measurement taken at or after the deadline.
+
+The reader rounds the grant and row deadlines down
 to whole seconds and discards late results. The store must honor
 cancellation. A synchronous resolver that ignores it can still delay the
 caller. Allow extra time for the final authorization and handoff checks.

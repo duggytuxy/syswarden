@@ -220,3 +220,16 @@ ambiguous records, kernel observations and pending arrivals cannot
 supply a target. A reported ban does not establish current enforcement.
 Up to three nearby receipts appear when long kernel contexts require
 extra space. Press Esc to return to the selected detail.
+
+## Review receipts after a WAF ban report
+
+In address history, press `r` to count receipts after the latest visible
+ban report at or before the selection. The interval ends just before
+the next visible ban report for that IP or at the end of the frozen
+view. The counts include receipts later than the selection. A filter
+can hide a report and join two intervals. Clear filters to check.
+
+Use `<` and `>` to compare reports or `[` and `]` to inspect receipts.
+Press `r` again to restore the previous columns. Pending arrivals stay
+outside the review. An allowed observation after a ban report cannot
+establish expiry, removal or a failure to block.

@@ -11,6 +11,7 @@ import (
 type BlockTiming struct {
 	ObservationAge, EvidenceLeft, ReviewLeft, ControlLeft string `json:"-"`
 	ObservationToCollection, CollectionToAssessment       string `json:"-"`
+	AttemptDeadline, AttemptAdvice                        string `json:"-"`
 }
 
 // ProjectBlockTiming requires the result of an independently authorized
@@ -31,6 +32,30 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 	collected, err := time.Parse(time.RFC3339Nano, review.CollectedAt)
 	if err != nil || collected.UTC().Format(time.RFC3339Nano) != review.CollectedAt ||
 		collected.Before(observed) || collected.After(at) {
+		return BlockTiming{}, ErrInvalidView
+	}
+	// Compare the observation itself with the approved deadline. A later
+	// collection cannot turn an earlier sample into a cleanup check.
+	deadline := review.AttemptDeadline
+	var attempt, advice string
+	if !deadline.IsZero() {
+		if deadline.Unix() <= 0 || deadline.Year() > 9999 || deadline.Location() != time.UTC || deadline.Nanosecond() != 0 ||
+			review.Limits.Attempt != deadline.Equal(review.EvidenceUntil) {
+			return BlockTiming{}, ErrInvalidView
+		}
+		attempt = deadline.Format(time.RFC3339)
+		switch {
+		case observed.Before(deadline):
+			if review.EvidenceUntil.After(deadline) {
+				return BlockTiming{}, ErrInvalidView
+			}
+			advice = "This observation precedes the attempt deadline. Check again at or after the deadline."
+		case review.Current == "effective":
+			advice = "The control was active at or after the attempt deadline. Review ownership and any renewal before cleanup."
+		default:
+			advice = "The control was absent at or after the attempt deadline. Other owners may still block this address."
+		}
+	} else if review.Limits.Attempt {
 		return BlockTiming{}, ErrInvalidView
 	}
 	interval := func(d time.Duration) string {
@@ -65,5 +90,7 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 		EvidenceLeft:            interval(review.EvidenceUntil.Sub(at)),
 		ReviewLeft:              interval(until.Sub(at)),
 		ControlLeft:             control,
+		AttemptDeadline:         attempt,
+		AttemptAdvice:           advice,
 	}, nil
 }

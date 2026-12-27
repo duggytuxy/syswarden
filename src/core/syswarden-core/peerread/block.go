@@ -52,49 +52,62 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		return nil, ErrAuthority
 	}
 	parent := bytes.Clone(investigation)
-	check := func() (BlockAccess, time.Time, error) {
+	type readWindow struct {
+		access    BlockAccess
+		selection v5.BlockSelection
+		at, limit time.Time
+	}
+	check := func() (readWindow, error) {
 		access, err := current()
 		g := access.Disclosure
 		if err != nil || ctx.Err() != nil || access.Report != e.Selection || e.Identity != g.Selection.Attempt.ExpectedIdentity {
-			return BlockAccess{}, time.Time{}, ErrAuthority
+			return readWindow{}, ErrAuthority
 		}
 		now, bound, err := r.ReviewWindow(row, g.Scope, access.PeerRevision)
-		if err != nil || ctx.Err() != nil || row.until.After(bound) || !blockTimeLeft(now, min(row.until.Unix(), g.ValidUntil.Unix())) ||
-			g.CheckInvestigation(parent, now, collected, row.until) != nil {
-			return BlockAccess{}, time.Time{}, ErrAuthority
+		if err != nil || ctx.Err() != nil || row.until.After(bound) {
+			return readWindow{}, ErrAuthority
 		}
-		return access, now, nil
+		selection, err := g.InvestigationSelection(parent, now, collected, row.until)
+		limit := min(row.until.Unix(), g.ValidUntil.Unix())
+		// Stop a pre-deadline read at the transition. A new review can
+		// resolve a measurement taken at or after the attempt deadline.
+		if selection.AttemptUntil > now.Unix() {
+			limit = min(limit, selection.AttemptUntil)
+		}
+		if err != nil || !blockTimeLeft(now, limit) {
+			return readWindow{}, ErrAuthority
+		}
+		return readWindow{access, selection, now, time.Unix(limit, 0)}, nil
 	}
-	first, at, err := check()
+	first, err := check()
 	if err != nil {
 		return nil, ErrAuthority
 	}
 	// Give the store at most one peer timeout, shortened by the remaining
-	// disclosure and row lifetimes. Use a relative budget because the
+	// disclosure, row and attempt lifetimes. Use a relative budget because the
 	// trusted review clock need not be the process wall clock.
-	limit := time.Unix(min(row.until.Unix(), first.Disclosure.ValidUntil.Unix()), 0)
-	lookup, cancel := context.WithTimeout(ctx, min(r.timeout, limit.Sub(at)))
+	lookup, cancel := context.WithTimeout(ctx, min(r.timeout, first.limit.Sub(first.at)))
 	deadline, _ := lookup.Deadline()
-	records, err := resolve(lookup, first.Disclosure.Selection.Pins)
+	records, err := resolve(lookup, first.selection.Pins)
 	// A timer callback can still be waiting to run when the store returns.
 	late := lookup.Err() != nil || !time.Now().Before(deadline)
 	cancel()
 	if err != nil || late || ctx.Err() != nil {
 		return nil, ErrAuthority
 	}
-	delivery, err := v5.ProjectBlockDelivery(records, first.Disclosure, parent, at, collected, row.until)
-	if err != nil || ctx.Err() != nil || !blockTimeLeft(at, delivery.Until) {
+	delivery, err := v5.ProjectBlockDelivery(records, first.access.Disclosure, parent, first.at, collected, row.until)
+	if err != nil || ctx.Err() != nil || !blockTimeLeft(first.at, delivery.Until) {
 		return nil, ErrAuthority
 	}
 	// A lookup can outlast the grant or lose replay custody. Check the
 	// original projection before copying any private bytes into descriptors.
 	recheck := func() bool {
-		last, end, err := check()
-		if err != nil || last != first || end.Before(at) || !blockTimeLeft(end, delivery.Until) {
+		last, err := check()
+		if err != nil || last.access != first.access || last.selection != first.selection || last.at.Before(first.at) || !blockTimeLeft(last.at, delivery.Until) {
 			return false
 		}
-		review, err := v5.ReviewBlock(records, first.Disclosure.Selection, end)
-		return err == nil && end.Before(review.EvidenceUntil) && end.Before(last.Disclosure.ValidUntil) && ctx.Err() == nil
+		review, err := v5.ReviewBlock(records, first.selection, last.at)
+		return err == nil && last.at.Before(review.EvidenceUntil) && last.at.Before(last.access.Disclosure.ValidUntil) && ctx.Err() == nil
 	}
 	if !recheck() {
 		return nil, ErrAuthority

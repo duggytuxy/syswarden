@@ -428,6 +428,8 @@ func TestFirstInstallPreservesChangedPackageInventory(t *testing.T) {
 		cases := []string{"before authorization", "replacement", "edit", "missing", "untrusted", "read only"}
 		if family == "deb" {
 			cases = append(cases, "updates changed", "updates linked")
+		} else {
+			cases = append(cases, "late WAL", "late rollback journal")
 		}
 		for _, change := range cases {
 			t.Run(family+"/"+change, func(t *testing.T) {
@@ -439,6 +441,12 @@ func TestFirstInstallPreservesChangedPackageInventory(t *testing.T) {
 					err := stat(path, st)
 					if late {
 						switch path {
+						case rpmDatabase + "-wal", rpmDatabase + "-journal":
+							if change == "late WAL" && path == rpmDatabase+"-wal" ||
+								change == "late rollback journal" && path == rpmDatabase+"-journal" {
+								*st = unix.Stat_t{Mode: unix.S_IFREG | 0600, Nlink: 1, Size: 1}
+								return nil
+							}
 						case database:
 							switch change {
 							case "before authorization", "replacement":

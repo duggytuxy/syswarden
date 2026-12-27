@@ -457,3 +457,42 @@ fields indicate missing comparisons. On any mismatch, stop and retain the
 originals. The reader rejects linked originals, extra files and changes it
 observes during review. Distinct inodes do not prove independent storage.
 Test access to the recovery medium and actual restoration separately.
+
+### Compare both cold restore exports
+
+After an authorized rehearsal, keep separate private exports from the
+first cold restore and the final one following the repeat upgrade.
+Use the signed v3 or paired build review with the four rollback files,
+recovery image and configuration pins above. Include the independent
+SSH selection, access inventory and unrelated package and configuration
+expectations. Add this option once, with the first return followed by
+the final return.
+
+```sh
+--restore-exports "${FIRST_RESTORE:?}" "${FINAL_RESTORE:?}"
+```
+
+Each path must be absolute and point to a separate private 0700 directory
+with exactly eleven reviewer-owned regular files, mode 0400 or 0600,
+without links. Preserve originals. Use fresh captures at both restores,
+without substituting the original campaign or backup for a missing export.
+
+| Files in each directory | Expected bytes |
+| --- | --- |
+| `syswarden_4.10.4_amd64.deb` | Exact predecessor package recovered from the backup |
+| `config.bin`, `route.bin` | Approved original configuration and independent access route |
+| `hardening.bin`, `ssh-policy.bin`, `ssh-keys.bin`, `ssh-trust.bin` | Approved hardening and administrator access exports, excluding private keys |
+| `unrelated-packages.bin`, `unrelated-config.bin` | Original unrelated package and configuration inventories |
+| `access.bin`, `session.bin` | Exact access receipt and session evidence for this restore |
+
+Use the same export formats and limits as the signed records. The
+receipt must match `restored.access` or `final_restore.access` in order.
+The signed observations bind each receipt to a distinct boot and session
+and to the approved image. Exchanging the two receipts, reusing an
+earlier session or omitting files stops the comparison.
+
+Require `cold_restore_files_compared` equal to 22 in addition to the
+rollback results above. Keep the interrupted observation separate and
+preserve both exports on failure. The comparison cannot verify collection
+on the intended host, storage independence, successful authentication
+or effective policy. Check each of those during the native exercise.

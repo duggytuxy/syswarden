@@ -643,3 +643,13 @@ that a particular guest ran those bytes or authenticate the test harness.
 Require independent evidence of the launch, guest identity and capture.
 The result keeps `execution_verified` and `release_acceptance` false.
 Retain all gaps and verify installed lifecycle effects separately.
+
+### Check isolation captures across guest policies
+
+For a paired private campaign, follow the
+[two-guest comparison](ISOLATION_REVIEW.md#compare-two-private-guest-runs).
+Review the controller record for each launch and verify both hard-link
+outcomes against the two endpoint cases. Require one common harness digest
+and the three reviewed sealed images across guests. Retain separate counts
+by outcome. Even a consistent pair leaves the installed-product matrix
+unchanged. Review each missing or incomplete lifecycle record independently.

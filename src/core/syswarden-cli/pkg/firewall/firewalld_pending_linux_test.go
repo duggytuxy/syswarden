@@ -486,3 +486,55 @@ func TestFirewalldRemovalNeedsVerifiedMembershipAndSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestFirewalldRuntimeWriteRequiresStablePermanentPolicy(t *testing.T) {
+	const header = linuxWrapperStateVersion + "\n"
+	const admin = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	const both = admin + "work|port=64123/tcp\n"
+	const selector = `selector="$zone|${argument#--query-}"`
+	const hook = `
+        if [ "$permanent" = "0" ] && [ -f "$state.changed" ]; then
+            if [ "$SYSWARDEN_TEST_SECOND_QUERY" = "yes" ] && [ ! -f "$state.queried" ]; then
+                : > "$state.queried"
+            else
+                printf '%s' "$SYSWARDEN_TEST_RESTORED" > "$state"
+            fi
+        fi`
+	for _, tc := range []struct{ name, operation, second string }{
+		{"add", "add", "no"},
+		{"remove", "remove", "no"},
+		{"add during second query", "add", "yes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			operation := tc.operation
+			t.Setenv("SYSWARDEN_TEST_SECOND_QUERY", tc.second)
+			script := strings.Replace(statefulFirewalldWrapperTestScript, selector, selector+hook, 1)
+			write := `selector="$zone|${argument#--` + operation + `-}"`
+			script = strings.Replace(script, write, write+"\n        : > \"$state.changed\"", 1)
+			f := newPendingFirewalldFixture(t, script)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "work\n  interfaces: sw0")
+			initial, receipt := admin, header+pendingTestReceipt
+			ports := []string{pendingTestPort}
+			if operation == "remove" {
+				initial, receipt = both, header+"firewalld\tport\t64123\twork\towned\n"
+				ports = nil
+			}
+			t.Setenv("SYSWARDEN_TEST_RESTORED", initial)
+			f.write(t, f.receipt, receipt)
+			f.write(t, f.rules, initial)
+			f.write(t, f.rules+".runtime", initial)
+			err := applyLinuxFirewallWrappers(nil, ports)
+			if err == nil || !strings.Contains(err.Error(), "permanent policy changed") {
+				t.Fatal("runtime operation did not stop after permanent restoration", err)
+			}
+			if strings.Contains(string(readRootedTestFile(t, f.log)), "firewall-cmd --zone=work --"+operation+"-") {
+				t.Fatal("sent a runtime change after permanent restoration")
+			}
+			for path, want := range map[string]string{f.rules: initial, f.rules + ".runtime": initial, f.receipt: receipt} {
+				if string(readRootedTestFile(t, path)) != want {
+					t.Fatal("lost the restored policy or ownership receipt")
+				}
+			}
+		})
+	}
+}

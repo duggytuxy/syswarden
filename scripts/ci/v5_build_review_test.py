@@ -200,6 +200,42 @@ class BuildReviewTests(sources.SourceFixture):
                     self.run_review(*self.repeat_args(), reject=True)
             path.write_bytes(data)
 
+    def test_paired_trial_compares_both_compiler_archives_through_return(self):
+        self.trial()
+        self.repeat()
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        names = ["go" + version + ".linux-amd64.tar.gz" for version in ("1.26.12", "1.27.1")]
+        paths = [Path(private.name) / name for name in names]
+        for path in paths:
+            path.write_bytes(b"synthetic " + path.name.encode())
+        pins = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+        option = ("--compiler-archives", private.name)
+        args = (*self.repeat_args(), *option, *pins)
+        report = self.run_review(*args)
+        self.assertEqual(report["matching_pairs"], 9)
+        self.assertFalse(report["compiler_provenance_verified"])
+        self.assertEqual(report["compiler_archives"], [
+            dict(url="https://go.dev/dl/" + path.name, size=path.stat().st_size, sha256=pin)
+            for path, pin in zip(paths, pins, strict=True)])
+        self.assertNotIn(private.name, json.dumps(report))
+        for invalid in ((*option, *pins), (*args, *option, *pins), (*args[:-2], *pins[::-1]),
+                        (*args[:-1], pins[0]), (*args[:-1], "0" * 64)):
+            self.run_review(*invalid, reject=True)
+        original = review.build.check_build
+
+        def intervene(*values, **kwargs):
+            original(*values, **kwargs)
+            if values[2].parent == self.second and values[2].name == "restored":
+                shutil.copyfile(paths[0], paths[0].with_suffix(".copy")).replace(paths[0])
+
+        with mock.patch.object(review.build, "check_build", side_effect=intervene):
+            self.run_review(*args, reject=True)
+        paths[1].write_bytes(b"changed")
+        self.run_review(*args, reject=True)
+        paths[1].unlink()
+        self.run_review(*args, reject=True)
+
     def test_static_trial_compares_both_exports_through_return(self):
         self.trial(static_apk=True)
         self.repeat()

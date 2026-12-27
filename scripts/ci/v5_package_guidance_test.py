@@ -1,15 +1,21 @@
 """Repository and synthetic checks for the selected offline guidance inventory."""
 
+import contextlib
 import hashlib
+import io
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 if __package__:
     from . import v5_package_guidance as guidance
+    from . import v5_source_review_test as sources
 else:
     import v5_package_guidance as guidance
+    import v5_source_review_test as sources
 
 
 class PackageGuidanceTests(unittest.TestCase):
@@ -132,6 +138,77 @@ class PackageGuidanceTests(unittest.TestCase):
                 self.review(guidance.README, invalid)
         with self.assertRaises(ValueError):
             guidance.review_guidance({}.__getitem__)
+
+
+class ExternalGuidanceTests(unittest.TestCase):
+    git = sources.SourceFixture.git
+    write = sources.SourceFixture.write
+    commit = sources.SourceFixture.commit
+
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        self.repo = Path(private.name)
+        self.git("init", "--quiet", "--object-format=sha1")
+        self.write("Home.md", b"[Deployment](Deployment-Tutorial.md)\n")
+        self.write("Deployment-Tutorial.md", b"curl https://example.invalid/releases/latest/private-name.deb\n"
+                                             b"sha256sum private-name.deb\n")
+        self.write("_Sidebar.md", b"![example](screenshot.png)\n")
+        self.write("screenshot.png", b"\x00opaque")
+        self.wiki = self.commit()
+        self.write("blog/private-name.html", b"<img src='screenshot.png'>\n"
+                                             b"<a href='/prod/linux/releases/v5.00.0/'>Packages</a>\n")
+        self.write("_data/menu.yml", b"target: /releases/tag/v4.10.4\n")
+        self.site = self.commit(self.wiki)
+
+    def inventory(self, *args, reject=False):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = guidance.main(args)
+        for value in (str(self.repo), "private-name", "example.invalid", "screenshot.png"):
+            self.assertNotIn(value, out.getvalue() + err.getvalue())
+        if reject:
+            self.assertEqual(code, 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertTrue(err.getvalue())
+        else:
+            self.assertEqual((code, err.getvalue()), (0, ""))
+            return json.loads(out.getvalue())
+
+    def test_inventory_locates_committed_wiki_site_navigation_and_package_examples(self):
+        args = ("--wiki", str(self.repo), self.wiki, "--site", str(self.repo), self.site)
+        report = self.inventory(*args)
+        self.assertTrue(report["manual_review_required"])
+        self.assertFalse(report["published_pages_verified"] or report["release_acceptance"])
+        wiki, site = report["inventories"]
+        self.assertEqual((wiki["commit"], wiki["pages"], len(wiki["files"])), (self.wiki, 3, 4))
+        self.assertEqual((site["commit"], site["pages"], len(site["files"])), (self.site, 4, 6))
+        self.assertEqual(wiki["files"][0]["lines"], dict(release=[1], moving=[1], package=[1, 2],
+                                                          command=[1], verification=[2]))
+        self.assertEqual(wiki["files"][2]["lines"], dict(visual=[1]))
+        self.assertEqual(wiki["files"][3]["kind"], "opaque")
+        self.assertEqual(site["files"][3]["lines"], dict(release=[1]))
+        self.assertEqual(site["files"][4]["lines"], dict(visual=[1], release=[2], package=[2]))
+        for row in site["files"]:
+            raw = guidance.sources._git(self.repo, "cat-file", "blob", row["blob"])
+            self.assertEqual(row["sha256"], hashlib.sha256(raw).hexdigest())
+        self.write("Deployment-Tutorial.md", b"edited working copy")
+        self.assertEqual(self.inventory(*args), report)
+
+    def test_external_inventory_refuses_partial_results_and_unsafe_inputs(self):
+        wiki = ("--wiki", str(self.repo), self.wiki)
+        for args in ((), (*wiki, *wiki), (*wiki, "--site", str(self.repo), "HEAD"),
+                     ("--wiki", "relative", self.wiki)):
+            self.inventory(*args, reject=True)
+        for name in ("_MAX_LINES", "_MAX_MARKERS"):
+            with patch.object(guidance, name, 1):
+                self.inventory(*wiki, reject=True)
+        for raw in (b"\x00", b"\xff", b"version https://git-lfs.github.com/spec/v1\n"):
+            self.write("blog/guide.html", raw)
+            self.inventory(*wiki, "--site", str(self.repo), self.commit(), reject=True)
+        (self.repo / "blog/guide.html").unlink()
+        (self.repo / "Home.md").unlink()
+        self.inventory("--wiki", str(self.repo), self.commit(), reject=True)
 
 
 if __name__ == "__main__":

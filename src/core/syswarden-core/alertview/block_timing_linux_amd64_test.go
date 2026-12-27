@@ -126,3 +126,41 @@ func TestBlockTimingSeparatesVerifierCollectionFromAssessment(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockTimingExplainsAttemptDeadline(t *testing.T) {
+	at := time.Unix(1767225620, 0).UTC()
+	deadline := at.Add(-time.Second)
+	review := v5.BlockReview{Current: "effective", ObservedAt: deadline.Format(time.RFC3339),
+		CollectedAt: at.Format(time.RFC3339), EvidenceUntil: at.Add(time.Minute),
+		Limits: v5.BlockEvidenceLimits{Age: true}, AttemptDeadline: deadline}
+	for _, state := range []string{"effective", "absent"} {
+		review.Current = state
+		got, err := ProjectBlockTiming(review, at, at.Add(time.Second))
+		advice := "The control was active at or after the attempt deadline. Review ownership and any renewal before cleanup."
+		if state == "absent" {
+			advice = "The control was absent at or after the attempt deadline. Other owners may still block this address."
+		}
+		if err != nil || got.AttemptDeadline != deadline.Format(time.RFC3339) || got.AttemptAdvice != advice {
+			t.Fatal("wrong owner guidance", got, err)
+		}
+	}
+	for _, change := range []func(*v5.BlockReview){
+		func(x *v5.BlockReview) { x.AttemptDeadline = at.Add(time.Second) },
+		func(x *v5.BlockReview) { x.AttemptDeadline = x.EvidenceUntil },
+		func(x *v5.BlockReview) { x.AttemptDeadline = deadline.Add(-time.Nanosecond) },
+		func(x *v5.BlockReview) { x.ObservedAt = deadline.Add(-time.Nanosecond).Format(time.RFC3339Nano) },
+		func(x *v5.BlockReview) { x.Limits.Attempt = true },
+		func(x *v5.BlockReview) { x.Limits.Attempt, x.AttemptDeadline = true, time.Time{} },
+	} {
+		x := review
+		change(&x)
+		if got, err := ProjectBlockTiming(x, at, at.Add(time.Second)); err != ErrInvalidView || got != (BlockTiming{}) {
+			t.Fatal("inconsistent attempt guidance")
+		}
+	}
+	review.AttemptDeadline, review.Limits.Attempt = review.EvidenceUntil, true
+	got, err := ProjectBlockTiming(review, at, at.Add(time.Second))
+	if err != nil || got.AttemptAdvice != "This observation precedes the attempt deadline. Check again at or after the deadline." {
+		t.Fatal("lost a pending attempt check", err)
+	}
+}

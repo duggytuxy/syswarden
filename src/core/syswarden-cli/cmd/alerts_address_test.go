@@ -500,3 +500,135 @@ func TestAlertHistorySeparatesVisibleSimulationAndShadowCounts(t *testing.T) {
 		t.Fatal("history crossed the frozen selection")
 	}
 }
+
+func TestAlertAddressReviewGroupsOnlyVisibleReceiptsAfterBan(t *testing.T) {
+	v := newAlertReview()
+	at := time.Unix(1767225620, 0).UTC()
+	waf := func(code, service string) terminalAlert {
+		t.Helper()
+		r, ok := wafTerminalRow(`{"action":"`+code+`","ip":"2001:db8::8","jail":"`+service+`","payload":"hidden"}`, alertPhaseLive, at)
+		if !ok {
+			t.Fatal("invalid fixture")
+		}
+		return r
+	}
+	ban := waf("BANNED", "login")
+	other := ban
+	other.ip = "2001:db8::9"
+	kernel, ok := kernelTerminalRow("kernel: [SYSWARDEN-DROP] SRC=2001:db8::8 PROTO=TCP DPT=443", alertPhaseLive, at)
+	if !ok {
+		t.Fatal("kernel receipt")
+	}
+	for i, receipt := range []terminalAlert{
+		waf("DETECTED", "login"), ban, waf("ALLOWED", "login"), other,
+		waf("SIMULATED-BAN", "other"), waf("SHADOW-ALERT", "login"), kernel,
+		waf("DETECTED", "login"), waf("UNKNOWN", "login"),
+		waf("BANNED", "bad[red]"), waf("DETECTED", "login"),
+	} {
+		// Inverted source times must not regroup the receipts.
+		receipt.reported = at.Add(-time.Duration(i) * time.Second)
+		v.receive(receipt)
+	}
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	key('i')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	key('t')
+	key('r')
+	check := func(row uint64, labels ...string) {
+		t.Helper()
+		got := v.detail.GetText(false)
+		if v.selected != row || !v.showBanReview || !v.paused || !v.showAddress || v.address != ban.ip ||
+			strings.Contains(got, "hidden") || strings.Contains(got, "bad[") || strings.Contains(got, other.ip) {
+			t.Fatal("unsafe or changed selection", got)
+		}
+		for _, label := range append(labels, "Current enforcement: unverified", "Receipt order only", "Filters active") {
+			if !strings.Contains(got, label) {
+				t.Fatal(label, got)
+			}
+		}
+	}
+	check(11, "Ban report 2 of 2", "Reported service: unavailable", "Later receipts for this IP: 1 through the end", "WAF detected: 1")
+	for range alertReviewLimit + 1 {
+		v.receive(ban)
+	}
+	key('<')
+	key('<')
+	check(2, "Ban report 1 of 2", "Reported service: login", "Later receipts for this IP: 6 before the next",
+		"WAF detected: 1 | Allowed: 1 | Simulated: 1 | Shadow: 1", "Other WAF: 1 | Kernel: 1", "Session gaps")
+	key(']')
+	check(3, "Ban report 1 of 2", "Selected session row 3 | WAF ALLOWED")
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	screen.SetSize(80, 24)
+	v.pages.SetRect(1, 7, 78, 14)
+	v.pages.Draw(screen)
+	for _, label := range []string{"WAF ban review", "Ban report 1 of 2", "Other WAF: 1 | Kernel: 1", "Session gaps", "r History", "Expiry and removal are unknown."} {
+		if got := alertScreenText(screen); !strings.Contains(got, label) {
+			t.Fatal(label, got)
+		}
+	}
+	key('[')
+	key('[')
+	check(1, "No visible ban report", "Press >")
+	key('>')
+	key('r')
+	if !v.showAddressTimes || v.selected != 2 || !strings.Contains(v.detail.GetText(false), "Since prior") {
+		t.Fatal("lost the original history columns")
+	}
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('s')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	key('r')
+	check(2, "Ban report 1 of 1", "Later receipts for this IP: 5 through the end", "WAF detected: 2", "Kernel: 0")
+	if v.count != alertReviewLimit || v.missed != 1 {
+		t.Fatal("pending receipts changed")
+	}
+	key('p')
+	if v.showBanReview || v.showAddress || v.paused {
+		t.Fatal("resumed with a retained review")
+	}
+}
+
+func TestAlertAddressHistoryKeepsControlsAtTableEdges(t *testing.T) {
+	for _, mode := range []string{"a", "at", "ar"} {
+		v := newAlertReview()
+		item, ok := wafTerminalRow(`{"action":"BANNED","ip":"2001:db8::8","jail":"login"}`, alertPhaseLive, time.Unix(1767225620, 0))
+		if !ok {
+			t.Fatal("invalid fixture")
+		}
+		v.receive(item)
+		v.receive(item)
+		key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+		reviewKey(v, tcell.KeyEnter, 0)
+		for _, k := range mode {
+			key(k)
+		}
+		check := func(k rune, selected uint64) {
+			t.Helper()
+			before := v.detail.GetText(false)
+			key(k)
+			if !v.showAddress || !v.paused || v.showAddressTimes != (mode == "at") || v.showBanReview != (mode == "ar") ||
+				v.selected != selected || v.detail.GetText(false) != before {
+				t.Fatal("invalid step displaced the selected history", mode, selected)
+			}
+		}
+		check('n', 2)
+		key('[')
+		check('b', 1)
+		reviewKey(v, tcell.KeyEscape, 0)
+		page, _ := v.pages.GetFrontPage()
+		if page != "detail" || v.showAddress || v.showAddressTimes || v.showBanReview || !strings.Contains(v.detail.GetText(false), "Session row 1") {
+			t.Fatal("escape lost the selected detail", mode)
+		}
+		key('n')
+		if v.selected != 2 || !strings.Contains(v.detail.GetText(false), "Session row 2") {
+			t.Fatal("valid step failed", mode)
+		}
+	}
+}

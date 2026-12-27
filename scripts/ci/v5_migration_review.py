@@ -204,10 +204,33 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
     return package["sha256"], selected["executables"], headers["native_signatures"]["source_date_epoch"]
 
 
+def _restore_exports(stack, paths, campaign, originals, rollback, expected):
+    """Compare two separate cold restore exports with the already verified signed history."""
+    earlier = [originals, rollback]
+    compared = 0
+    for path, stage in zip(paths, ("restored", "final_restore"), strict=True):
+        directory, _ = stack.enter_context(delivery.v5_package_payload._private_root(path))
+        captured = private.Records(directory)
+        # The signed access receipt distinguishes the two restores even
+        # when every file recovered from the backup has identical bytes.
+        raw = captured.read("access.bin", delivery.gate.MAX_JSON_BYTES, campaign["access_sha256"][stage])
+        receipt = delivery.gate.decode_json(raw, "restored access")
+        captured.read("session.bin", MAX_RECORD_BYTES, receipt["session_sha256"])
+        captured.read(SOURCE, deb.archive.SOURCE_SIZE, campaign["source_sha256"])
+        for name, pin in expected.items():
+            captured.read(name, MAX_RECORD_BYTES, pin)
+        for source in earlier:
+            captured.require_separate_copy(source)
+        earlier.append(captured)
+        stack.callback(captured.recheck)
+        compared += len(expected) + 3
+    return compared
+
+
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
-            recovery_image, rollback_directory, configuration_expectation,
+            recovery_image, rollback_directory, restore_exports, configuration_expectation,
             unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
@@ -235,6 +258,11 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             not isinstance(rollback_directory, Path) or not rollback_directory.is_absolute()
             or not hardened or recovery_image is None or configuration_expectation is None):
         raise ValueError("signed rollback review requires independent recovery and configuration inputs")
+    if restore_exports is not None and (
+            rollback_directory is None or access_inventory is None or unrelated_expectation is None
+            or type(restore_exports) is not tuple or len(restore_exports) != 2
+            or any(not isinstance(path, Path) or not path.is_absolute() for path in restore_exports)):
+        raise ValueError("both restore exports and complete rollback and baseline inputs required")
     if recovery_image is not None and recovery_expectation is None:
         raise ValueError("independent image and route pins required")
     for pair in (recovery_expectation, configuration_expectation, unrelated_expectation):
@@ -339,6 +367,15 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             rollback.read("backup-manifest.bin", delivery.gate.MAX_JSON_BYTES, facts["backup_sha256"])
             rollback.require_separate_copy(records)
             counts["rollback_files_compared"] = 4
+            if restore_exports is not None:
+                counts["cold_restore_files_compared"] = _restore_exports(
+                    images, restore_exports, campaign, records, rollback, {
+                        "config.bin": configuration_expectation[0], "route.bin": recovery_expectation[1],
+                        "hardening.bin": access_inventory[0], "ssh-policy.bin": ssh_expectation[1],
+                        "ssh-keys.bin": access_inventory[1], "ssh-trust.bin": access_inventory[2],
+                        "unrelated-packages.bin": unrelated_expectation[0],
+                        "unrelated-config.bin": unrelated_expectation[1],
+                    })
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
                           campaign["go_version"], attempted_ms=(facts["approved_unix_ms"] if signed
@@ -391,6 +428,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            baseline_sha256: str | None = None, ssh_expectation: tuple[str, str] | None = None,
            recovery_expectation: tuple[str, str] | None = None,
            rollback_directory: Path | None = None,
+           restore_exports: tuple[Path, Path] | None = None,
            recovery_image: Path | None = None, configuration_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
@@ -404,7 +442,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        previous=previous, previous_sha256=previous_sha256,
                        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
-                       rollback_directory=rollback_directory,
+                       rollback_directory=rollback_directory, restore_exports=restore_exports,
                        recovery_image=recovery_image, configuration_expectation=configuration_expectation,
                        recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                        access_inventory=access_inventory, build_base=build_base,
@@ -446,6 +484,8 @@ def main() -> int:
                         help="Also compare a separate private backup file with the approved image digest.")
     parser.add_argument("--rollback-directory", type=Path, action=_Once,
                         help="Check separate copies of the original DEB, configuration, route and backup manifest.")
+    parser.add_argument("--restore-exports", type=Path, action=_Once, nargs=2, metavar=("FIRST", "FINAL"),
+                        help="Compare package, configuration and access exports from both cold restores.")
     parser.add_argument("--configuration-expectation", nargs=2, action=_Once, metavar=("V4_SHA256", "V5_SHA256"),
                         help="Require the independent original and migrated configuration digests.")
     parser.add_argument("--unrelated-expectation", nargs=2, action=_Once, metavar=("PACKAGES_SHA256", "CONFIG_SHA256"),
@@ -461,7 +501,7 @@ def main() -> int:
     parser.add_argument("--previous-sha256", action=_Once)
     options = vars(parser.parse_args())
     for name in ("ssh_expectation", "recovery_expectation", "configuration_expectation",
-                 "unrelated_expectation", "access_inventory",
+                 "unrelated_expectation", "access_inventory", "restore_exports",
                  "pie_builds", "apk_builds"):
         if options[name] is not None:
             options[name] = tuple(options[name])

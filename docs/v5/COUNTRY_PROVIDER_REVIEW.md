@@ -170,6 +170,20 @@ inputs together before retrying. The [synthetic switch tests](../../src/core/sys
 cover both editions. This step cannot identify live rules or activate a
 provider.
 
+## Review a return to the embedded provider
+
+Use [`MaxMindReturnPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
+with separate approval of the source policy, original review time, both
+embedded selections and the complete required network digest. The current
+local bytes must still match within the freshness and retention limits.
+Both providers must preserve required ingress. A network allowed by
+location can be blocked by allocation.
+
+The comparison counts address gains and losses from the local projection
+to the embedded snapshot. Its lifetime applies to the local source.
+A refusal returns no partial results. The reviewer cannot switch providers,
+prove live protection or extend permitted retention.
+
 ## Compare a database refresh
 
 Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`

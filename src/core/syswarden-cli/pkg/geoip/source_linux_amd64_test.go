@@ -494,3 +494,93 @@ func TestMaxMindLocalRefreshKeepsBothReviewWindows(t *testing.T) {
 		})
 	}
 }
+
+func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
+	allow, err := Select("fr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := Select("de")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := netip.MustParsePrefix
+	required := []netip.Prefix{parse(allow.IPv4[0]), parse(allow.IPv6[0])}
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			dir, err := root.Open(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			if err := dir.Chmod(0700); err != nil {
+				t.Fatal(err)
+			}
+			name := edition + ".mmdb"
+			if err := root.WriteFile(name, []byte("synthetic country source"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			g, policy := syntheticMaxMind(t, edition)
+			g.Networks = []MaxMindCountryNetwork{
+				{Network: required[0], Country: "FR"}, {Network: required[1], Country: "FR"},
+				{Network: parse(block.IPv4[0]), Country: "FR"},
+				{Network: parse(block.IPv4[1]), Country: "DE"}, {Network: parse(block.IPv6[0]), Country: "DE"},
+			}
+			review := syntheticMaxMindReview(t, g, policy)
+			start := review.ReviewedAt
+			limit := MaxMindRetentionLimit{review.Policy.GenerationSHA256, start + 10}
+			pin := func(scope []netip.Prefix) [32]byte {
+				t.Helper()
+				access, err := CheckMaxMindProtectedAccess(review, limit, scope, start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return access.RequiredSHA256
+			}
+			plan := MaxMindReturnPlan{allow, block, review.Preview.PolicySHA256, pin(required), start}
+			clock := func() int64 { return start }
+			change, err := plan.CheckLocal(dir, review, limit, required, clock)
+			if err != nil || change.Previous.RequiredSHA256 != plan.RequiredSHA256 ||
+				change.Previous.Source.RemainingSeconds != 10 || change.EmbeddedSnapshot != wantSnapshotID ||
+				change.AllowIPv4.Removed == "0" || change.AllowIPv6.Added == "0" ||
+				change.BlockIPv4.Added == "0" || change.BlockIPv6.Added == "0" {
+				t.Fatal("return comparison lost scope or reversed changes", err)
+			}
+			reject := func(p MaxMindReturnPlan, scope []netip.Prefix, now func() int64) {
+				t.Helper()
+				if got, err := p.CheckLocal(dir, review, limit, scope, now); err == nil || got != (MaxMindReturn{}) {
+					t.Fatal("unsafe return yielded a partial comparison")
+				}
+			}
+			// This range was allowed by location but blocked by allocation.
+			lost := []netip.Prefix{g.Networks[2].Network}
+			bad := plan
+			bad.RequiredSHA256 = pin(lost)
+			reject(bad, lost, clock)
+			reject(plan, required[:1], clock)
+			bad = plan
+			bad.SourceReviewedAt++
+			reject(bad, required, clock)
+			bad = plan
+			bad.Block.IPv4 = nil
+			reject(bad, required, clock)
+			calls := 0
+			reject(plan, required, func() int64 {
+				calls++
+				if calls == 3 {
+					return limit.DeleteBy
+				}
+				return start
+			})
+			if err := root.WriteFile(name, []byte("replacement"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			reject(plan, required, clock)
+		})
+	}
+}

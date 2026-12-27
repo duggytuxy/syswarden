@@ -189,6 +189,124 @@ class IsolationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(wrong, [*files[:-1], body])
 
+    def pair(self, change=None, trusted=None, **edits):
+        harness = pin(b"test harness")
+        tools = [pin(name.encode()) for name in isolation.TOOLS]
+        runs = {profile: pin(profile.encode()) for profile in isolation._LINKS}
+
+        def captured(profile, gate):
+            root = gate.ROOT_TEST
+            fields = [runs[profile], harness] + (tools if gate == isolation.executable else [])
+            lines = []
+            children = {}
+            names = gate.required_tests()
+            for name in sorted(names - {root}):
+                parent = name.rpartition("/")[0]
+                while parent not in names:
+                    parent = parent.rpartition("/")[0]
+                children.setdefault(parent, []).append(name)
+
+            def emit(action, **attrs):
+                lines.append(json.dumps(dict(Action=action, Package=gate.PACKAGE, **attrs)).encode())
+
+            def child(name):
+                emit("run", Test=name)
+                if name in (root + "/endpoint-hardlink", root + "/endpoint-owner-hardlink"):
+                    text = "unprivileged_linux_test.go:159: " + isolation._LINKS[profile]
+                    emit("output", Test=name, Output="    " + text + "\n")
+                for nested in children.get(name, []):
+                    child(nested)
+                emit("pass", Test=name)
+
+            emit("start")
+            emit("run", Test=root)
+            if gate is isolation.executable:
+                for name in ("verified-binary", "verified-bootstrap", "verified-launcher"):
+                    children[root].remove(root + "/" + name)
+                    child(root + "/" + name)
+            text = "isolation_capture_linux_test.go:51: SYSWARDEN_PRIVATE_CAPTURE_V1 " + " ".join(fields)
+            emit("output", Test=root, Output="    " + text + "\n")
+            first = root + ("/launch-configuration" if gate == isolation.cross else "/executable-snapshot")
+            children[root].remove(first)
+            child(first)
+            for name in children[root]:
+                child(name)
+            emit("pass", Test=root)
+            emit("pass")
+            return b"\n".join(lines)
+
+        reports = [captured(profile, gate) for profile in isolation._LINKS
+                   for gate in (isolation.cross, isolation.executable)]
+        if change:
+            change(reports)
+        prefix = frame(self.raw) + frame(reports[0]) + frame(reports[1])
+        index = json.dumps(isolation.template(io.BytesIO(prefix), *self.pins)).encode()
+        builds_pin = pin(b"builds")
+        plan = dict(schema="syswarden.isolation-pair.v1", builds_sha256=builds_pin, harness_sha256=harness,
+                    permitted_run=runs["permitted"], denied_run=runs["denied"],
+                    denied_cross_sha256=pin(reports[2]), denied_executable_sha256=pin(reports[3]))
+        raw = json.dumps(plan | edits).encode()
+        data = prefix + frame(index) + frame(raw) + frame(reports[2]) + frame(reports[3])
+        with mock.patch.object(isolation, "_compare_builds", return_value=tools):
+            return isolation.review(io.BytesIO(data), *self.pins, pin(index), builds_pin, trusted or pin(raw))
+
+    def test_pair_requires_both_observed_link_outcomes_in_both_subtests(self):
+        result = self.pair()
+        self.assertEqual(result["paired_components"], {
+            "permitted": {"cross": 152, "executable": 296}, "denied": {"cross": 152, "executable": 296}})
+        self.assertEqual(result["native"]["missing"], 384)
+        self.assertFalse(result["execution_verified"] or result["release_acceptance"])
+        self.assertNotIn(pin(b"denied"), json.dumps(result))
+        for index in (0, 2):
+            def change(reports, index=index):
+                lines = reports[index].splitlines()
+                positions = [i for i, line in enumerate(lines) if b"cross-UID link," in line]
+                self.assertEqual(len(positions), 2)
+                lines[positions[target]:positions[target] + 1] = replace(lines[positions[target]])
+                reports[index] = b"\n".join(lines)
+            for target in (0, 1):
+                for replace in (lambda line: [], lambda line: [line, line],
+                                lambda line: [line.replace(b"kernel ", b"unexpected kernel ")]):
+                    with self.assertRaises(ValueError):
+                        self.pair(change)
+
+    def test_pair_refuses_replayed_guests_and_unbound_images(self):
+        for edits in (dict(trusted=pin(b"wrong")), dict(builds_sha256=pin(b"other")),
+                      dict(denied_run=pin(b"permitted")), dict(permitted_run="0" * 64),
+                      dict(harness_sha256=pin(b"wrong")), dict(unknown=True),
+                      dict(denied_cross_sha256="a" * 64), dict(denied_executable_sha256="f" * 64)):
+            with self.assertRaises(ValueError):
+                self.pair(**edits)
+        for i in range(4):
+            def change(reports, i=i):
+                lines = reports[i].splitlines()
+                pos, = [j for j, line in enumerate(lines) if b"SYSWARDEN_PRIVATE_CAPTURE" in line]
+                lines[pos:pos + 1] = replace(lines[pos])
+                reports[i] = b"\n".join(lines)
+            for replace in (lambda line: [], lambda line: [line, line],
+                            lambda line: [line.replace(pin(b"test harness").encode(), b"b" * 64)]):
+                with self.assertRaises(ValueError):
+                    self.pair(change)
+            if i % 2:
+                for tool in isolation.TOOLS:
+                    replace = lambda line: [line.replace(pin(tool.encode()).encode(), b"c" * 64)]
+                    with self.assertRaises(ValueError):
+                        self.pair(change)
+
+    def test_pair_requires_ordered_fixture_capture_inside_running_suite(self):
+        for index in range(4):
+            def reorder(reports, index=index):
+                lines = reports[index].splitlines()
+                if early_pass:
+                    lines.insert(2, lines.pop(-2))
+                else:
+                    pos, = [j for j, line in enumerate(lines) if b"SYSWARDEN_PRIVATE_CAPTURE" in line]
+                    lines.insert(2 if index % 2 else -2, lines.pop(pos))
+                reports[index] = b"\n".join(lines)
+            for early_pass in (True, False):
+                with self.assertRaises(ValueError):
+                    self.pair(reorder)
+
     def test_repinned_index_cannot_change_inventory(self):
         changes = (
             lambda d: d["cells"].pop(),

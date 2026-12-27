@@ -246,9 +246,15 @@ at **Evidence valid until**. The first deadline wins, including ties.
 | Observation age | Obtain a sample within the authorized maximum age |
 | Report validity | Request a new report from the approved verifier |
 | Block lifetime | Verify the current state for the same owner after the reported expiry |
+| Attempt deadline | Obtain an observation taken at or after the approved attempt deadline |
 
 An absence observation can reach its age or report limit. It has no
-block lifetime. Once verification lapses, the review withholds the
+block lifetime. The attempt deadline applies to both presence and
+absence measured before it. A later collection cannot refresh either
+measurement. If a new check still shows the control, inspect ownership
+and any renewal before considering cleanup.
+
+Once verification lapses, the review withholds the
 deadline and its causes. Investigate the current gap instead.
 
 ## Compare observation age and remaining time

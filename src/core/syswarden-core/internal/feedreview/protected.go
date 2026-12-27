@@ -33,13 +33,24 @@ func ProtectedNetworksSHA256(networks []netip.Prefix) (string, error) {
 // Snapshot the bounded local list on both authority reads. An unpinned
 // list or a missing pinned list cannot degrade into an unchecked review.
 func (g *Grant) checkProtected() bool {
-	if g.Selection.ProtectedSHA256 == "" {
-		return g.Protected == nil
+	snapshot, ok := snapshotProtected(g.Selection.ProtectedSHA256, g.Protected)
+	if ok {
+		g.Protected = snapshot
 	}
-	if len(g.Protected) == 0 || len(g.Protected) > MaxProtectedNetworks {
-		return false
+	return ok
+}
+
+func snapshotProtected(pin string, networks []netip.Prefix) ([]netip.Prefix, bool) {
+	if pin == "" {
+		return nil, networks == nil
 	}
-	g.Protected = slices.Clone(g.Protected)
-	digest, err := ProtectedNetworksSHA256(g.Protected)
-	return err == nil && digest == g.Selection.ProtectedSHA256
+	if len(networks) == 0 || len(networks) > MaxProtectedNetworks {
+		return nil, false
+	}
+	snapshot := slices.Clone(networks)
+	digest, err := ProtectedNetworksSHA256(snapshot)
+	if err != nil || digest != pin {
+		return nil, false
+	}
+	return snapshot, true
 }

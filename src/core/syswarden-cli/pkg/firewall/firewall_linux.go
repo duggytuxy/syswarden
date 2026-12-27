@@ -1844,7 +1844,7 @@ func firewalldMembership(path string, arguments ...string) (bool, error) {
 	return false, errors.Join(err, fmt.Errorf("firewalld membership response is ambiguous"))
 }
 
-func (plan *linuxWrapperReconciliationPlan) ensureWrapperCommand(rule linuxWrapperRule, path string, queryArguments, addArguments []string) (bool, error) {
+func (plan *linuxWrapperReconciliationPlan) ensureWrapperCommand(rule linuxWrapperRule, path string, permanent bool, queryArguments, addArguments []string) (bool, error) {
 	query := wrapperCommandPresent
 	if rule.backend == "firewalld" {
 		query = firewalldMembership
@@ -1856,7 +1856,7 @@ func (plan *linuxWrapperReconciliationPlan) ensureWrapperCommand(rule linuxWrapp
 	if present {
 		return false, nil
 	}
-	if err := plan.beforeFirewalldChange(rule); err != nil {
+	if err := plan.beforeFirewalldChange(rule, path, permanent, true); err != nil {
 		return false, err
 	}
 	if rule.backend == "firewalld" {
@@ -1866,7 +1866,8 @@ func (plan *linuxWrapperReconciliationPlan) ensureWrapperCommand(rule linuxWrapp
 		if err != nil || present {
 			return false, err
 		}
-		if err := plan.verifyReceipt(); err != nil {
+		// The second runtime query can itself race a permanent edit.
+		if err := plan.verifyFirewalldWriteInputs(rule, path, permanent, true); err != nil {
 			return false, err
 		}
 	}
@@ -2088,7 +2089,7 @@ func (plan *linuxWrapperReconciliationPlan) ensureLinuxWrapperRule(rule linuxWra
 	if err != nil {
 		return false, err
 	}
-	return plan.ensureWrapperCommand(rule, path, query, add)
+	return plan.ensureWrapperCommand(rule, path, permanent, query, add)
 }
 
 func (plan *linuxWrapperReconciliationPlan) removeLinuxWrapperRule(rule linuxWrapperRule, path string, permanent bool) (bool, error) {
@@ -2105,7 +2106,7 @@ func (plan *linuxWrapperReconciliationPlan) removeLinuxWrapperRule(rule linuxWra
 		if err != nil {
 			return removed, err
 		}
-		if err := plan.beforeFirewalldChange(rule); err != nil {
+		if err := plan.beforeFirewalldChange(rule, path, permanent, false); err != nil {
 			return removed, err
 		}
 		output, err := runLinuxFirewallCommand(path, arguments...)
@@ -2414,12 +2415,24 @@ func (plan *linuxWrapperReconciliationPlan) verifyPortZone() error {
 // Permanent and runtime permissions are separate operations. A change
 // during the first write or the second query invalidates the next write.
 // Keep any partial result for attribution instead of guessing at rollback.
-func (plan *linuxWrapperReconciliationPlan) beforeFirewalldChange(rule linuxWrapperRule) error {
+func (plan *linuxWrapperReconciliationPlan) beforeFirewalldChange(rule linuxWrapperRule, path string, permanent, adding bool) error {
 	if rule.backend != "firewalld" {
 		return nil
 	}
 	if err := plan.verifyPortZone(); err != nil {
 		return err
+	}
+	return plan.verifyFirewalldWriteInputs(rule, path, permanent, adding)
+}
+
+func (plan *linuxWrapperReconciliationPlan) verifyFirewalldWriteInputs(rule linuxWrapperRule, path string, permanent, adding bool) error {
+	if !permanent {
+		// A reload or independent edit can invalidate the permanent result
+		// while the runtime query or zone inspection is in progress.
+		present, err := linuxWrapperRulePresent(rule, path, true, true)
+		if err != nil || present != adding {
+			return errors.Join(err, errors.New("firewalld permanent policy changed before runtime mutation, preserve the ownership receipt"))
+		}
 	}
 	return plan.verifyReceipt()
 }

@@ -134,6 +134,60 @@ func checkLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRe
 	return MaxMindLocalAccess{Source: source, RequiredSHA256: access.RequiredSHA256}, change, nil
 }
 
+// MaxMindReturnPlan requires independent approval to return to the embedded
+// provider. The earlier switch approval cannot authorize a reverse change.
+type MaxMindReturnPlan struct {
+	Allow, Block                 Selection
+	SourcePolicy, RequiredSHA256 [sha256.Size]byte
+	SourceReviewedAt             int64
+}
+
+// MaxMindReturn compares address membership from the local generation to
+// the embedded snapshot. The remaining lifetime applies to the source only.
+type MaxMindReturn struct {
+	Previous                                   MaxMindLocalAccess
+	EmbeddedSnapshot                           string
+	AllowIPv4, AllowIPv6, BlockIPv4, BlockIPv6 AddressChanges
+}
+
+// CheckLocal revalidates the local source bytes and checks required
+// access on both sides before releasing a comparison. Keep inputs immutable.
+// This review cannot establish the active provider or change a firewall.
+func (plan MaxMindReturnPlan) CheckLocal(dir *os.File, review MaxMindReview, limit MaxMindRetentionLimit,
+	required []netip.Prefix, clock func() int64) (MaxMindReturn, error) {
+	var empty MaxMindReturn
+	if dir == nil || clock == nil || plan.SourceReviewedAt != review.ReviewedAt ||
+		plan.SourcePolicy != review.Preview.PolicySHA256 || plan.RequiredSHA256 == [sha256.Size]byte{} {
+		return empty, errMaxMindSource
+	}
+	start := clock()
+	access, err := CheckMaxMindProtectedAccess(review, limit, required, start)
+	if err != nil || access.RequiredSHA256 != plan.RequiredSHA256 {
+		return empty, errMaxMindSource
+	}
+	forward, err := compareEmbeddedSelections(plan.Allow, plan.Block, review.Policy, review.Preview, access.RemainingSeconds)
+	if err != nil {
+		return empty, err
+	}
+	networks := func(s Selection) MaxMindCountrySet {
+		return MaxMindCountrySet{Countries: s.Countries, IPv4: s.IPv4, IPv6: s.IPv6}
+	}
+	digest, err := protectedCountryDigest(networks(plan.Allow), networks(plan.Block), required)
+	if err != nil || digest != access.RequiredSHA256 {
+		return empty, errors.New("embedded country policy cannot confirm required access")
+	}
+	source, err := checkLocalMaxMindFile(dir, review.Preview, start, access.RemainingSeconds, clock)
+	if err != nil {
+		return empty, err
+	}
+	reverse := func(c AddressChanges) AddressChanges { return AddressChanges{Added: c.Removed, Removed: c.Added} }
+	return MaxMindReturn{
+		Previous: MaxMindLocalAccess{Source: source, RequiredSHA256: digest}, EmbeddedSnapshot: forward.EmbeddedSnapshot,
+		AllowIPv4: reverse(forward.AllowIPv4), AllowIPv6: reverse(forward.AllowIPv6),
+		BlockIPv4: reverse(forward.BlockIPv4), BlockIPv6: reverse(forward.BlockIPv6),
+	}, nil
+}
+
 // MaxMindRefreshPlan binds both reviews and the public ingress list to
 // independently retained approvals for an ordinary forward refresh.
 type MaxMindRefreshPlan struct {

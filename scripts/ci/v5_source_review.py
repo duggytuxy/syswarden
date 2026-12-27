@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -278,6 +279,27 @@ class _Parser(argparse.ArgumentParser):
         self.exit(2, "Invalid source review arguments.\n")
 
 
+def _compiler_archives(stack, selection, trial):
+    """Keep both approved toolchain downloads under observation during the trial review."""
+    if __package__:
+        from . import v5_origin_files
+    else:
+        import v5_origin_files
+    directory, baseline, candidate = selection
+    if baseline == candidate or any(not re.fullmatch("[0-9a-f]{64}", pin) or pin == "0" * 64
+                                    for pin in (baseline, candidate)):
+        raise ValueError("two independent compiler pins required")
+    approved = {
+        "go" + trial[stage]["go_version"] + ".linux-amd64.tar.gz": pin
+        for stage, pin in (("restored", baseline), ("trial", candidate))
+    }
+    measured = stack.enter_context(v5_origin_files.observe_directory(Path(directory), set(approved)))
+    if {name: pin for name, (_, pin) in measured.items()} != approved:
+        raise ValueError("compiler download differs from the reviewed patch")
+    return [dict(url="https://go.dev/dl/" + name, size=measured[name][0], sha256=pin)
+            for name, pin in approved.items()]
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     for option in ("repository", "base", "candidate", "go-version"):
@@ -287,6 +309,9 @@ def main(argv=None):
         parser.add_argument("--" + option, action="append", default=[])
     parser.add_argument("--static-apk", action="append_const", const=True, default=[],
                         help="require two static Alpine exports instead of the default PIE pair")
+    parser.add_argument("--compiler-archives", nargs=3, action="append", default=[],
+                        metavar=("DIRECTORY", "BASELINE_SHA256", "TRIAL_SHA256"),
+                        help="compare both compiler archives while reviewing a paired trial and return")
     inputs = {k: v for k, v in vars(parser.parse_args(argv)).items() if v}
     try:
         if any(len(values) != 1 for values in inputs.values()):
@@ -298,11 +323,14 @@ def main(argv=None):
         rebuilds = args.pop("rebuilds", None)
         second_digest = args.pop("rebuilds_sha256", None)
         static_apk = args.pop("static_apk", False)
+        archives = args.pop("compiler_archives", None)
         if ((builds is None) != (digest is None) or builds == ""
                 or (rebuilds is None) != (second_digest is None) or rebuilds == ""
                 or rebuilds is not None and builds is None or static_apk and rebuilds is None):
             raise ValueError("incomplete build review")
         optional = args.keys() & {"reviewed_head", "baseline_go_version", "rollback"}
+        if archives is not None and (optional != {"rollback", "baseline_go_version"} or rebuilds is None):
+            raise ValueError("compiler archives require a paired trial and return")
         if not optional:
             result = review(**args)
         elif optional == {"reviewed_head"}:
@@ -316,11 +344,16 @@ def main(argv=None):
                 from . import v5_build_review
             else:
                 import v5_build_review
-            result = v5_build_review.compare(
-                args["repository"], result, Path(builds), digest,
-                static_apk=static_apk,
-                rebuilds=Path(rebuilds) if rebuilds is not None else None, rebuilds_sha256=second_digest,
-            )
+            with ExitStack() as stack:
+                if archives is not None:
+                    downloads = _compiler_archives(stack, archives, result)
+                result = v5_build_review.compare(
+                    args["repository"], result, Path(builds), digest,
+                    static_apk=static_apk,
+                    rebuilds=Path(rebuilds) if rebuilds is not None else None, rebuilds_sha256=second_digest,
+                )
+                if archives is not None:
+                    result.update(compiler_archives=downloads, compiler_provenance_verified=False)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Source review refused. Preserve the previous inventory.", file=sys.stderr)
         return 1

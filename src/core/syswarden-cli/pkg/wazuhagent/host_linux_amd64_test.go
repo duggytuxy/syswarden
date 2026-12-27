@@ -41,6 +41,8 @@ func fakeHostProbe(t *testing.T, inventory string, tree bool) hostProbe {
 				st.Mode, st.Size = unix.S_IFREG|0755, 1
 			case "/var/lib/dpkg/status", "/usr/lib/sysimage/rpm/rpmdb.sqlite":
 				st.Mode, st.Size = unix.S_IFREG|0644, 1
+			case rpmDatabase + "-wal", rpmDatabase + "-journal":
+				return unix.ENOENT
 			case "/var/ossec":
 				if !tree {
 					return unix.ENOENT
@@ -373,4 +375,57 @@ func TestAgentOutcomeKeepsFileMetadataPrivate(t *testing.T) {
 		t.Fatal("changed configuration reported as stable or native action retried", err, observations, f.calls)
 	}
 	f.assertFiles(intentName, outcomeName)
+}
+
+func TestWazuhRPMQueryRequiresStableJournals(t *testing.T) {
+	for _, suffix := range []string{"-journal", "-wal"} {
+		for _, change := range []string{"appeared", "removed", "edit", "replaced", "linked", "unreadable", "read only"} {
+			t.Run(suffix+"/"+change, func(t *testing.T) {
+				p := fakeHostProbe(t, rpmRow, false)
+				stat, run := p.lstat, p.run
+				queried := false
+				p.run = func(cmd *exec.Cmd) error {
+					queried = true
+					return run(cmd)
+				}
+				p.lstat = func(path string, st *unix.Stat_t) error {
+					if path != rpmDatabase+suffix {
+						return stat(path, st)
+					}
+					*st = unix.Stat_t{Mode: unix.S_IFREG | 0600, Nlink: 1}
+					if change == "linked" {
+						st.Nlink++
+					}
+					if change == "unreadable" {
+						return unix.EACCES
+					}
+					if !queried && change == "appeared" || queried && change == "removed" {
+						return unix.ENOENT
+					}
+					if queried {
+						switch change {
+						case "edit":
+							st.Size++
+						case "replaced":
+							st.Ino++
+						case "read only":
+							st.Atim.Nsec++
+						}
+					}
+					return nil
+				}
+				h, err := p.inspect(t.Context(), "ID=rhel\nVERSION_ID=10")
+				if change == "read only" {
+					if err != nil || !queried || h.Family != "rpm" {
+						t.Fatal("reading an empty journal prevented inspection")
+					}
+					return
+				}
+				wantQuery := change != "linked" && change != "unreadable"
+				if queried != wantQuery || err == nil || h != (Host{}) || strings.Contains(err.Error(), rpmDatabase) {
+					t.Fatal("untrusted journal used or exposed during inspection")
+				}
+			})
+		}
+	}
 }

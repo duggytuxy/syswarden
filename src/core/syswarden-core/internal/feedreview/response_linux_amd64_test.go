@@ -3,7 +3,9 @@ package feedreview
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -117,7 +119,7 @@ func TestFeedAcquireValidatesReceivedAndReusedNetworks(t *testing.T) {
 		for _, status := range []string{"200 OK", "304 Not Modified"} {
 			t.Run(tc.name+"/"+status, func(t *testing.T) {
 				l, owner := leaseFixture()
-				policy := NetworkAcquisitionPolicy{owner.Source, tc.family, FeedEntryRange{2, 2}, tc.limit}
+				policy := NetworkAcquisitionPolicy{Source: owner.Source, Family: tc.family, Entries: FeedEntryRange{2, 2}, MaxAddresses: tc.limit}
 				original := l.caches[owner.Source].clone()
 				body, want := tc.body, "changed"
 				if status == "304 Not Modified" {
@@ -167,17 +169,91 @@ func TestFeedAcquireValidatesReceivedAndReusedNetworks(t *testing.T) {
 	bad := owner.Source
 	bad.RepresentationSHA256 = reviewRef("other").SHA256
 	for _, p := range []NetworkAcquisitionPolicy{
-		{bad, "ipv4", FeedEntryRange{1, 1}, "1"},
-		{owner.Source, "any", FeedEntryRange{1, 1}, "1"},
-		{owner.Source, "ipv4", FeedEntryRange{}, "1"},
-		{owner.Source, "ipv6", FeedEntryRange{1, 1}, ""},
-		{owner.Source, "ipv4", FeedEntryRange{2, 2}, "1"},
+		{Source: bad, Family: "ipv4", Entries: FeedEntryRange{1, 1}, MaxAddresses: "1"},
+		{Source: owner.Source, Family: "any", Entries: FeedEntryRange{1, 1}, MaxAddresses: "1"},
+		{Source: owner.Source, Family: "ipv4", Entries: FeedEntryRange{}, MaxAddresses: "1"},
+		{Source: owner.Source, Family: "ipv6", Entries: FeedEntryRange{1, 1}, MaxAddresses: ""},
+		{Source: owner.Source, Family: "ipv4", Entries: FeedEntryRange{2, 2}, MaxAddresses: "1"},
 	} {
 		if _, err := p.AcquireOnce(t.Context(), l, owner, fixedClock, func(context.Context, FeedSource, Conditions) (FetchResponse, VerifiedFeed) {
 			t.Fatal("invalid policy issued a request")
 			return FetchResponse{}, VerifiedFeed{}
 		}); err != ErrUnavailable || l.writes != 0 {
 			t.Fatal("invalid policy altered the reservation")
+		}
+	}
+}
+
+func TestFeedAcquirePreservesPublisherExclusions(t *testing.T) {
+	for _, tc := range []struct {
+		family, body, protected string
+		conflict                bool
+	}{
+		{"ipv4", "8.8.8.0/24\n", "8.8.8.1/32", true},
+		{"ipv4", "8.8.8.8\n", "8.8.8.0/24", true},
+		{"ipv6", "2400:1::/64\n", "2400:1::1/128", true},
+		{"ipv6", "2400:1::1\n", "2400:1::/64", true},
+		{"ipv4", "8.8.8.0/24\n", "8.8.9.0/24", false},
+		{"ipv6", "2400:1::/64\n", "2400:2::/64", false},
+	} {
+		for _, status := range []int{http.StatusOK, http.StatusNotModified} {
+			l, lease := leaseFixture()
+			s := lease.Source
+			local := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/32"), netip.MustParsePrefix(tc.protected)}
+			pin, err := ProtectedNetworksSHA256(local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := NetworkAcquisitionPolicy{Source: s, Family: tc.family, Entries: FeedEntryRange{1, 1},
+				MaxAddresses: "256", ProtectedSHA256: pin, Protected: local}
+			if tc.family == "ipv6" {
+				p.MaxAddresses = "18446744073709551616"
+			}
+			// A stored policy must retain the pin, but resolving the
+			// private network list is a separate local operation.
+			raw, err := json.Marshal(p)
+			var stored NetworkAcquisitionPolicy
+			if err != nil || json.Unmarshal(raw, &stored) != nil || stored.ProtectedSHA256 != pin ||
+				stored.Protected != nil || strings.Contains(string(raw), tc.protected) {
+				t.Fatal("stored policy dropped a pin or disclosed local networks")
+			}
+			before := l.caches[s].clone()
+			body, want := []byte(tc.body), "changed"
+			if status == http.StatusNotModified {
+				before.Bytes, before.Proof.SHA256 = body, fingerprint(body)
+				l.caches[s] = before.clone()
+				body, want = nil, "reused"
+			}
+			calls := 0
+			fetch := func(context.Context, FeedSource, Conditions) (FetchResponse, VerifiedFeed) {
+				calls++
+				// The transport cannot replace the pinned list used for this attempt.
+				local[1] = netip.MustParsePrefix("192.0.2.1/32")
+				return FetchResponse{Source: s, Status: status, Bytes: body},
+					VerifiedFeed{s, fingerprint(body), acquisitionNow, acquisitionNow + 600}
+			}
+			got, err := p.AcquireOnce(t.Context(), l, lease, fixedClock, fetch)
+			if err != nil || calls != 1 {
+				t.Fatal("unexpected transport count or acquisition error", err)
+			}
+			if tc.conflict {
+				if status == http.StatusNotModified {
+					before.ETag, before.LastModified = "", ""
+				}
+				if got != "retry" || !l.caches[s].same(before) || l.checkpoint.Gate.RetryAt <= acquisitionNow {
+					t.Fatal("local intersection changed trusted bytes or avoided backoff")
+				}
+			} else if got != want || string(l.caches[s].Bytes) != tc.body {
+				t.Fatal("disjoint feed rejected", got)
+			}
+			writes := l.writes
+			unpinned := p
+			unpinned.ProtectedSHA256 = ""
+			for _, bad := range []NetworkAcquisitionPolicy{p, stored, unpinned} {
+				if _, err := bad.AcquireOnce(t.Context(), l, lease, fixedClock, fetch); err != ErrUnavailable || calls != 1 || l.writes != writes {
+					t.Fatal("invalid exclusion binding reached reservation or transport")
+				}
+			}
 		}
 	}
 }

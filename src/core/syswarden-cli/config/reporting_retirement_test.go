@@ -488,3 +488,42 @@ func TestRetirementRefusesASecondStageDuringExchange(t *testing.T) {
 		}
 	}
 }
+
+func TestRetiredReportingReloadPreservesLastPolicyDuringRecovery(t *testing.T) {
+	for _, target := range []string{"config.toml", "modules/" + userModuleName} {
+		t.Run(target, func(t *testing.T) {
+			preserveOperatorPolicyGlobals(t)
+			root, user := initializedUserModule(t)
+			if err := ParseConfig(root); err != nil {
+				t.Fatal(err)
+			}
+			before := GlobalConfig
+			stage := filepath.Join(root, filepath.Dir(target), "."+filepath.Base(target)+".tmp-"+strings.Repeat("a", 32))
+			old := "[integrations." + retiredReporter + "]\napi_key='" + reportingSentinel + "'\n"
+			if err := writeV4ReportingFixture(stage, []byte(old), 0600); err != nil {
+				t.Fatal(err)
+			}
+			const active = "[network]\ninterfaces='sw0'\n"
+			if err := writeV4ReportingFixture(user, []byte(active), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ParseConfig(root); err == nil || !strings.Contains(err.Error(), "pending configuration stage") {
+				t.Fatal("reload ignored private stage")
+			}
+			state := CurrentLoadState()
+			if !state.Degraded || GlobalConfig != before || strings.Contains(state.Error, reportingSentinel) {
+				t.Fatal("reload replaced the last valid snapshot or disclosed the previous credential")
+			}
+			assertFileContent(t, stage, old)
+			assertFileContent(t, user, active)
+			backup := filepath.Join(filepath.Dir(root), "private-original")
+			if err := os.Rename(stage, backup); err != nil {
+				t.Fatal(err)
+			}
+			if err := ParseConfig(root); err != nil || CurrentLoadState().Degraded || GlobalConfig.Interfaces != "sw0" {
+				t.Fatal("recovered policy did not reload", err)
+			}
+			assertFileContent(t, backup, old)
+		})
+	}
+}

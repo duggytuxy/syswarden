@@ -150,3 +150,52 @@ Require `component_builds_compared` equal to 3. The tool compares file
 digests, static ELF headers, command paths, module, target, toolchain,
 source revision, source time and clean build settings. A mismatched input
 stops the comparison. The ordinary review omits this field.
+
+## Compare two private guest runs
+
+Use two disposable Linux AMD64 guests with independently established
+hard-link policies. In the first guest both endpoint cases must observe
+the kernel permitting the link. In the second both must observe denial.
+Do not change a production host's policy to collect this evidence.
+
+1. Independently record the SHA-256 of the reviewed journal test executable
+   and each component build. Generate a fresh non-secret random 32-byte
+   value per guest and record it as 64 lowercase hexadecimal digits in the
+   private controller log. Never reuse a value. Keep these out of hosted CI.
+2. In each guest, set `SYSWARDEN_PRIVATE_ISOLATION_RUN` to that guest's
+   value for both dedicated gates. Retain the complete verbose Go JSON
+   streams. Each suite records the digest read from its running test
+   executable. The executable suite also reads the sealed authority,
+   bootstrap and launcher descriptors. Ordinary runs omit these records.
+3. Build the index and build plan above using the first guest. Bind the
+   second guest's two original streams in a separately reviewed plan
+   of at most 4096 bytes. Verify all inputs independently before approving
+   the plan digest.
+
+```json
+{
+  "schema": "syswarden.isolation-pair.v1",
+  "builds_sha256": "<approved build plan digest>",
+  "harness_sha256": "<journal test executable digest>",
+  "permitted_run": "<first controller value>",
+  "denied_run": "<second controller value>",
+  "denied_cross_sha256": "<second cross-UID stream digest>",
+  "denied_executable_sha256": "<second executable stream digest>"
+}
+```
+
+Insert the framed pair plan, second cross-UID stream and second executable
+stream immediately after the three executable frames, before native records.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py review-pair \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" "${PAIR_SHA256:?}" < "${PRIVATE_PAIR_STREAM:?}"
+```
+
+Check `paired_components.permitted` and `paired_components.denied` separately.
+A repeated, missing or contradictory observation stops the comparison.
+The report only establishes consistency with the approved captures. A writer
+able to manufacture a stream could also manufacture its log messages.
+Verify controller custody, guest identity, harness provenance and launch
+independently. No native observation is inferred from component results.

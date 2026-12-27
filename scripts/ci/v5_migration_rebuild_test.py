@@ -84,6 +84,82 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             path.chmod(0o400)
         return directory
 
+    def restore_copies(self):
+        copies = []
+        for stage in ("restored", "final_restore"):
+            directory = self.evidence.parent / stage
+            directory.mkdir(mode=0o700)
+            copies.append(directory)
+            for role in ("config", "route", "hardening", "ssh_policy", "ssh_keys", "ssh_trust",
+                         "unrelated_packages", "unrelated_config", "access", "session", migration.SOURCE):
+                source, name = stage + "." + role, role.replace("_", "-") + ".bin"
+                if role == migration.SOURCE:
+                    name = source = role
+                path = directory / name
+                path.write_bytes((self.evidence / source).read_bytes())
+                path.chmod(0o600)
+        return tuple(copies)
+
+    def restore_options(self):
+        image = self.evidence.parent / "backup" / "recovery.img"
+        image.parent.mkdir(mode=0o700)
+        image.write_bytes(b"synthetic backup image")
+        image.chmod(0o400)
+        pair = (signed.digest(b"synthetic:original config"), signed.digest(b"synthetic:migrated config"))
+        return dict(rollback_directory=self.rollback_copy(), configuration_expectation=pair,
+                    recovery_image=image, restore_exports=self.restore_copies())
+
+    def test_cold_restores_require_original_package_configuration_and_unrelated_exports(self):
+        options = self.restore_options()
+        result = self.compare(**options)
+        self.assertEqual(result["cold_restore_files_compared"], 22)
+        self.assertEqual(result["rollback_files_compared"], 4)
+        self.assertEqual(result["stages"][1]["status"], "interrupted")
+        self.assertFalse(result["native_installation_acceptance"])
+        for key in ("rollback_directory", "configuration_expectation", "unrelated_expectation", "access_inventory"):
+            self.reject(**(options | {key: None}))
+        for directory in options["restore_exports"]:
+            for name in (migration.SOURCE, "config.bin", "unrelated-packages.bin", "unrelated-config.bin"):
+                path = directory / name
+                original = path.read_bytes()
+                path.write_bytes(b"different after return")
+                with self.subTest(stage=directory.name, file=name):
+                    self.reject(**options)
+                path.write_bytes(original)
+        path = options["restore_exports"][0] / "config.bin"
+        path.unlink()
+        path.symlink_to(options["rollback_directory"] / "initial.config")
+        self.reject(**options)
+
+    def test_cold_restores_require_stage_specific_access_and_approved_hardening(self):
+        options = self.restore_options()
+        first, final = options["restore_exports"]
+        for invalid in ((final, first), (first, first), (first,), (first, Path("final"))):
+            self.reject(**(options | dict(restore_exports=invalid)))
+        for name in ("route.bin", "hardening.bin", "ssh-keys.bin", "ssh-policy.bin", "ssh-trust.bin",
+                     "access.bin", "session.bin"):
+            path = final / name
+            original = path.read_bytes()
+            path.write_bytes((first / name).read_bytes() if name in ("access.bin", "session.bin") else b"changed")
+            with self.subTest(name=name):
+                self.reject(**options)
+            path.write_bytes(original)
+        check = migration.build.check_build
+
+        def intervene(*args, **kwargs):
+            check(*args, **kwargs)
+            if args[2].name == migration.TARGET:
+                path = first / "ssh-policy.bin"
+                replacement = path.with_suffix(".copy")
+                replacement.write_bytes(path.read_bytes())
+                replacement.chmod(0o600)
+                replacement.replace(path)
+
+        with patch.object(migration.build, "check_build", side_effect=intervene) as checked:
+            self.reject(**options)
+            self.assertEqual(checked.call_count, 5)
+        self.assertEqual(self.compare(**options)["cold_restore_files_compared"], 22)
+
     def test_rollback_copy_requires_original_bytes_separate_from_the_campaign(self):
         directory = self.rollback_copy()
         image = self.evidence.parent / "backup" / "recovery.img"
@@ -374,15 +450,19 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         path.chmod(0o400)
         image = ["--recovery-image", str(path)]
         rollback = ["--rollback-directory", str(self.rollback_copy())]
+        restores = ["--restore-exports", *map(str, self.restore_copies())]
         configs = ["--configuration-expectation", signed.digest(b"synthetic:original config"),
                    signed.digest(b"synthetic:migrated config")]
         args = self.documented_args()
         private = [str(self.root), str(self.evidence), *configs[1:], self.inputs["trusted_key_sha256"],
                    self.inputs["baseline_sha256"], self.inputs["ssh_expectation"][1],
                    *self.inputs["recovery_expectation"], *self.inputs["access_inventory"],
-                   *self.inputs["unrelated_expectation"], *self.inputs["pie_builds"], *self.inputs["apk_builds"]]
+                   *self.inputs["unrelated_expectation"], *self.inputs["pie_builds"], *self.inputs["apk_builds"],
+                   *restores[1:]]
         for extra, code in (([], 0), (["--revoked-key-sha256", self.inputs["trusted_key_sha256"]], 1),
                             (image + configs + rollback, 0), (image + rollback, 1),
+                            (image + configs + rollback + restores, 0), (image + configs + restores, 1),
+                            (image + configs + rollback + restores * 2, 2),
                             (image + configs + rollback + rollback, 2),
                             (image + configs, 0), (image * 2, 2), (configs * 2, 2), (configs[:-1], 2),
                             (["--recovery-image", str(path.with_suffix(".missing"))], 1),
@@ -410,6 +490,10 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                         self.assertEqual(result["rollback_files_compared"], 4)
                     else:
                         self.assertNotIn("rollback_files_compared", result)
+                    if "--restore-exports" in extra:
+                        self.assertEqual(result["cold_restore_files_compared"], 22)
+                    else:
+                        self.assertNotIn("cold_restore_files_compared", result)
                     if extra:
                         self.assertTrue(result["recovery_image_compared"])
                         self.assertEqual(result["configuration_exports_compared"], 7)
