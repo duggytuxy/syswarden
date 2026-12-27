@@ -156,9 +156,9 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 	if input {
 		take(match(map[string]any{"meta": map[string]any{"key": "iifname"}}, "lo"), accept)
 	}
-	// Older profiles can omit an entire exception pair. A reference
+	// Older profiles can omit an entire source set pair. A reference
 	// without its declaration is an incomplete read.
-	for _, name := range []string{"syswarden_whitelist", "syswarden_whitelist_ports"} {
+	takePair := func(name string, actions ...any) (bool, error) {
 		references := 0
 		for _, f := range families {
 			left := payload(f.protocol, "saddr")
@@ -166,7 +166,8 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 				left = map[string]any{"concat": []any{left, payload("tcp", "dport")}}
 			}
 			set := topo.sets[name+f.suffix]
-			if !take(match(left, "@"+name+f.suffix), accept) {
+			expr := append([]any{match(left, "@"+name+f.suffix)}, actions...)
+			if !take(expr...) {
 				if set != nil {
 					return false, nil
 				}
@@ -180,15 +181,18 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 			}
 			references++
 		}
-		if references != 0 && references != len(families) {
-			return false, nil
+		return references == 0 || references == len(families), nil
+	}
+	for _, name := range []string{"syswarden_whitelist", "syswarden_whitelist_ports"} {
+		if ok, err := takePair(name, accept); !ok {
+			return false, err
 		}
 	}
 	logged := 0
+	counter := map[string]any{"counter": map[string]any{"packets": json.Number("0"), "bytes": json.Number("0")}}
 	for _, f := range families {
 		banned := match(payload(f.protocol, "saddr"), "@banned_ips"+f.suffix)
 		if input {
-			counter := map[string]any{"counter": map[string]any{"packets": json.Number("0"), "bytes": json.Number("0")}}
 			if !take(banned, counter, drop) {
 				return false, nil
 			}
@@ -208,8 +212,19 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 	if logged != 0 && logged != len(families) {
 		return false, nil
 	}
+	repeated := map[string]bool{"@banned_ips": true}
+	if input {
+		// In both full and list-only profiles, the persistent source
+		// drops immediately follow the dynamic drops. Older dynamic-only
+		// layouts have neither these declarations nor their references.
+		const name = "syswarden_blacklist"
+		repeated["@"+name] = true
+		if ok, err := takePair(name, counter, drop); !ok {
+			return false, err
+		}
+	}
 	for _, rule := range rules {
-		if legacyFail2banNFTContains(rule["expr"], map[string]bool{"@banned_ips": true}) {
+		if legacyFail2banNFTContains(rule["expr"], repeated) {
 			return false, nil
 		}
 	}

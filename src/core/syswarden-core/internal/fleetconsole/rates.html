@@ -379,6 +379,15 @@ tr:hover { background: var(--tint) }
 <div><dt>Block expiry</dt><dd>{{if .ExpiresAt}}<time>{{.ExpiresAt}}</time>{{else if eq .Current "absent"}}Not applicable{{else}}No expiry{{end}}</dd></div>
 <div><dt>Evidence valid until</dt><dd><time>{{.EvidenceUntil.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time></dd></div>
 </dl>
+<h3>Expiry comparison</h3>
+<p class="hint">
+{{if eq .ExpiryRelation "earlier"}}Reported expiry precedes the attempt deadline. Recheck at the earlier time if protection is still required.
+{{else if eq .ExpiryRelation "aligned"}}Reported expiry matches the attempt deadline. Confirm removal with a new observation.
+{{else if eq .ExpiryRelation "later"}}Reported expiry follows the attempt deadline. Check ownership and any approved renewal.
+{{else if eq .ExpiryRelation "no_expiry"}}No control expiry for this timed attempt. Check whether the owner intended an indefinite control.
+{{else if eq .ExpiryRelation "absent"}}No expiry to compare. Absence applies only to this owner.
+{{else if eq .ExpiryRelation "no_deadline"}}No attempt deadline supplied for comparison.
+{{else}}Expiry comparison unavailable.{{end}}</p>
 <p class="hint">At the evidence deadline, check again.{{if .Limits.Age}} The observation reaches its age limit.{{end}}{{if .Limits.Report}} The verifier report expires.{{end}}{{if .Limits.Attempt}} The attempt reaches its deadline.{{end}}{{if .Limits.Effect}} The reported block lifetime ends. Confirm the control state before assuming removal.{{end}}</p>
 {{with $.BlockTiming}}
 <details>

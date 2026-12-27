@@ -49,6 +49,8 @@ func (m Monitor) pollLocked() Interval {
 // and creates an independent monitor of this open replacement buffer.
 // Check the returned final accounting, including missing producer totals.
 // The first new poll counts from creation, never from the previous stream.
+// A coverage subscription retains its node, epoch and last inspection time.
+// Use a fresh subscription for a new enrollment.
 // Copies of previous stay on the closed stream and can hand off only once.
 // A refusal consumes no interval and changes neither buffer.
 func (b *Buffer) ContinueMonitor(previous Monitor) (Monitor, Interval, bool) {
@@ -77,8 +79,11 @@ func (b *Buffer) ContinueMonitor(previous Monitor) (Monitor, Interval, bool) {
 	if previous.cursor.handedOff {
 		return Monitor{}, Interval{}, false
 	}
+	replacement := b.Monitor()
+	replacement.cursor.identity = previous.cursor.identity
+	replacement.cursor.observedAt = previous.cursor.observedAt
 	previous.cursor.handedOff = true
-	return b.Monitor(), previous.pollLocked(), true
+	return replacement, previous.pollLocked(), true
 }
 
 // Accounting describes final counter availability separately from loss.

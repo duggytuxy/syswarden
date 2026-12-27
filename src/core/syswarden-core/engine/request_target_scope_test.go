@@ -322,7 +322,8 @@ func TestRequestTargetRefusesAmbiguousFieldCasing(t *testing.T) {
 	}
 }
 
-func TestRequestScopeRequiresLosslessJSONEscapes(t *testing.T) {
+func statusPathDetector(t *testing.T) *Engine {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "catalog.json")
 	const catalog = `{"rules":[{"id":"status","type":"regex","pattern":"^/status","service":"http","action":"detect","match_scope":"request-target"}]}`
 	if err := os.WriteFile(path, []byte(catalog), 0600); err != nil {
@@ -332,6 +333,34 @@ func TestRequestScopeRequiresLosslessJSONEscapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return engine
+}
+
+func TestRequestScopeRequiresConsistentRequestLines(t *testing.T) {
+	engine := statusPathDetector(t)
+	for _, source := range []string{"192.0.2.10", "2001:db8::10"} {
+		prefix := `{"client_ip":"` + source + `","path":"/status",`
+		for _, fields := range []string{
+			`"request":"GET /status HTTP/1.1","request_line":"HEAD /status HTTP/1.1"`,
+			`"RequestLine":"GET /status HTTP/2","request":"GET /status HTTP/1.1"`,
+			`"request_line":"GET /status HTTP/2","RequestLine":"get /status HTTP/2"`,
+			`"request_line":"GET /status HTTP/2","request":"GET /status HTTP/2","RequestLine":"GET /status HTTP/3"`,
+		} {
+			line := prefix + fields + "}"
+			if target, ok := extractRequestTarget(line); ok || target != "" || engine.Scan(line) != nil || ExtractIP(line) != source {
+				t.Fatal("conflicting requests supplied a target or changed independent attribution")
+			}
+		}
+		line := prefix + `"request":"GET /status HTTP/2","RequestLine":"G\u0045T /status HTTP/2","meta":{"request":"HEAD /status HTTP/2"}}`
+		got := engine.Scan(line)
+		if got == nil || got.Action != "detect" || got.RuleID != "status" || got.Host.String() != source || got.Payload != line {
+			t.Fatal("consistent request lost its original record or detection-only action")
+		}
+	}
+}
+
+func TestRequestScopeRequiresLosslessJSONEscapes(t *testing.T) {
+	engine := statusPathDetector(t)
 	for _, fields := range []string{
 		`"path":"/status\ud800"`, `"request":"GET /status\udfff HTTP/1.1"`,
 		`"path":"/status","meta":["\ud800\\udc00"]`,

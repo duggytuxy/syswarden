@@ -244,6 +244,13 @@ applies even when both values agree. An independent, unambiguous source
 field and unrelated record-scoped detections retain their own meaning.
 Nested metadata does not act as a request target.
 
+When a producer supplies several complete request lines at the top level,
+compare the entire decoded lines. Different methods or HTTP versions leave
+the target ambiguous even when the path agrees. A direct path may accompany
+consistent lines. `TestRequestScopeRequiresConsistentRequestLines` checks
+this boundary with ordinary status requests in both address families.
+The detection-only control keeps the original record and source address.
+
 An unpaired UTF-16 escape makes the entire JSON record unsuitable for
 target selection, even if it appears outside the request field. The
 [scope tests](../../src/core/syswarden-core/engine/request_target_scope_test.go)

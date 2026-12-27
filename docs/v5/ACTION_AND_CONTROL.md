@@ -264,6 +264,28 @@ partial final second. The [terminal](TERMINAL_ENFORCEMENT.md) further
 limits display by the node report and investigation lifetime. This read
 does not authorize an action or make the whole node healthy.
 
+### Compare the reported expiry with the attempt deadline
+
+The [review](../../src/core/syswarden-core/contracts/v5/block_review.go)
+compares the two UTC instants before rounding the display lifetime. An
+expiry one nanosecond before or after the attempt deadline differs from
+an exact match. This comparison never changes the historical outcome or
+extends the observation. A verification gap withholds the comparison.
+
+For a compatible terminal, opt in with `BlockDisclosure.CompareExpiry`.
+The `syswarden.block-detail.v2` attachment adds the authorized
+`AttemptUntil` in whole UTC seconds, omitted for zero, and the required
+`ExpiryRelation`. The latter is `earlier`, `aligned` or `later` for a
+finite expiry. With an attempt deadline, a verified absence gives
+`absent` and an explicitly indefinite control gives `no_expiry`. Without
+a deadline the value is `no_deadline`. Missing expiry information for
+an active control cannot produce either attachment.
+
+The default remains v1. The page and launch grant keep their original
+schemas, but the new attachment changes both authenticated digests.
+Never downgrade a rejected attachment. The [shared example](../../testdata/contracts/v5-block-comparison.json)
+has matching deadlines and an earlier review cutoff.
+
 ## Pair one investigation with a block detail
 
 A `syswarden.block-page.v1` document contains exactly one investigation,

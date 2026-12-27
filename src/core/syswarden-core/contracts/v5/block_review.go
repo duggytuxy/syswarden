@@ -94,6 +94,7 @@ type BlockReview struct {
 	Current, ObservedAt, CollectedAt, ExpiresAt, Gap string              `json:"-"`
 	EvidenceUntil                                    time.Time           `json:"-"`
 	AttemptDeadline                                  time.Time           `json:"-"`
+	ExpiryRelation                                   string              `json:"-"`
 	Limits                                           BlockEvidenceLimits `json:"-"`
 }
 
@@ -182,6 +183,22 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 		}
 	}
 	result.AttemptDeadline = deadline
+	// Compare the actual UTC instants before any terminal rounding. A
+	// discrepancy can inform a recheck, never imply renewal or removal.
+	switch {
+	case deadline.IsZero():
+		result.ExpiryRelation = "no_deadline"
+	case c.State.Value == "absent":
+		result.ExpiryRelation = "absent"
+	case expiry.IsZero():
+		result.ExpiryRelation = "no_expiry"
+	case expiry.Before(deadline):
+		result.ExpiryRelation = "earlier"
+	case expiry.After(deadline):
+		result.ExpiryRelation = "later"
+	default:
+		result.ExpiryRelation = "aligned"
+	}
 	result.Limits = BlockEvidenceLimits{Age: age.Equal(until), Report: report.Equal(until), Effect: expiry.Equal(until), Attempt: deadline.Equal(until)}
 	result.Current, result.ObservedAt, result.CollectedAt = c.State.Value, c.ObservedAt.Value, c.CollectedAt
 	result.EvidenceUntil = until

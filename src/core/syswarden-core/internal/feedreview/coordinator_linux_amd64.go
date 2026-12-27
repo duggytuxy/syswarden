@@ -88,7 +88,12 @@ func (p FetchAttempt) reservedCacheDigest() [sha256.Size]byte {
 // instances. Interrupted or uncertain writes require independent recovery.
 // A returned decision never authorizes activation or distribution.
 func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne) (string, error) {
-	return acquireOnce(ctx, ledger, lease, clock, fetch, nil)
+	return acquireOnce(ctx, ledger, lease, clock, fetch, acquisitionChecks{})
+}
+
+type acquisitionChecks struct {
+	validate        func([]byte) bool
+	maxEntryChanges int
 }
 
 // NetworkAcquisitionPolicy selects one already canonical feed representation.
@@ -99,6 +104,9 @@ type NetworkAcquisitionPolicy struct {
 	Family       string
 	Entries      FeedEntryRange
 	MaxAddresses string
+	// Optional inclusive ceiling on added plus removed canonical entries.
+	// Bind this limit in the reviewed source catalog alongside the totals.
+	MaxEntryChanges int `json:",omitempty"`
 	// Optional publisher exclusions must be independently approved and
 	// included in the catalog binding. Never send local networks upstream.
 	ProtectedSHA256 string         `json:",omitempty"`
@@ -109,7 +117,8 @@ type NetworkAcquisitionPolicy struct {
 // accepting a body or reusing the reserved cache. A 304 has no new body to
 // validate. Malformed cached data requires an unconditional retry after backoff.
 func (p NetworkAcquisitionPolicy) AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne) (string, error) {
-	if p.Source != lease.Source || p.Entries == (FeedEntryRange{}) || p.MaxAddresses == "" {
+	if p.Source != lease.Source || p.Entries == (FeedEntryRange{}) || p.MaxAddresses == "" ||
+		p.MaxEntryChanges < 0 || p.MaxEntryChanges > 2*maxFeedNetworks {
 		return "", ErrUnavailable
 	}
 	var selected Selection
@@ -129,12 +138,47 @@ func (p NetworkAcquisitionPolicy) AcquireOnce(ctx context.Context, ledger Acquis
 	if !ok {
 		return "", ErrUnavailable
 	}
-	return acquireOnce(ctx, ledger, lease, clock, fetch, func(body []byte) bool {
+	validate := func(body []byte) bool {
 		return selected.validFeedNetworks([]v5.FeedPart{{Family: p.Family}}, [][]byte{body}, maxFeedNetworks, protected)
-	})
+	}
+	return acquireOnce(ctx, ledger, lease, clock, fetch, acquisitionChecks{validate, p.MaxEntryChanges})
 }
 
-func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne, validate func([]byte) bool) (string, error) {
+// Compare two already validated, numerically ordered bodies in linear time
+// without expanding prefixes. A changed prefix at the same address counts
+// as a removal and an addition. No entry can appear twice within a body.
+func withinEntryChanges(old, next []byte, remaining int) bool {
+	for len(old) != 0 && len(next) != 0 {
+		a, oldRest, _ := bytes.Cut(old, []byte{'\n'})
+		b, nextRest, _ := bytes.Cut(next, []byte{'\n'})
+		if bytes.Equal(a, b) {
+			old, next = oldRest, nextRest
+			continue
+		}
+		left, _, _ := bytes.Cut(a, []byte{'/'})
+		right, _, _ := bytes.Cut(b, []byte{'/'})
+		first, err := netip.ParseAddr(string(left))
+		second, otherErr := netip.ParseAddr(string(right))
+		if err != nil || otherErr != nil {
+			return false
+		}
+		order := first.Compare(second)
+		if order <= 0 {
+			old = oldRest
+			remaining--
+		}
+		if order >= 0 {
+			next = nextRest
+			remaining--
+		}
+		if remaining < 0 {
+			return false
+		}
+	}
+	return bytes.Count(old, []byte{'\n'})+bytes.Count(next, []byte{'\n'}) <= remaining
+}
+
+func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne, checks acquisitionChecks) (string, error) {
 	if ctx == nil || ctx.Err() != nil || ledger == nil || fetch == nil || clock == nil ||
 		!approvalPin(lease.Source.SourceSHA256) || !approvalPin(lease.Source.RepresentationSHA256) ||
 		!approvalPin(lease.Source.Scope.OriginSHA256) || !approvalPin(lease.Source.Scope.CredentialScopeSHA256) {
@@ -155,6 +199,12 @@ func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	plan, err := state.Plan(source, start)
 	if err != nil {
 		return "", err
+	}
+	// An expired object can still establish the historical baseline for
+	// a full request. A lost or damaged object cannot become an empty list.
+	if checks.maxEntryChanges != 0 && state.Cache.Proof != (VerifiedFeed{}) &&
+		(fingerprint(state.Cache.Bytes) != state.Cache.Proof.SHA256 || !checks.validate(state.Cache.Bytes)) {
+		return "", ErrUnavailable
 	}
 	pending := previous
 	pending.Revision++
@@ -190,12 +240,15 @@ func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	if len(response.RetryAfter) == 1 {
 		response.RetryAfter = []string{response.RetryAfter[0]}
 	}
-	if validate != nil && !response.Failed && response.Source == source && ctx.Err() == nil {
+	excessive := false
+	if checks.validate != nil && !response.Failed && response.Source == source && ctx.Err() == nil {
 		switch response.Status {
 		case http.StatusOK:
-			response.Failed = !validate(response.Bytes)
+			response.Failed = !checks.validate(response.Bytes)
+			excessive = !response.Failed && checks.maxEntryChanges != 0 &&
+				!withinEntryChanges(state.Cache.Bytes, response.Bytes, checks.maxEntryChanges)
 		case http.StatusNotModified:
-			response.Failed = !validate(state.Cache.Bytes)
+			response.Failed = !checks.validate(state.Cache.Bytes)
 		}
 	}
 	end := clock()
@@ -207,6 +260,15 @@ func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 		response.Failed = true
 	}
 	next, outcome := plan.Finish(end, response, proof)
+	if excessive && outcome == "changed" {
+		// Only an otherwise verified replacement can raise a change
+		// alert. Keep the prior proof and the normal retry ceiling.
+		next, outcome = state, "review_required"
+		next.Gate = state.Gate.failure(end, response)
+		if next.Gate.Suspended {
+			outcome = "suspended"
+		}
+	}
 	complete := pending
 	complete.Revision++
 	complete.clearReservation()

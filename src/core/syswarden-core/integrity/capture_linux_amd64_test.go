@@ -243,6 +243,65 @@ func TestCaptureChangeInvalidatesWholeSelection(t *testing.T) {
 	}
 }
 
+func TestCapturePinsIntermediateDirectoriesAcrossReads(t *testing.T) {
+	for _, change := range []string{"subtree", "mode", "appeared", "unchanged"} {
+		t.Run(change, func(t *testing.T) {
+			r, dir := captureFixture(t)
+			for _, name := range []string{"config", "config/profile", "config/profile/group"} {
+				if err := r.Mkdir(name, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const path = "config/profile/group/entry"
+			captureWrite(t, r, path, []byte("preserved"))
+			paths := []string{path}
+			if change == "appeared" {
+				paths = append(paths, "config/profile/missing/entry")
+			}
+			root := captureFixtureIdentity(t, dir)
+			calls := 0
+			read := func(ctx context.Context, proc int, pin capturePin, budget *int) (File, error) {
+				file, err := readCapture(ctx, proc, pin, budget)
+				calls++
+				if err == nil && calls == 2 {
+					switch change {
+					case "subtree":
+						if err := r.Rename("config/profile", "config/retained"); err != nil {
+							t.Fatal(err)
+						}
+						if err := r.Mkdir("config/profile", 0700); err != nil {
+							t.Fatal(err)
+						}
+						err = r.Rename("config/retained/group", "config/profile/group")
+					case "mode":
+						err = r.Chmod("config/profile", 0750)
+					case "appeared":
+						err = r.Mkdir("config/profile/missing", 0700)
+					}
+					if err != nil || !pin.bound(int(dir.Fd())) {
+						t.Fatal("fixture changed the selected file", err)
+					}
+				}
+				return file, err
+			}
+			got, files, err := captureSelection(t.Context(), dir, paths, root, read, change == "appeared")
+			if calls != 2 {
+				t.Fatal("missing second read")
+			}
+			if change == "unchanged" {
+				if err != nil || got != root || len(files) != 1 || files[0].Path != path {
+					t.Fatal("unchanged directory chain was refused", err)
+				}
+			} else if err != ErrCaptureChanged || got != (Root{}) || files != nil {
+				t.Fatal("a changed intermediate directory released file rows", err)
+			}
+			if data, err := r.ReadFile(path); err != nil || string(data) != "preserved" {
+				t.Fatal("capture altered file contents", err)
+			}
+		})
+	}
+}
+
 func TestCaptureByteCeilings(t *testing.T) {
 	r, dir := captureFixture(t)
 	paths := []string{}

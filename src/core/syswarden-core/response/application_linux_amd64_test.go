@@ -15,9 +15,14 @@ import (
 
 func applicationCase(t *testing.T, kind string, events ...Event) *outcomeSender {
 	t.Helper()
+	return senderFixture(t, applicationHistory(t, kind, events...))
+}
+
+func applicationHistory(t *testing.T, kind string, events ...Event) *outcomeCase {
+	t.Helper()
 	last := events[len(events)-1]
 	if last == Applied {
-		return senderFixture(t, newOutcomeCase(t, kind, events...))
+		return newOutcomeCase(t, kind, events...)
 	}
 	c := newOutcomeCase(t, kind, events[:len(events)-1]...)
 	r := c.view.Selection.History
@@ -37,7 +42,7 @@ func applicationCase(t *testing.T, kind string, events ...Event) *outcomeSender 
 		t.Fatal(err)
 	}
 	c.checkpoint(t, c.view.Directory, c.view.Request, next)
-	return senderFixture(t, c)
+	return c
 }
 
 func (s *outcomeSender) applicationDisplay() ([]byte, error) {

@@ -84,6 +84,30 @@ validate a combined publication or establish current enforcement.
 The [response tests](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64_test.go)
 use synthetic HTTP messages and count calls to the injected transport.
 
+## Check replacements at the publisher
+
+The optional `NetworkAcquisitionPolicy.MaxEntryChanges` setting limits
+additions plus removals in a single canonical representation. Bind the
+limit in the approved catalog. Zero leaves this comparison disabled.
+Positive limits run through 500,000, twice the entry ceiling. A replacement
+counts twice even when the totals agree. Changing a prefix length at the
+same address also counts twice. Keep the address ceiling in place because
+one prefix can cover many addresses.
+
+On initial enrollment every entry counts as an addition. A previous proof
+requires the original digest and valid canonical bytes before reservation.
+Recover lost or damaged bytes independently. Expired bytes can establish
+historical changes only. They remain ineligible for conditional requests.
+
+If an otherwise verified replacement exceeds the limit, `AcquireOnce`
+returns `review_required`, preserves the cache and starts ordinary backoff.
+At the retry ceiling it returns `suspended`. Investigate the source and
+selection before approving a different limit. The
+[coordinator tests](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64_test.go)
+also check cooldown retention on publisher replacement. This comparison
+does not limit cumulative changes across acquisitions, authenticate a
+provider or authorize distribution.
+
 ## Interpret one result
 
 `Finish` models one completed attempt. Independent validation supplies the

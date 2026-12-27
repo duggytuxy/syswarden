@@ -44,6 +44,18 @@ func (r Receipt) PrepareUnverifiedExpiry(unrelatedSHA256 string, check OutcomeIn
 	return observation, raw, err
 }
 
+// PrepareUnverifiedRollbackIntent checks a private inspection of an owned
+// network effect following an applied or partial observation. Retain the
+// signed prefix and private bytes independently before Record. This records
+// only intent and grants no permission to change the host.
+func (r Receipt) PrepareUnverifiedRollbackIntent(unrelatedSHA256 string, check OutcomeInspection) (Observation, []byte, error) {
+	if r.reviewOnly || check.Event != RollbackStarted {
+		return Observation{}, nil, ErrTransition
+	}
+	_, observation, raw, err := r.outcomeStep(unrelatedSHA256, check, unverifiedRollbackIntent)
+	return observation, raw, err
+}
+
 // EffectInspection pairs independently protected history pins with a
 // fresh resolution of the original plan against actual ownership, target,
 // access safeguards and current policy. An optional coverage assessment
@@ -94,6 +106,19 @@ func (v OfflineReview) ReviewUnverifiedExpiry(directory, prefix, successor *os.F
 		return EffectReview{}, ErrProjection
 	}
 	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, unverifiedExpiry, current)
+}
+
+// ReviewUnverifiedRollbackIntent compares a disputed rollback intent with
+// its signed application prefix. Authorize both capsules and all private
+// reads under one exclusive lease. The result remains missing even if the
+// current state matches the original state.
+func (v OfflineReview) ReviewUnverifiedRollbackIntent(directory, prefix, successor *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	kind := v.Request.Trust.Expected.Kind
+	if kind != Block && kind != Isolate {
+		return EffectReview{}, ErrProjection
+	}
+	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, unverifiedRollbackIntent, current)
 }
 
 // ReviewUnresolvedRollback compares two fresh local inspections around

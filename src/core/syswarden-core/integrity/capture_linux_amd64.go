@@ -179,6 +179,41 @@ func capture(ctx context.Context, root *os.File, paths []string, expected Root) 
 
 type captureReader func(context.Context, int, capturePin, *int) (File, error)
 
+// A moved subtree can retain every selected file, even at the original
+// relative paths. Hold each distinct intermediate directory for this
+// capture only. The caller releases all descriptors, including on error.
+func pinCaptureParents(ctx context.Context, dir int, paths []string, allowMissing bool, held *[]int) ([]capturePin, error) {
+	var parents []capturePin
+	seen := make(map[string]bool)
+	for _, path := range paths {
+		for i := range path {
+			if path[i] != '/' || seen[path[:i]] {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			name := path[:i]
+			seen[name] = true
+			fd, err := openCapturePath(dir, name)
+			if allowMissing && err == unix.ENOENT {
+				parents = append(parents, capturePin{name: name, fd: -1})
+				continue
+			}
+			if err != nil {
+				return nil, ErrCaptureUnavailable
+			}
+			*held = append(*held, fd)
+			p := capturePin{name: name, fd: fd}
+			if unix.Fstat(fd, &p.st) != nil || p.st.Mode&unix.S_IFMT != unix.S_IFDIR || p.st.Nlink == 0 || p.st.Ino == 0 {
+				return nil, ErrCaptureUnavailable
+			}
+			parents = append(parents, p)
+		}
+	}
+	return parents, nil
+}
+
 func captureFiles(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader) (Root, []File, error) {
 	return captureSelection(ctx, root, paths, expected, read, false)
 }
@@ -222,6 +257,10 @@ func captureSelection(ctx context.Context, root *os.File, paths []string, expect
 	var fs unix.Statfs_t
 	if unix.Fstatfs(proc, &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
 		return Root{}, nil, ErrCaptureUnavailable
+	}
+	parents, err := pinCaptureParents(ctx, dir, paths, allowMissing, &held)
+	if err != nil {
+		return Root{}, nil, err
 	}
 	pins := make([]capturePin, len(paths))
 	seen := make(map[uint64]bool, len(paths))
@@ -277,6 +316,11 @@ func captureSelection(ctx context.Context, root *os.File, paths []string, expect
 	}
 	for _, p := range pins {
 		if !p.bound(dir) {
+			return Root{}, nil, ErrCaptureChanged
+		}
+	}
+	for i := len(parents) - 1; i >= 0; i-- {
+		if !parents[i].bound(dir) {
 			return Root{}, nil, ErrCaptureChanged
 		}
 	}

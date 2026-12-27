@@ -294,6 +294,22 @@ time must fall between the two signatures, inclusive. The [offline tests](../../
 reject a torn append, changed pins and disclosed commitments. Keep both
 states and the timeline private. The capsule remains incomplete.
 
+## Compare a rollback intent without verification
+
+For [restart review](RESPONSE_INVESTIGATION.md#review-a-rollback-intent-before-verification),
+pin the redacted application capsule and its head independently. For the
+successor, supply a separate redacted capsule for exactly one rollback
+intent. Resolve its digest and head at both local measurements. The
+intent time must fall between the two signatures, inclusive.
+
+Retain the application inspection, the partial inspection or both in
+order, followed by the private rollback intent inspection. The
+[offline comparison](../../src/core/syswarden-core/response/unverified_rollback_linux_amd64_test.go)
+reconstructs that exact append and checks the current custodied journal.
+A reordered history, additional result or changed inspection invalidates
+the comparison. Keep the missing rollback result and all measurements
+private. No export or confirmed outcome is available through this path.
+
 ## Verify an unresolved rollback
 
 For the [local restart comparison](RESPONSE_INVESTIGATION.md#inspect-an-unresolved-network-rollback),

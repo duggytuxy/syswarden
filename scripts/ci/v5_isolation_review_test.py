@@ -189,7 +189,77 @@ class IsolationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(wrong, [*files[:-1], body])
 
-    def pair(self, change=None, trusted=None, **edits):
+    @staticmethod
+    def expiry_streams(plan, approved):
+        reports = []
+        harness = pin(b"private response harness")
+        for profile in ("permitted", "denied"):
+            root = "TestPrivateExpiryFileControls"
+            events = []
+
+            def emit(action, **attrs):
+                events.append(dict(Action=action, Package="syswarden-core/response", **attrs))
+
+            emit("start")
+            emit("run", Test=root)
+            for name in ("authorized-before", "ordinary_user", "unrelated_service",
+                         "unintended_group", "authorized-after"):
+                if name == "ordinary_user":
+                    msg = "    expiry_permissions_linux_amd64_test.go:80: SYSWARDEN_PRIVATE_EXPIRY_V1 "
+                    emit("output", Test=root, Output=msg + plan[profile + "_run"] + " " + harness + "\n")
+                emit("run", Test=root + "/" + name)
+                emit("pass", Test=root + "/" + name)
+            emit("pass", Test=root)
+            emit("pass")
+            reports.append(b"\n".join(json.dumps(item).encode() for item in events))
+        return dict(schema="syswarden.expiry-files.v1", pair_sha256=approved, harness_sha256=harness), reports
+
+    def test_expiry_roles_are_bracketed_by_authorized_reviews(self):
+        result = self.pair(expiry={})
+        self.assertNotIn("expiry_file_controls", self.pair())
+        for profile in ("permitted", "denied"):
+            self.assertEqual(result["expiry_file_controls"][profile], dict(
+                identities=list(isolation.IDENTITIES), authorized_reviews=2, files_per_identity=4))
+        self.assertEqual(result["native"]["missing"], 384)
+        self.assertEqual(result["ivv"], "not_assessed")
+        self.assertFalse(result["execution_verified"] or result["release_acceptance"])
+        self.assertNotIn(pin(b"private response harness"), json.dumps(result))
+        report = self.expiry_streams({name + "_run": pin(name.encode()) for name in isolation._LINKS},
+                                     pin(b"pair"))[1][0]
+
+        def check(data):
+            with self.assertRaises(ValueError):
+                isolation._expiry_events(data, pin(b"permitted"), pin(b"private response harness"))
+
+        lines = report.splitlines()
+        for i in range(len(lines)):
+            check(b"\n".join(lines[:i] + lines[i + 1:]))
+            check(b"\n".join(lines[:i] + [lines[i]] + lines[i:]))
+            if i:
+                check(b"\n".join(lines[:i - 1] + [lines[i], lines[i - 1]] + lines[i + 1:]))
+        for old, new in ((b'"pass"', b'"skip"'), (b'"pass"', b'"fail"'),
+                         (b'"pass"', b'"fail", "Action": "pass"'), (b'"output"', b'"capture"'),
+                         (b"unrelated_service", b"ordinary_user"), (b"response", b"journal"),
+                         (b"authorized-after", b"authorized-before")):
+            check(report.replace(old, new, 1))
+
+    def test_expiry_captures_require_the_exact_guest_pair_and_response_harness(self):
+        for changes in (dict(pair_sha256=pin(b"other pair")), dict(harness_sha256=pin(b"other harness")),
+                        dict(harness_sha256=pin(b"test harness")), dict(schema="other"), dict(extra=True),
+                        dict(permitted_sha256=pin(b"changed")), dict(denied_sha256=pin(b"other"))):
+            with self.assertRaises(ValueError):
+                self.pair(expiry=changes)
+        for change in (lambda a, b: (a, a), lambda a, b: (b, a), lambda a, b: (a, b[:-1]),
+                       lambda a, b: (a.replace(pin(b"permitted").encode(), pin(b"denied").encode()), b),
+                       lambda a, b: (a, b.replace(pin(b"private response harness").encode(), b"d" * 64))):
+            with self.assertRaises(ValueError):
+                self.pair(expiry={}, change_expiry=change)
+        with self.assertRaises(ValueError):
+            self.pair(expiry={}, approval="d" * 64)
+        with self.assertRaises(ValueError):
+            self.pair(expiry={}, change_expiry=lambda a, b: (a, b + b" " * isolation._MAX_EXPIRY))
+
+    def pair(self, change=None, trusted=None, expiry=None, change_expiry=None, approval=None, **edits):
         harness = pin(b"test harness")
         tools = [pin(name.encode()) for name in isolation.TOOLS]
         runs = {profile: pin(profile.encode()) for profile in isolation._LINKS}
@@ -247,8 +317,16 @@ class IsolationTests(unittest.TestCase):
                     denied_cross_sha256=pin(reports[2]), denied_executable_sha256=pin(reports[3]))
         raw = json.dumps(plan | edits).encode()
         data = prefix + frame(index) + frame(raw) + frame(reports[2]) + frame(reports[3])
+        if expiry is not None:
+            base, reports = self.expiry_streams(plan, pin(raw))
+            if change_expiry:
+                reports = change_expiry(*reports)
+            base.update(permitted_sha256=pin(reports[0]), denied_sha256=pin(reports[1]))
+            evidence = json.dumps(base | expiry).encode()
+            data += frame(evidence) + frame(reports[0]) + frame(reports[1])
+            approval = approval or pin(evidence)
         with mock.patch.object(isolation, "_compare_builds", return_value=tools):
-            return isolation.review(io.BytesIO(data), *self.pins, pin(index), builds_pin, trusted or pin(raw))
+            return isolation.review(io.BytesIO(data), *self.pins, pin(index), builds_pin, trusted or pin(raw), approval)
 
     def test_pair_requires_both_observed_link_outcomes_in_both_subtests(self):
         result = self.pair()

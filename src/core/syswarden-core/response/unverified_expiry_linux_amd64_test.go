@@ -15,7 +15,7 @@ import (
 	"syswarden-core/capsule"
 )
 
-type unverifiedExpiryCase struct {
+type unverifiedAppendCase struct {
 	*outcomeSender
 	prior    Receipt
 	prefix   *os.File
@@ -25,7 +25,7 @@ type unverifiedExpiryCase struct {
 
 // The signed prefix, private inspections and signed expiry are independent
 // of the disputed log. The reviewer receives no writer receipt.
-func unverifiedExpiryFixture(t *testing.T, kind string, applied, original bool) *unverifiedExpiryCase {
+func unverifiedExpiryFixture(t *testing.T, kind string, applied, original bool) *unverifiedAppendCase {
 	t.Helper()
 	var events []Event
 	if applied {
@@ -42,13 +42,19 @@ func unverifiedExpiryFixture(t *testing.T, kind string, applied, original bool) 
 	if err != nil || len(data) == 0 || fingerprint(data) != o.EvidenceSHA256 {
 		t.Fatal("missing expiry inspection", err)
 	}
+	return signedInspectionAppend(t, c, o, data)
+}
+
+func signedInspectionAppend(t *testing.T, c *outcomeCase, o Observation, data []byte) *unverifiedAppendCase {
+	t.Helper()
+	r := c.view.Selection.History
 	next, _, err := advance(r, o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.pins.InspectionSHA256[len(c.files)] = fingerprint(data)
 	c.files = append(c.files, receivedFixture(t, data))
-	c.timeline = append(c.timeline, OutcomeStep{Event: Expired, At: check.At})
+	c.timeline = append(c.timeline, OutcomeStep{Event: o.Event, At: o.At})
 	e, err := next.Evidence(true)
 	if err != nil {
 		t.Fatal(err)
@@ -64,18 +70,18 @@ func unverifiedExpiryFixture(t *testing.T, kind string, applied, original bool) 
 	c.pins.HeadSHA256, c.pins.CapsuleSHA256 = next.head, fingerprint(after)
 	c.capsule = receivedFixture(t, after)
 	if got, err := Record(c.view.Directory, r, o); err != nil || got != next {
-		t.Fatal("wrong expiry append", err)
+		t.Fatal("wrong inspection append", err)
 	}
 	c.view.Directory = privateDir(t, c.view.Directory.Name())
 	c.view.Selection, c.view.Reader = Selection{}, nil
-	return &unverifiedExpiryCase{senderFixture(t, c), r, receivedFixture(t, before), v, signed}
+	return &unverifiedAppendCase{senderFixture(t, c), r, receivedFixture(t, before), v, signed}
 }
 
-func (c *unverifiedExpiryCase) compare(current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+func (c *unverifiedAppendCase) compare(current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
 	return c.reviewer.ReviewUnverifiedExpiry(c.view.Directory, c.prefix, c.capsule, c.view.Basis, c.files, c.source, current)
 }
 
-func (c *unverifiedExpiryCase) measure() (EffectInspection, time.Time, error) {
+func (c *unverifiedAppendCase) measure() (EffectInspection, time.Time, error) {
 	return c.rollbackInspection(), c.at, nil
 }
 

@@ -85,6 +85,50 @@ func TestAssessmentCoverageWithoutAuthority(t *testing.T) {
 	check(t, Assess(Request{}, unrecognized), NotRequested)
 }
 
+func TestCoverageHandoffKeepsEnrollmentAndInspectionTime(t *testing.T) {
+	id := v5.NodeIdentity{ClusterID: "test", NodeID: "node", Epoch: "one"}
+	buffer := NewBuffer()
+	reader := buffer.Monitor()
+	report := LocalAssessment{Identity: id, ObservedAt: 100, Assessment: Assess(Request{}, NativeSources{Logs: NativeObserved})}
+	if _, ok := reader.PollCoverage(id, 100, report); !ok {
+		t.Fatal("initial coverage unavailable")
+	}
+	for _, now := range []int64{100, 103, 104} {
+		buffer.ReportLoss(3)
+		buffer.Close()
+		next := NewBuffer()
+		next.ReportLoss(1)
+		if !next.Offer(Sample{Sequence: 2, Kind: File}) {
+			t.Fatal("new stream refused a sample")
+		}
+		replacement, final, ok := next.ContinueMonitor(reader)
+		if !ok || final.ProducerDrops != 3 || final.Current.Accounting() != MissingFinal {
+			t.Fatal("old losses did not stay with their stream")
+		}
+		alias := replacement
+		other := id
+		other.Epoch = "two"
+		if got, ok := alias.PollCoverage(other, now, LocalAssessment{}); ok || got != (CoverageInterval{}) {
+			t.Fatal("missing report allowed a changed epoch")
+		}
+		earlier := report.ObservedAt - 1
+		if got, ok := alias.PollCoverage(id, earlier, LocalAssessment{}); ok || got != (CoverageInterval{}) {
+			t.Fatal("replacement accepted a clock rollback")
+		}
+		report.ObservedAt = now
+		got, ok := replacement.PollCoverage(id, now, LocalAssessment{})
+		if !ok || !got.Fallback.Missing || !got.Fallback.ReducedCoverage || got.Fallback.Native != (NativeSources{}) ||
+			got.Queue.ProducerDrops != 1 || got.Queue.SequenceGaps != 1 || got.Queue.Current.Pending != 1 {
+			t.Fatal("handoff inherited native coverage or lost early queue activity")
+		}
+		if got, ok := alias.PollCoverage(id, now, report); !ok || got.Queue.ProducerDrops != 0 ||
+			got.Fallback.Native.Logs != NativeObserved || !got.Fallback.ReducedCoverage {
+			t.Fatal("fresh fallback assessment repeated loss or enabled observation")
+		}
+		reader, buffer = replacement, next
+	}
+}
+
 func TestMonitorKeepsLossSeparateFromNativeFallback(t *testing.T) {
 	id := v5.NodeIdentity{ClusterID: "test", NodeID: "node", Epoch: "one"}
 	buffer := NewBuffer()

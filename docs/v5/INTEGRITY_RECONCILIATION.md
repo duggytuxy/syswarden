@@ -277,6 +277,14 @@ group. Record the coverage gap separately. No append attempt or scan
 result exists for that group. Preserve the earlier complete groups and
 reconcile before resuming.
 
+Check `JournalFull` on each acknowledged restart group. When even a
+minimal match cannot fit, the monitor clears `NextScan` and stops all
+copies. Save the final observation and close the monitor. If `HistoryFull`
+is clear, a separate authorized publication, commit and restart can
+continue the same generation. The first new scan still reports stale
+coverage. A clear `JournalFull` flag cannot guarantee space for another
+group with warnings or attribution.
+
 The [capacity tests](../../src/core/syswarden-core/integrity/successor_linux_amd64_test.go)
 reopen the signed prefix after refusals one frame or one byte short.
 With exact capacity, the overflow and incomplete scan survive reopening.

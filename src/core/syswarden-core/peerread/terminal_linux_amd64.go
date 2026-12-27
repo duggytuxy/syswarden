@@ -13,6 +13,7 @@ import (
 // OpenBlockFiles provides read-only inputs for one trusted local launch.
 // Pass the page as stdin and the grant as descriptor 3. The caller must
 // close both files and reauthorize at launch if delivery is deferred.
+// The resolver has the same lifetime requirements as ReadBlockPage.
 // A kernel without non-executable sealed memory cannot use this path.
 func (r *Reader) OpenBlockFiles(ctx context.Context, row Row, investigation []byte,
 	current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) (*os.File, *os.File, error) {

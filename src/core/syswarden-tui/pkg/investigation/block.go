@@ -21,6 +21,8 @@ type blockFrame struct {
 	Action, Attempt, History      string
 	Address, Layer, Reason, State string
 	Observed, Expires             string
+	AttemptUntil                  int64  `json:",omitempty"`
+	ExpiryRelation                string `json:",omitempty"`
 }
 
 func (v *View) clearBlock() {
@@ -32,7 +34,7 @@ func (b blockFrame) valid(v *View, now time.Time) bool {
 	f := v.snapshot
 	r := f.Rows[v.index]
 	at := now.Unix()
-	if b.Schema != "syswarden.block-detail.v1" || b.Scope != f.Scope || b.Revision != f.Revision ||
+	if b.Scope != f.Scope || b.Revision != f.Revision ||
 		b.Investigation != hex.EncodeToString(v.frameSHA256[:]) || !pin(b.Investigation) ||
 		b.Cluster != r.Cluster || b.Node != r.Node || b.Epoch != r.Epoch ||
 		r.History == "" || b.Action != r.Action || b.Attempt != r.Attempt || b.History != r.History ||
@@ -57,17 +59,58 @@ func (b blockFrame) valid(v *View, now time.Time) bool {
 		b.History == "expired" && (r.EffectUntil == 0 || r.EffectUntil > f.At) {
 		return false
 	}
-	if b.State == "absent" {
-		return b.Expires == ""
-	}
-	if b.State != "effective" {
+	if b.State != "effective" && b.State != "absent" || b.State == "absent" && b.Expires != "" {
 		return false
 	}
-	if b.Expires == "" {
-		return true
+	var expiry time.Time
+	if b.Expires != "" {
+		expiry, err = time.Parse(time.RFC3339Nano, b.Expires)
+		if err != nil || expiry.UTC().Format(time.RFC3339Nano) != b.Expires || expiry.Unix() < b.Until {
+			return false
+		}
 	}
-	expiry, err := time.Parse(time.RFC3339Nano, b.Expires)
-	return err == nil && expiry.UTC().Format(time.RFC3339Nano) == b.Expires && expiry.Unix() >= b.Until
+	if b.Schema == "syswarden.block-detail.v1" {
+		return b.AttemptUntil == 0 && b.ExpiryRelation == ""
+	}
+	if b.Schema != "syswarden.block-detail.v2" || b.AttemptUntil != r.EffectUntil {
+		return false
+	}
+	// A mismatched comparison invalidates the entire attachment. Never
+	// repair a producer verdict or silently display it as a v1 detail.
+	deadline := time.Unix(b.AttemptUntil, 0)
+	switch {
+	case b.AttemptUntil == 0:
+		return b.ExpiryRelation == "no_deadline"
+	case b.State == "absent":
+		return b.ExpiryRelation == "absent"
+	case expiry.IsZero():
+		return b.ExpiryRelation == "no_expiry"
+	case expiry.Before(deadline):
+		return b.ExpiryRelation == "earlier"
+	case expiry.After(deadline):
+		return b.ExpiryRelation == "later"
+	default:
+		return b.ExpiryRelation == "aligned"
+	}
+}
+
+func (b blockFrame) expiryAdvice() string {
+	switch b.ExpiryRelation {
+	case "earlier":
+		return "Reported expiry precedes the attempt deadline. Recheck at expiry."
+	case "aligned":
+		return "Reported expiry matches the attempt deadline. Recheck then."
+	case "later":
+		return "Reported expiry follows the attempt deadline. Review the planned duration."
+	case "no_expiry":
+		return "No control expiry for this timed attempt. Check ownership."
+	case "absent":
+		return "No expiry to compare. Absence applies only to this owner."
+	case "no_deadline":
+		return "No attempt deadline supplied for comparison."
+	default:
+		return ""
+	}
 }
 
 // AttachBlock requires a fresh authenticated digest for this disclosure.

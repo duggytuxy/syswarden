@@ -19,7 +19,9 @@ type BlockAccess struct {
 // ReadBlockPage accepts only an uncached current row under recorded replay
 // custody. Recheck the same report, membership and disclosure after lookup
 // and projection. The resolver must honor cancellation and the supplied
-// deadline. The trusted launcher checks authorization again at use.
+// deadline. It runs in its own goroutine and may outlive this call. It must
+// transfer ownership of its result and avoid retaining caller-owned state.
+// The trusted launcher checks authorization again at use.
 func (r *Reader) ReadBlockPage(ctx context.Context, row Row, investigation []byte,
 	current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
 	return r.readBlock(ctx, row, investigation, current, resolve, nil)
@@ -88,7 +90,7 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 	// trusted review clock need not be the process wall clock.
 	lookup, cancel := context.WithTimeout(ctx, min(r.timeout, first.limit.Sub(first.at)))
 	deadline, _ := lookup.Deadline()
-	records, err := resolve(lookup, first.selection.Pins)
+	records, err := r.resolveBlock(lookup, e.Identity, first.selection.Pins, resolve)
 	// A timer callback can still be waiting to run when the store returns.
 	late := lookup.Err() != nil || !time.Now().Before(deadline)
 	cancel()
@@ -116,6 +118,44 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		return nil, ErrAuthority
 	}
 	return delivery.Page, nil
+}
+
+// Keep stalled private stores out of the inventory worker pool. A canceled
+// request stops waiting, but the store retains its slot until it exits.
+// No worker may project a page, stage a descriptor or update peer state.
+func (r *Reader) resolveBlock(ctx context.Context, id v5.NodeIdentity, pins v5.BlockPins,
+	resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) (v5.BlockRecords, error) {
+	r.mu.Lock()
+	if ctx.Err() != nil || len(r.resolving) >= MaxParallel || r.resolving[id] {
+		r.mu.Unlock()
+		return v5.BlockRecords{}, ErrAuthority
+	}
+	r.resolving[id] = true
+	r.mu.Unlock()
+	type result struct {
+		records v5.BlockRecords
+		err     error
+	}
+	done := make(chan result)
+	go func() {
+		reply := result{err: ctx.Err()}
+		if reply.err == nil {
+			reply.records, reply.err = resolve(ctx, pins)
+		}
+		r.mu.Lock()
+		delete(r.resolving, id)
+		r.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case done <- reply:
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return v5.BlockRecords{}, ErrAuthority
+	case reply := <-done:
+		return reply.records, reply.err
+	}
 }
 
 // The terminal reads whole seconds. Round down only the deadline. Rounding

@@ -516,6 +516,45 @@ func TestEnforcementReadOnlyLock(t *testing.T) {
 	f.check(ctx, 0, "unknown", "unknown")
 }
 
+func TestEnforcementPersistentInputPair(t *testing.T) {
+	const (
+		set4  = `{"set":{"family":"inet","table":"syswarden","name":"syswarden_blacklist","handle":6,"type":"ipv4_addr","flags":["interval"],"auto-merge":true}}`
+		set6  = `{"set":{"family":"inet","table":"syswarden","name":"syswarden_blacklist6","handle":7,"type":"ipv6_addr","flags":["interval"],"auto-merge":true}}`
+		drop4 = `{"rule":{"family":"inet","table":"syswarden","chain":"stateful_protect","handle":8,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"@syswarden_blacklist"}},{"counter":{"packets":1,"bytes":42}},{"drop":null}]}}`
+		drop6 = `{"rule":{"family":"inet","table":"syswarden","chain":"stateful_protect","handle":9,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip6","field":"saddr"}},"right":"@syswarden_blacklist6"}},{"counter":{"packets":2,"bytes":84}},{"drop":null}]}}`
+	)
+	for _, policy := range []string{"accept", "drop"} {
+		t.Run(policy, func(t *testing.T) {
+			f := newEnforcementFixture(t)
+			old := strings.Replace(f.output[enforcementInput], `"policy":"drop"`, `"policy":"`+policy+`"`, 1)
+			base := strings.TrimSuffix(old, "]}")
+			read := func(want string, entries ...string) {
+				t.Helper()
+				f.output[enforcementInput] = base + "," + strings.Join(entries, ",") + "]}"
+				if want == "unknown" {
+					f.check(t.Context(), 0, "unknown", "unknown")
+					return
+				}
+				f.check(t.Context(), 7, want, "matched")
+			}
+			read("matched", set4, set6, drop4, drop6)
+			read("mismatch", set4, set6, drop4)
+			read("mismatch", set4, set6, drop6)
+			read("mismatch", set4, drop4)
+			read("mismatch", set6, drop6)
+			read("mismatch", set4, set6, drop6, drop4)
+			read("mismatch", set4, set6, strings.Replace(drop4, "saddr", "daddr", 1), drop6)
+			read("mismatch", set4, set6, drop4, strings.Replace(drop6, "drop", "accept", 1))
+			read("mismatch", set4, strings.Replace(set6, "true", "false", 1), drop4, drop6)
+			read("mismatch", set4, set6, drop4, drop6, strings.Replace(drop6, `"handle":9`, `"handle":10`, 1))
+			read("unknown", set4, drop4, drop6)
+			read("matched", set4, set6, drop4, drop6)
+			f.output[enforcementInput] = old
+			f.check(t.Context(), 7, "matched", "matched")
+		})
+	}
+}
+
 func TestEnforcementRequiresUniqueDrops(t *testing.T) {
 	f := newEnforcementFixture(t)
 	var doc mutableNFTVerificationDocument

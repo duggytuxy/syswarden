@@ -336,6 +336,7 @@ func (v *View) Render(width, height int, now time.Time) string {
 	}
 	lines := []string{fmt.Sprintf("SYSwarden | Investigation | %s | Nodes %d", state, len(v.snapshot.Rows)), ""}
 	caution := "History is not proof of current protection."
+	var expiryAdvice string
 	if len(v.snapshot.Rows) == 0 {
 		lines = append(lines, "No authorized nodes in this selection.")
 	} else if v.detail {
@@ -366,6 +367,7 @@ func (v *View) Render(width, height int, now time.Time) string {
 			lines = append(lines, fmt.Sprintf("Node report age: %ds | Review snapshot age: %ds", at-r.Collected, at-v.block.At))
 			lines = append(lines, v.block.lines(now, r.EffectUntil)...)
 			field("Policy reason: ", v.block.Reason)
+			expiryAdvice = v.block.expiryAdvice()
 			if r.EffectUntil > 0 && at >= r.EffectUntil {
 				// The attachment requires a measurement at or after this deadline.
 				caution = "Absent at or after the attempt deadline. Other owners may still block this IP."
@@ -419,6 +421,6 @@ func (v *View) Render(width, height int, now time.Time) string {
 			keys += "   b Block"
 		}
 	}
-	lines = append(lines, "", caution, keys)
+	lines = append(lines, expiryAdvice, caution, keys)
 	return strings.Join(lines, "\n")
 }

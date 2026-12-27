@@ -286,7 +286,14 @@ their reports because a poll may have collected the last change first.
 
 The new monitor's first poll accounts for activity since creation of the
 replacement buffer, including early losses. Neither queue is drained by
-the handoff. Keep the two streams separate. Missing final totals, saturated
+the handoff. A subscription previously used for `PollCoverage` retains
+its node, epoch and last inspection second across replacements. An older
+inspection or a different enrollment cannot consume the first loss report.
+Provide fresh native source states at each inspection. For a different
+node or epoch, record the old terminal interval separately and start a
+new subscription under independent authority.
+
+Keep the two streams separate. Missing final totals, saturated
 counters and shutdown discards belong to the old stream even if the
 replacement begins with no loss. The [replacement tests](../../src/core/syswarden-core/observation/continuity_linux_amd64_test.go)
 exercise all three outcomes. This handoff cannot recover counters after

@@ -301,32 +301,94 @@ func TestRestartMonitorStopsAtLastReplayableScan(t *testing.T) {
 	}
 }
 
+// Size two groups independently with the persisted codec. Digest values
+// have fixed width, including the match reference.
+func restartAuditBytes(t *testing.T, plan MonitorRestart, at time.Time, second ...string) int {
+	t.Helper()
+	cursor := plan.Replacement.Segment.Trust.ExpectedNext.Cursor
+	size := 0
+	for i, code := range append([]string{"fim_stale", "fim_match"}, second...) {
+		when := at
+		if i >= 2 {
+			when = at.Add(ScanInterval)
+		}
+		data, err := encodeIntegrityEvent(cursor, when, code, plan.Current.RecordSHA256, contracts.Field{State: contracts.Unavailable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, next, err := contracts.EncodeEventJournalFrame(data, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size += len(frame)
+		cursor = next
+	}
+	return size
+}
+
+func TestRestartReportsExhaustedWriterBeforeNextScan(t *testing.T) {
+	for _, limit := range []string{"frames", "bytes", "one more match"} {
+		t.Run(limit, func(t *testing.T) {
+			f := retainedReplacementUntil(t, 5, time.Minute)
+			plan := f.restartPlan()
+			at := f.review(t).RestartPosition().notBefore.Add(ScanInterval).Truncate(time.Second)
+			size := restartAuditBytes(t, plan, at, "fim_match")
+			plan.Limits = journal.Limits{MaxFrames: 3, MaxBytes: size}
+			switch limit {
+			case "frames":
+				plan.Limits.MaxFrames--
+			case "bytes":
+				plan.Limits.MaxBytes--
+			}
+			run := f.restartWithPlan(t, plan)
+			run.now = at
+			run.hints(t, Hints{}, nil)
+			alias := run.m
+			out, err := run.m.Poll(t.Context(), plan.Current, nil)
+			if err != nil || !out.Complete || !out.Stale || out.HistoryFull {
+				t.Fatal("lost the first acknowledged group", err)
+			}
+			inputs := []AuditComparison{retainedComparison(out, nil)}
+			if limit == "one more match" {
+				if out.JournalFull || out.NextScan != at.Add(ScanInterval) {
+					t.Fatal("stopped with space for one more match")
+				}
+				run.now = out.NextScan
+				out, err = alias.Reconcile(t.Context(), plan.Current, nil)
+				if err != nil || !out.Complete || out.Stale || out.HistoryFull {
+					t.Fatal("lost the exact final match", err)
+				}
+				inputs = append(inputs, retainedComparison(out, nil))
+			}
+			if !out.JournalFull || !out.NextScan.IsZero() {
+				t.Fatal("exhausted writer advertised a future scan")
+			}
+			before := run.log.AppendAccounting()
+			if _, err := alias.Poll(t.Context(), plan.Current, nil); !errors.Is(err, ErrMonitor) || run.log.AppendAccounting() != before {
+				t.Fatal("a copy polled the exhausted writer", err)
+			}
+			f.commitRestart(t, &plan, run, out.Cursor, inputs...)
+			_, current := f.readHistory(t, plan).Reports()
+			if len(current.Scans) != len(inputs)+1 || !current.Scans[len(inputs)].Complete {
+				t.Fatal("committed final match did not replay")
+			}
+			plan.Limits = f.restartPlan().Limits
+			fresh := f.restartWithPlan(t, plan)
+			fresh.now = run.now.Add(ScanInterval)
+			if next := fresh.scan(t, nil); !next.Stale || next.JournalFull {
+				t.Fatal("writer exhaustion changed the generation or carried coverage forward")
+			}
+		})
+	}
+}
+
 func TestRestartKeepsWholeGroupsUnderJournalPressure(t *testing.T) {
 	for _, boundary := range []string{"one frame short", "one byte short", "exact"} {
 		t.Run(boundary, func(t *testing.T) {
 			f := retainedReplacementUntil(t, 5, time.Minute)
 			plan := f.restartPlan()
 			at := f.review(t).RestartPosition().notBefore.Add(ScanInterval).Truncate(time.Second)
-			cursor := plan.Replacement.Segment.Trust.ExpectedNext.Cursor
-			// Size the two groups independently with the persisted codec.
-			// Digest values have fixed width, including the match reference.
-			size := 0
-			for i, code := range []string{"fim_stale", "fim_match", "fim_overflow", "fim_invalidated", "fim_scan_only", "fim_incomplete"} {
-				when := at
-				if i >= 2 {
-					when = at.Add(ScanInterval)
-				}
-				data, err := encodeIntegrityEvent(cursor, when, code, plan.Current.RecordSHA256, contracts.Field{State: contracts.Unavailable})
-				if err != nil {
-					t.Fatal(err)
-				}
-				frame, next, err := contracts.EncodeEventJournalFrame(data, cursor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				size += len(frame)
-				cursor = next
-			}
+			size := restartAuditBytes(t, plan, at, "fim_overflow", "fim_invalidated", "fim_scan_only", "fim_incomplete")
 			// An impossible first comparison must not consume the name.
 			plan.Limits = journal.Limits{MaxFrames: 1, MaxBytes: size}
 			f.refuseRestart(t, plan, 2, journal.ErrFull)

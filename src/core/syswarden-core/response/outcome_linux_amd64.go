@@ -80,7 +80,12 @@ const (
 	unresolvedRollback
 	unverifiedApplication
 	unverifiedExpiry
+	unverifiedRollbackIntent
 )
+
+func (purpose inspectionPurpose) requiresSignedPrefix() bool {
+	return purpose == unverifiedExpiry || purpose == unverifiedRollbackIntent
+}
 
 // On a disposable copy, require the unaffected-policy pin to be separate
 // from all plan commitments, heads and earlier verifier records. Do not
@@ -119,7 +124,14 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 			state = p.BeforeSHA256
 		}
 	case RollbackStarted:
-		if r.phase != Verified && (r.phase != Expired || r.observed.StateSHA256 != p.AfterSHA256) {
+		if purpose == unverifiedRollbackIntent {
+			// A partial application can have measured either state. Only
+			// compare an intact effect with the same effect at rollback intent.
+			if (r.phase != Applied && r.phase != Partial) || r.observed.StateSHA256 != p.AfterSHA256 ||
+				r.observed.OwnershipSHA256 != p.OwnershipSHA256 || !r.observed.AccessPreserved {
+				return Receipt{}, Observation{}, nil, ErrTransition
+			}
+		} else if r.phase != Verified && (r.phase != Expired || r.observed.StateSHA256 != p.AfterSHA256) {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
 		procedure = p.RollbackSHA256
@@ -129,6 +141,8 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 		switch {
 		case purpose == unresolvedRollback && check.Event == Failed && r.phase == RollbackStarted:
 			procedure = p.RollbackSHA256
+		case purpose == unverifiedRollbackIntent && check.Event == Partial && (r.phase == started || r.phase == Applied):
+			// Preserve the verification procedure and measured effect.
 		case purpose == unverifiedApplication && (r.phase == started || r.phase == Applied):
 			// A failed operation may have effects. Preserve either exact
 			// measurement without upgrading an incomplete application.
@@ -193,14 +207,14 @@ type ExpiryReview struct {
 
 type inspectionReview struct {
 	OutcomeReview
-	expiryState  string
-	expiryAppend Observation
-	history      string
+	expiryState string
+	proposed    Observation
+	history     string
 }
 
 // Reconstruct the entire chain without reading the disputed transaction.
-// The general state machine also accepts partial and unverified paths.
-// Require a distinct verification before any rollback in this comparison.
+// Only the separate unverified rollback comparison accepts a rollback
+// intent without an earlier verification. It cannot certify a result.
 func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpose inspectionPurpose) (inspectionReview, error) {
 	at := v.Request.Inspection.ObservedAt
 	base, err := v.Request.authorize(at)
@@ -228,12 +242,15 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 			return inspectionReview{}, ErrProjection
 		}
 		result.Timeline = append(result.Timeline, OutcomeStep{Event: observation.Event, At: observation.At})
+		if purpose.requiresSignedPrefix() {
+			result.proposed = observation
+		}
 		r = next
 	}
-	// For an unverified expiry the review pins the signed prefix, while
-	// the fresh private inspection pins the exact successor.
-	if purpose == unverifiedExpiry {
-		if r.head != pins.HeadSHA256 || r.observed.PreviousSHA256 != v.HeadSHA256 {
+	// With two capsules the review pins the prefix and the independent
+	// fresh inspection pins the exact successor.
+	if purpose.requiresSignedPrefix() {
+		if r.head != pins.HeadSHA256 || result.proposed.PreviousSHA256 != v.HeadSHA256 {
 			return inspectionReview{}, ErrProjection
 		}
 	} else if r.head != v.HeadSHA256 {
@@ -251,15 +268,16 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 			(purpose == unverifiedExpiry && (len(raw) < 1 || len(raw) > 2)) {
 			return inspectionReview{}, ErrProjection
 		}
-		if purpose == unverifiedExpiry {
-			result.expiryAppend = r.observed
-		}
 		result.expiryState = "effect_present"
 		if r.observed.StateSHA256 == r.plan.BeforeSHA256 {
 			result.expiryState = "original_state"
 		}
 	case unresolvedRollback:
 		if r.phase != RollbackStarted && (r.phase != Failed || r.rollback.Event != Failed) {
+			return inspectionReview{}, ErrProjection
+		}
+	case unverifiedRollbackIntent:
+		if r.phase != RollbackStarted || r.rollback != result.proposed {
 			return inspectionReview{}, ErrProjection
 		}
 	case unverifiedApplication:
@@ -306,6 +324,8 @@ func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, fu
 		minFiles, maxFiles = 3, 3
 	case unresolvedRollback:
 		minFiles = 3
+	case unverifiedRollbackIntent:
+		maxFiles = 3
 	case confirmedOutcome:
 	default:
 		return nil, nil
@@ -346,8 +366,8 @@ func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis
 	return result.OutcomeReview, err
 }
 
-// A quarantine restore borrows an additional approval. An expiry without
-// verification must extend a separately pinned and signed prefix by one step.
+// A quarantine restore borrows an additional approval. A disputed append
+// must extend a separately pinned and signed prefix by one step.
 type inspectionBindings struct {
 	approval  func() bool
 	successor *os.File
@@ -355,7 +375,7 @@ type inspectionBindings struct {
 
 func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
 	purpose inspectionPurpose, bindings inspectionBindings, current func() (OutcomePins, time.Time, error)) (inspectionReview, error) {
-	if current == nil || (bindings.successor != nil) != (purpose == unverifiedExpiry) {
+	if current == nil || (bindings.successor != nil) != purpose.requiresSignedPrefix() {
 		return inspectionReview{}, ErrProjection
 	}
 	raw, retained := watchInspections(files, purpose)
@@ -374,7 +394,7 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		if err != nil || pins.ApprovalSHA256 != v.ApprovalSHA256 {
 			return OfflineAppendPins{}, time.Time{}, ErrProjection
 		}
-		if purpose != unverifiedExpiry && (pins.HeadSHA256 != v.HeadSHA256 || pins.CapsuleSHA256 != v.CapsuleSHA256) {
+		if !purpose.requiresSignedPrefix() && (pins.HeadSHA256 != v.HeadSHA256 || pins.CapsuleSHA256 != v.CapsuleSHA256) {
 			return OfflineAppendPins{}, time.Time{}, ErrProjection
 		}
 		if result.Timeline == nil {
@@ -384,14 +404,14 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 			err = ErrProjection
 		}
 		appendPins := OfflineAppendPins{IncidentPins: pins.IncidentPins}
-		if purpose == unverifiedExpiry {
-			appendPins.Proposed = result.expiryAppend
+		if purpose.requiresSignedPrefix() {
+			appendPins.Proposed = result.proposed
 			appendPins.NextHeadSHA256, appendPins.NextCapsuleSHA256 = pins.HeadSHA256, pins.CapsuleSHA256
 		}
 		return appendPins, now, err
 	})
 	rollback := capsule.NotApplicable
-	if purpose == unresolvedRollback {
+	if purpose == unresolvedRollback || purpose == unverifiedRollbackIntent {
 		rollback = capsule.Missing
 	} else if result.history == string(RolledBack) {
 		rollback = capsule.Redacted

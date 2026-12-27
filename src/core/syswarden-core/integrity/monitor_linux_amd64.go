@@ -42,13 +42,14 @@ type Change struct {
 // Observation describes this call only. An idle poll has Scanned=false and
 // Complete=false. Stale reports a gap even if the current scan succeeded.
 // HistoryFull marks the last acknowledged group of a restarted generation.
-// Preserve its result, close the monitor and arrange independent review.
+// JournalFull means even the smallest next group cannot fit in this
+// restart writer. Either flag requires closure and independent review.
 type Observation struct {
 	Head                                          Head
 	Cursor                                        contracts.JournalCursor
 	Hints                                         Hints
 	ScanOnly, Stale, Scanned, Complete            bool
-	HistoryFull                                   bool
+	HistoryFull, JournalFull                      bool
 	Started, Finished, NextScan                   time.Time
 	Changes                                       []Change
 	ObservationSHA256, Manager, TransactionSHA256 string
@@ -404,9 +405,14 @@ func (st *monitorState) publish(out Observation, at time.Time, cause error) (Obs
 	// Idle calls and failed appends never reach this point.
 	if st.remaining > 0 {
 		st.remaining--
-		if st.remaining == 0 {
+		out.HistoryFull = st.remaining == 0
+		// A match with no warnings and a whole-second timestamp is
+		// the smallest next group. Never advertise an impossible poll.
+		minimum := Observation{Complete: true, ObservationSHA256: st.head.RecordSHA256}
+		_, err := fitRestartGroup(st.capacity, st.cursor, time.Unix(0, 0), minimum.events())
+		out.JournalFull = err != nil
+		if out.HistoryFull || out.JournalFull {
 			st.failed = true
-			out.HistoryFull = true
 			out.NextScan = time.Time{}
 		}
 	}

@@ -26,6 +26,75 @@ func TestRecordedBlockBoundsPrivateLookup(t *testing.T) {
 		"current", "store timeout", "grant timeout", "row timeout", "parent timeout", "canceled")
 }
 
+func TestRecordedBlockIsolatesStalledResolvers(t *testing.T) {
+	checkRecordedBlock(t, 2, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+		release := make(chan struct{})
+		var saved v5.BlockRecords
+		stalled := func(bound context.Context, pins v5.BlockPins) (v5.BlockRecords, error) {
+			records, err := resolve(bound, pins)
+			saved = records
+			<-release
+			return records, err
+		}
+		noStage := func(v5.BlockDelivery) error {
+			t.Error("staged a timed out review")
+			return ErrAuthority
+		}
+		noLookup := func(context.Context, v5.BlockPins) (v5.BlockRecords, error) {
+			t.Error("duplicated a blocked lookup")
+			return v5.BlockRecords{}, ErrAuthority
+		}
+		start := time.Now()
+		page, err := r.readBlock(ctx, row, raw, current, stalled, noStage)
+		if err != ErrAuthority || page != nil || time.Since(start) != r.timeout || ctx.Err() != nil {
+			t.Error("private timeout failed to isolate the reader")
+		}
+		if retry, err := r.readBlock(ctx, row, raw, current, noLookup, noStage); err != ErrAuthority || retry != nil {
+			t.Error("late resolver released a page")
+		}
+		close(release)
+		synctest.Wait()
+		// A new authorization can use the slot only after the store exits.
+		next, nextErr := r.ReadBlockPage(ctx, row, raw, current, func(context.Context, v5.BlockPins) (v5.BlockRecords, error) {
+			return saved, nil
+		})
+		if nextErr != nil || len(next) == 0 {
+			t.Error("lookup slot never recovered")
+		}
+		return page, err
+	}, "stalled resolver")
+
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t, MaxParallel+1)
+		r := f.reader(t)
+		release := make(chan struct{})
+		started := make(chan struct{}, MaxParallel+1)
+		for i, peer := range f.auth.Peers {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			_, err := r.resolveBlock(ctx, peer.Member.Identity, v5.BlockPins{}, func(context.Context, v5.BlockPins) (v5.BlockRecords, error) {
+				started <- struct{}{}
+				<-release
+				return v5.BlockRecords{}, nil
+			})
+			if err != ErrAuthority || len(started) != min(i+1, MaxParallel) {
+				t.Error("unbounded private store calls")
+			}
+			cancel()
+		}
+		// The separate inventory pool still refreshes healthy peers.
+		for _, row := range read(t, r, MaxParallel+1) {
+			if row.entry.ReportState != v5.Present {
+				t.Error("inventory starved by private lookups")
+			}
+		}
+		close(release)
+		synctest.Wait()
+		if len(r.resolving) != 0 {
+			t.Error("leaked private slots")
+		}
+	})
+}
+
 func TestRecordedBlockEnforcesAttemptDeadline(t *testing.T) {
 	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage, "attempt conflict", "attempt timeout",
 		"attempt crossed", "attempt bounded", "attempt elapsed", "new measurement")
@@ -116,6 +185,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 		scenarios = []string{"current", "withdrawn", "expired", "clock", "replaced", "canceled", "report", "history", "permission", "revoked", "record", "disconnected", "unrecorded"}
 	}
 	for _, test := range scenarios {
+		timed := strings.HasSuffix(test, " timeout") || test == "stalled resolver"
 		run := func(t *testing.T) {
 			f := setup(t, 1)
 			f.now = time.Unix(1767225620, 0).UTC()
@@ -219,7 +289,8 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				lookup = bound
 				deadline, ok := bound.Deadline()
 				if p != pins || bound.Value(callerKey{}) != true || !ok || time.Until(deadline) > timeout {
-					t.Fatal("unexpected lookup")
+					t.Error("unexpected lookup")
+					return v5.BlockRecords{}, ErrAuthority
 				}
 				copy := rec
 				switch test {
@@ -232,13 +303,13 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 						"row timeout": 3 * time.Second, "parent timeout": 500 * time.Millisecond,
 					}
 					if time.Until(deadline) != want[test] {
-						t.Fatal("wrong private lookup budget")
+						t.Error("wrong private lookup budget")
 					}
 					// Even a valid result returned after cancellation must be
 					// discarded while the trusted review clock stands still.
 					<-bound.Done()
 					if bound.Err() != context.DeadlineExceeded || (ctx.Err() != nil) != (test == "parent timeout") {
-						t.Fatal("wrong cancellation scope")
+						t.Error("wrong cancellation scope")
 					}
 				case "withdrawn":
 					store.head[0] ^= 1
@@ -261,6 +332,11 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				}
 				return copy, nil
 			})
+			// A private store can finish after the caller stops waiting.
+			// Let its cancellation checks finish before reading test state.
+			if timed {
+				synctest.Wait()
+			}
 			if lookup != nil && lookup.Err() == nil {
 				t.Fatal("lookup context outlived record acquisition")
 			}
@@ -300,10 +376,9 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			}
 		}
 		t.Run(test, func(t *testing.T) {
-			switch test {
-			case "store timeout", "grant timeout", "row timeout", "parent timeout", "attempt timeout":
+			if timed {
 				synctest.Test(t, run)
-			default:
+			} else {
 				run(t)
 			}
 		})

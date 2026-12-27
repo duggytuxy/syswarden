@@ -632,3 +632,76 @@ func TestAlertAddressHistoryKeepsControlsAtTableEdges(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertBanReviewComparesExactServices(t *testing.T) {
+	v := newAlertReview()
+	when := time.Unix(1767225620, 0).UTC()
+	waf := func(code, service string) terminalAlert {
+		t.Helper()
+		r, ok := wafTerminalRow(`{"action":"`+code+`","ip":"2001:db8::8","jail":"`+service+`"}`, alertPhaseLive, when)
+		if !ok {
+			t.Fatal("invalid fixture")
+		}
+		return r
+	}
+	service := strings.Repeat("s", 31)
+	ban := waf("BANNED", service+"1")
+	kernel, ok := kernelTerminalRow("kernel: [SYSWARDEN-DROP] SRC=2001:db8::8 PROTO=TCP DPT=443", alertPhaseLive, when)
+	if !ok {
+		t.Fatal("invalid fixture")
+	}
+	for _, item := range []terminalAlert{ban, waf("ALLOWED", service+"2"), waf("DETECTED", service+"1"),
+		waf("SIMULATED-BAN", service+"1"), waf("SHADOW-ALERT", "bad[red]"), kernel,
+		waf("BANNED", ""), waf("DETECTED", ""), waf("DETECTED", service+"1")} {
+		v.receive(item)
+	}
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	key('i')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	key('r')
+	check := func(row uint64, labels ...string) {
+		t.Helper()
+		got := v.detail.GetText(false)
+		if !v.paused || !v.showBanReview || v.selected != row || strings.Contains(got, "bad[") {
+			t.Fatal("selection or context disclosure", got)
+		}
+		for _, label := range append(labels, "Current enforcement: unverified.", "Expiry and removal are unknown.", "r History") {
+			if !strings.Contains(got, label) {
+				t.Fatal(label, got)
+			}
+		}
+	}
+	check(9, "Reported service: unavailable", "WAF service: 0 same | 0 other | 2 unknown")
+	for range alertReviewLimit + 1 {
+		v.receive(ban)
+	}
+	key('<')
+	key('<')
+	key(']')
+	check(2, "WAF service: 2 same | 1 other | 1 unknown", "Kernel: 1", "Session gaps")
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+		screen.SetSize(size[0], size[1])
+		v.pages.SetRect(1, 7, size[0]-2, size[1]-10)
+		v.pages.Draw(screen)
+		got := alertScreenText(screen)
+		for _, label := range []string{"WAF service: 2 same | 1 other | 1 unknown", "Filters active", "Session gaps", "p Resume"} {
+			if !strings.Contains(got, label) {
+				t.Fatal(label, got)
+			}
+		}
+	}
+	key('[')
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('s')
+	reviewKey(v, tcell.KeyEnter, 0)
+	key('a')
+	key('r')
+	check(1, "WAF service: 3 same | 0 other | 0 unknown", "Kernel: 0")
+}

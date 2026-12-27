@@ -75,6 +75,15 @@ a mismatch on that path. A reference with no declaration leaves the read
 `unknown`. Older profiles can omit an entire exception group, so check the
 expected configuration separately. These checks do not read set members.
 
+For full and list-only input profiles, the generated persistent blocklist
+drops follow the dynamic drops immediately. When this group is present,
+the observer checks both set declarations and both source matches, counters
+and drop verdicts in IPv4 then IPv6 order. Loss of one family or a repeated
+reference produces an input `mismatch`. A matching rule with no declaration
+makes the read `unknown`. An older layout without either declaration or
+reference can still match. Verify the intended profile separately.
+This additional check covers input only.
+
 On ingress, the current generator places a rate-limited log rule before
 each family's dynamic drop. A log rule for just one family produces an
 ingress `mismatch` even when both drops remain present. Check both rule

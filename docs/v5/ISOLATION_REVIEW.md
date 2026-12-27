@@ -199,3 +199,84 @@ The report only establishes consistency with the approved captures. A writer
 able to manufacture a stream could also manufacture its log messages.
 Verify controller custody, guest identity, harness provenance and launch
 independently. No native observation is inferred from component results.
+
+## Review private expiry files
+
+The response suite tests a signed prefix capsule, an expiry capsule and
+the two private inspections for an application followed by expiry. It
+creates disposable fixtures in the guest. The approved reviewer must
+recover the same history before and after the identity checks. An ordinary
+run without a controller value exercises only those authorized reviews.
+
+Use the same two disposable Linux AMD64 guests as for the
+[paired comparison](#compare-two-private-guest-runs). Record the SHA-256
+of the independently reviewed response test executable before launch.
+From the Core module, prepare its test executable with the approved Go
+toolchain and keep the contract fixtures available to the guest.
+
+```bash
+CGO_ENABLED=0 go test -c -trimpath -o "${PRIVATE_DIR:?}/response.test" ./response
+```
+
+Inside each offline guest, run the exact test executable as the fixture
+owner with UID and GID zero, using the response package's working directory
+and synthetic contract data. Supply the same non-secret controller value
+used by the two journal suites in that guest. Keep the executable, procfs,
+temporary storage, controller and transport under independent custody.
+Within the disposable guest, install the response test executable in a
+root-controlled location with execute permission for the three test
+identities. Keep the host copy private. The guest must support the
+`faccessat2` system call. An unavailable call cannot establish denial.
+Capture the complete test output and require successful process exit.
+Convert the original stream on the controller using the trusted toolchain.
+
+```bash
+SYSWARDEN_PRIVATE_ISOLATION_RUN="${GUEST_RUN:?}" \
+  "${PRIVATE_DIR:?}/response.test" -test.v=test2json -test.count=1 \
+  -test.timeout=200s -test.run='^TestPrivateExpiryFileControls$' > "${CAPTURE:?}"
+```
+
+```bash
+go tool test2json -t -p syswarden-core/response < "${CAPTURE:?}" > "${REPORT:?}"
+```
+
+Use a new private capture and report path for each guest. Require the
+authorized review, the ordinary user, unrelated service and unrelated
+group checks, then the second authorized review in that order. Each
+identity must read its own local control and fail to read the other two.
+Only the group member may read the group control. All four protected files must deny a read
+open and the kernel write-permission check. No file write is attempted.
+The fixture owner checks identities and metadata again and replays
+the signed evidence. These file checks do not establish protection of
+installed paths, service accounts, live policy or unrelated software.
+
+Have an independent reviewer approve this separate JSON plan of at most
+4096 bytes. Bind the exact pair plan, response test executable and two
+original JSON reports by their lowercase SHA-256 digests.
+
+```json
+{
+  "schema": "syswarden.expiry-files.v1",
+  "pair_sha256": "<approved pair plan digest>",
+  "harness_sha256": "<response test executable digest>",
+  "permitted_sha256": "<first response report digest>",
+  "denied_sha256": "<second response report digest>"
+}
+```
+
+Insert the framed plan and the two framed response reports in that order
+after the last paired component report, before any native records. Each
+response report is limited to 64 KiB. The two profile names describe the
+journal hard-link observations. Both require the same file access denials.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py review-expiry \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" "${PAIR_SHA256:?}" "${EXPIRY_SHA256:?}" < "${PRIVATE_EXPIRY_STREAM:?}"
+```
+
+Check both entries under `expiry_file_controls`. A missing identity,
+reordered review or mismatched controller value prevents a result. The
+checker compares reports with independently approved inputs. It cannot
+authenticate the guest or rule out fabricated reports. Keep controller
+evidence private. Do not copy component results into installed rows.
