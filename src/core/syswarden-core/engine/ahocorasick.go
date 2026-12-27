@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"syswarden-core/internal/jsontext"
@@ -825,8 +826,8 @@ func extractRequestTarget(logLine string) (string, bool) {
 	if trimmed == "" {
 		return "", false
 	}
-	if strings.HasPrefix(trimmed, "{") {
-		return extractTopLevelJSONRequestTarget(trimmed)
+	if looksLikeJSONObject(trimmed) {
+		return extractTopLevelJSONRequestTarget(logLine)
 	}
 	if target, ok := extractCommonAccessLogRequestTarget(trimmed); ok {
 		return target, true
@@ -1037,6 +1038,7 @@ func extractTopLevelJSONRequestTarget(logLine string) (string, bool) {
 
 	seen := make(map[string]struct{})
 	candidate := ""
+	fullRequest := ""
 	hasCandidate := false
 	for decoder.More() {
 		keyToken, err := decoder.Token()
@@ -1070,11 +1072,17 @@ func extractTopLevelJSONRequestTarget(logLine string) (string, bool) {
 		}
 		target := encoded
 		if requestLine {
+			// Two complete requests can share a target but disagree on
+			// method or protocol. Require the same decoded request line.
+			if fullRequest != "" && fullRequest != encoded {
+				return "", false
+			}
 			var valid bool
 			target, valid = parseHTTPRequestLine(encoded)
 			if !valid {
 				return "", false
 			}
+			fullRequest = encoded
 		} else if !validRequestTarget(target) {
 			return "", false
 		}
@@ -1236,16 +1244,27 @@ func ExtractIP(logLine string) string {
 	return addr.String()
 }
 
+// Recognize an object even behind a byte order mark. Decode the original
+// bytes so only JSON whitespace can surround an authoritative record.
+func looksLikeJSONObject(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "\ufeff") {
+		trimmed = strings.TrimLeftFunc(trimmed, func(r rune) bool {
+			return r == '\ufeff' || unicode.IsSpace(r)
+		})
+	}
+	return strings.HasPrefix(trimmed, "{")
+}
+
 // A leading address or JSON object reserves source attribution even when
 // the address is excluded or the object cannot establish a unique host.
 // Only records without either structure may use a trusted service capture.
-func authoritativeRecordHost(logLine string) (netip.Addr, bool) {
-	logLine = strings.TrimSpace(logLine)
+func authoritativeRecordHost(record string) (netip.Addr, bool) {
+	logLine := strings.TrimSpace(record)
 	if logLine == "" {
 		return netip.Addr{}, false
 	}
-	if logLine[0] == '{' {
-		addr, _ := extractTopLevelJSONAddr(logLine)
+	if looksLikeJSONObject(logLine) {
+		addr, _ := extractTopLevelJSONAddr(record)
 		return addr, true
 	}
 

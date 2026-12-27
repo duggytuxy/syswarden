@@ -231,10 +231,23 @@ deadlines in the grant and authorized investigation stop the read before
 lookup. If the attempt deadline passes during lookup or staging, start
 a new review with a measurement taken at or after the deadline.
 
-The reader rounds the grant and row deadlines down
-to whole seconds and discards late results. The store must honor
-cancellation. A synchronous resolver that ignores it can still delay the
-caller. Allow extra time for the final authorization and handoff checks.
+The reader rounds the grant and row deadlines down to whole seconds and
+discards late results. The store runs in a separate goroutine. When the
+lookup times out or the caller cancels, the reader stops waiting. A
+late response can never stage a terminal page or renew a review.
+
+Each reader allows one private lookup per cluster, node and epoch, with
+at most 32 in progress. A store that ignores cancellation keeps its
+slot until it returns. A duplicate or excess lookup fails immediately.
+Inventory refresh uses separate capacity. If private reads stay
+unavailable, check the store before requesting another review. The
+limit applies per reader, so reuse the reader for its viewer and lineage.
+
+The store must honor cancellation, transfer ownership of its results
+and keep its inputs valid even if the caller has already returned. The
+reader cannot terminate a stuck adapter. Local authority and staging
+operations still need their own bounds. Allow time for reauthorization
+and the final handoff.
 
 A changed selection, a concurrent refresh, an expired observation or a
 lost head withholds the page. A cached report cannot supply this read.

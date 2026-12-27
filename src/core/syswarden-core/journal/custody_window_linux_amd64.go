@@ -126,6 +126,8 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 		return nil, ErrUnsafeStorage
 	}
 	trust.Source.Authority.PublicKey = bytes.Clone(original)
+	var initial contracts.JournalCheckpointAnchor
+	var ledger anchorState
 	result, err := withCustody(w.Custody, func(c *custodySession) (*verifiedPublication, error) {
 		if c.state.Pending != (CustodyIntent{}) {
 			return nil, ErrCustodyPending
@@ -140,6 +142,7 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 			return nil, err
 		}
 		out, err := c.readWindow(a, directory, name, trust, read)
+		initial, ledger = a.initial, a.state
 		return out, errors.Join(err, a.Close())
 	})
 	if !bytes.Equal(original, trust.Source.Authority.PublicKey) {
@@ -148,7 +151,30 @@ func (w CustodiedWindow) current(directory *os.File, name string, trust contract
 	if !anchor() {
 		return nil, errors.Join(err, ErrUnsafeStorage)
 	}
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	err = w.recheckLedger(initial, ledger)
+	if !anchor() {
+		return nil, errors.Join(err, ErrUnsafeStorage)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// Lease release can overlap another local writer. Reacquire the ledger
+// without waiting and compare the entire chain, including earlier records
+// outside the requested suffix. A matching head alone is insufficient.
+func (w CustodiedWindow) recheckLedger(initial contracts.JournalCheckpointAnchor, expected anchorState) error {
+	a, err := acquireAnchorMode(w.AnchorDirectory, initial, false, true)
+	if err != nil {
+		return err
+	}
+	a.state = expected
+	_, err = a.Current()
+	return errors.Join(err, a.Close())
 }
 
 func (c *custodySession) readWindow(a *AnchorStore, directory *os.File, name string, trust contracts.JournalExportContext, read *retainedRead) (*verifiedPublication, error) {

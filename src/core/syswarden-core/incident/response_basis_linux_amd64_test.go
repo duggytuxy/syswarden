@@ -314,6 +314,96 @@ func TestResponseBasisReopensPrivateJournal(t *testing.T) {
 	}
 }
 
+func TestResponseEvidenceRequiresConsistentParentChronology(t *testing.T) {
+	issued := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)
+	for _, name := range []string{"earlier", "equal", "later", "different parent", "absent parent",
+		"matching children", "conflicting children", "matching link", "conflicting link"} {
+		t.Run(name, func(t *testing.T) {
+			b := responseBasisFixture(t)
+			parent, err := v5.DecodeEvidenceDescriptor(bindingData(t, "evidence-redacted.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			child, err := v5.DecodeEvidenceDescriptor(bindingData(t, "evidence-derived.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, err := time.Parse(time.RFC3339Nano, parent.CollectedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "earlier", "absent parent":
+				child.CollectedAt = at.Add(-time.Nanosecond).Format(time.RFC3339Nano)
+			case "later":
+				child.CollectedAt = at.Add(time.Nanosecond).Format(time.RFC3339Nano)
+			case "different parent":
+				child.Parent.SHA256.Value = strings.Repeat("a", 64)
+			}
+			relation, err := v5.DecodeIncidentRelation(b.Claims[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			relation.Evidence.Ref.Value = child.EvidenceID
+			relation.Evidence.SHA256.Value, err = v5.EvidenceDescriptorSHA256(child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plan Input
+			addReplayClaim(t, &plan, relation)
+			b.Expected[0], b.Claims[0] = plan.Expected[0], plan.Claims[0]
+			descriptors := []v5.EvidenceDescriptor{child}
+			switch name {
+			case "absent parent":
+				// No other declaration of this parent.
+			case "matching children", "conflicting children":
+				sibling := child
+				sibling.EvidenceID = "evidence.sibling"
+				if name == "conflicting children" {
+					sibling.Parent.SHA256.Value = strings.Repeat("b", 64)
+				}
+				descriptors = append(descriptors, sibling)
+			case "matching link", "conflicting link":
+				other, err := v5.DecodeIncidentRelation(b.Claims[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				other.Evidence = child.Parent
+				if name == "conflicting link" {
+					other.Evidence.SHA256.Value = strings.Repeat("b", 64)
+				}
+				addReplayClaim(t, &plan, other)
+				b.Expected[1], b.Claims[1] = plan.Expected[1], plan.Claims[1]
+			default:
+				descriptors = append(descriptors, parent)
+			}
+			for _, descriptor := range descriptors {
+				data, err := v5.EncodeEvidenceDescriptor(descriptor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.Records = append(b.Records, v5.ResolvedIncidentRecord{Schema: descriptor.Schema, Identity: descriptor.Identity, Data: data})
+			}
+			want, digest, err := b.Replay()
+			if err != nil || !want.Degraded || want.Contradicting != 1 || digest == "" {
+				t.Fatal("historical replay lost a conflicting assessment", err)
+			}
+			for range 2 {
+				got, pin, err := b.ReplayAtIssue(issued.Unix())
+				if name == "earlier" || name == "different parent" || strings.HasPrefix(name, "conflicting ") {
+					if err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+						t.Fatal("inconsistent evidence lineage released a response link", err)
+					}
+				} else if err != nil || got != want || pin != digest {
+					t.Fatal("response changed a consistent or unresolved history", err)
+				}
+				slices.Reverse(b.Records)
+				slices.Reverse(b.Claims)
+			}
+		})
+	}
+}
+
 func TestResponseRelationshipsRequireAvailableInputs(t *testing.T) {
 	b := responseBasisFixture(t)
 	issued := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)

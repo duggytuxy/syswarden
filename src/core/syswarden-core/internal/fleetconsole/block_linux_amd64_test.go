@@ -423,3 +423,63 @@ func TestBlockPageRequiresFreshCheckAtAttemptDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockPageComparesExpiryWithoutExtendingReview(t *testing.T) {
+	for _, spec := range []struct{ scenario, guidance string }{
+		{"earlier", "Reported expiry precedes the attempt deadline."},
+		{"later", "Reported expiry follows the attempt deadline."},
+		{"equal", "Reported expiry matches the attempt deadline."},
+		{"indefinite", "No control expiry for this timed attempt."},
+		{"absence", "Absence applies only to this owner."},
+		{"no deadline", "No attempt deadline supplied for comparison."},
+		{"unknown", ""},
+		{"stale", ""},
+	} {
+		t.Run(spec.scenario, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			deadline := at.Add(105 * time.Second)
+			a.Grant.Selection.AttemptUntil = deadline.Unix()
+			switch spec.scenario {
+			case "earlier":
+				r.Control.EffectExpiresAt.Value = deadline.Add(-time.Nanosecond).Format(time.RFC3339Nano)
+			case "later":
+				r.Control.EffectExpiresAt.Value = deadline.Add(time.Nanosecond).Format(time.RFC3339Nano)
+			case "indefinite", "absence":
+				r.Control.EffectExpiresAt = v5.Field{State: v5.NotApplicable}
+				if spec.scenario == "absence" {
+					r.Control.State.Value = "absent"
+				}
+			case "no deadline":
+				a.Grant.Selection.AttemptUntil = 0
+			case "unknown":
+				r.Control.EffectExpiresAt = v5.Field{State: v5.Missing}
+			case "stale":
+				a.Grant.Selection.MaxAge = 7 * time.Second
+			}
+			pins, err := r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Grant.Selection.Pins = pins
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) { return a, at, nil })
+			if err != nil || !bytes.Contains(page, []byte("<dd>verified</dd>")) ||
+				!bytes.Contains(page, []byte("Review ends by <time>"+a.Grant.ValidUntil.Format(time.RFC3339))) ||
+				bytes.Contains(page, []byte("<h3>Expiry comparison</h3>")) != (spec.guidance != "") ||
+				!bytes.Contains(page, []byte(spec.guidance)) ||
+				bytes.Contains(page, []byte("<dd>Unverified</dd>")) != (spec.guidance == "") {
+				t.Fatal("incorrect comparison or review boundary", err)
+			}
+			calls := 0
+			page, err = RenderBlock(r, func() (BlockAccess, time.Time, error) {
+				calls++
+				if calls == 2 {
+					a.Grant.ReadControl = false
+				}
+				return a, at, nil
+			})
+			if err == nil || page != nil || calls != 2 {
+				t.Fatal("comparison survived withdrawn control access")
+			}
+		})
+	}
+}

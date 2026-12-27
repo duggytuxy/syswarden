@@ -171,6 +171,12 @@ preservation checks. Keep issue #390 open until that evidence is available.
 
 ## JSON input encoding
 
+Only JSON whitespace may surround an object. A byte order mark, a
+nonbreaking space or a vertical tab outside the object invalidates both
+the address and request target. The collector keeps any record match
+unattributed, even if a service notice inside the object names an address.
+Check the producer's output format before resuming attribution.
+
 A JSON object with malformed UTF-8 bytes cannot supply a source address or
 HTTP request target. Record-level matches may retain the original bytes as
 an unattributed observation. No service capture can replace a rejected JSON

@@ -77,6 +77,15 @@ event and the recorded, evaluation or collection time for other inputs.
 Missing inputs remain visible as gaps. An unrelated later decision within
 the plan window does not change this relationship's earliest possible time.
 
+For redacted or derived evidence, compare each supplied parent descriptor
+with the child's declared parent digest. The parent's collection time must
+precede or equal the child's. A mismatch withholds the response link in
+either delivery order. Historical replay remains available. An absent
+parent supplies no timestamp and leaves that step unverified. All children
+and incident relationships naming that missing descriptor must still agree
+on its digest. These checks neither retrieve payloads nor establish how a
+transformation ran.
+
 ## Investigate a lost acknowledgement
 
 For an incident-linked attempt, call `IncidentReview.InspectAcknowledgement`.

@@ -426,6 +426,15 @@ measurement can show an active control even after the attempt expired.
 Check the owner and any renewal before cleanup. An absent control does
 not rule out another owner's block.
 
+**Expiry comparison** under **Control verification** compares the
+reported block expiry with the approved attempt deadline. If the
+reported expiry comes first, request a check then. A later expiry or
+an indefinite control warrants an ownership and renewal review. Even
+matching times cannot establish removal. A missing attempt deadline
+prevents comparison. An unverified control has no comparison.
+The [shared review](ACTION_AND_CONTROL.md#compare-the-reported-expiry-with-the-attempt-deadline)
+uses the full timestamp precision, including fractions of a second.
+
 Under **Control verification**, the page explains why the evidence
 expires. Check the observation age, verifier report or reported block
 lifetime as indicated. If several limits coincide, the page lists each

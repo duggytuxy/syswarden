@@ -175,6 +175,24 @@ The states can differ. The [restart tests](../../src/core/syswarden-core/respons
 preserve both measurements without inferring application, timely cleanup
 or rollback. The history remains `expired` and grants no retry or export.
 
+## Review a rollback intent before verification
+
+After an interruption, a network attempt can have a signed `applied`
+or `partial` observation followed by a disputed rollback intent. A partial
+application and the intent can both display `partial`. Check the ordered
+steps and the rollback result to distinguish them.
+
+Use [both signed records](EVIDENCE_CAPSULE.md#compare-a-rollback-intent-without-verification)
+with `OfflineReview.ReviewUnverifiedRollbackIntent` under one private
+lease. Require exactly one additional intent and the original incident
+publication. Repeat the [local inspection](RESPONSE_PLAYBOOKS.md#measure-an-unverified-effect-before-rollback)
+before and after replay. Keep the effect deadline separate from the
+inspection time. Even if the latest observation shows the original
+state, the signed history remains `partial` and the result stays missing.
+The [restart checks](../../src/core/syswarden-core/response/unverified_rollback_linux_amd64_test.go)
+use synthetic measurements. This comparison cannot authorize a retry,
+confirm rollback or release a verified outcome.
+
 ## Inspect an unresolved network rollback
 
 After an interruption, a protected head can end at rollback intent

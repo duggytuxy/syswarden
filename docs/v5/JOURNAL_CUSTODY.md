@@ -151,6 +151,15 @@ step, including closure, withholds both private bytes and receipt digest.
 No head is advanced or repaired. The local custody backend still syncs
 its own ledger on acquisition.
 
+After the lease closes, `CheckHead` and both single and retained window
+reads reacquire the local ledger lock without waiting. They compare the
+complete chain with the verified state, including the digest over records
+before the requested interval. Budget one extra bounded ledger read. If
+[another reader holds the lock](../../src/core/syswarden-core/journal/custody_window_linux_amd64_test.go),
+resolve the contention and request a new authorized review. No partial
+window or receipt is available. These samples cannot prove continuous
+exclusion between reads.
+
 Even a new checkpoint with no events supersedes the earlier publication.
 Use ordinary [historical review](JOURNAL_EXPORT.md) under separate read
 authority for an older checkpoint. Never substitute it for a failed

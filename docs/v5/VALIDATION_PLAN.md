@@ -653,3 +653,15 @@ outcomes against the two endpoint cases. Require one common harness digest
 and the three reviewed sealed images across guests. Retain separate counts
 by outcome. Even a consistent pair leaves the installed-product matrix
 unchanged. Review each missing or incomplete lifecycle record independently.
+
+### Bind the expiry file checks to the paired campaign
+
+For private response evidence, use the
+[expiry file comparison](ISOLATION_REVIEW.md#review-private-expiry-files).
+Verify the response test build and controller records independently. Check
+that each profile ran the approved harness with the matching controller
+value and bracketed its three identity cases with successful authorized
+reviews. Keep the two original streams distinct. A successful comparison
+leaves native results, execution verification and release acceptance
+unchanged. Check service integration, reboot and each removal path on
+the actual approved packages under the selected IVV scope.

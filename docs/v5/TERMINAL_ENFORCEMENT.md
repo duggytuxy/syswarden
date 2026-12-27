@@ -183,6 +183,17 @@ active, check ownership and any renewal before cleanup. An absence
 applies only to this owner. An `expired` attempt requires an elapsed
 deadline and a measurement at or after that deadline.
 
+With the [v2 detail](ACTION_AND_CONTROL.md#compare-the-reported-expiry-with-the-attempt-deadline),
+the line below **Policy reason** compares the reported expiry with the
+attempt deadline. If the reported expiry comes first, check the control
+at that earlier time. For a later or indefinite expiry, check the owner
+and any renewal. Even matching deadlines need a fresh removal check.
+The terminal keeps both timestamps and the separate review cutoff visible.
+
+The v1 detail remains readable without a comparison. An unknown version,
+a conflicting attempt deadline or an inconsistent comparison clears the
+private detail. Obtain a fresh authorized page before continuing.
+
 The caller supplies the [private attachment](ACTION_AND_CONTROL.md) and
 its independent digest through `View.AttachBlock`. The current node report
 must be fresh, reachable and synchronized. The selected attempt, recorded

@@ -151,6 +151,24 @@ and unrelated policy again at each lookup. Stop if the target changes
 even when its new digest matches the replacement. Quarantine and verified
 network effects remain outside this path.
 
+## Measure an unverified effect before rollback
+
+For a network block or outbound isolation, `Receipt.PrepareUnverifiedRollbackIntent`
+requires an applied or partial observation of the exact owned effect
+with access preserved. Measure that effect again using the signed rollback
+procedure. Check the target, owner, SSH access, console recovery, HA,
+exclusions, local timer and unrelated policy. Preserve the private
+inspection and protect its digest separately before recording the intent.
+This procedure records evidence only. A failed application, a partial
+observation of the original state or a quarantine requires separate review.
+
+At [restart](RESPONSE_INVESTIGATION.md#review-a-rollback-intent-before-verification),
+resolve the complete plan and actual state twice. Both fresh measurements
+must agree. A changed target, safeguard or ownership, stale measurement
+or unexpected state stops the comparison. The original verification is
+still missing. Native access preservation and actual rollback require
+independent tests.
+
 ## Inspect a network rollback failure
 
 For an acknowledged rollback intent, an independent verifier may report

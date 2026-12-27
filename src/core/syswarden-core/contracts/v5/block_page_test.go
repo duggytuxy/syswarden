@@ -58,6 +58,67 @@ func TestBlockPageRequiresOneCurrentInvestigation(t *testing.T) {
 	}
 }
 
+func TestBlockDeliveryComparesVerifiedExpiry(t *testing.T) {
+	r, selection, now := blockFixture(t)
+	want, err := os.ReadFile("../../../../../testdata/contracts/v5-block-comparison.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page blockPage
+	if err := json.Unmarshal(want, &page); err != nil {
+		t.Fatal(err)
+	}
+	frame := page.Investigation
+	g := BlockDisclosure{Selection: selection, InvestigationSHA256: sha256.Sum256(frame), Scope: strings.Repeat("a", 64),
+		Revision: 7, ValidFrom: now, ValidUntil: now.Add(30 * time.Second),
+		ReadAddress: true, ReadReason: true, ReadControl: true, CompareExpiry: true}
+	collected, end := now.Add(-8*time.Second), now.Add(50*time.Second)
+	deliver := func() (BlockDelivery, error) {
+		return ProjectBlockDelivery(r, g, frame, now, collected, end)
+	}
+	paired, err := deliver()
+	if err != nil || !bytes.Equal(append(paired.Page, '\n'), want) {
+		t.Fatal("paired v2 fixture mismatch", err)
+	}
+	g.CompareExpiry = false
+	legacy, err := deliver()
+	if err != nil || bytes.Equal(legacy.Grant, paired.Grant) || bytes.Contains(legacy.Page, []byte("ExpiryRelation")) {
+		t.Fatal("comparison not bound to the private grant", err)
+	}
+	g.CompareExpiry = true
+	deadline := now.Add(100 * time.Second)
+	for _, relation := range []string{"earlier", "later", "no_expiry", "absent", "unknown"} {
+		switch relation {
+		case "earlier":
+			r.Control.EffectExpiresAt.Value = deadline.Add(-time.Nanosecond).Format(time.RFC3339Nano)
+		case "later":
+			r.Control.EffectExpiresAt.Value = deadline.Add(time.Nanosecond).Format(time.RFC3339Nano)
+		case "no_expiry", "absent":
+			r.Control.EffectExpiresAt = Field{State: NotApplicable}
+			if relation == "absent" {
+				r.Control.State.Value = "absent"
+			}
+		case "unknown":
+			r.Control.State.Value = "effective"
+			r.Control.EffectExpiresAt = Field{State: Missing}
+		}
+		g.Selection.Pins, err = r.Pins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := deliver()
+		if relation == "unknown" {
+			if err != ErrBlockReview || got.Page != nil || got.Grant != nil {
+				t.Fatal("missing expiry became an indefinite control")
+			}
+			continue
+		}
+		if err != nil || got.Until != paired.Until || !bytes.Contains(got.Page, []byte(`"ExpiryRelation":"`+relation+`"`)) {
+			t.Fatal("incorrect expiry comparison or changed review lifetime", relation, err)
+		}
+	}
+}
+
 func TestBlockDeliveryBindsGrantToApprovedPage(t *testing.T) {
 	r, s, now := blockFixture(t)
 	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-investigation.json")

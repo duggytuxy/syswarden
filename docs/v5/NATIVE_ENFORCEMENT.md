@@ -27,6 +27,15 @@ present, its complete rule sequence must also match. As a conservative check,
 any later expression in the same base chain containing `@banned_ips` prevents
 a match, including IPv6 references and similarly named operands.
 
+On input, a declared persistent blocklist requires paired interval sets
+with automatic merging and adjacent source-address counter drops after
+the dynamic pair. A subsequent expression containing `@syswarden_blacklist`
+also prevents a match. Both sets and all their references may be absent
+in a dynamic-only layout. `TestEnforcementPersistentInputPair` exercises
+both input policies and a fresh observation after restoration. The
+observer does not inspect persistent blocklist contents or the ingress
+rules for these sets.
+
 | Result | Interpretation at capture |
 | --- | --- |
 | `matched` | The inspected structure matched this profile. |

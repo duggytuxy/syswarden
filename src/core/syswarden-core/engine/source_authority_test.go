@@ -171,6 +171,34 @@ func TestMalformedJSONEncodingCannotAuthorizeAnAddress(t *testing.T) {
 	}
 }
 
+func TestCollectorRequiresOriginalJSONFraming(t *testing.T) {
+	e := newNoticeEngine(t)
+	for _, addr := range []string{"192.0.2.1", "2001:db8::1"} {
+		object := `{"client_ip":"` + addr + `","path":"/status","note":"notice from 192.0.2.3"}`
+		for _, padding := range []string{"\u00a0", "\v", "\f", "\ufeff", "\t\ufeff \ufeff"} {
+			for _, line := range []string{padding + object, object + padding} {
+				for _, source := range []IngressSource{IngressSourceDirect, IngressSourceUDS} {
+					got := e.ScanIngress(source, line+"\r\n")
+					if got == nil || got.Payload != line || got.RuleID != "notice" || got.Host.IsValid() ||
+						ExtractIP(line) != "" || e.ingressCount != 0 {
+						t.Fatal("invalid framing authorized or lost a record")
+					}
+					if target, ok := extractRequestTarget(line); ok || target != "" {
+						t.Fatal("invalid framing supplied a request target")
+					}
+				}
+			}
+		}
+		line := " \t" + object + "\t "
+		target, ok := extractRequestTarget(line)
+		got := e.ScanIngress(IngressSourceDirect, line+"\r\n")
+		if !ok || target != "/status" || got == nil || got.Host != netip.MustParseAddr(addr) ||
+			got.Payload != line || e.ScanIngress(IngressSourceUDS, line) != nil || e.ingressCount != 0 {
+			t.Fatal("legal JSON whitespace changed attribution or pairing")
+		}
+	}
+}
+
 func TestCollectorRejectsUnpairedJSONEscapes(t *testing.T) {
 	e := newProductionTestEngine(t)
 	for _, addr := range []string{"192.0.2.1", "2001:db8::1"} {

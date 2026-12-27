@@ -18,6 +18,8 @@ type BlockDisclosure struct {
 	Revision                             uint64            `json:"-"`
 	ValidFrom, ValidUntil                time.Time         `json:"-"`
 	ReadAddress, ReadReason, ReadControl bool              `json:"-"`
+	// Opt in only for a terminal that understands the v2 attachment.
+	CompareExpiry bool `json:"-"`
 }
 
 type blockDetail struct {
@@ -28,6 +30,8 @@ type blockDetail struct {
 	Action, Attempt, History      string
 	Address, Layer, Reason, State string
 	Observed, Expires             string
+	AttemptUntil                  int64  `json:",omitempty"`
+	ExpiryRelation                string `json:",omitempty"`
 }
 
 func (g BlockDisclosure) permits(now time.Time) bool {
@@ -61,12 +65,18 @@ func ProjectBlockDetail(r BlockRecords, g BlockDisclosure, now time.Time) ([]byt
 		return nil, ErrBlockReview
 	}
 	identity := r.Outcome.Identity
-	return json.Marshal(blockDetail{
+	detail := blockDetail{
 		Schema: "syswarden.block-detail.v1", Scope: g.Scope, Investigation: hex.EncodeToString(g.InvestigationSHA256[:]),
 		Revision: g.Revision, At: now.Unix(), Until: until,
 		Cluster: identity.ClusterID, Node: identity.NodeID, Epoch: identity.Epoch,
 		Action: r.Outcome.ActionID, Attempt: r.Outcome.AttemptID, History: view.Outcome,
 		Address: view.Address, Layer: view.Layer, Reason: view.Reason, State: view.Current,
 		Observed: view.ObservedAt, Expires: view.ExpiresAt,
-	})
+	}
+	if g.CompareExpiry {
+		detail.Schema = "syswarden.block-detail.v2"
+		detail.AttemptUntil = g.Selection.AttemptUntil
+		detail.ExpiryRelation = view.ExpiryRelation
+	}
+	return json.Marshal(detail)
 }

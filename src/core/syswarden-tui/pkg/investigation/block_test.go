@@ -408,3 +408,85 @@ func TestBlockDetailSeparatesAttemptAndControlDeadlines(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockDetailDisplaysOnlyConsistentExpiryComparisons(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-comparison.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.TrimSuffix(raw, []byte("\n"))
+	var p blockPage
+	var f frame
+	var sample blockFrame
+	if json.Unmarshal(raw, &p) != nil || json.Unmarshal(p.Investigation, &f) != nil || json.Unmarshal(p.Detail, &sample) != nil {
+		t.Fatal("shared comparison page")
+	}
+	now := time.Unix(sample.At, 0).UTC()
+	pin := sha256.Sum256(p.Detail)
+	text, err := BlockPageText(raw, sha256.Sum256(raw), f.Scope, hex.EncodeToString(pin[:]), f.Revision, now)
+	if err != nil || !strings.Contains(text, "Reported expiry matches the attempt deadline.") {
+		t.Fatal("producer fixture failed", err)
+	}
+	deadline := time.Unix(sample.AttemptUntil, 0).UTC()
+	for _, test := range []struct{ relation, expiry, state, advice string }{
+		{"earlier", deadline.Add(-time.Nanosecond).Format(time.RFC3339Nano), "effective", "Reported expiry precedes"},
+		{"aligned", sample.Expires, "effective", "Reported expiry matches"},
+		{"later", deadline.Add(time.Nanosecond).Format(time.RFC3339Nano), "effective", "Reported expiry follows"},
+		{"no_expiry", "", "effective", "No control expiry for this timed attempt."},
+		{"absent", "", "absent", "Absence applies only to this owner."},
+		{"no_deadline", sample.Expires, "effective", "No attempt deadline supplied for comparison."},
+	} {
+		var v View
+		b := sample
+		f.Rows[0].EffectUntil = sample.AttemptUntil
+		if test.relation == "no_deadline" {
+			f.Rows[0].EffectUntil, b.AttemptUntil = 0, 0
+			frame, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256(frame)
+			b.Investigation = hex.EncodeToString(digest[:])
+		}
+		update(t, &v, f)
+		v.Key("enter")
+		b.ExpiryRelation, b.Expires, b.State = test.relation, test.expiry, test.state
+		for _, invalid := range []string{"version", "legacy", "deadline", "relation", "missing"} {
+			if err := attachBlock(t, &v, b, now); err != nil {
+				t.Fatal(test.relation, err)
+			}
+			v.Key("b")
+			for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+				screen := v.Render(size[0], size[1], now)
+				if !strings.Contains(screen, test.advice) || !strings.Contains(screen, "Current enforcement: unverified") ||
+					!strings.Contains(screen, "Recorded outcome: verified") || strings.Count(screen, "\n") >= size[1] {
+					t.Fatal(screen)
+				}
+				for line := range strings.SplitSeq(screen, "\n") {
+					if len(line) > size[0] {
+						t.Fatal("overflow", line)
+					}
+				}
+			}
+			changed := b
+			switch invalid {
+			case "version":
+				changed.Schema = "syswarden.block-detail.v3"
+			case "legacy":
+				changed.Schema = "syswarden.block-detail.v1"
+			case "deadline":
+				changed.AttemptUntil++
+			case "relation":
+				changed.ExpiryRelation = "later"
+				if test.relation == "later" {
+					changed.ExpiryRelation = "aligned"
+				}
+			case "missing":
+				changed.ExpiryRelation = ""
+			}
+			if attachBlock(t, &v, changed, now) != ErrFrame || strings.Contains(v.Render(80, 24, now), b.Address) {
+				t.Fatal("retained a mismatched comparison", invalid)
+			}
+		}
+	}
+}

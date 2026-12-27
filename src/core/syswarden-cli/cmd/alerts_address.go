@@ -38,6 +38,7 @@ type addressWindow struct {
 type banReceipts struct {
 	report                                                        terminalAlert
 	index, detected, allowed, simulated, shadow, otherWAF, kernel int
+	sameService, otherService, unknownService                     int
 }
 
 func (b *banReceipts) add(r terminalAlert, index int) {
@@ -49,6 +50,16 @@ func (b *banReceipts) add(r terminalAlert, index int) {
 	case r.source == "KERNEL":
 		b.kernel++
 	case r.source == "WAF":
+		// Compare validated keys with the report, never the highlighted
+		// receipt or a shortened feed label. Two missing keys cannot match.
+		switch {
+		case b.report.historyContext() == "unavailable" || r.historyContext() == "unavailable":
+			b.unknownService++
+		case b.report.contextKey == r.contextKey:
+			b.sameService++
+		default:
+			b.otherService++
+		}
 		switch r.code {
 		case "DETECTED":
 			b.detected++
@@ -287,6 +298,8 @@ func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
 		fmt.Fprintf(&out, "Later receipts for this IP: %d %s\n", count, end)
 		fmt.Fprintf(&out, "WAF detected: %d | Allowed: %d | Simulated: %d | Shadow: %d\nOther WAF: %d | Kernel: %d\n",
 			b.detected, b.allowed, b.simulated, b.shadow, b.otherWAF, b.kernel)
+		fmt.Fprintf(&out, "WAF service: %d same | %d other | %d unknown\n",
+			b.sameService, b.otherService, b.unknownService)
 	}
 	if v.filter != "" || v.contextKey != "" || v.address != "" {
 		out.WriteString("Filters active. Hidden reports cannot split this view.\n")

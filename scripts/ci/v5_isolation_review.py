@@ -216,8 +216,73 @@ def _check_capture(report: bytes, gate, fields: list[str], profile: str) -> None
     _check(found and not pending and not first and not active)
 
 
+_EXPIRY = "TestPrivateExpiryFileControls"
+_EXPIRY_MARKER = "SYSWARDEN_PRIVATE_EXPIRY_V1"
+_MAX_EXPIRY = 64 * 1024
+
+
+def _expiry_events(data: bytes, run: str, harness: str) -> None:
+    """Require one sequential permissions suite bracketed by authorized reviews."""
+    expected = [("start", None), ("run", _EXPIRY)]
+    for case in ("authorized-before", *IDENTITIES, "authorized-after"):
+        if case == IDENTITIES[0]:
+            expected.append(("capture", _EXPIRY))
+        expected.extend((action, _EXPIRY + "/" + case) for action in ("run", "pass"))
+    expected.extend((("pass", _EXPIRY), ("pass", None)))
+    active = []
+    position = 0
+    for line in data.splitlines():
+        _check(position < len(expected))
+        event = json.loads(line.decode("utf-8"), object_pairs_hook=cross._event_fields,
+                           parse_float=cross._finite_number, parse_constant=_reject_number)
+        _check(isinstance(event, dict) and event.get("Package") == "syswarden-core/response")
+        action, owner = event.get("Action"), event.get("Test")
+        _check("Test" not in event or isinstance(owner, str))
+        if action == "output":
+            text = event.get("Output")
+            _check(position > 0 and isinstance(text, str) and owner == (active[-1] if active else None))
+            if _EXPIRY_MARKER not in text:
+                continue
+            marker = f"{_EXPIRY_MARKER} {run} {harness}\n"
+            _check(re.fullmatch(r" *expiry_permissions_linux_amd64_test\.go:[1-9][0-9]*: "
+                                + re.escape(marker), text) is not None)
+            action = "capture"
+        else:
+            _check(action in ("start", "run", "pass") and "Output" not in event)
+        _check((action, owner) == expected[position])
+        if action == "run":
+            active.append(owner)
+        elif action == "pass" and owner:
+            active.pop()
+        position += 1
+    _check(position == len(expected))
+
+
+def _expiry_reports(stream: BinaryIO, approval: str, pair_sha256: str, pair: dict, seen: set[str]) -> dict:
+    raw = _frame(stream, 4096)
+    _check(_digest(raw) == approval and approval not in seen)
+    seen.add(approval)
+    plan = packages.gate.decode_json(raw, "expiry file controls")
+    packages.gate.exact_keys(plan, {"schema", "pair_sha256", "harness_sha256",
+                                   "permitted_sha256", "denied_sha256"}, "expiry file controls")
+    _check(plan["schema"] == "syswarden.expiry-files.v1" and plan["pair_sha256"] == pair_sha256)
+    harness = plan["harness_sha256"]
+    _check(isinstance(harness, str) and re.fullmatch("[0-9a-f]{64}", harness) is not None
+           and harness != "0" * 64 and harness not in seen)
+    seen.add(harness)
+    checks = {}
+    for profile in _LINKS:
+        data = _frame(stream, _MAX_EXPIRY)
+        pin = _digest(data)
+        _check(pin == plan[profile + "_sha256"] and pin not in seen)
+        seen.add(pin)
+        _expiry_events(data, pair[profile + "_run"], harness)
+        checks[profile] = {"identities": list(IDENTITIES), "authorized_reviews": 2, "files_per_identity": 4}
+    return checks
+
+
 def _compare_pair(stream: BinaryIO, pair_sha256: str, builds_sha256: str, tools: list[str],
-                  reports: list[bytes], seen: set[str]) -> dict:
+                  reports: list[bytes], seen: set[str], expiry_sha256: str | None) -> dict:
     raw = _frame(stream, 4096)
     _check(_digest(raw) == pair_sha256 and pair_sha256 not in seen)
     seen.add(pair_sha256)
@@ -245,12 +310,15 @@ def _compare_pair(stream: BinaryIO, pair_sha256: str, builds_sha256: str, tools:
                 seen.add(digest)
             counts[profile][name] = gate.verify(report)
             _check_capture(report, gate, fields + (tools if i else []), profile)
-    return counts
+    result = {"paired_components": counts}
+    if expiry_sha256 is not None:
+        result["expiry_file_controls"] = _expiry_reports(stream, expiry_sha256, pair_sha256, pair, seen)
+    return result
 
 
 def review(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
            index_sha256: str, builds_sha256: str | None = None,
-           pair_sha256: str | None = None) -> dict:
+           pair_sha256: str | None = None, expiry_sha256: str | None = None) -> dict:
     """Require the independently approved index before processing private records."""
     expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256)
     raw = _frame(stream, MAX_INDEX)
@@ -268,12 +336,13 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
             tools = _compare_builds(stream, builds_sha256, index_sha256, summary, seen)
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError, OverflowError, subprocess.SubprocessError):
             raise ValueError("component build comparison failed") from None
+    _check(expiry_sha256 is None or pair_sha256 is not None)
     paired = {}
     if pair_sha256 is not None:
         if builds_sha256 is None:
             raise ValueError("missing component plan")
         try:
-            paired["paired_components"] = _compare_pair(stream, pair_sha256, builds_sha256, tools, reports, seen)
+            paired = _compare_pair(stream, pair_sha256, builds_sha256, tools, reports, seen, expiry_sha256)
         except (RuntimeError, ValueError, TypeError, RecursionError):
             raise ValueError("component pair comparison failed") from None
     remaining = MAX_TOTAL
@@ -311,11 +380,13 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
 
 def main() -> int:
     args = sys.argv[1:]
-    if not args or len(args) != {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7}.get(args[0]):
+    modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8}
+    if not args or len(args) != modes.get(args[0]):
         print("Usage: template RELEASE COMMIT QUALIFICATION_SHA256 or "
               "review RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
               "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
-              "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256",
+              "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 or "
+              "review-expiry RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256",
               file=sys.stderr)
         return 2
     try:

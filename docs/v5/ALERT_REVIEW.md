@@ -233,3 +233,11 @@ Use `<` and `>` to compare reports or `[` and `]` to inspect receipts.
 Press `r` again to restore the previous columns. Pending arrivals stay
 outside the review. An allowed observation after a ban report cannot
 establish expiry, removal or a failure to block.
+
+**WAF service** compares each later WAF receipt with the service on
+the ban report. **Same** requires an exact service match, even when
+two short feed labels look alike. **Other** counts a different known
+service. **Unknown** means either service is unavailable. Kernel receipts
+remain separate. Selecting a later receipt within the interval leaves
+the comparison anchored to the report. Filtering can change both the
+visible interval and its counts.

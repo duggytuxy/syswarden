@@ -257,3 +257,130 @@ func TestFeedAcquirePreservesPublisherExclusions(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedAcquireBoundsCanonicalEntryChanges(t *testing.T) {
+	const (
+		old4 = "1.1.1.1\n8.8.8.8\n"
+		new4 = "1.1.1.1\n9.9.9.9\n"
+		old6 = "2400:1::/64\n"
+		new6 = "2400:1::/65\n"
+	)
+	for _, tc := range []struct {
+		name, prior, body, want string
+		limit                   int
+	}{
+		{"initial additions", "", old4, "review_required", 1},
+		{"initial at limit", "", old4, "changed", 2},
+		{"equal totals", old4, new4, "review_required", 1},
+		{"equal totals at limit", old4, new4, "changed", 2},
+		{"numeric order", "8.8.8.8\n11.1.1.1\n", "11.1.1.1\n", "changed", 1},
+		{"expired baseline", old4, new4, "review_required", 1},
+		{"tail removal", old4 + "9.9.9.9\n", "1.1.1.1\n", "review_required", 1},
+		{"prefix width", old6, new6, "review_required", 1},
+		{"prefix at limit", old6, new6, "changed", 2},
+		{"IPv6 replacement", old6, "2400:2::/64\n", "review_required", 1},
+		{"same bytes", old4, old4, "unchanged", 1},
+		{"conditional", old4, "", "reused", 1},
+		{"invalid proof", old4, new4, "retry", 1},
+		{"last retry", old4, new4, "suspended", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, lease := leaseFixture()
+			s := lease.Source
+			policy := NetworkAcquisitionPolicy{Source: s, Family: "ipv4", Entries: FeedEntryRange{1, 3}, MaxAddresses: "256", MaxEntryChanges: tc.limit}
+			if tc.prior == old6 {
+				policy.Family, policy.MaxAddresses = "ipv6", "18446744073709551616"
+			}
+			before := l.caches[s].clone()
+			before.Bytes = []byte(tc.prior)
+			before.Proof.SHA256 = fingerprint(before.Bytes)
+			if tc.prior == "" {
+				before = FeedCache{}
+			}
+			if tc.name == "expired baseline" {
+				before.Proof.ExpiresAt = acquisitionNow
+			}
+			if tc.name == "last retry" {
+				l.checkpoint.Gate.Failures, l.checkpoint.Gate.RetryAt = acquisitionMaxFailures-1, acquisitionNow
+			}
+			l.caches[s] = before.clone()
+			calls := 0
+			fetch := func(_ context.Context, source FeedSource, conditions Conditions) (FetchResponse, VerifiedFeed) {
+				calls++
+				if (conditions == (Conditions{})) != (tc.prior == "" || tc.name == "expired baseline") {
+					t.Fatal("conditions did not reflect the original observation")
+				}
+				if tc.body == "" {
+					return FetchResponse{Source: source, Status: http.StatusNotModified}, VerifiedFeed{}
+				}
+				body := []byte(tc.body)
+				proof := VerifiedFeed{source, fingerprint(body), acquisitionNow, acquisitionNow + 900}
+				if tc.name == "invalid proof" {
+					proof.SHA256 = before.Proof.SHA256
+				}
+				return FetchResponse{Source: source, Status: http.StatusOK, Bytes: body, ETag: `"next"`}, proof
+			}
+			got, err := policy.AcquireOnce(t.Context(), l, lease, fixedClock, fetch)
+			after := l.caches[s]
+			if err != nil || calls != 1 || got != tc.want || !l.checkpoint.quiescent() {
+				t.Fatal("unexpected acquisition", got, calls, err)
+			}
+			switch got {
+			case "changed":
+				if string(after.Bytes) != tc.body || after.Proof.ObservedAt != acquisitionNow {
+					t.Fatal("lost verified changes")
+				}
+			case "reused", "unchanged":
+				if after.Proof != before.Proof || string(after.Bytes) != tc.prior {
+					t.Fatal("renewed an unchanged observation")
+				}
+			default:
+				gate := l.checkpoint.Gate
+				if !after.same(before) || gate.RetryAt <= acquisitionNow || gate.Suspended != (got == "suspended") {
+					t.Fatal("excess changes replaced the prior cache or lost backoff")
+				}
+				next := lease
+				next.Epoch++
+				next.PublisherSHA256 = reviewRef("replacement").SHA256
+				if err := HandoffPublisher(t.Context(), l, l.checkpoint, next, fixedClock); err != nil || l.checkpoint.Gate != gate {
+					t.Fatal("replacement lost the cooldown", err)
+				}
+				want := ErrCoolingDown
+				if gate.Suspended {
+					want = ErrSuspended
+				}
+				if _, err := policy.AcquireOnce(t.Context(), l, next, fixedClock, fetch); err != want || calls != 1 {
+					t.Fatal("replacement issued another request", err)
+				}
+			}
+		})
+	}
+	for _, fault := range []string{"lost", "corrupt", "malformed", "negative", "excess"} {
+		l, lease := leaseFixture()
+		s := lease.Source
+		policy := NetworkAcquisitionPolicy{Source: s, Family: "ipv4", Entries: FeedEntryRange{1, 2}, MaxAddresses: "2", MaxEntryChanges: 1}
+		cache := l.caches[s].clone()
+		cache.Bytes, cache.Proof.SHA256 = []byte(old4), fingerprint([]byte(old4))
+		switch fault {
+		case "lost":
+			cache.Bytes = nil
+		case "corrupt":
+			cache.Bytes = []byte(new4)
+		case "malformed":
+			cache.Bytes = []byte("9.9.9.9\n1.1.1.1\n")
+			cache.Proof.SHA256 = fingerprint(cache.Bytes)
+		case "negative":
+			policy.MaxEntryChanges = -1
+		case "excess":
+			policy.MaxEntryChanges = 2*maxFeedNetworks + 1
+		}
+		l.caches[s] = cache
+		_, err := policy.AcquireOnce(t.Context(), l, lease, fixedClock, func(context.Context, FeedSource, Conditions) (FetchResponse, VerifiedFeed) {
+			t.Fatal("invalid baseline or policy released a request")
+			return FetchResponse{}, VerifiedFeed{}
+		})
+		if err != ErrUnavailable || l.writes != 0 {
+			t.Fatal("invalid baseline or policy altered the reservation", fault)
+		}
+	}
+}

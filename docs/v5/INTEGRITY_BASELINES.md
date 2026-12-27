@@ -129,6 +129,16 @@ held regular file through procfs. A second pass recomputes the observations
 and checks every path binding. Unsupported operations and incomplete reads
 fail the whole selection.
 
+During each capture the reader also holds every distinct intermediate
+directory below the enrolled root. Allow up to 480 additional temporary
+descriptors for 32 paths with 15 parents each. A change to a directory's
+identity or metadata during capture invalidates every row, even when the
+same file remains at the same path. A concurrent sibling change can cause
+this refusal. Retry with a fresh observation once the tree is stable.
+These [directory checks](../../src/core/syswarden-core/integrity/capture_linux_amd64_test.go)
+apply within one capture. Intermediate directories do not become signed
+baseline entries.
+
 | Input | Bound or rule |
 | --- | --- |
 | Root | One pre-opened directory per scope, with device, inode, UID, GID and mode |

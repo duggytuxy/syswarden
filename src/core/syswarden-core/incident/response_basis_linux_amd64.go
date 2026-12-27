@@ -146,13 +146,39 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 		receipts[event.Ref.RecordID] = responseReceipt{digest: event.Ref.SHA256, at: at}
 		available[recordKey{v5.EventSchema, event.Ref.RecordID}] = at
 	}
+	descriptors := make(map[string]v5.EvidenceDescriptor)
 	for _, record := range records {
-		id, stamp, err := recordTime(record, receipts)
+		id, stamp, err := recordTime(record, receipts, descriptors)
 		at, parseErr := time.Parse(time.RFC3339Nano, stamp)
 		if err != nil || parseErr != nil || at.After(issued) {
 			return false
 		}
 		available[recordKey{record.Schema, id}] = at
+	}
+	// A derived or redacted descriptor pins its own parent separately
+	// from the incident relationship. Compare after indexing the complete
+	// window so delivery order cannot hide a later or substituted parent.
+	refs := make(map[recordKey]string)
+	for id, child := range descriptors {
+		if child.Parent.Ref.State != v5.Present {
+			continue
+		}
+		// An absent parent has no collection time, but children and
+		// relationships must still agree on the descriptor digest.
+		ref := v5.IncidentRecordReference{Schema: v5.EvidenceDescriptorSchema,
+			RecordID: child.Parent.Ref.Value, SHA256: child.Parent.SHA256.Value}
+		if pinRecord(refs, ref) != nil {
+			return false
+		}
+		parent, ok := descriptors[child.Parent.Ref.Value]
+		if !ok {
+			continue
+		}
+		collected := available[recordKey{v5.EvidenceDescriptorSchema, id}]
+		if available[recordKey{v5.EvidenceDescriptorSchema, parent.EvidenceID}].After(collected) ||
+			v5.CheckEvidenceParentBinding(child, parent) != nil {
+			return false
+		}
 	}
 	// Replay already verified each present input's digest. Compare only
 	// that relationship's typed inputs, regardless of delivery order.
@@ -160,7 +186,7 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 		for _, link := range group.Links {
 			r := link.Relation
 			at, err := time.Parse(time.RFC3339Nano, r.RecordedAt)
-			if err != nil || at.After(issued) ||
+			if err != nil || at.After(issued) || pinReferences(refs, r) != nil ||
 				available[recordKey{r.From.Schema, r.From.RecordID}].After(at) ||
 				available[recordKey{r.To.Schema, r.To.RecordID}].After(at) ||
 				available[recordKey{v5.EvidenceDescriptorSchema, r.Evidence.Ref.Value}].After(at) {
@@ -171,7 +197,7 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 	return true
 }
 
-func recordTime(record v5.ResolvedIncidentRecord, receipts map[string]responseReceipt) (string, string, error) {
+func recordTime(record v5.ResolvedIncidentRecord, receipts map[string]responseReceipt, descriptors map[string]v5.EvidenceDescriptor) (string, string, error) {
 	switch record.Schema {
 	case v5.PolicyDecisionSchema:
 		v, err := v5.DecodePolicyDecision(record.Data)
@@ -196,6 +222,9 @@ func recordTime(record v5.ResolvedIncidentRecord, receipts map[string]responseRe
 		return v.OutcomeID, v.RecordedAt, err
 	case v5.EvidenceDescriptorSchema:
 		v, err := v5.DecodeEvidenceDescriptor(record.Data)
+		if err == nil {
+			descriptors[v.EvidenceID] = v
+		}
 		return v.EvidenceID, v.CollectedAt, err
 	default:
 		return "", "", ErrInvalidRecord

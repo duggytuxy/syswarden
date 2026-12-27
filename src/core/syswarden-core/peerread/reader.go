@@ -23,13 +23,14 @@ type Fetch func(context.Context, v5.NodeIdentity) (Report, error)
 // Reader belongs to one viewer and registry lineage. Never copy a Reader.
 // Its continuity checks supplement independent durable replay protection.
 type Reader struct {
-	current func() (Authorization, error)
-	now     func() time.Time
-	fetch   Fetch
-	timeout time.Duration
-	busy    atomic.Bool
-	mu      sync.Mutex
-	running map[v5.NodeIdentity]bool
+	current   func() (Authorization, error)
+	now       func() time.Time
+	fetch     Fetch
+	timeout   time.Duration
+	busy      atomic.Bool
+	mu        sync.Mutex
+	running   map[v5.NodeIdentity]bool
+	resolving map[v5.NodeIdentity]bool
 
 	lastTime   time.Time
 	trust      Trust
@@ -56,8 +57,9 @@ func New(current func() (Authorization, error), now func() time.Time, fetch Fetc
 	}
 	return &Reader{
 		current: current, now: now, fetch: fetch, timeout: timeout,
-		running: make(map[v5.NodeIdentity]bool),
-		seen:    make(map[v5.NodeIdentity]Peer),
+		running:   make(map[v5.NodeIdentity]bool),
+		resolving: make(map[v5.NodeIdentity]bool),
+		seen:      make(map[v5.NodeIdentity]Peer),
 	}, nil
 }
 

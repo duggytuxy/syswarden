@@ -272,6 +272,59 @@ func TestCustodiedHeadRechecksIndependentState(t *testing.T) {
 	}
 }
 
+func TestCustodiedReadsRecheckContinuityAfterLeaseRelease(t *testing.T) {
+	f := adjacentPublications(t)
+	f.commit(t)
+	before := adversarialSnapshot(t, []string{f.anchorPath, f.path})
+	initial := f.backend.state.Initial
+	state, err := scanAnchors(readFile(t, filepath.Join(f.anchorPath, anchorName)), initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.hash[0] ^= 1
+	if err := f.source.recheckLedger(initial, state); !errors.Is(err, ErrChanged) {
+		t.Fatal("matching head concealed a disputed chain digest", err)
+	}
+	for _, read := range []string{"head", "single", "retained"} {
+		t.Run(read, func(t *testing.T) {
+			// A second reader takes the lock during lease closure. No file
+			// bytes, names or timestamps need to change for this conflict.
+			var lock *os.File
+			f.backend.hook = func(stage string) {
+				if stage != "close" {
+					return
+				}
+				f.backend.hook = nil
+				var err error
+				lock, err = openDirectory(f.source.AnchorDirectory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := lock.Close(); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			switch read {
+			case "head":
+				if err := f.source.CheckHead(f.last.Trust); !errors.Is(err, ErrLocked) {
+					t.Fatal("head survived ledger contention", err)
+				}
+			case "single":
+				window, digest, err := f.source.ReadBoundWindow(f.dir, f.last.Name, f.last.Trust)
+				if !errors.Is(err, ErrLocked) || digest != "" || !reflect.DeepEqual(window, PublishedWindow{}) {
+					t.Fatal("disputed publication released a window or receipt", err)
+				}
+			case "retained":
+				f.refuse(t, ErrLocked)
+			}
+		})
+		f.verify(t)
+	}
+	requireAdversarialSnapshot(t, before, []string{f.anchorPath, f.path})
+}
+
 func TestCustodiedReadKeepsFileIdentityAcrossLease(t *testing.T) {
 	for _, boundary := range []string{"acquire", "close"} {
 		for _, change := range []string{"head", "ledger", "segment", "checkpoint"} {
