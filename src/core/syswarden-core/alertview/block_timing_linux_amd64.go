@@ -10,6 +10,7 @@ import (
 // describes a reported expiry only. It cannot renew evidence or access.
 type BlockTiming struct {
 	ObservationAge, EvidenceLeft, ReviewLeft, ControlLeft string `json:"-"`
+	OutcomeToObservation                                  string `json:"-"`
 	ObservationToCollection, CollectionToAssessment       string `json:"-"`
 	AttemptDeadline, AttemptAdvice                        string `json:"-"`
 }
@@ -27,6 +28,13 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 	observed, err := time.Parse(time.RFC3339Nano, review.ObservedAt)
 	if err != nil || observed.Unix() < 0 || observed.UTC().Format(time.RFC3339Nano) != review.ObservedAt ||
 		review.EvidenceUntil.Sub(observed) > v5.MaxSnapshotLifetime {
+		return BlockTiming{}, ErrInvalidView
+	}
+	// This interval ends at the verifier's measurement. Later collection
+	// cannot compensate for a sample that predates the reported outcome.
+	recorded, err := time.Parse(time.RFC3339Nano, review.RecordedAt)
+	if err != nil || recorded.Unix() < 0 || recorded.UTC().Format(time.RFC3339Nano) != review.RecordedAt ||
+		recorded.After(observed) || review.Outcome == "expired" && (review.AttemptDeadline.IsZero() || recorded.Before(review.AttemptDeadline)) {
 		return BlockTiming{}, ErrInvalidView
 	}
 	collected, err := time.Parse(time.RFC3339Nano, review.CollectedAt)
@@ -85,6 +93,7 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 	}
 	return BlockTiming{
 		ObservationAge:          interval(at.Sub(observed)),
+		OutcomeToObservation:    interval(observed.Sub(recorded)),
 		ObservationToCollection: interval(collected.Sub(observed)),
 		CollectionToAssessment:  interval(at.Sub(collected)),
 		EvidenceLeft:            interval(review.EvidenceUntil.Sub(at)),

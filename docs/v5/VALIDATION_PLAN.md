@@ -665,3 +665,19 @@ reviews. Keep the two original streams distinct. A successful comparison
 leaves native results, execution verification and release acceptance
 unchanged. Check service integration, reboot and each removal path on
 the actual approved packages under the selected IVV scope.
+
+## Review loaded WAAP observations
+
+For #222 and #236 compare the [paired WAAP event streams](PERFORMANCE_BUDGETS.md#compare-waap-admissions-with-emitted-events)
+before relying on throughput, loaded CPU or disk I/O. Preserve both the
+producer and independent admission capture for each sample. Review the
+original counters, units and resolution alongside the computed ratios.
+For example, 275,000,001 CPU nanoseconds over five seconds yields just
+over 5.5 percent. With a 5 percent baseline, rounding can hide a regression
+above 10 percent. Evaluate all three campaigns and the pooled median.
+
+Check the pinned source, package identity, guest, campaign order and probe
+custody separately. A total-only capture lacks the event correspondence
+required here. Record that limitation and repeat the affected observation
+under the approved plan. Never synthesize event identifiers retrospectively
+or use the preview to establish release acceptance.

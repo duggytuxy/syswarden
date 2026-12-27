@@ -369,7 +369,15 @@ tr:hover { background: var(--tint) }
 <div><dt>Detection layer</dt><dd>{{words .Layer}}</dd></div>
 <div><dt>Policy reason</dt><dd>{{.Reason}}</dd></div>
 <div><dt>Reported at</dt><dd><time>{{.RecordedAt}}</time></dd></div>
+{{with $.BlockTiming}}<div><dt>Outcome to observation</dt><dd>{{.OutcomeToObservation}}</dd></div>{{end}}
 </dl>
+{{if $.BlockTiming}}
+<p class="hint">The interval ends at the verifier observation. The time when enforcement changed is unknown.</p>
+{{if and (eq .Current "effective") (eq .Outcome "failed" "rolled_back" "expired")}}
+<p class="hint">The verifier found an active control. Check its owner and any later actions before retrying or attempting cleanup.</p>
+{{else if and (eq .Current "absent") (eq .Outcome "applied" "verified")}}
+<p class="hint">The verifier found no control for this owner. Check for expiry, removal or a later action before relying on the earlier outcome.</p>
+{{end}}{{end}}
 </section>
 <section class="block-state records" aria-labelledby="verification-title">
 <h2 id="verification-title">Control verification</h2>

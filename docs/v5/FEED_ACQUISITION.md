@@ -119,10 +119,33 @@ nonempty object up to 8 MiB. Validity lasts at most 24 hours.
 | Result | Local decision |
 | --- | --- |
 | New verified 200 | Accept changed bytes only with a later observation. |
-| Same digest on 200 | Replace validators, retain the original observation and expiry, and report expired data separately. |
+| Same digest on 200 | Update eligible validators, retain the original observation and expiry, and report expired data separately. |
 | Conditional 304 | Recheck the cached bytes and expiry. Require an empty response body and agreement with any returned validators. |
 | Invalid 304 or rejected condition (412) | Keep previous bytes and proof. Drop the rejected conditions and wait before a full attempt. |
 | Other failure | Keep previous bytes and proof. Enter backoff or suspension. |
+
+A verified 200 with a different digest and the same strong ETag as the
+previous observation suspends the shared origin and credential scope.
+The checkpoint retains the prior cache and has no automatic retry time,
+including after publisher handoff. This comparison still applies if the
+old bytes are missing or expired. Reconcile the source and validator
+independently before resuming. A weak ETag does not assert identical
+bytes. Digest, provenance and freshness checks still apply.
+
+After an invalid 304 or a 412, keep a rejected strong ETag only as a
+local comparison digest (`RejectedETagSHA256`). It binds the approved
+origin, credential scope, source, representation and prior body digest.
+It cannot supply a request header. While this pin is present, both
+request validators must be empty. A missing proof, malformed pin or
+conflicting validator blocks planning. Existing caches without this
+optional field remain readable.
+
+For example, after a 412 the next fetch waits for backoff and requests
+the full object. A verified replacement reusing the rejected strong tag
+for different bytes still suspends the scope. With unchanged bytes, an
+absent, weak or repeated tag keeps the comparison and leaves requests
+unconditional. A distinct strong tag or accepted change of content
+replaces the comparison with the new response's validators.
 
 Only changed content can proceed to a separate
 [distribution review](FLEET_FEED_REVIEW.md). None of these decisions
@@ -173,6 +196,8 @@ publisher must hold the lease through completion.
    `ReservedCacheSHA256` with the same cache in one revision change.
    The digest covers the proof digest, observation and expiry times, both
    validators and the actual bytes, even if they are damaged or missing.
+   Reservations with a comparison pin use a v2 digest that also binds
+   the pin. Without a pin, the original v1 digest remains unchanged.
    The pending source binds the scope and representation. Read back the
    reservation and cache before transport. Reevaluate the validators if
    the clock advanced during the write.
@@ -223,13 +248,14 @@ identifies that terminal response. The whole origin still waits until
 3. Use `RecoverInterruptedAcquisition` for one compare-and-swap. It checks
    the old gate at reservation time and compares the stored cache with
    the independently authenticated reservation. A missing digest or a
-   change to the proof, bytes or either validator blocks recovery. Even a
+   change to the proof, bytes, comparison pin or either validator blocks recovery. Even a
    valid older backup can fail this check. Reconcile the original state
    independently and keep the origin blocked if it cannot be established.
    Never manufacture a missing digest from the current cache.
 4. On a match, recovery records a failure at completion. It preserves the
    previous proof and bytes even for a 200. A 304 or 412 drops the
-   unconfirmed validators. Long or ambiguous delays still suspend automatic
+   request conditions and keeps the local strong tag comparison.
+   Long or ambiguous delays still suspend automatic
    attempts. An initially missing or damaged object remains ineligible
    for conditional reuse. The new checkpoint clears all reservation fields.
 5. Read back the owner, epoch, cache and cooldown before scheduling. If

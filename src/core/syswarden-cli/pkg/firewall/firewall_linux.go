@@ -2109,6 +2109,18 @@ func (plan *linuxWrapperReconciliationPlan) removeLinuxWrapperRule(rule linuxWra
 		if err := plan.beforeFirewalldChange(rule, path, permanent, false); err != nil {
 			return removed, err
 		}
+		if rule.backend == "firewalld" {
+			// A withdrawal during the zone or receipt checks breaks
+			// continuity. Do not remove a later replacement or retire
+			// ownership based on conflicting observations.
+			present, err = linuxWrapperRulePresent(rule, path, true, permanent)
+			if err != nil || !present {
+				return removed, errors.Join(err, errors.New("firewalld permission changed before removal, preserve the ownership receipt"))
+			}
+			if err := plan.verifyFirewalldWriteInputs(rule, path, permanent, false); err != nil {
+				return removed, err
+			}
+		}
 		output, err := runLinuxFirewallCommand(path, arguments...)
 		if rule.backend == "firewalld" && (err != nil || strings.TrimSpace(string(output)) != "success") {
 			return removed, errors.Join(err, errors.New("cannot remove wrapper rule with an ambiguous firewalld reply, preserve the current ownership receipt"))

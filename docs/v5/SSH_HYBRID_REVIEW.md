@@ -104,7 +104,16 @@ PAM), host-based and GSSAPI with MIC methods. Unknown methods, empty factors
 and repeated settings invalidate the comparison when a client signature is
 reported. If signature evidence is absent the result remains unavailable.
 
-For #454, a signed ProxyJump route must also agree with explicit forwarding
+For #454, compare the enrolled login on each signed hop with explicit
+`DenyUsers` and `AllowUsers` entries. A matching denial takes precedence.
+An allow list must include the account. The reviewer accepts literal
+case-sensitive names and the whole-name wildcard `*` across repeated rows.
+Partial patterns, host restrictions and ambiguous lists withhold the
+comparison. Keep existing restrictions and verify these routes separately.
+Group membership, account status and per-key authorization still need
+independent evidence.
+
+A signed ProxyJump route must also agree with explicit forwarding
 settings on its bastion. Check `DisableForwarding` and `AllowTcpForwarding`
 for local TCP forwarding. The reviewer accepts `PermitOpen any` or a
 single list of canonical numeric destinations and ports, including whole

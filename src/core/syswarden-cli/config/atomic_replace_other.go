@@ -39,6 +39,10 @@ func replaceSecureConfigFile(string, string, []byte, *secureFileIdentity, func()
 	return fmt.Errorf("atomic configuration replacement requires Linux renameat2 support")
 }
 
+func replaceValidatedUserModule(string, string, []byte, *secureFileIdentity, func() error, func() error, func() error) error {
+	return fmt.Errorf("validated user module publication requires Linux renameat2 support")
+}
+
 func replaceReportingFile(string, tomlEditTarget, []byte, *secureFileIdentity, func() error, func() error) error {
 	return fmt.Errorf("reporting migration requires Linux renameat2 support")
 }

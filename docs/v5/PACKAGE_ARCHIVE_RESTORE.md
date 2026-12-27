@@ -428,6 +428,25 @@ Check the cache again after resolving the mismatch. A matching export
 cannot establish live routing, expiration or concurrent reader behavior.
 `live_cache_verified` remains false.
 
+### Compare both sides of a discovery change
+
+For a new version, keep the post-promotion `--cache-copy` and add
+`--before-promotion "${BEFORE_PROMOTION:?}"`. Use a third separate
+private directory with the same layout. Capture it after uploading
+every immutable object and before switching discovery. Its
+`latest/channel.json` must match `--previous-sha256`, while the
+post-promotion copy must match `--channel-sha256`. Both snapshots
+must already contain the complete new release and all earlier versions.
+
+Check `prepromotion_sequence` against the previous checkpoint and
+`prepromotion_releases_compared` against `cache_releases_compared`.
+The example expects sequence 2 before sequence 3 and two releases
+in each copy. A renewal, an interval between the previous expiry
+and the new issue time, or any missing object stops this comparison.
+Keep the failed captures and investigate before proceeding.
+`atomic_promotion_verified` remains false. Independently confirm
+capture times, live availability and what concurrent readers received.
+
 ## Compare configuration and data after returning to the baseline
 
 Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)
@@ -463,6 +482,44 @@ restored pins are accepted. Require all six comparisons in
 `patch_state_exports_compared`. Keep differences for investigation
 and stop on failure. This comparison cannot verify backup completeness,
 data compatibility or live recovery. It grants no rollback authority.
+
+### Check an interrupted patch rehearsal
+
+For an interruption followed by recovery to the patch and a return to
+the baseline, keep all the preceding `--patch-state` inputs. Add
+`--patch-interruption "${HISTORY_DIRECTORY:?}" "${HISTORY_SHA256:?}"`.
+Use an absolute, separate private directory with the same permissions
+as the state export. Obtain the pin for `history.json` independently.
+Keep original backups, logs, failed attempts and review records private.
+
+Include `backup.config` and `backup.data` from the preflight backup.
+They must match the two baseline state exports exactly. Also include
+five distinct original log files, each nonempty and at most 1 MiB.
+Name each file after its stage with the suffix `.log`.
+
+Use a UTF-8 JSON object of at most 4096 bytes with exactly four fields.
+Set `schema` to `syswarden-patch-interruption/v1`, `state_sha256` to
+the approved `state.json` digest and `channel_sha256` to the current
+discovery digest. Set `observations` to an array of five objects in
+the order below. Use exactly `stage`, `state`, `log_sha256` and
+`observed_unix_ms` in each. Supply the original log digest and
+integer Unix milliseconds, strictly increasing from the channel issue
+time through the start of review.
+
+| Stage | Required `state` value |
+| --- | --- |
+| `baseline` | `baseline` object from `state.json` |
+| `backup` | Same baseline object |
+| `interrupted` | JSON `null` because the state is unknown |
+| `patch` | `patch` object after recovery |
+| `restored` | Original baseline object |
+
+Check all five stages in `patch_observations` and require
+`backup_exports_compared` equal to 2. On error preserve the attempt,
+verify the records under independent custody and repeat the complete
+review. The reader compares exact log bytes without interpreting them.
+`interrupted_recovery_verified` remains false. Verify the actual
+failure, recovery, supported pair and continued protection separately.
 
 ## Remaining acceptance
 

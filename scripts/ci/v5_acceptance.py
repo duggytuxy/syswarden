@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -254,6 +255,17 @@ def _assess(pairs, quanta=None, *, adverse=False):
     return review
 
 
+def _sensitive_metrics(pairs, quanta):
+    favorable = _assess(pairs, quanta)
+    adverse = _assess(pairs, quanta, adverse=True)
+    uncertain = {}
+    for name in LIMITS:
+        changed = sorted(set(adverse.get(name, [])) - set(favorable.get(name, [])))
+        if changed:
+            uncertain[name] = changed
+    return uncertain
+
+
 def precision_preview(data):
     """Report every decision sensitive to one measurement increment per reading."""
     record = _read(data)
@@ -271,14 +283,9 @@ def precision_preview(data):
                         or (name not in {"binary_bytes", "package_bytes"} and value <= 0)
                         or (name == "rss_bytes" and value.denominator != 1)):
                     raise ValueError("unexpected measurement increment")
-    favorable = _assess(pairs, quanta)
-    adverse = _assess(pairs, quanta, adverse=True)
-    uncertain = {}
+    uncertain = _sensitive_metrics(pairs, quanta)
     metrics = {}
     for name in LIMITS:
-        changed = sorted(set(adverse.get(name, [])) - set(favorable.get(name, [])))
-        if changed:
-            uncertain[name] = changed
         sides = {}
         for side in ("baseline", "candidate"):
             values = [v for pair in pairs for v in pair[side][name]]
@@ -296,11 +303,96 @@ def precision_preview(data):
             "repeat_for_precision": uncertain, "metrics": metrics}
 
 
+def _event_ids(values):
+    if (not isinstance(values, list) or len(values) != 1000
+            or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{32}", v) for v in values)
+            or len(set(values)) != len(values)):
+        raise ValueError("expected 1000 distinct event identifiers")
+    return set(values)
+
+
+def _loaded_values(row):
+    elapsed, cpu, volume = (row[k] for k in ("elapsed_ns", "cpu_ns", "io_bytes"))
+    if (not all(type(v) is int and 0 <= v < 2 ** 63 for v in (elapsed, cpu, volume))
+            or not elapsed):
+        raise ValueError("invalid load measurement")
+    return {
+        THROUGHPUT: Fraction(1000 * 1_000_000_000, elapsed),
+        "loaded_cpu_percent": Fraction(100 * cpu, elapsed),
+        "disk_io_bytes_per_event": Fraction(volume, 1000),
+    }
+
+
+def waap_preview(stream, baseline, candidate, expected):
+    """Compare independently captured emissions and admissions without printing event data."""
+    if (not re.fullmatch(r"[0-9a-f]{64}", expected) or baseline == candidate
+            or not all(re.fullmatch(r"[0-9a-f]{40}", s) and s != "0" * 40 for s in (baseline, candidate))):
+        raise ValueError("expected distinct source commits and a stream digest")
+    digest = hashlib.sha256()
+
+    def line():
+        raw = stream.readline(65537)
+        if len(raw) > 65536 or not raw.endswith(b"\n"):
+            raise ValueError("missing, incomplete or oversized record")
+        digest.update(raw)
+        return raw
+
+    measurements = line()
+    review = precision_preview(measurements)
+    inputs = _read(measurements)
+    pairs = inputs["campaigns"]
+    seen = set()
+    for campaign, pair in enumerate(pairs, 1):
+        order = (("baseline", baseline), ("candidate", candidate))
+        if campaign % 2 == 0:
+            order = order[::-1]
+        for side, source in order:
+            for index in range(samples_per_pair(THROUGHPUT)):
+                label = f"{campaign}:{side}:{index + 1}"
+                emitted = None
+                for field in ("emitted", "admitted"):
+                    row = json.loads(line().decode("utf-8"), object_pairs_hook=unique_object)
+                    fields = {"source", "sample", field}
+                    if field == "admitted":
+                        fields.update(("elapsed_ns", "cpu_ns", "io_bytes"))
+                    if (not isinstance(row, dict) or row.keys() != fields
+                            or row["sample"] != label or row["source"] != source):
+                        raise ValueError("unexpected event stream or sample order")
+                    identifiers = _event_ids(row[field])
+                    if field == "emitted":
+                        if not seen.isdisjoint(identifiers):
+                            raise ValueError("event identifier reused across samples")
+                        seen.update(identifiers)
+                        emitted = identifiers
+                        continue
+                    if identifiers != emitted:
+                        raise ValueError("emissions and admissions differ")
+                    for metric, exact in _loaded_values(row).items():
+                        if pair[side][metric][index] != round(exact, 6):
+                            raise ValueError("load measurement disagrees with counters")
+                        # A rounded value right at a threshold cannot hide a breach.
+                        pair[side][metric][index] = exact
+    if stream.read(1) or digest.hexdigest() != expected:
+        raise ValueError("unexpected trailing data or stream digest")
+    review["counter_review"] = _assess(pairs)
+    # A sub-quantum difference can also move either endpoint across
+    # a boundary. Retain every flag found in the original observations.
+    for name, changes in _sensitive_metrics(pairs, inputs["quanta"]).items():
+        existing = review["repeat_for_precision"].get(name, [])
+        review["repeat_for_precision"][name] = sorted(set(existing).union(changes))
+    review["waap"] = {"events_compared": len(seen), "stream_sha256": expected,
+                      "baseline": baseline, "candidate": candidate}
+    review["release_acceptance"] = False
+    return review
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--samples", action="store_true", help="read three numeric pairs from stdin")
     mode.add_argument("--precision", action="store_true", help="check paired samples and instrument resolution")
+    mode.add_argument("--waap-events", nargs=3, metavar=("BASELINE", "CANDIDATE", "SHA256"),
+                      help="compare private WAAP batches and counters against the paired samples")
     mode.add_argument("--matrix", action="store_true", help="list proposed native cells as JSON")
     mode.add_argument("--source-commit", metavar="SHA",
                       help="check the standard package Git tree only, without accepting release evidence")
@@ -326,6 +418,10 @@ def main():
         if args.matrix:
             print(json.dumps({"proposed_cells": cells}, indent=2))
             return 0
+        if args.waap_events:
+            assessment = waap_preview(sys.stdin.buffer, *args.waap_events)
+            print(json.dumps(assessment, sort_keys=True))
+            return int(any(assessment[k] for k in ("requires_review", "counter_review", "repeat_for_precision")))
         if args.precision:
             assessment = precision_preview(sys.stdin.buffer.read(65537))
             print(json.dumps(assessment, sort_keys=True))

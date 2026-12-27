@@ -258,8 +258,6 @@ func (journal *moduleEditJournal) finish() error {
 func publishReviewedModule(state *moduleProposalState, preCommit, guard, postCommit func() error) (result error) {
 	journal := newModuleEditJournal(state)
 	defer func() { result = errors.Join(result, journal.close()) }()
-	ops := defaultConfigReplacementOps()
-	ops.hooks = journal.hooks()
-	return replaceSecureConfigFileUsing(state.target.directory(state.root), state.target.name, state.content,
-		state.snapshot.identity(state.target), preCommit, guard, postCommit, ops)
+	return replaceGuardedModuleFile(state.root, state.target, state.content,
+		state.snapshot.identity(state.target), preCommit, guard, postCommit, journal.hooks())
 }

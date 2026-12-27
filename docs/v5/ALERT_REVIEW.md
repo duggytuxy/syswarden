@@ -241,3 +241,12 @@ service. **Unknown** means either service is unavailable. Kernel receipts
 remain separate. Selecting a later receipt within the interval leaves
 the comparison anchored to the report. Filtering can change both the
 visible interval and its counts.
+
+In ban review, press `)` for the next receipt counted under **Same**
+or `(` for the previous one. **Match** gives its position among the
+later receipts for that service and IP. From a receipt for a different
+service these keys still use the service on the ban report.
+The jumps stop at the ends of the interval. Use `<` to return from a
+match to the ban report, or press `r` to inspect the surrounding history
+with the match selected. A missing service never supplies a match.
+The keys leave the filters and pending receipts unchanged.

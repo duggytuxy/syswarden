@@ -71,6 +71,14 @@ Read-only inspection remains available for diagnosis. Resolve the stage
 separately and reload the active files. A new process cannot recover an
 earlier process's in-memory snapshot.
 
+An unresolved stage also blocks opening an ordinary TOML edit, preparing
+a proposal and publishing a reviewed edit or a validated user override.
+The writer checks both directories before staging and around the exchange.
+It excludes only its own verified temporary file. A late refusal can leave
+an edit intent that needs separate recovery. Preserve the active file,
+private stages and any intent. Reconcile their origins before retrying,
+then prepare a new proposal. A refused publication consumes its approval.
+
 Resolve any remaining protected inputs before reviewing activation.
 Keep rollback originals and operator archives outside active configuration.
 

@@ -257,7 +257,10 @@ func TestLocalMaxMindSwitchRequiresSameReviewedInputs(t *testing.T) {
 			}
 			for _, cause := range []string{"valid", "embedded allow", "embedded block", "missing pin", "new policy", "partial scope", "expired", "rollback", "replaced file"} {
 				t.Run(cause, func(t *testing.T) {
-					plan := MaxMindSwitchPlan{Allow: allow, Block: block, TargetPolicy: access.PolicySHA256, RequiredSHA256: access.RequiredSHA256}
+					plan := MaxMindSwitchPlan{
+						Allow: allow, Block: block, TargetPolicy: access.PolicySHA256, RequiredSHA256: access.RequiredSHA256,
+						TargetReviewedAt: review.ReviewedAt, TargetDeleteBy: limit.DeleteBy,
+					}
 					target, scope := review, required
 					switch cause {
 					case "embedded allow":
@@ -581,6 +584,67 @@ func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
 				t.Fatal(err)
 			}
 			reject(plan, required, clock)
+		})
+	}
+}
+
+func TestMaxMindLocalSwitchPinsReviewAndRetention(t *testing.T) {
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			g, policy := syntheticMaxMind(t, edition)
+			review := syntheticMaxMindReview(t, g, policy)
+			at := review.ReviewedAt
+			limit := MaxMindRetentionLimit{review.Policy.GenerationSHA256, at + 10}
+			required := []netip.Prefix{g.Networks[0].Network, g.Networks[4].Network}
+			access, err := CheckMaxMindProtectedAccess(review, limit, required, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := MaxMindSwitchPlan{
+				TargetPolicy: access.PolicySHA256, RequiredSHA256: access.RequiredSHA256,
+				TargetReviewedAt: at, TargetDeleteBy: limit.DeleteBy,
+			}
+			repeated := review
+			repeated.ReviewedAt++
+			repeated.Preview, err = PreviewMaxMindCountryPolicy(g, review.Policy, repeated.ReviewedAt)
+			if err != nil || repeated.Preview.PolicySHA256 != plan.TargetPolicy {
+				t.Fatal("expected the same policy at a different review time", err)
+			}
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			dir, err := root.Open(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			for _, cause := range []string{"repeated review", "later deletion", "earlier deletion", "missing time", "missing deadline"} {
+				t.Run(cause, func(t *testing.T) {
+					candidate, target, retained := plan, review, limit
+					switch cause {
+					case "repeated review":
+						target = repeated
+					case "later deletion":
+						retained.DeleteBy++
+					case "earlier deletion":
+						retained.DeleteBy--
+					case "missing time":
+						candidate.TargetReviewedAt = 0
+					case "missing deadline":
+						candidate.TargetDeleteBy = 0
+					}
+					clock := func() int64 {
+						t.Fatal("unapproved time reached the projection check")
+						return at + 2
+					}
+					local, change, err := candidate.CheckLocal(dir, target, retained, required, clock)
+					if err == nil || local != (MaxMindLocalAccess{}) || change != (MaxMindSwitch{}) {
+						t.Fatal("changed review or retention returned partial results")
+					}
+				})
+			}
 		})
 	}
 }

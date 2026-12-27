@@ -300,6 +300,51 @@ def _compiler_archives(stack, selection, trial):
             for name, pin in approved.items()]
 
 
+def _size_budget(stack, selection, downloads, source, static_apk):
+    """Check a separately pinned budget before inspecting either build export."""
+    if __package__:
+        from . import v5_migration_records as private, v5_migration_build as build
+    else:
+        import v5_migration_records as private
+        import v5_migration_build as build
+    root, pin = selection
+    if not Path(root).is_absolute():
+        raise ValueError("absolute size budget path required")
+    directory, _ = stack.enter_context(private.files._private_root(Path(root)))
+    records = private.Records(directory)
+    raw = records.read("budget.json", 4096, private.delivery._require_pin(pin))
+    records.recheck()
+    stack.callback(records.recheck)
+    plan = private.delivery.gate.decode_json(raw, "compiler size budget")
+    expected = dict(schema="syswarden.compiler-size-budget.v1",
+                    baseline=source["trial"]["base"], trial=source["trial"]["candidate"],
+                    restored=source["restored"]["candidate"], compiler_sha256=[item["sha256"] for item in downloads],
+                    executable_format="static-apk" if static_apk else "pie")
+    approval = plan.pop("approved_unix_ms", None)
+    limits = plan.pop("max_growth_bytes", None)
+    if plan != expected or type(approval) is not int or approval <= 0:
+        raise ValueError("unexpected compiler size budget scope")
+    private.delivery.gate.exact_keys(limits, {"trial", "restored"}, "budget stages")
+    for stage in limits.values():
+        private.delivery.gate.exact_keys(stage, set(build.BINARIES), "executable limits")
+        if any(type(value) is not int or not 0 <= value < private.files.MAX_BINARY_BYTES for value in stage.values()):
+            raise ValueError("invalid executable growth limit")
+    return approval, limits
+
+
+def _size_growth(report, limits):
+    sizes = {stage["role"]: stage["binaries"] for stage in report["stages"]}
+    growth = {}
+    for role, binaries in limits.items():
+        growth[role] = {}
+        for name, limit in binaries.items():
+            difference = sizes[role][name]["size"] - sizes["baseline"][name]["size"]
+            if difference > limit:
+                raise ValueError("executable exceeds the approved growth limit")
+            growth[role][name] = difference
+    return growth
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     for option in ("repository", "base", "candidate", "go-version"):
@@ -312,6 +357,8 @@ def main(argv=None):
     parser.add_argument("--compiler-archives", nargs=3, action="append", default=[],
                         metavar=("DIRECTORY", "BASELINE_SHA256", "TRIAL_SHA256"),
                         help="compare both compiler archives while reviewing a paired trial and return")
+    parser.add_argument("--size-budget", nargs=2, action="append", default=[], metavar=("DIRECTORY", "SHA256"),
+                        help="also check trial and restored binary sizes against predeclared growth limits")
     inputs = {k: v for k, v in vars(parser.parse_args(argv)).items() if v}
     try:
         if any(len(values) != 1 for values in inputs.values()):
@@ -324,6 +371,9 @@ def main(argv=None):
         second_digest = args.pop("rebuilds_sha256", None)
         static_apk = args.pop("static_apk", False)
         archives = args.pop("compiler_archives", None)
+        budget = args.pop("size_budget", None)
+        if budget is not None and archives is None:
+            raise ValueError("a size budget requires both pinned compiler archives")
         if ((builds is None) != (digest is None) or builds == ""
                 or (rebuilds is None) != (second_digest is None) or rebuilds == ""
                 or rebuilds is not None and builds is None or static_apk and rebuilds is None):
@@ -345,15 +395,21 @@ def main(argv=None):
             else:
                 import v5_build_review
             with ExitStack() as stack:
+                approved = None
                 if archives is not None:
                     downloads = _compiler_archives(stack, archives, result)
+                    if budget is not None:
+                        approved, limits = _size_budget(stack, budget, downloads, result, static_apk)
                 result = v5_build_review.compare(
                     args["repository"], result, Path(builds), digest,
-                    static_apk=static_apk,
+                    static_apk=static_apk, build_after_ms=approved,
                     rebuilds=Path(rebuilds) if rebuilds is not None else None, rebuilds_sha256=second_digest,
                 )
                 if archives is not None:
                     result.update(compiler_archives=downloads, compiler_provenance_verified=False)
+                if budget is not None:
+                    result.update(size_growth_bytes=_size_growth(result, limits), size_budget_sha256=budget[1],
+                                  runtime_performance_verified=False)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Source review refused. Preserve the previous inventory.", file=sys.stderr)
         return 1

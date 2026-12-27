@@ -311,7 +311,7 @@ func runAlertReviewLiveStatus(t *testing.T, width int) {
 		app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
 		app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, '?', tcell.ModNone))
 		help := waitForFrame("Filter feed")
-		for _, label := range []string{"Clear filter", "Same IP and context", "Ctrl+C Exit"} {
+		for _, label := range []string{"Clear filters", "Same IP and context", "( ) Same service", "Ctrl+C Exit"} {
 			if !strings.Contains(help, label) {
 				t.Fatalf("keyboard help missing %q", label)
 			}

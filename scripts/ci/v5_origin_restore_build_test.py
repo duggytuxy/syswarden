@@ -456,7 +456,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
 
         return patch.object(reader, "_stamp", side_effect=observed)
 
-    def test_patch_return_compares_private_configuration_and_data_for_the_exact_pair(self):
+    def patch_state_fixture(self):
         options = self.captures_fixture()
         directory = self.origin.parent / "state"
         directory.mkdir(mode=0o700)
@@ -475,6 +475,12 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         args = self.documented_args(options["retained_builds"][0], options["recovery_copy"],
                                     options["patch_captures"]) + option
         private = (str(directory), pin, plan["baseline"]["data"], plan["patch"]["config"])
+        return directory, plan, args, private
+
+    def test_patch_return_compares_private_configuration_and_data_for_the_exact_pair(self):
+        directory, plan, args, private = self.patch_state_fixture()
+        manifest = directory / "state.json"
+        option = args[-3:]
         report = self.run_documented(args, private, 0)
         self.assertEqual(report["patch_state_exports_compared"], 6)
         for key in ("configuration_recovery_verified", "data_recovery_verified", "rollback_authorized"):
@@ -506,6 +512,109 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
 
         with patch.object(origin.delivery, "_check_updater", side_effect=intervene) as checked:
             self.run_documented(args, private, 1)
+            self.assertEqual(checked.call_count, 2)
+
+    def test_patch_interruption_requires_original_backup_and_ordered_distinct_observations(self):
+        state_dir, state, args, private = self.patch_state_fixture()
+        directory = self.origin.parent / "interruption"
+        directory.mkdir(mode=0o700)
+        for role in ("config", "data"):
+            shutil.copy2(state_dir / ("baseline." + role), directory / ("backup." + role))
+        observations = []
+        stages = ["baseline", "backup", "interrupted", "patch", "restored"]
+        for offset, stage in enumerate(stages):
+            path = directory / (stage + ".log")
+            pin = write(path, ("synthetic observation " + stage).encode())
+            path.chmod(0o600)
+            expected = None if stage == "interrupted" else state["patch" if stage == "patch" else "baseline"]
+            observations.append(dict(stage=stage, observed_unix_ms=self.first.issued_at * 1000 + offset,
+                                     state=expected, log_sha256=pin))
+        history = dict(schema="syswarden-patch-interruption/v1", state_sha256=args[-1],
+                       channel_sha256=self.state["channel_sha256"], observations=observations)
+        manifest = directory / "history.json"
+
+        def option(plan):
+            pin = write(manifest, encode(plan))
+            manifest.chmod(0o600)
+            return ["--patch-interruption", str(directory), pin]
+
+        extra = option(history)
+        private += (str(directory), extra[-1], observations[2]["log_sha256"])
+        result = self.run_documented(args + extra, private, 0)
+        self.assertEqual((result["patch_observations"], result["backup_exports_compared"]), (stages, 2))
+        self.assertFalse(result["interrupted_recovery_verified"] or result["rollback_authorized"])
+        self.run_documented(args + extra * 2, private, 2)
+        with patch.object(origin, "_candidate") as review:
+            self.run_documented(args[:-3] + extra, private, 1)
+            for update in (dict(state_sha256="b" * 64), dict(channel_sha256=self.state["previous_sha256"]),
+                           dict(observations=observations[:2] + observations[3:]),
+                           dict(observations=observations[::-1])):
+                self.run_documented(args + option(history | update), private, 1)
+            for invalid in (dict(state=state["patch"]), dict(observed_unix_ms=True),
+                            dict(observed_unix_ms=observations[1]["observed_unix_ms"]),
+                            dict(observed_unix_ms=253402300799999), dict(log_sha256=observations[1]["log_sha256"])):
+                with patch.dict(observations[2], invalid):
+                    self.run_documented(args + option(history), private, 1)
+            option(history)
+            for filename in ("backup.config", "backup.data", "interrupted.log"):
+                path = directory / filename
+                original = path.read_bytes()
+                path.chmod(0o600)
+                path.write_bytes(b"partial")
+                self.run_documented(args + extra, private, 1)
+                path.write_bytes(original)
+            with self.one_link_alias(origin.private.files, state_dir / "baseline.data", directory / "backup.data"):
+                self.run_documented(args + extra, private, 1)
+            review.assert_not_called()
+        interrupted = directory / "interrupted.log"
+
+        def intervene(assets, roots, release):
+            if release == self.release:
+                shutil.copy2(interrupted, interrupted.with_suffix(".new")).replace(interrupted)
+
+        with patch.object(origin.delivery, "_check_updater", side_effect=intervene) as checked:
+            self.run_documented(args + extra, private, 1)
+            self.assertEqual(checked.call_count, 2)
+
+    def test_cache_promotion_requires_full_upload_before_discovery_switches(self):
+        before = shutil.copytree(self.origin, self.origin.parent / "before")
+        after = shutil.copytree(self.origin, self.origin.parent / "after")
+        previous = origin.channel.decode((self.last / "channel.json").read_bytes())
+        old_pointer = before / "latest/channel.json"
+        shutil.copyfile(self.last / "channel.json", old_pointer)
+        copies = ["--cache-copy", str(after), "--before-promotion", str(before)]
+        private = (str(before), str(after))
+        # A previous record that expired before the switch leaves a gap.
+        self.run_documented(self.documented_args() + copies, private, 1)
+        self.state["previous_sha256"] = self.issue(replace(previous, expires_at=self.first.issued_at), self.last)
+        shutil.copyfile(self.last / "channel.json", old_pointer)
+        args = self.documented_args()
+        result = self.run_documented(args + copies, private, 0)
+        self.assertEqual((result["prepromotion_sequence"], result["sequence"]), (2, 3))
+        self.assertEqual((result["prepromotion_releases_compared"], result["cache_releases_compared"]), (2, 2))
+        self.assertFalse(result["atomic_promotion_verified"] or result["release_acceptance"])
+        self.run_documented(args + copies + copies[2:], private, 2)
+        with patch.object(origin, "_candidate") as review:
+            self.run_documented(args + copies[2:], private, 1)
+            for source in (self.earliest, self.latest):
+                shutil.copyfile(source / "channel.json", old_pointer)
+                self.run_documented(args + copies, private, 1)
+            shutil.copyfile(self.last / "channel.json", old_pointer)
+            for release in (self.previous, self.release):
+                path = before / release / origin.delivery.SIGNATURE
+                with self.one_link_alias(origin.files, after / release / path.name, path):
+                    self.run_documented(args + copies, private, 1)
+                path.unlink()
+                self.run_documented(args + copies, private, 1)
+                shutil.copy2(after / release / path.name, path)
+            review.assert_not_called()
+
+        def intervene(assets, roots, release):
+            if release == self.release:
+                shutil.copyfile(self.latest / "channel.json", old_pointer)
+
+        with patch.object(origin.delivery, "_check_updater", side_effect=intervene) as checked:
+            self.run_documented(args + copies, private, 1)
             self.assertEqual(checked.call_count, 2)
 
     def test_cache_copy_must_preserve_discovery_and_every_retained_object(self):

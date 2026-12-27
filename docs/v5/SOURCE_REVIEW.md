@@ -160,6 +160,42 @@ are derived references. The reader cannot establish where the files
 came from or which archive a build worker actually installed. Verify
 builder provenance and security advisories independently.
 
+### Apply predeclared executable size limits
+
+Before either build, have the reviewer approve the exact trial, return,
+compiler archives and per-program limits. Keep that approval outside the
+builds. Add this option to the paired trial command with
+`--compiler-archives`. Use a separate budget for `--static-apk`.
+
+```sh
+--size-budget "${BUDGET_DIRECTORY:?}" "${BUDGET_SHA256:?}"
+```
+
+Use an absolute private 0700 directory containing only `budget.json`,
+a reviewer-owned regular file with mode 0400 or 0600, no links and at
+most 4096 bytes. Obtain its SHA-256 independently. Use a UTF-8 JSON
+object with exactly the following fields and no duplicate keys.
+
+| Field | Required value |
+| --- | --- |
+| `schema` | `syswarden.compiler-size-budget.v1` |
+| `baseline`, `trial`, `restored` | Full commit IDs in the three-commit review |
+| `compiler_sha256` | Array of two approved archive digests in baseline and trial order |
+| `executable_format` | `pie` or `static-apk` for the reviewed pair |
+| `approved_unix_ms` | Integer Unix milliseconds at or after the latest commit time and before the earliest build completion |
+| `max_growth_bytes` | Objects named `trial` and `restored`, each mapping `syswarden-cli`, `syswarden-core` and `syswarden-tui` to integer limits from 0 to 134217727 |
+
+Check `size_budget_sha256` and all six differences in
+`size_growth_bytes`. Each difference subtracts the matching baseline
+binary size. Any difference above its own limit stops the comparison.
+Preserve failures and investigate before repeating with the approved
+budget. The absolute 128 MiB file limit still applies.
+
+Independently verify that approval preceded the actual start of work.
+Completion timestamps alone cannot establish that fact. These paired
+sizes leave `runtime_performance_verified` false. Measure package size,
+allocations, memory, CPU and throughput in separate campaigns.
+
 ## Compare source with the three executables
 
 Add `--builds` and `--builds-sha256` together to include the

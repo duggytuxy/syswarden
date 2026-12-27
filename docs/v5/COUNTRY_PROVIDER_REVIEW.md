@@ -156,11 +156,16 @@ the MMDB decoder, grant an exception or verify connectivity.
 ## Recheck a proposed local switch
 
 For #453, retain both embedded selections, the approved target policy
-digest and the required network digest independently. Supply these to
+digest and the required network digest independently. Also pin the
+original review time (`TargetReviewedAt`) and exclusive deletion deadline
+(`TargetDeleteBy`) in UTC Unix seconds. Supply these to
 [`MaxMindSwitchPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
 alongside the trusted directory, candidate review, retention limit,
 required networks and UTC clock. A new freshness limit changes the policy
 digest even if the country choices and local database stay the same.
+A repeated review or changed deletion deadline can leave that digest
+unchanged. Either change requires a new plan. Respect an earlier deletion
+deadline immediately, even while the new plan awaits review.
 
 The comparison rebuilds both embedded selections and checks protected
 access before reading the file. The reported coverage changes and local

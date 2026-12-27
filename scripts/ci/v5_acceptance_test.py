@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import subprocess
@@ -180,6 +181,105 @@ class PackagePathTests(unittest.TestCase):
                 for item in packages]
         wp.check_table((wp.DOCS / "NATIVE_PACKAGE_IDENTITIES.md").read_text(encoding="utf-8"),
                        "## Planned package paths", "| Identity | Format | Filename |", rows)
+
+
+class AdmissionTests(unittest.TestCase):
+    baseline, candidate = "a" * 40, "b" * 40
+
+    @classmethod
+    def setUpClass(cls):
+        pairs = campaigns()
+        quantum = {name: 0.001 for name in wp.LIMITS}
+        quantum.update(binary_bytes=0, package_bytes=0, rss_bytes=1)
+        quanta = [{"baseline": quantum, "candidate": quantum} for _ in pairs]
+        rows = [json.dumps({"campaigns": pairs, "quanta": quanta}).encode() + b"\n"]
+        for campaign in range(1, 4):
+            order = (("baseline", cls.baseline), ("candidate", cls.candidate))
+            for side, source in order if campaign % 2 else reversed(order):
+                for iteration in range(1, 11):
+                    tag = {"sample": f"{campaign}:{side}:{iteration}", "source": source}
+                    ids = [f"{len(rows) * 1000 + seq:032x}" for seq in range(1000)]
+                    rows.append(json.dumps(dict(tag, emitted=ids)).encode() + b"\n")
+                    rows.append(json.dumps(dict(tag, admitted=ids[::-1], elapsed_ns=5_000_000_000,
+                                                cpu_ns=250_000_000, io_bytes=5000)).encode() + b"\n")
+        cls.rows = rows
+
+    def review(self, rows, pin=None):
+        data = b"".join(rows)
+        return wp.waap_preview(io.BytesIO(data), self.baseline, self.candidate,
+                               pin or hashlib.sha256(data).hexdigest())
+
+    def test_exact_emissions_and_admissions_across_all_pairs(self):
+        result = self.review(self.rows)
+        self.assertEqual(result["waap"]["events_compared"], 60000)
+        self.assertEqual(result["counter_review"], {})
+        self.assertFalse(result["release_acceptance"])
+        self.assertNotIn(json.loads(self.rows[1])["emitted"][0], json.dumps(result))
+        for index, key in ((1, "emitted"), (2, "admitted")):
+            row = json.loads(self.rows[index])
+            row[key][0] = row[key][1]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "distinct event"):
+                self.review(self.rows[:index] + [json.dumps(row).encode() + b"\n"] + self.rows[index + 1:])
+        for index, key in ((2, "admitted"), (3, "emitted")):
+            row = json.loads(self.rows[index])
+            row[key][0] = "f" * 32 if index == 2 else json.loads(self.rows[1])[key][0]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "differ|reused"):
+                self.review(self.rows[:index] + [json.dumps(row).encode() + b"\n"] + self.rows[index + 1:])
+
+    def test_counter_agreement_and_unrounded_thresholds(self):
+        for name, value in (("elapsed_ns", 0), ("elapsed_ns", 5000000100),
+                            ("cpu_ns", True), ("cpu_ns", 1.5), ("cpu_ns", 1),
+                            ("io_bytes", 5001), ("io_bytes", -1), ("io_bytes", 2 ** 63)):
+            rows = self.rows.copy()
+            rows[2] = json.dumps(dict(json.loads(rows[2]), **{name: value})).encode() + b"\n"
+            with self.subTest(field=name, value=value), self.assertRaisesRegex(ValueError, "load measurement"):
+                self.review(rows)
+        rows = self.rows.copy()
+        summary = json.loads(rows[0])
+        for pair in summary["campaigns"]:
+            pair["candidate"]["loaded_cpu_percent"] = [5.5] * 10
+        rows[0] = json.dumps(summary).encode() + b"\n"
+        for index in range(2, len(rows), 2):
+            row = json.loads(rows[index])
+            if row["source"] == self.candidate:
+                rows[index] = json.dumps(dict(row, cpu_ns=275000001)).encode() + b"\n"
+        result = self.review(rows)
+        self.assertNotIn("loaded_cpu_percent", result["requires_review"])
+        self.assertEqual(result["counter_review"]["loaded_cpu_percent"], ["stable regression"])
+
+    def test_raw_resolution_can_cross_a_rounded_boundary(self):
+        rows = self.rows.copy()
+        summary = json.loads(rows[0])
+        for pair in summary["campaigns"]:
+            for side, value in (("baseline", 5.001), ("candidate", 5.499)):
+                pair[side]["loaded_cpu_percent"] = [value] * 10
+                pair[side]["idle_cpu_percent"] = [4] * 10
+                pair[side]["rss_bytes"] = [50000] * 10
+        rows[0] = json.dumps(summary).encode() + b"\n"
+        self.assertEqual(wp.precision_preview(rows[0])["repeat_for_precision"], {})
+        for index in range(2, len(rows), 2):
+            row = json.loads(rows[index])
+            row["cpu_ns"] = 250049980 if row["source"] == self.baseline else 274950020
+            rows[index] = json.dumps(row).encode() + b"\n"
+        result = self.review(rows)
+        self.assertEqual(result["counter_review"], {})
+        self.assertEqual(result["repeat_for_precision"], {"loaded_cpu_percent": ["stable regression"]})
+
+    def test_admission_order_scope_and_framing(self):
+        first = self.rows[1]
+        for record in (first.replace(b"1:baseline:1", b"2:baseline:1"),
+                       first.replace(self.baseline.encode(), self.candidate.encode()),
+                       first.replace(b'{"sample"', b'{"sample":"duplicate","sample"'),
+                       first.replace(b'"emitted"', b'"admitted"'), b" " * 65536 + b"\n", b"\xff\n"):
+            with self.assertRaises(ValueError):
+                self.review([self.rows[0], record] + self.rows[2:])
+        with self.assertRaises(ValueError):
+            self.review(self.rows, "f" * 64)
+        for rows in (self.rows[:-1], self.rows + [b"\n"], self.rows[:-1] + [self.rows[-1].rstrip()]):
+            with self.assertRaises(ValueError):
+                self.review(rows)
+        with self.assertRaises(ValueError):
+            wp.waap_preview(io.BytesIO(), self.baseline, self.baseline, "a" * 64)
 
 
 class PrecisionTests(unittest.TestCase):

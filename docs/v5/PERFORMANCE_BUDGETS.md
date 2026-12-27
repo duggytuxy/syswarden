@@ -187,3 +187,54 @@ native units. Exact rational strings avoid rounding. For each campaign
 `near_zero` counts observations at or below its increment. Exit 1 requires
 review or a repeat. Exit 2 indicates invalid input. Exit 0 means only that
 the supplied numbers cleared this preview.
+
+## Compare WAAP admissions with emitted events
+
+A workload that admits one event twice and drops another can still report
+1,000 admissions. Capture identifiers at the producer and at the admission
+boundary independently. Keep the two original streams private. Preserve
+failures, timing data and the process identity check for each load window.
+
+For the three paired campaigns prepare a private UTF-8 JSON Lines stream.
+End every line with LF and limit each line, including LF, to 64 KiB.
+
+1. Write the single-line `--precision` input first. Record the three load
+   metrics to six decimal places, rounding ties to even. Never round the
+   underlying counters.
+2. Run baseline first in campaigns 1 and 3, candidate first in campaign 2.
+   Within each side, write iterations 1 through 10 in order. Each iteration
+   contributes two lines, the producer record followed by the admission
+   record. This gives 121 lines including the measurement document.
+3. Both records have a `source` field containing the approved 40-character
+   lowercase Git commit ID and a `sample` field such as `1:baseline:1` or
+   `2:candidate:10`. The only other producer field is `emitted`. The
+   admission record adds `admitted`, `elapsed_ns`, `cpu_ns` and `io_bytes`.
+   Use positive monotonic elapsed nanoseconds and nonnegative process CPU
+   nanoseconds and combined read and write byte deltas, all integers below
+   2 to the power 63. Keep the same process throughout the window.
+4. The `emitted` and `admitted` fields are arrays of 1,000 identifiers,
+   each encoded as 32 lowercase hexadecimal characters. Give every emitted
+   event a fresh identifier across all six runs. Keep arrival order and
+   duplicates intact. The comparison allows reordered admissions within a
+   sample. Missing, extra, repeated or substituted events invalidate it.
+
+Have a reviewer bind the complete stream digest and the two product commits
+to the selected profile, exact packages, probes, machine and campaign
+records. Supply those approved values separately from the stream.
+
+```bash
+python3 -B scripts/ci/v5_acceptance.py --waap-events \
+  "${BASELINE_COMMIT:?}" "${CANDIDATE_COMMIT:?}" "${STREAM_SHA256:?}" \
+  < "${PRIVATE_CAMPAIGNS:?}"
+```
+
+The preview recalculates events per second, loaded CPU percent and I/O bytes
+per admission for each sample. It checks the original rounded observations
+and reruns the decision rule with exact counter ratios in `counter_review`.
+It also checks the measurement increments against the exact ratios.
+The repeat list retains flags from both the original and exact readings.
+A disagreement with a supplied reading is invalid input (exit 2). Any
+budget flag or precision uncertainty requires review (exit 1). The output
+omits individual identifiers. An exit of 0 establishes consistency only.
+A matching digest cannot authenticate the collector or detect fabrication.
+Use the [IVV plan](VALIDATION_PLAN.md) to review those limitations.

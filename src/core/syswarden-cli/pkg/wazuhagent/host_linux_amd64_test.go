@@ -41,7 +41,7 @@ func fakeHostProbe(t *testing.T, inventory string, tree bool) hostProbe {
 				st.Mode, st.Size = unix.S_IFREG|0755, 1
 			case "/var/lib/dpkg/status", "/usr/lib/sysimage/rpm/rpmdb.sqlite":
 				st.Mode, st.Size = unix.S_IFREG|0644, 1
-			case rpmDatabase + "-wal", rpmDatabase + "-journal":
+			case rpmDatabase + "-wal", rpmDatabase + "-journal", rpmDatabase + "-shm":
 				return unix.ENOENT
 			case "/var/ossec":
 				if !tree {
@@ -379,53 +379,68 @@ func TestAgentOutcomeKeepsFileMetadataPrivate(t *testing.T) {
 
 func TestWazuhRPMQueryRequiresStableJournals(t *testing.T) {
 	for _, suffix := range []string{"-journal", "-wal"} {
-		for _, change := range []string{"appeared", "removed", "edit", "replaced", "linked", "unreadable", "read only"} {
-			t.Run(suffix+"/"+change, func(t *testing.T) {
-				p := fakeHostProbe(t, rpmRow, false)
-				stat, run := p.lstat, p.run
-				queried := false
-				p.run = func(cmd *exec.Cmd) error {
-					queried = true
-					return run(cmd)
+		checkWazuhRPMSidecar(t, suffix)
+	}
+}
+
+func TestWazuhRPMQueryRequiresTrustedSharedMemory(t *testing.T) {
+	checkWazuhRPMSidecar(t, "-shm")
+}
+
+func checkWazuhRPMSidecar(t *testing.T, suffix string) {
+	t.Helper()
+	for _, change := range []string{"appeared", "removed", "edit", "replaced", "linked", "unreadable", "symbolic link", "owner", "permissions", "read only"} {
+		t.Run(suffix+"/"+change, func(t *testing.T) {
+			p := fakeHostProbe(t, rpmRow, false)
+			stat, run := p.lstat, p.run
+			queried := false
+			p.run = func(cmd *exec.Cmd) error {
+				queried = true
+				return run(cmd)
+			}
+			p.lstat = func(path string, st *unix.Stat_t) error {
+				if path != rpmDatabase+suffix {
+					return stat(path, st)
 				}
-				p.lstat = func(path string, st *unix.Stat_t) error {
-					if path != rpmDatabase+suffix {
-						return stat(path, st)
-					}
-					*st = unix.Stat_t{Mode: unix.S_IFREG | 0600, Nlink: 1}
-					if change == "linked" {
-						st.Nlink++
-					}
-					if change == "unreadable" {
-						return unix.EACCES
-					}
-					if !queried && change == "appeared" || queried && change == "removed" {
-						return unix.ENOENT
-					}
-					if queried {
-						switch change {
-						case "edit":
-							st.Size++
-						case "replaced":
-							st.Ino++
-						case "read only":
-							st.Atim.Nsec++
-						}
-					}
-					return nil
+				*st = unix.Stat_t{Mode: unix.S_IFREG | 0600, Nlink: 1}
+				if change == "linked" {
+					st.Nlink++
 				}
-				h, err := p.inspect(t.Context(), "ID=rhel\nVERSION_ID=10")
-				if change == "read only" {
-					if err != nil || !queried || h.Family != "rpm" {
-						t.Fatal("reading an empty journal prevented inspection")
+				if change == "unreadable" {
+					return unix.EACCES
+				}
+				if !queried && change == "appeared" || queried && change == "removed" {
+					return unix.ENOENT
+				}
+				if queried {
+					switch change {
+					case "symbolic link":
+						st.Mode = unix.S_IFLNK | 0777
+					case "owner":
+						st.Uid++
+					case "permissions":
+						st.Mode |= 0020
+					case "edit":
+						st.Size++
+					case "replaced":
+						st.Ino++
+					case "read only":
+						st.Atim.Nsec++
 					}
-					return
 				}
-				wantQuery := change != "linked" && change != "unreadable"
-				if queried != wantQuery || err == nil || h != (Host{}) || strings.Contains(err.Error(), rpmDatabase) {
-					t.Fatal("untrusted journal used or exposed during inspection")
+				return nil
+			}
+			h, err := p.inspect(t.Context(), "ID=rhel\nVERSION_ID=10")
+			if change == "read only" {
+				if err != nil || !queried || h.Family != "rpm" {
+					t.Fatal("reading an empty sidecar prevented inspection")
 				}
-			})
-		}
+				return
+			}
+			wantQuery := change != "linked" && change != "unreadable"
+			if queried != wantQuery || err == nil || h != (Host{}) || strings.Contains(err.Error(), rpmDatabase) {
+				t.Fatal("untrusted sidecar used or exposed during inspection")
+			}
+		})
 	}
 }

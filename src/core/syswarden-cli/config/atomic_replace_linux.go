@@ -61,12 +61,30 @@ func replaceSecureConfigFile(directory, name string, content []byte, expected *s
 	return replaceSecureConfigFileUsing(directory, name, content, expected, preCommit, prePublish, postCommit, defaultConfigReplacementOps())
 }
 
-// Report only the exact stage created for this exchange to both inventory
-// checks. The replacement primitive separately verifies the stage identity
-// and contents before publication and before cleanup or rollback.
+func replaceValidatedUserModule(directory, name string, content []byte, expected *secureFileIdentity, before, guard, after func() error) error {
+	target := userTOMLTarget()
+	root := filepath.Dir(directory)
+	if name != target.name || directory != target.directory(root) {
+		return errors.New("invalid user module publication target")
+	}
+	return replaceGuardedModuleFile(root, target, content, expected, before, guard, after, nil)
+}
+
 func replaceReportingFile(root string, target tomlEditTarget, content []byte, expected *secureFileIdentity, before, after func() error) error {
+	return replaceGuardedModuleFile(root, target, content, expected, before, nil, after, nil)
+}
+
+// An ordinary edit and a retirement exchange can both leave a private
+// original outside the TOML inventory. Exclude only the current stage,
+// whose identity the replacement primitive verifies independently.
+func replaceGuardedModuleFile(root string, target tomlEditTarget, content []byte, expected *secureFileIdentity,
+	before, guard, after func() error, hooks *configReplacementHooks) error {
+	if err := refuseRetainedReportingStages(root); err != nil {
+		return err
+	}
 	directory := target.directory(root)
 	ops := defaultConfigReplacementOps()
+	ops.hooks = hooks
 	var stage string
 	ops.markCreated = func(_ *os.Root, file *os.File) error {
 		stage = filepath.Join(directory, filepath.Base(file.Name()))
@@ -74,13 +92,15 @@ func replaceReportingFile(root string, target tomlEditTarget, content []byte, ex
 	}
 	check := func(validate func() error) func() error {
 		return func() error {
-			if err := validate(); err != nil {
-				return err
+			if validate != nil {
+				if err := validate(); err != nil {
+					return err
+				}
 			}
 			return refuseOtherReportingStages(root, stage)
 		}
 	}
-	return replaceSecureConfigFileUsing(directory, target.name, content, expected, check(before), nil, check(after), ops)
+	return replaceSecureConfigFileUsing(directory, target.name, content, expected, check(before), guard, check(after), ops)
 }
 
 // Default callers receive atomic replacement and in-process rollback. Reviewed

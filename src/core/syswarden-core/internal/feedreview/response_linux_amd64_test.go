@@ -384,3 +384,188 @@ func TestFeedAcquireBoundsCanonicalEntryChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedAcquireRejectsConflictingStrongETag(t *testing.T) {
+	for _, tc := range []struct {
+		name, previous, tag, body, outcome string
+	}{
+		{"changed bytes", `"old"`, `"old"`, "new", "suspended"},
+		{"lost bytes", `"old"`, `"old"`, "new", "suspended"},
+		{"expired", `"old"`, `"old"`, "new", "suspended"},
+		{"same bytes", `"old"`, `"old"`, "old", "unchanged"},
+		{"changed tag", `"old"`, `"new"`, "new", "changed"},
+		{"weak tag", `W/"old"`, `W/"old"`, "new", "changed"},
+		{"invalid proof", `"old"`, `"old"`, "new", "retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, lease := leaseFixture()
+			s := lease.Source
+			prior := l.caches[s].clone()
+			prior.ETag = tc.previous
+			if tc.name == "lost bytes" {
+				prior.Bytes = nil
+			}
+			if tc.name == "expired" {
+				prior.Proof.ExpiresAt = acquisitionNow
+			}
+			l.caches[s] = prior.clone()
+			calls := 0
+			fetch := func(_ context.Context, source FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
+				calls++
+				body := []byte(tc.body)
+				proof := VerifiedFeed{source, fingerprint(body), acquisitionNow, acquisitionNow + 900}
+				if tc.name == "invalid proof" {
+					proof.SHA256 = prior.Proof.SHA256
+				}
+				return FetchResponse{Source: source, Status: http.StatusOK, ETag: tc.tag, Bytes: body}, proof
+			}
+			got, err := AcquireOnce(t.Context(), l, lease, fixedClock, fetch)
+			if err != nil || got != tc.outcome || calls != 1 || !l.checkpoint.quiescent() {
+				t.Fatal("unexpected response decision", got, err)
+			}
+			if got != "suspended" {
+				return
+			}
+			gate := l.checkpoint.Gate
+			if !prior.same(l.caches[s]) || !gate.Suspended || gate.RetryAt != 0 || gate.Failures != 1 {
+				t.Fatal("conflicting tag changed the cache or received a retry deadline")
+			}
+			next := lease
+			next.Epoch++
+			next.PublisherSHA256 = reviewRef("replacement").SHA256
+			if err := HandoffPublisher(t.Context(), l, l.checkpoint, next, fixedClock); err != nil || l.checkpoint.Gate != gate {
+				t.Fatal("handoff lost the suspension", err)
+			}
+			if _, err := AcquireOnce(t.Context(), l, next, fixedClock, fetch); err != ErrSuspended || calls != 1 {
+				t.Fatal("successor repeated the conflicting request", err)
+			}
+		})
+	}
+}
+
+func TestFeedAcquireRetainsRejectedStrongETag(t *testing.T) {
+	const oldTag = `"old"`
+	for _, status := range []int{http.StatusPreconditionFailed, http.StatusNotModified} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			l, lease := leaseFixture()
+			source := lease.Source
+			original := l.caches[source].clone()
+			original.ETag = oldTag
+			l.caches[source] = original.clone()
+			at, requests := acquisitionNow, 0
+			clock := func() int64 { return at }
+			attempt := func(code int, tag, body, want string) {
+				t.Helper()
+				calls := requests
+				got, err := AcquireOnce(t.Context(), l, lease, clock, func(_ context.Context, s FeedSource, conditions Conditions) (FetchResponse, VerifiedFeed) {
+					expected := Conditions{}
+					if requests == 0 {
+						expected = Conditions{original.ETag, original.LastModified}
+					}
+					requests++
+					if conditions != expected || s != source {
+						t.Fatal("sent a rejected condition or changed scope")
+					}
+					reply := FetchResponse{Source: s, Status: code, ETag: tag, Bytes: []byte(body)}
+					return reply, VerifiedFeed{s, fingerprint(reply.Bytes), at, at + 900}
+				})
+				if err != nil || got != want || requests != calls+1 || !l.checkpoint.quiescent() {
+					t.Fatal("unexpected response decision", got, err)
+				}
+				at = max(at, l.checkpoint.Gate.RetryAt)
+			}
+			attempt(status, `"disputed"`, "", "retry")
+			retained := l.caches[source].clone()
+			if retained.ETag != "" || retained.LastModified != "" || retained.Proof != original.Proof ||
+				retained.RejectedETagSHA256 != original.strongTagPin(oldTag) || !approvalPin(retained.RejectedETagSHA256) {
+				t.Fatal("rejected condition did not leave an isolated comparison pin")
+			}
+			lease.Epoch++
+			lease.PublisherSHA256 = reviewRef("replacement").SHA256
+			if err := HandoffPublisher(t.Context(), l, l.checkpoint, lease, clock); err != nil {
+				t.Fatal(err)
+			}
+			attempt(status, `"disputed"`, "", "retry")
+			for _, tag := range []string{"", `W/"old"`, oldTag} {
+				attempt(http.StatusOK, tag, "old", "unchanged")
+				if !retained.same(l.caches[source]) {
+					t.Fatal("unchanged body restored a rejected condition")
+				}
+			}
+			attempt(http.StatusOK, oldTag, "new", "suspended")
+			if !retained.same(l.caches[source]) || !l.checkpoint.Gate.Suspended || l.checkpoint.Gate.RetryAt != 0 {
+				t.Fatal("reused strong tag changed the accepted bytes or permitted retry")
+			}
+		})
+	}
+}
+
+func TestFeedAcquireValidatesComparisonPin(t *testing.T) {
+	a, s := acquisitionFixture()
+	a.Cache.ETag = `"first"`
+	p := acquisitionPlan(t, a, s, acquisitionNow)
+	rejected, _ := p.Finish(acquisitionNow, FetchResponse{Source: s, Status: 412}, VerifiedFeed{})
+	cache := rejected.Cache
+	at := rejected.Gate.RetryAt
+	for _, edit := range []func(*FeedCache){
+		func(c *FeedCache) { c.ETag = `"first"` },
+		func(c *FeedCache) { c.LastModified = acquisitionDate(acquisitionNow) },
+		func(c *FeedCache) { c.RejectedETagSHA256 = "invalid" },
+		func(c *FeedCache) { c.RejectedETagSHA256 = strings.Repeat("0", 64) },
+		func(c *FeedCache) { *c = FeedCache{RejectedETagSHA256: c.RejectedETagSHA256} },
+		func(c *FeedCache) { c.Proof.Source.RepresentationSHA256 = reviewRef("other").SHA256 },
+	} {
+		x := rejected
+		edit(&x.Cache)
+		if _, err := x.Plan(s, at); err != ErrUnavailable {
+			t.Fatal("accepted incomplete or conflicting comparison evidence")
+		}
+	}
+	reserved := acquisitionPlan(t, rejected, s, at)
+	for _, replacement := range []string{"", reviewRef("other pin").SHA256} {
+		changed := rejected
+		changed.Cache.RejectedETagSHA256 = replacement
+		if cache.same(changed.Cache) || acquisitionPlan(t, changed, s, at).reservedCacheDigest() == reserved.reservedCacheDigest() {
+			t.Fatal("reservation or readback ignored the comparison pin")
+		}
+	}
+	for _, body := range []string{"old", "new"} {
+		response := FetchResponse{Source: s, Status: http.StatusOK, Bytes: []byte(body), ETag: `"next"`}
+		proof := VerifiedFeed{s, fingerprint(response.Bytes), at, at + 900}
+		result, outcome := reserved.Finish(at, response, proof)
+		want := "changed"
+		if body == "old" {
+			want = "unchanged"
+		}
+		if outcome != want || result.Cache.RejectedETagSHA256 != "" ||
+			acquisitionPlan(t, result, s, at).Conditions() != (Conditions{IfNoneMatch: response.ETag}) {
+			t.Fatal("verified replacement lost its own validators")
+		}
+	}
+}
+
+func TestFeedAcquireRecoversRejectedStrongETag(t *testing.T) {
+	for _, status := range []int{http.StatusPreconditionFailed, http.StatusNotModified} {
+		l, lease := leaseFixture()
+		source := lease.Source
+		cache := l.caches[source].clone()
+		cache.ETag = `"old"`
+		l.caches[source] = cache
+		_, _, record, next := interruptTransfer(t, l, lease)
+		record.Status, record.RetryAfter = status, nil
+		if err := RecoverInterruptedAcquisition(t.Context(), l, record, next, fixedClock); err != nil {
+			t.Fatal("could not resume the original reservation", err)
+		}
+		after := l.caches[source]
+		if after.RejectedETagSHA256 != cache.strongTagPin(cache.ETag) || after.ETag != "" || after.LastModified != "" {
+			t.Fatal("recovery lost comparison evidence or restored rejected headers")
+		}
+		at := l.checkpoint.Gate.RetryAt
+		plan := acquisitionPlan(t, Acquisition{Gate: l.checkpoint.Gate, Cache: after}, source, at)
+		reply := FetchResponse{Source: source, Status: http.StatusOK, ETag: cache.ETag, Bytes: []byte("new")}
+		got, outcome := plan.Finish(at, reply, VerifiedFeed{source, fingerprint(reply.Bytes), at, at + 900})
+		if plan.Conditions() != (Conditions{}) || outcome != "suspended" || !got.Cache.same(after) {
+			t.Fatal("recovered acquisition discarded a conflict")
+		}
+	}
+}

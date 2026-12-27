@@ -498,6 +498,45 @@ def _observe_patch_state(stack, selection, pair_pin, seen):
     records.claim_files(seen)
     records.recheck()
     stack.callback(records.recheck)
+    return plan
+
+
+def _observe_interruption(stack, selection, state, state_pin, current, now_ms, seen):
+    """Keep the original logs and backup under observation without inventing an interrupted state."""
+    if (type(selection) not in (tuple, list) or len(selection) != 2 or type(selection[0]) is not str
+            or not Path(selection[0]).is_absolute()):
+        raise ValueError("invalid interruption history selection")
+    directory, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
+    records = private.Records(directory)
+    raw = records.read("history.json", 4096, delivery._require_pin(selection[1]))
+    plan = delivery.gate.exact_keys(ivv.strict_json(raw), {
+        "schema", "state_sha256", "channel_sha256", "observations",
+    }, "interruption history")
+    if (plan["schema"] != "syswarden-patch-interruption/v1" or plan["state_sha256"] != state_pin
+            or plan["channel_sha256"] != ivv.digest(channel.canonical(current))
+            or type(plan["observations"]) is not list):
+        raise ValueError("wrong patch or state history")
+    for role, pin in state["baseline"].items():
+        records.read("backup." + role, 8 << 20, pin)
+    previous = current.issued_at * 1000 - 1
+    used = {state_pin, state["pair_sha256"], plan["channel_sha256"],
+            *state["baseline"].values(), *state["patch"].values()}
+    stages = ("baseline", "backup", "interrupted", "patch", "restored")
+    for stage, item in zip(stages, plan["observations"], strict=True):
+        delivery.gate.exact_keys(item, {"stage", "observed_unix_ms", "state", "log_sha256"}, "observation")
+        observed = item["observed_unix_ms"]
+        expected = None if stage == "interrupted" else state["patch" if stage == "patch" else "baseline"]
+        pin = delivery._require_pin(item["log_sha256"])
+        if (item["stage"] != stage or type(observed) is not int or not previous < observed <= now_ms
+                or item["state"] != expected or pin in used):
+            raise ValueError("inconsistent patch observation")
+        records.read(stage + ".log", 1 << 20, pin)
+        used.add(pin)
+        previous = observed
+    records.claim_files(seen)
+    records.recheck()
+    stack.callback(records.recheck)
+    return list(stages)
 
 
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
@@ -612,7 +651,8 @@ def _observe_releases(stack, seen, root, releases):
 
 def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
              installed_sha256, staged=None, builds=None, retained_builds=None, recovery_copy=None,
-             patch_captures=None, patch_state=None, cache_copy=None, **options):
+             patch_captures=None, patch_state=None, patch_interruption=None, cache_copy=None,
+             before_promotion=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -626,9 +666,14 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("patch captures require a reviewed recovery copy")
     if patch_state is not None and patch_captures is None:
         raise ValueError("patch state requires the three installed captures")
+    if patch_interruption is not None and patch_state is None:
+        raise ValueError("interruption history requires patch state")
     if cache_copy is not None and (retained is None or not isinstance(cache_copy, Path)
                                    or not cache_copy.is_absolute()):
         raise ValueError("cache comparison requires archive review and an absolute path")
+    if before_promotion is not None and (cache_copy is None or not isinstance(before_promotion, Path)
+                                         or not before_promotion.is_absolute()):
+        raise ValueError("both cache exports required")
     start = time.time_ns()
     latest = origin / "latest"
     history = []
@@ -650,8 +695,19 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             recovery = _recovery_copy(stack, recovery_copy, releases[-2], options, seen)
         captures = None if patch_captures is None else _observe_captures(stack, patch_captures, seen)
         if patch_state is not None:
-            _observe_patch_state(stack, patch_state, recovery_copy[1], seen)
+            state = _observe_patch_state(stack, patch_state, recovery_copy[1], seen)
+            if patch_interruption is not None:
+                observations = _observe_interruption(stack, patch_interruption, state, patch_state[1],
+                                                     current, start // 1_000_000, seen)
         _observe_releases(stack, seen, origin, releases)
+        if before_promotion is not None:
+            # While discovery still selects the previous version, the new
+            # immutable directory must already be complete, including signatures.
+            if history[-1].release == current.release or history[-1].expires_at < current.issued_at:
+                raise ValueError("expected a new version without a discovery gap")
+            stack.enter_context(delivery.v5_package_payload._private_root(before_promotion))
+            stack.enter_context(files.pinned_discovery(before_promotion / "latest", previous_sha256, seen=seen))
+            _observe_releases(stack, seen, before_promotion, releases)
         if cache_copy is not None:
             stack.enter_context(delivery.v5_package_payload._private_root(cache_copy))
             # A second snapshot must expose exactly the same discovery bytes
@@ -672,8 +728,14 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                 raise ValueError("staged copy differs from target")
         if cache_copy is not None:
             report.update(cache_releases_compared=len(releases), live_cache_verified=False)
+        if before_promotion is not None:
+            report.update(prepromotion_releases_compared=len(releases),
+                          prepromotion_sequence=history[-1].sequence, atomic_promotion_verified=False)
         if patch_state is not None:
             report.update(patch_state_exports_compared=6)
+        if patch_interruption is not None:
+            report.update(patch_observations=observations, backup_exports_compared=2,
+                          interrupted_recovery_verified=False)
     if retained is None:
         report.update(schema="syswarden-origin-restore-preview/v1", historical_signatures_rechecked=False)
     elif staged is not None:
@@ -766,6 +828,8 @@ def main() -> int:
         if name == "audit-restore":
             add("--installed-sha256")
             add("--cache-copy", type=Path, help="compare a separate cache export of discovery and all retained objects")
+            add("--before-promotion", type=Path,
+                help="also check that every object was present with the preceding discovery record")
             add("--staged", type=Path, help="check the selected package and verification files in a private copy")
             add("--recovery-copy", nargs=2, metavar=("DIRECTORY", "PAIR_SHA256"),
                 help="compare a pinned recovery plan and the prior package with the full patch build history")
@@ -773,6 +837,8 @@ def main() -> int:
                 help="compare three private copies of the installed executables and catalog with the recovery pair")
             add("--patch-state", nargs=2, metavar=("DIRECTORY", "STATE_SHA256"),
                 help="also compare configuration and data during the patch and return")
+            add("--patch-interruption", nargs=2, metavar=("DIRECTORY", "HISTORY_SHA256"),
+                help="compare the preflight backup and ordered logs of an interrupted patch rehearsal")
             add_build_options(mode, _Once)
             mode.add_argument("--retained", action="append", nargs=3,
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])

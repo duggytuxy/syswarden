@@ -123,7 +123,7 @@ def _inspect(repository, observed, directory, stages, expected, seen, static_apk
 def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *,
             rebuilds: Path | None = None, rebuilds_sha256: str | None = None,
             static_apk: bool = False, rechecks=None, archive_epoch: int | None = None,
-            build_before_ms: int | None = None) -> dict:
+            build_before_ms: int | None = None, build_after_ms: int | None = None) -> dict:
     """Compare one or two independently pinned exports against the same source."""
     if (rebuilds is None) != (rebuilds_sha256 is None):
         raise ValueError("incomplete second build review")
@@ -140,6 +140,11 @@ def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *
     directory = directory.absolute()
     observed = identity._ObservedFiles()
     stages = _read_plan(observed, directory, plan_sha256, base, expected, now_ms)
+    if build_after_ms is not None:
+        latest_commit = max(stage["source_date_epoch"] for stage in stages.values()) * 1000
+        earliest_build = min(stage["built_unix_ms"] for stage in stages.values())
+        if type(build_after_ms) is not int or not latest_commit <= build_after_ms < earliest_build:
+            raise ValueError("the approval must cover every commit and precede every build completion")
     if archive_epoch is not None and (
             type(archive_epoch) is not int or "candidate" not in stages
             or stages["candidate"]["source_date_epoch"] != archive_epoch):

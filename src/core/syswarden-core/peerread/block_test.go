@@ -26,6 +26,43 @@ func TestRecordedBlockBoundsPrivateLookup(t *testing.T) {
 		"current", "store timeout", "grant timeout", "row timeout", "parent timeout", "canceled")
 }
 
+func TestRecordedBlockLimitsElapsedHandoffTime(t *testing.T) {
+	// The disclosure lasts 30 seconds. Stall the trusted clock either
+	// from the beginning or after a later reading shortens the budget.
+	for _, spec := range []struct {
+		name           string
+		before, during time.Duration
+		staged         bool
+	}{
+		{"elapsed boundary", 15 * time.Second, 14 * time.Second, true},
+		{"elapsed before staging", 29*time.Second + time.Nanosecond, 0, false},
+		{"elapsed during staging", 15 * time.Second, 14*time.Second + time.Nanosecond, true},
+		// The second trusted reading leaves only two seconds. A stalled
+		// third reading cannot return time already spent on staging.
+		{"elapsed after advance boundary", 0, time.Second, true},
+		{"elapsed after advance overrun", 0, time.Second + time.Nanosecond, true},
+	} {
+		checkRecordedBlock(t, 3, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+			checks, staged := 0, false
+			page, err := r.readBlock(ctx, row, raw, func() (BlockAccess, error) {
+				checks++
+				if checks == 2 {
+					time.Sleep(spec.before)
+				}
+				return current()
+			}, resolve, func(v5.BlockDelivery) error {
+				staged = true
+				time.Sleep(spec.during)
+				return nil
+			})
+			if staged != spec.staged {
+				t.Error("unexpected private staging", spec.name)
+			}
+			return page, err
+		}, spec.name)
+	}
+}
+
 func TestRecordedBlockIsolatesStalledResolvers(t *testing.T) {
 	checkRecordedBlock(t, 2, func(r *Reader, ctx context.Context, row Row, raw []byte, current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
 		release := make(chan struct{})
@@ -98,6 +135,10 @@ func TestRecordedBlockIsolatesStalledResolvers(t *testing.T) {
 func TestRecordedBlockEnforcesAttemptDeadline(t *testing.T) {
 	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage, "attempt conflict", "attempt timeout",
 		"attempt crossed", "attempt bounded", "attempt elapsed", "new measurement")
+}
+
+func TestRecordedBlockRechecksOutcomeTimeAccess(t *testing.T) {
+	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage, "outcome time", "missing comparison", "withdrawn time")
 }
 
 func TestRecordedBlockRequiresObservationWithinChallenge(t *testing.T) {
@@ -185,7 +226,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 		scenarios = []string{"current", "withdrawn", "expired", "clock", "replaced", "canceled", "report", "history", "permission", "revoked", "record", "disconnected", "unrecorded"}
 	}
 	for _, test := range scenarios {
-		timed := strings.HasSuffix(test, " timeout") || test == "stalled resolver"
+		timed := strings.HasSuffix(test, " timeout") || test == "stalled resolver" || test == "one second" || strings.HasPrefix(test, "elapsed ")
 		run := func(t *testing.T) {
 			f := setup(t, 1)
 			f.now = time.Unix(1767225620, 0).UTC()
@@ -252,6 +293,9 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				Scope: strings.Repeat("a", 64), Revision: 7, InvestigationSHA256: sha256.Sum256(input), Selection: sel, ReadAddress: true, ReadControl: true, ReadReason: true,
 				ValidFrom: f.now, ValidUntil: f.now.Add(30 * time.Second)}}
 			switch test {
+			case "outcome time", "missing comparison", "withdrawn time":
+				g.Disclosure.ReadOutcomeTime = true
+				g.Disclosure.CompareExpiry = test != "missing comparison"
 			case "attempt conflict":
 				g.Disclosure.Selection.AttemptUntil = f.now.Unix() + 1
 			case "grant timeout":
@@ -282,6 +326,9 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				calls++
 				if test == "revoked" && calls == 2 {
 					g.Disclosure.ReadAddress = false
+				}
+				if test == "withdrawn time" && calls == 2 {
+					g.Disclosure.ReadOutcomeTime = false
 				}
 				return g, nil
 			}, func(bound context.Context, p v5.BlockPins) (v5.BlockRecords, error) {
@@ -315,6 +362,8 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 					store.head[0] ^= 1
 				case "expired":
 					f.now = g.Disclosure.ValidUntil
+				case "elapsed after advance boundary", "elapsed after advance overrun":
+					f.now = g.Disclosure.ValidUntil.Add(-2 * time.Second)
 				case "one second":
 					f.now = g.Disclosure.ValidUntil.Add(-time.Second)
 				case "late grant":
@@ -351,8 +400,13 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				}
 				return
 			}
-			if test == "current" || test == "one second" || test == "at challenge" {
-				if err != nil || calls != successfulChecks || reads != 1 || !bytes.Equal(got, want) {
+			if test == "current" || test == "one second" || test == "at challenge" || test == "elapsed boundary" ||
+				test == "elapsed after advance boundary" || test == "outcome time" {
+				expected := want
+				if test == "outcome time" {
+					expected = load(os.ReadFile("../../../../testdata/contracts/v5-block-timing.json"))
+				}
+				if err != nil || calls != successfulChecks || reads != 1 || !bytes.Equal(got, expected) {
 					t.Fatalf("paired projection %d %d %v %s", calls, reads, err, got)
 				}
 				return
@@ -365,7 +419,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				if row.entry.ReportState != v5.Present || reads != 0 {
 					t.Fatal("expected current inventory and no private lookup")
 				}
-			case "attempt conflict", "short grant", "report", "history", "permission", "disconnected", "unrecorded":
+			case "attempt conflict", "short grant", "report", "history", "permission", "disconnected", "unrecorded", "missing comparison":
 				if reads != 0 {
 					t.Fatal("premature lookup")
 				}

@@ -43,9 +43,9 @@ write it queries the exact permanent port or source again. If another
 writer reversed the permanent change or the reply is ambiguous, the CLI
 stops and retains the receipt. Check both scopes before any reload.
 `TestFirewalldRuntimeWriteRequiresStablePermanentPolicy` simulates a
-restore during the runtime query for both addition and removal. For
-additions the CLI repeats the permanent check after the second runtime
-query and before the final receipt check. These separate observations
+restore during the runtime query for both addition and removal. In both
+cases the CLI repeats the permanent check after the second runtime query
+and before the final receipt check. These separate observations
 cannot exclude a change after the last query.
 
 Before each firewalld addition or removal the CLI checks the receipt
@@ -66,7 +66,13 @@ exit status zero or no with status one establishes membership. A warning,
 empty response or contradictory exit status stops reconciliation. Removal
 requires an unambiguous success reply followed by verified absence. A
 warning after a permanent removal can leave the runtime rule in place
-and the original receipt intact. The [removal tests](../../src/core/syswarden-cli/pkg/firewall/firewalld_pending_linux_test.go)
+and the original receipt intact.
+
+Before removing a present permission, the CLI queries it again in the
+same scope after the zone and receipt checks. A withdrawal between
+observations stops the removal and preserves the receipt. An identical
+permission appearing later may belong to another administrator. Verify
+its origin before retrying. The [removal tests](../../src/core/syswarden-cli/pkg/firewall/firewalld_pending_linux_test.go)
 simulate these responses with the same port open in another zone.
 
 Before reloading, inspect the exact permission in each scope and preserve

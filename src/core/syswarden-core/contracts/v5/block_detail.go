@@ -20,6 +20,9 @@ type BlockDisclosure struct {
 	ReadAddress, ReadReason, ReadControl bool              `json:"-"`
 	// Opt in only for a terminal that understands the v2 attachment.
 	CompareExpiry bool `json:"-"`
+	// The v3 attachment also requires explicit access to the precise
+	// outcome timestamp. A v1 or v2 grant cannot disclose that field.
+	ReadOutcomeTime bool `json:"-"`
 }
 
 type blockDetail struct {
@@ -32,11 +35,13 @@ type blockDetail struct {
 	Observed, Expires             string
 	AttemptUntil                  int64  `json:",omitempty"`
 	ExpiryRelation                string `json:",omitempty"`
+	RecordedAt                    string `json:",omitempty"`
 }
 
 func (g BlockDisclosure) permits(now time.Time) bool {
 	from, end := g.ValidFrom.UTC(), g.ValidUntil.UTC()
 	if !g.ReadAddress || !g.ReadReason || !g.ReadControl || g.Revision == 0 ||
+		g.ReadOutcomeTime && !g.CompareExpiry ||
 		g.InvestigationSHA256 == [sha256.Size]byte{} || !digest(g.Scope) || strings.Trim(g.Scope, "0") == "" ||
 		!timestamp(from.Format(time.RFC3339Nano)) || !timestamp(end.Format(time.RFC3339Nano)) ||
 		now.Before(from) || !now.Before(end) || end.Sub(from) > TriageSeconds*time.Second {
@@ -77,6 +82,10 @@ func ProjectBlockDetail(r BlockRecords, g BlockDisclosure, now time.Time) ([]byt
 		detail.Schema = "syswarden.block-detail.v2"
 		detail.AttemptUntil = g.Selection.AttemptUntil
 		detail.ExpiryRelation = view.ExpiryRelation
+	}
+	if g.ReadOutcomeTime {
+		detail.Schema = "syswarden.block-detail.v3"
+		detail.RecordedAt = view.RecordedAt
 	}
 	return json.Marshal(detail)
 }

@@ -633,6 +633,96 @@ func TestAlertAddressHistoryKeepsControlsAtTableEdges(t *testing.T) {
 	}
 }
 
+func TestAlertBanReviewStepsThroughReportedService(t *testing.T) {
+	v := newAlertReview()
+	when := time.Unix(1767225620, 0).UTC()
+	service := strings.Repeat("x", 31) + "1"
+	waf := func(code, name string) terminalAlert {
+		t.Helper()
+		item, ok := wafTerminalRow(`{"action":"`+code+`","ip":"2001:db8::8","jail":"`+name+`"}`, alertPhaseLive, when)
+		if !ok {
+			t.Fatal("invalid receipt")
+		}
+		return item
+	}
+	other := waf("ALLOWED", service)
+	other.ip = "2001:db8::9"
+	kernel, ok := kernelTerminalRow("kernel: [SYSWARDEN-DROP] SRC=2001:db8::8 PROTO=TCP DPT=443", alertPhaseLive, when)
+	if !ok {
+		t.Fatal("invalid kernel receipt")
+	}
+	for _, row := range []terminalAlert{
+		waf("DETECTED", service), waf("BANNED", service), waf("ALLOWED", strings.Repeat("x", 31)+"2"),
+		kernel, waf("DETECTED", service), other, waf("ALLOWED", ""), waf("SIMULATED-BAN", service),
+		waf("BANNED", "another"), waf("ALLOWED", service), waf("BANNED", ""), waf("ALLOWED", ""),
+	} {
+		v.receive(row)
+	}
+	v.table.Select(3, 0)
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	key('i')
+	open := func() {
+		reviewKey(v, tcell.KeyEnter, 0)
+		key('a')
+		key('r')
+	}
+	open()
+	for range alertReviewLimit + 1 {
+		v.receive(waf("DETECTED", service))
+	}
+	step := func(k rune, row uint64, label string) {
+		t.Helper()
+		key(k)
+		text := v.detail.GetText(false)
+		if !v.paused || !v.showBanReview || v.selected != row || v.count != alertReviewLimit || v.missed != 1 ||
+			!strings.Contains(text, label) || !strings.Contains(text, "Current enforcement: unverified.") {
+			t.Fatal("changed the frozen interval", k, row, text)
+		}
+	}
+	step(')', 5, "Match 1 of 2")
+	step(')', 8, "Match 2 of 2")
+	step(')', 8, "SIMULATED-BAN")
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+		screen.SetSize(size[0], size[1])
+		v.pages.SetRect(1, 7, size[0]-2, size[1]-10)
+		v.pages.Draw(screen)
+		text := alertScreenText(screen)
+		for _, label := range []string{service + " | Match 2 of 2", "( ) Same service", "Filters active", "Session gaps", "p Resume"} {
+			if !strings.Contains(text, label) {
+				t.Fatal("missing", label, text)
+			}
+		}
+	}
+	step('(', 5, "Match 1 of 2")
+	step('(', 5, "DETECTED")
+	step('>', 9, "Reported service: another")
+	step(')', 9, "WAF service: 0 same")
+	step('>', 11, "Reported service: unavailable")
+	step(')', 11, "1 unknown")
+	if strings.Contains(v.detail.GetText(false), "( ) Same service") {
+		t.Fatal("offered a jump to an unknown service")
+	}
+	step('<', 9, "Reported service: another")
+	step('<', 2, "Reported service: "+service)
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('s')
+	open()
+	// Filtering hides the later report and extends this visible interval.
+	step(')', 5, "Match 1 of 3")
+	step(')', 8, "Match 2 of 3")
+	step(')', 10, "Match 3 of 3")
+	key('r')
+	if !strings.Contains(v.detail.GetText(false), "Address history") || v.selected != 10 {
+		t.Fatal("lost the matching receipt on return")
+	}
+}
+
 func TestAlertBanReviewComparesExactServices(t *testing.T) {
 	v := newAlertReview()
 	when := time.Unix(1767225620, 0).UTC()
