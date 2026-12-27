@@ -103,7 +103,8 @@ type monitorState struct {
 	now           func() time.Time
 	last, due     scanTime
 	retry, failed bool
-	remaining     int // Only a verified restart establishes a generation budget.
+	remaining     int            // Only a verified restart establishes a generation budget.
+	capacity      journal.Limits // Unused space in a dedicated restart writer.
 }
 
 // NewMonitor verifies the approved record before installing any watches.
@@ -345,20 +346,15 @@ func observationDigest(head Head, files []File) string {
 	return fingerprint(append([]byte("syswarden/integrity/observation/v1\x00"+head.RecordSHA256), data...))
 }
 
-// Publish loss signals independently of the current comparison. A partial
-// append may leave evidence in the journal. Never return an acknowledged
-// position or a usable observation after an uncertain append.
-func (st *monitorState) publish(out Observation, at time.Time, cause error) (Observation, error) {
+type scanEvent struct {
+	code, ref string
+	attr      contracts.Field
+}
+
+// Preserve warning order and exactly one terminal event per group.
+func (out Observation) events() []scanEvent {
 	unknown := contracts.Field{State: contracts.Unavailable}
-	record := func(code, ref string, attr contracts.Field) error {
-		next, err := appendIntegrityEvent(st.log, st.cursor, at, code, ref, attr)
-		if err != nil {
-			st.failed = true
-			return errors.Join(cause, ErrAudit, err)
-		}
-		st.cursor = next
-		return nil
-	}
+	group := make([]scanEvent, 0, 5)
 	for _, signal := range []struct {
 		active bool
 		code   string
@@ -366,25 +362,42 @@ func (st *monitorState) publish(out Observation, at time.Time, cause error) (Obs
 		{out.Stale, "fim_stale"}, {out.Hints.Overflow, "fim_overflow"}, {out.Hints.Invalidated, "fim_invalidated"}, {out.ScanOnly, "fim_scan_only"},
 	} {
 		if signal.active {
-			if err := record(signal.code, st.head.RecordSHA256, unknown); err != nil {
-				return Observation{}, err
+			group = append(group, scanEvent{signal.code, out.Head.RecordSHA256, unknown})
+		}
+	}
+	terminal := scanEvent{"fim_incomplete", out.Head.RecordSHA256, unknown}
+	if out.Complete {
+		terminal = scanEvent{"fim_match", out.ObservationSHA256, unknown}
+		if len(out.Changes) > 0 {
+			terminal.code = "fim_drift"
+			if out.TransactionSHA256 != "" {
+				terminal.attr = contracts.Field{State: contracts.Present, Value: out.Manager + "." + out.TransactionSHA256}
 			}
 		}
 	}
-	if out.Complete {
-		code := "fim_match"
-		attr := unknown
-		if len(out.Changes) > 0 {
-			code = "fim_drift"
-			if out.TransactionSHA256 != "" {
-				attr = contracts.Field{State: contracts.Present, Value: out.Manager + "." + out.TransactionSHA256}
-			}
+	return append(group, terminal)
+}
+
+// Publish loss signals independently of the current comparison. A partial
+// append may leave evidence in the journal. Never return an acknowledged
+// position or a usable observation after an uncertain append.
+func (st *monitorState) publish(out Observation, at time.Time, cause error) (Observation, error) {
+	group := out.events()
+	if st.remaining > 0 {
+		left, err := fitRestartGroup(st.capacity, st.cursor, at, group)
+		if err != nil {
+			st.failed = true
+			return Observation{}, errors.Join(cause, ErrAudit, err)
 		}
-		if err := record(code, out.ObservationSHA256, attr); err != nil {
-			return Observation{}, err
+		st.capacity = left
+	}
+	for _, event := range group {
+		next, err := appendIntegrityEvent(st.log, st.cursor, at, event.code, event.ref, event.attr)
+		if err != nil {
+			st.failed = true
+			return Observation{}, errors.Join(cause, ErrAudit, err)
 		}
-	} else if err := record("fim_incomplete", st.head.RecordSHA256, unknown); err != nil {
-		return Observation{}, err
+		st.cursor = next
 	}
 	out.Cursor = st.cursor
 	// Charge the whole group once, including a terminal fim_incomplete.

@@ -18,7 +18,8 @@ type BlockAccess struct {
 
 // ReadBlockPage accepts only an uncached current row under recorded replay
 // custody. Recheck the same report, membership and disclosure after lookup
-// and projection. The trusted launcher checks authorization again at use.
+// and projection. The resolver must honor cancellation and the supplied
+// deadline. The trusted launcher checks authorization again at use.
 func (r *Reader) ReadBlockPage(ctx context.Context, row Row, investigation []byte,
 	current func() (BlockAccess, error), resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
 	return r.readBlock(ctx, row, investigation, current, resolve, nil)
@@ -68,8 +69,17 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 	if err != nil {
 		return nil, ErrAuthority
 	}
-	records, err := resolve(ctx, first.Disclosure.Selection.Pins)
-	if err != nil || ctx.Err() != nil {
+	// Give the store at most one peer timeout, shortened by the remaining
+	// disclosure and row lifetimes. Use a relative budget because the
+	// trusted review clock need not be the process wall clock.
+	limit := time.Unix(min(row.until.Unix(), first.Disclosure.ValidUntil.Unix()), 0)
+	lookup, cancel := context.WithTimeout(ctx, min(r.timeout, limit.Sub(at)))
+	deadline, _ := lookup.Deadline()
+	records, err := resolve(lookup, first.Disclosure.Selection.Pins)
+	// A timer callback can still be waiting to run when the store returns.
+	late := lookup.Err() != nil || !time.Now().Before(deadline)
+	cancel()
+	if err != nil || late || ctx.Err() != nil {
 		return nil, ErrAuthority
 	}
 	delivery, err := v5.ProjectBlockDelivery(records, first.Disclosure, parent, at, collected, row.until)

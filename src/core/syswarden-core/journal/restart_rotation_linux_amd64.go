@@ -12,7 +12,15 @@ import (
 // permission for rotation and exclusive custody of all supplied inputs.
 // This creates only an empty writer. It cannot adopt or repair history.
 func (w CustodiedWindow) CreateNextSegment(ctx context.Context, directory *os.File, name string, history []RetainedSegment, limits Limits) (*Segment, error) {
-	if ctx == nil {
+	return w.CreateReviewedNextSegment(ctx, directory, name, history, limits, func() error { return nil })
+}
+
+// CreateReviewedNextSegment also requires an independent grant recheck
+// after custody closes, before releasing the writer. Keep the grant active
+// throughout. The bounded check must not reenter the locked directory.
+// Failure after creation leaves an uncertain empty successor for review.
+func (w CustodiedWindow) CreateReviewedNextSegment(ctx context.Context, directory *os.File, name string, history []RetainedSegment, limits Limits, review func() error) (*Segment, error) {
+	if ctx == nil || review == nil {
 		return nil, ErrInvalidOptions
 	}
 	pinned, err := CopyRetainedHistory(history)
@@ -65,6 +73,12 @@ func (w CustodiedWindow) CreateNextSegment(ctx context.Context, directory *os.Fi
 	if writer == nil {
 		return nil, err
 	}
+	if err == nil && ctx.Err() == nil {
+		err = review()
+	}
+	if err == nil {
+		err = recheckRotation(ctx, writer.directory, pinned, files)
+	}
 	if !anchor() || !reflect.DeepEqual(history, pinned) {
 		err = errors.Join(err, ErrRotationHistory)
 	}
@@ -80,6 +94,22 @@ func (w CustodiedWindow) CreateNextSegment(ctx context.Context, directory *os.Fi
 		return nil, errors.Join(ErrCommitUncertain, err, writer.Close())
 	}
 	return writer, nil
+}
+
+// Reauthenticate each signed predecessor under the writer's directory
+// lock after the last external lookup. Hold only one publication at a
+// time, even when the rotation exceeds the private read window budget.
+func recheckRotation(ctx context.Context, dir *os.File, history []RetainedSegment, files []PublicationIdentity) error {
+	for i := range history {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		read := retainedRead{history: history[i : i+1], files: files[i : i+1], windows: make([]PublishedWindow, 1)}
+		if err := read.visit(dir, 1, false); err != nil {
+			return errors.Join(ErrChanged, err)
+		}
+	}
+	return nil
 }
 
 // Creating the successor changes directory timestamps. Require the same

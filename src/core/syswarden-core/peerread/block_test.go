@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -18,6 +19,11 @@ func TestRecordedBlockPageRechecksSelectedPeer(t *testing.T) {
 
 func TestRecordedBlockHandoffRequiresFullSecond(t *testing.T) {
 	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage, "one second", "short grant", "late grant", "late observation")
+}
+
+func TestRecordedBlockBoundsPrivateLookup(t *testing.T) {
+	checkRecordedBlock(t, 2, (*Reader).ReadBlockPage,
+		"current", "store timeout", "grant timeout", "row timeout", "parent timeout", "canceled")
 }
 
 func TestRecordedBlockRequiresObservationWithinChallenge(t *testing.T) {
@@ -105,7 +111,7 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 		scenarios = []string{"current", "withdrawn", "expired", "clock", "replaced", "canceled", "report", "history", "permission", "revoked", "record", "disconnected", "unrecorded"}
 	}
 	for _, test := range scenarios {
-		t.Run(test, func(t *testing.T) {
+		run := func(t *testing.T) {
 			f := setup(t, 1)
 			f.now = time.Unix(1767225620, 0).UTC()
 			f.auth.Trust.ValidFrom, f.auth.Trust.ValidUntil = f.now.Add(-time.Hour), f.now.Add(time.Hour)
@@ -132,12 +138,19 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			}
 			snapshot.ClockQuality.Value = "synchronized"
 			snapshot.ValidUntil = f.now.Add(50 * time.Second).Format(time.RFC3339)
+			if test == "row timeout" {
+				snapshot.ValidUntil = f.now.Add(3*time.Second + time.Nanosecond).Format(time.RFC3339Nano)
+			}
 			f.signSnapshot(t, 0, snapshot)
 			if test == "disconnected" {
 				delete(f.reports, a.Identity)
 			}
 			store := replayTestStore(t)
-			reader, err := NewRecorded(f.current, f.clock, f.fetch, time.Second, store.custody(), nil)
+			timeout := time.Second
+			if test == "grant timeout" || test == "row timeout" {
+				timeout = MaxRefresh
+			}
+			reader, err := NewRecorded(f.current, f.clock, f.fetch, timeout, store.custody(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,6 +159,9 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			}
 			row := read(t, reader, 1)[0]
 			input := parent
+			if test == "row timeout" {
+				input = bytes.Replace(parent, []byte(`"Until":1767225670`), []byte(`"Until":1767225623`), 1)
+			}
 			if test == "history" {
 				input = bytes.Replace(parent, []byte(`"History":"verified"`), []byte(`"History":"unknown"`), 1)
 			}
@@ -153,6 +169,8 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				Scope: strings.Repeat("a", 64), Revision: 7, InvestigationSHA256: sha256.Sum256(input), Selection: sel, ReadAddress: true, ReadControl: true, ReadReason: true,
 				ValidFrom: f.now, ValidUntil: f.now.Add(30 * time.Second)}}
 			switch test {
+			case "grant timeout":
+				g.Disclosure.ValidUntil = f.now.Add(2*time.Second + time.Nanosecond)
 			case "short grant":
 				g.Disclosure.ValidUntil = f.now.Add(1900 * time.Millisecond)
 				f.now = f.now.Add(time.Nanosecond)
@@ -165,8 +183,15 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			if test == "permission" {
 				g.Disclosure.ReadReason = false
 			}
-			ctx, cancel := context.WithCancel(t.Context())
+			type callerKey struct{}
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), callerKey{}, true))
 			defer cancel()
+			if test == "parent timeout" {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, 500*time.Millisecond)
+				defer stop()
+			}
+			var lookup context.Context
 			calls, reads := 0, 0
 			got, err := deliver(reader, ctx, row, input, func() (BlockAccess, error) {
 				calls++
@@ -176,11 +201,27 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				return g, nil
 			}, func(bound context.Context, p v5.BlockPins) (v5.BlockRecords, error) {
 				reads++
-				if p != pins || bound != ctx {
+				lookup = bound
+				deadline, ok := bound.Deadline()
+				if p != pins || bound.Value(callerKey{}) != true || !ok || time.Until(deadline) > timeout {
 					t.Fatal("unexpected lookup")
 				}
 				copy := rec
 				switch test {
+				case "store timeout", "grant timeout", "row timeout", "parent timeout":
+					want := map[string]time.Duration{
+						"store timeout": time.Second, "grant timeout": 2 * time.Second,
+						"row timeout": 3 * time.Second, "parent timeout": 500 * time.Millisecond,
+					}
+					if time.Until(deadline) != want[test] {
+						t.Fatal("wrong private lookup budget")
+					}
+					// Even a valid result returned after cancellation must be
+					// discarded while the trusted review clock stands still.
+					<-bound.Done()
+					if bound.Err() != context.DeadlineExceeded || (ctx.Err() != nil) != (test == "parent timeout") {
+						t.Fatal("wrong cancellation scope")
+					}
 				case "withdrawn":
 					store.head[0] ^= 1
 				case "expired":
@@ -202,6 +243,9 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				}
 				return copy, nil
 			})
+			if lookup != nil && lookup.Err() == nil {
+				t.Fatal("lookup context outlived record acquisition")
+			}
 			if test == "current" || test == "one second" || test == "at challenge" {
 				if err != nil || calls != successfulChecks || reads != 1 || !bytes.Equal(got, want) {
 					t.Fatalf("paired projection %d %d %v %s", calls, reads, err, got)
@@ -224,6 +268,14 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 				if reads != 1 {
 					t.Fatal("did not exercise recheck")
 				}
+			}
+		}
+		t.Run(test, func(t *testing.T) {
+			switch test {
+			case "store timeout", "grant timeout", "row timeout", "parent timeout":
+				synctest.Test(t, run)
+			default:
+				run(t)
 			}
 		})
 	}

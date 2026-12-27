@@ -10,6 +10,7 @@ import (
 // describes a reported expiry only. It cannot renew evidence or access.
 type BlockTiming struct {
 	ObservationAge, EvidenceLeft, ReviewLeft, ControlLeft string `json:"-"`
+	ObservationToCollection, CollectionToAssessment       string `json:"-"`
 }
 
 // ProjectBlockTiming requires the result of an independently authorized
@@ -18,15 +19,24 @@ type BlockTiming struct {
 func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming, error) {
 	at, until = at.UTC(), until.UTC()
 	if review.Current != "effective" && review.Current != "absent" || review.Gap != "" ||
+		review.Limits == (v5.BlockEvidenceLimits{}) ||
 		!at.Before(until) || until.After(review.EvidenceUntil) || until.Sub(at) > v5.TriageSeconds*time.Second {
 		return BlockTiming{}, ErrInvalidView
 	}
 	observed, err := time.Parse(time.RFC3339Nano, review.ObservedAt)
-	if err != nil || observed.After(at) || review.EvidenceUntil.Sub(observed) > v5.MaxSnapshotLifetime {
+	if err != nil || observed.Unix() < 0 || observed.UTC().Format(time.RFC3339Nano) != review.ObservedAt ||
+		review.EvidenceUntil.Sub(observed) > v5.MaxSnapshotLifetime {
 		return BlockTiming{}, ErrInvalidView
 	}
-	left := func(deadline time.Time) string {
-		d := deadline.Sub(at)
+	collected, err := time.Parse(time.RFC3339Nano, review.CollectedAt)
+	if err != nil || collected.UTC().Format(time.RFC3339Nano) != review.CollectedAt ||
+		collected.Before(observed) || collected.After(at) {
+		return BlockTiming{}, ErrInvalidView
+	}
+	interval := func(d time.Duration) string {
+		if d == 0 {
+			return "0s"
+		}
 		if d < time.Second {
 			return "under 1s"
 		}
@@ -44,14 +54,16 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 			expiry.Before(review.EvidenceUntil) || review.Limits.Effect != expiry.Equal(review.EvidenceUntil) {
 			return BlockTiming{}, ErrInvalidView
 		}
-		control = left(expiry)
+		control = interval(expiry.Sub(at))
 	} else if review.Limits.Effect {
 		return BlockTiming{}, ErrInvalidView
 	}
 	return BlockTiming{
-		ObservationAge: at.Sub(observed).Truncate(time.Second).String(),
-		EvidenceLeft:   left(review.EvidenceUntil),
-		ReviewLeft:     left(until),
-		ControlLeft:    control,
+		ObservationAge:          interval(at.Sub(observed)),
+		ObservationToCollection: interval(collected.Sub(observed)),
+		CollectionToAssessment:  interval(at.Sub(collected)),
+		EvidenceLeft:            interval(review.EvidenceUntil.Sub(at)),
+		ReviewLeft:              interval(until.Sub(at)),
+		ControlLeft:             control,
 	}, nil
 }

@@ -118,6 +118,57 @@ func TestBlockPageRequiresExactDisclosure(t *testing.T) {
 	}
 }
 
+func TestBlockPageExplainsVerifierCollectionTime(t *testing.T) {
+	for _, scenario := range []string{"active", "absent", "stale", "future", "revoked"} {
+		t.Run(scenario, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			if scenario == "absent" {
+				r.Control.State.Value = "absent"
+				r.Control.EffectExpiresAt = v5.Field{State: v5.NotApplicable}
+			}
+			if scenario == "future" {
+				r.Control.CollectedAt = at.Add(time.Nanosecond).Format(time.RFC3339Nano)
+			}
+			if scenario == "stale" {
+				a.Grant.Selection.MaxAge = 7 * time.Second
+			}
+			pins, err := r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Grant.Selection.Pins = pins
+			calls := 0
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) {
+				calls++
+				if calls == 2 && scenario == "revoked" {
+					a.Grant.ReadControl = false
+				}
+				return a, at, nil
+			})
+			if scenario == "revoked" {
+				if err == nil || page != nil {
+					t.Fatal("review released after revocation")
+				}
+				return
+			}
+			if err != nil || bytes.Contains(page, []byte(r.Control.CollectedAt)) || bytes.Contains(page, []byte(r.Control.ObserverID)) {
+				t.Fatal("unexpected refusal or private report disclosure", err)
+			}
+			verified := scenario == "active" || scenario == "absent"
+			for _, text := range []string{
+				"<summary>Observation age breakdown</summary>",
+				"<dt>Observation to collection</dt><dd>2s</dd>",
+				"<dt>Collection to assessment</dt><dd>5s</dd>",
+				"Collection does not reset the observation age.",
+			} {
+				if bytes.Contains(page, []byte(text)) != verified {
+					t.Fatal("wrong timing disclosure", text)
+				}
+			}
+		})
+	}
+}
+
 func TestBlockPageRequiresPositiveExpiryEvidence(t *testing.T) {
 	for _, spec := range []struct{ state, label string }{
 		{v5.NotApplicable, "<dd>No expiry</dd>"}, {v5.Missing, "<dd>Unverified</dd>"},

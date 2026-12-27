@@ -253,6 +253,22 @@ one pending sample adds a discard. The [monitor tests](../../src/core/syswarden-
 exercise independent readers and concurrent drains using synthetic input.
 No monitor loads a sensor or verifies native fallback.
 
+### Compare queue loss with native fallback
+
+Use `Monitor.PollCoverage` on a dedicated subscription. Independently
+authorize the stream, node and epoch, then supply the inspection second
+and `LocalAssessment`. The first accepted call binds the subscription
+to that identity. A stale report, earlier inspection second, different
+epoch or retired subscription returns no result and consumes no interval.
+A missing assessment leaves native states unknown. Use a separate monitor
+for ordinary polls.
+
+The [fallback test](../../src/core/syswarden-core/observation/coverage_linux_amd64_test.go)
+keeps producer drops, sequence gaps and shutdown discards separate
+from the native sources at inspection time. Even matching prerequisites
+leave optional coverage reduced. The synthetic queue cannot establish
+native continuity or authorize an eBPF load.
+
 ### Replace a queue without losing the last interval
 
 Stop the old producer, report its final totals when available, drain

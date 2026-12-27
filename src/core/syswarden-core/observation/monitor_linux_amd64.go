@@ -1,5 +1,7 @@
 package observation
 
+import v5 "syswarden-core/contracts/v5"
+
 // Monitor is a read-only subscription to one stream. Copies share one
 // baseline. It has no sample, drain, producer or shutdown operations.
 type Monitor struct {
@@ -7,9 +9,11 @@ type Monitor struct {
 }
 
 type monitorCursor struct {
-	stream    *bufferState
-	previous  BufferStatus // Protected by stream.mu, including across copies.
-	handedOff bool
+	stream     *bufferState
+	previous   BufferStatus // Protected by stream.mu, including across copies.
+	handedOff  bool
+	identity   v5.NodeIdentity
+	observedAt int64
 }
 
 // Monitor creates an independent subscription, including after closure.
@@ -104,4 +108,30 @@ func (s BufferStatus) Accounting() Accounting {
 	default:
 		return Reported
 	}
+}
+
+// CoverageInterval keeps optional queue accounting separate from the
+// native assessment at poll time. The assessment cannot certify the interval.
+type CoverageInterval struct {
+	Queue    Interval      `json:"-"`
+	Fallback LocalCoverage `json:"-"`
+}
+
+// PollCoverage binds this subscription to one independently authorized
+// node and epoch on first use. Supply the inspection second separately.
+// A refused lookup leaves the interval available. A missing report keeps
+// all native states unknown. Use a separate subscriber for ordinary Poll.
+func (m Monitor) PollCoverage(identity v5.NodeIdentity, now int64, report LocalAssessment) (CoverageInterval, bool) {
+	coverage, ok := report.At(identity, now)
+	if !ok || m.cursor == nil {
+		return CoverageInterval{}, false
+	}
+	c := m.cursor
+	c.stream.mu.Lock()
+	defer c.stream.mu.Unlock()
+	if c.handedOff || now < c.observedAt || c.observedAt != 0 && c.identity != identity {
+		return CoverageInterval{}, false
+	}
+	c.identity, c.observedAt = identity, now
+	return CoverageInterval{Queue: m.pollLocked(), Fallback: coverage}, true
 }

@@ -170,3 +170,31 @@ func TestMalformedJSONEncodingCannotAuthorizeAnAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectorRejectsUnpairedJSONEscapes(t *testing.T) {
+	e := newProductionTestEngine(t)
+	for _, addr := range []string{"192.0.2.1", "2001:db8::1"} {
+		prefix := `{"remoteAddr":"` + addr + `","message":"Login failed: test (Remote IP: '192.0.2.3')",`
+		for _, suffix := range []string{
+			`"note":"\ud800"}`, `"note":"\uDFFF"}`, `"note":{"\udfff":0}}`,
+			`"note":["\ud800\ud800"]}`, `"\udfff":"note"}`, `"note":"\`, `"note":"\uD8`,
+		} {
+			line := prefix + suffix
+			for _, source := range []IngressSource{IngressSourceDirect, IngressSourceUDS} {
+				got := e.ScanIngress(source, line)
+				if got == nil || got.Payload != line || got.RuleID != "nextcloud-login" || got.Action != "track" ||
+					got.Host.IsValid() || ExtractIP(line) != "" || e.ingressCount != 0 {
+					t.Fatal("lossy JSON acquired an address or lost the login observation")
+				}
+			}
+		}
+		for _, value := range []string{`\ud800\uDC00`, `\uDBFF\udfff`, `\\ud800`, `\ufffd`} {
+			line := prefix + `"note":"` + value + `"}`
+			got := e.ScanIngress(IngressSourceUDS, line)
+			if got == nil || got.Host != netip.MustParseAddr(addr) || got.Payload != line ||
+				e.ScanIngress(IngressSourceDirect, line) != nil || e.ingressCount != 0 {
+				t.Fatal("valid JSON lost attribution or pairing")
+			}
+		}
+	}
+}

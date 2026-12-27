@@ -84,3 +84,65 @@ func TestAssessmentCoverageWithoutAuthority(t *testing.T) {
 	unrecognized.Filtering = 255
 	check(t, Assess(Request{}, unrecognized), NotRequested)
 }
+
+func TestMonitorKeepsLossSeparateFromNativeFallback(t *testing.T) {
+	id := v5.NodeIdentity{ClusterID: "test", NodeID: "node", Epoch: "one"}
+	buffer := NewBuffer()
+	reader := buffer.Monitor()
+	other := reader
+	sources := NativeSources{Logs: NativeObserved, Audit: NativeUnavailable, Notifications: NativeObserved,
+		Reconciliation: NativeObserved, Filtering: NativeDegraded}
+	report := LocalAssessment{Identity: id, ObservedAt: 100, Assessment: Assess(Request{}, sources)}
+	if !buffer.Offer(Sample{Sequence: 1, Kind: File}) {
+		t.Fatal("first sample rejected")
+	}
+	first, ok := reader.PollCoverage(id, 100, report)
+	if !ok || first.Queue.Current.Pending != 1 || first.Queue.Current.Degraded ||
+		first.Fallback.Native != sources || first.Fallback.Disposition != NotRequested || !first.Fallback.ReducedCoverage {
+		t.Fatal("default diagnostic changed the queued sample or native fallback")
+	}
+	buffer.ReportLoss(3)
+	if !buffer.Offer(Sample{Sequence: 5, Kind: Process}) {
+		t.Fatal("sample after loss rejected")
+	}
+	wrong := id
+	wrong.Epoch = "two"
+	for _, bad := range []LocalAssessment{
+		{Identity: wrong, ObservedAt: 101, Assessment: report.Assessment},
+		{Identity: id, ObservedAt: 99, Assessment: report.Assessment},
+		{Identity: id, ObservedAt: 101, Assessment: Assessment{Disposition: "enabled"}},
+	} {
+		if got, ok := other.PollCoverage(bad.Identity, bad.ObservedAt, bad); ok || got != (CoverageInterval{}) {
+			t.Fatal("invalid inspection advanced the subscription")
+		}
+	}
+	if got, ok := other.PollCoverage(id, 101, report); ok || got != (CoverageInterval{}) {
+		t.Fatal("stale report consumed a loss interval")
+	}
+	report.ObservedAt = 101
+	report.Assessment = Assessment{Disposition: Deferred, ReducedCoverage: true,
+		Capabilities: CapabilitiesMatched, Metadata: BTFMatched, Native: sources}
+	report.Gaps = FileGaps{Overflow: true}
+	next, ok := reader.PollCoverage(id, 101, report)
+	sources.Notifications = NativeDegraded
+	if !ok || next.Queue.Current.Pending != 2 || next.Queue.ProducerDrops != 3 || next.Queue.SequenceGaps != 3 ||
+		!next.Queue.Current.Degraded || next.Fallback.Disposition != Deferred || !next.Fallback.ReducedCoverage ||
+		next.Fallback.Native != sources {
+		t.Fatal("loss signals changed fallback or disappeared after a refused read")
+	}
+	if raw, err := json.Marshal(next); err != nil || string(raw) != "{}" {
+		t.Fatal("private assessment or counters reached JSON")
+	}
+	buffer.Close()
+	final, ok := other.PollCoverage(id, 102, LocalAssessment{})
+	if !ok || !final.Fallback.Missing || final.Fallback.Native != (NativeSources{}) || !final.Fallback.ReducedCoverage ||
+		final.Queue.ProducerDrops != 0 || final.Queue.DiscardedOnClose != 2 || final.Queue.Current.Accounting() != MissingFinal {
+		t.Fatal("closure without a report concealed discards or invented native coverage")
+	}
+	if _, _, ok := NewBuffer().ContinueMonitor(reader); !ok {
+		t.Fatal("handoff failed")
+	}
+	if got, ok := other.PollCoverage(id, 103, LocalAssessment{}); ok || got != (CoverageInterval{}) {
+		t.Fatal("a retired subscription accepted a new inspection")
+	}
+}

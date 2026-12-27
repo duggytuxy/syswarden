@@ -89,7 +89,10 @@ func (v *View) AttachBlock(raw []byte, expected [32]byte, now time.Time) error {
 	return nil
 }
 
-func blockTimeLeft(d time.Duration) string {
+func blockInterval(d time.Duration) string {
+	if d == 0 {
+		return "0s"
+	}
 	if d < time.Second {
 		return "under 1s"
 	}
@@ -110,14 +113,14 @@ func (b blockFrame) lines(now time.Time) []string {
 		expiry = "no expiry"
 	} else {
 		until, _ := time.Parse(time.RFC3339Nano, expiry)
-		expiry += " | Time to expiry: " + blockTimeLeft(until.Sub(now))
+		expiry += " | Time to expiry: " + blockInterval(until.Sub(now))
 	}
 	return []string{
 		"Block decision | Layer: " + b.Layer + " | Recorded outcome: " + b.History,
 		"Source IP: " + b.Address,
 		"Selected control only: " + b.State,
-		fmt.Sprintf("Observed: %s | Age at draw: %s", b.Observed, now.Sub(observed).Truncate(time.Second)),
+		fmt.Sprintf("Observed: %s | Age at draw: %s", b.Observed, blockInterval(now.Sub(observed))),
 		"Control expiry: " + expiry,
-		"Review ends: " + end.Format(time.RFC3339) + " | Left at draw: " + blockTimeLeft(end.Sub(now)),
+		"Review ends: " + end.Format(time.RFC3339) + " | Left at draw: " + blockInterval(end.Sub(now)),
 	}
 }

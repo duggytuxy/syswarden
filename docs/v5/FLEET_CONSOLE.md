@@ -433,6 +433,12 @@ evidence, 30 seconds of authorized review and 1 minute 45 seconds until
 the reported expiry. Recheck access after 30 seconds. The longer block
 lifetime cannot extend the review or confirm continued enforcement.
 
+Open **Observation age breakdown** under **Control verification** to
+compare the time before and after the verifier collected its report.
+For example, the verifier collected a measurement after 2 seconds and
+the review followed 5 seconds later. The measurement is 7 seconds old.
+The breakdown also applies to a verified absence. It works without scripts.
+
 These values describe the snapshot and do not update in the browser.
 Use **Block expiry** for the exact UTC time, including when the interval
 reads **over 24h**. An absent or indefinite control has no expiry timer.

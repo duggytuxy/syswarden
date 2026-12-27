@@ -313,3 +313,67 @@ func TestResponseBasisReopensPrivateJournal(t *testing.T) {
 		t.Fatal("failed replay altered stored evidence", err)
 	}
 }
+
+func TestResponseRelationshipsRequireAvailableInputs(t *testing.T) {
+	b := responseBasisFixture(t)
+	issued := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)
+	relation, err := v5.DecodeIncidentRelation(b.Claims[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+		relation.RecordedAt = issued.Add(-13*time.Second + delta).Format(time.RFC3339Nano)
+		for range 2 {
+			var input Input
+			addReplayClaim(t, &input, relation)
+			b.Expected[0], b.Claims[0] = input.Expected[0], input.Claims[0]
+			for range 2 {
+				want, digest, err := b.Replay()
+				if err != nil || !want.Degraded || want.Contradicting != 1 || digest == "" {
+					t.Fatal("historical replay lost a conflicting assessment", err)
+				}
+				got, pin, err := b.ReplayAtIssue(issued.Unix())
+				if delta < 0 {
+					if err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+						t.Fatal("response used a relationship predating its decision", err)
+					}
+				} else if err != nil || got != want || pin != digest {
+					t.Fatal("a later unrelated input blocked a valid relationship", err)
+				}
+				slices.Reverse(b.Expected)
+				slices.Reverse(b.Claims)
+				slices.Reverse(b.Records)
+			}
+			relation.From, relation.To = relation.To, relation.From
+		}
+	}
+	// The supporting descriptor is a separate input, even if an endpoint
+	// is absent. An absent descriptor supplies no collection time.
+	descriptor, err := v5.DecodeEvidenceDescriptor(b.Records[2].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor.CollectedAt = issued.Format(time.RFC3339Nano)
+	b.Records[2].Data, err = v5.EncodeEvidenceDescriptor(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relation.Evidence.SHA256.Value, err = v5.EvidenceDescriptorSHA256(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relation.To.RecordID = "missing.endpoint"
+	var in Input
+	addReplayClaim(t, &in, relation)
+	b.Expected, b.Claims = in.Expected, in.Claims
+	if _, _, err := b.Replay(); err != nil {
+		t.Fatal(err)
+	}
+	if got, pin, err := b.ReplayAtIssue(issued.Unix()); err != ErrInvalidPlan || pin != "" || got != (AlertExplanation{}) {
+		t.Fatal("response used a relationship predating its evidence", err)
+	}
+	b.Records = b.Records[:2]
+	if got, pin, err := b.ReplayAtIssue(issued.Unix()); err != nil || !got.Degraded || pin == "" {
+		t.Fatal("absent evidence acquired a fictitious collection time", err)
+	}
+}

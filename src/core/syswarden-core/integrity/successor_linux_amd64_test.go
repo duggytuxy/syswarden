@@ -300,3 +300,90 @@ func TestRestartMonitorStopsAtLastReplayableScan(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartKeepsWholeGroupsUnderJournalPressure(t *testing.T) {
+	for _, boundary := range []string{"one frame short", "one byte short", "exact"} {
+		t.Run(boundary, func(t *testing.T) {
+			f := retainedReplacementUntil(t, 5, time.Minute)
+			plan := f.restartPlan()
+			at := f.review(t).RestartPosition().notBefore.Add(ScanInterval).Truncate(time.Second)
+			cursor := plan.Replacement.Segment.Trust.ExpectedNext.Cursor
+			// Size the two groups independently with the persisted codec.
+			// Digest values have fixed width, including the match reference.
+			size := 0
+			for i, code := range []string{"fim_stale", "fim_match", "fim_overflow", "fim_invalidated", "fim_scan_only", "fim_incomplete"} {
+				when := at
+				if i >= 2 {
+					when = at.Add(ScanInterval)
+				}
+				data, err := encodeIntegrityEvent(cursor, when, code, plan.Current.RecordSHA256, contracts.Field{State: contracts.Unavailable})
+				if err != nil {
+					t.Fatal(err)
+				}
+				frame, next, err := contracts.EncodeEventJournalFrame(data, cursor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size += len(frame)
+				cursor = next
+			}
+			// An impossible first comparison must not consume the name.
+			plan.Limits = journal.Limits{MaxFrames: 1, MaxBytes: size}
+			f.refuseRestart(t, plan, 2, journal.ErrFull)
+			plan.Limits = journal.Limits{MaxFrames: 6, MaxBytes: 1}
+			f.refuseRestart(t, plan, 2, journal.ErrFull)
+			plan.Limits.MaxBytes = size
+			switch boundary {
+			case "one frame short":
+				plan.Limits.MaxFrames--
+			case "one byte short":
+				plan.Limits.MaxBytes--
+			}
+			run := f.restartWithPlan(t, plan)
+			run.now = at
+			run.hints(t, Hints{}, nil)
+			first := run.scan(t, nil)
+			before, err := run.log.Snapshot()
+			if err != nil || before.Frames != 2 || !first.Stale {
+				t.Fatal("first group was not acknowledged", err)
+			}
+			counts := run.log.AppendAccounting()
+			run.hints(t, Hints{Overflow: true, Invalidated: true}, nil)
+			run.now = first.NextScan
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			copyMonitor := run.m
+			gap, err := run.m.Reconcile(ctx, plan.Current, nil)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatal("lost the original interruption", err)
+			}
+			end, groups := first.Cursor, 2
+			if boundary == "exact" {
+				if errors.Is(err, ErrAudit) || !gap.Hints.Overflow || !gap.Hints.Invalidated || gap.Complete {
+					t.Fatal("the last permitted interruption was lost", err)
+				}
+				after, err := run.log.Snapshot()
+				if err != nil || after.Bytes != size || after.Frames != 6 {
+					t.Fatal("unexpected persisted size", err)
+				}
+				end, groups = gap.Cursor, 3
+			} else {
+				if !errors.Is(err, journal.ErrFull) || !errors.Is(err, ErrAudit) || !reflect.DeepEqual(gap, Observation{}) {
+					t.Fatal("capacity refusal released an observation", err)
+				}
+				if _, err := copyMonitor.Poll(t.Context(), plan.Current, nil); !errors.Is(err, ErrMonitor) {
+					t.Fatal("a copy continued past the capacity refusal", err)
+				}
+				after, err := run.log.Snapshot()
+				if err != nil || !reflect.DeepEqual(after, before) || counts != run.log.AppendAccounting() {
+					t.Fatal("capacity pressure left a partial group", err)
+				}
+			}
+			f.commitRestart(t, &plan, run, end, retainedComparison(first, nil))
+			_, current := f.readHistory(t, plan).Reports()
+			if len(current.Scans) != groups || current.Scans[groups-1].Overflow != (boundary == "exact") {
+				t.Fatal("reopen lost the last complete group")
+			}
+		})
+	}
+}

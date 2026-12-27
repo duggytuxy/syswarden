@@ -141,3 +141,68 @@ func TestCustodiedRotationWithholdsWriterOnLateChange(t *testing.T) {
 		})
 	}
 }
+
+func TestRotationRechecksSignedHistoryAfterReview(t *testing.T) {
+	f := adjacentPublications(t)
+	f.commit(t)
+	history := []RetainedSegment{f.first, f.last}
+	dirs := []string{f.anchorPath, f.path}
+	before := adversarialSnapshot(t, dirs)
+	if writer, err := f.source.CreateReviewedNextSegment(t.Context(), f.dir, thirdSegment, history, testLimits(), nil); writer != nil || !errors.Is(err, ErrInvalidOptions) {
+		t.Fatal("rotation accepted missing review authority", err)
+	}
+	// Keep the observed metadata identical while disputing the signed
+	// interval supplied to the final pass, one publication at a time.
+	files, err := observeSuffix(f.dir, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openDirectory(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range history {
+		bad, err := CopyRetainedHistory(history)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad[i].Trust.Source.Authority.PublicKey[0] ^= 1
+		if err := recheckRotation(t.Context(), dir, bad, files); !errors.Is(err, ErrChanged) {
+			t.Fatal("identical metadata concealed disputed signing authority", err)
+		}
+	}
+	if err := errors.Join(recheckRotation(t.Context(), dir, history, files), dir.Close()); err != nil {
+		t.Fatal(err)
+	}
+	requireAdversarialSnapshot(t, before, dirs)
+
+	closes := f.backend.closes
+	root, err := os.OpenRoot(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	var disputed []byte
+	review := func() error {
+		if f.backend.closes != closes+1 {
+			t.Fatal("review ran before custody closed")
+		}
+		if lock, err := openDirectory(f.dir); !errors.Is(err, ErrLocked) || lock != nil {
+			t.Fatal("handoff dropped the private directory lock", err)
+		}
+		disputed = readFile(t, filepath.Join(f.path, f.first.Name))
+		disputed[len(disputed)-1] ^= 1
+		return root.WriteFile(f.first.Name, disputed, 0600)
+	}
+	writer, err := f.source.CreateReviewedNextSegment(t.Context(), f.dir, thirdSegment, history, testLimits(), review)
+	if writer != nil || !errors.Is(err, ErrCommitUncertain) || !errors.Is(err, ErrChanged) ||
+		len(disputed) == 0 || f.backend.state.Head != f.last.Trust.ExpectedNext {
+		t.Fatal("late change released a writer or advanced custody", err)
+	}
+	if got, err := root.ReadFile(f.first.Name); err != nil || !bytes.Equal(got, disputed) {
+		t.Fatal("disputed predecessor changed during refusal", err)
+	}
+	if got, err := root.ReadFile(thirdSegment); err != nil || len(got) != 0 {
+		t.Fatal("uncertain empty successor was lost", err)
+	}
+}

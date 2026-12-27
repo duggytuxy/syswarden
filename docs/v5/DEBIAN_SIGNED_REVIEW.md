@@ -425,3 +425,35 @@ A missing field means the image bytes were outside this comparison. On
 failure preserve the copy and original records, then recover a trusted copy
 before retrying. The reader never mounts or unpacks the image. Verify actual
 restoration, access and effective hardening separately.
+
+### Check the separate rollback files
+
+Before a signed v3 or paired rehearsal, ask the recovery operator to supply
+a separate directory for the original package and the records needed to
+compare a rollback. Use a private absolute path, mode 0700, with exactly
+these four regular files owned by the reviewer, mode 0400 or 0600.
+
+| Name | Compare against |
+| --- | --- |
+| `syswarden_4.10.4_amd64.deb` | Original DEB from the signed history and published predecessor identity |
+| `initial.config` | Independently approved original configuration |
+| `route.bin` | Independently approved recovery route |
+| `backup-manifest.bin` | Signed backup reference checked against the baseline and image |
+
+Add the following options once to the signed comparison. Keep the image
+outside this directory and the retained campaign. Obtain the expected
+digests through a separate trusted channel.
+
+```bash
+--recovery-expectation "${IMAGE_SHA256:?}" "${ROUTE_SHA256:?}" \
+--recovery-image "${PRIVATE_RECOVERY_IMAGE:?}" \
+--configuration-expectation "${V4_SHA256:?}" "${V5_SHA256:?}" \
+--rollback-directory "${ROLLBACK_DIRECTORY:?}"
+```
+
+Check for `rollback_files_compared` equal to 4, `recovery_image_compared`
+equal to true and `configuration_exports_compared` equal to 7. Missing
+fields indicate missing comparisons. On any mismatch, stop and retain the
+originals. The reader rejects linked originals, extra files and changes it
+observes during review. Distinct inodes do not prove independent storage.
+Test access to the recovery medium and actual restoration separately.

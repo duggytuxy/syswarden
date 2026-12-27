@@ -142,6 +142,15 @@ reconcile it separately. The [inspection tests](../../src/core/syswarden-core/re
 reject early observations, changed safeguards and quarantine. This check
 neither arms a timer nor runs a compensation.
 
+If verification never occurred, use [`Receipt.PrepareUnverifiedExpiry`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go)
+only after intent or application. Retain the signed prefix and protect
+the new inspection and its digest before calling `Record`. Use the same
+local expiry procedure and signed deadline. For [restart review](RESPONSE_INVESTIGATION.md#review-expiry-before-verification),
+resolve the exact address or isolation scope, owner, timer, access checks
+and unrelated policy again at each lookup. Stop if the target changes
+even when its new digest matches the replacement. Quarantine and verified
+network effects remain outside this path.
+
 ## Inspect a network rollback failure
 
 For an acknowledged rollback intent, an independent verifier may report

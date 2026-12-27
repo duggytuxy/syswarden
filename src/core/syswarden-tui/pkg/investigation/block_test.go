@@ -170,6 +170,44 @@ func TestBlockDetailLimitsNodeLifetimeAndWidth(t *testing.T) {
 	}
 }
 
+func TestBlockDetailSeparatesNodeReviewAndObservationAges(t *testing.T) {
+	f, b := blockExample(t)
+	b.Observed = time.Unix(b.At, -500_000_000).UTC().Format(time.RFC3339Nano)
+	var v View
+	update(t, &v, f)
+	v.Key("enter")
+	now := time.Unix(b.At, 0)
+	if err := attachBlock(t, &v, b, now); err != nil {
+		t.Fatal(err)
+	}
+	v.Key("b")
+	for _, step := range []struct {
+		elapsed                time.Duration
+		node, review, observed string
+	}{
+		{0, "8s", "0s", "under 1s"},
+		{time.Second - time.Nanosecond, "8s", "0s", "1s"},
+		{time.Second, "9s", "1s", "1s"},
+		{30*time.Second - time.Nanosecond, "37s", "29s", "30s"},
+	} {
+		for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+			screen := v.Render(size[0], size[1], now.Add(step.elapsed))
+			for _, label := range []string{"Node report age: " + step.node, "Review snapshot age: " + step.review,
+				"Age at draw: " + step.observed, "Current enforcement: unverified", "b Block"} {
+				if !strings.Contains(screen, label) {
+					t.Fatal("missing", label, screen)
+				}
+			}
+		}
+	}
+	expired := v.Render(80, 24, time.Unix(b.Until, 0))
+	for _, label := range []string{"Node report age:", "Review snapshot age:", "Age at draw:", b.Address} {
+		if strings.Contains(expired, label) {
+			t.Fatal("retained expired review", label)
+		}
+	}
+}
+
 func TestBlockDetailCannotOutliveObservation(t *testing.T) {
 	f, b := blockExample(t)
 	now := time.Unix(b.At, 0)

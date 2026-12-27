@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type receiptPosition struct {
@@ -122,6 +123,38 @@ func (item terminalAlert) historyContext() string {
 	return "unavailable"
 }
 
+func addressTimestamp(at time.Time) string {
+	at = at.UTC()
+	if at.IsZero() || at.Year() < 0 || at.Year() > 9999 {
+		return "unavailable"
+	}
+	return at.Format("2006-01-02 15:04:05")
+}
+
+// Compare the local UTC receipts only. Source clocks may disagree, and
+// the previous matching receipt can be outside the displayed neighborhood.
+func receiptInterval(previous, current time.Time, first bool) string {
+	if first {
+		return "first"
+	}
+	if previous.IsZero() || current.IsZero() {
+		return "unavailable"
+	}
+	d := current.UTC().Sub(previous.UTC())
+	switch {
+	case d < 0:
+		return "earlier"
+	case d == 0:
+		return "0s"
+	case d < time.Second:
+		return "under 1s"
+	case d > 24*time.Hour:
+		return "over 24h"
+	default:
+		return d.Truncate(time.Second).String()
+	}
+}
+
 // Show a bounded neighborhood in receipt order. Source clocks are not
 // comparable and a later observation cannot revoke or confirm a ban.
 func (v *alertReview) addressHistory(row int, item terminalAlert) string {
@@ -132,7 +165,7 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	// At 80 columns, 43 of the 78 inner cells precede the context.
 	// Reserve a second line for long kernel keys without shortening them.
 	limit := 7
-	if w.wideContext {
+	if w.wideContext && !v.showAddressTimes {
 		limit = 3
 	}
 	first := max(1, min(w.index-limit/2, w.total-limit+1))
@@ -151,8 +184,13 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	if v.evicted != 0 || v.missed != 0 {
 		out.WriteString(" | Session gaps, IPs unknown")
 	}
-	out.WriteString("\n  Received UTC        Source Observation   Context\n")
+	if v.showAddressTimes {
+		out.WriteString("\n  Received UTC        Source Observation      Reported UTC        Since prior\n")
+	} else {
+		out.WriteString("\n  Received UTC        Source Observation   Context\n")
+	}
 	pos := 0
+	var previous time.Time
 	for i := 1; i < v.table.GetRowCount(); i++ {
 		entry, ok := v.table.GetCell(i, 0).GetReference().(terminalAlert)
 		if !ok || !v.matches(entry) {
@@ -162,6 +200,8 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 			continue
 		}
 		pos++
+		prior := previous
+		previous = entry.received
 		if pos < first || pos > last {
 			continue
 		}
@@ -169,11 +209,20 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 		if i == row {
 			marker = ">"
 		}
-		fmt.Fprintf(&out, "%s %s %-6s %-13s %s\n", marker, entry.received.UTC().Format("2006-01-02 15:04:05"), entry.source, entry.code, entry.historyContext())
+		if v.showAddressTimes {
+			fmt.Fprintf(&out, "%s %-19s %-6s %-16s %-19s %s\n", marker, addressTimestamp(entry.received), entry.source, entry.code,
+				addressTimestamp(entry.reported), receiptInterval(prior, entry.received, pos == 1))
+		} else {
+			fmt.Fprintf(&out, "%s %s %-6s %-13s %s\n", marker, addressTimestamp(entry.received), entry.source, entry.code, entry.historyContext())
+		}
 	}
 	if w.context.total > 1 {
 		fmt.Fprintf(&out, "Same IP and context: %d of %d   { Previous   } Next\n", w.context.index, w.context.total)
 	}
-	out.WriteString("[ ] Same IP   < > WAF bans   a / Esc Detail   p Resume   Receipt order only")
+	toggle := "Times"
+	if v.showAddressTimes {
+		toggle = "Context"
+	}
+	fmt.Fprintf(&out, "[ ] Same IP  < > WAF bans  t %s  Esc Detail  p Resume  Receipt order only", toggle)
 	return out.String()
 }

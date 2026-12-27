@@ -33,6 +33,17 @@ func (r Receipt) PrepareApplicationFailure(unrelatedSHA256 string, check Outcome
 	return observation, raw, err
 }
 
+// PrepareUnverifiedExpiry checks one network expiry measurement immediately
+// after intent or application. Retain the signed prefix and protect the
+// private record and digest before Record. This cannot supply verification.
+func (r Receipt) PrepareUnverifiedExpiry(unrelatedSHA256 string, check OutcomeInspection) (Observation, []byte, error) {
+	if r.reviewOnly || check.Event != Expired {
+		return Observation{}, nil, ErrTransition
+	}
+	_, observation, raw, err := r.outcomeStep(unrelatedSHA256, check, unverifiedExpiry)
+	return observation, raw, err
+}
+
 // EffectInspection pairs independently protected history pins with a
 // fresh resolution of the original plan against actual ownership, target,
 // access safeguards and current policy. An optional coverage assessment
@@ -47,10 +58,13 @@ type EffectInspection struct {
 }
 
 // EffectReview separates a point measurement from an incomplete signed
-// history. It cannot confirm who changed the state, when or how.
+// history. ExpiryInspectionState is populated only for ReviewUnverifiedExpiry and
+// describes the historical inspection. ObservedState describes the fresh
+// comparison. Neither can confirm who changed the state, when or how.
 type EffectReview struct {
 	OfflineIncidentReport   `json:"-"`
 	Kind, ObservedState     string                    `json:"-"`
+	ExpiryInspectionState   string                    `json:"-"`
 	ObservedAt, EffectUntil int64                     `json:"-"`
 	Timeline                []OutcomeStep             `json:"-"`
 	Coverage                observation.LocalCoverage `json:"-"`
@@ -65,7 +79,21 @@ type RollbackReview = EffectReview
 // and retain exclusive custody throughout. No effect or retry is approved.
 func (v OfflineReview) ReviewUnverifiedApplication(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
 	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
-	return v.reviewEffect(directory, incoming, basis.WithCustody(source), files, unverifiedApplication, current)
+	return v.reviewEffect(directory, incoming, nil, basis.WithCustody(source), files, unverifiedApplication, current)
+}
+
+// ReviewUnverifiedExpiry checks one signed expiry following a pending or
+// applied network attempt. OfflineReview pins the prefix. Each fresh
+// inspection must independently pin the successor and the private history.
+// Authorize both transfers and all local reads under one exclusive lease.
+// The comparison grants no permission to retry, compensate or export.
+func (v OfflineReview) ReviewUnverifiedExpiry(directory, prefix, successor *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	kind := v.Request.Trust.Expected.Kind
+	if kind != Block && kind != Isolate {
+		return EffectReview{}, ErrProjection
+	}
+	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, unverifiedExpiry, current)
 }
 
 // ReviewUnresolvedRollback compares two fresh local inspections around
@@ -78,10 +106,10 @@ func (v OfflineReview) ReviewUnresolvedRollback(directory, incoming *os.File, ba
 	if kind != Block && kind != Isolate {
 		return RollbackReview{}, ErrProjection
 	}
-	return v.reviewEffect(directory, incoming, basis.WithCustody(source), files, unresolvedRollback, current)
+	return v.reviewEffect(directory, incoming, nil, basis.WithCustody(source), files, unresolvedRollback, current)
 }
 
-func (v OfflineReview) reviewEffect(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
+func (v OfflineReview) reviewEffect(directory, incoming, successor *os.File, basis incident.ResponseBasis, files []*os.File,
 	purpose inspectionPurpose, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
 	if current == nil {
 		return EffectReview{}, ErrProjection
@@ -90,7 +118,7 @@ func (v OfflineReview) reviewEffect(directory, incoming *os.File, basis incident
 	var latest EffectInspection
 	var coverage observation.LocalCoverage
 	calls := 0
-	result, err := v.verifyInspections(directory, incoming, basis, files, purpose, nil, func() (OutcomePins, time.Time, error) {
+	result, err := v.verifyInspections(directory, incoming, basis, files, purpose, inspectionBindings{successor: successor}, func() (OutcomePins, time.Time, error) {
 		check, now, err := current()
 		if err != nil || check.ObservedAt != now.Unix() || check.Plan != p || !check.AccessPreserved ||
 			check.CurrentUnrelatedSHA256 != check.UnrelatedSHA256 ||
@@ -122,7 +150,7 @@ func (v OfflineReview) reviewEffect(directory, incoming *os.File, basis incident
 		state = "original_state"
 	}
 	return EffectReview{
-		OfflineIncidentReport: result.OfflineIncidentReport, Kind: p.Kind, ObservedState: state,
+		OfflineIncidentReport: result.OfflineIncidentReport, Kind: p.Kind, ObservedState: state, ExpiryInspectionState: result.expiryState,
 		ObservedAt: latest.ObservedAt, EffectUntil: p.EffectExpiresAt, Timeline: result.Timeline, Coverage: coverage,
 	}, nil
 }

@@ -220,6 +220,12 @@ and observed effect expiry. At that boundary stop displaying a current
 claim. Only a fresh absence measurement supports an absent state for the
 selected owner.
 
+For a verified presence or absence, the private review retains the
+verifier's collection time separately from the observation time. The
+collection must fall between observation and review, including both
+endpoints. A verification gap withholds both timestamps. The collection
+time stays out of the terminal attachment and public JSON.
+
 The reader does not contact the firewall. The caller must authenticate
 the evidence, resolve the exact target and plan, and supply trusted time
 again before disclosure. No state in this projection authorizes a write.

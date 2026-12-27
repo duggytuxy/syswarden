@@ -10,11 +10,13 @@ import (
 func TestBlockTimingSeparatesEvidenceAndReview(t *testing.T) {
 	at := time.Unix(1767225620, 100_000_000).UTC()
 	r := v5.BlockReview{Current: "effective", ObservedAt: at.Add(-7900 * time.Millisecond).Format(time.RFC3339Nano),
+		CollectedAt:   at.Format(time.RFC3339Nano),
 		EvidenceUntil: at.Add(15*time.Second + time.Nanosecond), Limits: v5.BlockEvidenceLimits{Report: true}}
 	for _, current := range []string{"effective", "absent"} {
 		r.Current = current
 		got, err := ProjectBlockTiming(r, at, at.Add(2*time.Second-time.Nanosecond))
-		if err != nil || got != (BlockTiming{ObservationAge: "7s", EvidenceLeft: "15s", ReviewLeft: "1s"}) {
+		if err != nil || got != (BlockTiming{ObservationAge: "7s", EvidenceLeft: "15s", ReviewLeft: "1s",
+			ObservationToCollection: "7s", CollectionToAssessment: "0s"}) {
 			t.Fatal(current, got, err)
 		}
 		got, err = ProjectBlockTiming(r, r.EvidenceUntil.Add(-time.Nanosecond), r.EvidenceUntil)
@@ -47,6 +49,7 @@ func TestBlockTimingSeparatesEvidenceAndReview(t *testing.T) {
 func TestBlockTimingRequiresCoherentControlExpiry(t *testing.T) {
 	at := time.Unix(1767225620, 100_000_000).UTC()
 	r := v5.BlockReview{Current: "effective", ObservedAt: at.Add(-time.Second).Format(time.RFC3339Nano),
+		CollectedAt:   at.Format(time.RFC3339Nano),
 		EvidenceUntil: at.Add(15 * time.Second), Limits: v5.BlockEvidenceLimits{Report: true}}
 	for _, spec := range []struct {
 		offset time.Duration
@@ -82,6 +85,44 @@ func TestBlockTimingRequiresCoherentControlExpiry(t *testing.T) {
 		change(&x)
 		if got, err := ProjectBlockTiming(x, at, r.EvidenceUntil); err != ErrInvalidView || got != (BlockTiming{}) {
 			t.Fatal("disputed expiry retained a duration", got)
+		}
+	}
+}
+
+func TestBlockTimingSeparatesVerifierCollectionFromAssessment(t *testing.T) {
+	at := time.Unix(1767225620, 0).UTC()
+	observed := at.Add(-5 * time.Second)
+	r := v5.BlockReview{Current: "effective", ObservedAt: observed.Format(time.RFC3339Nano),
+		EvidenceUntil: at.Add(15 * time.Second), Limits: v5.BlockEvidenceLimits{Age: true}}
+	for _, spec := range []struct {
+		when          time.Time
+		before, after string
+	}{
+		{observed, "0s", "5s"},
+		{observed.Add(time.Nanosecond), "under 1s", "4s"},
+		{observed.Add(2 * time.Second), "2s", "3s"},
+		{at.Add(-time.Nanosecond), "4s", "under 1s"},
+		{at, "5s", "0s"},
+	} {
+		r.CollectedAt = spec.when.Format(time.RFC3339Nano)
+		got, err := ProjectBlockTiming(r, at, r.EvidenceUntil)
+		if err != nil || got.ObservationToCollection != spec.before || got.CollectionToAssessment != spec.after ||
+			got.ObservationAge != "5s" || got.EvidenceLeft != "15s" {
+			t.Fatal("wrong collection intervals", got, err)
+		}
+	}
+	for _, change := range []func(*v5.BlockReview){
+		func(x *v5.BlockReview) { x.CollectedAt = "" },
+		func(x *v5.BlockReview) { x.CollectedAt = observed.Add(-time.Nanosecond).Format(time.RFC3339Nano) },
+		func(x *v5.BlockReview) { x.CollectedAt = at.Add(time.Nanosecond).Format(time.RFC3339Nano) },
+		func(x *v5.BlockReview) { x.CollectedAt = "2026-01-01T00:00:20+00:00" },
+		func(x *v5.BlockReview) { x.ObservedAt = "2026-01-01T00:00:15.0Z" },
+		func(x *v5.BlockReview) { x.Limits = v5.BlockEvidenceLimits{} },
+	} {
+		x := r
+		change(&x)
+		if got, err := ProjectBlockTiming(x, at, r.EvidenceUntil); err != ErrInvalidView || got != (BlockTiming{}) {
+			t.Fatal("inconsistent evidence disclosed timing", got)
 		}
 	}
 }

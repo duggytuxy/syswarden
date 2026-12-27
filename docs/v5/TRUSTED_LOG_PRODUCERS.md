@@ -176,5 +176,12 @@ HTTP request target. Record-level matches may retain the original bytes as
 an unattributed observation. No service capture can replace a rejected JSON
 source. Verify the encoding at the collector boundary and preserve the
 original record for private review. Do not repair bytes and treat the
-result as authenticated input. This check covers the raw UTF-8 encoding.
-It does not authenticate producers or normalize JSON escape sequences.
+result as authenticated input.
+
+Check UTF-16 escapes as well as raw UTF-8. A high surrogate requires an
+immediate low surrogate. An unpaired escape anywhere in the object,
+including nested metadata, prevents source attribution and pairing across
+collectors. Properly paired escapes and literal backslashes remain valid.
+The [collector tests](../../src/core/syswarden-core/engine/source_authority_test.go)
+use a bundled login rule with both address families. Producer authentication
+remains a separate requirement.

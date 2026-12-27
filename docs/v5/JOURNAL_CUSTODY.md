@@ -249,6 +249,14 @@ checkpoint. A pending intent, full ledger, missing history or storage
 pressure blocks rotation. The coordinator checks custody again under
 both local locks before creating the file.
 
+After custody closes, rotation authenticates each retained publication
+again under the new writer's directory lock, one pair at a time.
+Budget this additional read before setting a deadline. Use
+`CreateReviewedNextSegment` when the consumer also needs to recheck a
+grant at handoff. Its bounded lookup runs before that final read and
+must avoid reentering the journal. A refused lookup or a changed
+publication leaves the successor unavailable for appends.
+
 On success the new writer holds the directory lock. Its first append must
 start at the committed cursor. Sign, publish, close and commit separately.
 If the lease fails to close after creation, preserve the empty successor

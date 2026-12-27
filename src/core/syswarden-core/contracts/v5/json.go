@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"reflect"
-	"strconv"
 	"unicode/utf8"
+
+	"syswarden-core/internal/jsontext"
 )
 
 const maxDepth = 8
@@ -76,7 +77,7 @@ func exactShape(v any, t reflect.Type) bool {
 
 func parseDocument(data []byte) (any, error) {
 	if len(data) == 0 || len(data) > MaxDocumentBytes || !utf8.Valid(data) ||
-		!json.Valid(data) || !validSurrogates(data) {
+		!json.Valid(data) || !jsontext.ValidSurrogates(data) {
 		return nil, invalid("encoding or size")
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -145,38 +146,4 @@ func readValue(d *json.Decoder, depth int, remaining *int) (any, error) {
 	default:
 		return t, nil
 	}
-}
-
-// encoding/json replaces unpaired UTF-16 surrogates. Reject that lossy input
-// instead. JSON grammar and raw UTF-8 have already been checked by the caller.
-func validSurrogates(data []byte) bool {
-	for i := 0; i < len(data); i++ {
-		if data[i] != '\\' {
-			continue
-		}
-		i++
-		if data[i] != 'u' {
-			continue
-		}
-		code, err := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
-		if err != nil {
-			return false
-		}
-		i += 4
-		if code >= 0xdc00 && code <= 0xdfff {
-			return false
-		}
-		if code < 0xd800 || code > 0xdbff {
-			continue
-		}
-		if i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
-			return false
-		}
-		low, err := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
-		if err != nil || low < 0xdc00 || low > 0xdfff {
-			return false
-		}
-		i += 6
-	}
-	return true
 }

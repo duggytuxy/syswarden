@@ -207,7 +207,7 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
-            recovery_image, configuration_expectation,
+            recovery_image, rollback_directory, configuration_expectation,
             unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
@@ -231,6 +231,10 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                 or type(ssh_expectation[1]) is not str):
             raise ValueError("invalid SSH expectation")
         delivery._require_pin(ssh_expectation[1])
+    if rollback_directory is not None and (
+            not isinstance(rollback_directory, Path) or not rollback_directory.is_absolute()
+            or not hardened or recovery_image is None or configuration_expectation is None):
+        raise ValueError("signed rollback review requires independent recovery and configuration inputs")
     if recovery_image is not None and recovery_expectation is None:
         raise ValueError("independent image and route pins required")
     for pair in (recovery_expectation, configuration_expectation, unrelated_expectation):
@@ -323,6 +327,18 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                 counts["recovery_image_compared"] = True
         firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
         _check_records(records, campaign, package)
+        rollback = None
+        if rollback_directory is not None:
+            # Use only independently pinned values or digests already checked
+            # against the signed history. Never use a path from the archive.
+            copy_fd, _ = images.enter_context(delivery.v5_package_payload._private_root(rollback_directory))
+            rollback = private.Records(copy_fd)
+            rollback.read(SOURCE, deb.archive.SOURCE_SIZE, campaign["source_sha256"])
+            rollback.read("initial.config", MAX_RECORD_BYTES, configuration_expectation[0])
+            rollback.read("route.bin", MAX_RECORD_BYTES, recovery_expectation[1])
+            rollback.read("backup-manifest.bin", delivery.gate.MAX_JSON_BYTES, facts["backup_sha256"])
+            rollback.require_separate_copy(records)
+            counts["rollback_files_compared"] = 4
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
                           campaign["go_version"], attempted_ms=(facts["approved_unix_ms"] if signed
@@ -339,6 +355,8 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         retained.close()
         observed.recheck()
         records.recheck()
+        if rollback is not None:
+            rollback.recheck()
     end = time.time_ns()
     if (end < start or end // 1_000_000_000 >= preview["expires_at"]
             or signed and end // 1_000_000 >= expires):
@@ -372,6 +390,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            trusted_key_sha256: str | None = None, revoked_key_sha256: tuple[str, ...] = (),
            baseline_sha256: str | None = None, ssh_expectation: tuple[str, str] | None = None,
            recovery_expectation: tuple[str, str] | None = None,
+           rollback_directory: Path | None = None,
            recovery_image: Path | None = None, configuration_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
@@ -385,6 +404,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        previous=previous, previous_sha256=previous_sha256,
                        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
+                       rollback_directory=rollback_directory,
                        recovery_image=recovery_image, configuration_expectation=configuration_expectation,
                        recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                        access_inventory=access_inventory, build_base=build_base,
@@ -424,6 +444,8 @@ def main() -> int:
                         help="Require a signed review matching the independent backup image and access route.")
     parser.add_argument("--recovery-image", type=Path, action=_Once,
                         help="Also compare a separate private backup file with the approved image digest.")
+    parser.add_argument("--rollback-directory", type=Path, action=_Once,
+                        help="Check separate copies of the original DEB, configuration, route and backup manifest.")
     parser.add_argument("--configuration-expectation", nargs=2, action=_Once, metavar=("V4_SHA256", "V5_SHA256"),
                         help="Require the independent original and migrated configuration digests.")
     parser.add_argument("--unrelated-expectation", nargs=2, action=_Once, metavar=("PACKAGES_SHA256", "CONFIG_SHA256"),
