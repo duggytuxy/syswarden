@@ -101,6 +101,9 @@ func BeginModuleEdit(ctx context.Context, configDir, relative string) (*ModuleEd
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := refuseRetainedReportingStages(configDir); err != nil {
+		return nil, err
+	}
 	return &ModuleEdit{state: &moduleEditState{root: configDir, target: target, original: content, snapshot: snapshot}}, nil
 }
 
@@ -150,6 +153,9 @@ func (edit *ModuleEdit) Prepare(ctx context.Context, content []byte) (*ModulePro
 		return nil, fmt.Errorf("configuration changed during proposal validation: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := refuseRetainedReportingStages(state.root); err != nil {
 		return nil, err
 	}
 	var nonce [32]byte

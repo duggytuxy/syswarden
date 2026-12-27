@@ -58,6 +58,7 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		access    BlockAccess
 		selection v5.BlockSelection
 		at, limit time.Time
+		sampled   time.Time
 	}
 	check := func() (readWindow, error) {
 		access, err := current()
@@ -66,6 +67,7 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 			return readWindow{}, ErrAuthority
 		}
 		now, bound, err := r.ReviewWindow(row, g.Scope, access.PeerRevision)
+		sampled := time.Now()
 		if err != nil || ctx.Err() != nil || row.until.After(bound) {
 			return readWindow{}, ErrAuthority
 		}
@@ -79,7 +81,7 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		if err != nil || !blockTimeLeft(now, limit) {
 			return readWindow{}, ErrAuthority
 		}
-		return readWindow{access, selection, now, time.Unix(limit, 0)}, nil
+		return readWindow{access, selection, now, time.Unix(limit, 0), sampled}, nil
 	}
 	first, err := check()
 	if err != nil {
@@ -101,6 +103,11 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 	if err != nil || ctx.Err() != nil || !blockTimeLeft(first.at, delivery.Until) {
 		return nil, ErrAuthority
 	}
+	// Convert each trusted reading into a process deadline. A clock
+	// advance can shorten the budget before staging. A subsequent stall
+	// must never restore the time spent sealing the private descriptors.
+	until := time.Unix(delivery.Until, 0)
+	cutoff := first.sampled.Add(until.Sub(first.at))
 	// A lookup can outlast the grant or lose replay custody. Check the
 	// original projection before copying any private bytes into descriptors.
 	recheck := func() bool {
@@ -108,8 +115,12 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		if err != nil || last.access != first.access || last.selection != first.selection || last.at.Before(first.at) || !blockTimeLeft(last.at, delivery.Until) {
 			return false
 		}
+		if next := last.sampled.Add(until.Sub(last.at)); next.Before(cutoff) {
+			cutoff = next
+		}
 		review, err := v5.ReviewBlock(records, first.selection, last.at)
-		return err == nil && last.at.Before(review.EvidenceUntil) && last.at.Before(last.access.Disclosure.ValidUntil) && ctx.Err() == nil
+		return err == nil && last.at.Before(review.EvidenceUntil) && last.at.Before(last.access.Disclosure.ValidUntil) &&
+			time.Until(cutoff) >= time.Second && ctx.Err() == nil
 	}
 	if !recheck() {
 		return nil, ErrAuthority

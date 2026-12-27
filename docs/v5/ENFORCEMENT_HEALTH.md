@@ -280,6 +280,15 @@ Positive intervals shorter than one second read **under 1s**. Identical
 timestamps give **0s**. Missing, out-of-order or noncanonical timestamps
 withhold the timing projection. Collection cannot extend evidence validity.
 
+**Outcome to observation** measures the earlier interval between the
+recorded outcome and the verifier sample. For example, a sample taken
+five seconds after the outcome and twelve seconds before assessment
+has an age of twelve seconds. That first interval records a gap between
+two timestamps. It cannot establish when a rule took effect or how
+long it was active. A verified absence uses the same calculation.
+An observation even one nanosecond before the recorded outcome cannot
+verify that attempt. A later collection cannot correct the ordering.
+
 Only a finite, effective control supplies a time to reported expiry.
 That expiry must match or follow the evidence deadline. If the two times
 match, the evidence limits must include the block lifetime. A disagreement

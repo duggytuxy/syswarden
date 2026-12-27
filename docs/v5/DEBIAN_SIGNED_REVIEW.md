@@ -496,3 +496,35 @@ rollback results above. Keep the interrupted observation separate and
 preserve both exports on failure. The comparison cannot verify collection
 on the intended host, storage independence, successful authentication
 or effective policy. Check each of those during the native exercise.
+
+### Compare the interrupted upgrade and four v5 observations
+
+Keep both cold restore exports and all their prerequisites. Add these
+five absolute directory paths in order to the same signed command.
+
+```sh
+--upgrade-exports "${INTERRUPTED:?}" "${RECOVERED:?}" "${RELOADED:?}" "${REBOOTED:?}" "${REPEATED:?}"
+```
+
+Use the private directory and file permissions above. Capture a new
+export at each observation. Each directory must contain these ten files.
+
+- Use `stage.log` for the exact log bound to that signed observation.
+- Supply `access.bin` and `session.bin` for that stage and boot.
+- Preserve `route.bin`, `hardening.bin`, `ssh-policy.bin`, `ssh-keys.bin`,
+  `ssh-trust.bin`, `unrelated-packages.bin` and `unrelated-config.bin`
+  using the same formats as the cold restores.
+
+The interrupted attempt has **only** those ten files. Its installed
+version and configuration remain unknown. At recovery, reload, reboot
+and repeat, also supply `config.bin` and the installed `syswarden-cli`,
+`syswarden-core` and `syswarden-tui` from `/opt/syswarden/bin/`. Preserve
+their exact bytes. The reader compares the binaries with the reviewed
+DEB payload and the configuration with the approved conversion.
+
+Require `upgrade_files_compared` equal to 66, the 22 cold restore file
+comparisons and the interrupted status. Missing stages, changed controls
+or a substituted session stop the review. Retain the original captures
+and investigate before retrying. These comparisons cannot prove where
+the files came from, which processes ran or whether access survived.
+Verify those facts and the effective hardening on the native system.

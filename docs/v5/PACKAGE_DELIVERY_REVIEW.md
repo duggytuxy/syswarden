@@ -194,6 +194,56 @@ paths for correction before cutover. Review the rendered pages and run
 the final commands on the supported native matrix. An inventory alone
 leaves external guidance and publication checks outstanding.
 
+### Reconcile the private disposition list
+
+Supply **both** external revisions to the inventory command above.
+Keep the output private. In each text file, `targets` gives the
+one-based line and character column of each recognized literal release
+or package URL, plus the SHA-256 of that exact UTF-8 token. Review
+each occurrence, including repeated links on a single line. Git LFS
+pointers cannot substitute for the underlying files.
+
+Prepare a separate private 0700 directory containing only
+`dispositions.json`, a reviewer-owned regular file with mode 0400 or
+0600, no links and at most 16 MiB. Use a UTF-8 JSON object with exactly
+`schema` set to `syswarden.external-guidance-dispositions.v1`,
+`inventory_sha256` from the joint report and a `decisions` array.
+The inventory digest covers the complete `inventories` array serialized
+as compact JSON with sorted object keys and no trailing newline.
+Reject duplicate keys.
+
+Follow inventory order, wiki first. For each file, record a decision for
+the whole file, including navigation, visuals and files without markers.
+Then visit each distinct line in `lines` or `targets` in ascending order.
+Record one decision for the line, followed by one per literal target
+on that line in column order. Each decision has exactly these fields.
+
+| Field | Required value |
+| --- | --- |
+| `surface`, `entry` | `wiki` or `site` and the file's one-based integer position |
+| `line`, `column` | Both null for the file, only column null for a line, both integers for a target |
+| `action` | `retain`, `historical` for explicitly versioned history or `correct` for unresolved work |
+| `version` | Exact tag such as `v4.10.4` for historical guidance, otherwise null |
+| `reason` | Private justification in one printable line of 1 to 500 characters |
+
+When a target contains a recognized versioned release or archive path,
+`version_sha256` binds any historical decision for it to the literal
+tag. Check dynamic and abbreviated targets separately.
+
+Have the reviewer approve the exact file and supply its digest
+independently. Rerun the same two-revision command with this option.
+
+```sh
+--dispositions "${REVIEW_DIRECTORY:?}" "${DISPOSITIONS_SHA256:?}"
+```
+
+Check `dispositions` for counts by action. Treat every `correct` entry
+as outstanding and repeat the review after changes. Missing, repeated,
+reordered or stale decisions stop the comparison. The check cannot
+judge a justification or confirm that a literal token matches its
+rendered destination. Review the rendered pages, commands, historical
+scope and retained links separately before cutover.
+
 ## Remaining acceptance
 
 | Issue | Reviewed here | Outstanding |

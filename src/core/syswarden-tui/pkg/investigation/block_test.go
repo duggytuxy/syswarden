@@ -409,6 +409,83 @@ func TestBlockDetailSeparatesAttemptAndControlDeadlines(t *testing.T) {
 	}
 }
 
+func TestBlockDetailShowsRecordedOutcomeTime(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-timing.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.TrimSuffix(raw, []byte("\n"))
+	var p blockPage
+	var f frame
+	var b blockFrame
+	if json.Unmarshal(raw, &p) != nil || json.Unmarshal(p.Investigation, &f) != nil || json.Unmarshal(p.Detail, &b) != nil {
+		t.Fatal("shared timing fixture")
+	}
+	now := time.Unix(b.At, 0).UTC()
+	pin := sha256.Sum256(p.Detail)
+	text, err := BlockPageText(raw, sha256.Sum256(raw), f.Scope, hex.EncodeToString(pin[:]), f.Revision, now)
+	if err != nil || !strings.Contains(text, "Recorded: 2026-01-01T00:00:03Z | Outcome to observation: 5s") {
+		t.Fatal("paired review omitted the recorded time", err)
+	}
+	// Exercise the longest identity fields, a fractional timestamp and
+	// the smallest supported view together.
+	r := &f.Rows[0]
+	r.Cluster, r.Node, r.Epoch = strings.Repeat("x", 128), strings.Repeat("y", 128), strings.Repeat("z", 128)
+	b.Cluster, b.Node, b.Epoch, b.Reason = r.Cluster, r.Node, r.Epoch, strings.Repeat("r", 128)
+	data, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := sha256.Sum256(data)
+	b.Investigation = hex.EncodeToString(parent[:])
+	b.RecordedAt = "2026-01-01T00:00:07.999999999Z"
+	var v View
+	update(t, &v, f)
+	v.Key("enter")
+	if err := attachBlock(t, &v, b, now); err != nil {
+		t.Fatal(err)
+	}
+	v.Key("b")
+	for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+		screen := v.Render(size[0], size[1], now)
+		if strings.Count(screen, "\n") >= size[1] {
+			t.Fatal("hidden controls", screen)
+		}
+		for line := range strings.SplitSeq(screen, "\n") {
+			if len(line) > size[0] {
+				t.Fatal("overflow", line)
+			}
+		}
+		for _, label := range []string{b.RecordedAt, "Outcome to observation: under 1s", "Reported expiry matches", "Current enforcement: unverified", "b Block"} {
+			if !strings.Contains(screen, label) {
+				t.Fatal("missing", label, screen)
+			}
+		}
+	}
+	for _, edit := range []func(*blockFrame){
+		func(x *blockFrame) { x.Schema = "syswarden.block-detail.v2" },
+		func(x *blockFrame) { x.Schema = "syswarden.block-detail.v4" },
+		func(x *blockFrame) { x.RecordedAt = "" },
+		func(x *blockFrame) { x.RecordedAt = "2026-01-01T00:00:07.0Z" },
+		func(x *blockFrame) { x.RecordedAt = "2026-01-01T00:00:08.000000001Z" },
+		func(x *blockFrame) {
+			x.Observed = now.Format(time.RFC3339)
+			x.RecordedAt = time.Unix(f.At, 1).UTC().Format(time.RFC3339Nano)
+		},
+		func(x *blockFrame) { x.ExpiryRelation = "earlier" },
+	} {
+		if err := attachBlock(t, &v, b, now); err != nil {
+			t.Fatal(err)
+		}
+		v.Key("b")
+		changed := b
+		edit(&changed)
+		if attachBlock(t, &v, changed, now) != ErrFrame || v.block != (blockFrame{}) || v.showBlock {
+			t.Fatal("retained a disputed timeline")
+		}
+	}
+}
+
 func TestBlockDetailDisplaysOnlyConsistentExpiryComparisons(t *testing.T) {
 	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-comparison.json")
 	if err != nil {

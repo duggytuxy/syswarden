@@ -25,6 +25,10 @@ MAX_BYTES = 256 * 1024
 REPOSITORY = "https://github.com/duggytuxy/syswarden"
 INSTALL = "https://syswarden.io/docs/getting-started/"
 VERSION = re.compile(r"v[1-9][0-9]{0,9}\.[0-9]{2}\.(?:0|[1-9][0-9]{0,9})")
+_TARGET_VERSION = re.compile(
+    r"/(?:releases/(?:tag|download)|prod/linux/releases|archive/refs/tags)/("
+    + VERSION.pattern + r")(?=/|\.(?:tar\.gz|zip)$|$)"
+)
 URL = re.compile(r"""(?:https?://|(?<=\]\()|(?<=href=")|(?<=href='))[^\s`<>"'()]+""", re.IGNORECASE)
 DOWNLOAD = re.compile(
     r"/(?:releases/(?:latest|download|tag/latest)|prod/linux/releases)(?:/|[?#]|$)"
@@ -160,6 +164,7 @@ _MARKERS = {
 }
 _MAX_MARKERS = 50_000
 _MAX_LINES = 1_000_000
+_MAX_DISPOSITION_BYTES = 16 << 20
 
 
 def external_inventory(repository: Path, commit: str, surface: str) -> dict:
@@ -171,18 +176,20 @@ def external_inventory(repository: Path, commit: str, surface: str) -> dict:
     if surface == "wiki" and not {"Home.md", "Deployment-Tutorial.md"} <= entries.keys():
         raise ValueError("wiki entry points missing")
     files = []
-    pages = markers = lines = 0
+    pages = markers = lines = targets = 0
     for index, (name, _, raw) in enumerate(sources._blobs(repository, entries), 1):
         suffix = Path(name).suffix.lower()
         kind = "page" if suffix in _PAGES else "support" if suffix in _SUPPORT else "opaque"
         row = dict(entry=index, blob=entries[name][1], sha256=hashlib.sha256(raw).hexdigest(), kind=kind)
+        if raw.startswith(b"version https://git-lfs.github.com/spec/v1"):
+            raise ValueError("documentation object unavailable")
         if kind != "opaque":
             lines += raw.count(b"\n") + 1
-            if (lines > _MAX_LINES or b"\0" in raw
-                    or raw.startswith(b"version https://git-lfs.github.com/spec/v1")):
+            if lines > _MAX_LINES or b"\0" in raw:
                 raise ValueError("documentation content unavailable")
             pages += int(kind == "page")
             matches = {}
+            links = []
             for number, line in enumerate(raw.decode("utf-8").split("\n"), 1):
                 for category, pattern in _MARKERS.items():
                     if pattern.search(line):
@@ -190,11 +197,78 @@ def external_inventory(repository: Path, commit: str, surface: str) -> dict:
                         if markers > _MAX_MARKERS:
                             raise ValueError("documentation markers exceed review limit")
                         matches.setdefault(category, []).append(number)
+                # Preserve separate positions for multiple literal targets on
+                # one line, including repeated identical links in navigation.
+                for match in URL.finditer(line):
+                    target = match.group()
+                    if DOWNLOAD.search(target) or _MARKERS["release"].search(target):
+                        targets += 1
+                        if targets > _MAX_MARKERS:
+                            raise ValueError("documentation links exceed review limit")
+                        link = dict(line=number, column=match.start() + 1,
+                                    sha256=hashlib.sha256(target.encode()).hexdigest())
+                        version = _TARGET_VERSION.search(re.split(r"[?#]", target, maxsplit=1)[0])
+                        if version:
+                            link["version_sha256"] = hashlib.sha256(version[1].encode()).hexdigest()
+                        links.append(link)
             row["lines"] = matches
+            row["targets"] = links
         files.append(row)
     if pages == 0:
         raise ValueError("documentation pages missing")
-    return dict(surface=surface, commit=commit, tree=tree, pages=pages, files=files, markers=markers)
+    return dict(surface=surface, commit=commit, tree=tree, pages=pages, files=files, markers=markers, targets=targets)
+
+
+def _positions(inventories):
+    for inventory in inventories:
+        for row in inventory["files"]:
+            surface, entry = inventory["surface"], row["entry"]
+            yield (surface, entry, None, None), None
+            by_line = {number: [] for lines in row.get("lines", {}).values() for number in lines}
+            for target in row.get("targets", []):
+                by_line.setdefault(target["line"], []).append(target)
+            for line, targets in sorted(by_line.items()):
+                yield (surface, entry, line, None), None
+                for target in targets:
+                    yield (surface, entry, line, target["column"]), target.get("version_sha256")
+
+
+def _dispositions(selection, inventories, inventory_pin):
+    """Compare complete reviewer coverage without disclosing any private text."""
+    if __package__:
+        from . import v5_migration_records as private
+    else:
+        import v5_migration_records as private
+    directory, pin = selection
+    if not Path(directory).is_absolute() or [item["surface"] for item in inventories] != ["wiki", "site"]:
+        raise ValueError("both external inventories and an absolute review path required")
+    with private.files._private_root(Path(directory)) as (root, _):
+        records = private.Records(root)
+        wire = records.read("dispositions.json", _MAX_DISPOSITION_BYTES, pin)
+        document = json.loads(wire.decode("utf-8"), object_pairs_hook=v5_acceptance.unique_object)
+        if (type(document) is not dict or set(document) != {"schema", "inventory_sha256", "decisions"}
+                or document["schema"] != "syswarden.external-guidance-dispositions.v1"
+                or document["inventory_sha256"] != inventory_pin or type(document["decisions"]) is not list):
+            raise ValueError("incorrect disposition scope")
+        counts = dict(retain=0, historical=0, correct=0)
+        fields = {"surface", "entry", "line", "column", "action", "version", "reason"}
+        for (position, tag_pin), row in zip(_positions(inventories), document["decisions"], strict=True):
+            if type(row) is not dict or set(row) != fields:
+                raise ValueError("invalid disposition fields")
+            for field, value in zip(("surface", "entry", "line", "column"), position, strict=True):
+                if type(row[field]) is not type(value) or row[field] != value:
+                    raise ValueError("missing or misplaced disposition")
+            action, version, reason = row["action"], row["version"], row["reason"]
+            if (type(action) is not str or action not in counts or type(reason) is not str
+                    or not reason.strip() or len(reason) > 500 or not reason.isprintable()
+                    or (action == "historical" and (type(version) is not str or not VERSION.fullmatch(version)))
+                    or (action != "historical" and version is not None)):
+                raise ValueError("invalid disposition")
+            if action == "historical" and tag_pin and hashlib.sha256(version.encode()).hexdigest() != tag_pin:
+                raise ValueError("historical version differs from the literal release target")
+            counts[action] += 1
+        records.recheck()
+    return counts
 
 
 class _Parser(argparse.ArgumentParser):
@@ -206,7 +280,10 @@ def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     for surface in ("wiki", "site"):
         parser.add_argument("--" + surface, action="append", nargs=2, metavar=("REPOSITORY", "COMMIT"))
+    parser.add_argument("--dispositions", action="append", nargs=2, metavar=("DIRECTORY", "SHA256"),
+                        help="compare a pinned decision for every file, marked line and literal target")
     options = vars(parser.parse_args(argv))
+    dispositions = options.pop("dispositions")
     inventories = []
     try:
         for surface, selections in options.items():
@@ -215,12 +292,17 @@ def main(argv=None):
                 inventories.append(external_inventory(Path(repository), commit, surface))
         if not inventories:
             raise ValueError("missing inventory")
+        pin = sources._digest(inventories)
+        report = dict(schema="syswarden.external-guidance-inventory.v1", inventories=inventories,
+                      inventory_sha256=pin, manual_review_required=True, published_pages_verified=False,
+                      release_acceptance=False)
+        if dispositions is not None:
+            selection, = dispositions
+            report.update(dispositions=_dispositions(selection, inventories, pin), commands_verified=False)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Documentation inventory failed. No report issued.", file=sys.stderr)
         return 1
-    print(json.dumps(dict(schema="syswarden.external-guidance-inventory.v1", inventories=inventories,
-                          manual_review_required=True, published_pages_verified=False,
-                          release_acceptance=False), sort_keys=True, separators=(",", ":")))
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
     return 0
 
 

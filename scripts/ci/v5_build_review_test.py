@@ -200,9 +200,7 @@ class BuildReviewTests(sources.SourceFixture):
                     self.run_review(*self.repeat_args(), reject=True)
             path.write_bytes(data)
 
-    def test_paired_trial_compares_both_compiler_archives_through_return(self):
-        self.trial()
-        self.repeat()
+    def compiler_archives(self):
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
         names = ["go" + version + ".linux-amd64.tar.gz" for version in ("1.26.12", "1.27.1")]
@@ -210,7 +208,12 @@ class BuildReviewTests(sources.SourceFixture):
         for path in paths:
             path.write_bytes(b"synthetic " + path.name.encode())
         pins = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-        option = ("--compiler-archives", private.name)
+        return paths, ("--compiler-archives", private.name), pins
+
+    def test_paired_trial_compares_both_compiler_archives_through_return(self):
+        self.trial()
+        self.repeat()
+        paths, option, pins = self.compiler_archives()
         args = (*self.repeat_args(), *option, *pins)
         report = self.run_review(*args)
         self.assertEqual(report["matching_pairs"], 9)
@@ -218,7 +221,7 @@ class BuildReviewTests(sources.SourceFixture):
         self.assertEqual(report["compiler_archives"], [
             dict(url="https://go.dev/dl/" + path.name, size=path.stat().st_size, sha256=pin)
             for path, pin in zip(paths, pins, strict=True)])
-        self.assertNotIn(private.name, json.dumps(report))
+        self.assertNotIn(option[1], json.dumps(report))
         for invalid in ((*option, *pins), (*args, *option, *pins), (*args[:-2], *pins[::-1]),
                         (*args[:-1], pins[0]), (*args[:-1], "0" * 64)):
             self.run_review(*invalid, reject=True)
@@ -236,6 +239,67 @@ class BuildReviewTests(sources.SourceFixture):
         paths[1].unlink()
         self.run_review(*args, reject=True)
 
+    def test_trial_and_restored_size_limits_bind_the_approved_compilers_and_source(self):
+        self.trial()
+        stages = self.plan["stages"]
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        path = Path(private.name) / "budget.json"
+        _, option, pins = self.compiler_archives()
+        limits = {role: dict.fromkeys(fixtures.NAMES, 0) for role in ("trial", "restored")}
+        # A smaller program must never offset growth in a different one.
+        for role, name, extra in (("trial", "syswarden-cli", 7), ("restored", "syswarden-core", 2)):
+            label = role + "/" + name
+            data = fixtures.elf(label + "x" * extra)
+            self.metadata[label + "x" * extra] = self.metadata[label]
+            binary = self.directory / role / "opt/syswarden/bin" / name
+            binary.write_bytes(data)
+            stages[role]["executables"][name] = hashlib.sha256(data).hexdigest()
+            limits[role][name] = len(data) - (self.directory / "baseline/opt/syswarden/bin" / name).stat().st_size
+        self.repeat()
+        args = (*self.repeat_args(), *option, *pins)
+        budget = dict(schema="syswarden.compiler-size-budget.v1", baseline=self.base,
+                      trial=stages["trial"]["commit"], restored=stages["restored"]["commit"],
+                      compiler_sha256=pins, executable_format="pie", approved_unix_ms=1700000000999,
+                      max_growth_bytes=limits)
+
+        def selection(plan):
+            wire = json.dumps(plan).encode()
+            path.write_bytes(wire)
+            path.chmod(0o600)
+            return ("--size-budget", private.name, hashlib.sha256(wire).hexdigest())
+
+        chosen = selection(budget)
+        report = self.run_review(*args, *chosen)
+        self.assertEqual(report["size_growth_bytes"]["trial"],
+                         {"syswarden-cli": 4, "syswarden-core": -3, "syswarden-tui": -3})
+        self.assertEqual(report["size_growth_bytes"]["restored"], limits["restored"])
+        self.assertEqual(report["size_budget_sha256"], chosen[-1])
+        self.assertFalse(report["runtime_performance_verified"] or report["toolchain_accepted"])
+        self.assertNotIn(private.name, json.dumps(report))
+        self.run_review(*args, *chosen, *chosen, reject=True)
+        self.run_review(*self.repeat_args(), *chosen, reject=True)
+        for change in (dict(approved_unix_ms=True), dict(approved_unix_ms=1700000001000),
+                       dict(approved_unix_ms=1699999999999), dict(trial=self.base), dict(compiler_sha256=pins[::-1]),
+                       dict(executable_format="static-apk"), dict(max_growth_bytes={})):
+            self.run_review(*args, *selection(budget | change), reject=True)
+        for role, name in (("trial", "syswarden-cli"), ("restored", "syswarden-core")):
+            for value in (limits[role][name] - 1, True, -1, 4.0):
+                with self.subTest(role=role, value=value), mock.patch.dict(limits[role], {name: value}):
+                    self.run_review(*args, *selection(budget), reject=True)
+        self.run_review(*args, *chosen, reject=True)
+        selection(budget)
+        original = review.build.check_build
+
+        def intervene(*values, **kwargs):
+            original(*values, **kwargs)
+            if values[2].parent == self.second and values[2].name == "restored":
+                shutil.copy2(path, path.with_suffix(".copy")).replace(path)
+
+        with mock.patch.object(review.build, "check_build", side_effect=intervene) as checked:
+            self.run_review(*args, *chosen, reject=True)
+            self.assertEqual(checked.call_count, 6)
+
     def test_static_trial_compares_both_exports_through_return(self):
         self.trial(static_apk=True)
         self.repeat()
@@ -250,6 +314,22 @@ class BuildReviewTests(sources.SourceFixture):
         self.assertEqual(self.reads, list(self.metadata) * 2)
         self.assertEqual([row["go_version"] for row in report["stages"]],
                          ["go1.26.12", "go1.27.1", "go1.26.12"])
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        path = Path(private.name) / "budget.json"
+        _, archives, pins = self.compiler_archives()
+        stages = self.plan["stages"]
+        wire = json.dumps(dict(
+            schema="syswarden.compiler-size-budget.v1", baseline=self.base, trial=stages["trial"]["commit"],
+            restored=stages["restored"]["commit"], compiler_sha256=pins, executable_format="static-apk",
+            approved_unix_ms=1700000000000,
+            max_growth_bytes={role: dict.fromkeys(fixtures.NAMES, 0) for role in ("trial", "restored")},
+        )).encode()
+        path.write_bytes(wire)
+        path.chmod(0o600)
+        checked = self.run_review("--static-apk", *options, *archives, *pins,
+                                  "--size-budget", private.name, hashlib.sha256(wire).hexdigest())
+        self.assertEqual(checked["size_growth_bytes"]["restored"], dict.fromkeys(fixtures.NAMES, 0))
         self.metadata["restored/syswarden-tui"]["GoVersion"] = "go1.27.1"
         self.run_review("--static-apk", *options, reject=True)
 

@@ -24,7 +24,7 @@ type validatedUserModulePublisher func(
 
 var (
 	userModuleWriteMu          sync.Mutex
-	publishValidatedUserModule validatedUserModulePublisher = replaceSecureFileAtomicallyIfUnchangedValidated
+	publishValidatedUserModule validatedUserModulePublisher = replaceValidatedUserModule
 	applySecureFileOwnership                                = func(file *os.File, uid, gid int) error {
 		return file.Chown(uid, gid)
 	}

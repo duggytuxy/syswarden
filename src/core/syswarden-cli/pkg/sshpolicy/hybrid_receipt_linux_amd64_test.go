@@ -266,7 +266,7 @@ func TestHybridAccessReceiptUsesExplicitListeners(t *testing.T) {
 	endpoint := netip.MustParseAddrPort("[2001:db8::1]:2222")
 	for listener, want := range map[string]bool{"[2001:db8::1]:2222": true, "[::]:2222": true, "0.0.0.0:2222": false} {
 		dump := []byte("Port 22\nAddressFamily any\nListenAddress " + listener + "\nKexAlgorithms " + testMLKEM + "\n")
-		if matchesHybridEndpointConfig(dump, endpoint, HybridHopEvidence{Server: HybridKEXLists{Effective: []string{testMLKEM}}}, "") != want {
+		if matchesHybridEndpointConfig(dump, endpoint, HybridHopEvidence{Server: HybridKEXLists{Effective: []string{testMLKEM}}}, "administrator", "") != want {
 			t.Fatal("incorrect IPv6 endpoint match")
 		}
 	}
@@ -464,5 +464,32 @@ func TestHybridReceiptRequiresDestinationCommandSession(t *testing.T) {
 		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback || got[2].KEX != KEXHybrid {
 			t.Fatal("forwarding-only jump or single-session destination lost its comparison", err)
 		}
+	}
+}
+
+func TestHybridReceiptRequiresEnrolledLogin(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		for i := range exchange.Hops {
+			h := &exchange.Hops[i]
+			original := string(h.ServerConfig)
+			for _, row := range []string{
+				"allowusers Administrator", "denyusers administrator", "denyusers *",
+				"allowusers *\ndenyusers other administrator", "denyusers other\ndenyusers administrator",
+				"allowusers administrator other@host", "allowusers administrator  other", "denyusers adm*",
+			} {
+				h.ServerConfig = []byte(original + row + "\n")
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			h.ServerConfig = []byte(original + "denyusers other\nallowusers service\nallowusers operator administrator\n")
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback || got[2].KEX != KEXHybrid {
+			t.Fatal("compatible login lists lost the jump fallback", err)
+		}
+	}
+	if !permitsHybridUser(sshEffective{"allowusers": {"*"}}, "operator") ||
+		permitsHybridUser(sshEffective{"allowusers": {"administrator"}}, "operator") {
+		t.Fatal("login check ignored the supplied account")
 	}
 }

@@ -435,6 +435,16 @@ prevents comparison. An unverified control has no comparison.
 The [shared review](ACTION_AND_CONTROL.md#compare-the-reported-expiry-with-the-attempt-deadline)
 uses the full timestamp precision, including fractions of a second.
 
+Under **Recorded attempt**, **Outcome to observation** shows how long
+after the recorded outcome the verifier sampled the control. This
+interval cannot establish when enforcement changed. A verification
+gap hides the interval while preserving the recorded outcome.
+
+If a failed, rolled back or expired attempt has an active control,
+check ownership and later actions before retrying or attempting cleanup.
+If an applied or verified attempt has an absent control, check for expiry,
+removal or a later action. Neither finding changes the recorded history.
+
 Under **Control verification**, the page explains why the evidence
 expires. Check the observation age, verifier report or reported block
 lifetime as indicated. If several limits coincide, the page lists each

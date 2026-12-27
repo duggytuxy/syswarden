@@ -459,11 +459,14 @@ func TestFirewalldRemovalNeedsVerifiedMembershipAndSuccess(t *testing.T) {
 		{"false positive", query, `printf 'no\n'; exit 0`, false},
 		{"unconfirmed absence", query, `printf 'private diagnostic\n'; exit 1`, false},
 		{"ambiguous removal", remove, `printf 'private diagnostic\n' >&2`, true},
-		{"ambiguous postcheck", query, `if [ -f "$state.changed" ]; then printf 'private diagnostic\n'; exit 1; fi
-        : > "$state.changed"`, true},
+		{"ambiguous postcheck", query, `if [ -f "$state.changed" ]; then printf 'private diagnostic\n'; exit 1; fi`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := strings.Replace(statefulFirewalldWrapperTestScript, tc.point, tc.point+"\n        "+tc.hook, 1)
+			if tc.name == "ambiguous postcheck" {
+				script = strings.Replace(script, remove, remove+`
+        : > "$state.changed"`, 1)
+			}
 			f := newPendingFirewalldFixture(t, script)
 			f.write(t, f.receipt, receipt)
 			f.write(t, f.rules, both)
@@ -504,6 +507,7 @@ func TestFirewalldRuntimeWriteRequiresStablePermanentPolicy(t *testing.T) {
 		{"add", "add", "no"},
 		{"remove", "remove", "no"},
 		{"add during second query", "add", "yes"},
+		{"remove during second query", "remove", "yes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			operation := tc.operation
@@ -533,6 +537,53 @@ func TestFirewalldRuntimeWriteRequiresStablePermanentPolicy(t *testing.T) {
 			for path, want := range map[string]string{f.rules: initial, f.rules + ".runtime": initial, f.receipt: receipt} {
 				if string(readRootedTestFile(t, path)) != want {
 					t.Fatal("lost the restored policy or ownership receipt")
+				}
+			}
+		})
+	}
+}
+
+func TestFirewalldRemovalRechecksExactPermission(t *testing.T) {
+	const receipt = linuxWrapperStateVersion + "\nfirewalld\tport\t64123\twork\towned\n"
+	const admin = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	const both = admin + "work|port=64123/tcp\n"
+	const query = `selector="$zone|${argument#--query-}"`
+	const hook = `
+        if [ "$permanent" = "$SYSWARDEN_TEST_SCOPE" ]; then
+            if [ -f "$state.queried" ]; then
+                target="$runtime"
+                [ "$permanent" = "1" ] && target="$state"
+                printf '%s' "$SYSWARDEN_TEST_REMAINING" > "$target"
+            fi
+            : > "$state.queried"
+        fi`
+	for _, scope := range []string{"permanent", "runtime"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newPendingFirewalldFixture(t, strings.Replace(statefulFirewalldWrapperTestScript, query, query+hook, 1))
+			f.write(t, f.receipt, receipt)
+			f.write(t, f.rules, both)
+			f.write(t, f.rules+".runtime", both)
+			t.Setenv("SYSWARDEN_TEST_REMAINING", admin)
+			t.Setenv("SYSWARDEN_TEST_SCOPE", "1")
+			wantRuntime := both
+			if scope == "runtime" {
+				t.Setenv("SYSWARDEN_TEST_SCOPE", "0")
+				wantRuntime = admin
+			}
+			err := applyLinuxFirewallWrappers(nil, nil)
+			if err == nil || !strings.Contains(err.Error(), "permission changed before removal") {
+				t.Fatal("withdrawal was not detected before dispatch", err)
+			}
+			calls := string(readRootedTestFile(t, f.log))
+			if strings.Contains(calls, "firewall-cmd --zone=work --remove-") {
+				t.Fatal("runtime removal followed a withdrawal")
+			}
+			if scope == "permanent" {
+				f.assertNoMutation(t)
+			}
+			for path, want := range map[string]string{f.rules: admin, f.rules + ".runtime": wantRuntime, f.receipt: receipt} {
+				if string(readRootedTestFile(t, path)) != want {
+					t.Fatal("withdrawal lost administrator policy or ownership evidence")
 				}
 			}
 		})

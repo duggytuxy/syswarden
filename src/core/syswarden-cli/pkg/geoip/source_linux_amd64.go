@@ -86,10 +86,12 @@ func CheckLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRe
 }
 
 // MaxMindSwitchPlan carries the independently retained embedded selections
-// and pins for the target policy and the required public ingress networks.
+// and pins for the target policy, review time, exclusive deletion deadline
+// and required public ingress networks. Times are UTC Unix seconds.
 type MaxMindSwitchPlan struct {
-	Allow, Block                 Selection
-	TargetPolicy, RequiredSHA256 [sha256.Size]byte
+	Allow, Block                     Selection
+	TargetPolicy, RequiredSHA256     [sha256.Size]byte
+	TargetReviewedAt, TargetDeleteBy int64
 }
 
 // CheckLocal rechecks the local file, protected access and proposed switch in
@@ -97,6 +99,11 @@ type MaxMindSwitchPlan struct {
 // Keep all inputs immutable. Success does not establish the active firewall.
 func (plan MaxMindSwitchPlan) CheckLocal(dir *os.File, review MaxMindReview, limit MaxMindRetentionLimit,
 	required []netip.Prefix, clock func() int64) (MaxMindLocalAccess, MaxMindSwitch, error) {
+	// The policy digest binds the maximum age, but an independent
+	// retention decision or a new review can leave that digest unchanged.
+	if plan.TargetReviewedAt != review.ReviewedAt || plan.TargetDeleteBy != limit.DeleteBy {
+		return MaxMindLocalAccess{}, MaxMindSwitch{}, errMaxMindSource
+	}
 	return checkLocalMaxMindAccess(dir, review, limit, required, plan.RequiredSHA256, clock, &plan)
 }
 

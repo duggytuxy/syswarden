@@ -86,6 +86,32 @@ func AssessHybridAccessReceipt(mode HybridMode, pins HybridAccessPins, exchange 
 	return verified.assessHybridHops(mode, exchange.Hops)
 }
 
+// Compare explicit login lists with the enrolled account for this hop.
+// Repeated rows extend the list. Never guess a source host or resolve
+// patterns from incomplete controller observations.
+func permitsHybridUser(values sshEffective, user string) bool {
+	if !sshUser.MatchString(user) {
+		return false
+	}
+	allowed := len(values["allowusers"]) == 0
+	for _, key := range []string{"denyusers", "allowusers"} {
+		for _, row := range values[key] {
+			for name := range strings.SplitSeq(row, " ") {
+				if name != "*" && !sshUser.MatchString(name) {
+					return false
+				}
+				if name == "*" || name == user {
+					if key == "denyusers" {
+						return false
+					}
+					allowed = true
+				}
+			}
+		}
+	}
+	return allowed
+}
+
 // The controller opens one session to run its challenge on the destination.
 // A forwarding-only jump never needs a command session. Do not infer the
 // behavior of administrator wrappers from a matching challenge response.
@@ -168,7 +194,7 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 		}
 		reviews, err := AssessHybridSSH(mode, []HybridTransport{transport}, []HybridHopEvidence{evidence})
 		if len(reviews) != 1 || (err != nil && !errors.Is(err, ErrHybridKEXPolicy)) ||
-			!matchesHybridEndpointConfig(h.ServerConfig, endpoint, evidence, jumpTarget) {
+			!matchesHybridEndpointConfig(h.ServerConfig, endpoint, evidence, pin.User, jumpTarget) {
 			return false
 		}
 		if err != nil {

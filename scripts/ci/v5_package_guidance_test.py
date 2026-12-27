@@ -195,6 +195,72 @@ class ExternalGuidanceTests(unittest.TestCase):
         self.write("Deployment-Tutorial.md", b"edited working copy")
         self.assertEqual(self.inventory(*args), report)
 
+    def test_dispositions_cover_every_file_marked_line_and_repeated_target_on_both_revisions(self):
+        target = "https://example.invalid/releases/download/v4.10.4/private-name.deb"
+        line = f"[First]({target}) [Second]({target})"
+        self.write("blog/private-name.html", (line + "\n").encode())
+        site = self.commit(self.site)
+        args = ("--wiki", str(self.repo), self.wiki, "--site", str(self.repo), site)
+        report = self.inventory(*args)
+        wire = json.dumps(report["inventories"], sort_keys=True, separators=(",", ":")).encode()
+        pin = hashlib.sha256(wire).hexdigest()
+        self.assertEqual(report["inventory_sha256"], pin)
+        wiki, website = report["inventories"]
+        self.assertEqual((wiki["targets"], website["targets"]), (1, 3))
+        target_pin = hashlib.sha256(target.encode()).hexdigest()
+        version_pin = hashlib.sha256(b"v4.10.4").hexdigest()
+        columns = [line.index(target) + 1, line.rindex(target) + 1]
+        self.assertEqual(website["files"][4]["targets"], [
+            dict(line=1, column=column, sha256=target_pin, version_sha256=version_pin) for column in columns])
+        decisions = []
+        for surface, length in (("wiki", 4), ("site", 6)):
+            for entry in range(1, length + 1):
+                locations = [(None, None)]
+                if entry == 1:
+                    locations.extend([(1, None), (1, 6), (2, None)])
+                if entry == 3 or surface == "site" and entry == 4:
+                    locations.append((1, None))
+                if surface == "site" and entry == 5:
+                    locations.extend([(1, None), (1, columns[0]), (1, columns[1])])
+                for number, column in locations:
+                    action = "retain" if column is None else "correct" if entry == 1 else "historical"
+                    version = "v4.10.4" if action == "historical" else None
+                    decisions.append(dict(surface=surface, entry=entry, line=number, column=column,
+                                          action=action, version=version, reason="private-name review"))
+        plan = dict(schema="syswarden.external-guidance-dispositions.v1", inventory_sha256=pin, decisions=decisions)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "dispositions.json"
+
+        def options(document):
+            data = json.dumps(document).encode()
+            path.write_bytes(data)
+            path.chmod(0o600)
+            return ("--dispositions", directory.name, hashlib.sha256(data).hexdigest())
+
+        selected = options(plan)
+        checked = self.inventory(*args, *selected)
+        self.assertEqual(checked["dispositions"], dict(retain=18, correct=2, historical=2))
+        self.assertTrue(checked["manual_review_required"])
+        self.assertFalse(checked["commands_verified"] or checked["release_acceptance"])
+        for command in (args[:3], (*args, *selected), (*args[:-1], self.site)):
+            self.inventory(*command, *selected, reject=True)
+        for rows in (decisions[:-1], decisions + decisions[:1], decisions[::-1],
+                     decisions[:1] + decisions[:1] + decisions[2:], decisions[:2] + decisions[3:]):
+            self.inventory(*args, *options(plan | dict(decisions=rows)), reject=True)
+        for change in (dict(version=None), dict(version="latest"), dict(version="v4.10.3"), dict(reason="  "),
+                       dict(reason="x" + " " * 500), dict(action="approved"),
+                       dict(line=True), dict(column=columns[0])):
+            with self.subTest(field=next(iter(change))), patch.dict(decisions[-2], change):
+                self.inventory(*args, *options(plan), reject=True)
+        self.inventory(*args, *selected, reject=True)
+        options(plan)
+        path.chmod(0o644)
+        self.inventory(*args, *selected, reject=True)
+        options(plan)
+        (path.parent / "unreviewed").touch()
+        self.inventory(*args, *selected, reject=True)
+
     def test_external_inventory_refuses_partial_results_and_unsafe_inputs(self):
         wiki = ("--wiki", str(self.repo), self.wiki)
         for args in ((), (*wiki, *wiki), (*wiki, "--site", str(self.repo), "HEAD"),
@@ -207,6 +273,9 @@ class ExternalGuidanceTests(unittest.TestCase):
             self.write("blog/guide.html", raw)
             self.inventory(*wiki, "--site", str(self.repo), self.commit(), reject=True)
         (self.repo / "blog/guide.html").unlink()
+        self.write("screenshot.png", b"version https://git-lfs.github.com/spec/v1\n")
+        self.inventory(*wiki, "--site", str(self.repo), self.commit(), reject=True)
+        self.write("screenshot.png", b"\x00opaque")
         (self.repo / "Home.md").unlink()
         self.inventory("--wiki", str(self.repo), self.commit(), reject=True)
 

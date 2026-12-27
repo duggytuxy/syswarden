@@ -283,3 +283,14 @@ second and retains the full precision of the review clock. A short
 grant or row can stop the read before the private lookup. A delay
 during lookup or staging can also leave too little time. Obtain a fresh
 review in that case. The handoff check cannot guarantee launch latency.
+
+The reader checks elapsed process time as well as the trusted review
+clock before and after staging. For example, with 30 seconds available
+when lookup starts, spending more than 29 seconds on lookup, access
+checks and staging withholds the result even if the review clock stalls.
+Each later reading can shorten this budget. If the check before staging
+leaves two seconds, staging and the final check together may consume at
+most one second, even if the review clock then stops.
+Elapsed time can shorten a review. It cannot grant access, refresh
+evidence or override an earlier cutoff. Investigate a stalled clock
+before requesting a new review.

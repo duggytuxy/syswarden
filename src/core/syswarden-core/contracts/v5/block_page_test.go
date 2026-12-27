@@ -119,6 +119,62 @@ func TestBlockDeliveryComparesVerifiedExpiry(t *testing.T) {
 	}
 }
 
+func TestBlockDeliveryRequiresOutcomeTimeDisclosure(t *testing.T) {
+	r, selection, now := blockFixture(t)
+	want, err := os.ReadFile("../../../../../testdata/contracts/v5-block-timing.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page blockPage
+	if err := json.Unmarshal(want, &page); err != nil {
+		t.Fatal(err)
+	}
+	frame := page.Investigation
+	g := BlockDisclosure{Selection: selection, InvestigationSHA256: sha256.Sum256(frame), Scope: strings.Repeat("a", 64),
+		Revision: 7, ValidFrom: now, ValidUntil: now.Add(30 * time.Second),
+		ReadAddress: true, ReadReason: true, ReadControl: true, CompareExpiry: true, ReadOutcomeTime: true}
+	deliver := func() (BlockDelivery, error) {
+		return ProjectBlockDelivery(r, g, frame, now, now.Add(-8*time.Second), now.Add(50*time.Second))
+	}
+	current, err := deliver()
+	if err != nil || !bytes.Equal(append(current.Page, '\n'), want) {
+		t.Fatal("paired v3 fixture mismatch", err)
+	}
+	g.ReadOutcomeTime = false
+	for _, compare := range []bool{false, true} {
+		g.CompareExpiry = compare
+		prior, err := deliver()
+		if err != nil || bytes.Contains(prior.Page, []byte("RecordedAt")) || bytes.Equal(prior.Grant, current.Grant) || prior.Until != current.Until {
+			t.Fatal("legacy disclosure changed outcome access or lifetime", err)
+		}
+	}
+	g.ReadOutcomeTime, g.CompareExpiry = true, false
+	if g.ValidateForRead(now) != ErrBlockReview {
+		t.Fatal("accepted incomplete v3 disclosure before lookup")
+	}
+	g.CompareExpiry = true
+	observed, err := time.Parse(time.RFC3339Nano, r.Control.ObservedAt.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+		r.Outcome.RecordedAt = observed.Add(offset).Format(time.RFC3339Nano)
+		g.Selection.Pins, err = r.Pins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := deliver()
+		if offset > 0 {
+			if err != ErrBlockReview || got.Page != nil || got.Grant != nil {
+				t.Fatal("measurement preceded the recorded outcome")
+			}
+		} else if err != nil || !bytes.Contains(got.Page, []byte(`"RecordedAt":"`+r.Outcome.RecordedAt+`"`)) ||
+			bytes.Equal(got.Grant, current.Grant) || got.Until != current.Until {
+			t.Fatal("lost the precise outcome time or changed the review window", err)
+		}
+	}
+}
+
 func TestBlockDeliveryBindsGrantToApprovedPage(t *testing.T) {
 	r, s, now := blockFixture(t)
 	raw, err := os.ReadFile("../../../../../testdata/contracts/v5-block-investigation.json")

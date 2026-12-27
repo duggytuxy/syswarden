@@ -38,10 +38,11 @@ type addressWindow struct {
 type banReceipts struct {
 	report                                                        terminalAlert
 	index, detected, allowed, simulated, shadow, otherWAF, kernel int
-	sameService, otherService, unknownService                     int
+	otherService, unknownService                                  int
+	sameService                                                   receiptPosition
 }
 
-func (b *banReceipts) add(r terminalAlert, index int) {
+func (b *banReceipts) add(r terminalAlert, index, row, selected int) {
 	switch {
 	case r.reportedBan():
 		*b = banReceipts{report: r, index: index}
@@ -56,7 +57,7 @@ func (b *banReceipts) add(r terminalAlert, index int) {
 		case b.report.historyContext() == "unavailable" || r.historyContext() == "unavailable":
 			b.unknownService++
 		case b.report.contextKey == r.contextKey:
-			b.sameService++
+			b.sameService.add(row, selected)
 		default:
 			b.otherService++
 		}
@@ -112,7 +113,7 @@ func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
 			w.kernel++
 		}
 		if v.showBanReview && w.bans.next == 0 {
-			w.after.add(r, w.bans.total)
+			w.after.add(r, w.bans.total, i, row)
 		}
 	}
 	return w
@@ -150,6 +151,10 @@ func (v *alertReview) stepAddress(key rune) {
 		next = w.bans.previous
 	case '>':
 		next = w.bans.next
+	case '(':
+		next = w.after.sameService.previous
+	case ')':
+		next = w.after.sameService.next
 	}
 	if w.index > 0 && next > 0 {
 		v.showDetail(next-row, v.showAddress)
@@ -289,7 +294,11 @@ func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
 	} else {
 		fmt.Fprintf(&out, "Ban report %d of %d | Session row %d\nReceived UTC %s\n",
 			b.index, w.bans.total, b.report.number, addressTimestamp(b.report.received))
-		fmt.Fprintf(&out, "Reported service: %s\n", b.report.historyContext())
+		fmt.Fprintf(&out, "Reported service: %s", b.report.historyContext())
+		if b.sameService.index > 0 {
+			fmt.Fprintf(&out, " | Match %d of %d", b.sameService.index, b.sameService.total)
+		}
+		out.WriteByte('\n')
 		end := "through the end of the view"
 		if w.bans.next > 0 {
 			end = "before the next visible ban report"
@@ -298,8 +307,12 @@ func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
 		fmt.Fprintf(&out, "Later receipts for this IP: %d %s\n", count, end)
 		fmt.Fprintf(&out, "WAF detected: %d | Allowed: %d | Simulated: %d | Shadow: %d\nOther WAF: %d | Kernel: %d\n",
 			b.detected, b.allowed, b.simulated, b.shadow, b.otherWAF, b.kernel)
-		fmt.Fprintf(&out, "WAF service: %d same | %d other | %d unknown\n",
-			b.sameService, b.otherService, b.unknownService)
+		fmt.Fprintf(&out, "WAF service: %d same | %d other | %d unknown",
+			b.sameService.total, b.otherService, b.unknownService)
+		if b.sameService.total > 0 {
+			out.WriteString("   ( ) Same service")
+		}
+		out.WriteByte('\n')
 	}
 	if v.filter != "" || v.contextKey != "" || v.address != "" {
 		out.WriteString("Filters active. Hidden reports cannot split this view.\n")

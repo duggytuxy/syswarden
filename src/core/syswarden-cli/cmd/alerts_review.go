@@ -182,7 +182,7 @@ Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
 b            WAF bans          b / n        Detail rows    a IP history
 [ ] Same IP  { } Same IP and context  < > WAF bans  t Times  r Ban review
-h            Receipt times and firewall changes
+h            Times and firewall changes  ( ) Same service in ban review
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
 m            Receipt ages   [ ] Pick band   Enter Last
@@ -578,6 +578,11 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		case '[', ']', '{', '}', '<', '>':
 			v.stepAddress(event.Rune())
 			return nil
+		case '(', ')':
+			if v.showBanReview {
+				v.stepAddress(event.Rune())
+				return nil
+			}
 		case 'b':
 			v.showDetail(-1, false)
 			return nil

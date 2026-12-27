@@ -69,7 +69,8 @@ func (c FeedCache) clone() FeedCache {
 
 func (c FeedCache) same(other FeedCache) bool {
 	return c.Proof == other.Proof && c.ETag == other.ETag &&
-		c.LastModified == other.LastModified && bytes.Equal(c.Bytes, other.Bytes)
+		c.LastModified == other.LastModified && c.RejectedETagSHA256 == other.RejectedETagSHA256 &&
+		bytes.Equal(c.Bytes, other.Bytes)
 }
 
 // Plan already checked the proof against the pending source and constrained
@@ -78,8 +79,14 @@ func (c FeedCache) same(other FeedCache) bool {
 func (p FetchAttempt) reservedCacheDigest() [sha256.Size]byte {
 	c := p.prior.Cache
 	h := sha256.New()
-	fmt.Fprintf(h, "syswarden.feed-reserved-cache.v1\n%s\n%d\n%d\n%s\n%s\n",
-		c.Proof.SHA256, c.Proof.ObservedAt, c.Proof.ExpiresAt, c.ETag, c.LastModified)
+	// Preserve the original digest for existing pending reservations.
+	if c.RejectedETagSHA256 == "" {
+		fmt.Fprintln(h, "syswarden.feed-reserved-cache.v1")
+	} else {
+		fmt.Fprintln(h, "syswarden.feed-reserved-cache.v2")
+		fmt.Fprintln(h, c.RejectedETagSHA256)
+	}
+	fmt.Fprintf(h, "%s\n%d\n%d\n%s\n%s\n", c.Proof.SHA256, c.Proof.ObservedAt, c.Proof.ExpiresAt, c.ETag, c.LastModified)
 	h.Write(c.Bytes)
 	return [sha256.Size]byte(h.Sum(nil))
 }

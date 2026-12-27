@@ -169,6 +169,68 @@ func TestBlockPageExplainsVerifierCollectionTime(t *testing.T) {
 	}
 }
 
+func TestBlockPageExplainsOutcomeAndObservation(t *testing.T) {
+	for _, scenario := range []string{"active", "failed", "rolled_back", "expired", "absent", "stale", "reversed", "revoked"} {
+		t.Run(scenario, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			wantActive, wantAbsent, wantTime := false, false, true
+			switch scenario {
+			case "failed", "rolled_back", "expired":
+				r.Outcome.State = scenario
+				wantActive = true
+				if scenario == "expired" {
+					a.Grant.Selection.AttemptUntil = at.Add(-11 * time.Second).Unix()
+				}
+			case "absent":
+				r.Control.State.Value = "absent"
+				r.Control.EffectExpiresAt = v5.Field{State: v5.NotApplicable}
+				wantAbsent = true
+			case "stale":
+				a.Grant.Selection.MaxAge = 7 * time.Second
+				wantTime = false
+			case "reversed":
+				r.Outcome.RecordedAt = "2026-01-01T00:00:08.000000001Z"
+				wantTime = false
+			}
+			pins, err := r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Grant.Selection.Pins = pins
+			calls := 0
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) {
+				calls++
+				if calls == 2 && scenario == "revoked" {
+					a.Grant.Revoked = true
+				}
+				return a, at, nil
+			})
+			if scenario == "revoked" {
+				if err == nil || page != nil {
+					t.Fatal("revocation left a visible timeline")
+				}
+				return
+			}
+			if err != nil || !bytes.Contains(page, []byte(r.Outcome.RecordedAt)) {
+				t.Fatal("missing history", err)
+			}
+			for label, want := range map[string]bool{
+				"<dt>Outcome to observation</dt>":               wantTime,
+				"<dt>Outcome to observation</dt><dd>4s</dd>":    wantTime,
+				"The time when enforcement changed is unknown.": wantTime,
+				"The verifier found an active control.":         wantActive,
+				"The verifier found no control for this owner.": wantAbsent,
+				"<dd>Unverified</dd>":                           !wantTime,
+				r.Control.ObserverID:                            false,
+			} {
+				if bytes.Contains(page, []byte(label)) != want {
+					t.Fatal("incorrect guidance", label)
+				}
+			}
+		})
+	}
+}
+
 func TestBlockPageRequiresPositiveExpiryEvidence(t *testing.T) {
 	for _, spec := range []struct{ state, label string }{
 		{v5.NotApplicable, "<dd>No expiry</dd>"}, {v5.Missing, "<dd>Unverified</dd>"},

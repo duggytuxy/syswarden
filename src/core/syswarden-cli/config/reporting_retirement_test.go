@@ -527,3 +527,123 @@ func TestRetiredReportingReloadPreservesLastPolicyDuringRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestRetiredReportingStageStopsOrdinaryModuleEdits(t *testing.T) {
+	for _, target := range []string{"config.toml", "modules/" + userModuleName} {
+		for _, phase := range []string{"begin", "prepare", "direct write", "reviewed", "before exchange", "after exchange"} {
+			t.Run(target+"/"+phase, func(t *testing.T) {
+				root, edit, before, info := proposalFixture(t)
+				live := filepath.Join(root, "modules", userModuleName)
+				stage := filepath.Join(root, filepath.Dir(target), "."+filepath.Base(target)+".tmp-"+strings.Repeat("a", 32))
+				observed := false
+				displace := func() {
+					t.Helper()
+					if err := writeV4ReportingFixture(stage, []byte(reportingSentinel), 0600); err != nil {
+						t.Fatal(err)
+					}
+					observed = true
+				}
+				const candidate = "[user]\nprofile_name = \"Reviewed\"\n"
+				originals := intentFixtureFiles(t, root)
+				var err error
+				switch phase {
+				case "begin":
+					displace()
+					edit, err = BeginUserModuleEdit(t.Context(), root)
+					if edit != nil {
+						t.Fatal("opened an editor during recovery")
+					}
+				case "prepare":
+					displace()
+					var proposal *ModuleProposal
+					proposal, err = edit.Prepare(t.Context(), []byte(candidate))
+					if proposal != nil {
+						t.Fatal("issued an approval during recovery")
+					}
+				case "direct write":
+					displace()
+					err = WriteValidatedUserModule(root, []byte(candidate))
+				default:
+					proposal := prepareProfileProposal(t, edit)
+					if phase == "reviewed" {
+						displace()
+					}
+					err = proposal.Publish(t.Context(), proposal.Review().ApprovalID, func() error {
+						if !observed {
+							files := intentFixtureFiles(t, root)
+							if phase == "before exchange" && len(files) > len(originals) ||
+								phase == "after exchange" && files[live] == candidate {
+								displace()
+							}
+						}
+						return nil
+					})
+					if retry := proposal.Publish(t.Context(), proposal.Review().ApprovalID, func() error { return nil }); retry == nil || !strings.Contains(retry.Error(), "already consumed") {
+						t.Fatal("refusal left approval reusable")
+					}
+				}
+				if !observed || err == nil || !strings.Contains(err.Error(), "pending configuration stage") || strings.Contains(err.Error(), reportingSentinel) {
+					t.Fatal("ordinary configuration edit ignored or exposed private recovery data")
+				}
+				assertUserUnchanged(t, root, before, info)
+				originals[stage] = reportingSentinel
+				if !reflect.DeepEqual(originals, intentFixtureFiles(t, root)) {
+					t.Fatal("configuration edit changed unrelated files or recovery data")
+				}
+				backup := filepath.Join(filepath.Dir(root), "private-original")
+				if err := os.Rename(stage, backup); err != nil {
+					t.Fatal(err)
+				}
+				fresh, err := BeginUserModuleEdit(t.Context(), root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				proposal := prepareProfileProposal(t, fresh)
+				if err := proposal.Publish(t.Context(), proposal.Review().ApprovalID, func() error { return nil }); err != nil {
+					t.Fatal("fresh review failed after recovery", err)
+				}
+				assertFileContent(t, backup, reportingSentinel)
+				assertFileContent(t, live, candidate)
+			})
+		}
+	}
+}
+
+func TestRetiredReportingDirectWriteKeepsStageChecksWithOptionalCallbacks(t *testing.T) {
+	for _, phase := range []string{"before", "guard", "after", "no callbacks"} {
+		t.Run(phase, func(t *testing.T) {
+			root, live := initializedUserModule(t)
+			original, expected, err := readUserModuleIdentity(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := filepath.Join(root, ".config.toml.tmp-"+strings.Repeat("c", 32))
+			displace := func() error {
+				return writeV4ReportingFixture(stage, []byte(reportingSentinel), 0600)
+			}
+			var before, guard, after func() error
+			switch phase {
+			case "before":
+				before = displace
+			case "guard":
+				guard = displace
+			case "after":
+				after = displace
+			}
+			const candidate = "[user]\nprofile_name='reviewed'\n"
+			err = replaceValidatedUserModule(filepath.Dir(live), userModuleName, []byte(candidate), expected, before, guard, after)
+			if phase == "no callbacks" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertFileContent(t, live, candidate)
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "pending configuration stage") || strings.Contains(err.Error(), reportingSentinel) {
+				t.Fatal("late private stage ignored or disclosed")
+			}
+			assertUserUnchanged(t, root, original, expected.info)
+			assertFileContent(t, stage, reportingSentinel)
+		})
+	}
+}

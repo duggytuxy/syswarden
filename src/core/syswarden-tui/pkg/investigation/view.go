@@ -334,7 +334,12 @@ func (v *View) Render(width, height int, now time.Time) string {
 	if v.paused {
 		state += " | PAUSED"
 	}
-	lines := []string{fmt.Sprintf("SYSwarden | Investigation | %s | Nodes %d", state, len(v.snapshot.Rows)), ""}
+	lines := []string{fmt.Sprintf("SYSwarden | Investigation | %s | Nodes %d", state, len(v.snapshot.Rows))}
+	// Reserve the last row for shortcuts even when all four identifiers
+	// wrap and the private attachment includes the outcome time.
+	if !v.showBlock || v.block.RecordedAt == "" || height > 24 {
+		lines = append(lines, "")
+	}
 	caution := "History is not proof of current protection."
 	var expiryAdvice string
 	if len(v.snapshot.Rows) == 0 {

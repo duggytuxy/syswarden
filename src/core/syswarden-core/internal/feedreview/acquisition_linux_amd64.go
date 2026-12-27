@@ -56,6 +56,21 @@ type FeedCache struct {
 	Proof              VerifiedFeed
 	ETag, LastModified string
 	Bytes              []byte
+	// A rejected strong tag is comparison evidence only. Retain its
+	// scoped digest separately from the available request conditions.
+	RejectedETagSHA256 string `json:",omitempty"`
+}
+
+// Use only validated fields. Weak and absent validators make no claim
+// about byte identity. Scope the pin to one source, representation and
+// accepted body so a different feed cannot inherit the comparison.
+func (c FeedCache) strongTagPin(tag string) string {
+	if tag == "" || strings.HasPrefix(tag, "W/") {
+		return ""
+	}
+	s := c.Proof.Source
+	return fingerprint([]byte(strings.Join([]string{"syswarden.feed-rejected-etag.v1",
+		s.Scope.OriginSHA256, s.Scope.CredentialScopeSHA256, s.SourceSHA256, s.RepresentationSHA256, c.Proof.SHA256, tag}, "\n")))
 }
 
 func (c FeedCache) matches(at int64) bool {
@@ -143,10 +158,13 @@ func (a Acquisition) Plan(source FeedSource, at int64) (FetchAttempt, error) {
 	}
 	p := FetchAttempt{prior: a, source: source, started: at}
 	c := a.Cache
-	if c.Proof == (VerifiedFeed{}) && len(c.Bytes) == 0 && c.ETag == "" && c.LastModified == "" {
+	if c.Proof == (VerifiedFeed{}) && len(c.Bytes) == 0 && c.ETag == "" && c.LastModified == "" && c.RejectedETagSHA256 == "" {
 		return p, nil
 	}
 	if !c.Proof.valid(source, at) || !validValidators(c.ETag, c.LastModified, at) {
+		return FetchAttempt{}, ErrUnavailable
+	}
+	if c.RejectedETagSHA256 != "" && (!approvalPin(c.RejectedETagSHA256) || c.ETag != "" || c.LastModified != "") {
 		return FetchAttempt{}, ErrUnavailable
 	}
 	if c.matches(at) {
@@ -192,7 +210,20 @@ func (p FetchAttempt) Finish(at int64, r FetchResponse, proof VerifiedFeed) (Acq
 		case http.StatusOK:
 			if proof.valid(p.source, at) && at < proof.ExpiresAt &&
 				len(r.Bytes) > 0 && len(r.Bytes) <= v5.MaxFeedPartBytes && fingerprint(r.Bytes) == proof.SHA256 {
-				c.Bytes, c.ETag, c.LastModified = r.Bytes, r.ETag, r.LastModified
+				// A repeated strong validator must still identify the same
+				// bytes. Retain the prior proof even if its body was lost.
+				tag := c.strongTagPin(r.ETag)
+				if tag != "" && (r.ETag == c.ETag || tag == c.RejectedETagSHA256) && proof.SHA256 != c.Proof.SHA256 {
+					a.Gate = a.Gate.failure(at, r)
+					a.Gate.Suspended, a.Gate.RetryAt = true, 0
+					return a, "suspended"
+				}
+				c.Bytes = r.Bytes
+				// Neither a missing validator nor a repeat of the rejected
+				// one on unchanged bytes can restore conditional requests.
+				if c.RejectedETagSHA256 == "" || proof.SHA256 != c.Proof.SHA256 || tag != "" && tag != c.RejectedETagSHA256 {
+					c.ETag, c.LastModified, c.RejectedETagSHA256 = r.ETag, r.LastModified, ""
+				}
 				if proof.SHA256 == c.Proof.SHA256 {
 					if at >= c.Proof.ExpiresAt {
 						return next, "expired"
@@ -207,7 +238,11 @@ func (p FetchAttempt) Finish(at int64, r FetchResponse, proof VerifiedFeed) (Acq
 		}
 	}
 	if r.Source == p.source && (r.Status == http.StatusPreconditionFailed || r.Status == http.StatusNotModified) {
-		// Discard rejected validators, keeping the previous proof and bytes.
+		// Discard request conditions, preserving the prior comparison
+		// across further refusals and interrupted unconditional retries.
+		if pin := a.Cache.strongTagPin(a.Cache.ETag); pin != "" {
+			a.Cache.RejectedETagSHA256 = pin
+		}
 		a.Cache.ETag, a.Cache.LastModified = "", ""
 	}
 	a.Gate = a.Gate.failure(at, r)

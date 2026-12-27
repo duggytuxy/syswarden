@@ -195,17 +195,22 @@ entire authorization exchange under the native lock. It samples trusted
 metadata before inspecting installed packages, before asking for approval
 and after the final service, account and policy checks. Each sample and
 each package query also checks the Debian pending update directory or the
-RPM SQLite write-ahead log and rollback journal. Either journal may be
-absent or empty. A new, removed or altered journal invalidates the
-observation. Preserve journal files for the package manager. Do not copy
-them into the installation records or delete them to retry.
+RPM SQLite write-ahead log, rollback journal and shared-memory file
+(`-shm`). Each may be absent or empty. A present file must be a regular,
+single-link file owned and readable by root without group or public
+write permission. Creation, removal, replacement or a metadata change
+other than access time invalidates the observation. This includes changes
+from ordinary database activity. Preserve these files for the package
+manager. Do not copy them into the installation records or delete them
+to retry.
 
 A replacement, edit or loss of trust blocks dispatch and leaves the
 private request pending.
 Reconcile the package database and request together before recovery.
 The [handoff tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
-simulate both managers. RPM shared-memory metadata and changes between
-samples or after the last sample remain outside this check.
+simulate both managers, including shared memory appearing after approval.
+The checks cannot detect changes that leave the observed metadata intact
+or changes after the last sample. Native RPM behavior still needs testing.
 
 The guard excludes its sealed archive and private reply channel from
 external inventory commands. Under the package lock after authorization,

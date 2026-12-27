@@ -272,12 +272,12 @@ func (out *queryOutput) Write(data []byte) (int, error) {
 type dispatchInventory struct {
 	family            string
 	database, updates fileIdentity
-	wal, journal      fileIdentity
+	wal, journal, shm fileIdentity
 }
 
-// The SQLite write-ahead log and rollback journal may be absent or empty.
+// SQLite journals and shared memory may be absent or empty.
 // Observe metadata only. An unreadable path cannot establish absence.
-func (p hostProbe) rpmJournal(path string) (fileIdentity, bool) {
+func (p hostProbe) rpmSidecar(path string) (fileIdentity, bool) {
 	var st unix.Stat_t
 	if err := p.lstat(path, &st); err != nil {
 		return fileIdentity{}, errors.Is(err, unix.ENOENT)
@@ -299,14 +299,17 @@ func (p hostProbe) dispatchInventory(family string) (dispatchInventory, bool) {
 		}
 		result.updates, ok = p.trustedIdentity(debUpdates, unix.S_IFDIR)
 	case "rpm":
-		// The journal names share the previously checked database directory.
+		// The sidecar names share the previously checked database directory.
 		if result.database, ok = p.trustedIdentity(rpmDatabase, unix.S_IFREG); !ok {
 			return dispatchInventory{}, false
 		}
-		if result.wal, ok = p.rpmJournal(rpmDatabase + "-wal"); !ok {
+		if result.wal, ok = p.rpmSidecar(rpmDatabase + "-wal"); !ok {
 			return dispatchInventory{}, false
 		}
-		result.journal, ok = p.rpmJournal(rpmDatabase + "-journal")
+		if result.journal, ok = p.rpmSidecar(rpmDatabase + "-journal"); !ok {
+			return dispatchInventory{}, false
+		}
+		result.shm, ok = p.rpmSidecar(rpmDatabase + "-shm")
 	}
 	if !ok {
 		return dispatchInventory{}, false

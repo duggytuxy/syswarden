@@ -190,7 +190,15 @@ at that earlier time. For a later or indefinite expiry, check the owner
 and any renewal. Even matching deadlines need a fresh removal check.
 The terminal keeps both timestamps and the separate review cutoff visible.
 
-The v1 detail remains readable without a comparison. An unknown version,
+With [v3 detail](ACTION_AND_CONTROL.md#show-when-the-outcome-was-recorded),
+**Recorded** gives the outcome time. **Outcome to observation** measures
+the interval from that record to the verifier check. In the shared example
+the verifier sampled the control five seconds after the recorded outcome.
+The actual time when enforcement changed remains unknown. **Age at draw**
+still starts at the observation. The interval stays fixed on redraw.
+
+The v1 detail remains readable without a comparison. Only v3 can supply
+the outcome time. A missing or out-of-order v3 time, an unknown version,
 a conflicting attempt deadline or an inconsistent comparison clears the
 private detail. Obtain a fresh authorized page before continuing.
 

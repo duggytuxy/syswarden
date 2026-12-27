@@ -279,12 +279,29 @@ The `syswarden.block-detail.v2` attachment adds the authorized
 finite expiry. With an attempt deadline, a verified absence gives
 `absent` and an explicitly indefinite control gives `no_expiry`. Without
 a deadline the value is `no_deadline`. Missing expiry information for
-an active control cannot produce either attachment.
+an active control prevents private detail delivery.
 
 The default remains v1. The page and launch grant keep their original
 schemas, but the new attachment changes both authenticated digests.
 Never downgrade a rejected attachment. The [shared example](../../testdata/contracts/v5-block-comparison.json)
 has matching deadlines and an earlier review cutoff.
+
+### Show when the outcome was recorded
+
+The [v3 example](../../testdata/contracts/v5-block-timing.json) adds
+`RecordedAt` to the v2 attachment. Use it only with a compatible terminal
+and explicit authority to read the outcome timestamp. Set both
+`BlockDisclosure.ReadOutcomeTime` and `BlockDisclosure.CompareExpiry`.
+Requesting only the timestamp fails before lookup. The v1 and v2
+encodings omit the timestamp and keep their original bytes.
+
+The timestamp comes from the selected outcome in canonical UTC with
+fractional seconds when present. It must fall at or before both the
+investigation time and the verifier observation. If the outcome is
+`expired`, it must also fall at or after the attempt deadline.
+The [delivery tests](../../src/core/syswarden-core/contracts/v5/block_page_test.go)
+check the shared example and a one-nanosecond boundary. The additional
+field changes both digests without extending the review.
 
 ## Pair one investigation with a block detail
 

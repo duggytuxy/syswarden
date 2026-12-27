@@ -52,6 +52,7 @@ RESULT_SCHEMAS = {
 SOURCE = "syswarden_4.10.4_amd64.deb"
 TARGET = "syswarden_5.00.0_amd64.deb"
 MAX_RECORD_BYTES = 1 << 20
+UPGRADE_STAGES = ("interrupted", *history.V5_STAGES)
 
 
 def _document(observed, path, pin):
@@ -204,24 +205,33 @@ def _bindings(observed, directory, support, binding_sha256, campaign, preview, *
     return package["sha256"], selected["executables"], headers["native_signatures"]["source_date_epoch"]
 
 
-def _restore_exports(stack, paths, campaign, originals, rollback, expected):
-    """Compare two separate cold restore exports with the already verified signed history."""
-    earlier = [originals, rollback]
+def _stage_exports(stack, paths, stages, campaign, seen, expected, executables=None):
+    """Compare independent observations against the already verified signed history."""
+    rows = {row["stage"]: row for row in campaign["history"]["observations"]}
     compared = 0
-    for path, stage in zip(paths, ("restored", "final_restore"), strict=True):
+    for path, stage in zip(paths, stages, strict=True):
         directory, _ = stack.enter_context(delivery.v5_package_payload._private_root(path))
         captured = private.Records(directory)
-        # The signed access receipt distinguishes the two restores even
-        # when every file recovered from the backup has identical bytes.
+        # Receipts distinguish stages even when configuration and policy
+        # exports are identical. Each session was checked against its boot.
         raw = captured.read("access.bin", delivery.gate.MAX_JSON_BYTES, campaign["access_sha256"][stage])
-        receipt = delivery.gate.decode_json(raw, "restored access")
+        receipt = delivery.gate.decode_json(raw, "stage access")
         captured.read("session.bin", MAX_RECORD_BYTES, receipt["session_sha256"])
-        captured.read(SOURCE, deb.archive.SOURCE_SIZE, campaign["source_sha256"])
         for name, pin in expected.items():
             captured.read(name, MAX_RECORD_BYTES, pin)
-        for source in earlier:
-            captured.require_separate_copy(source)
-        earlier.append(captured)
+        if stage in history.V4_STAGES:
+            captured.read(SOURCE, deb.archive.SOURCE_SIZE, campaign["source_sha256"])
+        else:
+            captured.read("stage.log", MAX_RECORD_BYTES, rows[stage]["evidence_sha256"])
+        # Never assign installed bytes or a configuration to the interrupted attempt.
+        if stage != "interrupted":
+            captured.read("config.bin", MAX_RECORD_BYTES, rows[stage]["config_sha256"])
+            compared += 1
+        if stage in history.V5_STAGES:
+            for name in build.BINARIES:
+                captured.read(name, delivery.v5_package_payload.MAX_BINARY_BYTES, executables[name])
+            compared += len(build.BINARIES)
+        captured.claim_files(seen)
         stack.callback(captured.recheck)
         compared += len(expected) + 3
     return compared
@@ -230,7 +240,7 @@ def _restore_exports(stack, paths, campaign, originals, rollback, expected):
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
-            recovery_image, rollback_directory, restore_exports, configuration_expectation,
+            recovery_image, rollback_directory, restore_exports, upgrade_exports, configuration_expectation,
             unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
@@ -263,6 +273,10 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             or type(restore_exports) is not tuple or len(restore_exports) != 2
             or any(not isinstance(path, Path) or not path.is_absolute() for path in restore_exports)):
         raise ValueError("both restore exports and complete rollback and baseline inputs required")
+    if upgrade_exports is not None and (
+            restore_exports is None or type(upgrade_exports) is not tuple or len(upgrade_exports) != len(UPGRADE_STAGES)
+            or any(not isinstance(path, Path) or not path.is_absolute() for path in upgrade_exports)):
+        raise ValueError("complete upgrade and restore exports required")
     if recovery_image is not None and recovery_expectation is None:
         raise ValueError("independent image and route pins required")
     for pair in (recovery_expectation, configuration_expectation, unrelated_expectation):
@@ -368,14 +382,20 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             rollback.require_separate_copy(records)
             counts["rollback_files_compared"] = 4
             if restore_exports is not None:
-                counts["cold_restore_files_compared"] = _restore_exports(
-                    images, restore_exports, campaign, records, rollback, {
-                        "config.bin": configuration_expectation[0], "route.bin": recovery_expectation[1],
-                        "hardening.bin": access_inventory[0], "ssh-policy.bin": ssh_expectation[1],
-                        "ssh-keys.bin": access_inventory[1], "ssh-trust.bin": access_inventory[2],
-                        "unrelated-packages.bin": unrelated_expectation[0],
-                        "unrelated-config.bin": unrelated_expectation[1],
-                    })
+                common = {
+                    "route.bin": recovery_expectation[1], "hardening.bin": access_inventory[0],
+                    "ssh-policy.bin": ssh_expectation[1], "ssh-keys.bin": access_inventory[1],
+                    "ssh-trust.bin": access_inventory[2], "unrelated-packages.bin": unrelated_expectation[0],
+                    "unrelated-config.bin": unrelated_expectation[1],
+                }
+                seen = {stamp[:2] for _, stamp, _ in observed.files.values()}
+                records.claim_files(seen)
+                rollback.claim_files(seen)
+                counts["cold_restore_files_compared"] = _stage_exports(
+                    images, restore_exports, ("restored", "final_restore"), campaign, seen, common)
+                if upgrade_exports is not None:
+                    counts["upgrade_files_compared"] = _stage_exports(
+                        images, upgrade_exports, UPGRADE_STAGES, campaign, seen, common, executables)
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
                           campaign["go_version"], attempted_ms=(facts["approved_unix_ms"] if signed
@@ -429,6 +449,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            recovery_expectation: tuple[str, str] | None = None,
            rollback_directory: Path | None = None,
            restore_exports: tuple[Path, Path] | None = None,
+           upgrade_exports: tuple[Path, ...] | None = None,
            recovery_image: Path | None = None, configuration_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
@@ -443,6 +464,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        trusted_key_sha256=trusted_key_sha256, revoked_key_sha256=revoked_key_sha256,
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
                        rollback_directory=rollback_directory, restore_exports=restore_exports,
+                       upgrade_exports=upgrade_exports,
                        recovery_image=recovery_image, configuration_expectation=configuration_expectation,
                        recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                        access_inventory=access_inventory, build_base=build_base,
@@ -486,6 +508,9 @@ def main() -> int:
                         help="Check separate copies of the original DEB, configuration, route and backup manifest.")
     parser.add_argument("--restore-exports", type=Path, action=_Once, nargs=2, metavar=("FIRST", "FINAL"),
                         help="Compare package, configuration and access exports from both cold restores.")
+    parser.add_argument("--upgrade-exports", type=Path, action=_Once, nargs=len(UPGRADE_STAGES),
+                        metavar=tuple(stage.upper() for stage in UPGRADE_STAGES),
+                        help="Also compare the interruption and four installed upgrade observations.")
     parser.add_argument("--configuration-expectation", nargs=2, action=_Once, metavar=("V4_SHA256", "V5_SHA256"),
                         help="Require the independent original and migrated configuration digests.")
     parser.add_argument("--unrelated-expectation", nargs=2, action=_Once, metavar=("PACKAGES_SHA256", "CONFIG_SHA256"),
@@ -501,7 +526,7 @@ def main() -> int:
     parser.add_argument("--previous-sha256", action=_Once)
     options = vars(parser.parse_args())
     for name in ("ssh_expectation", "recovery_expectation", "configuration_expectation",
-                 "unrelated_expectation", "access_inventory", "restore_exports",
+                 "unrelated_expectation", "access_inventory", "restore_exports", "upgrade_exports",
                  "pie_builds", "apk_builds"):
         if options[name] is not None:
             options[name] = tuple(options[name])

@@ -23,6 +23,7 @@ type blockFrame struct {
 	Observed, Expires             string
 	AttemptUntil                  int64  `json:",omitempty"`
 	ExpiryRelation                string `json:",omitempty"`
+	RecordedAt                    string `json:",omitempty"`
 }
 
 func (v *View) clearBlock() {
@@ -69,10 +70,26 @@ func (b blockFrame) valid(v *View, now time.Time) bool {
 			return false
 		}
 	}
-	if b.Schema == "syswarden.block-detail.v1" {
-		return b.AttemptUntil == 0 && b.ExpiryRelation == ""
+	if b.Schema != "syswarden.block-detail.v3" && b.RecordedAt != "" {
+		return false
 	}
-	if b.Schema != "syswarden.block-detail.v2" || b.AttemptUntil != r.EffectUntil {
+	switch b.Schema {
+	case "syswarden.block-detail.v1":
+		return b.AttemptUntil == 0 && b.ExpiryRelation == ""
+	case "syswarden.block-detail.v2":
+	case "syswarden.block-detail.v3":
+		// The measurement can follow the investigation. The recorded
+		// outcome must belong to the history visible at that exact time.
+		recorded, err := time.Parse(time.RFC3339Nano, b.RecordedAt)
+		if err != nil || recorded.Unix() < 0 || recorded.UTC().Format(time.RFC3339Nano) != b.RecordedAt ||
+			recorded.After(time.Unix(f.At, 0)) || recorded.After(observed) ||
+			b.History == "expired" && recorded.Before(time.Unix(r.EffectUntil, 0)) {
+			return false
+		}
+	default:
+		return false
+	}
+	if b.AttemptUntil != r.EffectUntil {
 		return false
 	}
 	// A mismatched comparison invalidates the entire attachment. Never
@@ -163,12 +180,18 @@ func (b blockFrame) lines(now time.Time, attemptUntil int64) []string {
 	if attemptUntil > 0 {
 		control += " | Attempt deadline: " + time.Unix(attemptUntil, 0).UTC().Format(time.RFC3339)
 	}
-	return []string{
+	lines := []string{
 		"Block decision | Layer: " + b.Layer + " | Recorded outcome: " + b.History,
 		"Source IP: " + b.Address,
 		control,
-		fmt.Sprintf("Observed: %s | Age at draw: %s", b.Observed, blockInterval(now.Sub(observed))),
-		"Control expiry: " + expiry,
-		"Review ends: " + end.Format(time.RFC3339) + " | Left at draw: " + blockInterval(end.Sub(now)),
 	}
+	if b.RecordedAt != "" {
+		recorded, _ := time.Parse(time.RFC3339Nano, b.RecordedAt)
+		lines = append(lines, "Recorded: "+b.RecordedAt+" | Outcome to observation: "+blockInterval(observed.Sub(recorded)))
+	}
+	return append(lines,
+		fmt.Sprintf("Observed: %s | Age at draw: %s", b.Observed, blockInterval(now.Sub(observed))),
+		"Control expiry: "+expiry,
+		"Review ends: "+end.Format(time.RFC3339)+" | Left at draw: "+blockInterval(end.Sub(now)),
+	)
 }
