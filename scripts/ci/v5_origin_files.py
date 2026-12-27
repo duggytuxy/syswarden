@@ -65,6 +65,12 @@ def _observe(path, sizes, *, discovery, seen=None):
             seen.add(identity)
         before = _inventory(root, metadata, sizes, maximum)
         for name, info in before.items():
+            if seen is not None:
+                # Separate directories can still share a single-file bind mount.
+                identity = _stamp(info)[:2]
+                if identity in seen:
+                    raise ValueError("each observation needs a separate file")
+                seen.add(identity)
             with _opened(root, name, info) as fd:
                 checksum = hashlib.sha256()
                 remaining = info.st_size

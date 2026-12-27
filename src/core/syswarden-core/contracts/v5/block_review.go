@@ -53,13 +53,17 @@ type BlockSelection struct {
 	Attempt                                      ActionReadContext `json:"-"`
 	Address, PolicyRef, PolicySHA256, ObserverID string            `json:"-"`
 	MaxAge                                       time.Duration     `json:"-"`
+	// Whole UTC seconds from the approved attempt. Zero supplies no
+	// deadline. Never copy a verifier's reported expiry into this field.
+	AttemptUntil int64 `json:"-"`
 }
 
 // Validate checks a selection before fetching private records. The caller
 // must still authenticate the selection and authorize all four reads.
 func (s BlockSelection) Validate() error {
 	subject := Subject{Kind: "ip", Address: Field{State: Present, Value: s.Address}}
-	if s.MaxAge <= 0 || s.MaxAge > MaxSnapshotLifetime || s.Attempt.validate() != nil ||
+	if s.AttemptUntil < 0 || s.AttemptUntil > 253402300799 ||
+		s.MaxAge <= 0 || s.MaxAge > MaxSnapshotLifetime || s.Attempt.validate() != nil ||
 		subject.validate() != nil || !identifier(s.PolicyRef) || !identifier(s.ObserverID) {
 		return ErrBlockReview
 	}
@@ -79,7 +83,7 @@ func (s BlockSelection) Validate() error {
 // BlockEvidenceLimits identifies every constraint at the earliest deadline.
 // An unverified observation has no deadline and no limiting constraints.
 type BlockEvidenceLimits struct {
-	Age, Report, Effect bool
+	Age, Report, Effect, Attempt bool
 }
 
 // BlockReview is for a private single-address detail view. EvidenceUntil is
@@ -89,6 +93,7 @@ type BlockReview struct {
 	Address, Layer, Reason, Outcome, RecordedAt      string              `json:"-"`
 	Current, ObservedAt, CollectedAt, ExpiresAt, Gap string              `json:"-"`
 	EvidenceUntil                                    time.Time           `json:"-"`
+	AttemptDeadline                                  time.Time           `json:"-"`
 	Limits                                           BlockEvidenceLimits `json:"-"`
 }
 
@@ -119,6 +124,14 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 		return BlockReview{}, ErrBlockReview
 	}
 	e, d, a, c := records.Event, records.Decision, records.Outcome, records.Control
+	action, _ := time.Parse(time.RFC3339Nano, a.RecordedAt)
+	var deadline time.Time
+	if selection.AttemptUntil != 0 {
+		deadline = time.Unix(selection.AttemptUntil, 0).UTC()
+	}
+	if a.State == "expired" && (deadline.IsZero() || action.Before(deadline)) {
+		return BlockReview{}, ErrBlockReview
+	}
 	result := BlockReview{Address: selection.Address, Reason: d.ReasonCode.Value, Layer: e.Layer.State,
 		RecordedAt: a.RecordedAt, Outcome: a.State, Current: "unverified"}
 	if e.Layer.State == Present {
@@ -136,7 +149,6 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 	// This detail associates the observation with a specific recorded attempt.
 	// Never present a pre-attempt control check as a post-attempt observation.
 	observed, _ := time.Parse(time.RFC3339Nano, c.ObservedAt.Value)
-	action, _ := time.Parse(time.RFC3339Nano, a.RecordedAt)
 	decision, _ := time.Parse(time.RFC3339Nano, d.EvaluatedAt)
 	received, _ := time.Parse(time.RFC3339Nano, e.ReceivedAt)
 	if a.ClockQuality != "synchronized" || d.ClockQuality != "synchronized" ||
@@ -150,6 +162,17 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 	if age.Before(until) {
 		until = age
 	}
+	// A sample taken before the attempt deadline cannot confirm presence
+	// or absence after it. A new measurement can show either state.
+	if observed.Before(deadline) {
+		if !now.Before(deadline) {
+			result.Gap = "attempt_elapsed"
+			return result, nil
+		}
+		if deadline.Before(until) {
+			until = deadline
+		}
+	}
 	var expiry time.Time
 	if c.EffectExpiresAt.State == Present {
 		result.ExpiresAt = c.EffectExpiresAt.Value
@@ -158,7 +181,8 @@ func ReviewBlock(records BlockRecords, selection BlockSelection, now time.Time) 
 			until = expiry
 		}
 	}
-	result.Limits = BlockEvidenceLimits{Age: age.Equal(until), Report: report.Equal(until), Effect: expiry.Equal(until)}
+	result.AttemptDeadline = deadline
+	result.Limits = BlockEvidenceLimits{Age: age.Equal(until), Report: report.Equal(until), Effect: expiry.Equal(until), Attempt: deadline.Equal(until)}
 	result.Current, result.ObservedAt, result.CollectedAt = c.State.Value, c.ObservedAt.Value, c.CollectedAt
 	result.EvidenceUntil = until
 	return result, nil

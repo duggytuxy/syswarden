@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/netip"
 
 	v5 "syswarden-core/contracts/v5"
 )
@@ -98,6 +99,10 @@ type NetworkAcquisitionPolicy struct {
 	Family       string
 	Entries      FeedEntryRange
 	MaxAddresses string
+	// Optional publisher exclusions must be independently approved and
+	// included in the catalog binding. Never send local networks upstream.
+	ProtectedSHA256 string         `json:",omitempty"`
+	Protected       []netip.Prefix `json:"-"`
 }
 
 // AcquireOnce applies the distribution reader's public network checks before
@@ -120,8 +125,12 @@ func (p NetworkAcquisitionPolicy) AcquireOnce(ctx context.Context, ledger Acquis
 		!selected.AddressLimits.valid(selected.IPv4, selected.IPv6, selected.EntryLimits) {
 		return "", ErrUnavailable
 	}
+	protected, ok := snapshotProtected(p.ProtectedSHA256, p.Protected)
+	if !ok {
+		return "", ErrUnavailable
+	}
 	return acquireOnce(ctx, ledger, lease, clock, fetch, func(body []byte) bool {
-		return selected.validFeedNetworks([]v5.FeedPart{{Family: p.Family}}, [][]byte{body}, maxFeedNetworks, nil)
+		return selected.validFeedNetworks([]v5.FeedPart{{Family: p.Family}}, [][]byte{body}, maxFeedNetworks, protected)
 	})
 }
 

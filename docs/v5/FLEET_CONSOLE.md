@@ -419,6 +419,13 @@ coincide or verification is unavailable, check access and obtain a fresh
 observation. Rendering stops if the first deadline is reached before
 delivery. The static page cannot revoke an already delivered copy.
 
+When the trusted selection supplies an **Attempt deadline**, the private
+page compares it with the verifier observation. If the deadline has
+passed, an earlier measurement leaves the control unverified. A new
+measurement can show an active control even after the attempt expired.
+Check the owner and any renewal before cleanup. An absent control does
+not rule out another owner's block.
+
 Under **Control verification**, the page explains why the evidence
 expires. Check the observation age, verifier report or reported block
 lifetime as indicated. If several limits coincide, the page lists each

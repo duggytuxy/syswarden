@@ -48,6 +48,7 @@ func TestAuthorityExecutableBoundary(t *testing.T) {
 		return
 	}
 	binary.digest = os.Getenv("SYSWARDEN_AUTHORITY_EXECUTABLE_SHA256")
+	captureIsolationRun(t, binary.authority, binary.bootstrap, binary.launcher)
 	policy := testCustodyPolicy()
 	policy.NotBefore, policy.NotAfter = time.Now().Add(-time.Minute).Unix(), time.Now().Add(time.Hour).Unix()
 	t.Run("executable-snapshot", testAuthorityExecutableSnapshot)

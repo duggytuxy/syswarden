@@ -85,6 +85,15 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 		return err
 	}
 
+	// An interrupted exchange can leave the old credential beside a clean
+	// active file. Keep read-only inspection available for recovery, but
+	// refuse normalization and ordinary reload while a stage is unresolved.
+	if persistCompatibility {
+		if err := refuseRetainedReportingStages(configDir); err != nil {
+			return err
+		}
+	}
+
 	v := viper.New()
 	v.SetConfigType("toml")
 	v.AutomaticEnv()
@@ -235,6 +244,11 @@ func loadModularConfigWithPersistence(configDir string, persistCompatibility boo
 	logRetiredUnspecifiedWhitelistEntries(retiredWhitelistEntries)
 	if err := RefusePendingModuleEdit(configDir); err != nil {
 		return err
+	}
+	if persistCompatibility {
+		if err := refuseRetainedReportingStages(configDir); err != nil {
+			return err
+		}
 	}
 	commitGlobalConfig(candidate, configDir)
 	return nil

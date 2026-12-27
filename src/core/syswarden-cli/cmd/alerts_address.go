@@ -30,6 +30,38 @@ type addressWindow struct {
 	context, bans                       receiptPosition
 	kernel, simulated, shadow, otherWAF int
 	wideContext                         bool
+	after                               banReceipts
+}
+
+// Group visible receipts by the most recent explicit report at or before
+// the selection. This is a receipt interval, never a control lifetime.
+type banReceipts struct {
+	report                                                        terminalAlert
+	index, detected, allowed, simulated, shadow, otherWAF, kernel int
+}
+
+func (b *banReceipts) add(r terminalAlert, index int) {
+	switch {
+	case r.reportedBan():
+		*b = banReceipts{report: r, index: index}
+	case b.index == 0:
+		return
+	case r.source == "KERNEL":
+		b.kernel++
+	case r.source == "WAF":
+		switch r.code {
+		case "DETECTED":
+			b.detected++
+		case "ALLOWED":
+			b.allowed++
+		case "SIMULATED-BAN":
+			b.simulated++
+		case "SHADOW-ALERT":
+			b.shadow++
+		default:
+			b.otherWAF++
+		}
+	}
 }
 
 func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
@@ -67,6 +99,9 @@ func (v *alertReview) addressWindow(row int, item terminalAlert) addressWindow {
 			w.otherWAF++
 		case r.source == "KERNEL":
 			w.kernel++
+		}
+		if v.showBanReview && w.bans.next == 0 {
+			w.after.add(r, w.bans.total)
 		}
 	}
 	return w
@@ -106,7 +141,7 @@ func (v *alertReview) stepAddress(key rune) {
 		next = w.bans.next
 	}
 	if w.index > 0 && next > 0 {
-		v.showDetail(next - row)
+		v.showDetail(next-row, v.showAddress)
 	}
 }
 
@@ -161,6 +196,9 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	w := v.addressWindow(row, item)
 	if w.index == 0 {
 		return ""
+	}
+	if v.showBanReview {
+		return v.banReview(w, item)
 	}
 	// At 80 columns, 43 of the 78 inner cells precede the context.
 	// Reserve a second line for long kernel keys without shortening them.
@@ -223,6 +261,40 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	if v.showAddressTimes {
 		toggle = "Context"
 	}
-	fmt.Fprintf(&out, "[ ] Same IP  < > WAF bans  t %s  Esc Detail  p Resume  Receipt order only", toggle)
+	fmt.Fprintf(&out, "[ ] Same IP  < > WAF bans  t %s  r Review  Esc Detail  Receipt order only", toggle)
+	return out.String()
+}
+
+func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "WAF ban review | READ ONLY | Current enforcement: unverified.\nSource IP: %s\n", item.ip)
+	fmt.Fprintf(&out, "Selected session row %d | %s %s\n", item.number, item.source, item.code)
+	b := w.after
+	if b.index == 0 {
+		out.WriteString("No visible ban report at or before this receipt.\n")
+		if w.bans.next > 0 {
+			out.WriteString("Press > to inspect the first visible report for this IP.\n")
+		}
+	} else {
+		fmt.Fprintf(&out, "Ban report %d of %d | Session row %d\nReceived UTC %s\n",
+			b.index, w.bans.total, b.report.number, addressTimestamp(b.report.received))
+		fmt.Fprintf(&out, "Reported service: %s\n", b.report.historyContext())
+		end := "through the end of the view"
+		if w.bans.next > 0 {
+			end = "before the next visible ban report"
+		}
+		count := b.detected + b.allowed + b.simulated + b.shadow + b.otherWAF + b.kernel
+		fmt.Fprintf(&out, "Later receipts for this IP: %d %s\n", count, end)
+		fmt.Fprintf(&out, "WAF detected: %d | Allowed: %d | Simulated: %d | Shadow: %d\nOther WAF: %d | Kernel: %d\n",
+			b.detected, b.allowed, b.simulated, b.shadow, b.otherWAF, b.kernel)
+	}
+	if v.filter != "" || v.contextKey != "" || v.address != "" {
+		out.WriteString("Filters active. Hidden reports cannot split this view.\n")
+	}
+	if v.evicted != 0 || v.missed != 0 {
+		out.WriteString("Session gaps, IPs unknown.\n")
+	}
+	out.WriteString("Receipt order only. Expiry and removal are unknown.\n")
+	out.WriteString("[ ] Same IP  < > WAF bans  r History  Esc Detail  p Resume")
 	return out.String()
 }

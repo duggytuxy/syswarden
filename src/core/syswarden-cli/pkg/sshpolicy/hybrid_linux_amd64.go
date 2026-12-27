@@ -238,7 +238,8 @@ func matchesHybridEndpointConfig(output []byte, endpoint netip.AddrPort, hop Hyb
 	values, err := parseEffective(output)
 	if err != nil || len(values["addressfamily"]) != 1 || len(values["kexalgorithms"]) != 1 ||
 		values["kexalgorithms"][0] != strings.Join(hop.Server.Effective, ",") || !matchesHybridAuthentication(values, hop) ||
-		(jumpTarget != "" && !permitsHybridForward(values, jumpTarget)) {
+		(jumpTarget != "" && !permitsHybridForward(values, jumpTarget)) ||
+		(endpoint.IsValid() && jumpTarget == "" && !permitsHybridChallenge(values)) {
 		return false
 	}
 	switch values["addressfamily"][0] {

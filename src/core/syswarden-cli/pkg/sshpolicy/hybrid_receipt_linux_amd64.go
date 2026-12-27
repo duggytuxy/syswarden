@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -83,6 +84,24 @@ func AssessHybridAccessReceipt(mode HybridMode, pins HybridAccessPins, exchange 
 		return nil, ErrHybridEvidence
 	}
 	return verified.assessHybridHops(mode, exchange.Hops)
+}
+
+// The controller opens one session to run its challenge on the destination.
+// A forwarding-only jump never needs a command session. Do not infer the
+// behavior of administrator wrappers from a matching challenge response.
+func permitsHybridChallenge(values sshEffective) bool {
+	if rows := values["forcecommand"]; len(rows) != 0 && (len(rows) != 1 || rows[0] != "none") {
+		return false
+	}
+	rows := values["maxsessions"]
+	if len(rows) == 0 {
+		return true
+	}
+	if len(rows) != 1 {
+		return false
+	}
+	count, err := strconv.ParseUint(rows[0], 10, 31)
+	return err == nil && count != 0 && strconv.FormatUint(count, 10) == rows[0]
 }
 
 // A signed route with a jump needs local TCP forwarding to the exact

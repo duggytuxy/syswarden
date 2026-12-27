@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from typing import BinaryIO
@@ -68,7 +69,7 @@ def _reserved(value):
 
 
 def _inventory(stream: BinaryIO, release: str, source: str,
-               qualification_sha256: str) -> tuple[dict, set[str], dict]:
+               qualification_sha256: str) -> tuple[dict, set[str], dict, list[bytes]]:
     raw = _frame(stream, packages.gate.MAX_JSON_BYTES)
     files = packages.review_records(raw, qualification_sha256, release, source)
     artifacts = {}
@@ -78,9 +79,11 @@ def _inventory(stream: BinaryIO, release: str, source: str,
 
     # Components have their own required Go test inventories. Neither grants
     # a single installed-product result, even if both reports are complete.
+    reports = []
     components = {}
     for name, gate in (("cross_uid", cross), ("executable", executable)):
         report = _frame(stream, gate.MAX_REPORT_BYTES)
+        reports.append(report)
         components[name] = {"cases": gate.verify(report), "sha256": _digest(report)}
 
     cells = []
@@ -95,12 +98,12 @@ def _inventory(stream: BinaryIO, release: str, source: str,
     index = {"schema": "syswarden.isolation.v1", "release": release, "source": source,
              "qualification_sha256": qualification_sha256, "components": components, "cells": cells}
     summary = packages.gate.decode_json(raw, "signed header qualification")
-    return index, set(_reserved(summary)), summary
+    return index, set(_reserved(summary)), summary, reports
 
 
 def template(stream: BinaryIO, release: str, source: str, qualification_sha256: str) -> dict:
     """Create an empty native inventory from a pinned summary and two reports."""
-    inventory, _, _ = _inventory(stream, release, source, qualification_sha256)
+    inventory, _, _, _ = _inventory(stream, release, source, qualification_sha256)
     _check(stream.read(1) == b"")
     return inventory
 
@@ -128,7 +131,7 @@ def _reject_number(_):
 
 
 def _compare_builds(stream: BinaryIO, plan_sha256: str, index_sha256: str,
-                    summary: dict, seen: set[str]) -> None:
+                    summary: dict, seen: set[str]) -> list[str]:
     """Check only the three pinned component executables. Never run them."""
     raw = _frame(stream, 4096)
     _check(_digest(raw) == plan_sha256 and plan_sha256 not in seen)
@@ -157,12 +160,99 @@ def _compare_builds(stream: BinaryIO, plan_sha256: str, index_sha256: str,
         finally:
             os.close(fd)
         del blob
+    return [pins[name] for name in TOOLS]
+
+
+_CAPTURE = "SYSWARDEN_PRIVATE_CAPTURE_V1"
+_LINKS = {"permitted": "kernel permitted cross-UID link, testing endpoint refusal",
+          "denied": "kernel denied cross-UID link, testing refusal with an owner-created link"}
+
+
+def _check_capture(report: bytes, gate, fields: list[str], profile: str) -> None:
+    """Read only complete output records after the normal test gate has passed."""
+    root = gate.ROOT_TEST
+    names = gate.required_tests()
+    active = []
+    before = [root + "/" + name for name in ("verified-binary", "verified-bootstrap", "verified-launcher")
+              if gate is executable]
+    first = root + ("/launch-configuration" if gate is cross else "/executable-snapshot")
+    marker = _CAPTURE + " " + " ".join(fields) + "\n"
+    pending = {root + "/" + name for name in ("endpoint-hardlink", "endpoint-owner-hardlink")
+               if root == cross.ROOT_TEST}
+    found = False
+    for line in report.splitlines():
+        event = json.loads(line.decode("utf-8"))
+        owner, action = event.get("Test"), event["Action"]
+        # These suites run synchronously. A slash in a case name need
+        # not have a corresponding parent test in the gate inventory.
+        if action != "output":
+            _check("Output" not in event)
+            if owner is None:
+                _check(not active)
+            elif action == "run":
+                parent = owner.rpartition("/")[0]
+                while parent and parent not in names:
+                    parent = parent.rpartition("/")[0]
+                _check(parent == (active[-1] if active else ""))
+                if parent and not found:
+                    _check(bool(before) and before.pop(0) == owner)
+                elif first and parent:
+                    _check(owner == first)
+                    first = ""
+                active.append(owner)
+            else:
+                _check(bool(active) and active.pop() == owner)
+            continue
+        _check(owner == (active[-1] if active else None))
+        text = event["Output"]
+        if _CAPTURE in text:
+            _check(not found and not before and owner == root and re.fullmatch(
+                r" *isolation_capture_linux_test\.go:[1-9][0-9]*: " + re.escape(marker), text) is not None)
+            found = True
+        if "cross-UID link," in text:
+            _check(found and owner in pending and re.fullmatch(
+                r" *unprivileged_linux_test\.go:[1-9][0-9]*: " + re.escape(_LINKS[profile]) + "\n", text) is not None)
+            pending.remove(owner)
+    _check(found and not pending and not first and not active)
+
+
+def _compare_pair(stream: BinaryIO, pair_sha256: str, builds_sha256: str, tools: list[str],
+                  reports: list[bytes], seen: set[str]) -> dict:
+    raw = _frame(stream, 4096)
+    _check(_digest(raw) == pair_sha256 and pair_sha256 not in seen)
+    seen.add(pair_sha256)
+    pair = packages.gate.decode_json(raw, "component pair")
+    packages.gate.exact_keys(pair, {"schema", "builds_sha256", "harness_sha256", "permitted_run",
+                                   "denied_run", "denied_cross_sha256", "denied_executable_sha256"}, "pair")
+    _check(pair["schema"] == "syswarden.isolation-pair.v1" and pair["builds_sha256"] == builds_sha256)
+    harness = pair["harness_sha256"]
+    for value in (harness, pair["permitted_run"], pair["denied_run"]):
+        _check(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+               and value != "0" * 64 and value not in seen)
+        seen.add(value)
+
+    counts = {}
+    for profile in _LINKS:
+        fields = [pair[profile + "_run"], harness]
+        counts[profile] = {}
+        for i, (name, gate) in enumerate((("cross", cross), ("executable", executable))):
+            if profile == "permitted":
+                report = reports[i]
+            else:
+                report = _frame(stream, gate.MAX_REPORT_BYTES)
+                digest = _digest(report)
+                _check(digest == pair["denied_" + name + "_sha256"] and digest not in seen)
+                seen.add(digest)
+            counts[profile][name] = gate.verify(report)
+            _check_capture(report, gate, fields + (tools if i else []), profile)
+    return counts
 
 
 def review(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
-           index_sha256: str, builds_sha256: str | None = None) -> dict:
+           index_sha256: str, builds_sha256: str | None = None,
+           pair_sha256: str | None = None) -> dict:
     """Require the independently approved index before processing private records."""
-    expected, seen, summary = _inventory(stream, release, source, qualification_sha256)
+    expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256)
     raw = _frame(stream, MAX_INDEX)
     _check(_digest(raw) == index_sha256)
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=acceptance.unique_object,
@@ -175,9 +265,17 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
     seen.update(item["sha256"] for item in expected["components"].values())
     if builds_sha256 is not None:
         try:
-            _compare_builds(stream, builds_sha256, index_sha256, summary, seen)
+            tools = _compare_builds(stream, builds_sha256, index_sha256, summary, seen)
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError, OverflowError, subprocess.SubprocessError):
             raise ValueError("component build comparison failed") from None
+    paired = {}
+    if pair_sha256 is not None:
+        if builds_sha256 is None:
+            raise ValueError("missing component plan")
+        try:
+            paired["paired_components"] = _compare_pair(stream, pair_sha256, builds_sha256, tools, reports, seen)
+        except (RuntimeError, ValueError, TypeError, RecursionError):
+            raise ValueError("component pair comparison failed") from None
     remaining = MAX_TOTAL
     totals = dict.fromkeys(("reported_pass", "failed", "missing", "incomplete"), 0)
     cells = []
@@ -204,7 +302,7 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
         cells.append({"profile": target["profile"], "package": target["package"], "stages": by_stage,
                       "gaps": gaps})
     _check(stream.read(1) == b"")
-    return {"ivv": "not_assessed", "release_acceptance": False, "source": source,
+    return {**paired, "ivv": "not_assessed", "release_acceptance": False, "source": source,
             "release": release, "index_sha256": index_sha256, "native": totals, "cells": cells,
             **({"component_builds_compared": len(TOOLS), "execution_verified": False}
                if builds_sha256 is not None else {}),
@@ -213,10 +311,12 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
 
 def main() -> int:
     args = sys.argv[1:]
-    if not args or len(args) != {"template": 4, "review": 5, "review-builds": 6}.get(args[0]):
+    if not args or len(args) != {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7}.get(args[0]):
         print("Usage: template RELEASE COMMIT QUALIFICATION_SHA256 or "
               "review RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
-              "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256", file=sys.stderr)
+              "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
+              "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256",
+              file=sys.stderr)
         return 2
     try:
         operation = template if args[0] == "template" else review

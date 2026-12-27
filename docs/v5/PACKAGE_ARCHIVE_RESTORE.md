@@ -407,15 +407,72 @@ installation records, running processes, permissions, service behavior,
 configuration, data and recovery after reboot. This command grants no
 rollback, installation or release approval.
 
+## Compare a cache export against the restored origin
+
+To check a separately captured cache after promotion or recovery, include
+`--cache-copy "${CACHE_COPY:?}"` in the same `audit-restore` command.
+Use an absolute, private 0700 directory containing a separate copy of
+`latest/channel.json` and every version directory from the mirror, with
+the same file and permission requirements. Keep the approved channel
+digest and checkpoints independent of both locations.
+
+The reader compares the cache to the same pinned discovery record and
+every retained inventory, including packages outside the selected family,
+through the last archive review. Discovery files, release objects,
+staged and recovery transfers and installed captures must have separate
+device and inode pairs. A single-file bind mount can share a file across
+directories despite a link count of one. Require `cache_releases_compared` to
+equal the number of distinct releases. On stale discovery, incomplete
+objects or any error, withhold promotion and preserve both snapshots.
+Check the cache again after resolving the mismatch. A matching export
+cannot establish live routing, expiration or concurrent reader behavior.
+`live_cache_verified` remains false.
+
+## Compare configuration and data after returning to the baseline
+
+Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)
+and add `--patch-state "${STATE_DIRECTORY:?}" "${STATE_SHA256:?}"`
+before the final failure check. Obtain the expected SHA-256 of
+`state.json` through an independent approval of the export procedure
+and exact recovery pair. Keep every input and the results private.
+
+Use a separate absolute directory with mode 0700 and only these seven
+reviewer-owned regular files. Use mode 0400 or 0600 without links.
+
+| Input | Meaning |
+| --- | --- |
+| `state.json` | UTF-8 JSON object, at most 4096 bytes |
+| `baseline.config`, `baseline.data` | Original configuration and data exports |
+| `patch.config`, `patch.data` | Corresponding exports after applying the patch |
+| `restored.config`, `restored.data` | New exports from the returned installation |
+
+Use these four fields in the plan. Set `schema` to
+`syswarden-patch-state/v1` and `pair_sha256` to the approved digest
+of the same `pair.json` supplied to `--recovery-copy`. Set `baseline`
+and `patch` to objects containing `config` and `data`, each the
+lowercase SHA-256 of that stage's corresponding export. Never use
+the configuration as a data export. Each export must be nonempty,
+at most 8 MiB and reproducible byte for byte under the reviewed
+procedure. Preserve full backups and evidence separately.
+
+The restored files must match the baseline exactly. All six observations
+must use distinct files, including when a patch preserves the contents.
+The reader rejects shared inodes even across bind mounts. Distinct inodes
+alone cannot prove independent storage or fresh collection. No separate
+restored pins are accepted. Require all six comparisons in
+`patch_state_exports_compared`. Keep differences for investigation
+and stop on failure. This comparison cannot verify backup completeness,
+data compatibility or live recovery. It grants no rollback authority.
+
 ## Remaining acceptance
 
 | Issue | Rehearsed here | Remaining acceptance |
 | --- | --- | --- |
-| #221 | Compare the original and returned files with the direct patch predecessor | Verify a supported maintenance transition, rollback and LTS terms |
+| #221 | Compare original and restored program, configuration and data exports for the reviewed pair | Verify a supported maintenance transition, rollback and LTS terms |
 | #222 | Report file counts and bytes for each stage separately from acceptance | Review the remaining work packages and milestone evidence |
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
 | #236 | Recheck updater signatures, both inventories and observed file stability | Protected IVV, native authentication, provenance and public verification |
 | #252 | Screen both rebuild profiles and the archived files, including unselected packages | Effective protection, configuration and traffic after installed upgrades and restores |
 | #264 | Bind the three executable captures to the reviewed PIE or static builds | Authenticate toolchains and evaluate compatibility, performance and rollback |
-| #266 | Compare staged and recovery transfers and four captured files per stage | Approved routing, retention, outages and live origin checks |
+| #266 | Compare staged and recovery transfers and all retained versions in a separate cache export | Approved routing, retention, outages and live origin checks |
 | #267 | Exercise the capture command, required inputs and private output boundaries | Complete public guidance inventory and native examples after verified publication |

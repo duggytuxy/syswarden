@@ -276,3 +276,59 @@ func TestBlockEvidenceIdentifiesAllLimitingClocks(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockReviewRequiresMeasurementAcrossAttemptDeadline(t *testing.T) {
+	for _, state := range []string{"effective", "absent"} {
+		r, s, now := blockFixture(t)
+		s.AttemptUntil = now.Unix()
+		r.Control.State.Value = state
+		if state == "absent" {
+			r.Control.EffectExpiresAt = Field{State: NotApplicable}
+		}
+		s.Pins, _ = r.Pins()
+		before, err := ReviewBlock(r, s, now.Add(-time.Nanosecond))
+		if err != nil || before.Current != state || !before.AttemptDeadline.Equal(now) ||
+			!before.EvidenceUntil.Equal(now) || before.Limits != (BlockEvidenceLimits{Attempt: true}) {
+			t.Fatal("attempt did not bound the observation", before, err)
+		}
+		r.Control.CollectedAt = now.Format(time.RFC3339)
+		for _, offset := range []time.Duration{-time.Nanosecond, 0} {
+			r.Control.ObservedAt.Value = now.Add(offset).Format(time.RFC3339Nano)
+			s.Pins, err = r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := ReviewBlock(r, s, now)
+			if err != nil || review.Outcome != "verified" {
+				t.Fatal("history changed at the deadline", err)
+			}
+			if offset == 0 {
+				if review.Current != state || review.Limits.Attempt || !review.AttemptDeadline.Equal(now) ||
+					!review.EvidenceUntil.After(now) {
+					t.Fatal("lost the independent measurement")
+				}
+			} else if review.Current != "unverified" || review.Gap != "attempt_elapsed" ||
+				!review.AttemptDeadline.IsZero() || !review.EvidenceUntil.IsZero() || review.ObservedAt != "" ||
+				review.CollectedAt != "" || review.ExpiresAt != "" || review.Limits != (BlockEvidenceLimits{}) {
+				t.Fatal("collection renewed a pre-deadline measurement")
+			}
+			if raw, err := json.Marshal(review); err != nil || string(raw) != "{}" {
+				t.Fatal("private comparison escaped")
+			}
+		}
+	}
+	r, s, now := blockFixture(t)
+	s.AttemptUntil = now.Unix() + 48
+	r.Control.EffectExpiresAt.Value = now.Add(48 * time.Second).Format(time.RFC3339)
+	s.Pins, _ = r.Pins()
+	review, err := ReviewBlock(r, s, now)
+	if err != nil || review.Limits != (BlockEvidenceLimits{Age: true, Attempt: true, Effect: true}) {
+		t.Fatal("lost a simultaneous limit")
+	}
+	for _, invalid := range []int64{-1, 253402300800} {
+		s.AttemptUntil = invalid
+		if s.Validate() == nil {
+			t.Fatal("unrepresentable attempt deadline")
+		}
+	}
+}

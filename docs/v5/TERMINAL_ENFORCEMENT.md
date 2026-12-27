@@ -174,9 +174,14 @@ the values at rendering only.
 For example, the control can have 1 minute and 40 seconds until its
 reported expiry while access to the detail ends in 3 seconds. A longer
 interval reads **over 24h** when it exceeds one day. An absent control
-or a control without expiry has no countdown. An `expired` attempt
-requires an elapsed deadline and a measurement at or after that deadline.
-If the selected control still appears effective, verify cleanup separately.
+or a control without expiry has no countdown.
+
+Compare **Attempt deadline** with **Control expiry**. A measurement
+from before the attempt deadline disappears at that deadline, even
+with a verified history. Request a new review. If the control is still
+active, check ownership and any renewal before cleanup. An absence
+applies only to this owner. An `expired` attempt requires an elapsed
+deadline and a measurement at or after that deadline.
 
 The caller supplies the [private attachment](ACTION_AND_CONTROL.md) and
 its independent digest through `View.AttachBlock`. The current node report

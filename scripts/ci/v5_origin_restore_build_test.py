@@ -440,6 +440,111 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             paths.append(copy)
         return options | dict(patch_captures=paths)
 
+    def one_link_alias(self, reader, original, alias):
+        # Model the device and inode reported through a single-file bind
+        # mount without creating mounts or changing the host namespace.
+        stamp = reader._stamp
+        first, second = original.stat(), alias.stat()
+        self.assertEqual((first.st_nlink, second.st_nlink), (1, 1))
+        self.assertEqual(original.read_bytes(), alias.read_bytes())
+
+        def observed(info):
+            current = stamp(info)
+            if current[:2] == (second.st_dev, second.st_ino):
+                return (first.st_dev, first.st_ino, *current[2:])
+            return current
+
+        return patch.object(reader, "_stamp", side_effect=observed)
+
+    def test_patch_return_compares_private_configuration_and_data_for_the_exact_pair(self):
+        options = self.captures_fixture()
+        directory = self.origin.parent / "state"
+        directory.mkdir(mode=0o700)
+        plan = dict(schema="syswarden-patch-state/v1", pair_sha256=options["recovery_copy"][1])
+        for stage in ("baseline", "patch", "restored"):
+            role = "baseline" if stage == "restored" else stage
+            plan[role] = {}
+            for kind in ("config", "data"):
+                path = directory / (stage + "." + kind)
+                plan[role][kind] = write(path, (role + kind).encode())
+                path.chmod(0o400)
+        manifest = directory / "state.json"
+        pin = write(manifest, encode(plan))
+        manifest.chmod(0o600)
+        option = ["--patch-state", str(directory), pin]
+        args = self.documented_args(options["retained_builds"][0], options["recovery_copy"],
+                                    options["patch_captures"]) + option
+        private = (str(directory), pin, plan["baseline"]["data"], plan["patch"]["config"])
+        report = self.run_documented(args, private, 0)
+        self.assertEqual(report["patch_state_exports_compared"], 6)
+        for key in ("configuration_recovery_verified", "data_recovery_verified", "rollback_authorized"):
+            self.assertFalse(report[key])
+        self.run_documented(args + option, private, 2)
+        with patch.object(origin, "_candidate") as review:
+            for kind in ("config", "data"):
+                with self.one_link_alias(origin.private.files, directory / ("baseline." + kind),
+                                         directory / ("restored." + kind)):
+                    self.run_documented(args, private, 1)
+            for entry in directory.iterdir():
+                if entry == manifest:
+                    continue
+                original = entry.read_bytes()
+                entry.chmod(0o600)
+                entry.write_bytes(b"partial")
+                self.run_documented(args, private, 1)
+                entry.write_bytes(original)
+            for update in (dict(pair_sha256="b" * 64), dict(restored=plan["patch"])):
+                new_pin = write(manifest, encode(plan | update))
+                self.run_documented([*args[:-1], new_pin], private, 1)
+            review.assert_not_called()
+        write(manifest, encode(plan))
+        path = directory / "restored.data"
+
+        def intervene(assets, roots, release):
+            if release == self.release:
+                shutil.copy2(path, path.with_suffix(".copy")).replace(path)
+
+        with patch.object(origin.delivery, "_check_updater", side_effect=intervene) as checked:
+            self.run_documented(args, private, 1)
+            self.assertEqual(checked.call_count, 2)
+
+    def test_cache_copy_must_preserve_discovery_and_every_retained_object(self):
+        directory = shutil.copytree(self.origin, self.origin.parent / "cache")
+        option = ["--cache-copy", str(directory)]
+        args = self.documented_args() + option
+        private = (str(directory),)
+        report = self.run_documented(args, private, 0)
+        self.assertEqual(report["cache_releases_compared"], 2)
+        self.assertFalse(report["live_cache_verified"] or report["release_acceptance"])
+        self.run_documented(args + option, private, 2)
+        with patch.object(origin, "_candidate") as review:
+            self.run_documented([*args[:-1], str(self.origin)], private, 1)
+            for relative in ("latest/channel.json", self.previous + "/" + self.installed,
+                             self.release + "/" + self.selected):
+                with self.one_link_alias(origin.files, self.origin / relative, directory / relative):
+                    self.run_documented(args, private, 1)
+            current = directory / "latest/channel.json"
+            shutil.copyfile(self.last / "channel.json", current)
+            self.run_documented(args, private, 1)
+            shutil.copyfile(self.latest / "channel.json", current)
+            for version in (self.previous, self.release):
+                package = next((directory / version).glob("*.apk"))
+                package.write_bytes(b"partial")
+                self.run_documented(args, private, 1)
+                package.unlink()
+                self.run_documented(args, private, 1)
+                shutil.copyfile(self.origin / version / package.name, package)
+            review.assert_not_called()
+        path = directory / self.previous / origin.delivery.SIGNATURE
+
+        def intervene(assets, roots, release):
+            if release == self.release:
+                shutil.copy2(path, path.with_suffix(".copy")).replace(path)
+
+        with patch.object(origin.delivery, "_check_updater", side_effect=intervene) as checked:
+            self.run_documented(args, private, 1)
+            self.assertEqual(checked.call_count, 2)
+
     def test_patch_captures_require_original_bytes_after_return(self):
         options = self.captures_fixture()
         before, applied, restored = options["patch_captures"]

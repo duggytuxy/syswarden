@@ -51,9 +51,10 @@ func (b blockFrame) valid(v *View, now time.Time) bool {
 		observed.After(now.UTC()) || observed.Unix() > b.At || b.Until > observed.Add(24*time.Hour).Unix() {
 		return false
 	}
-	// A post-expiry observation may still show an active control. A
-	// measurement before the recorded deadline cannot support that view.
-	if b.History == "expired" && (r.EffectUntil == 0 || r.EffectUntil > f.At || observed.Unix() < r.EffectUntil) {
+	// Even a verified history cannot carry an earlier observation across
+	// the attempt deadline. Reject an overlong attachment on receipt.
+	if observed.Unix() < r.EffectUntil && b.Until > r.EffectUntil ||
+		b.History == "expired" && (r.EffectUntil == 0 || r.EffectUntil > f.At) {
 		return false
 	}
 	if b.State == "absent" {
@@ -102,7 +103,7 @@ func blockInterval(d time.Duration) string {
 	return d.Truncate(time.Second).String()
 }
 
-func (b blockFrame) lines(now time.Time) []string {
+func (b blockFrame) lines(now time.Time, attemptUntil int64) []string {
 	// The attachment has already passed the independent expiry checks.
 	observed, _ := time.Parse(time.RFC3339Nano, b.Observed)
 	end := time.Unix(b.Until, 0).UTC()
@@ -115,10 +116,14 @@ func (b blockFrame) lines(now time.Time) []string {
 		until, _ := time.Parse(time.RFC3339Nano, expiry)
 		expiry += " | Time to expiry: " + blockInterval(until.Sub(now))
 	}
+	control := "Selected control only: " + b.State
+	if attemptUntil > 0 {
+		control += " | Attempt deadline: " + time.Unix(attemptUntil, 0).UTC().Format(time.RFC3339)
+	}
 	return []string{
 		"Block decision | Layer: " + b.Layer + " | Recorded outcome: " + b.History,
 		"Source IP: " + b.Address,
-		"Selected control only: " + b.State,
+		control,
 		fmt.Sprintf("Observed: %s | Age at draw: %s", b.Observed, blockInterval(now.Sub(observed))),
 		"Control expiry: " + expiry,
 		"Review ends: " + end.Format(time.RFC3339) + " | Left at draw: " + blockInterval(end.Sub(now)),

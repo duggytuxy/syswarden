@@ -139,6 +139,27 @@ neither patch support nor dependency compatibility. Verify the approved
 toolchain archives, compare protocol and [resource measurements](PERFORMANCE_BUDGETS.md),
 and exercise actual package rollback separately before adopting a patch.
 
+### Compare both retained compiler downloads
+
+For a trial with **both** build exports, add the following arguments to
+the same invocation. Obtain the two Linux AMD64 SHA-256 values through
+an authenticated review of the official Go downloads, independently of
+the files. Use the exact baseline patch first and trial patch second.
+
+```sh
+--compiler-archives "${COMPILER_DIRECTORY:?}" "${BASELINE_GO_SHA256:?}" "${TRIAL_GO_SHA256:?}"
+```
+
+Use an absolute, private 0700 directory containing only the two original
+`go<VERSION>.linux-amd64.tar.gz` files, each at most 256 MiB. The reader
+derives their names from the reviewed return and trial, hashes both
+without extracting them and checks for replacement through the last
+rebuild inspection. Require two `compiler_archives` entries and nine
+matching binary pairs. Stop on any error or missing result. The URLs
+are derived references. The reader cannot establish where the files
+came from or which archive a build worker actually installed. Verify
+builder provenance and security advisories independently.
+
 ## Compare source with the three executables
 
 Add `--builds` and `--builds-sha256` together to include the

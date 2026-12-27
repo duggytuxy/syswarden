@@ -91,11 +91,16 @@ class Records:
         self._seen[name] = files._stamp(before)
         return raw
 
+    def claim_files(self, seen: set[tuple[int, int]]) -> None:
+        """A single-file bind mount can alias another observation despite a link count of one."""
+        for stamp in self._seen.values():
+            if stamp[:2] in seen:
+                raise ValueError("each observation needs a separate file")
+            seen.add(stamp[:2])
+
     def require_separate_copy(self, originals: Records) -> None:
-        """Reject aliases of any retained original, including single-file bind mounts."""
-        original_files = {stamp[:2] for stamp in originals._seen.values()}
-        if any(stamp[:2] in original_files for stamp in self._seen.values()):
-            raise ValueError("rollback copy shares a retained file")
+        """Reject aliases of any retained original or any other file in the copy."""
+        self.claim_files({stamp[:2] for stamp in originals._seen.values()})
 
     def recheck(self) -> None:
         remaining = self._seen.copy()

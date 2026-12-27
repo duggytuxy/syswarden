@@ -64,6 +64,16 @@ Bind one source, a positive entry range and an exact decimal address
 ceiling in the trusted catalog. Use a separate selection for each family.
 Missing or inconsistent limits stop the attempt before reservation.
 
+A publisher can also exclude protected networks. Bind the independent
+digest from `ProtectedNetworksSHA256` in the catalog as `ProtectedSHA256`.
+Supply the matching ordered list in `Protected` locally. Provide both
+fields together or omit both. A serialized policy retains only the pin
+for this list. Resolve the list again before reuse.
+The coordinator copies and checks the list before reservation. A conflict
+in a new body or a reused cache triggers backoff and preserves the prior
+observation. No protected addresses travel to the transport. Each consumer
+still needs its own local exclusions and authorization.
+
 The reader checks the actual 200 body or the reserved bytes on a 304.
 It rejects noncanonical, overlapping, unsafe or out-of-budget entries even
 with a matching digest. Failure preserves the previous proof and bytes,

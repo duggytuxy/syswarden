@@ -64,6 +64,13 @@ simulate an interrupted restore during each phase and recheck the active
 settings after separate recovery. They cannot exclude changes between
 observations or verify effective firewall behavior on an installed system.
 
+An ordinary CLI load checks for these stages before compatibility
+normalization and again before replacing its in-memory policy. On refusal,
+the process reports a degraded load and keeps its last valid snapshot.
+Read-only inspection remains available for diagnosis. Resolve the stage
+separately and reload the active files. A new process cannot recover an
+earlier process's in-memory snapshot.
+
 Resolve any remaining protected inputs before reviewing activation.
 Keep rollback originals and operator archives outside active configuration.
 

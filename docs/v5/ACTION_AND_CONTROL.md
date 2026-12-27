@@ -215,10 +215,19 @@ response execution and all its acceptance criteria.
 [approved connection](EVENT_ENVELOPE.md). The decision and attempt need
 synchronized clocks and must follow receipt in order. A measurement before
 the recorded attempt leaves enforcement unverified. For an eligible live
-measurement, use the earliest of its maximum age, exclusive validity limit
-and observed effect expiry. At that boundary stop displaying a current
-claim. Only a fresh absence measurement supports an absent state for the
-selected owner.
+measurement, use the earliest of its maximum age, exclusive validity limit,
+observed effect expiry and any upcoming attempt deadline. Stop the current
+claim at that boundary. Only a fresh absence measurement supports an absent
+state for the selected owner.
+
+The trusted resolver supplies `BlockSelection.AttemptUntil` in whole UTC
+seconds from the approved attempt. Zero supplies no deadline. A paired
+terminal read takes the deadline from the authenticated investigation
+and refuses conflicting values before lookup. For an `expired` outcome,
+the deadline is required and must precede or equal the recorded time.
+Once the deadline passes, a new observation can show either presence or
+absence without changing history. Never infer the attempt deadline from
+the reported control expiry.
 
 For a verified presence or absence, the private review retains the
 verifier's collection time separately from the observation time. The

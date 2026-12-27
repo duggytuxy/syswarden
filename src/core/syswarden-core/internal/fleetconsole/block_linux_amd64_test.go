@@ -364,3 +364,62 @@ func TestBlockPageSeparatesReportedExpiryFromReview(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockPageRequiresFreshCheckAtAttemptDeadline(t *testing.T) {
+	for _, test := range []struct{ scenario, state, advice string }{
+		{"upcoming", "Active", "This observation precedes the attempt deadline."},
+		{"active", "Active", "Review ownership and any renewal before cleanup."},
+		{"absent", "Absent", "Other owners may still block this address."},
+		{"old sample", "Unverified", "Request an observation taken at or after that deadline."},
+		{"changed grant", "", ""},
+		{"deadline at delivery", "", ""},
+	} {
+		t.Run(test.scenario, func(t *testing.T) {
+			r, a, at := blockPageFixture(t)
+			deadline := at.Add(-7 * time.Second)
+			switch test.scenario {
+			case "upcoming", "deadline at delivery":
+				deadline = at.Add(3 * time.Second)
+			case "old sample":
+				deadline = at.Add(-6 * time.Second)
+			case "absent":
+				r.Control.State.Value = "absent"
+				r.Control.EffectExpiresAt = v5.Field{State: v5.NotApplicable}
+				pins, err := r.Pins()
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Grant.Selection.Pins = pins
+			}
+			a.Grant.Selection.AttemptUntil = deadline.Unix()
+			calls := 0
+			page, err := RenderBlock(r, func() (BlockAccess, time.Time, error) {
+				calls++
+				if calls == 2 {
+					switch test.scenario {
+					case "deadline at delivery":
+						return a, deadline, nil
+					case "changed grant":
+						a.Grant.Selection.AttemptUntil = 0
+					}
+				}
+				return a, at, nil
+			})
+			if test.state == "" {
+				if err == nil || page != nil || calls != 2 {
+					t.Fatal("released a superseded page")
+				}
+				return
+			}
+			if err != nil || !bytes.Contains(page, []byte("<dd>"+test.state+"</dd>")) ||
+				!bytes.Contains(page, []byte("<dd>verified</dd>")) || !bytes.Contains(page, []byte(test.advice)) {
+				t.Fatal("missing owner-specific guidance", err)
+			}
+			if bytes.Contains(page, []byte("Attempt deadline</strong> <time>"+deadline.Format(time.RFC3339))) != (test.state != "Unverified") ||
+				bytes.Contains(page, []byte("The attempt reaches its deadline.")) != (test.scenario == "upcoming") ||
+				bytes.Contains(page, []byte(r.Control.Scope.OwnerID)) {
+				t.Fatal("incorrect deadline disclosure")
+			}
+		})
+	}
+}

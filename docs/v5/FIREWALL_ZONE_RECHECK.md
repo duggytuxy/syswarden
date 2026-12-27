@@ -38,9 +38,18 @@ against a concurrent writer or detect a replacement with equivalent entries.
 
 ## Recover from a partial change
 
-The CLI updates permanent policy before runtime policy. Immediately before
-each firewalld addition or removal it checks the receipt again and, when
-the plan selects an API zone, compares its current bindings. A bridge
+The CLI updates permanent policy before runtime policy. Before a runtime
+write it queries the exact permanent port or source again. If another
+writer reversed the permanent change or the reply is ambiguous, the CLI
+stops and retains the receipt. Check both scopes before any reload.
+`TestFirewalldRuntimeWriteRequiresStablePermanentPolicy` simulates a
+restore during the runtime query for both addition and removal. For
+additions the CLI repeats the permanent check after the second runtime
+query and before the final receipt check. These separate observations
+cannot exclude a change after the last query.
+
+Before each firewalld addition or removal the CLI checks the receipt
+again and, when the plan selects an API zone, compares its current bindings. A bridge
 joining the zone or a withdrawn ownership entry can stop the runtime
 operation after permanent policy has changed. A subsequent reload might
 bring the partial change into effect.

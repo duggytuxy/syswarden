@@ -264,42 +264,6 @@ func isolateGuardInputs(archive, channel uintptr) bool {
 	return true
 }
 
-// Hold the inventory observation across the guard's package query,
-// authorization and final service, account and policy checks. A package
-// lock cannot prevent a private restore or a replacement of the database.
-type dispatchInventory struct {
-	family            string
-	database, updates fileIdentity
-}
-
-func (p hostProbe) dispatchInventory(family string) (dispatchInventory, bool) {
-	var database string
-	var updates fileIdentity
-	switch family {
-	case "deb":
-		database = debDatabase
-		var ok bool
-		updates, ok = p.trustedIdentity(debUpdates, unix.S_IFDIR)
-		if !ok {
-			return dispatchInventory{}, false
-		}
-	case "rpm":
-		database = rpmDatabase
-	default:
-		return dispatchInventory{}, false
-	}
-	db, ok := p.trustedIdentity(database, unix.S_IFREG)
-	if !ok {
-		return dispatchInventory{}, false
-	}
-	return dispatchInventory{family, db, updates}, true
-}
-
-func (before dispatchInventory) current(p hostProbe) bool {
-	after, ok := p.dispatchInventory(before.family)
-	return ok && after == before
-}
-
 // RunGuard accepts no paths, commands or approval from argv or environment.
 // Recompute the private request under exclusion and require the parent that
 // holds the activation lease to confirm it over this invocation's socket.

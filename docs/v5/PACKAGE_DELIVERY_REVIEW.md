@@ -149,6 +149,51 @@ installation. Retain the original version scope when auditing examples.
 Exercise the eventual public instructions with authenticated final assets
 on each supported platform before cutover.
 
+## Locate external examples before cutover
+
+Use locally retained, trusted Git repositories and independently
+authenticated full commit IDs. Supply one or both surfaces, each once.
+The inventory reads committed objects only. It never follows links,
+downloads assets, executes commands or publishes content.
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_package_guidance.py \
+  --wiki "${WIKI_REPOSITORY:?}" "${WIKI_COMMIT:?}" \
+  --site "${SITE_REPOSITORY:?}" "${SITE_COMMIT:?}" || exit 1
+```
+
+Use absolute paths and keep output private. Require zero exit status,
+schema `syswarden.external-guidance-inventory.v1` and an inventory
+for every requested surface. Check each commit and tree against the
+authorized revisions. Any failure withholds the whole report. Do not
+remove pages or assets to make an incomplete review succeed.
+
+Each `entry` is the one-based position in recursive Git tree order.
+Locate the path privately in the same revision with the following
+command. Match both position and `blob`, since several pages can share
+the same content. Compare `sha256` with the original file bytes.
+
+```bash
+git --no-replace-objects -C "${LOCAL_REPOSITORY:?}" ls-tree --full-tree -r "${REVIEWED_COMMIT:?}" || exit 1
+```
+
+Use `lines` to locate literal release references, moving URLs, package
+names, verification text, command candidates and visuals. Line numbers
+start at one. Multiple matches in one category on the same line produce
+one location. The reader includes pages without a match, navigation
+files and opaque assets. It uses the [source inventory](SOURCE_REVIEW.md)
+limits and stops above one million text lines or 50,000 locations per
+surface. Review every page and visual, including generated URLs, templates,
+screenshots and media that a literal search can miss.
+
+Record each disposition against the pinned revision, file and line.
+Keep historical links within their version scope. Mark any example using
+moving downloads, obsolete trust instructions or unsupported installation
+paths for correction before cutover. Review the rendered pages and run
+the final commands on the supported native matrix. An inventory alone
+leaves external guidance and publication checks outstanding.
+
 ## Remaining acceptance
 
 | Issue | Reviewed here | Outstanding |
@@ -157,4 +202,4 @@ on each supported platform before cutover.
 | #236 | Commit, qualification summary, updater verification and actual files agree | Protected candidate IVV, attestations and signed release acceptance |
 | #252 | Reviewed exported controls and payloads, with per-package executable digests | Independent extraction, effective configuration and installed checks after upgrade, restart and rollback |
 | #266 | Immutable candidate URLs and the complete local inventory | Hosting, retention, verified publication and end-to-end downloads |
-| #267 | Selected README links, historical manual example and planned package table | Complete wiki and website inventory, tested commands and coordinated publication |
+| #267 | Selected README links, historical manual example, planned package table and a tool to locate external examples | Review the actual wiki and site, test commands and coordinate publication |

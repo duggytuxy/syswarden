@@ -186,21 +186,26 @@ A changed query tool or main package database invalidates the result.
 Replacing the systemd query tool also blocks the mandatory manager check
 or gives an unknown optional service observation. Reading a file may
 change its access time without invalidating the result. These samples
-cannot establish uninterrupted custody or detect changes confined to a
-separate database journal. The
+cannot establish uninterrupted custody. The
 [regression tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
 use synthetic inventories for both package families.
 
 For #541, the guard also compares the main package database across the
 entire authorization exchange under the native lock. It samples trusted
 metadata before inspecting installed packages, before asking for approval
-and after the final service, account and policy checks. On Debian it also
-compares the directory for pending package updates. A replacement, edit
-or loss of trust blocks dispatch and leaves the private request pending.
+and after the final service, account and policy checks. Each sample and
+each package query also checks the Debian pending update directory or the
+RPM SQLite write-ahead log and rollback journal. Either journal may be
+absent or empty. A new, removed or altered journal invalidates the
+observation. Preserve journal files for the package manager. Do not copy
+them into the installation records or delete them to retry.
+
+A replacement, edit or loss of trust blocks dispatch and leaves the
+private request pending.
 Reconcile the package database and request together before recovery.
 The [handoff tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
-simulate both managers. A change confined to a separate RPM journal or
-one after the last sample remains outside this check.
+simulate both managers. RPM shared-memory metadata and changes between
+samples or after the last sample remain outside this check.
 
 The guard excludes its sealed archive and private reply channel from
 external inventory commands. Under the package lock after authorization,

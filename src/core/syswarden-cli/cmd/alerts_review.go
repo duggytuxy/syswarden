@@ -180,8 +180,8 @@ const alertReviewHelp = `Local alerts | Keyboard help   ? Toggle help   Ctrl+C E
 j / Down     Next row          k / Up       Previous row
 Home / End   First / last      PgUp / PgDn  Move one page
 Enter        Inspect row       Esc          Back
-b            WAF bans          b / n        Detail rows
-[ ] Same IP  { } Same IP and context  < > WAF bans  a IP history  t Times
+b            WAF bans          b / n        Detail rows    a IP history
+[ ] Same IP  { } Same IP and context  < > WAF bans  t Times  r Ban review
 h            Receipt times and firewall changes
 g            Matching rows and session gaps by source
 o            Source totals and field coverage
@@ -211,6 +211,7 @@ type alertReview struct {
 	beforeHealth                  string
 	showGaps, showStats, showAges bool
 	showAddress, showAddressTimes bool
+	showBanReview                 bool
 	ageRows                       [6]int // Last retained table row at each age on the most recent draw.
 	agePick                       int    // One-based band. Zero keeps the original selection.
 	marker                        *tview.TableCell
@@ -432,7 +433,7 @@ func (v *alertReview) showRow(item terminalAlert) {
 
 func (v *alertReview) follow() {
 	v.paused = false
-	v.showAddress, v.showAddressTimes = false, false
+	v.showAddress, v.showAddressTimes, v.showBanReview = false, false, false
 	for v.count > 0 {
 		v.appendRow(v.pending[v.first])
 		v.pending[v.first] = terminalAlert{}
@@ -458,7 +459,7 @@ func (v *alertReview) focusRow(selected int) {
 
 // Only navigate the frozen, filtered table. Pending arrivals stay separate
 // until the operator explicitly resumes following the stream.
-func (v *alertReview) showDetail(step int) {
+func (v *alertReview) showDetail(step int, address bool) {
 	if v.marker == nil {
 		return
 	}
@@ -475,13 +476,16 @@ func (v *alertReview) showDetail(step int) {
 	v.paused = true
 	v.table.Select(target, 0)
 	v.updateStatus()
+	// Commit the requested view only after finding a valid target. A
+	// step past either end must leave the visible history operable.
+	v.showAddress = address
 	var text string
 	if v.showAddress {
 		text = v.addressHistory(target, item)
 		v.showAddress = text != ""
 	}
 	if !v.showAddress {
-		v.showAddressTimes = false
+		v.showAddressTimes, v.showBanReview = false, false
 		text = fmt.Sprintf("Filtered row %d of %d | b Previous  n Next  Esc Back\n%s", target, n, item.details()+v.addressSummary(target, item))
 	}
 	v.detail.SetText(text).ScrollToBeginning()
@@ -501,8 +505,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	}
 	if event.Key() == tcell.KeyEscape {
 		if page == "detail" && v.showAddress {
-			v.showAddress = false
-			v.showDetail(0)
+			v.showDetail(0, false)
 		} else if page == "help" {
 			v.pages.SwitchToPage(v.beforeHelp)
 		} else if page == "health" {
@@ -538,7 +541,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			if v.agePick > 0 {
 				if row := v.ageRows[v.agePick-1]; row > 0 && row < v.table.GetRowCount() {
 					v.focusRow(row)
-					v.showDetail(0)
+					v.showDetail(0, false)
 				}
 			}
 			return nil
@@ -557,25 +560,29 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	if page == "detail" && event.Key() == tcell.KeyRune {
 		switch event.Rune() {
 		case 'a':
-			v.showAddress = !v.showAddress
-			v.showDetail(0)
+			v.showDetail(0, !v.showAddress)
 			return nil
 		case 't':
 			if v.showAddress {
+				v.showBanReview = false
 				v.showAddressTimes = !v.showAddressTimes
-				v.showDetail(0)
+				v.showDetail(0, true)
+			}
+			return nil
+		case 'r':
+			if v.showAddress {
+				v.showBanReview = !v.showBanReview
+				v.showDetail(0, true)
 			}
 			return nil
 		case '[', ']', '{', '}', '<', '>':
 			v.stepAddress(event.Rune())
 			return nil
 		case 'b':
-			v.showAddress = false
-			v.showDetail(-1)
+			v.showDetail(-1, false)
 			return nil
 		case 'n':
-			v.showAddress = false
-			v.showDetail(1)
+			v.showDetail(1, false)
 			return nil
 		}
 	}
@@ -627,7 +634,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			return nil
 		}
 		if event.Key() == tcell.KeyEnter {
-			v.showDetail(0)
+			v.showDetail(0, false)
 			return nil
 		}
 	}

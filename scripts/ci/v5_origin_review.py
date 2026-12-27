@@ -22,6 +22,7 @@ import time
 if __package__:
     from . import fpm_tools, release_gate, release_ivv_common as ivv
     from . import v5_delivery_review as delivery
+    from . import v5_migration_records as private
     from . import v5_origin_channel as channel
     from . import v5_origin_files as files
 else:
@@ -29,6 +30,7 @@ else:
     import release_gate
     import release_ivv_common as ivv
     import v5_delivery_review as delivery
+    import v5_migration_records as private
     import v5_origin_channel as channel
     import v5_origin_files as files
 
@@ -379,7 +381,7 @@ def _build_summary(rebuilds):
     return rebuilds
 
 
-def _recovery_copy(stack, recovery, previous, options):
+def _recovery_copy(stack, recovery, previous, options, seen):
     """Observe the private recovery plan and transfer through the entire restore."""
     if type(recovery) not in (tuple, list) or len(recovery) != 2 or type(recovery[0]) is not str:
         raise ValueError("invalid recovery selection")
@@ -401,7 +403,7 @@ def _recovery_copy(stack, recovery, previous, options):
     delivery._match(raw, pin)
     plan = ivv.strict_json(raw)
     stack.callback(observed.recheck)
-    return plan, _staged_copy(stack, root / "assets", previous, options)
+    return plan, _staged_copy(stack, root / "assets", previous, options, seen)
 
 
 def _recovery_entry(report, filename):
@@ -463,6 +465,39 @@ def _check_captures(captures, baseline, patch, catalogs, family):
                             profile=profile, go_version=report["rebuilds"]["source"]["go_version"],
                             files_compared=len(measured), bytes_compared=sum(size for size, _ in measured.values())))
     return dict(patch_captures=results, capture_origin_verified=False)
+
+
+def _observe_patch_state(stack, selection, pair_pin, seen):
+    """Compare private configuration and data exports against the exact recovery pair."""
+    if type(selection) not in (tuple, list) or len(selection) != 2 or type(selection[0]) is not str:
+        raise ValueError("invalid patch state selection")
+    root = Path(selection[0])
+    if not root.is_absolute():
+        raise ValueError("absolute patch state path required")
+    directory, _ = stack.enter_context(delivery.v5_package_payload._private_root(root))
+    records = private.Records(directory)
+    raw = records.read("state.json", 4096, delivery._require_pin(selection[1]))
+    plan = delivery.gate.exact_keys(ivv.strict_json(raw),
+                                    {"schema", "pair_sha256", "baseline", "patch"}, "patch state")
+    if plan["schema"] != "syswarden-patch-state/v1" or plan["pair_sha256"] != pair_pin:
+        raise ValueError("state plan differs from the recovery pair")
+    roles = ("config", "data")
+    for phase in ("baseline", "patch"):
+        expected = delivery.gate.exact_keys(plan[phase], set(roles), "patch state exports")
+        for role in roles:
+            delivery._require_pin(expected[role])
+    if {plan[phase]["config"] for phase in ("baseline", "patch")} & {
+            plan[phase]["data"] for phase in ("baseline", "patch")}:
+        raise ValueError("configuration and data require separate exports")
+    # A returned installation must reproduce both original exports. The
+    # reviewer cannot substitute another set of expected digests for it.
+    for stage in ("baseline", "patch", "restored"):
+        expected = plan["baseline" if stage == "restored" else stage]
+        for role in roles:
+            records.read(stage + "." + role, 8 << 20, expected[role])
+    records.claim_files(seen)
+    records.recheck()
+    stack.callback(records.recheck)
 
 
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
@@ -552,7 +587,7 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
     return report | dict(archive_reviews=audits, installed_archive=source)
 
 
-def _staged_copy(stack, staged, current, options):
+def _staged_copy(stack, staged, current, options, seen):
     """Keep the per-machine transfer under observation throughout the archive reviews."""
     family = options["family"]
     installed = options["installation"]
@@ -560,12 +595,24 @@ def _staged_copy(stack, staged, current, options):
     coordinate, = (item for item in delivery.identity.identity_coordinates(current.release)
                    if item.family == family and item.package_name == identity)
     names = {coordinate.filename, *_verification_names(coordinate.filename, family)}
-    return stack.enter_context(files.observe_directory(staged, names))
+    return stack.enter_context(files.observe_directory(staged, names, seen=seen))
+
+
+def _observe_releases(stack, seen, root, releases):
+    tree = delivery.identity._ObservedFiles()
+    tree.directory(root, set(), {"latest"} | {record.release for record in releases})
+    for record in releases:
+        directory = root / record.release
+        measured = stack.enter_context(files.observe_directory(directory, _object_names(record.release), seen=seen))
+        _, digest = _entries(record.release, measured)
+        if digest != record.inventory_sha256:
+            raise ValueError("restored inventory differs from checkpoint")
+    stack.callback(tree.recheck)
 
 
 def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
              installed_sha256, staged=None, builds=None, retained_builds=None, recovery_copy=None,
-             patch_captures=None, **options):
+             patch_captures=None, patch_state=None, cache_copy=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -577,6 +624,11 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("recovery requires the complete patch build history")
     if patch_captures is not None and recovery_copy is None:
         raise ValueError("patch captures require a reviewed recovery copy")
+    if patch_state is not None and patch_captures is None:
+        raise ValueError("patch state requires the three installed captures")
+    if cache_copy is not None and (retained is None or not isinstance(cache_copy, Path)
+                                   or not cache_copy.is_absolute()):
+        raise ValueError("cache comparison requires archive review and an absolute path")
     start = time.time_ns()
     latest = origin / "latest"
     history = []
@@ -590,21 +642,22 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             history.append(channel.decode(raw))
         releases = channel.retained(history, current, start // 1_000_000_000)
         build_reviews = _patch_builds(releases, history, options, builds, retained_builds)
-        tree = delivery.identity._ObservedFiles()
-        tree.directory(origin, set(), {"latest"} | {record.release for record in releases})
         _retained_sources(options["repository"], releases)
         if staged is not None:
-            transfer = _staged_copy(stack, staged, current, options)
+            transfer = _staged_copy(stack, staged, current, options, seen)
         recovery = None
         if recovery_copy is not None:
-            recovery = _recovery_copy(stack, recovery_copy, releases[-2], options)
+            recovery = _recovery_copy(stack, recovery_copy, releases[-2], options, seen)
         captures = None if patch_captures is None else _observe_captures(stack, patch_captures, seen)
-        for record in releases:
-            directory = origin / record.release
-            measured = stack.enter_context(files.observe_directory(directory, _object_names(record.release)))
-            _, digest = _entries(record.release, measured)
-            if digest != record.inventory_sha256:
-                raise ValueError("restored inventory differs from checkpoint")
+        if patch_state is not None:
+            _observe_patch_state(stack, patch_state, recovery_copy[1], seen)
+        _observe_releases(stack, seen, origin, releases)
+        if cache_copy is not None:
+            stack.enter_context(delivery.v5_package_payload._private_root(cache_copy))
+            # A second snapshot must expose exactly the same discovery bytes
+            # and all retained versions, including unselected formats.
+            stack.enter_context(files.pinned_discovery(cache_copy / "latest", channel_sha256, seen=seen))
+            _observe_releases(stack, seen, cache_copy, releases)
         # A match to the historical bytes cannot replace the current review.
         if retained is None:
             report = _candidate(current, options)
@@ -617,7 +670,10 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                         for item in report["objects"] if item["url"] in selected}
             if len(expected) != len(selected) or expected != transfer:
                 raise ValueError("staged copy differs from target")
-        tree.recheck()
+        if cache_copy is not None:
+            report.update(cache_releases_compared=len(releases), live_cache_verified=False)
+        if patch_state is not None:
+            report.update(patch_state_exports_compared=6)
     if retained is None:
         report.update(schema="syswarden-origin-restore-preview/v1", historical_signatures_rechecked=False)
     elif staged is not None:
@@ -709,11 +765,14 @@ def main() -> int:
             mode.add_argument("--earlier", action="append", nargs=2, metavar=("DIRECTORY", "SHA256"), default=[])
         if name == "audit-restore":
             add("--installed-sha256")
+            add("--cache-copy", type=Path, help="compare a separate cache export of discovery and all retained objects")
             add("--staged", type=Path, help="check the selected package and verification files in a private copy")
             add("--recovery-copy", nargs=2, metavar=("DIRECTORY", "PAIR_SHA256"),
                 help="compare a pinned recovery plan and the prior package with the full patch build history")
             add("--patch-captures", nargs=3, type=Path, metavar=("BASELINE", "PATCH", "RESTORED"),
                 help="compare three private copies of the installed executables and catalog with the recovery pair")
+            add("--patch-state", nargs=2, metavar=("DIRECTORY", "STATE_SHA256"),
+                help="also compare configuration and data during the patch and return")
             add_build_options(mode, _Once)
             mode.add_argument("--retained", action="append", nargs=3,
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])

@@ -267,27 +267,76 @@ func (out *queryOutput) Write(data []byte) (int, error) {
 	return out.data.Write(data)
 }
 
+// Compare the same package inventory across each query and across the
+// guard's authorization exchange. A native lock cannot exclude a restore.
+type dispatchInventory struct {
+	family            string
+	database, updates fileIdentity
+	wal, journal      fileIdentity
+}
+
+// The SQLite write-ahead log and rollback journal may be absent or empty.
+// Observe metadata only. An unreadable path cannot establish absence.
+func (p hostProbe) rpmJournal(path string) (fileIdentity, bool) {
+	var st unix.Stat_t
+	if err := p.lstat(path, &st); err != nil {
+		return fileIdentity{}, errors.Is(err, unix.ENOENT)
+	}
+	if st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 ||
+		st.Mode&(unix.S_ISUID|unix.S_ISGID|0422) != 0400 || st.Size < 0 {
+		return fileIdentity{}, false
+	}
+	return identityOf(st), true
+}
+
+func (p hostProbe) dispatchInventory(family string) (dispatchInventory, bool) {
+	result := dispatchInventory{family: family}
+	var ok bool
+	switch family {
+	case "deb":
+		if result.database, ok = p.trustedIdentity(debDatabase, unix.S_IFREG); !ok {
+			return dispatchInventory{}, false
+		}
+		result.updates, ok = p.trustedIdentity(debUpdates, unix.S_IFDIR)
+	case "rpm":
+		// The journal names share the previously checked database directory.
+		if result.database, ok = p.trustedIdentity(rpmDatabase, unix.S_IFREG); !ok {
+			return dispatchInventory{}, false
+		}
+		if result.wal, ok = p.rpmJournal(rpmDatabase + "-wal"); !ok {
+			return dispatchInventory{}, false
+		}
+		result.journal, ok = p.rpmJournal(rpmDatabase + "-journal")
+	}
+	if !ok {
+		return dispatchInventory{}, false
+	}
+	return result, true
+}
+
+func (before dispatchInventory) current(p hostProbe) bool {
+	after, ok := p.dispatchInventory(before.family)
+	return ok && after == before
+}
+
 // Require a successful inventory with the native manager itself registered.
 // No error code or localized diagnostic can establish absence.
 func (p hostProbe) agentVersion(ctx context.Context, family string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
-	var database string
 	switch family {
 	case "deb":
-		database = debDatabase
 		cmd = exec.CommandContext(ctx, "/usr/bin/dpkg-query", "--no-pager", "--show",
 			"--showformat=${Package}\t${Architecture}\t${Status}\t${Version}\n")
 	case "rpm":
-		database = rpmDatabase
 		cmd = exec.CommandContext(ctx, "/usr/bin/rpm", "--noplugins", "--dbpath", "/usr/lib/sysimage/rpm",
 			"--query", "--all", "--queryformat", "%{NAME}\t%{ARCH}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\n")
 	default:
 		return "", errors.New("unsupported package family")
 	}
 	tool, toolOK := p.trustedIdentity(cmd.Path, unix.S_IFREG)
-	db, dbOK := p.trustedIdentity(database, unix.S_IFREG)
+	inventory, dbOK := p.dispatchInventory(family)
 	if !toolOK || !dbOK {
 		return "", errors.New("untrusted native package tool or database")
 	}
@@ -301,7 +350,7 @@ func (p hostProbe) agentVersion(ctx context.Context, family string) (string, err
 		return "", ctx.Err()
 	}
 	if err != nil || stdout.overflow || stderr.overflow ||
-		!p.unchangedFile(cmd.Path, tool) || !p.unchangedFile(database, db) {
+		!p.unchangedFile(cmd.Path, tool) || !inventory.current(p) {
 		return "", errors.New("native package inventory failed or emitted unexpected output")
 	}
 	return inventoryVersion(family, stdout.data.String())

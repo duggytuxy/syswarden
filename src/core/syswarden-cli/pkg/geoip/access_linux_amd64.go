@@ -38,7 +38,20 @@ func CheckMaxMindProtectedAccess(review MaxMindReview, limit MaxMindRetentionLim
 // The caller has revalidated the complete projection, its lifetime and the
 // size of the required set. Do not decode a second generation for access.
 func checkMaxMindProtectedNetworks(fresh MaxMindCountryPreview, required []netip.Prefix, remaining int64) (MaxMindAccessCheck, error) {
-	var empty MaxMindAccessCheck
+	digest, err := protectedCountryDigest(fresh.Allow, fresh.Block, required)
+	if err != nil {
+		return MaxMindAccessCheck{}, err
+	}
+	return MaxMindAccessCheck{
+		PolicySHA256: fresh.PolicySHA256, RequiredSHA256: digest,
+		RemainingSeconds: remaining,
+	}, nil
+}
+
+// Both providers use canonical, disjoint networks. Compare the same
+// bounded public access list in each direction without changing it.
+func protectedCountryDigest(allow, block MaxMindCountrySet, required []netip.Prefix) ([sha256.Size]byte, error) {
+	var empty [sha256.Size]byte
 	prefixes := slices.Clone(required)
 	sortPrefixes(prefixes)
 	var ipv4, ipv6 []string
@@ -57,21 +70,18 @@ func checkMaxMindProtectedNetworks(fresh MaxMindCountryPreview, required []netip
 		}
 	}
 	for _, family := range []struct{ required, allow, block []string }{
-		{ipv4, fresh.Allow.IPv4, fresh.Block.IPv4},
-		{ipv6, fresh.Allow.IPv6, fresh.Block.IPv6},
+		{ipv4, allow.IPv4, block.IPv4},
+		{ipv6, allow.IPv6, block.IPv6},
 	} {
 		if len(family.required) == 0 {
 			continue
 		}
 		if _, intersects := compareAddressCoverage(family.required, family.block); intersects {
-			return empty, errors.New("MaxMind country block intersects protected access")
+			return empty, errors.New("country block intersects protected access")
 		}
-		if len(fresh.Allow.Countries) != 0 && addressChanges(family.required, family.allow).Removed != "0" {
-			return empty, errors.New("MaxMind country allow does not cover protected access")
+		if len(allow.Countries) != 0 && addressChanges(family.required, family.allow).Removed != "0" {
+			return empty, errors.New("country allow does not cover protected access")
 		}
 	}
-	return MaxMindAccessCheck{
-		PolicySHA256: fresh.PolicySHA256, RequiredSHA256: [sha256.Size]byte(hash.Sum(nil)),
-		RemainingSeconds: remaining,
-	}, nil
+	return [sha256.Size]byte(hash.Sum(nil)), nil
 }
