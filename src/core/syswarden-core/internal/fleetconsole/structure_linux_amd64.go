@@ -71,6 +71,7 @@ type structurePanel struct {
 	Differences, Gaps          int
 	NodeChecks, EvidenceTiming bool
 	Affected                   []affectedNode
+	ByLayer                    [4]alertview.LayerReview
 }
 
 // RenderStructure builds an offline point-in-time summary. Check the same
@@ -191,6 +192,7 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 		}}
 	if g.ReadNodeChecks {
 		panel.NodeChecks, panel.Gaps, panel.EvidenceTiming = true, inspection.Refresh, g.ReadEvidenceTiming
+		panel.ByLayer = inspection.ByLayer
 		for _, row := range inspection.Affected {
 			i := row.Position - 1
 			node := affectedNode{StructureCheck: row, Source: a.sources[i]}

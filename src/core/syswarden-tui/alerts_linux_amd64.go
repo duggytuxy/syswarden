@@ -42,15 +42,29 @@ var dashboardAlertSources = [...]struct{ key, description string }{
 	{"WAF", "WAF reports and decoding errors"},
 }
 
+// These are display choices only. The CLI independently resolves the
+// exact message against its closed parser codes before starting readers.
+var dashboardWAFKinds = [...]struct{ code, label string }{
+	{"", "All WAF reports"},
+	{"DETECTED", "WAF detection"},
+	{"BANNED", "WAF ban report"},
+	{"SIMULATED-BAN", "WAF simulation"},
+	{"SHADOW-ALERT", "WAF shadow alert"},
+	{"ALLOWED", "WAF allowance"},
+	{"COMPLIANCE-OK", "Compliance OK"},
+	{"COMPLIANCE-DRIFT", "Compliance drift"},
+	{"JSON ERROR", "WAF JSON error"},
+}
+
 type dashboardAlerts struct {
 	open, confirmed bool
-	source          int
+	source, kind    int
 }
 
 func (d dashboardAlerts) panel() *tview.TextView {
 	var text strings.Builder
 	text.WriteString("\n  SYSwarden | Local alerts | READ ONLY\n\n")
-	text.WriteString("  Start a live feed on this host\n")
+	text.WriteString("  Start a live feed on this host. No replay.\n")
 	text.WriteString("  Choose the first filter. Both sources keep collecting.\n\n")
 	for i, source := range dashboardAlertSources {
 		mark := " "
@@ -59,11 +73,18 @@ func (d dashboardAlerts) panel() *tview.TextView {
 		}
 		fmt.Fprintf(&text, "  %s %-9s %s\n", mark, source.key, source.description)
 	}
+	if d.source >= 0 && d.source < len(dashboardAlertSources) && dashboardAlertSources[d.source].key == "WAF" &&
+		d.kind >= 0 && d.kind < len(dashboardWAFKinds) {
+		kind := dashboardWAFKinds[d.kind]
+		fmt.Fprintf(&text, "\n  Left/Right Report kind    %d of %d\n", d.kind+1, len(dashboardWAFKinds))
+		fmt.Fprintf(&text, "  > %-22s %s\n", kind.label, kind.code)
+	} else {
+		text.WriteString("\n  Select WAF to choose a report kind with Left/Right.\n\n")
+	}
 	text.WriteString("\n  No snapshot rows or peer data enter the feed.\n")
-	text.WriteString("  Collection starts when the viewer opens. No replay.\n")
 	text.WriteString("  Silence cannot verify health or blocking.\n\n")
 	text.WriteString("  In the feed\n")
-	text.WriteString("  Enter Inspect   p Pause   f Source   r Report kind\n")
+	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
 	text.WriteString("  h Health   g Gaps   v Firewall   ? Help\n")
 	text.WriteString("  Esc from the feed starts a fresh local dashboard.\n\n")
 	text.WriteString("  Up/Down or f Choose   Enter Start   Esc Cancel   q Exit")
@@ -89,6 +110,10 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	switch event.Key() {
 	case tcell.KeyEnter:
 		d.confirmed = true
+	case tcell.KeyLeft:
+		d.kind = max(0, d.kind-1)
+	case tcell.KeyRight:
+		d.kind = min(len(dashboardWAFKinds)-1, d.kind+1)
 	case tcell.KeyUp:
 		d.source = max(0, d.source-1)
 	case tcell.KeyDown:
@@ -97,6 +122,9 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		if event.Rune() == 'f' {
 			d.source = (d.source + 1) % len(dashboardAlertSources)
 		}
+	}
+	if dashboardAlertSources[d.source].key != "WAF" {
+		d.kind = 0
 	}
 	return true
 }
@@ -108,7 +136,14 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 	if !d.open || pipe == nil || !local || d.source < 0 || d.source >= len(dashboardAlertSources) {
 		return false
 	}
-	msg := "syswarden.alerts.v1 " + dashboardAlertSources[d.source].key + "\n"
+	choice := dashboardAlertSources[d.source].key
+	if d.kind != 0 {
+		if choice != "WAF" || d.kind < 0 || d.kind >= len(dashboardWAFKinds) {
+			return false
+		}
+		choice += "+" + dashboardWAFKinds[d.kind].code
+	}
+	msg := "syswarden.alerts.v1 " + choice + "\n"
 	n, err := pipe.WriteString(msg)
 	return err == nil && n == len(msg)
 }

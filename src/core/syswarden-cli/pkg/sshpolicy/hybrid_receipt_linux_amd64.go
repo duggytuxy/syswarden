@@ -245,7 +245,7 @@ func permitsHybridForward(values sshEffective, target string) bool {
 // Accept a bounded, canonical subset only. Compare the exact wire key
 // and declared type. Never ignore a second entry, a forced command,
 // an unresolved condition or an unsupported forwarding restriction.
-func (a *HybridAuthorizedKey) permits(pin sshAccessPin, session, jumpTarget string) bool {
+func (a *HybridAuthorizedKey) permits(pin sshAccessPin, session, jumpTarget string, expiresAt int64) bool {
 	if a == nil || a.User != pin.User || a.SessionSHA256 != session || len(a.Entry) == 0 || len(a.Entry) > 32<<10 {
 		return false
 	}
@@ -266,10 +266,21 @@ func (a *HybridAuthorizedKey) permits(pin sshAccessPin, session, jumpTarget stri
 	}
 	seen := make(map[string]bool)
 	for _, option := range options {
-		if seen[option] {
+		name, _, _ := strings.Cut(option, "=")
+		if seen[name] {
 			return false
 		}
-		seen[option] = true
+		seen[name] = true
+		if name == "expiry-time" {
+			// A check early in the challenge must not accept a key that
+			// expires before the final guard. Never infer server local time.
+			const layout = `expiry-time="20060102150405Z"`
+			expiry, err := time.Parse(layout, option)
+			if err != nil || expiry.Format(layout) != option || expiry.Unix() < expiresAt {
+				return false
+			}
+			continue
+		}
 		switch option {
 		case "no-pty", "no-agent-forwarding", "no-X11-forwarding", "no-user-rc":
 		case "restrict", "no-port-forwarding":
@@ -302,7 +313,7 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 		endpoint, err := netip.ParseAddrPort(pin.Address)
 		if err != nil || h.ContextID != id || h.Jump != (jumpTarget != "") || auth.SessionSHA256 != session ||
 			(h.Groups != nil && h.Groups.SessionSHA256 != session) ||
-			(checkKeys && !h.AuthorizedKey.permits(pin, session, jumpTarget)) ||
+			(checkKeys && !h.AuthorizedKey.permits(pin, session, jumpTarget, v.challenge.ExpiresAt)) ||
 			!matchesHybridKey(pin.HostKey, h.HostKeySHA256, auth.HostKey) || !matchesHybridClientKey(pin.ClientKey, auth) {
 			return false
 		}

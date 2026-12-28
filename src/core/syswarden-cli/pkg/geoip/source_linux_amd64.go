@@ -3,7 +3,6 @@ package geoip
 import (
 	"crypto/sha256"
 	"errors"
-	"io"
 	"net/netip"
 	"os"
 
@@ -316,10 +315,7 @@ func checkLocalMaxMindFile(dir *os.File, fresh MaxMindCountryPreview, start, lif
 	if !sameMaxMindSource(file, before.file) {
 		return empty, errMaxMindSource
 	}
-	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(file, before.file.Size+1))
-	if err != nil || n != before.file.Size || [sha256.Size]byte(hash.Sum(nil)) != fresh.DatabaseSHA256 ||
-		!matchesCountryMetadata(file, n, fresh) {
+	if !matchesCountryDatabase(file, before.file.Size, fresh) {
 		return empty, errMaxMindSource
 	}
 	end := clock()
@@ -327,5 +323,5 @@ func checkLocalMaxMindFile(dir *os.File, fresh MaxMindCountryPreview, start, lif
 	if end < ready || remaining(end) <= 0 || err != nil || !ok || after != before || !sameMaxMindSource(file, before.file) {
 		return empty, errMaxMindSource
 	}
-	return MaxMindLocalSource{fresh.DatabaseSHA256, fresh.PolicySHA256, n, remaining(end)}, nil
+	return MaxMindLocalSource{fresh.DatabaseSHA256, fresh.PolicySHA256, before.file.Size, remaining(end)}, nil
 }

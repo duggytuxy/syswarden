@@ -83,5 +83,10 @@ func (plan *linuxWrapperReconciliationPlan) verifyFinalFirewalldPermissions(fina
 			}
 		}
 	}
+	// A reload can leave both permissions intact while changing who can
+	// reach the port. Compare with the verified post-mutation bindings.
+	if err := plan.verifyPortZone(); err != nil {
+		return err
+	}
 	return plan.verifyReceipt()
 }

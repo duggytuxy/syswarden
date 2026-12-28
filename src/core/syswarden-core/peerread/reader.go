@@ -47,6 +47,9 @@ type Reader struct {
 type reviewBatch struct {
 	rows  []Row
 	peers []Peer
+	// A later trusted clock reading can shorten, but never restart,
+	// the elapsed-time budget shared by every review of this batch.
+	expires time.Time
 }
 
 // New requires fast local trust and clock lookups. Current must independently
@@ -144,8 +147,10 @@ func (r *Reader) RefreshWithCheckpoints(ctx context.Context, between []v5.NodeRe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Include time spent resolving and validating the trusted sample.
+	sampled := time.Now()
 	latest, _, now, err := r.authorize()
-	stamp := &assessmentStamp{at: now, sampled: time.Now()}
+	stamp := &assessmentStamp{at: now, sampled: sampled}
 	if err != nil || r.bind(latest, nil) != nil || a.Trust != latest.Trust {
 		r.cache = nil
 		return nil, ErrAuthority
@@ -181,7 +186,8 @@ func (r *Reader) RefreshWithCheckpoints(ctx context.Context, between []v5.NodeRe
 	for i := range rows {
 		rows[i].assessment = stamp
 	}
-	r.review = reviewBatch{rows: slices.Clone(rows), peers: latest.Peers}
+	budget := min(MaxAge, latest.Trust.ValidUntil.Sub(now))
+	r.review = reviewBatch{rows: slices.Clone(rows), peers: latest.Peers, expires: stamp.sampled.Add(budget)}
 	return rows, nil
 }
 
@@ -222,6 +228,7 @@ func (r *Reader) reviewWindow(matches func([]Row) bool, permits func(Trust, peer
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
 	previous := r.trust
+	sampled := time.Now()
 	a, keys, now, err := r.authorize()
 	if err != nil || r.bind(a, nil) != nil || a.Trust != previous {
 		r.review = reviewBatch{}
@@ -236,7 +243,18 @@ func (r *Reader) reviewWindow(matches func([]Row) bool, permits func(Trust, peer
 		r.review = reviewBatch{}
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
-	if !permits(a.Trust, keys) {
+	// A resolver may reuse the caller's row storage during a lookup.
+	// Recheck after the callback, then account for time spent on replay
+	// persistence, idle time and authorization even if UTC has stalled.
+	allowed := matches(r.review.rows) && permits(a.Trust, keys)
+	if cutoff := sampled.Add(until.Sub(now)); cutoff.Before(r.review.expires) {
+		r.review.expires = cutoff
+	}
+	if !time.Now().Before(r.review.expires) {
+		r.review = reviewBatch{}
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	if !allowed {
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
 	return now, until, nil

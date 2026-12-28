@@ -1,6 +1,7 @@
 package geoip
 
 import (
+	"crypto/sha256"
 	"net/netip"
 	"os"
 	"strings"
@@ -530,14 +531,16 @@ func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := edition + ".mmdb"
-			if err := root.WriteFile(name, []byte(syntheticCountryFile(edition, 1_800_000_000)), 0600); err != nil {
-				t.Fatal(err)
-			}
 			g, policy := syntheticMaxMind(t, edition)
 			g.Networks = []MaxMindCountryNetwork{
 				{Network: required[0], Country: "FR"}, {Network: required[1], Country: "FR"},
 				{Network: parse(block.IPv4[0]), Country: "FR"},
 				{Network: parse(block.IPv4[1]), Country: "DE"}, {Network: parse(block.IPv6[0]), Country: "DE"},
+			}
+			raw := []byte(syntheticMMDB(edition, g.BuildEpoch, g.Networks, 24))
+			g.DatabaseSHA256 = sha256.Sum256(raw)
+			if err := root.WriteFile(name, raw, 0600); err != nil {
+				t.Fatal(err)
 			}
 			review := syntheticMaxMindReview(t, g, policy)
 			start := review.ReviewedAt

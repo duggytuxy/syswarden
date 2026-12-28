@@ -10,23 +10,32 @@ import (
 	"testing"
 )
 
+func syntheticCountryRows(epoch int64) []MaxMindCountryNetwork {
+	prefix := netip.MustParsePrefix
+	rows := []MaxMindCountryNetwork{
+		{Network: prefix("2400:2::/32"), Country: "FR", RegisteredCountry: "DE"},
+		{Network: prefix("1.2.0.0/16"), Country: "DE", RepresentedCountry: "FR"},
+		{Network: prefix("1.4.0.0/16"), RegisteredCountry: "FR", RepresentedCountry: "DE"},
+		{Network: prefix("2400:1::/32"), Country: "DE", RepresentedCountry: "FR"},
+		{Network: prefix("1.3.0.0/16"), Country: "FR", RegisteredCountry: "DE"},
+		{Network: prefix("2400:3::/32"), RegisteredCountry: "DE", RepresentedCountry: "FR"},
+		{Network: prefix("1.1.0.0/16"), Country: "FR"},
+		{Network: prefix("1.5.0.0/16"), Country: "IT"},
+	}
+	if epoch == 1_800_000_060 {
+		rows[4].Country = "DE"
+		rows[3].Network = netip.MustParsePrefix("2400:4::/32")
+	}
+	return rows
+}
+
 func syntheticMaxMind(t testing.TB, edition string) (MaxMindCountryGeneration, MaxMindCountryPolicy) {
 	t.Helper()
-	prefix := netip.MustParsePrefix
 	g := MaxMindCountryGeneration{
 		DatabaseType:   edition,
 		BuildEpoch:     1_800_000_000,
 		DatabaseSHA256: sha256.Sum256([]byte(syntheticCountryFile(edition, 1_800_000_000))),
-		Networks: []MaxMindCountryNetwork{
-			{Network: prefix("2400:2::/32"), Country: "FR", RegisteredCountry: "DE"},
-			{Network: prefix("1.2.0.0/16"), Country: "DE", RepresentedCountry: "FR"},
-			{Network: prefix("1.4.0.0/16"), RegisteredCountry: "FR", RepresentedCountry: "DE"},
-			{Network: prefix("2400:1::/32"), Country: "DE", RepresentedCountry: "FR"},
-			{Network: prefix("1.3.0.0/16"), Country: "FR", RegisteredCountry: "DE"},
-			{Network: prefix("2400:3::/32"), RegisteredCountry: "DE", RepresentedCountry: "FR"},
-			{Network: prefix("1.1.0.0/16"), Country: "FR"},
-			{Network: prefix("1.5.0.0/16"), Country: "IT"},
-		},
+		Networks:       syntheticCountryRows(1_800_000_000),
 	}
 	pin, err := g.Digest()
 	if err != nil {
@@ -349,9 +358,7 @@ func syntheticMaxMindRefresh(t *testing.T, edition string) (MaxMindReview, MaxMi
 	previous := syntheticMaxMindReview(t, g, p)
 	g.BuildEpoch += 60
 	g.DatabaseSHA256 = sha256.Sum256([]byte(syntheticCountryFile(edition, g.BuildEpoch)))
-	g.Networks = slices.Clone(g.Networks)
-	g.Networks[4].Country = "DE"
-	g.Networks[3].Network = netip.MustParsePrefix("2400:4::/32")
+	g.Networks = syntheticCountryRows(g.BuildEpoch)
 	p.AllowCountries = "fr"
 	return previous, syntheticMaxMindReview(t, g, p)
 }

@@ -45,7 +45,12 @@ func healthTime(at, now time.Time) string {
 // Evaluate the source and topology clocks on the same draw. This page
 // neither starts another probe nor infers a heartbeat from a quiet stream.
 func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
-	if page, _ := v.pages.GetFrontPage(); page != "health" {
+	page, _ := v.pages.GetFrontPage()
+	if page == "kinds" {
+		v.renderKindChoices()
+		return
+	}
+	if page != "health" {
 		return
 	}
 	if v.showReports {

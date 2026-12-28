@@ -168,6 +168,47 @@ _MAX_LINES = 1_000_000
 _MAX_DISPOSITION_BYTES = 16 << 20
 
 
+def _package_urls_need_review(text):
+    """Screen literal proposed-origin URLs without interpreting the shell or fetching anything."""
+    references = text.lower().count("/prod/linux/releases")
+    if not references:
+        return False
+    if __package__:
+        from . import v5_origin_review as origin
+    else:
+        import v5_origin_review as origin
+
+    discovery = False
+    version = None
+    for match in URL.finditer(text):
+        target = match.group()
+        if "/prod/linux/releases" not in target.lower():
+            if DOWNLOAD.search(target):
+                return True
+            continue
+        references -= 1
+        if target == origin.BASE + "latest/channel.json":
+            if discovery or version is not None:
+                return True
+            discovery = True
+            continue
+        if not target.startswith(origin.BASE):
+            return True
+        release, separator, name = target[len(origin.BASE):].partition("/")
+        if not separator or version is not None and release != version:
+            return True
+        if version is None:
+            try:
+                objects = origin._object_names(release)
+            except origin.delivery.identity.IdentityEvidenceError:
+                return True
+            version = release
+        if name and name not in objects:
+            return True
+    # A relative or unrecognized URL requires a separate manual review.
+    return references != 0
+
+
 def _shell_blocks(raw, surface, entry, blocks):
     """Keep exact bytes between simple Markdown fences, including the final line feed."""
     fence = None
@@ -194,7 +235,8 @@ def _shell_blocks(raw, surface, entry, blocks):
                         raise ValueError("empty or excessive command example")
                     prompt = bool(re.search(rb"(?m)^[ \t]*[$#][ \t]+", data))
                     blocks.append(dict(surface=surface, entry=entry, line=opening,
-                                       sha256=hashlib.sha256(data).hexdigest(), possible_prompt=prompt))
+                                       sha256=hashlib.sha256(data).hexdigest(), possible_prompt=prompt,
+                                       package_urls_need_review=_package_urls_need_review(data.decode("utf-8"))))
                 opening, fence = 0, None
         offset = next_line
     if fence is not None:
@@ -287,8 +329,9 @@ def _compare_copies(records, pin, commands, inventory_pin, decisions_pin):
     for expected, row in zip(commands, copies, strict=True):
         if (type(row) is not dict or set(row) != {"surface", "entry", "line", "text"}
                 or type(row["entry"]) is not int or type(row["line"]) is not int
-                or type(row["text"]) is not str or expected["possible_prompt"]):
-            raise ValueError("invalid copy or possible shell prompt")
+                or type(row["text"]) is not str or expected["possible_prompt"]
+                or expected["package_urls_need_review"]):
+            raise ValueError("invalid copy, possible shell prompt or ambiguous package URLs")
         if (any(row[key] != expected[key] for key in ("surface", "entry", "line"))
                 or hashlib.sha256(row["text"].encode("utf-8")).hexdigest() != expected["sha256"]):
             raise ValueError("rendered command differs from its source")

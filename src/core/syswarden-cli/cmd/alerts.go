@@ -133,10 +133,9 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 		AddItem(review.pages, 0, 1, true)
 
 	title := "SYSwarden | Local alerts | READ ONLY | No replay"
-	keys := "Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit"
+	keys := "Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit r Kind / Choose"
 	if review.dashboard {
 		title += " | Esc Dashboard"
-		keys += " r Kind"
 	}
 	frame := tview.NewFrame(content).
 		SetBorders(0, 0, 0, 0, 0, 0).
@@ -157,6 +156,23 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 	return err
 }
 
+// A dashboard choice carries no address, service label or receipt number.
+// Match complete literals using the same closed kinds as the live viewer.
+func dashboardFilter(choice string) (source string, kind int, ok bool) {
+	switch choice {
+	case "ALL":
+		return "", 0, true
+	case "WAF", "KERNEL":
+		return choice, 0, true
+	}
+	for i, k := range reportKinds {
+		if k.source == "WAF" && choice == "WAF+"+k.code {
+			return "WAF", i + 1, true
+		}
+	}
+	return "", 0, false
+}
+
 // Both entry points use the same event loop, probes and source callbacks.
 // An empty source denotes standalone operation with no dashboard return.
 func runAlertsViewer(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource, probe topologyProbe, source string) (bool, error) {
@@ -169,12 +185,12 @@ func runAlertsViewer(parent context.Context, app *tview.Application, kernelSourc
 	back := false
 	review := newAlertReview()
 	review.dashboard = source != ""
-	switch source {
-	case "", "ALL":
-	case "KERNEL", "WAF":
-		review.setFilter(source, "", "")
-	default:
-		return false, errors.New("unsupported local alert selection")
+	if review.dashboard {
+		filter, kind, ok := dashboardFilter(source)
+		if !ok {
+			return false, errors.New("unsupported local alert selection")
+		}
+		review.setFilterKind(filter, "", "", kind)
 	}
 	panel := newTopologyPanel()
 	app.SetBeforeDrawFunc(func(tcell.Screen) bool {

@@ -200,6 +200,15 @@ before a fresh review. Do not retry a pending request. The regression
 `TestWazuhReleaseIdentityAcrossInventory` uses temporary files and
 simulated DEB and RPM inventories.
 
+Each invocation compares the first OS release identities with later
+inspections, including the handoff under the package lock and the final
+service check. Even a replacement with the same platform name can stop
+confirmation. These file identities stay in memory and do not bind
+separate invocations. If a change occurs after dispatch, preserve the
+request and any result and verify the installed package independently.
+`TestWazuhReleaseContinuityAcrossInstallation` simulates these changes
+for first installation and observation of an existing agent.
+
 The guard also compares the main package database across the
 entire authorization exchange under the native lock. It samples trusted
 metadata before inspecting installed packages, before asking for approval

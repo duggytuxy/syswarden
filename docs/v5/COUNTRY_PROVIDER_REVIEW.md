@@ -42,9 +42,9 @@ state. Its result has a separate type from the embedded firewall selection.
 The reader sorts a private copy and rejects duplicate or overlapping networks
 across the whole generation. The [existing public-prefix checks](../../src/core/syswarden-cli/pkg/geoip/geoip.go)
 reject host bits, default routes, IPv4-mapped aliases and any overlap with
-special-use space. This preview also confines IPv6 to `2000::/3`. A future
-decoder must handle MMDB aliases and special-use exclusions before producing
-these disjoint records. It must enforce resource limits before allocation.
+special-use space. This preview also confines IPv6 to `2000::/3`. The
+local review below rejects unsupported aliases and requires an exact
+match to the reviewed disjoint records.
 
 The generation SHA-256 covers the edition, build epoch, supplied database
 SHA-256 and every sorted network with all three country fields. A caller
@@ -92,17 +92,34 @@ pointers, unsupported layouts and malformed metadata stop the comparison.
 Keep the active policy and obtain a supported, independently verified
 input. Do not edit the database to pass this check.
 
-`TestMaxMindCountryChecksPinnedFileMetadata` uses synthetic metadata
-with matching file digests, including for the invalid examples. The
-check does not walk the tree or validate the dummy country records.
+For #453, the [tree reader](../../src/core/syswarden-cli/pkg/geoip/tree_linux_amd64.go)
+also walks the exact bytes covered by the file digest. It compares all
+prefixes in address order with the generation digest, including networks
+outside the selected countries and those without a location. IPv4 uses
+the subtree below 96 zero bits. Neither a changed registered country nor
+a changed represented country can escape comparison, even though neither
+determines the allow or block decision.
+
+The supported test format uses direct maps up to 128 bytes containing
+only `country`, `registered_country` or `represented_country`, each with
+one `iso_code`. Fields may be absent. Multiple prefixes can point to
+one record. Unreachable nodes, cycles, shared subtrees, invalid offsets
+and data outside referenced records stop review. Internal aliases,
+compressed pointers and additional vendor fields remain unsupported.
+Do not convert or trim a vendor file to bypass these restrictions.
+
+`TestMaxMindCountryChecksPinnedFileMetadata` exercises the three record
+widths. `TestMaxMindCountryTreeBindsEveryRecord` compares synthetic
+dual-stack trees with independently supplied records. Both include
+invalid examples with matching file digests.
 
 Compare the returned database and policy digests with the independent
 review. The remaining seconds reflect the earlier freshness or deletion
 deadline at the last clock sample. The
 [component tests](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
-use synthetic bytes. Matching a file digest cannot establish that the
-supplied records came from that file. Country record decoding, authentication,
-path selection and verification under a publication lock remain open.
+use synthetic bytes. Publisher authentication, testing with licensed
+vendor files, path selection and verification under a publication lock
+remain open.
 
 ## Compare a change from the embedded provider
 
@@ -310,9 +327,9 @@ review leaves one second on the plan and six on the target. An expired
 plan, a backward clock step or a changed target file suppresses both the
 source identity and the comparison. Preserve current protection and obtain
 fresh evidence before retrying. The [synthetic cases](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
-exercise replacement and rollback for both editions. Checking a local file
-digest cannot establish that the reviewed projections came from its MMDB
-records. Authenticated traversal and atomic activation remain open.
+exercise replacement and rollback for both editions. Only the target file
+undergoes traversal. The previous projection still requires independent
+evidence. Source authentication and atomic activation remain open.
 
 ## Reproducing the component checks
 

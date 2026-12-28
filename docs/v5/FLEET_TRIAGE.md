@@ -229,6 +229,13 @@ Enter to start the [live alert viewer](ALERT_NAVIGATION.md). For example,
 press `a`, `f`, `f`, Enter to follow WAF reports. Both local collectors
 run regardless of the initial filter.
 
+For a specific **WAF** kind, use Left and Right before pressing Enter.
+For example, press `a`, `f`, `f`, Right, Enter to follow detections
+from the first live receipt. A ban report, simulation and shadow alert
+are separate choices. The first choice includes all WAF reports.
+Changing the source resets the kind. Canceling discards both choices.
+In the viewer, press [`/` to compare kinds](ALERT_NAVIGATION.md#choose-a-kind-before-a-receipt).
+
 The dashboard snapshot can contain older observations and control
 reports from several layers. None transfers to the live feed. Collection
 starts when the viewer opens. Check both source states before interpreting
@@ -242,14 +249,19 @@ Returning discards the session window, pending events and filters. A new
 session cannot replay events that arrived while the feed was closed.
 
 The launcher accepts one versioned source choice over a dedicated
-anonymous pipe only after the dashboard exits successfully. It rechecks
+anonymous pipe only after the dashboard exits successfully. A WAF
+choice can include one exact report code. A malformed choice or extra
+input stops the handoff. No address, service label or row number crosses
+the pipe. Use matching dashboard and CLI builds. The launcher rechecks
 the original approved configuration and terminal before each switch.
 An interrupted update, removal, policy change or pending firewall
 transaction can prevent a switch. Inspect the reported condition and
 resolve it before restarting. Switching screens performs no recovery.
 
 The [picker checks](../../src/core/syswarden-tui/alerts_linux_amd64_test.go)
-and [viewer checks](../../src/core/syswarden-cli/cmd/alerts_dashboard_linux_amd64_test.go)
+and [kind checks](../../src/core/syswarden-tui/alerts_kind_linux_amd64_test.go)
+cover local selection. The
+[viewer checks](../../src/core/syswarden-cli/cmd/alerts_dashboard_linux_amd64_test.go)
 use simulated terminals and synthetic sources. Installed handoff,
 terminal restoration, accessibility and sustained latency remain open.
 

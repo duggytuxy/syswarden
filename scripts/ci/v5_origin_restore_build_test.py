@@ -544,8 +544,8 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         private += (str(directory), extra[-1], observations[2]["log_sha256"])
         return state_dir, state, args, private, directory, history, option, extra
 
-    def test_signed_support_review_binds_policy_history_and_reviewer_until_completion(self):
-        _, state, args, private, attempt, history, _, extra = self.interruption_fixture()
+    def support_fixture(self):
+        _, state, args, private, _, history, _, extra = self.interruption_fixture()
         directory = self.origin.parent / "policy"
         directory.mkdir(mode=0o700)
         path = directory / "support.json"
@@ -571,6 +571,57 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             (review / name).chmod(0o600)
         option = ["--support-review", str(review), pin]
         private += (str(review), pin, policy)
+        return selected, option, private, expires
+
+    def test_support_issuer_authenticates_the_existing_policy_for_one_discovery_record(self):
+        selected, reviewer, private, _ = self.support_fixture()
+        directory = self.origin.parent / "issuer"
+        directory.mkdir(mode=0o700)
+        policy = selected[-1]
+        channel = self.state["channel_sha256"]
+
+        def signed(channel_pin, policy_pin):
+            _, signature, key, pin = make_seal(
+                evidence_sha256=policy_pin, binding_sha256=self.options["binding_sha256"],
+                channel_sha256=channel_pin, commit=self.commit, latest_ms=self.first.issued_at * 1000,
+                _domain=b"syswarden-patch-support/v1\0", _transform=lambda _: bytes.fromhex(channel_pin + policy_pin),
+            )
+            for name, data in (("issuer.der", key), ("support.sig", signature)):
+                write(directory / name, data)
+                (directory / name).chmod(0o600)
+            return ["--support-issuer", str(directory), pin]
+
+        issuer = signed(channel, policy)
+        args = selected + reviewer
+        private += tuple(issuer[1:])
+        report = self.run_documented(args + issuer, private, 0)
+        self.assertTrue(report["support_policy_authenticated"])
+        self.assertTrue(report["support_review_signature_verified"])
+        self.assertFalse(report["rollback_authorized"] or report["release_acceptance"])
+        self.run_documented(args + issuer * 2, private, 2)
+        with patch.object(origin, "_candidate") as candidate:
+            self.run_documented(selected + issuer, private, 1)
+            self.run_documented(args + ["--revoked-issuer", issuer[-1]], private, 1)
+            self.run_documented(args + issuer + ["--revoked-issuer", issuer[-1]], private, 1)
+            self.run_documented(args + issuer[:-1] + [reviewer[-1]], private, 1)
+            self.run_documented(args + issuer[:-1] + ["a" * 64], private, 1)
+            self.run_documented(args + signed(self.state["previous_sha256"], policy), private, 1)
+            self.run_documented(args + signed(channel, "c" * 64), private, 1)
+            issuer = signed(channel, policy)
+            write(directory / "support.sig", bytes(64))
+            self.run_documented(args + issuer, private, 1)
+            candidate.assert_not_called()
+
+    def test_signed_support_review_binds_policy_history_and_reviewer_until_completion(self):
+        selected, option, private, expires = self.support_fixture()
+        args, extra = selected[:-6], selected[-6:-3]
+        path = Path(selected[-2]) / "support.json"
+        plan = json.loads(path.read_bytes())
+        start = plan["starts_unix_ms"]
+        attempt = Path(extra[1])
+        history = json.loads((attempt / "history.json").read_bytes())
+        review, pin = Path(option[1]), option[2]
+        signature = (review / "review-seal.sig").read_bytes()
         with patch.object(origin.private, "_separate_reviewer", wraps=origin.private._separate_reviewer) as keys:
             report = self.run_documented(selected + option, private, 0)
             self.assertEqual([call.args[1] for call in keys.call_args_list], [self.prior.commit, self.commit])
@@ -716,16 +767,28 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         private = (str(directory), extra[-1])
         return before, args, directory, switch, plan, option, extra, private
 
-    def test_reader_response_summaries_bind_direct_complete_transfers_on_both_sides(self):
+    def response_fixture(self, *, headers=False):
         _, args, readers, _, plan, _, extra, private = self.promotion_fixture()
         directory = self.origin.parent / "responses"
         directory.mkdir(mode=0o700)
-        responses = dict(schema="syswarden-reader-responses/v1", readers_sha256=extra[-1])
+        schema = "syswarden-reader-responses/v2" if headers else "syswarden-reader-responses/v1"
+        responses = dict(schema=schema, readers_sha256=extra[-1])
         data = {}
+
+        def line(role, name, url):
+            size = (readers / role / name).stat().st_size
+            summary = f"{url}\t200\t0\t{size}"
+            if headers:
+                policy = "no-store" if name == "channel.json" else "public, max-age=60, immutable"
+                fields = {"content-length": [str(size)], "cache-control": [policy]}
+                if name != "channel.json":
+                    fields["age"] = ["59"]
+                summary += "\t0\t0\t" + json.dumps(fields, indent=1)
+            return (summary + "\n").encode()
+
         for role in ("before", "after"):
             urls = {"channel.json": origin.BASE + "latest/channel.json", **plan[role]["urls"]}
-            data[role] = b"".join(f"{url}\t200\t0\t{(readers / role / name).stat().st_size}\n".encode()
-                                  for name, url in urls.items())
+            data[role] = b"".join(line(role, name, url) for name, url in urls.items())
 
         def option(**changes):
             for role, wire in (data | changes).items():
@@ -737,6 +800,35 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             path.chmod(0o600)
             return ["--reader-responses", str(directory), pin]
 
+        return args, extra, private, responses, data, option
+
+    def test_reader_headers_check_transport_and_cache_lifetime_on_both_sides(self):
+        args, extra, private, responses, data, option = self.response_fixture(headers=True)
+        selected = option()
+        private += tuple(selected[1:])
+        report = self.run_documented(args + extra + selected, private, 0)
+        self.assertEqual(report["reader_headers_compared"], 12)
+        self.assertEqual(report["reader_responses_compared"], 12)
+        self.assertFalse(report["live_cache_verified"] or report["live_routing_verified"])
+        with patch.object(origin, "_candidate") as candidate:
+            for role, wire in data.items():
+                for before, after in (
+                        (b"\t0\t0\t{", b"\t1\t0\t{"), (b"\t0\t0\t{", b"\t0\t1\t{"),
+                        (b"no-store", b"public"), (b"no-store", b'no-store", "private'),
+                        (b"immutable", b"must-revalidate"), (b'"59"', b'"60"'), (b'"59"', b'"-1"'),
+                        (b"max-age=60", b"max-age=0"), (b"content-length", b"content-range"),
+                        (b"{", b'{"location":["private"],'), (b"{", b'{"age":["1"],'),
+                        (b"{", b'{"content-length":["1"],'), (b"{", b'{"Age":["1"],')):
+                    changed = wire.replace(before, after, 1)
+                    self.assertNotEqual(changed, wire)
+                    with self.subTest(role=role, value=after):
+                        self.run_documented(args + extra + option(**{role: changed}), private, 1)
+            responses["schema"] = "syswarden-reader-responses/v1"
+            self.run_documented(args + extra + option(), private, 1)
+            candidate.assert_not_called()
+
+    def test_reader_response_summaries_bind_direct_complete_transfers_on_both_sides(self):
+        args, extra, private, responses, data, option = self.response_fixture()
         selected = option()
         private += tuple(selected[1:])
         report = self.run_documented(args + extra + selected, private, 0)
@@ -1049,7 +1141,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     self.assertEqual(report["installed_archive"]["filename"], self.installed)
                     self.assertEqual(report["selected_url"], origin.BASE + self.release + "/" + self.selected)
 
-    def test_archive_size_plan_covers_all_paired_package_variants_before_selection(self):
+    def size_fixture(self):
         _, _, options = self.recovery_fixture()
         row, = options["retained_builds"]
         args = self.documented_args(row, options["recovery_copy"])
@@ -1068,6 +1160,38 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             path.chmod(0o600)
             return ["--archive-size-plan", str(directory), pin]
 
+        return args, row, plan, items, option
+
+    def test_paired_build_growth_checks_both_profiles_before_patch_selection(self):
+        args, _, plan, _, option = self.size_fixture()
+        binaries = {}
+        growth = {}
+        for profile, family in (("pie", "rpm"), ("static-apk", "apk")):
+            binaries[profile] = {}
+            growth[profile] = {}
+            for name in builds.NAMES:
+                before = len(RetainedBuildFixture.executable_bytes(name, family))
+                after = len(self.executable_bytes(name, family))
+                binaries[profile][name] = dict(max_bytes=after, max_growth_bps=10000)
+                growth[profile][name] = after - before
+        plan.update(schema="syswarden-archive-size-plan/v2", binary_limits=binaries)
+        selected = option(plan)
+        private = tuple(selected[1:])
+        report = self.run_documented(args + selected, private, 0)
+        self.assertEqual(report["archive_sizes_compared"], 6)
+        self.assertEqual(report["binary_growth_bytes"], growth)
+        self.assertFalse(report["rebuilds"]["toolchain_accepted"])
+        for change in (dict(schema="syswarden-archive-size-plan/v1"), dict(binary_limits=None),
+                       dict(binary_limits={"pie": binaries["pie"]})):
+            self.run_documented(args + option(plan | change), private, 1)
+        for profile, changes in (("static-apk", dict(max_bytes=1)), ("pie", dict(max_growth_bps=0)),
+                                 ("pie", dict(max_bytes=True))):
+            with patch.dict(binaries[profile]["syswarden-cli"], changes):
+                self.run_documented(args + option(plan), private, 1)
+
+    def test_archive_size_plan_covers_all_paired_package_variants_before_selection(self):
+        args, row, plan, items, option = self.size_fixture()
+        limits = plan["limits"]
         selected = option(plan)
         private = tuple(selected[1:])
         report = self.run_documented(args + selected, private, 0)
@@ -1091,7 +1215,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                      objects=[dict(filename=item.filename, size=301) for item in items])
         for limit in limits.values():
             limit.update(max_bytes=301, max_growth_bps=34)
-        self.assertEqual(origin._archive_sizes(plan.copy(), before, after), 6)
+        self.assertEqual(origin._archive_sizes(plan.copy(), before, after), {"archive_sizes_compared": 6})
         limits[unselected]["max_growth_bps"] = 33
         with self.assertRaisesRegex(ValueError, "declared limits"):
             origin._archive_sizes(plan.copy(), before, after)

@@ -51,11 +51,27 @@ type StructureCheck struct {
 	Difference, Refresh               bool
 }
 
+// LayerFinding is a reference into this inspection only. It never
+// supplies the identity, generation or contents of an earlier receipt.
+type LayerFinding struct {
+	Position int    `json:"-"`
+	Finding  string `json:"-"`
+}
+
+// LayerReview separates structural differences from incomplete evidence.
+// A gap needs a new measurement before it can support a policy comparison.
+type LayerReview struct {
+	Label, Compare       string         `json:"-"`
+	Differences, Refresh int            `json:"-"`
+	Positions            []LayerFinding `json:"-"`
+}
+
 // StructureInspection is private. Positions start at one and refer only to
 // this exact selection. Refresh counts nodes with any incomplete check.
 type StructureInspection struct {
 	StructureSummary
 	Affected []StructureCheck
+	ByLayer  [4]LayerReview `json:"-"`
 	Refresh  int
 }
 
@@ -66,7 +82,35 @@ func InspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []Topology
 	if !allowNodeChecks {
 		return StructureInspection{}, ErrUnavailable
 	}
-	return inspectStructure(c, fleet, inputs, true)
+	inspection, err := inspectStructure(c, fleet, inputs, true)
+	if err != nil {
+		return StructureInspection{}, err
+	}
+	inspection.ByLayer = [4]LayerReview{
+		{Label: "Input", Compare: "Check the table and input hook against the approved policy."},
+		{Label: "Ingress", Compare: "Compare device hooks and drop rules with the approved policy."},
+		{Label: "Forwarding", Compare: "Check the forwarding chain and its shared dependencies."},
+		{Label: "Declared rules", Compare: "Compare the approved declarations with the observed input rules."},
+	}
+	// Use only the same authorized, freshness-checked rows as the node
+	// view. Keep fleet order and every affected layer of a mixed result.
+	for _, row := range inspection.Affected {
+		for i, finding := range [...]string{row.Input, row.Ingress, row.Forward, row.Declared} {
+			layer := &inspection.ByLayer[i]
+			switch finding {
+			case "matched":
+				continue
+			case "missing", "mismatch":
+				layer.Differences++
+			case Unknown, v5.Stale:
+				layer.Refresh++
+			default:
+				return StructureInspection{}, ErrInvalidView
+			}
+			layer.Positions = append(layer.Positions, LayerFinding{Position: row.Position, Finding: finding})
+		}
+	}
+	return inspection, nil
 }
 
 func inspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []TopologyInput, includeRows bool) (StructureInspection, error) {

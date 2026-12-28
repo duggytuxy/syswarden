@@ -250,3 +250,41 @@ func TestJournalAppendKeepsRecoveryReserve(t *testing.T) {
 	low.Type = unix.BTRFS_SUPER_MAGIC
 	check(low, nil)
 }
+
+func TestJournalCreationReservesSegmentAndMetadataSeparately(t *testing.T) {
+	const block = 4096
+	const required = (rotationRecovery / block) + (maxCheckpointBundleBytes+block-1)/block + 1
+	fs := unix.Statfs_t{Frsize: block, Blocks: required + 2, Bfree: required + 2, Bavail: required + 2, Files: 3, Ffree: 3}
+	if err := checkWriteReserve(block+1, fs); err != nil {
+		t.Fatal(err)
+	}
+	fs.Bavail--
+	if err := checkWriteReserve(block+1, fs); !errors.Is(err, ErrStoragePressure) {
+		t.Fatal("partial segment allowance accepted", err)
+	}
+	fs.Bavail = required
+	if err := checkWriteReserve(0, fs); err != nil {
+		t.Fatal("checkpoint charged for segment a second time", err)
+	}
+	for i := range 3 {
+		low := fs
+		switch i {
+		case 0:
+			low.Bavail--
+		case 1:
+			low.Ffree--
+		case 2:
+			low.Flags |= unix.ST_RDONLY
+		}
+		if err := checkWriteReserve(0, low); !errors.Is(err, ErrStoragePressure) {
+			t.Fatal("checkpoint ignored storage pressure", err)
+		}
+	}
+	dir, _ := testDirectory(t)
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCreationReserve(dir, 0); !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatal("unreadable directory capacity accepted", err)
+	}
+}

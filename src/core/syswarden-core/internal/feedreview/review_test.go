@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -286,26 +287,29 @@ func TestFeedContentAndAuthority(t *testing.T) {
 func TestFeedReviewWindow(t *testing.T) {
 	for _, name := range []string{"policy", "approval", "manifest", "membership"} {
 		t.Run(name, func(t *testing.T) {
-			c := newReview(t)
-			deadline := c.now.Add(15 * time.Second)
-			switch name {
-			case "policy":
-				c.grant.Selection.ValidUntil = deadline.Unix()
-			case "approval":
-				c.grant.Approval.Until = deadline.Unix()
-			case "manifest":
-				c.manifest.ExpiresAt = deadline.Unix()
-				c.publish(t)
-			case "membership":
-				deadline = c.now.Add(peerread.MaxAge)
-			}
-			c.approve(t)
-			c.now = deadline.Add(-time.Nanosecond)
-			if v, err := c.read(); err != nil || v.Until != deadline {
-				t.Fatal("wrong exclusive deadline", err)
-			}
-			c.now = deadline
-			reject(t, c)
+			// Keep the one-nanosecond boundary independent of machine speed.
+			synctest.Test(t, func(t *testing.T) {
+				c := newReview(t)
+				deadline := c.now.Add(15 * time.Second)
+				switch name {
+				case "policy":
+					c.grant.Selection.ValidUntil = deadline.Unix()
+				case "approval":
+					c.grant.Approval.Until = deadline.Unix()
+				case "manifest":
+					c.manifest.ExpiresAt = deadline.Unix()
+					c.publish(t)
+				case "membership":
+					deadline = c.now.Add(peerread.MaxAge)
+				}
+				c.approve(t)
+				c.now = deadline.Add(-time.Nanosecond)
+				if v, err := c.read(); err != nil || v.Until != deadline {
+					t.Fatal("wrong exclusive deadline", err)
+				}
+				c.now = deadline
+				reject(t, c)
+			})
 		})
 	}
 }

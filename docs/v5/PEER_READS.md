@@ -129,6 +129,24 @@ The [fleet triage reader](FLEET_TRIAGE.md) checks the entire latest
 nonempty batch in selection order before and after projection. A reporting
 gap stays visible and cannot renew a collector's lifetime.
 
+### Stop at the first review deadline
+
+A historical review ends at the earlier of the trust deadline and 90
+seconds after assessment. The reader also measures elapsed process time
+from assessment, including time spent recording replay history. A later
+trusted clock reading can shorten that remaining budget. If the clock
+advances to two seconds before the deadline and then stalls, a second
+review two seconds later fails even if the reported time has not changed.
+
+Single-row and whole-batch reviews share the cutoff. The reader rechecks
+the exact requested rows after the authority lookup and discards an
+expired batch. Request a fresh authorized read. A returned time describes
+that lookup only. Check again at delivery and invalidate any displayed
+copy on disconnection or loss of access. The
+[clock tests](../../src/core/syswarden-core/peerread/review_elapsed_linux_amd64_test.go)
+use simulated time and local replay storage. They do not measure live
+revocation or make reporting gaps current.
+
 ## Resource limits and evidence
 
 | Resource | Bound per reader |

@@ -2786,7 +2786,7 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 	}
 	receiptChanges := !sameLinuxWrapperRules(pendingOwned, finalOwned)
 	if receiptChanges || (paths["firewalld"] != "" && len(desired) != 0) {
-		if err := plan.verifyFinalFirewalldPermissions(finalOwned); err != nil {
+		if err := finalPlan.verifyFinalFirewalldPermissions(finalOwned); err != nil {
 			return err
 		}
 	}

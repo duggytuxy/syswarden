@@ -148,6 +148,16 @@ and other forms need separate review. Preserve existing restrictions.
 activation and restoration. Collection, revocation and key lifecycle
 checks remain independent.
 
+A time-limited entry must cover the entire approved challenge. For
+`expiry-time` the comparison accepts only a quoted UTC value in
+`YYYYMMDDHHMMSSZ` form. An expiry at the exclusive challenge deadline
+covers the interval. An earlier expiry, a repeated setting, an invalid
+date or a time without the UTC suffix withholds the entire route.
+Check the server clock and actual key lifetime independently before
+issuing a new challenge. `TestHybridReceiptRequiresKeyLifetime` uses
+synthetic entries for direct access, a bastion and its destination.
+It leaves key files, enrollment and daemon configuration unchanged.
+
 A signed ProxyJump route must also agree with explicit forwarding
 settings on its bastion. Check `DisableForwarding` and `AllowTcpForwarding`
 for local TCP forwarding. The reviewer accepts `PermitOpen any` or a

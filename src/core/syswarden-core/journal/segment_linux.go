@@ -213,6 +213,9 @@ func openSegmentLocked(dir *os.File, name string, start contracts.JournalCursor,
 		if err := requireUnpublished(dir, name); err != nil {
 			return nil, err
 		}
+		if err := checkCreationReserve(dir, limits.MaxBytes); err != nil {
+			return nil, err
+		}
 		flags = unix.O_CREAT | unix.O_EXCL | unix.O_RDWR | unix.O_APPEND | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
 	} else {
 		var st unix.Stat_t

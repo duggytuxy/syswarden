@@ -8,7 +8,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if __package__:
     from . import v5_package_guidance as guidance
@@ -379,6 +379,41 @@ class ExternalGuidanceTests(unittest.TestCase):
         self.inventory(*prompted, *selected, *options(plan), reject=True)
         self.write("Home.md", b"```sh\nunfinished\n")
         self.inventory(*args[:-1], self.commit(website), "--command-inventory", reject=True)
+
+    def test_copied_downloads_require_one_immutable_release_and_exact_delivery_objects(self):
+        root = "https://syswarden.io/prod/linux/releases/"
+        discovery = root + "latest/channel.json"
+        release = root + "v5.00.0/"
+        manifest = release + "syswarden-update-manifest-v1.json"
+        package = release + "syswarden-base_5.00.0_amd64.deb"
+
+        def compare(urls, rejected):
+            body = "".join(f'curl "{url}" || exit 1\n' for url in urls)
+            commands = []
+            guidance._shell_blocks(("```sh\n" + body + "```\n").encode(), "wiki", 1, commands)
+            self.assertEqual(commands[0]["package_urls_need_review"], rejected)
+            self.assertNotIn(root, json.dumps(commands))
+            copies = [dict(surface="wiki", entry=1, line=1, text=body)]
+            data = dict(schema="syswarden.guidance-copies.v1", inventory_sha256="a" * 64,
+                        dispositions_sha256="b" * 64, copies=copies)
+            records = Mock()
+            records.read.return_value = json.dumps(data).encode()
+            guidance._compare_copies(records, "c" * 64, commands, "a" * 64, "b" * 64)
+
+        compare([discovery, manifest, manifest + ".sig", package, package + ".asc"], False)
+        compare([release + "syswarden-5.00.0-1.x86_64.rpm"], False)
+        compare([release + "syswarden_5.00.0_x86_64.apk"], False)
+        compare(["https://example.invalid/releases/download/v4.10.4/private-name.deb"], False)
+        for invalid in (discovery, root + "latest/", package.replace("v5.00.0", "latest"),
+                        manifest.replace("v5.00.0", "v5.00.1"), package.replace("_5.00.0", "_5.00.1"),
+                        package.replace("syswarden.io", "example.invalid"), package.replace("amd64", "unknown"),
+                        package.replace("https://", "http://"), package.replace("syswarden-base", "custom"),
+                        package + "?download=1", "/prod/linux/releases/v5.00.0/",
+                        "https://example.invalid/releases/download/v5.00.0/private-name.deb"):
+            with self.subTest(target=invalid), self.assertRaises(ValueError):
+                compare([discovery, manifest, invalid], True)
+        with self.assertRaises(ValueError):
+            compare([package, discovery], True)
 
     def test_external_inventory_refuses_partial_results_and_unsafe_inputs(self):
         wiki = ("--wiki", str(self.repo), self.wiki)

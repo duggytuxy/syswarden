@@ -201,6 +201,21 @@ func checkAppendReserve(size int, fs unix.Statfs_t) error {
 	if size <= 0 || size > contracts.MaxJournalScanBytes {
 		return ErrInvalidOptions
 	}
+	return checkWriteReserve(size, fs)
+}
+
+// Recheck the locked directory immediately before creating a new name.
+// A checkpoint consumes the metadata allowance only. New segments also
+// need space for their configured byte ceiling.
+func checkCreationReserve(dir *os.File, segmentBytes int) error {
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(dir.Fd()), &fs); err != nil {
+		return errors.Join(ErrUnsafeStorage, err)
+	}
+	return checkWriteReserve(segmentBytes, fs)
+}
+
+func checkWriteReserve(size int, fs unix.Statfs_t) error {
 	pressure, err := rotationPressure(RotationCapacity{}, int64(size), fs)
 	if err != nil {
 		return err

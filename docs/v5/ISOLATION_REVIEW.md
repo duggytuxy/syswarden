@@ -417,3 +417,35 @@ Inspect `archives_compared` separately. Byte equality with the approved
 summary does not verify signature trust, the path used by a package
 manager, the installed files or subsequent system behavior. Verify those
 independently. Neither archive mode grants release acceptance.
+
+## Compare two collection checkpoints
+
+Use `review-native-progress` when a second collection fills gaps for the
+same candidate. Obtain both v2 index digests independently. Keep the
+original qualification and component reports, then supply the current
+index frame followed by the previous index frame. Send receipt and
+observation pairs in current inventory order for **all** populated rows,
+including unchanged rows. Supply each pair once.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py review-native-progress \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" \
+  "${INDEX_SHA256:?}" "${PREVIOUS_SHA256:?}" < "${PRIVATE_PROGRESS_STREAM:?}"
+```
+
+The previous index must describe the same package set, platforms,
+accounts, stages and component reports. At least one empty slot must gain
+an observation. Every previously populated slot must keep its exact
+outcomes and receipt digest. The reviewer rechecks the original bytes
+under the same total byte limit as a single inventory. A missing receipt,
+a replaced failure, a reused observation or trailing bytes stop the review.
+
+`progress.retained` counts prior observations. Each entry in
+`progress.added_by_operation` counts newly documented results, including
+failures and incomplete checks. For example, adding a skipped purge after
+a failed remove records one new purge observation and leaves the removal
+campaign failed. Read `native_by_operation` for the actual outcomes.
+
+Preserve a rerun in a separate inventory for independent review. This
+comparison cannot establish collection order, authenticate the collector,
+verify native execution or grant release acceptance.

@@ -65,6 +65,27 @@ directory-entry persistence; see [fsync semantics](https://man7.org/linux/man-pa
 A creation failure preserves any newly created file for explicit inspection.
 Retrying with the same name will not overwrite it.
 
+### Restore capacity before creating a segment or checkpoint
+
+Space can disappear while another filesystem user writes elsewhere, even
+with the journal directory locked. Immediately before creating a segment,
+the writer checks the available blocks for its configured maximum size,
+the maximum checkpoint bundle, one directory block and 8 MiB for recovery.
+Before creating the pending checkpoint it checks again, without charging
+for the existing segment. Both checks use the locked directory descriptor,
+the rotation inode floor and the same read-only filesystem check.
+
+If either check returns `ErrStoragePressure`, no new entry was created.
+Restore capacity outside the journal. For a refused checkpoint, retry on
+the same still-open frozen handle with the original authenticated inputs.
+This does not reopen the segment for appends. If the caller closed the
+handle, as in a failed staged import, reconcile retained evidence separately.
+Rotation can also refuse an earlier directory check with `ErrFull`. Reading
+an existing publication does not require write capacity. An unavailable
+capacity reading stops creation with `ErrUnsafeStorage`. Once checkpoint
+creation is attempted, treat
+`ErrCommitUncertain` as a recovery case and inspect retained artifacts.
+
 ### Check the live writer
 
 `CreateSegment` refuses both a pending and a final checkpoint for the chosen

@@ -124,6 +124,7 @@ func requireAbsent(directory *os.File, name string) error {
 }
 
 type publicationOps struct {
+	checkReserve  func() error
 	create        func(string) (segmentFile, error)
 	rename        func(string, string) error
 	syncDirectory func() error
@@ -131,6 +132,7 @@ type publicationOps struct {
 
 func (s *Segment) publicationOps() publicationOps {
 	return publicationOps{
+		checkReserve: func() error { return checkCreationReserve(s.directory, 0) },
 		create: func(name string) (segmentFile, error) {
 			fd, err := unix.Openat(int(s.directory.Fd()), name, unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0600)
 			if err != nil {
@@ -189,6 +191,9 @@ func (s *Segment) publishCheckpoint(checkpoint, signature []byte, context contra
 		return Publication{}, err
 	}
 	pending, final := checkpointNames(s.name)
+	if err := ops.checkReserve(); err != nil {
+		return Publication{}, err
+	}
 	file, err := ops.create(pending)
 	if err != nil {
 		s.poisoned = true

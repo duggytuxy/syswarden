@@ -588,11 +588,57 @@ def _support_review(stack, selection, revoked, policy, history, latest_ms, optio
     return expires
 
 
+def _support_issuer(stack, selection, revoked, policy, channel_pin, reviewer, repository, releases, seen):
+    """Authenticate the policy itself, separately from the historical comparison."""
+    if (type(selection) not in (tuple, list) or len(selection) != 2 or type(selection[0]) is not str
+            or not Path(selection[0]).is_absolute() or type(revoked) not in (tuple, list)):
+        raise ValueError("invalid policy issuer selection")
+    issuer = delivery._require_pin(selection[1])
+    if issuer == reviewer or issuer in {delivery._require_pin(pin) for pin in revoked}:
+        raise ValueError("independent current policy issuer required")
+    root, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
+    records = private.Records(root)
+    key = records.read("issuer.der", private.seal.KEY_BYTES, issuer)
+    signature = records.read("support.sig", private.seal.SIGNATURE_BYTES)
+    records.claim_files(seen)
+    stack.callback(records.recheck)
+    if (len(key) != private.seal.KEY_BYTES or not key.startswith(private.seal._ED25519)
+            or len(signature) != private.seal.SIGNATURE_BYTES):
+        raise ValueError("invalid policy signature or issuer")
+    for record in releases:
+        private._separate_reviewer(repository, record.commit, key)
+    message = b"syswarden-patch-support/v1\0" + bytes.fromhex(channel_pin) + bytes.fromhex(policy)
+    try:
+        private.seal._verify_signature(message, signature, key)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("policy signature verification failed") from None
+
+
+def _check_size(bounds, previous, current, maximum):
+    """Apply byte and relative limits without rounding a fractional excess away."""
+    delivery.gate.exact_keys(bounds, {"max_bytes", "max_growth_bps"}, "size limits")
+    ceiling, growth = bounds["max_bytes"], bounds["max_growth_bps"]
+    if (type(ceiling) is not int or not current <= ceiling <= maximum
+            or type(growth) is not int or not 0 <= growth <= 10000 * maximum
+            or current * 10000 > previous * (10000 + growth)):
+        raise ValueError("size outside declared limits")
+    return current - previous
+
+
 def _archive_sizes(plan, baseline, patch):
-    """Compare actual archive sizes by package and format, with no rounding across limits."""
+    """Compare all archives and, with a v2 plan, each paired build output."""
+    if type(plan) is not dict:
+        raise ValueError("invalid size plan")
+    plan = plan.copy()
     limits = plan.pop("limits", None)
     approved = plan.pop("approved_unix_ms", None)
-    if (plan != dict(schema="syswarden-archive-size-plan/v1", baseline=baseline["commit"], patch=patch["release"],
+    schema = plan.pop("schema", None)
+    binaries = None
+    if schema == "syswarden-archive-size-plan/v2":
+        binaries = delivery.gate.exact_keys(plan.pop("binary_limits", None), {"pie", "static-apk"}, "build profiles")
+    elif schema != "syswarden-archive-size-plan/v1":
+        raise ValueError("unsupported size plan")
+    if (plan != dict(baseline=baseline["commit"], patch=patch["release"],
                      go_version=patch["rebuilds"]["source"]["go_version"])
             or type(approved) is not int or not 0 < approved < patch["rebuilds"]["source_date_epoch"] * 1000
             or type(limits) is not dict):
@@ -607,13 +653,21 @@ def _archive_sizes(plan, baseline, patch):
     if before.keys() != after.keys() or set(limits) != {name for name, _ in after.values()}:
         raise ValueError("incomplete package size matrix")
     for role, (name, size) in after.items():
-        bounds = delivery.gate.exact_keys(limits[name], {"max_bytes", "max_growth_bps"}, "package size")
-        ceiling, growth = bounds["max_bytes"], bounds["max_growth_bps"]
-        if (type(ceiling) is not int or not size <= ceiling <= delivery.gate.MAX_PACKAGE_BYTES
-                or type(growth) is not int or not 0 <= growth <= 10000 * delivery.gate.MAX_PACKAGE_BYTES
-                or size * 10000 > before[role][1] * (10000 + growth)):
-            raise ValueError("package size outside declared limits")
-    return len(after)
+        _check_size(limits[name], before[role][1], size, delivery.gate.MAX_PACKAGE_BYTES)
+    counts = dict(archive_sizes_compared=len(after))
+    if binaries is not None:
+        changes = {}
+        for profile, bounds in binaries.items():
+            prior = baseline["rebuilds"]["profiles"][profile]["binaries"]
+            current = patch["rebuilds"]["profiles"][profile]["binaries"]
+            delivery.gate.exact_keys(bounds, set(current), "executable limits")
+            changes[profile] = {
+                name: _check_size(bounds[name], prior[name]["size"], item["size"],
+                                  delivery.v5_package_payload.MAX_BINARY_BYTES)
+                for name, item in current.items()
+            }
+        counts["binary_growth_bytes"] = changes
+    return counts
 
 
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
@@ -695,7 +749,7 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
     if recovery is not None:
         report.update(_check_recovery(recovery, baseline, report, source["filename"], options))
         if size_plan is not None:
-            report["archive_sizes_compared"] = _archive_sizes(size_plan, baseline, report)
+            report.update(_archive_sizes(size_plan, baseline, report))
         if captures is not None:
             report.update(_check_captures(captures, baseline, report, catalogs, options["family"]))
     for recheck in rechecks:
@@ -740,26 +794,72 @@ def _reader_responses(stack, selection, readers_pin, seen):
     records = private.Records(root)
     plan = ivv.strict_json(records.read("responses.json", 1024, delivery._require_pin(selection[1])))
     delivery.gate.exact_keys(plan, {"schema", "readers_sha256", "before", "after"}, "response pins")
-    if plan["schema"] != "syswarden-reader-responses/v1" or plan["readers_sha256"] != readers_pin:
+    headers = plan["schema"] == "syswarden-reader-responses/v2"
+    if (not headers and plan["schema"] != "syswarden-reader-responses/v1") or plan["readers_sha256"] != readers_pin:
         raise ValueError("wrong response scope")
-    summaries = {role: records.read(role + ".tsv", 4096, delivery._require_pin(plan[role]))
+    limit = 128 << 10 if headers else 4096
+    summaries = {role: records.read(role + ".tsv", limit, delivery._require_pin(plan[role]))
                  for role in ("before", "after")}
     records.claim_files(seen)
     stack.callback(records.recheck)
-    return summaries
+    return summaries, headers
 
 
-def _compare_responses(raw, urls, captured):
+def _cache_headers(fields, size, discovery):
+    """Check a narrow cache profile using curl's lowercase header arrays."""
+    if (type(fields) is not dict or len(fields) > 128
+            or any(not re.fullmatch(r"[a-z0-9-]+", key) or type(values) is not list or not values
+                   or any(type(v) is not str or not v.isprintable() for v in values)
+                   for key, values in fields.items())):
+        raise ValueError("invalid response headers")
+    if (fields.get("content-length") != [size]
+            or {"location", "content-range", "content-encoding", "transfer-encoding"} & fields.keys()):
+        raise ValueError("ambiguous response representation")
+    policy, = fields.get("cache-control", [])
+    age, = fields.get("age", ["0"])
+    if not re.fullmatch(r"0|[1-9][0-9]{0,9}", age):
+        raise ValueError("invalid response age")
+    if discovery:
+        if policy.lower() != "no-store" or age != "0":
+            raise ValueError("discovery cannot be served from storage")
+        return
+    directives = [token.strip().lower() for token in policy.split(",")]
+    if len(directives) != 3 or not {"public", "immutable"}.issubset(directives):
+        raise ValueError("unexpected immutable cache policy")
+    lifetime, = set(directives) - {"public", "immutable"}
+    if not re.fullmatch(r"max-age=[1-9][0-9]{0,9}", lifetime) or int(age) >= int(lifetime[8:]):
+        raise ValueError("invalid or stale response")
+
+
+def _compare_responses(raw, urls, captured, *, headers=False):
     """Require one direct HTTP 200 response per captured file, beginning with discovery."""
-    def line(url, name):
-        return f"{url}\t200\t0\t{captured[name][0]}".encode("ascii")
-
-    discovery = line(BASE + "latest/channel.json", "channel.json")
-    expected = [line(url, name) for name, url in urls.items()]
-    first, *objects, end = raw.split(b"\n")
-    if first != discovery or end or sorted(objects) != sorted(expected):
-        raise ValueError("missing, redirected or incomplete reader response")
-    return len(objects) + 1
+    discovery = BASE + "latest/channel.json"
+    pending = {discovery: "channel.json", **{url: name for name, url in urls.items()}}
+    data = raw.decode("utf-8")
+    decoder = json.JSONDecoder(object_pairs_hook=delivery.v5_acceptance.unique_object)
+    count = len(pending)
+    for index in range(count):
+        if headers:
+            url, status, redirects, size, exit_code, tls, body = data.split("\t", 6)
+            if exit_code != "0" or tls != "0":
+                raise ValueError("failed transfer or TLS verification")
+            fields, end = decoder.raw_decode(body)
+            if not body.startswith("\n", end):
+                raise ValueError("incomplete response headers")
+            data = body[end + 1:]
+            _cache_headers(fields, size, index == 0)
+        else:
+            line, separator, data = data.partition("\n")
+            if not separator:
+                raise ValueError("incomplete reader response")
+            url, status, redirects, size = line.split("\t")
+        name = pending.pop(url, None)
+        if (name is None or (index == 0 and url != discovery) or status != "200"
+                or redirects != "0" or size != str(captured[name][0])):
+            raise ValueError("missing, redirected or incomplete reader response")
+    if data:
+        raise ValueError("unexpected reader response")
+    return count
 
 
 def _promotion_readers(stack, selection, previous, current, objects, options, seen, now_ms, responses=None):
@@ -769,7 +869,7 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
     if plan["schema"] != "syswarden-promotion-readers/v1":
         raise ValueError("wrong reader profile")
     if responses is not None:
-        summaries = _reader_responses(stack, responses, selection[1], seen)
+        summaries, headers = _reader_responses(stack, responses, selection[1], seen)
     compared = 0
     family = options["family"]
     package = "syswarden-base" if options["installation"] == "fresh" else options["installation"]
@@ -799,15 +899,21 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         if captured != expected:
             raise ValueError("reader received a mixed or incomplete release")
         if responses is not None:
-            compared += _compare_responses(summaries[role], row["urls"], captured)
-    return compared
+            compared += _compare_responses(summaries[role], row["urls"], captured, headers=headers)
+    if responses is None:
+        return {}
+    result = dict(reader_responses_compared=compared, live_routing_verified=False)
+    if headers:
+        result["reader_headers_compared"] = compared
+    return result
 
 
 def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
              installed_sha256, staged=None, builds=None, retained_builds=None, recovery_copy=None,
              patch_captures=None, patch_state=None, patch_interruption=None, cache_copy=None,
              before_promotion=None, promotion_readers=None, reader_responses=None, patch_support=None,
-             support_review=None, revoked_reviewer=(), archive_size_plan=None, **options):
+             support_review=None, revoked_reviewer=(), support_issuer=None, revoked_issuer=(),
+             archive_size_plan=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -830,6 +936,9 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
     if ((support_review is not None and patch_support is None)
             or (revoked_reviewer and support_review is None)):
         raise ValueError("incomplete patch reviewer selection")
+    if ((support_issuer is not None and support_review is None)
+            or (revoked_issuer and support_issuer is None)):
+        raise ValueError("incomplete policy issuer selection")
     if promotion_readers is not None and before_promotion is None:
         raise ValueError("reader comparison requires both promotion snapshots")
     if reader_responses is not None and promotion_readers is None:
@@ -879,6 +988,9 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                             seen, start // 1_000_000,
                         )
                         support_end = min(support_end, expires)
+        if support_issuer is not None:
+            _support_issuer(stack, support_issuer, revoked_issuer, patch_support[1], channel_sha256,
+                            support_review[1], options["repository"], releases, seen)
         objects = _observe_releases(stack, seen, origin, releases)
         if before_promotion is not None:
             # While discovery still selects the previous version, the new
@@ -921,13 +1033,12 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             report.update(patch_observations=[row["stage"] for row in observations], backup_exports_compared=2,
                           interrupted_recovery_verified=False)
         if patch_support is not None:
-            report.update(patch_support_compared=True, support_policy_authenticated=False)
+            report.update(patch_support_compared=True, support_policy_authenticated=support_issuer is not None)
             if support_review is not None:
                 report.update(support_review_signature_verified=True)
         if promotion_readers is not None:
             report.update(reader_exports_compared=2, concurrent_downloads_verified=False)
-            if reader_responses is not None:
-                report.update(reader_responses_compared=responses, live_routing_verified=False)
+            report.update(responses)
     if retained is None:
         report.update(schema="syswarden-origin-restore-preview/v1", historical_signatures_rechecked=False)
     elif staged is not None:
@@ -1041,6 +1152,10 @@ def main() -> int:
                 help="verify a detached historical review of this policy and interrupted patch")
             mode.add_argument("--revoked-reviewer", action="append", default=[], metavar="SHA256",
                               help="exclude this reviewer key from a signed support comparison")
+            add("--support-issuer", nargs=2, metavar=("DIRECTORY", "ISSUER_SHA256"),
+                help="also authenticate this channel's support policy with an independent issuer key")
+            mode.add_argument("--revoked-issuer", action="append", default=[], metavar="SHA256",
+                              help="exclude this policy issuer key from a signed support comparison")
             add("--archive-size-plan", nargs=2, metavar=("DIRECTORY", "SIZES_SHA256"),
                 help="compare measured package sizes with limits set before the patch commit")
             add_build_options(mode, _Once)

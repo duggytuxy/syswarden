@@ -25,7 +25,8 @@ type Host struct {
 	ConfigPresent bool
 	// Compare metadata only within one invocation. Never persist it in
 	// the public v1 result or use it to authorize changes to the agent.
-	config configIdentity
+	config  configIdentity
+	release releaseIdentity
 }
 
 // Directory timestamps and sizes can change when an unrelated entry changes.
@@ -146,6 +147,9 @@ func (p hostProbe) inspectRelease(ctx context.Context, read func(releaseIdentity
 	if !before.current(p) {
 		return Host{}, errors.New("OS release metadata changed during host inspection")
 	}
+	// The package guard and final inspection must observe this same
+	// selector and file, even when a replacement names the same platform.
+	host.release = before
 	return host, nil
 }
 

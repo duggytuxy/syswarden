@@ -578,32 +578,38 @@ func TestHybridReceiptRequiresControllerKeySource(t *testing.T) {
 	}
 }
 
+func bindHybridAuthorizedKeys(t *testing.T, exchange HybridAccessExchange) []string {
+	t.Helper()
+	var enrollment sshAccessAuthorityDocument
+	if err := json.Unmarshal(exchange.Enrollment, &enrollment); err != nil {
+		t.Fatal(err)
+	}
+	forwarded := enrollment.Routes[0]
+	route := []sshAccessPin{enrollment.Routes[1].Target, *forwarded.Jump, forwarded.Target}
+	plain := make([]string, len(route))
+	for i, pin := range route {
+		key, err := ssh.ParsePublicKey(pin.ClientKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain[i] = strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(key)), "\n")
+		options := "restrict,no-pty"
+		if exchange.Hops[i].Jump {
+			options = `no-agent-forwarding,permitopen="` + forwarded.Target.Address + `"`
+		}
+		h := &exchange.Hops[i]
+		h.AuthorizedKey = &HybridAuthorizedKey{pin.User, h.Authentication.SessionSHA256, []byte(options + " " + plain[i] + " test\n")}
+		if string(hybridFixtureWire(t, h.AuthorizedKey)) != "{}" {
+			t.Fatal("authorization evidence exported")
+		}
+	}
+	return plain
+}
+
 func TestHybridReceiptChecksAuthorizedKeyRestrictions(t *testing.T) {
 	for _, restored := range []bool{false, true} {
 		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
-		var enrollment sshAccessAuthorityDocument
-		if err := json.Unmarshal(exchange.Enrollment, &enrollment); err != nil {
-			t.Fatal(err)
-		}
-		forwarded := enrollment.Routes[0]
-		route := []sshAccessPin{enrollment.Routes[1].Target, *forwarded.Jump, forwarded.Target}
-		plain := make([]string, len(route))
-		for i, pin := range route {
-			key, err := ssh.ParsePublicKey(pin.ClientKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			plain[i] = strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(key)), "\n")
-			options := "restrict,no-pty"
-			if exchange.Hops[i].Jump {
-				options = `no-agent-forwarding,permitopen="` + forwarded.Target.Address + `"`
-			}
-			h := &exchange.Hops[i]
-			h.AuthorizedKey = &HybridAuthorizedKey{pin.User, h.Authentication.SessionSHA256, []byte(options + " " + plain[i] + " test\n")}
-			if string(hybridFixtureWire(t, h.AuthorizedKey)) != "{}" {
-				t.Fatal("authorization evidence exported")
-			}
-		}
+		plain := bindHybridAuthorizedKeys(t, exchange)
 		for i := range exchange.Hops {
 			h := &exchange.Hops[i]
 			original := h.AuthorizedKey
@@ -614,11 +620,11 @@ func TestHybridReceiptChecksAuthorizedKeyRestrictions(t *testing.T) {
 			bad.User = "other"
 			refuseHybridReceipt(t, pins, exchange, now)
 			bad = *original
-			bad.SessionSHA256 = exchange.Hops[(i+1)%len(route)].Authentication.SessionSHA256
+			bad.SessionSHA256 = exchange.Hops[(i+1)%len(plain)].Authentication.SessionSHA256
 			refuseHybridReceipt(t, pins, exchange, now)
 			bad = *original
 			for _, entry := range []string{
-				plain[(i+1)%len(route)], plain[i] + "\n" + plain[i], "invalid " + plain[i],
+				plain[(i+1)%len(plain)], plain[i] + "\n" + plain[i], "invalid " + plain[i],
 				"no-pty,no-pty " + plain[i], `command="wrapper" ` + plain[i],
 				`permitopen="other:22" ` + plain[i], strings.Repeat("x", 32<<10+1),
 			} {
@@ -636,6 +642,41 @@ func TestHybridReceiptChecksAuthorizedKeyRestrictions(t *testing.T) {
 		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
 		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
 			t.Fatal("compatible per-key restrictions lost the jump fallback", err)
+		}
+	}
+}
+
+func TestHybridReceiptRequiresKeyLifetime(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		bindHybridAuthorizedKeys(t, exchange)
+		var challenge sshAccessChallenge
+		if err := json.Unmarshal(exchange.Challenge, &challenge); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Unix(challenge.ExpiresAt, 0).UTC()
+		expiry := func(at time.Time) string { return at.UTC().Format(`expiry-time="20060102150405Z"`) }
+		for i := range exchange.Hops {
+			key := exchange.Hops[i].AuthorizedKey
+			original := string(key.Entry)
+			for _, bad := range []string{
+				expiry(now.Add(-time.Second)), expiry(deadline.Add(-time.Second)),
+				expiry(deadline) + "," + expiry(deadline.Add(time.Hour)),
+				strings.Replace(expiry(deadline), "Z", "", 1), strings.ReplaceAll(expiry(deadline), `"`, ""),
+				`expiry-time="20990229000000Z"`, `expiry-time="20990101000000.5Z"`, `expiry-time="20990101Z"`,
+			} {
+				key.Entry = []byte(bad + "," + original)
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			key.Entry = []byte(expiry(deadline) + "," + original)
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, deadline.Add(-time.Second))
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
+			t.Fatal("valid key lifetimes lost the jump fallback", err)
+		}
+		got, err = AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+		if !errors.Is(err, ErrHybridKEXPolicy) || len(got) != 3 || got[1].KEX != KEXClassical {
+			t.Fatal("valid key lifetimes bypassed the required policy", err)
 		}
 	}
 }
