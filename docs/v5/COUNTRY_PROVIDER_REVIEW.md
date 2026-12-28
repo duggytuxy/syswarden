@@ -178,9 +178,10 @@ provider.
 ## Review a return to the embedded provider
 
 Use [`MaxMindReturnPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
-with separate approval of the source policy, original review time, both
-embedded selections and the complete required network digest. The current
-local bytes must still match within the freshness and retention limits.
+with separate approval of the source policy, original review time, source
+deletion deadline, both embedded selections and the complete required
+network digest. The current local bytes must still match within the
+freshness and retention limits.
 Both providers must preserve required ingress. A network allowed by
 location can be blocked by allocation.
 
@@ -220,9 +221,10 @@ grants retention rights or establishes which policy is active.
 
 For #453, use [`MaxMindRefreshPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64.go)
 to check a forward refresh against a local target file and required public
-access. Keep both policy digests, both original review times and the complete
-required network digest independently. Supply both retention limits, the
-two retained reviews, the required networks and a trusted UTC clock.
+access. Keep both policy digests, original review times, exclusive deletion
+deadlines and the complete required network digest independently. Supply
+both retention limits, the two retained reviews, the required networks
+and a trusted UTC clock.
 
 The comparison charges the access check and file read to both windows.
 If the earlier one closes, the reviewer withholds all results even if the
@@ -237,6 +239,11 @@ Supply a separate `MaxMindRetentionLimit` for each generation in order.
 Bind the exact reviewed generation digest to the earliest applicable
 deletion deadline for its database, derived records and private recovery
 copies. Obtain these limits independently before accessing retained data.
+For a local refresh, retained recovery or return to the embedded data,
+compare each applicable deadline against the original plan. A shorter
+or longer deadline requires a new review even when the comparison still
+fits the revised window. Observe the earliest applicable deadline while
+resolving a discrepancy. A new review cannot extend retention rights.
 The component cannot establish the license terms or enforce deletion.
 The underlying `CompareMaxMindRecovery` checks policy and freshness alone.
 

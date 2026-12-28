@@ -55,6 +55,104 @@ class IsolationTests(unittest.TestCase):
         data = json.dumps(self.doc).encode() if raw is None else raw
         return isolation.review(io.BytesIO(self.prefix + frame(data) + suffix), *self.pins, pin(data))
 
+    def native_inventory(self):
+        self.doc = isolation.template(io.BytesIO(self.prefix), *self.pins, native=True)
+
+    def receipt(self, cell, position, data, status="passed", *, edits=None, rewrite=None):
+        target = self.doc["cells"][cell]
+        row = target["rows"][position]
+        row["checks"] = dict.fromkeys(isolation.CHECKS, "passed")
+        row["checks"]["integrity"] = status
+        observed = {
+            "schema": "syswarden.isolation-receipt.v1",
+            "release": self.doc["release"], "source": self.doc["source"],
+            "qualification_sha256": self.doc["qualification_sha256"],
+            "profile": target["profile"], "package": target["package"], "platform": target["platform"],
+            "artifact_sha256": target["artifact_sha256"], "stage": row["stage"], "identity": row["identity"],
+            "checks": row["checks"], "evidence_sha256": pin(data),
+        }
+        receipt = json.dumps({**observed, **(edits or {})}).encode()
+        if rewrite:
+            receipt = rewrite(receipt)
+        row["record_sha256"] = pin(receipt)
+        return frame(receipt) + frame(data)
+
+    def review_native(self, suffix):
+        index = json.dumps(self.doc).encode()
+        stream = io.BytesIO(self.prefix + frame(index) + suffix)
+        return isolation.review(stream, *self.pins, pin(index), native=True)
+
+    def test_native_progress_counts_operations_without_granting_ivv(self):
+        self.native_inventory()
+        empty = self.review_native(b"")
+        self.assertEqual(empty["receipts_compared"], 0)
+        self.assertEqual(empty["native"]["missing"], 384)
+        self.assertEqual(set(empty["native_by_operation"]), set(isolation.STAGES))
+        for totals in empty["native_by_operation"].values():
+            self.assertEqual(totals["missing"], 48)
+        data = (self.receipt(0, 5, b"private uninstall") +
+                self.receipt(0, 6, b"private remove", "failed") +
+                self.receipt(0, 7, b"private purge", "timed_out"))
+        partial = self.review_native(data)
+        for stage, status in (("uninstall", "reported_pass"), ("remove", "failed"), ("purge", "incomplete")):
+            totals = partial["native_by_operation"][stage]
+            self.assertEqual((totals[status], totals["missing"], sum(totals.values())), (1, 47, 48))
+        self.assertEqual(partial["receipts_compared"], 3)
+        self.assertNotIn("private", json.dumps(partial))
+        self.assertNotIn(pin(b"private remove"), json.dumps(partial))
+        self.native_inventory()
+        all_rows = b"".join(self.receipt(i, j, f"fixture {i} {j}".encode())
+                            for i in range(16) for j in range(24))
+        complete = self.review_native(all_rows)
+        self.assertEqual(complete["receipts_compared"], 384)
+        self.assertEqual(complete["native"]["reported_pass"], 384)
+        self.assertFalse(complete["execution_verified"])
+        self.assertEqual(complete["ivv"], "not_assessed")
+        self.assertFalse(complete["release_acceptance"])
+
+    def test_native_receipt_requires_the_original_candidate_and_result(self):
+        self.native_inventory()
+        original = b"raw fixture\r\n"
+        for key, wrong in (
+            ("schema", "unexpected"), ("source", "f" * 40), ("release", "v5.00.1"),
+            ("qualification_sha256", "0" * 64), ("artifact_sha256", "e" * 64),
+            ("package", self.doc["cells"][1]["package"]), ("platform", "other"),
+            ("profile", self.doc["cells"][2]["profile"]), ("identity", "unintended_group"),
+            ("stage", "purge"), ("extra", True), ("evidence_sha256", pin(original.rstrip())),
+            ("checks", dict.fromkeys(isolation.CHECKS, "failed")),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.review_native(self.receipt(0, 6, original, edits={key: wrong}))
+        for rewrite in (lambda raw: b'{"stage":"uninstall",' + raw[1:],
+                        lambda raw: raw.ljust(isolation.MAX_RECEIPT + 1), lambda raw: b"{}"):
+            with self.assertRaises(ValueError):
+                self.review_native(self.receipt(0, 6, original, rewrite=rewrite))
+        data = self.receipt(0, 6, original)
+        with self.assertRaises(ValueError):
+            self.review(data)
+        self.doc["schema"] = "syswarden.isolation.v1"
+        with self.assertRaises(ValueError):
+            self.review_native(data)
+
+    def test_native_receipt_cannot_relabel_or_reuse_observation_bytes(self):
+        self.native_inventory()
+        data = self.receipt(0, 5, b"original")
+        for tail in (data[:-1], data[:-1] + b"X", data + frame(b"extra")):
+            with self.assertRaises(ValueError):
+                self.review_native(tail)
+        with mock.patch.object(isolation, "MAX_TOTAL", len(data) - 8):
+            self.assertEqual(self.review_native(data)["receipts_compared"], 1)
+        with mock.patch.object(isolation, "MAX_TOTAL", len(data) - 9), self.assertRaises(ValueError):
+            self.review_native(data)
+        with self.assertRaises(ValueError):
+            self.review_native(data + self.receipt(0, 6, b"original", "failed"))
+        self.native_inventory()
+        with self.assertRaises(ValueError):
+            self.review_native(self.receipt(0, 0, self.cross))
+        self.native_inventory()
+        with self.assertRaises(ValueError):
+            self.review_native(attach(self.doc["cells"][0]["rows"][5], b"old format"))
+
     def test_component_reports_never_fill_native_profiles(self):
         summary = self.review()
         self.assertEqual(summary["components"], {"cross_uid": 152, "executable": 296})

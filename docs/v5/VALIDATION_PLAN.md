@@ -697,3 +697,21 @@ parent directory denied write permission. Require all three roles in
 order and a second successful owner review. The checker cannot establish
 the authenticity of a supplied event stream. Review the execution and
 capture chain independently and leave missing installed observations open.
+
+## Read installed isolation progress by operation
+
+For [native receipt review](ISOLATION_REVIEW.md#bind-each-installed-observation-to-its-original-receipt),
+track `native_by_operation` alongside the individual cell gaps. There are
+48 positions for each operation across eight profiles, two package names
+and three identities. Follow up every failed, incomplete and missing
+position in the selected scope. Keep unselected positions visible and
+record exclusions separately in the approved impact review.
+
+In particular, an uninstall cannot supply a missing package removal or
+purge. A distinct receipt is required even if package bytes are shared
+across distributions. The count of compared receipts includes failures
+and incomplete observations. It is never a completion percentage. Even
+384 reported passes leave `execution_verified` false and IVV unassessed.
+Before making a release decision, verify the provenance of the captures,
+the actual installation, independent postconditions and the applicable
+protected acceptance record.

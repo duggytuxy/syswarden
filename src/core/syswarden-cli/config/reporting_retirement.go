@@ -405,11 +405,11 @@ func retiredReportingSpans(content []byte) ([]retiredWebTUISpan, error) {
 			path := append(append([]string(nil), table...), tomlNodeKey(node)...)
 			value := node.Value()
 			if equalTOMLPath(path, "integrations") && value.Kind == unstable.InlineTable {
-				span, ok, err := locateRetiredInlineTableSpan(content, value, retiredReporter)
-				if err != nil || !ok {
+				inline, err := retiredReportingInlineSpans(content, value)
+				if err != nil || len(inline) == 0 {
 					return nil, errAmbiguousReporting
 				}
-				spans = append(spans, span)
+				spans = append(spans, inline...)
 				continue
 			}
 			if !equalTOMLPath(path, "integrations", retiredReporter) &&
@@ -440,4 +440,53 @@ func retiredReportingSpans(content []byte) ([]retiredWebTUISpan, error) {
 		spans = append(spans, retiredWebTUISpan{start, end})
 	}
 	return spans, parser.Error()
+}
+
+// The typed document has already established the exact retired table.
+// Dotted fields inside an inline parent may be separated by unrelated
+// assignments. Remove adjacent retired fields as one run so a comma
+// shared by two deleted entries cannot consume the next assignment.
+func retiredReportingInlineSpans(content []byte, table *unstable.Node) ([]retiredWebTUISpan, error) {
+	closeAt, commas, err := scanTOMLInlineTable(content, int(table.Raw.Offset))
+	if err != nil {
+		return nil, errAmbiguousReporting
+	}
+	type entry struct {
+		start  int
+		remove bool
+	}
+	var entries []entry
+	children := table.Children()
+	for children.Next() {
+		child := children.Node()
+		if child.Kind != unstable.KeyValue {
+			return nil, errAmbiguousReporting
+		}
+		key := tomlNodeKey(child)
+		remove := equalTOMLPath(key, retiredReporter) ||
+			equalTOMLPath(key, retiredReporter, "enabled") ||
+			equalTOMLPath(key, retiredReporter, "api_key")
+		entries = append(entries, entry{int(firstTOMLKeyOffset(child)), remove})
+	}
+	if len(entries) != len(commas)+1 {
+		return nil, errAmbiguousReporting
+	}
+	var spans []retiredWebTUISpan
+	for i := 0; i < len(entries); i++ {
+		if !entries[i].remove {
+			continue
+		}
+		first := i
+		for i+1 < len(entries) && entries[i+1].remove {
+			i++
+		}
+		start, end := entries[first].start, closeAt
+		if i < len(commas) {
+			end = commas[i] + 1
+		} else if first > 0 {
+			start = commas[first-1]
+		}
+		spans = append(spans, retiredWebTUISpan{start, end})
+	}
+	return spans, nil
 }

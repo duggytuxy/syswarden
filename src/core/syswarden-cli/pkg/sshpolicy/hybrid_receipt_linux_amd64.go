@@ -27,6 +27,15 @@ type HybridAccessExchange struct {
 	Hops                                    []HybridAccessHop `json:"-"`
 }
 
+// HybridGroupObservation is private, independently authenticated evidence
+// from the server for this exact login and session. Complete covers the
+// primary and all supplementary groups. A receipt alone supplies no list.
+type HybridGroupObservation struct {
+	User, SessionSHA256 string   `json:"-"`
+	Names               []string `json:"-"`
+	Complete            bool     `json:"-"`
+}
+
 // HybridAccessHop is a separately authenticated observation of the signed
 // session. For a forwarded route supply the jump before the destination.
 // The receipt commits to session identities, not to the negotiated methods.
@@ -36,6 +45,7 @@ type HybridAccessHop struct {
 	ClientOffer              []string                   `json:"-"`
 	Server                   HybridKEXLists             `json:"-"`
 	ServerConfig             []byte                     `json:"-"`
+	Groups                   *HybridGroupObservation    `json:"-"`
 	Authentication           HybridServerAuthentication `json:"-"`
 }
 
@@ -93,15 +103,39 @@ func permitsHybridUser(values sshEffective, user string) bool {
 	if !sshUser.MatchString(user) {
 		return false
 	}
-	allowed := len(values["allowusers"]) == 0
-	for _, key := range []string{"denyusers", "allowusers"} {
-		for _, row := range values[key] {
+	return permitsHybridNames(values["denyusers"], values["allowusers"], map[string]bool{user: true})
+}
+
+func permitsHybridGroups(values sshEffective, user string, groups *HybridGroupObservation) bool {
+	deny, allow := values["denygroups"], values["allowgroups"]
+	if groups == nil {
+		return len(deny) == 0 && len(allow) == 0
+	}
+	if groups.User != user || !groups.Complete || len(groups.Names) == 0 || len(groups.Names) > 256 {
+		return false
+	}
+	names := make(map[string]bool, len(groups.Names))
+	for _, name := range groups.Names {
+		if !sshUser.MatchString(name) || names[name] {
+			return false
+		}
+		names[name] = true
+	}
+	return permitsHybridNames(deny, allow, names)
+}
+
+// Any denied match excludes the account. A positive list must match at
+// least one name, even if other rows contain valid unrelated entries.
+func permitsHybridNames(deny, allow []string, names map[string]bool) bool {
+	allowed := len(allow) == 0
+	for index, rows := range [][]string{deny, allow} {
+		for _, row := range rows {
 			for name := range strings.SplitSeq(row, " ") {
 				if name != "*" && !sshUser.MatchString(name) {
 					return false
 				}
-				if name == "*" || name == user {
-					if key == "denyusers" {
+				if name == "*" || names[name] {
+					if index == 0 {
 						return false
 					}
 					allowed = true
@@ -110,6 +144,29 @@ func permitsHybridUser(values sshEffective, user string) bool {
 		}
 	}
 	return allowed
+}
+
+// The enrolled controller presents a plain public key. If the server has
+// disabled files, an effective command must still be a possible source.
+// Never read a key file or execute a command taken from a daemon dump.
+func permitsHybridKeySource(values sshEffective) bool {
+	files := values["authorizedkeysfile"]
+	command := values["authorizedkeyscommand"]
+	if len(files) > 1 || len(command) > 1 {
+		return false
+	}
+	if len(files) == 0 {
+		return true
+	}
+	if files[0] == "none" {
+		return len(command) == 1 && strings.HasPrefix(command[0], "/")
+	}
+	for path := range strings.SplitSeq(files[0], " ") {
+		if path == "" || path == "none" {
+			return false
+		}
+	}
+	return true
 }
 
 // The controller opens one session to run its challenge on the destination.
@@ -184,6 +241,7 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 		auth := h.Authentication
 		endpoint, err := netip.ParseAddrPort(pin.Address)
 		if err != nil || h.ContextID != id || h.Jump != (jumpTarget != "") || auth.SessionSHA256 != session ||
+			(h.Groups != nil && h.Groups.SessionSHA256 != session) ||
 			!matchesHybridKey(pin.HostKey, h.HostKeySHA256, auth.HostKey) || !matchesHybridClientKey(pin.ClientKey, auth) {
 			return false
 		}
@@ -194,7 +252,7 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 		}
 		reviews, err := AssessHybridSSH(mode, []HybridTransport{transport}, []HybridHopEvidence{evidence})
 		if len(reviews) != 1 || (err != nil && !errors.Is(err, ErrHybridKEXPolicy)) ||
-			!matchesHybridEndpointConfig(h.ServerConfig, endpoint, evidence, pin.User, jumpTarget) {
+			!matchesHybridEndpointConfig(h.ServerConfig, endpoint, evidence, pin.User, jumpTarget, h.Groups) {
 			return false
 		}
 		if err != nil {

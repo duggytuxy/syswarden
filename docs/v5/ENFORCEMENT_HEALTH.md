@@ -184,6 +184,21 @@ authorized remote response.
   Reauthorize before delivery, discard previous data on denial and never
   display an old page as current after the permission deadline.
 
+## Identify structural losses across a selection
+
+The [fleet summary](../../src/core/syswarden-core/alertview/structure_linux_amd64.go)
+requires a complete ordered selection and independent permission to read
+the [v3 checks](NATIVE_ENFORCEMENT.md). It counts a node once even when
+one absent table affects input, forwarding and declared rules. Inspect
+each layer separately to locate the affected path. A local match cannot
+clear an independent forwarding mismatch.
+
+An explicitly empty slot counts as unknown for all four checks. A stale
+receipt counts as stale throughout. Missing expected bytes, invalid
+clocks or a changed pin withhold all counts. Repeat the read at the
+earliest evidence or access deadline. No counts identify a node or prove
+that packets reached or failed to reach an application.
+
 ## Local runtime claims
 
 The Core firewall manager records failed or inconsistent set reads in its

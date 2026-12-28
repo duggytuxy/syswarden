@@ -329,6 +329,7 @@ func TestMaxMindCountryLocalRecoveryWindow(t *testing.T) {
 				plan.ValidUntil = at + 3
 				old := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, at + 5}
 				next := MaxMindRetentionLimit{target.Policy.GenerationSHA256, at + 8}
+				plan.PreviousDeleteBy, plan.TargetDeleteBy = old.DeleteBy, next.DeleteBy
 				required := []netip.Prefix{target.Generation.Networks[0].Network, target.Generation.Networks[6].Network}
 				access, err := CheckMaxMindProtectedAccess(target, next, required, at)
 				if err != nil {
@@ -441,7 +442,11 @@ func TestMaxMindLocalRefreshKeepsBothReviewWindows(t *testing.T) {
 			}
 			for _, fault := range []string{"valid", "old policy", "new policy", "review time", "omitted", "now blocked", "old expiry", "new expiry", "clock", "replaced"} {
 				t.Run(fault, func(t *testing.T) {
-					plan := MaxMindRefreshPlan{previous.Preview.PolicySHA256, next.Preview.PolicySHA256, access.RequiredSHA256, previous.ReviewedAt, next.ReviewedAt}
+					plan := MaxMindRefreshPlan{
+						PreviousPolicy: previous.Preview.PolicySHA256, NextPolicy: next.Preview.PolicySHA256,
+						RequiredSHA256: access.RequiredSHA256, PreviousReviewedAt: previous.ReviewedAt, TargetReviewedAt: next.ReviewedAt,
+						PreviousDeleteBy: old.DeleteBy, TargetDeleteBy: target.DeleteBy,
+					}
 					scope, limit := required, target
 					switch fault {
 					case "old policy":
@@ -461,6 +466,7 @@ func TestMaxMindLocalRefreshKeepsBothReviewWindows(t *testing.T) {
 						plan.RequiredSHA256 = before.RequiredSHA256
 					case "new expiry":
 						limit.DeleteBy = at + 2
+						plan.TargetDeleteBy = limit.DeleteBy
 					}
 					calls := 0
 					clock := func() int64 {
@@ -545,7 +551,7 @@ func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
 				}
 				return access.RequiredSHA256
 			}
-			plan := MaxMindReturnPlan{allow, block, review.Preview.PolicySHA256, pin(required), start}
+			plan := MaxMindReturnPlan{allow, block, review.Preview.PolicySHA256, pin(required), start, limit.DeleteBy}
 			clock := func() int64 { return start }
 			change, err := plan.CheckLocal(dir, review, limit, required, clock)
 			if err != nil || change.Previous.RequiredSHA256 != plan.RequiredSHA256 ||
@@ -569,6 +575,11 @@ func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
 			bad = plan
 			bad.SourceReviewedAt++
 			reject(bad, required, clock)
+			for _, delta := range []int64{-1, 1} {
+				bad = plan
+				bad.SourceDeleteBy += delta
+				reject(bad, required, clock)
+			}
 			bad = plan
 			bad.Block.IPv4 = nil
 			reject(bad, required, clock)
@@ -644,6 +655,59 @@ func TestMaxMindLocalSwitchPinsReviewAndRetention(t *testing.T) {
 						t.Fatal("changed review or retention returned partial results")
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestMaxMindLocalPlansRejectChangedRetention(t *testing.T) {
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		t.Run(edition, func(t *testing.T) {
+			older, newer := syntheticMaxMindRefresh(t, edition)
+			start := newer.ReviewedAt + 1
+			a := MaxMindRetentionLimit{older.Policy.GenerationSHA256, start + 10}
+			b := MaxMindRetentionLimit{newer.Policy.GenerationSHA256, start + 20}
+			scope := []netip.Prefix{newer.Generation.Networks[0].Network}
+			access, err := CheckMaxMindProtectedAccess(newer, b, scope, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh := MaxMindRefreshPlan{
+				PreviousPolicy: older.Preview.PolicySHA256, NextPolicy: newer.Preview.PolicySHA256,
+				RequiredSHA256: access.RequiredSHA256, PreviousReviewedAt: older.ReviewedAt, TargetReviewedAt: newer.ReviewedAt,
+				PreviousDeleteBy: a.DeleteBy, TargetDeleteBy: b.DeleteBy,
+			}
+			reverse := recoveryPlan("rollback", newer, older, start)
+			reverse.ValidUntil = start + 5
+			reverse.PreviousDeleteBy, reverse.TargetDeleteBy = b.DeleteBy, a.DeleteBy
+			if _, err := CompareRetainedMaxMindRecovery(newer, older, reverse, b, a, start); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := os.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dir.Close() }()
+			unexpected := func() int64 {
+				t.Fatal("refresh started after its retention decision changed")
+				return 0
+			}
+			for _, delta := range []int64{-1, 1} {
+				for _, limit := range []*MaxMindRetentionLimit{&a, &b} {
+					limit.DeleteBy += delta
+					// Both changed limits still permit the original comparison window.
+					if _, err := CompareRetainedMaxMindRefresh(older, newer, a, b, start); err != nil {
+						t.Fatal("fixture no longer permits a new review", err)
+					}
+					local, result, err := refresh.CheckLocal(dir, older, newer, a, b, scope, unexpected)
+					if err == nil || result != (MaxMindRetainedRefresh{}) || local != (MaxMindLocalAccess{}) {
+						t.Fatal("retained refresh ignored an altered deletion deadline")
+					}
+					if got, err := CompareRetainedMaxMindRecovery(newer, older, reverse, b, a, start); err == nil || got != (MaxMindRecovery{}) {
+						t.Fatal("rollback accepted a changed retention decision")
+					}
+					limit.DeleteBy -= delta
+				}
 			}
 		})
 	}

@@ -261,6 +261,73 @@ class ExternalGuidanceTests(unittest.TestCase):
         (path.parent / "unreviewed").touch()
         self.inventory(*args, *selected, reject=True)
 
+    def test_rendered_copies_require_every_exact_shell_block_on_the_pinned_revisions(self):
+        body = 'verify "private-name" \\\n  --manifest pinned.json || exit 1\n'
+        page = "~~~~text\n```sh\nignore\n```\n~~~~\n```bash\n" + body + "```\n"
+        self.write("Home.md", page.encode())
+        wiki = self.commit(self.site)
+        self.write("Home.md", ("~~~sh\n" + body + "~~~\n```shell\n" + body + "```\n").encode())
+        website = self.commit(wiki)
+        args = ("--wiki", str(self.repo), wiki, "--site", str(self.repo), website)
+        report = self.inventory(*args, "--command-inventory")
+        self.assertEqual(self.inventory(*args)["inventory_sha256"], report["inventory_sha256"])
+        commands = report["command_blocks"]
+        self.assertEqual([(item["surface"], item["line"]) for item in commands],
+                         [("wiki", 6), ("site", 1), ("site", 5)])
+        self.assertTrue(all(item["sha256"] == hashlib.sha256(body.encode()).hexdigest() for item in commands))
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        root = Path(private.name)
+
+        def pin(name, data):
+            wire = json.dumps(data).encode()
+            path = root / name
+            path.write_bytes(wire)
+            path.chmod(0o600)
+            return hashlib.sha256(wire).hexdigest()
+
+        def prepare(current):
+            decisions = [dict(surface=surface, entry=entry, line=line, column=column,
+                              action="retain", reason="synthetic review", version=None)
+                         for (surface, entry, line, column), _ in guidance._positions(current["inventories"])]
+            scope = current["inventory_sha256"]
+            selection = pin("dispositions.json", dict(schema="syswarden.external-guidance-dispositions.v1",
+                                                       inventory_sha256=scope, decisions=decisions))
+            copies = [dict(surface=item["surface"], entry=item["entry"], line=item["line"], text=body)
+                      for item in current["command_blocks"]]
+            document = dict(schema="syswarden.guidance-copies.v1", inventory_sha256=scope,
+                            dispositions_sha256=selection, copies=copies)
+            return ("--dispositions", private.name, selection), document
+
+        def options(data):
+            return ("--rendered-commands", pin("copies.json", data))
+
+        selected, plan = prepare(report)
+        extra = options(plan)
+        checked = self.inventory(*args, *selected, *extra)
+        self.assertEqual(checked["rendered_copies_compared"], 3)
+        self.assertFalse(checked["commands_verified"] or checked["published_pages_verified"])
+        self.inventory(*args, *extra, reject=True)
+        self.inventory(*args, *selected, *extra, *extra, reject=True)
+        rows = plan["copies"]
+        for change in (dict(copies=rows[:-1]), dict(copies=rows[::-1]),
+                       dict(dispositions_sha256="b" * 64), dict(inventory_sha256="c" * 64)):
+            self.inventory(*args, *selected, *options(plan | change), reject=True)
+        for change in (dict(line=True), dict(text=body.rstrip()), dict(text=body.replace("exit 1", "true")),
+                       dict(text="$ " + body), dict(text=body.replace("\n", "\r\n"))):
+            with patch.dict(rows[1], change):
+                self.inventory(*args, *selected, *options(plan), reject=True)
+        self.inventory(*args, *selected, *extra, reject=True)
+        self.write("Home.md", ("```bash\n$ " + body + "```\n").encode())
+        prompted = (*args[:-1], self.commit(website))
+        review = self.inventory(*prompted, "--command-inventory")
+        self.assertTrue(review["command_blocks"][-1]["possible_prompt"])
+        selected, plan = prepare(review)
+        plan["copies"][-1]["text"] = "$ " + body
+        self.inventory(*prompted, *selected, *options(plan), reject=True)
+        self.write("Home.md", b"```sh\nunfinished\n")
+        self.inventory(*args[:-1], self.commit(website), "--command-inventory", reject=True)
+
     def test_external_inventory_refuses_partial_results_and_unsafe_inputs(self):
         wiki = ("--wiki", str(self.repo), self.wiki)
         for args in ((), (*wiki, *wiki), (*wiki, "--site", str(self.repo), "HEAD"),

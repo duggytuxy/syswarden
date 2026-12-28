@@ -155,7 +155,7 @@ func AssessHybridSSHWithServerConfig(mode HybridMode, route []HybridTransport, e
 		return nil, ErrHybridEvidence
 	}
 	for i, transport := range route {
-		if !matchesHybridEndpointConfig(dumps[transport.ID], netip.AddrPort{}, evidence[i], "", "") {
+		if !matchesHybridEndpointConfig(dumps[transport.ID], netip.AddrPort{}, evidence[i], "", "", nil) {
 			return nil, fmt.Errorf("%w at hop %d: inconsistent effective server configuration", ErrHybridEvidence, i+1)
 		}
 	}
@@ -230,7 +230,7 @@ func permitsHybridPublicKey(rows []string, client HybridClient) bool {
 	return allowed
 }
 
-func matchesHybridEndpointConfig(output []byte, endpoint netip.AddrPort, hop HybridHopEvidence, user, jumpTarget string) bool {
+func matchesHybridEndpointConfig(output []byte, endpoint netip.AddrPort, hop HybridHopEvidence, user, jumpTarget string, groups *HybridGroupObservation) bool {
 	if !bytes.HasSuffix(output, []byte("\n")) ||
 		(!bytes.HasPrefix(output, []byte("port ")) && !bytes.HasPrefix(output, []byte("Port "))) {
 		return false
@@ -238,7 +238,7 @@ func matchesHybridEndpointConfig(output []byte, endpoint netip.AddrPort, hop Hyb
 	values, err := parseEffective(output)
 	if err != nil || len(values["addressfamily"]) != 1 || len(values["kexalgorithms"]) != 1 ||
 		values["kexalgorithms"][0] != strings.Join(hop.Server.Effective, ",") || !matchesHybridAuthentication(values, hop) ||
-		(endpoint.IsValid() && !permitsHybridUser(values, user)) ||
+		(endpoint.IsValid() && (!permitsHybridUser(values, user) || !permitsHybridGroups(values, user, groups) || !permitsHybridKeySource(values))) ||
 		(jumpTarget != "" && !permitsHybridForward(values, jumpTarget)) ||
 		(endpoint.IsValid() && jumpTarget == "" && !permitsHybridChallenge(values)) {
 		return false

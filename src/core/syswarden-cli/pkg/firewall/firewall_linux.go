@@ -2785,6 +2785,9 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 		return fmt.Errorf("reinspect compatibility wrappers after reconciliation: %w", err)
 	}
 	if !sameLinuxWrapperRules(pendingOwned, finalOwned) {
+		if err := plan.verifyFirewalldReceiptChanges(finalOwned); err != nil {
+			return err
+		}
 		return plan.publishReceipt(finalOwned)
 	}
 	return nil

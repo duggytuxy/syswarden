@@ -36,23 +36,11 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		len(investigation) == 0 || len(investigation) > v5.MaxBlockInvestigationBytes {
 		return nil, ErrAuthority
 	}
-	e := row.entry
-	if row.assessment == nil || row.cached || e.ReportState != v5.Present || e.CurrentReachability != "reachable" ||
-		e.ObservedAt.State != v5.Present || row.issuedAt.IsZero() ||
-		e.ClockQuality.State != v5.Present || e.ClockQuality.Reported.Value != "synchronized" {
-		return nil, ErrAuthority
-	}
-	collected, err := time.Parse(time.RFC3339Nano, e.CollectedAt)
+	collected, err := row.synchronizedReport()
 	if err != nil {
 		return nil, ErrAuthority
 	}
-	// A fresh collector receipt can carry an old agent measurement. Only
-	// disclose a private control for a synchronized observation made within
-	// the selected challenge, including its exact endpoints.
-	observed, err := time.Parse(time.RFC3339Nano, e.ObservedAt.Reported.Value)
-	if err != nil || observed.Before(row.issuedAt) || observed.After(collected) {
-		return nil, ErrAuthority
-	}
+	e := row.entry
 	parent := bytes.Clone(investigation)
 	type readWindow struct {
 		access    BlockAccess

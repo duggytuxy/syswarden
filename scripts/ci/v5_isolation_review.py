@@ -33,6 +33,7 @@ RESULTS = ("passed", "failed", "skipped", "timed_out", "unsupported")
 TOOLS = ("syswarden-authority", "syswarden-authority-exec", "syswarden-authority-launch")
 MAX_TOOL = 32 * 1024 * 1024
 MAX_INDEX = 512 * 1024
+MAX_RECEIPT = 4096
 MAX_RECORD = 1024 * 1024
 MAX_TOTAL = 64 * MAX_RECORD
 
@@ -101,29 +102,58 @@ def _inventory(stream: BinaryIO, release: str, source: str,
     return index, set(_reserved(summary)), summary, reports
 
 
-def template(stream: BinaryIO, release: str, source: str, qualification_sha256: str) -> dict:
+def template(stream: BinaryIO, release: str, source: str, qualification_sha256: str, *,
+             native: bool = False) -> dict:
     """Create an empty native inventory from a pinned summary and two reports."""
     inventory, _, _, _ = _inventory(stream, release, source, qualification_sha256)
     _check(stream.read(1) == b"")
+    if native:
+        inventory["schema"] = "syswarden.isolation.v2"
     return inventory
 
 
-def _row(stream: BinaryIO, row: dict, seen: set[str], remaining: int) -> tuple[str, int]:
+def _receipt_binding(index: dict, cell: dict, slot: dict) -> dict:
+    """Derive the required coordinates from the qualified inventory."""
+    return {
+        "schema": "syswarden.isolation-receipt.v1",
+        **{key: index[key] for key in ("release", "source", "qualification_sha256")},
+        **{key: cell[key] for key in ("profile", "package", "platform", "artifact_sha256")},
+        "identity": slot["identity"], "stage": slot["stage"],
+    }
+
+
+def _row(stream: BinaryIO, row: dict, seen: set[str], remaining: int,
+         binding: dict | None = None) -> tuple[str, int]:
     checks = row["checks"]
     if checks is None:
         _check(row["record_sha256"] is None)
         return "missing", 0
     _check(isinstance(checks, dict) and checks.keys() == set(CHECKS))
     _check(all(result in RESULTS for result in checks.values()))
-    raw = _frame(stream, min(MAX_RECORD, remaining))
+    raw = _frame(stream, min(MAX_RECORD if binding is None else MAX_RECEIPT, remaining))
     digest = _digest(raw)
     _check(digest == row["record_sha256"] and digest not in seen)
     seen.add(digest)
+    size = len(raw)
+    if binding is not None:
+        # Keep the original payload separate. A second receipt for the
+        # same bytes cannot turn one observation into multiple campaigns.
+        receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=acceptance.unique_object,
+                             parse_float=_reject_number, parse_constant=_reject_number)
+        _check(isinstance(receipt, dict))
+        evidence = receipt.get("evidence_sha256")
+        _check(isinstance(evidence, str) and re.fullmatch(r"[a-f0-9]{64}", evidence) is not None)
+        _check(receipt == {**binding, "checks": checks, "evidence_sha256": evidence})
+        _check(evidence not in seen)
+        data = _frame(stream, min(MAX_RECORD, remaining - size))
+        _check(_digest(data) == evidence)
+        seen.add(evidence)
+        size += len(data)
     if "failed" in checks.values():
-        return "failed", len(raw)
+        return "failed", size
     if all(value == "passed" for value in checks.values()):
-        return "reported_pass", len(raw)
-    return "incomplete", len(raw)
+        return "reported_pass", size
+    return "incomplete", size
 
 
 def _reject_number(_):
@@ -330,9 +360,12 @@ def _compare_pair(stream: BinaryIO, pair_sha256: str, builds_sha256: str, tools:
 
 def review(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
            index_sha256: str, builds_sha256: str | None = None,
-           pair_sha256: str | None = None, expiry_sha256: str | None = None) -> dict:
+           pair_sha256: str | None = None, expiry_sha256: str | None = None, *,
+           native: bool = False) -> dict:
     """Require the independently approved index before processing private records."""
     expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256)
+    if native:
+        expected["schema"] = "syswarden.isolation.v2"
     raw = _frame(stream, MAX_INDEX)
     _check(_digest(raw) == index_sha256)
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=acceptance.unique_object,
@@ -359,6 +392,7 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
             raise ValueError("component pair comparison failed") from None
     remaining = MAX_TOTAL
     totals = dict.fromkeys(("reported_pass", "failed", "missing", "incomplete"), 0)
+    by_operation = {stage: totals.copy() for stage in STAGES}
     cells = []
     for cell, target in zip(doc["cells"], expected["cells"], strict=True):
         _check(isinstance(cell, dict) and cell.keys() == target.keys())
@@ -370,7 +404,9 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
         for row, slot in zip(cell["rows"], target["rows"], strict=True):
             _check(isinstance(row, dict) and row.keys() == slot.keys())
             _check(row["identity"] == slot["identity"] and row["stage"] == slot["stage"])
-            status, length = _row(stream, row, seen, remaining)
+            binding = _receipt_binding(expected, target, slot) if native else None
+            status, length = _row(stream, row, seen, remaining, binding)
+            by_operation[slot["stage"]][status] += 1
             remaining -= length
             by_stage[slot["stage"]][status] += 1
             totals[status] += 1
@@ -383,6 +419,10 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
         cells.append({"profile": target["profile"], "package": target["package"], "stages": by_stage,
                       "gaps": gaps})
     _check(stream.read(1) == b"")
+    if native:
+        paired.update(native_by_operation=by_operation,
+                      receipts_compared=sum(totals.values()) - totals["missing"],
+                      execution_verified=False)
     return {**paired, "ivv": "not_assessed", "release_acceptance": False, "source": source,
             "release": release, "index_sha256": index_sha256, "native": totals, "cells": cells,
             **({"component_builds_compared": len(TOOLS), "execution_verified": False}
@@ -392,18 +432,20 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
 
 def main() -> int:
     args = sys.argv[1:]
-    modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8}
+    modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8,
+             "template-native": 4, "review-native": 5, "review-native-expiry": 8}
     if not args or len(args) != modes.get(args[0]):
-        print("Usage: template RELEASE COMMIT QUALIFICATION_SHA256 or "
-              "review RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
+        print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
+              "review or review-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
               "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
               "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 or "
-              "review-expiry RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256",
+              "review-expiry or review-native-expiry RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
+              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256",
               file=sys.stderr)
         return 2
     try:
-        operation = template if args[0] == "template" else review
-        result = operation(sys.stdin.buffer, *args[1:])
+        operation = template if args[0] in ("template", "template-native") else review
+        result = operation(sys.stdin.buffer, *args[1:], native="native" in args[0])
     except (ValueError, TypeError, RecursionError, RuntimeError, OSError):
         print("Private isolation review failed.", file=sys.stderr)
         return 1

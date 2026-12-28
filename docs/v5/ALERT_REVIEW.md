@@ -262,3 +262,15 @@ The jumps stop at the ends of the interval. Use `<` to return from a
 match to the ban report, or press `r` to inspect the surrounding history
 with the match selected. A missing service never supplies a match.
 The keys leave the filters and pending receipts unchanged.
+
+### Find later allows and detections for the reported service
+
+In ban review, press `u` for the next **ALLOWED** receipt or `d` for the
+next **DETECTED** receipt for the IP and exact service on the visible ban
+report. Use `U` or `D` to step back. The counts beside these keys exclude
+other services, kernel observations, simulations and shadow reports.
+The broader WAF counts above them still cover all visible services.
+
+The keys stop at the edge of the visible report interval. Review active
+filters and session gaps before drawing conclusions. A later allowed
+receipt alone cannot show whether a ban was installed or removed.

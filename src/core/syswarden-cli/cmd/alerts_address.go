@@ -39,7 +39,7 @@ type banReceipts struct {
 	report                                                        terminalAlert
 	index, detected, allowed, simulated, shadow, otherWAF, kernel int
 	otherService, unknownService                                  int
-	sameService                                                   receiptPosition
+	sameService, allowedService, detectedService                  receiptPosition
 }
 
 // Compare validated keys with the report, never a shortened feed label.
@@ -67,6 +67,12 @@ func (b *banReceipts) add(r terminalAlert, index, row, selected int) {
 		switch b.serviceMatch(r) {
 		case "same":
 			b.sameService.add(row, selected)
+			switch r.code {
+			case "ALLOWED":
+				b.allowedService.add(row, selected)
+			case "DETECTED":
+				b.detectedService.add(row, selected)
+			}
 		case "other":
 			b.otherService++
 		default:
@@ -166,6 +172,14 @@ func (v *alertReview) stepAddress(key rune) {
 		next = w.after.sameService.previous
 	case ')':
 		next = w.after.sameService.next
+	case 'u':
+		next = w.after.allowedService.next
+	case 'U':
+		next = w.after.allowedService.previous
+	case 'd':
+		next = w.after.detectedService.next
+	case 'D':
+		next = w.after.detectedService.previous
 	}
 	if w.index > 0 && next > 0 {
 		v.showDetail(next-row, v.showAddress)
@@ -327,9 +341,12 @@ func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
 		}
 		count := b.detected + b.allowed + b.simulated + b.shadow + b.otherWAF + b.kernel
 		fmt.Fprintf(&out, "Later receipts for this IP: %d %s\n", count, end)
-		fmt.Fprintf(&out, "WAF detected: %d | Allowed: %d | Simulated: %d | Shadow: %d\nOther WAF: %d | Kernel: %d\n",
+		fmt.Fprintf(&out, "WAF detected: %d | Allowed: %d | Simulated: %d | Shadow: %d\nOther WAF: %d | Kernel: %d",
 			b.detected, b.allowed, b.simulated, b.shadow, b.otherWAF, b.kernel)
-		fmt.Fprintf(&out, "WAF service: %d same | %d other | %d unknown",
+		if b.allowedService.total+b.detectedService.total > 0 {
+			fmt.Fprintf(&out, " | Same service  u/U Allowed %d  d/D Detected %d", b.allowedService.total, b.detectedService.total)
+		}
+		fmt.Fprintf(&out, "\nWAF service: %d same | %d other | %d unknown",
 			b.sameService.total, b.otherService, b.unknownService)
 		if b.sameService.total > 0 {
 			out.WriteString("   ( ) Same service")

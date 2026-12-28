@@ -528,3 +528,44 @@ or a substituted session stop the review. Retain the original captures
 and investigate before retrying. These comparisons cannot prove where
 the files came from, which processes ran or whether access survived.
 Verify those facts and the effective hardening on the native system.
+
+### Compare the preflight and initial system
+
+With the five upgrade exports and both cold returns, add
+`--baseline-exports "${PREFLIGHT:?}" "${INITIAL:?}"`. Use the same private
+permissions and collect both directories separately before the upgrade.
+Keep the preflight session distinct from the initial session even when
+both came from the same boot.
+
+During preflight capture the seven route, policy and unrelated inventory
+files listed above, `access.bin` matching the signed history's `ssh.bin`
+and the matching `session.bin`. Supply only those nine files. In the
+initial directory collect the same nine roles for the initial observation
+plus the original DEB and `config.bin` as for a cold return. Require
+`baseline_files_compared` equal to 20. A missing or changed observation
+stops comparison. Independently reproduce the approved hardening and
+exercise access on the actual systems before relying on these exports.
+
+### Check package status at each known installation
+
+Add `--package-status "${STATUS_DIRECTORY:?}"` to the complete upgrade
+and cold return comparison. Use a separate private directory with
+eight original `<stage>.log` files matching the signed observations.
+At each stage except `interrupted`, also retain `<stage>.status` with
+the exact standard output of this read-only query on the observed
+system. Stop on query failure and preserve all attempts privately.
+
+```sh
+LC_ALL=C dpkg-query --show --showformat='${Package}\t${Version}\t${Architecture}\t${Status}\n' syswarden
+```
+
+This rehearsal covers the full AMD64 package in the `install ok installed`
+state only. Each version must match its stage, including the first and
+last returns. Keep holds and other administrative choices intact if the
+system is outside this profile. An interrupted attempt has no assumed
+version. Preserve any diagnostics from that stage outside this directory.
+Require `package_statuses_compared` equal to 7. The reader checks the
+exports against signed history. The extra files are outside the campaign
+seal. Verify their origin, native package state, services and effective
+protection independently. Test uninstall, remove, purge and reinstall
+as separate operations.

@@ -15,6 +15,7 @@ if __package__:
     from . import native_package_signature_gate as gate
     from . import v5_delivery_review as delivery
     from . import v5_migration_build as build
+    from . import v5_migration_records as private
     from . import v5_package_payload as payloads
     from . import v5_source_review as sources
 else:
@@ -22,6 +23,7 @@ else:
     import native_package_signature_gate as gate
     import v5_delivery_review as delivery
     import v5_migration_build as build
+    import v5_migration_records as private
     import v5_package_payload as payloads
     import v5_source_review as sources
 
@@ -190,6 +192,83 @@ def compare(repository: Path, source: dict, directory: Path, plan_sha256: str, *
         if static_apk:
             result.update(schema="syswarden.static-apk-rebuild-review.v1", executable_format="static-apk")
     return result
+
+
+_COSTS = ("allocations", "peak_rss_bytes", "cpu_ns")
+_METRICS = {*_COSTS, "throughput"}
+_ORDERS = (("baseline", "trial", "restored"), ("trial", "restored", "baseline"),
+           ("restored", "baseline", "trial"))
+
+
+def _compare_costs(samples, limits):
+    """Compare equal workloads in each round without rounding or averaging away a failure."""
+    for role, bounds in limits.items():
+        baseline, other = samples["baseline"], samples[role]
+        for metric in _COSTS:
+            if other[metric] * 10000 > baseline[metric] * (10000 + bounds[metric]):
+                raise ValueError("runtime cost exceeds the approved limit")
+        # Throughput is operations / elapsed. The operation count is fixed.
+        if baseline["elapsed_ns"] * 10000 < other["elapsed_ns"] * (10000 - bounds["throughput"]):
+            raise ValueError("throughput loss exceeds the approved limit")
+
+
+def runtime_comparison(stack, selection, size_pin, approval, plans):
+    """Read the predeclared limits and the nine original measurements before checking either build."""
+    root, budget_pin, results_pin = selection
+    if not Path(root).is_absolute():
+        raise ValueError("absolute runtime comparison path required")
+    directory, _ = stack.enter_context(payloads._private_root(Path(root)))
+    records = private.Records(directory)
+    budget = gate.decode_json(records.read("runtime-budget.json", 4096, delivery._require_pin(budget_pin)),
+                              "runtime budget")
+    gate.exact_keys(budget, {"schema", "size_budget_sha256", "approved_unix_ms", "workload_sha256",
+                             "environment_sha256", "operations", "max_regression_bps"}, "runtime budget")
+    if (budget["schema"] != "syswarden.compiler-runtime-budget.v1" or budget["size_budget_sha256"] != size_pin
+            or type(budget["approved_unix_ms"]) is not int or budget["approved_unix_ms"] != approval
+            or type(budget["operations"]) is not int or not 0 < budget["operations"] < 2**63
+            or budget["workload_sha256"] == budget["environment_sha256"]):
+        raise ValueError("unexpected runtime budget scope")
+    for name in ("workload", "environment"):
+        records.read(name + ".bin", 1 << 20, delivery._require_pin(budget[name + "_sha256"]))
+    limits = gate.exact_keys(budget["max_regression_bps"], {"trial", "restored"}, "runtime stages")
+    for fields in limits.values():
+        gate.exact_keys(fields, _METRICS, "runtime limits")
+        if any(type(bound) is not int or not 0 <= bound < 10000 for bound in fields.values()):
+            raise ValueError("invalid runtime limit")
+
+    raw = records.read("measurements.json", 32768, delivery._require_pin(results_pin))
+    result = gate.decode_json(raw, "runtime results")
+    rows = result.pop("samples", None)
+    if (result != dict(schema="syswarden.compiler-runtime-samples.v1", runtime_budget_sha256=budget_pin,
+                       plan_sha256=plans[0], rebuild_plan_sha256=plans[1])
+            or type(rows) is not list or len(rows) != 9):
+        raise ValueError("wrong runtime evidence or incomplete rounds")
+    now = time.time_ns()
+    # The first measurement must follow the joint budget approval. The
+    # paired build reader also checks both completions in that interval.
+    previous_end = (approval + 1) * 1_000_000
+    for index, order in enumerate(_ORDERS):
+        samples = {}
+        for role, row in zip(order, rows[index * 3:index * 3 + 3], strict=True):
+            gate.exact_keys(row, {"role", "started_unix_ms", "operations", "workload_sha256", "environment_sha256",
+                                  "elapsed_ns", *_COSTS}, "runtime sample")
+            for key in ("operations", "workload_sha256", "environment_sha256"):
+                if type(row[key]) is not type(budget[key]) or row[key] != budget[key]:
+                    raise ValueError("runtime scope changed")
+            if (row["role"] != role or any(type(row[key]) is not int or not 0 <= row[key] < 2**63
+                                           for key in ("started_unix_ms", "elapsed_ns", *_COSTS))
+                    or not row["elapsed_ns"] or not row["peak_rss_bytes"] or not row["cpu_ns"]):
+                raise ValueError("invalid runtime observation")
+            start = row["started_unix_ms"] * 1_000_000
+            if start < previous_end or start + row["elapsed_ns"] > now:
+                raise ValueError("overlapping or future runtime observation")
+            previous_end = start + row["elapsed_ns"]
+            samples[role] = row
+        _compare_costs(samples, limits)
+    records.claim_files(set())
+    records.recheck()
+    stack.callback(records.recheck)
+    return rows[0]["started_unix_ms"]
 
 
 def origin_exports(base, pie_builds, apk_builds):

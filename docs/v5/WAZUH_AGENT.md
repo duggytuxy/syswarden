@@ -194,9 +194,17 @@ For #541, the guard also compares the main package database across the
 entire authorization exchange under the native lock. It samples trusted
 metadata before inspecting installed packages, before asking for approval
 and after the final service, account and policy checks. Each sample and
-each package query also checks the Debian pending update directory or the
-RPM SQLite write-ahead log, rollback journal and shared-memory file
-(`-shm`). Each may be absent or empty. A present file must be a regular,
+each package query also checks the Debian pending update directory or
+the RPM SQLite files.
+
+On Debian, the update directory must be present, trusted and empty.
+The guard checks its identity before and after looking for a single
+entry. Even a dangling link or a pending entry with unchanged directory
+metadata stops review or dispatch. Preserve the directory and ask the
+package administrator to resolve pending updates before a fresh review.
+
+On RPM systems the SQLite write-ahead log, rollback journal and
+shared-memory file (`-shm`) may be absent or empty. A present file must be a regular,
 single-link file owned and readable by root without group or public
 write permission. Creation, removal, replacement or a metadata change
 other than access time invalidates the observation. This includes changes
@@ -208,7 +216,8 @@ A replacement, edit or loss of trust blocks dispatch and leaves the
 private request pending.
 Reconcile the package database and request together before recovery.
 The [handoff tests](../../src/core/syswarden-cli/pkg/wazuhagent/manager_linux_amd64_test.go)
-simulate both managers, including shared memory appearing after approval.
+simulate both managers, including a Debian update entry or RPM shared
+memory appearing after approval.
 The checks cannot detect changes that leave the observed metadata intact
 or changes after the last sample. Native RPM behavior still needs testing.
 

@@ -300,6 +300,93 @@ class BuildReviewTests(sources.SourceFixture):
             self.run_review(*args, *chosen, reject=True)
             self.assertEqual(checked.call_count, 6)
 
+    def test_runtime_rounds_bind_predeclared_limits_both_builds_and_the_exact_workload(self):
+        self.trial()
+        self.repeat()
+        _, option, pins = self.compiler_archives()
+        repeat = self.repeat_args()
+        stages = self.plan["stages"]
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        root = Path(private.name)
+        size = root / "size"
+        size.mkdir(mode=0o700)
+        runtime = root / "runtime"
+        runtime.mkdir(mode=0o700)
+
+        def retain(path, data):
+            wire = json.dumps(data).encode()
+            path.write_bytes(wire)
+            path.chmod(0o600)
+            return hashlib.sha256(wire).hexdigest()
+
+        approved = 1700000000500
+        size_pin = retain(size / "budget.json", dict(
+            schema="syswarden.compiler-size-budget.v1", baseline=self.base, trial=stages["trial"]["commit"],
+            restored=stages["restored"]["commit"], compiler_sha256=pins, executable_format="pie",
+            approved_unix_ms=approved,
+            max_growth_bytes={role: dict.fromkeys(fixtures.NAMES, 0) for role in ("trial", "restored")}))
+        args = (*repeat, *option, *pins, "--size-budget", str(size), size_pin)
+        scope = dict(workload_sha256=retain(runtime / "workload.bin", "synthetic input"),
+                     environment_sha256=retain(runtime / "environment.bin", "synthetic environment"),
+                     operations=1000)
+        limits = {role: dict(allocations=0, peak_rss_bytes=2000, cpu_ns=2000, throughput=2000)
+                  for role in ("trial", "restored")}
+        budget = dict(schema="syswarden.compiler-runtime-budget.v1", **scope, size_budget_sha256=size_pin,
+                      approved_unix_ms=approved, max_regression_bps=limits)
+        rows = []
+        for role in ("baseline", "trial", "restored", "trial", "restored", "baseline",
+                     "restored", "baseline", "trial"):
+            factor = 100 if role == "baseline" else 120
+            rows.append(dict(role=role, started_unix_ms=1700000003000 + len(rows), **scope,
+                             allocations=0, cpu_ns=factor, peak_rss_bytes=factor * 1024,
+                             elapsed_ns=100 if role == "baseline" else 125))
+        samples = dict(schema="syswarden.compiler-runtime-samples.v1", samples=rows,
+                       plan_sha256=hashlib.sha256(json.dumps(self.plan).encode()).hexdigest(),
+                       rebuild_plan_sha256=repeat[-1])
+
+        def selected():
+            pin = retain(runtime / "runtime-budget.json", budget)
+            results = retain(runtime / "measurements.json", dict(samples, runtime_budget_sha256=pin))
+            return ("--runtime-comparison", str(runtime), pin, results)
+
+        options = selected()
+        result = self.run_review(*args, *options)
+        self.assertEqual((result["runtime_rounds_compared"], result["runtime_samples_compared"]), (3, 9))
+        self.assertFalse(result["runtime_performance_verified"] or result["toolchain_accepted"])
+        for item in (*options[1:], scope["environment_sha256"], scope["workload_sha256"]):
+            self.assertNotIn(item, json.dumps(result))
+        self.run_review(*args, *options, *options, reject=True)
+        self.run_review(*args[:-3], *options, reject=True)
+        for target, changes in (
+                (rows[0], dict(started_unix_ms=approved - 1)),
+                (rows[0], dict(started_unix_ms=approved)),
+                (rows[0], dict(started_unix_ms=1700000002002)),
+                (rows[1], dict(started_unix_ms=rows[0]["started_unix_ms"])),
+                (rows[2], dict(cpu_ns=121)), (rows[3], dict(peak_rss_bytes=120 * 1024 + 1)),
+                (rows[4], dict(allocations=1)), (rows[5], dict(operations=True)),
+                (rows[6], dict(role="trial")), (rows[7], dict(environment_sha256=scope["workload_sha256"])),
+                (rows[8], dict(elapsed_ns=126)), (rows[8], dict(elapsed_ns=0)),
+                (samples, dict(samples=rows[:-1])), (samples, dict(plan_sha256=repeat[-1])),
+                (budget, dict(approved_unix_ms=approved + 1)), (budget, dict(size_budget_sha256=repeat[-1])),
+                (limits["trial"], dict(throughput=10000)), (limits["restored"], dict(cpu_ns=2000.0))):
+            with self.subTest(change=changes), mock.patch.dict(target, changes):
+                self.run_review(*args, *selected(), reject=True)
+        selected()
+        original = review.build.check_build
+
+        def intervene(*values, **kwargs):
+            original(*values, **kwargs)
+            if values[2].parent == self.second and values[2].name == "restored":
+                path = runtime / "workload.bin"
+                shutil.copy2(path, path.with_suffix(".copy")).replace(path)
+
+        with mock.patch.object(review.build, "check_build", side_effect=intervene) as checked:
+            self.run_review(*args, *options, reject=True)
+            self.assertEqual(checked.call_count, 6)
+        (runtime / "environment.bin").write_bytes(b"changed")
+        self.run_review(*args, *options, reject=True)
+
     def test_static_trial_compares_both_exports_through_return(self):
         self.trial(static_apk=True)
         self.repeat()

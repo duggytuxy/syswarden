@@ -183,8 +183,8 @@ Enter        Inspect row       Esc          Back
 b            WAF bans          b / n        Detail rows    a IP history
 [ ] Same IP  { } Same IP and context  < > WAF bans  t Times  r Ban review
 h            Times and firewall changes  ( ) Same service in ban review
-g            Matching rows and session gaps by source
-o            Source totals and field coverage
+u/U Allowed  d/D Detected   Same service in ban review. Shift for previous.
+g Gaps by source   o Source totals and field coverage
 m            Receipt ages   [ ] Pick band   Enter Last
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
@@ -586,7 +586,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		case '[', ']', '{', '}', '<', '>':
 			v.stepAddress(event.Rune())
 			return nil
-		case '(', ')':
+		case '(', ')', 'u', 'U', 'd', 'D':
 			if v.showBanReview {
 				v.stepAddress(event.Rune())
 				return nil

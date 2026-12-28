@@ -107,6 +107,7 @@ func (r row) valid(at int64) bool {
 // View is owned by a single event loop. Discard it on logout, revocation
 // or a scope change. Retain the high-water mark across access failures.
 type View struct {
+	firewallKey    bool
 	frameSHA256    [sha256.Size]byte
 	block          blockFrame
 	showBlock      bool
@@ -425,6 +426,9 @@ func (v *View) Render(width, height int, now time.Time) string {
 		if v.block.Until > 0 {
 			keys += "   b Block"
 		}
+	}
+	if v.firewallKey {
+		keys += "   n Firewall"
 	}
 	lines = append(lines, expiryAdvice, caution, keys)
 	return strings.Join(lines, "\n")

@@ -357,6 +357,26 @@ disclosure. Both views use a single verified page and one filter decision
 per receipt. Revoke the grant on scope changes. If either authorization
 check fails, withhold the entire document. Never publish or cache it.
 
+## Review firewall structure
+
+The offline **Firewall structure** page shows one finding per selected
+node and a row of counts for each of the four checks. For example, a
+missing input table can account for three missing layer results on one
+node. Start with **Missing** and **Mismatch**, then request fresh readings
+for unknown or stale results. A match concerns only the inspected
+structure. See [enforcement health](ENFORCEMENT_HEALTH.md) before recovery.
+
+Use `RenderStructure` with a separate server-side decision for the exact
+viewer, policy, scope, group selection and ordered receipt pins. Grant
+counts, forwarding and declared rules explicitly. The read instant must
+match the fleet assessment. A coverage or inventory grant alone cannot
+disclose the counts. The page omits node identities and positions.
+
+The renderer rechecks the session, grant and every pin after rendering.
+Discard the document at the first access or evidence deadline and on
+revocation. The server must authorize delivery again if delayed. This
+preview supplies no browser session, live refresh or repair action.
+
 ## Private block details
 
 The internal [block page](../../src/core/syswarden-core/internal/fleetconsole/block_linux_amd64.go)

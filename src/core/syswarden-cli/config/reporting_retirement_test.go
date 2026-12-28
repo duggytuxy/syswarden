@@ -156,6 +156,8 @@ func TestRetiredReportingRefusesMalformedOrUnrelatedInputBeforeWriting(t *testin
 		t.Fatal(err)
 	}
 	for _, input := range []string{
+		"integrations = { abuseipdb.api_key='VALUE', abuseipdb.extra=true }",
+		"integrations = { 'abuseipdb.api_key'='VALUE', abuseipdb.enabled=true }",
 		"[[integrations]]\nabuseipdb.api_key='VALUE'",
 		"[[integrations.abuseipdb]]\napi_key='VALUE'",
 		"[Integrations.abuseipdb]\napi_key='VALUE'",
@@ -644,6 +646,44 @@ func TestRetiredReportingDirectWriteKeepsStageChecksWithOptionalCallbacks(t *tes
 			}
 			assertUserUnchanged(t, root, original, expected.info)
 			assertFileContent(t, stage, reportingSentinel)
+		})
+	}
+}
+
+func TestRetiredReportingMigratesInlineDottedFields(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	const sibling = "webhooks = { enabled = true, discord_url = 'https://fixture.invalid/a,b' }"
+	const secret = "abuseipdb.api_key = '" + reportingSentinel + "'"
+	const enabled = "abuseipdb.enabled = true"
+	for _, tc := range []struct{ name, fields, want string }{
+		{"first", enabled + "," + secret + "," + sibling, sibling},
+		{"separated", secret + "," + sibling + "," + enabled, sibling},
+		{"last", sibling + "," + enabled + "," + secret, sibling},
+		{"alone", enabled + "," + secret, ""},
+		{"quoted", sibling + ",\"abuse\\u0069pdb\".api_key = '" + reportingSentinel + "'", sibling},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, user := initializedUserModule(t)
+			wrap := func(fields string) string {
+				return "integrations = {" + fields + "} # retained\n[user]\nprofile_name='operator'\n"
+			}
+			raw := wrap(tc.fields)
+			if err := writeV4ReportingFixture(user, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ReviewRetiredReportingConfiguration(root); err != nil {
+				t.Fatal(err)
+			}
+			assertFileContent(t, user, raw)
+			for range 2 {
+				if err := RemoveRetiredReportingConfiguration(root); err != nil {
+					t.Fatal(err)
+				}
+				assertFileContent(t, user, wrap(tc.want))
+				if err := ParseConfig(root); err != nil || GlobalConfig.EnableWebhook != (tc.want != "") {
+					t.Fatal("restart lost unrelated integration settings", err)
+				}
+			}
 		})
 	}
 }

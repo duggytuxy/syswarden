@@ -136,3 +136,21 @@ Use the earlier of capture and the trusted acquisition bound for the
 A missing permission or contradictory payload must not lead to an
 automatic retry under a broader scope. The receipt contains no rule
 text or port list and authorizes no change.
+
+## Compare four checks without losing the local result
+
+The [v3 review](../../src/core/syswarden-core/contracts/v5/native_declared.go)
+keeps the original input and ingress status alongside a separate finding
+for all four checks. Use the finding to prioritize an investigation.
+For example, the shared example above has a local match and a forwarding
+mismatch. The node counts as a mismatch. Its input, ingress and declared
+rule results remain visible individually.
+
+For a current receipt, check for **missing** first, then **mismatch**,
+then **unknown**. Only four matches give **matched**. At the exclusive
+age limit the finding becomes **stale** and the layers lose their earlier
+results. A valid generation-zero receipt is unknown until it becomes
+stale. An invalid bound supplies no review deadline.
+
+This classification uses the existing v3 bytes. It neither changes the
+earlier schemas nor authorizes substituting one of them for a v3 read.

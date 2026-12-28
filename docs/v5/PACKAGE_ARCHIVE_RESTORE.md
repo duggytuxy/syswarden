@@ -447,6 +447,39 @@ Keep the failed captures and investigate before proceeding.
 `atomic_promotion_verified` remains false. Independently confirm
 capture times, live availability and what concurrent readers received.
 
+### Compare overlapping readers
+
+With both cache exports add
+`--promotion-readers "${READERS_DIRECTORY:?}" "${READERS_SHA256:?}"`.
+Use an absolute private 0700 directory containing only `readers.json`
+and two separate 0700 directories named `before` and `after`. Capture
+one reader that resolved the preceding discovery record and a second
+that resolved its successor while the first transfer was still open.
+Keep each reader's original `channel.json` and the selected package,
+manifest, manifest signature, checksums, SBOM and applicable DEB signature
+in its own directory. Do not copy files from the cache to fill gaps.
+
+Independently pin the 0600 UTF-8 JSON file, at most 8192 bytes. Use
+`schema` equal to `syswarden-promotion-readers/v1` and objects `before`
+and `after`. Each object has three fields.
+
+- Set `resolved_unix_ms` to the integer Unix millisecond of discovery.
+  Resolution must be inside that record's validity period and on the
+  correct side of the successor's issue time. The validity check applies
+  at resolution. An earlier reader may finish retrieving the immutable
+  assets after discovery expires. This does not authorize an installation
+  or a new selection using expired metadata.
+- Set `completed_unix_ms` to the later finish time, no later than review.
+  The first transfer must finish after the second resolution.
+- Set `urls` to the exact map of each downloaded asset filename to its
+  observed immutable URL. Exclude discovery. Both readers must select
+  the reviewed identity and format for their respective releases.
+
+Require `reader_exports_compared` equal to 2. A moving URL, a mismatched
+signature, an incomplete transfer or nonoverlapping times stops review.
+These files cannot prove concurrency or the actual request path. Check
+live routing, redirects, clocks and outage behavior independently.
+
 ## Compare configuration and data after returning to the baseline
 
 Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)
@@ -520,6 +553,31 @@ verify the records under independent custody and repeat the complete
 review. The reader compares exact log bytes without interpreting them.
 `interrupted_recovery_verified` remains false. Verify the actual
 failure, recovery, supported pair and continued protection separately.
+
+### Compare a declared support period
+
+Add `--patch-support "${POLICY_DIRECTORY:?}" "${POLICY_SHA256:?}"` to
+the interrupted patch review. This optional comparison covers one
+direct maintenance patch and a full return from backup. It cannot grant
+updater authority or establish public support dates.
+
+Obtain the policy digest independently before the first observation.
+Use a private absolute 0700 directory with only `support.json`, a 0600
+UTF-8 JSON file of at most 8192 bytes. Use exactly these fields.
+
+| Field | Required value |
+| --- | --- |
+| `schema` | `syswarden-patch-support/v1` |
+| `pair_sha256`, `state_sha256` | Approved recovery pair and state plan digests |
+| `upgrade`, `rollback` | `direct-patch` and `restore-backup`, respectively |
+| `approved_unix_ms` | Integer Unix milliseconds before the baseline observation |
+| `starts_unix_ms`, `ends_unix_ms` | Inclusive start and exclusive end in integer Unix milliseconds |
+
+The entire rehearsal and review must fit within the period. Require
+`patch_support_compared` to be true. If any fact changes or the period
+expires, retain the attempt and seek a new independent review. Authenticate
+the policy and verify actual compatibility separately. A signed historical
+package alone cannot establish eligibility for a return.
 
 ## Remaining acceptance
 

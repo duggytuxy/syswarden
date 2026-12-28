@@ -514,7 +514,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             self.run_documented(args, private, 1)
             self.assertEqual(checked.call_count, 2)
 
-    def test_patch_interruption_requires_original_backup_and_ordered_distinct_observations(self):
+    def interruption_fixture(self):
         state_dir, state, args, private = self.patch_state_fixture()
         directory = self.origin.parent / "interruption"
         directory.mkdir(mode=0o700)
@@ -540,6 +540,55 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
 
         extra = option(history)
         private += (str(directory), extra[-1], observations[2]["log_sha256"])
+        return state_dir, state, args, private, directory, history, option, extra
+
+    def test_patch_support_requires_preapproved_backup_return_and_a_current_window(self):
+        _, state, args, private, _, history, _, extra = self.interruption_fixture()
+        directory = self.origin.parent / "policy"
+        directory.mkdir(mode=0o700)
+        path = directory / "support.json"
+        start = history["observations"][0]["observed_unix_ms"]
+        end = self.first.expires_at * 1000 - 1
+        plan = dict(schema="syswarden-patch-support/v1", pair_sha256=state["pair_sha256"],
+                    state_sha256=args[-1], upgrade="direct-patch", rollback="restore-backup",
+                    approved_unix_ms=start - 1, starts_unix_ms=start, ends_unix_ms=end)
+
+        def option(data):
+            pin = write(path, encode(data))
+            path.chmod(0o600)
+            return ["--patch-support", str(directory), pin]
+
+        selected = option(plan)
+        private += tuple(selected[1:])
+        report = self.run_documented(args + extra + selected, private, 0)
+        self.assertTrue(report["patch_support_compared"])
+        self.assertFalse(report["rollback_authorized"] or report["support_policy_authenticated"])
+        self.run_documented(args + extra + selected * 2, private, 2)
+        with patch.object(origin, "_candidate") as review:
+            self.run_documented(args + selected, private, 1)
+            for change in (dict(starts_unix_ms=start + 1), dict(ends_unix_ms=start + 5),
+                           dict(approved_unix_ms=start), dict(starts_unix_ms=True),
+                           dict(rollback="any-signed-package"), dict(upgrade="latest"),
+                           dict(pair_sha256=args[-1]), dict(state_sha256=state["pair_sha256"]),
+                           dict(authorized=True)):
+                self.run_documented(args + extra + option(plan | change), private, 1)
+            self.run_documented(args + extra + selected, private, 1)
+            review.assert_not_called()
+        option(plan)
+        finish = origin._finish
+
+        def expire(*values, **kwargs):
+            with patch.object(origin.time, "time_ns", return_value=end * 1_000_000):
+                return finish(*values, **kwargs)
+
+        with patch.object(origin, "_finish", side_effect=expire) as checked:
+            self.run_documented(args + extra + selected, private, 1)
+            checked.assert_called_once()
+
+    def test_patch_interruption_requires_original_backup_and_ordered_distinct_observations(self):
+        state_dir, state, args, private, directory, history, option, extra = self.interruption_fixture()
+        observations = history["observations"]
+        stages = ["baseline", "backup", "interrupted", "patch", "restored"]
         result = self.run_documented(args + extra, private, 0)
         self.assertEqual((result["patch_observations"], result["backup_exports_compared"]), (stages, 2))
         self.assertFalse(result["interrupted_recovery_verified"] or result["rollback_authorized"])
@@ -575,6 +624,66 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         with patch.object(origin.delivery, "_check_updater", side_effect=intervene) as checked:
             self.run_documented(args + extra, private, 1)
             self.assertEqual(checked.call_count, 2)
+
+    def test_overlapping_readers_keep_their_own_channel_package_and_verification_set(self):
+        before = shutil.copytree(self.origin, self.origin.parent / "before")
+        after = shutil.copytree(self.origin, self.origin.parent / "after")
+        previous = origin.channel.decode((self.last / "channel.json").read_bytes())
+        self.state["previous_sha256"] = self.issue(replace(previous, expires_at=self.first.issued_at), self.last)
+        shutil.copyfile(self.last / "channel.json", before / "latest/channel.json")
+        args = self.documented_args() + ["--cache-copy", str(after), "--before-promotion", str(before)]
+        directory = self.origin.parent / "readers"
+        directory.mkdir(mode=0o700)
+        path = directory / "readers.json"
+        switch = self.first.issued_at * 1000
+        plan = dict(schema="syswarden-promotion-readers/v1")
+        for role, cache, version, name, offset in (("before", before, self.previous, self.installed, -1),
+                                                   ("after", after, self.release, self.selected, 0)):
+            reader = directory / role
+            reader.mkdir(mode=0o700)
+            shutil.copyfile(cache / "latest/channel.json", reader / "channel.json")
+            urls = {}
+            for item in (name, origin.delivery.MANIFEST, origin.delivery.SIGNATURE,
+                         origin.delivery.CHECKSUMS, "syswarden-sbom.spdx.json"):
+                shutil.copyfile(cache / version / item, reader / item)
+                urls[item] = origin.BASE + version + "/" + item
+            plan[role] = dict(resolved_unix_ms=switch + offset, completed_unix_ms=switch + 10, urls=urls)
+
+        def option():
+            pin = write(path, encode(plan))
+            path.chmod(0o600)
+            return ["--promotion-readers", str(directory), pin]
+
+        extra = option()
+        private = (str(directory), extra[-1])
+        report = self.run_documented(args + extra, private, 0)
+        self.assertEqual(report["reader_exports_compared"], 2)
+        self.assertFalse(report["concurrent_downloads_verified"] or report["atomic_promotion_verified"])
+        self.run_documented(args + extra * 2, private, 2)
+        with patch.object(origin, "_candidate") as check:
+            self.run_documented(args[:-2] + extra, private, 1)
+            for role, field, value in (("before", "resolved_unix_ms", switch),
+                                       ("before", "completed_unix_ms", switch),
+                                       ("after", "resolved_unix_ms", switch - 1),
+                                       ("after", "completed_unix_ms", True),
+                                       ("after", "urls", plan["before"]["urls"])):
+                with patch.dict(plan[role], {field: value}):
+                    self.run_documented(args + option(), private, 1)
+            with patch.dict(plan["after"]["urls"], {self.selected: origin.BASE + "latest/" + self.selected}):
+                self.run_documented(args + option(), private, 1)
+            option()
+            for item in ("channel.json", origin.delivery.SIGNATURE, origin.delivery.MANIFEST):
+                target = directory / "after" / item
+                original = target.read_bytes()
+                target.write_bytes((directory / "before" / item).read_bytes())
+                self.run_documented(args + extra, private, 1)
+                target.write_bytes(original)
+            target = directory / "before" / self.installed
+            with self.one_link_alias(origin.files, before / self.previous / self.installed, target):
+                self.run_documented(args + extra, private, 1)
+            target.unlink()
+            self.run_documented(args + extra, private, 1)
+            check.assert_not_called()
 
     def test_cache_promotion_requires_full_upload_before_discovery_switches(self):
         before = shutil.copytree(self.origin, self.origin.parent / "before")

@@ -12,6 +12,7 @@ type MaxMindRecoveryPlan struct {
 	Mode                                 string
 	PreviousPolicy, NextPolicy           [sha256.Size]byte
 	PreviousReviewedAt, TargetReviewedAt int64
+	PreviousDeleteBy, TargetDeleteBy     int64
 	ValidFrom, ValidUntil                int64
 }
 
@@ -82,7 +83,8 @@ func CompareRetainedMaxMindRefresh(previous, target MaxMindReview,
 func CompareRetainedMaxMindRecovery(previous, target MaxMindReview, plan MaxMindRecoveryPlan,
 	previousLimit, targetLimit MaxMindRetentionLimit, now int64) (MaxMindRecovery, error) {
 	deadline := min(previousLimit.DeleteBy, targetLimit.DeleteBy)
-	if !previousLimit.permits(previous.Policy, now) || !targetLimit.permits(target.Policy, now) || plan.ValidUntil > deadline {
+	if plan.PreviousDeleteBy != previousLimit.DeleteBy || plan.TargetDeleteBy != targetLimit.DeleteBy ||
+		!previousLimit.permits(previous.Policy, now) || !targetLimit.permits(target.Policy, now) || plan.ValidUntil > deadline {
 		return MaxMindRecovery{}, errors.New("invalid MaxMind recovery retention limits")
 	}
 	result, err := CompareMaxMindRecovery(previous, target, plan, now)
