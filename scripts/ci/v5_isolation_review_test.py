@@ -88,6 +88,58 @@ class IsolationTests(unittest.TestCase):
         return isolation.review(stream, *self.pins, pin(current), native=native,
                                 previous_sha256=approved or pin(previous))
 
+    def test_native_coverage_prioritizes_failed_operations_on_each_target(self):
+        self.native_inventory()
+        records = (self.receipt(0, 5, b"private pending", "timed_out")
+                   + self.receipt(0, 14, b"private failure", "failed")
+                   + self.receipt(0, 23, b"other failure", "failed")
+                   + self.receipt(1, 7, b"not observed", "skipped"))
+        coverage = isolation._coverage(self.review_native(records))
+        first, second, third = coverage["targets"][:3]
+        self.assertFalse(coverage["all_rows_reported_pass"])
+        self.assertEqual(first["next"], dict(identity="unrelated_service", stage="remove",
+                                             status="failed", checks={"integrity": "failed"}))
+        self.assertEqual(second["next"]["stage"], "purge")
+        self.assertEqual(second["next"]["status"], "incomplete")
+        self.assertEqual(third["next"]["status"], "missing")
+        self.assertEqual(sum(coverage["open_by_operation"].values()), 384)
+        self.assertEqual([item["open_rows"] for item in coverage["targets"]], [24] * 16)
+        self.assertNotIn("private", json.dumps(coverage))
+
+    def test_native_coverage_requires_every_last_removal_receipt(self):
+        self.native_inventory()
+        records = b"".join(self.receipt(cell, i, f"sample {cell} {i}".encode())
+                           for cell in range(16) for i in range(24) if (cell, i) != (15, 23))
+        for status in (None, "failed", "skipped", "timed_out", "unsupported", "passed"):
+            with self.subTest(status=status):
+                last = self.receipt(15, 23, b"final purge", status) if status else b""
+                review = self.review_native(records + last)
+                coverage = isolation._coverage(review)
+                self.assertEqual(coverage["all_rows_reported_pass"], status == "passed")
+                self.assertEqual(coverage["open_by_operation"]["purge"], int(status != "passed"))
+                self.assertIsNone(coverage["targets"][0]["next"])
+                if status != "passed":
+                    self.assertEqual(coverage["targets"][-1]["next"]["identity"], "unintended_group")
+                self.assertFalse(review["execution_verified"])
+                self.assertFalse(review["release_acceptance"])
+                self.assertEqual(review["ivv"], "not_assessed")
+
+    def test_require_coverage_dispatches_all_pins_and_signals_open_rows(self):
+        self.native_inventory()
+        report = self.review_native(b"")
+        pins = [*self.pins, *[digit * 64 for digit in "abcd"]]
+        stream = io.BytesIO()
+        out = io.StringIO()
+        # Isolate argument routing and process status from the tests of
+        # component, archive and receipt validation.
+        with mock.patch.object(isolation.sys, "argv", ["tool", "require-native-coverage", *pins]), \
+                mock.patch.object(isolation.sys, "stdin", buffer=stream), \
+                mock.patch.object(isolation.sys, "stdout", out), \
+                mock.patch.object(isolation, "review", return_value=report) as verify:
+            self.assertEqual(isolation.main(), 3)
+        verify.assert_called_once_with(stream, *pins, native=True, archives=True)
+        self.assertEqual(json.loads(out.getvalue())["coverage"]["open_by_operation"], dict.fromkeys(isolation.STAGES, 48))
+
     def test_native_progress_counts_new_observations_without_erasing_failures(self):
         self.native_inventory()
         remove = self.receipt(0, 6, b"remove", "failed")

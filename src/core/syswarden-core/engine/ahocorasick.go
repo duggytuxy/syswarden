@@ -62,6 +62,7 @@ type Engine struct {
 	trackerMu            sync.Mutex
 	ingressMu            sync.Mutex
 	ingressPending       map[[sha256.Size]byte]*ingressPair
+	ingressPeak          int
 	ingressOrder         *list.List
 	ingressCount         int
 	ingressNow           func() time.Time
@@ -583,6 +584,7 @@ func (e *Engine) acceptIngress(source IngressSource, logLine string, match *Matc
 
 	e.ingressMu.Lock()
 	defer e.ingressMu.Unlock()
+	defer e.compactIngress()
 	now := e.ingressNow()
 
 	e.expireIngressObservations(now)
@@ -590,7 +592,6 @@ func (e *Engine) acceptIngress(source IngressSource, logLine string, match *Matc
 	pair := e.ingressPending[fingerprint]
 	if pair == nil {
 		pair = &ingressPair{}
-		e.ingressPending[fingerprint] = pair
 	}
 
 	switch source {
@@ -630,6 +631,21 @@ func (e *Engine) acceptIngress(source IngressSource, logLine string, match *Matc
 	// inserting the new record so its counterpart cannot become orphaned.
 	e.ingressPending[fingerprint] = pair
 	return true
+}
+
+// One fingerprint can hold many unpaired copies. Count distinct keys
+// after admission under ingressMu, preserving the queues, their order
+// and the eviction history when rebuilding a sparse index.
+func (e *Engine) compactIngress() {
+	live := len(e.ingressPending)
+	e.ingressPeak = max(e.ingressPeak, live)
+	if e.ingressPeak < 4096 || live > e.ingressPeak/8 {
+		return
+	}
+	compact := make(map[[sha256.Size]byte]*ingressPair, live)
+	maps.Copy(compact, e.ingressPending)
+	e.ingressPending = compact
+	e.ingressPeak = live
 }
 
 func (e *Engine) storeIngressPair(fingerprint [sha256.Size]byte, pair *ingressPair) {

@@ -509,18 +509,46 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
             "components": {name: item["cases"] for name, item in expected["components"].items()}}
 
 
+def _coverage(report: dict) -> dict:
+    """Summarize only the native records just checked by this process."""
+    priority = ("failed", "incomplete", "missing")
+    accounts = len(IDENTITIES)
+    expected = 16 * accounts
+    targets = []
+    remaining = dict.fromkeys(STAGES, 0)
+    _check(len(report["cells"]) == 16)
+    for cell in report["cells"]:
+        # For equal urgency preserve inventory order, including separate
+        # operations on each identity. Never borrow coverage from a peer.
+        gaps = cell["gaps"]
+        first = min(gaps, key=lambda gap: priority.index(gap["status"]), default=None)
+        for gap in gaps:
+            remaining[gap["stage"]] += 1
+        targets.append({"profile": cell["profile"], "package": cell["package"],
+                        "open_rows": len(gaps), "next": first})
+    for stage, count in remaining.items():
+        _check(report["native_by_operation"][stage]["reported_pass"] + count == expected)
+    complete = not any(remaining.values())
+    if complete:
+        _check(report["receipts_compared"] == report["native"]["reported_pass"] == expected * len(STAGES))
+        for group in ("all_stages", "removal"):
+            _check(report["native_campaigns"][group]["reported_pass"] == expected)
+    return {"all_rows_reported_pass": complete, "open_by_operation": remaining, "targets": targets}
+
+
 def main() -> int:
     args = sys.argv[1:]
     modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8,
              "template-native": 4, "review-native": 5, "review-native-progress": 6, "review-native-expiry": 8,
-             "review-native-archives": 5, "review-native-expiry-archives": 8}
+             "review-native-archives": 5, "review-native-expiry-archives": 8, "require-native-coverage": 8}
     if not args or len(args) != modes.get(args[0]):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
               "review or review-native or review-native-archives RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
               "review-native-progress RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 PREVIOUS_SHA256 or "
               "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
               "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 or "
-              "review-expiry or review-native-expiry or review-native-expiry-archives RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
+              "review-expiry or review-native-expiry or review-native-expiry-archives or require-native-coverage "
+              "RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256",
               file=sys.stderr)
         return 2
@@ -529,13 +557,18 @@ def main() -> int:
         options = {"native": "native" in args[0]}
         if args[0] == "review-native-progress":
             options["previous_sha256"] = args.pop()
-        if args[0].endswith("-archives"):
+        require = args[0] == "require-native-coverage"
+        if require or args[0].endswith("-archives"):
             options["archives"] = True
         result = operation(sys.stdin.buffer, *args[1:], **options)
+        if require:
+            result["coverage"] = _coverage(result)
     except (ValueError, TypeError, RecursionError, RuntimeError, OSError):
         print("Private isolation review failed.", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
+    if require and not result["coverage"]["all_rows_reported_pass"]:
+        return 3
     return 0
 
 

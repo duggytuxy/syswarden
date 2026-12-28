@@ -31,19 +31,20 @@ var (
 type Session struct{ state *sessionState }
 
 type sessionState struct {
-	binding    *rootBinding
-	stopped    bool
-	mu         sync.Mutex
-	authority  Authority
-	head       Head
-	log        *journal.Segment
-	cursor     contracts.JournalCursor
-	pending    []byte
-	proposedAt time.Time
-	deadline   time.Time
-	approved   bool
-	failed     bool
-	now        func() time.Time
+	binding        *rootBinding
+	stopped        bool
+	mu             sync.Mutex
+	authority      Authority
+	head           Head
+	log            *journal.Segment
+	cursor         contracts.JournalCursor
+	pending        []byte
+	proposedAt     time.Time
+	deadline       time.Time
+	approvedAt     time.Time
+	approvalCursor contracts.JournalCursor
+	failed         bool
+	now            func() time.Time
 }
 
 // NewSession requires independent protected state and exclusive use of the
@@ -166,7 +167,7 @@ func (s Session) Propose(ctx context.Context, root *os.File, current Authority) 
 	if st.stopped {
 		return nil, ErrCaptureChanged
 	}
-	if st.pending != nil || st.approved {
+	if st.pending != nil || !st.approvedAt.IsZero() {
 		return nil, st.refuse("baseline_ambiguous", ErrPending)
 	}
 	a := st.authority
@@ -292,6 +293,6 @@ func (s Session) Approve(ctx context.Context, root *os.File, document, signature
 	}
 	st.pending = nil
 	st.head = next
-	st.approved = true
+	st.approvedAt, st.approvalCursor = decision, st.cursor
 	return next, nil
 }

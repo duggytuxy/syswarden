@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-ZOKdr9jcgVJPJ/9Bno14cmw11CnPMsK+/VeMH/OCbzI='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-A/XuT5E0GbkpP3ZB3uJGdyWpydNJ75qferceqFMVP5Q='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Structure}}Firewall structure{{else if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -168,9 +168,13 @@ tr:hover { background: var(--tint) }
 .history li + li { border-top: 1px solid var(--line) }
 .history time { word-break: break-word; font-size: .92rem }
 .history .quality { justify-self: start }
+#layer-review a { color: var(--blue); font-size: .875rem; text-underline-offset: .15em }
+#layer-review a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
+#layer-review li small { display: block }
 @media (max-width: 48rem) {
   .history summary span { display: block; margin: .2rem 0 0 1rem }
   .history li { grid-template-columns: 1fr auto }
+  #layer-review li > span:first-of-type { grid-column: 1 / -1; grid-row: 2 }
   .history time { grid-column: 1 / -1; grid-row: 2 }
 }
 .windows time { display: block; font-size: .85rem; color: var(--muted) }
@@ -324,16 +328,19 @@ tr:hover { background: var(--tint) }
 {{if .Affected}}
 <section class="records history" id="layer-review" aria-labelledby="layer-review-title">
 <h2 id="layer-review-title">Review by layer</h2>
-<p class="hint">Open a layer to find positions in this selection. A node can appear in several lists.</p>
+<p class="hint">Assessed checks include matches and differences. Open a layer to inspect gaps or jump to a node. A node can appear in several lists.</p>
 {{range .ByLayer}}
 <details>
-<summary>{{.Label}}<span>{{.Differences}} to compare</span><span>{{.Refresh}} to refresh</span></summary>
+<summary>{{.Label}}<span>{{.Differences}} to compare</span><span>{{.Refresh}} to refresh</span><span>{{.Assessed}} of {{$.Structure.Total}} assessed</span></summary>
 {{if .Positions}}
+{{if .Refresh}}<p class="hint">Evidence gaps &middot; {{.Absent}} without a receipt &middot; {{.Expired}} expired &middot; {{.Inconclusive}} inconclusive</p>{{end}}
 {{if .Differences}}<p class="hint">{{.Compare}} Keep shared rules, active claims and expiry intact.</p>{{end}}
 {{if .Refresh}}<p class="hint">Request a fresh observation for each gap before considering a repair.</p>{{end}}
 <ol aria-label="{{.Label}} positions to review">
 {{range .Positions}}
-<li><strong>Position {{.Position}}</strong><span>{{if eq .Finding "missing" "mismatch"}}Compare policy{{else}}Refresh evidence{{end}}</span><span class="quality">{{.Finding}}</span></li>
+<li><strong>Position {{.Position}}</strong><span>{{if eq .Finding "missing" "mismatch"}}Compare policy{{else}}Refresh evidence{{end}}
+<small>{{$.Structure.LayerOrigin .}} &middot; <a href="#position-{{.Position}}" aria-label="Inspect all checks for position {{.Position}}">Inspect all checks</a></small>
+</span><span class="quality">{{.Finding}}</span></li>
 {{end}}
 </ol>
 {{else}}
@@ -349,7 +356,7 @@ tr:hover { background: var(--tint) }
 <p class="hint">{{len .Affected}} of {{.Total}} selected nodes need attention. Positions refer to this selection only. Open a row to compare layers.</p>
 {{range .Affected}}
 <details>
-<summary>Position {{.Position}}<span>{{.Source}}</span><span>{{if and .Difference .Refresh}}Compare policy and refresh evidence{{else if .Difference}}Compare policy{{else}}Refresh evidence{{end}}</span></summary>
+<summary id="position-{{.Position}}">Position {{.Position}}<span>{{.Source}}</span><span>{{if and .Difference .Refresh}}Compare policy and refresh evidence{{else if .Difference}}Compare policy{{else}}Refresh evidence{{end}}</span></summary>
 <table aria-label="Layer checks for position {{.Position}}">
 <thead><tr><th scope="col">Input</th><th scope="col">Ingress</th><th scope="col">Forwarding</th><th scope="col">Declared rules</th></tr></thead>
 <tbody><tr>

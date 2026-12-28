@@ -72,6 +72,19 @@ type structurePanel struct {
 	NodeChecks, EvidenceTiming bool
 	Affected                   []affectedNode
 	ByLayer                    [4]alertview.LayerReview
+	Origins                    map[int]string
+}
+
+// LayerOrigin explains the selected sample without looking up a peer.
+func (p *structurePanel) LayerOrigin(item alertview.LayerFinding) string {
+	source := p.Origins[item.Position]
+	if item.Finding == v5.Stale {
+		return "Expired receipt"
+	}
+	if item.Finding == alertview.Unknown && source == "Supplied" {
+		return "Inconclusive check"
+	}
+	return source
 }
 
 // RenderStructure builds an offline point-in-time summary. Check the same
@@ -144,6 +157,12 @@ func RenderPeerStructure(ctx context.Context, reader *peerread.Reader, rows []pe
 		if err != nil || ctx.Err() != nil || !slices.Equal(batch, rows) || !slices.Equal(pins, a.Pins) {
 			return structureDecision{}, alertview.ErrUnavailable
 		}
+		// Registry resolution may reuse the caller's input descriptors.
+		for i, sample := range samples {
+			if inputs[i].Identity != sample.Identity || !bytes.Equal(inputs[i].Wire, sample.Wire) {
+				return structureDecision{}, alertview.ErrUnavailable
+			}
+		}
 		return structureDecision{StructureAccess: a, at: at, until: until, sources: sources, times: times}, nil
 	}
 	page, err := renderStructure(fleet, inputs, resolve)
@@ -193,9 +212,11 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 	if g.ReadNodeChecks {
 		panel.NodeChecks, panel.Gaps, panel.EvidenceTiming = true, inspection.Refresh, g.ReadEvidenceTiming
 		panel.ByLayer = inspection.ByLayer
+		panel.Origins = make(map[int]string, len(inspection.Affected))
 		for _, row := range inspection.Affected {
 			i := row.Position - 1
 			node := affectedNode{StructureCheck: row, Source: a.sources[i]}
+			panel.Origins[row.Position] = node.Source
 			if g.ReadEvidenceTiming && a.Pins[i].Digest != ([sha256.Size]byte{}) && row.Input != v5.Stale {
 				t := a.times[i]
 				timing, err := alertview.ProjectStructureTiming(t.Challenge, t.Capture, t.Observation, t.Collection, g.ReadAt, counts.RecheckAt)

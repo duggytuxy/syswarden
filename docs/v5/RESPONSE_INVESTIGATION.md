@@ -160,6 +160,28 @@ The [restart tests](../../src/core/syswarden-core/response/expiry_linux_amd64_te
 model a delayed inspection by reopening the local transaction. They do
 not exercise a host reboot or an installed timer.
 
+## Reconcile a lost expiry receipt after verification
+
+For #230, keep the independently acknowledged verification head and
+its signed redacted capsule. If the expiry write is uncertain, use
+[`OfflineReview.ReviewDisputedExpiry`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go)
+under one exclusive lease. Authorize the prefix, signed successor,
+current incident journal and [three original inspections](RESPONSE_PLAYBOOKS.md#measure-an-expired-network-effect)
+before reading them. Pin the successor independently of the disputed
+log. Missing bytes, a torn record or a further append stop this review.
+
+Read `EffectUntil` as the scheduled deadline. The final timeline entry
+dates `ExpiryInspectionState`. Compare it with the fresh `ObservedState`
+at `ObservedAt`. Even if those measurements differ, the history remains
+`expired`. Preserve the evidence and investigate any discrepancy.
+This read cannot advance a protected head, issue a receipt, confirm
+cleanup or authorize a retry.
+
+The [synthetic persistence checks](../../src/core/syswarden-core/response/disputed_expiry_linux_amd64_test.go)
+compare complete records after a simulated acknowledgement loss with
+the ordinary expiry reader. They also withhold a result after a short
+write. Physical power loss and native timer behavior remain untested.
+
 ## Review expiry before verification
 
 When a block or isolation reaches its deadline directly from `pending`

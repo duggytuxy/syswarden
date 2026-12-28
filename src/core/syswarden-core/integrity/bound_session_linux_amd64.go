@@ -52,9 +52,42 @@ func (s BoundSession) Approve(ctx context.Context, document, signature []byte, c
 }
 
 // Current remains available after Close while the caller retains exclusive
-// custody of the active journal writer at the acknowledged position.
+// custody of the active writer and has not transferred it to StartMonitor.
 func (s BoundSession) Current() (Head, contracts.JournalCursor, error) {
 	return s.session.Current()
+}
+
+// StartMonitor transfers the original directory pins and active writer once.
+// Independently resolve the committed record, authority and acknowledged
+// approval cursor under one exclusive lease. A transfer cannot resume a
+// closed session or cross a checkpoint. Close the monitor on every exit.
+func (s BoundSession) StartMonitor(record BaselineRecord, cursor contracts.JournalCursor) (Monitor, error) {
+	st := s.session.state
+	if st == nil {
+		return Monitor{}, ErrMonitor
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.stopped || st.binding == nil || st.approvedAt.IsZero() || st.head != record.Expected ||
+		cursor != st.approvalCursor || cursor != st.cursor {
+		return Monitor{}, ErrHistory
+	}
+	statement, err := VerifyBaseline(record.Document, record.Signature, record.Authority, record.Before, record.Expected)
+	if err != nil {
+		return Monitor{}, err
+	}
+	if err := st.checkAudit(); err != nil {
+		return Monitor{}, err
+	}
+	if err := st.binding.check(); err != nil {
+		st.stopped = true
+		return Monitor{}, err
+	}
+	m := monitorFromApproval(s.root, st.binding, record, statement, st.log, cursor, st.approvedAt)
+	// Every copy shares this state. Close must leave the transferred
+	// descriptors alone and Current must no longer expose a writer cursor.
+	st.binding, st.log, st.stopped = nil, nil, true
+	return m, nil
 }
 
 // Close discards a pending challenge. The caller retains journal custody.

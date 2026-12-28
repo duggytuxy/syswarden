@@ -83,6 +83,7 @@ const (
 	unverifiedRollbackIntent
 	unverifiedRollbackFailure
 	unverifiedRollbackResult
+	disputedVerifiedExpiry
 )
 
 func (purpose inspectionPurpose) unverifiedRollback() bool {
@@ -90,7 +91,7 @@ func (purpose inspectionPurpose) unverifiedRollback() bool {
 }
 
 func (purpose inspectionPurpose) requiresSignedPrefix() bool {
-	return purpose == unverifiedExpiry || purpose.unverifiedRollback()
+	return purpose == disputedVerifiedExpiry || purpose == unverifiedExpiry || purpose.unverifiedRollback()
 }
 
 // Check each historical observation separately. A later sighting of an
@@ -99,6 +100,24 @@ func (r Receipt) ownedNetworkEffect(o Observation) bool {
 	p := r.plan
 	return (p.Kind == Block || p.Kind == Isolate) && o.PlanSHA256 == r.planHash &&
 		o.StateSHA256 == p.AfterSHA256 && o.OwnershipSHA256 == p.OwnershipSHA256 && o.AccessPreserved
+}
+
+// Only an intent can reach expiry without a previous measurement. Require
+// the last application or verification to show the same owned effect even
+// when the timer now reports the original state.
+func (r Receipt) canInspectExpiry(beforeVerification bool) bool {
+	if r.plan.Kind != Block && r.plan.Kind != Isolate {
+		return false
+	}
+	if beforeVerification && r.phase == started {
+		return r.observed == (Observation{})
+	}
+	required := Verified
+	if beforeVerification {
+		required = Applied
+	}
+	return r.phase == required && r.observed.Event == required && r.observed.At == r.at &&
+		r.ownedNetworkEffect(r.observed)
 }
 
 // Neither a return to the original state nor a lingering effect can
@@ -128,20 +147,13 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 	switch check.Event {
 	case Applied, Verified:
 	case Expired:
-		if p.Kind == Quarantine {
-			return Receipt{}, Observation{}, nil, ErrTransition
-		}
-		if purpose == unverifiedExpiry || purpose.unverifiedRollback() {
-			if r.phase != started && r.phase != Applied {
-				return Receipt{}, Observation{}, nil, ErrTransition
-			}
-		} else if r.phase != Verified {
+		if !r.canInspectExpiry(purpose == unverifiedExpiry || purpose.unverifiedRollback()) {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
 		procedure = p.Access.LocalExpirySHA256
 		// Only the separate expiry comparisons can inspect an original
 		// state here. A rollback history requires a lingering effect.
-		if (purpose == networkExpiry || purpose == unverifiedExpiry) && check.StateSHA256 == p.BeforeSHA256 {
+		if (purpose == networkExpiry || purpose == disputedVerifiedExpiry || purpose == unverifiedExpiry) && check.StateSHA256 == p.BeforeSHA256 {
 			state = p.BeforeSHA256
 		}
 	case RollbackStarted:
@@ -297,9 +309,12 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 			return inspectionReview{}, ErrProjection
 		}
 		result.RestoredAtOrAfterExpiry = r.phase == RolledBack && r.at >= r.plan.EffectExpiresAt
-	case networkExpiry, unverifiedExpiry:
-		if r.phase != Expired || (purpose == networkExpiry && len(raw) != 3) ||
-			(purpose == unverifiedExpiry && (len(raw) < 1 || len(raw) > 2)) {
+	case networkExpiry, disputedVerifiedExpiry:
+		if r.phase != Expired || r.expiredFrom != Verified || len(raw) != 3 {
+			return inspectionReview{}, ErrProjection
+		}
+	case unverifiedExpiry:
+		if r.phase != Expired || len(raw) < 1 || len(raw) > 2 {
 			return inspectionReview{}, ErrProjection
 		}
 	case unresolvedRollback:
@@ -358,7 +373,7 @@ func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, fu
 	switch purpose {
 	case unverifiedApplication, unverifiedExpiry:
 		minFiles, maxFiles = 1, 2
-	case networkExpiry:
+	case networkExpiry, disputedVerifiedExpiry:
 		minFiles, maxFiles = 3, 3
 	case unresolvedRollback:
 		minFiles = 3

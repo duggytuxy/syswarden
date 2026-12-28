@@ -1,7 +1,6 @@
 package feedreview
 
 import (
-	"bytes"
 	"context"
 	"slices"
 	"time"
@@ -85,38 +84,11 @@ func ReadAcquiredCatchUp(r *peerread.Reader, publisher, consumer peerread.Row, c
 	return readAcquired(r, publisher, consumer, current, history, packet, parts)
 }
 
-func sameSignedManifest(a, b SignedManifest) bool {
-	return bytes.Equal(a.Manifest, b.Manifest) && bytes.Equal(a.Signature, b.Signature)
-}
-
-// Keep bounded copies of the signed headers for comparison across both
-// authority lookups. A resolver may reuse its storage on the final read.
-func (s SignedManifest) snapshot() (SignedManifest, bool) {
-	if len(s.Manifest) == 0 || len(s.Manifest) > v5.MaxFeedSnapshotBytes ||
-		len(s.Signature) == 0 || len(s.Signature) > maxManifestSignatureBytes {
-		return SignedManifest{}, false
-	}
-	return SignedManifest{bytes.Clone(s.Manifest), bytes.Clone(s.Signature)}, true
-}
-
 func readAcquired(r *peerread.Reader, publisher, consumer peerread.Row, current func() (PublicationGrant, error),
 	history []SignedManifest, packet Packet, parts []AcquiredPart) (View, error) {
 	m, err := v5.DecodeFeedSnapshot(packet.Manifest)
 	if err != nil || current == nil || len(parts) != len(m.Parts) {
 		return View{}, ErrUnavailable
-	}
-	borrowed := SignedManifest{packet.Manifest, packet.Signature}
-	target, ok := borrowed.snapshot()
-	if !ok {
-		return View{}, ErrUnavailable
-	}
-	packet.Manifest, packet.Signature = target.Manifest, target.Signature
-	links := make([]SignedManifest, len(history))
-	for i, link := range history {
-		links[i], ok = link.snapshot()
-		if !ok {
-			return View{}, ErrUnavailable
-		}
 	}
 	records := slices.Clone(parts)
 	var sources [2]PublicationSource
@@ -143,9 +115,8 @@ func readAcquired(r *peerread.Reader, publisher, consumer peerread.Row, current 
 			return Grant{}, ErrUnavailable
 		}
 		return g.Grant, nil
-	}, links, packet)
-	if err != nil || !sameSignedManifest(borrowed, target) || !slices.EqualFunc(history, links, sameSignedManifest) ||
-		!slices.Equal(parts, records) || view.At.Unix() >= until {
+	}, history, packet)
+	if err != nil || !slices.Equal(parts, records) || view.At.Unix() >= until {
 		return View{}, ErrUnavailable
 	}
 	if limit := time.Unix(until, 0).UTC(); view.Until.After(limit) {

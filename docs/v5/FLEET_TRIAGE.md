@@ -236,6 +236,19 @@ are separate choices. The first choice includes all WAF reports.
 Changing the source resets the kind. Canceling discards both choices.
 In the viewer, press [`/` to compare kinds](ALERT_NAVIGATION.md#choose-a-kind-before-a-receipt).
 
+To stop on the first new ban report, press `a`, `f`, `f`, Right,
+Right, then Shift+P. Check **WAF ban report** and **Pause on first
+match ON** before pressing Enter. The pause applies to the choice
+visible at confirmation. Use Shift+P again to turn it off. Esc cancels
+the selection and `q` exits without starting a feed. Reopening the
+picker starts with **ALL** and automatic pause off.
+
+When the [first match arrives](ALERT_NAVIGATION.md#pause-on-the-next-match),
+press Enter for details or `v` for current firewall checks. A WAF report
+alone cannot confirm enforcement. The
+[confirmation checks](../../src/core/syswarden-tui/alerts_pause_linux_amd64_test.go)
+use a simulated terminal and an anonymous pipe.
+
 The dashboard snapshot can contain older observations and control
 reports from several layers. None transfers to the live feed. Collection
 starts when the viewer opens. Check both source states before interpreting
@@ -250,7 +263,8 @@ session cannot replay events that arrived while the feed was closed.
 
 The launcher accepts one versioned source choice over a dedicated
 anonymous pipe only after the dashboard exits successfully. A WAF
-choice can include one exact report code. A malformed choice or extra
+choice can include one exact report code. The optional `NEXT+` prefix
+requests a single pause on the first match. A malformed choice or extra
 input stops the handoff. No address, service label or row number crosses
 the pipe. Use matching dashboard and CLI builds. The launcher rechecks
 the original approved configuration and terminal before each switch.

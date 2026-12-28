@@ -213,6 +213,30 @@ event is a valid report of missing coverage. To compare the reports
 against signed incident proofs, use the
 [private history reader](INTEGRITY_HISTORY_REVIEW.md#audit-every-scan).
 
+### Retain every acknowledged attempt
+
+For a live private investigation, call [CollectScans](../../src/core/syswarden-core/integrity/scan_history_linux_amd64.go)
+with the protected head, cursor immediately after approval, final cursor
+and one to 32 ordered observations. Keep each acknowledged interruption,
+including an incomplete tail. Exclude idle polls. A partial append supplies
+no receipt and requires journal recovery. Omitted, reordered or duplicate
+attempts cannot span the original cursor pair.
+
+The resulting `ScanHistory` keeps private rows in this process only.
+Use `Comparison` with the full native event reference for an owned copy
+of one selection. Use `VerifyAudit` with the signed approval and independently
+authenticated bytes and cursors for the **whole** window, starting before
+the proposal. It checks every group boundary and terminal event and
+replays the original rows. The reports disclose warnings and completion.
+Verify package witnesses separately before relying on any association.
+
+The [receipt test](../../src/core/syswarden-core/integrity/scan_history_linux_amd64_test.go)
+records a match, cancellation, detected change and second cancellation.
+Even a valid interval ending at the final cursor cannot replace the complete
+window. Follow the [incident review](INTEGRITY_REVIEW.md#audit-the-window-around-a-live-comparison)
+to verify the checkpoint and incident together. Preserve original evidence
+separately for restart.
+
 ### Compare scans across a replacement
 
 After [verifying two consecutive approvals](INTEGRITY_BASELINES.md#verify-an-approved-replacement),

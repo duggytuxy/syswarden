@@ -61,9 +61,12 @@ type LayerFinding struct {
 // LayerReview separates structural differences from incomplete evidence.
 // A gap needs a new measurement before it can support a policy comparison.
 type LayerReview struct {
-	Label, Compare       string         `json:"-"`
-	Differences, Refresh int            `json:"-"`
-	Positions            []LayerFinding `json:"-"`
+	Label, Compare       string `json:"-"`
+	Differences, Refresh int    `json:"-"`
+	// A missing component is an assessed difference. An absent sample
+	// supplies no evidence about the presence of that component.
+	Assessed, Inconclusive, Expired, Absent int            `json:"-"`
+	Positions                               []LayerFinding `json:"-"`
 }
 
 // StructureInspection is private. Positions start at one and refer only to
@@ -102,13 +105,25 @@ func InspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []Topology
 				continue
 			case "missing", "mismatch":
 				layer.Differences++
-			case Unknown, v5.Stale:
+			case Unknown:
+				if len(inputs[row.Position-1].Wire) == 0 {
+					layer.Absent++
+				} else {
+					layer.Inconclusive++
+				}
+				layer.Refresh++
+			case v5.Stale:
+				layer.Expired++
 				layer.Refresh++
 			default:
 				return StructureInspection{}, ErrInvalidView
 			}
 			layer.Positions = append(layer.Positions, LayerFinding{Position: row.Position, Finding: finding})
 		}
+	}
+	for i := range inspection.ByLayer {
+		layer := &inspection.ByLayer[i]
+		layer.Assessed = inspection.Total - layer.Refresh
 	}
 	return inspection, nil
 }

@@ -1,6 +1,7 @@
 package peerread
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"slices"
@@ -95,7 +96,7 @@ type StructureSample struct {
 // fleet order. Supply the earliest viewer or grant deadline. The returned
 // instants confer no permission to read counts.
 func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time) (time.Time, time.Time, error) {
-	return r.structureWindow(rows, fleet, revision, samples, deadline, nil)
+	return r.structureWindow(rows, fleet, revision, samples, deadline, nil, nil)
 }
 
 // StructureTimeline keeps the two measurements inside the same authenticated
@@ -114,20 +115,26 @@ func (r *Reader) StructureTimelines(rows []Row, fleet v5.FleetStateView, revisio
 		return time.Time{}, time.Time{}, nil, ErrAuthority
 	}
 	times := make([]StructureTimeline, len(rows))
-	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, times)
+	sources := make([]string, len(rows))
+	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, sources, times)
 	if err != nil {
 		return time.Time{}, time.Time{}, nil, err
+	}
+	for i, source := range sources {
+		times[i].Source = source
 	}
 	return at, until, times, nil
 }
 
-func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time, times []StructureTimeline) (time.Time, time.Time, error) {
+func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample,
+	deadline time.Time, sources []string, times []StructureTimeline) (time.Time, time.Time, error) {
 	if r == nil || r.replay == nil || len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
 	// A resolver can reuse caller storage during the registry lookup.
 	// Keep the exact authorized rows and pin values across that callback.
-	suppliedRows := rows
+	started := time.Now()
+	suppliedRows, suppliedSamples := rows, samples
 	rows, samples = slices.Clone(rows), slices.Clone(samples)
 	at, until, err := r.reviewWindow(func(batch []Row) bool {
 		return slices.Equal(batch, rows)
@@ -151,15 +158,24 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 	}
 	for i, sample := range samples {
 		row, ok := byID[sample.Identity]
-		if !ok || entries[i].NodeState.Identity != sample.Identity {
+		current := suppliedSamples[i]
+		if !ok || entries[i].NodeState.Identity != sample.Identity || current.Identity != sample.Identity ||
+			current.Digest != sample.Digest || current.EarliestUnixMS != sample.EarliestUnixMS ||
+			len(sample.Wire) > v5.MaxNativeTopologyBytes || !bytes.Equal(current.Wire, sample.Wire) {
 			return time.Time{}, time.Time{}, ErrAuthority
-		}
-		if times != nil {
-			times[i].Source = row.structureSource(sample)
 		}
 		if sample.Digest == ([sha256.Size]byte{}) {
 			if len(sample.Wire) != 0 || sample.EarliestUnixMS != 0 {
 				return time.Time{}, time.Time{}, ErrAuthority
+			}
+			// Only a reader allowed to see origins can distinguish a
+			// synchronized collector report from a gap in both readings.
+			if sources != nil {
+				var limit time.Time
+				sources[i], limit = row.structureGap(entries[i].NodeState, fleet.AssessedAt())
+				if !limit.IsZero() && limit.Before(until) {
+					until = limit
+				}
 			}
 			continue
 		}
@@ -167,7 +183,7 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		// an independently selected gap can represent a missing peer.
 		collected, err := row.synchronizedReport()
 		if err != nil || entries[i].NodeState != row.entry || !at.Before(row.until) ||
-			len(sample.Wire) > v5.MaxNativeTopologyBytes || sha256.Sum256(sample.Wire) != sample.Digest ||
+			sha256.Sum256(sample.Wire) != sample.Digest ||
 			sample.EarliestUnixMS != row.issuedAt.UnixMilli() {
 			return time.Time{}, time.Time{}, ErrAuthority
 		}
@@ -179,6 +195,9 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		// Expired receipts can only contribute a stale count. An expired
 		// window during a read still invalidates all previously fresh rows.
 		review := receipt.Review(fleet.AssessedAt(), sample.EarliestUnixMS)
+		if sources != nil {
+			sources[i] = "Supplied"
+		}
 		if times != nil && review.Finding != v5.Stale && review.Finding != "matched" {
 			observed, err := time.Parse(time.RFC3339Nano, row.entry.ObservedAt.Reported.Value)
 			if err != nil || collected.After(fleet.AssessedAt()) || review.RecheckAt.IsZero() {
@@ -195,7 +214,7 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		}
 	}
 	stamp := rows[0].assessment
-	if stamp == nil || !at.Before(until) || time.Since(stamp.sampled) >= until.Sub(stamp.at) {
+	if stamp == nil || !at.Before(until) || time.Since(stamp.sampled) >= until.Sub(stamp.at) || time.Since(started) >= until.Sub(at) {
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
 	return at, until, nil
@@ -209,36 +228,30 @@ func (r *Reader) StructureSources(rows []Row, fleet v5.FleetStateView, revision 
 	if len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
 		return time.Time{}, time.Time{}, nil, ErrAuthority
 	}
-	// Keep the origins tied to the same pins across the registry lookup.
-	pins := slices.Clone(samples)
-	at, until, err := r.StructureWindow(rows, fleet, revision, pins, deadline)
+	sources := make([]string, len(rows))
+	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, sources, nil)
 	if err != nil {
 		return time.Time{}, time.Time{}, nil, err
-	}
-	reports := make(map[v5.NodeIdentity]Row, len(rows))
-	for _, row := range rows {
-		reports[row.entry.Identity] = row
-	}
-	sources := make([]string, len(pins))
-	for i, pin := range pins {
-		sources[i] = reports[pin.Identity].structureSource(pin)
 	}
 	return at, until, sources, nil
 }
 
-func (row Row) structureSource(pin StructureSample) string {
+// A selected collector report can be available even when no firewall
+// sample was selected. Never extend that distinction past report expiry.
+func (row Row) structureGap(entry v5.NodeStateInventoryEntry, assessed time.Time) (string, time.Time) {
 	switch {
-	case pin.Digest != ([sha256.Size]byte{}):
-		return "Supplied"
 	case row.cached:
-		return "Cached only"
+		return "Cached only", time.Time{}
 	case row.entry.ReportState == v5.Stale:
-		return "Stale report"
+		return "Stale report", time.Time{}
 	case row.entry.ReportState == v5.Rejected:
-		return "Rejected report"
+		return "Rejected report", time.Time{}
 	case row.entry.ReportState == v5.Unavailable:
-		return "No report"
-	default:
-		return "No receipt"
+		return "No report", time.Time{}
 	}
+	collected, err := row.synchronizedReport()
+	if err != nil || entry != row.entry || collected.After(assessed) || row.until.IsZero() {
+		return "Unverified report", time.Time{}
+	}
+	return "No receipt", row.until
 }
