@@ -219,6 +219,40 @@ Omit `--coverage` for a v1 page and its v1 grant. Use a single output
 mode. The standalone reader requires access to the full input page,
 even when it emits only totals. Keep the output private.
 
+## Move from the local dashboard to live alerts
+
+Start the candidate with `syswarden tui`. On the local dashboard, focus the
+registry and press `a`. The **Local alerts** screen offers three initial
+filters. Use Up, Down or `f` to select **ALL**, **KERNEL** or **WAF**.
+The `>` marker shows the choice without color. Press Esc to cancel or
+Enter to start the [live alert viewer](ALERT_NAVIGATION.md). For example,
+press `a`, `f`, `f`, Enter to follow WAF reports. Both local collectors
+run regardless of the initial filter.
+
+The dashboard snapshot can contain older observations and control
+reports from several layers. None transfers to the live feed. Collection
+starts when the viewer opens. Check both source states before interpreting
+an empty table. The dashboard shortcut is unavailable on a remote node,
+in historical review, on redirected input or output, and when running the
+TUI executable alone. Use the local dashboard to start a local feed.
+
+From alert details, Esc returns to the selected row. From the feed, Esc
+stops both followers and opens a new local dashboard. Ctrl+C exits.
+Returning discards the session window, pending events and filters. A new
+session cannot replay events that arrived while the feed was closed.
+
+The launcher accepts one versioned source choice over a dedicated
+anonymous pipe only after the dashboard exits successfully. It rechecks
+the original approved configuration and terminal before each switch.
+An interrupted update, removal, policy change or pending firewall
+transaction can prevent a switch. Inspect the reported condition and
+resolve it before restarting. Switching screens performs no recovery.
+
+The [picker checks](../../src/core/syswarden-tui/alerts_linux_amd64_test.go)
+and [viewer checks](../../src/core/syswarden-cli/cmd/alerts_dashboard_linux_amd64_test.go)
+use simulated terminals and synthetic sources. Installed handoff,
+terminal restoration, accessibility and sustained latency remain open.
+
 ## Use the candidate TUI for one sealed review
 
 A trusted launcher can use the candidate `syswarden-tui` executable

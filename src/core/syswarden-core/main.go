@@ -135,8 +135,18 @@ func main() {
 	// The service has no arguments. A review, including a refused one, must
 	// never fall through to service activation or firewall initialization.
 	if len(os.Args) > 1 {
-		if len(os.Args) != 2 || os.Args[1] != "--v5-journal-receipt" ||
-			!journal.ReviewPublication(os.NewFile(3, "journal-directory"), os.NewFile(4, "review-grant"), os.Stdout, time.Now) {
+		var accepted bool
+		if len(os.Args) == 2 {
+			switch os.Args[1] {
+			case "--v5-journal-receipt":
+				accepted = journal.ReviewPublication(os.NewFile(3, "journal-directory"),
+					os.NewFile(4, "review-grant"), os.Stdout, time.Now)
+			case "--v5-compare-journal-receipt":
+				accepted = journal.ComparePublication(os.NewFile(3, "journal-directory"),
+					os.NewFile(4, "comparison-grant"), os.NewFile(5, "receipt"), time.Now)
+			}
+		}
+		if !accepted {
 			log.Fatal("[SYSWARDEN-Core] Private journal review refused")
 		}
 		return

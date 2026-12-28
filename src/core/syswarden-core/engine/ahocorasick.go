@@ -1182,31 +1182,33 @@ type eventBucket struct {
 }
 
 type eventWindow struct {
-	seconds int64
-	events  []eventBucket
-	pending int
+	seconds   int64
+	events    []eventBucket
+	pending   int
+	discarded int // Expired prefix still in the current backing array.
 }
 
 // Preserve the inclusive cutoff for both admission and cleanup. A wall
 // clock correction alone must not erase already recorded attempts.
 func (w *eventWindow) trim(now int64) {
 	start := now - w.seconds
-	before := len(w.events)
 	for len(w.events) > 0 && w.events[0].second < start {
 		w.pending -= w.events[0].count
 		w.events = w.events[1:]
+		w.discarded++
 	}
-	// A slice of the last few seconds still retains the whole allocation.
-	// Copy only after substantial expiry in a long, busy custom window.
-	// Use the original length because slicing has already reduced capacity.
-	if before >= 256 && len(w.events) <= before/8 {
+	// Several small trims can leave the same large allocation behind
+	// as one long idle interval. Count only buckets in this allocation.
+	if occupied := w.discarded + len(w.events); occupied >= 256 && len(w.events) <= occupied/8 {
 		w.events = slices.Clone(w.events)
+		w.discarded = 0
 	}
 }
 
 // Keep one bucket per occupied second. The caller holds trackerMu across
 // trim and record. Only a clock rollback requires an interior insertion.
 func (w *eventWindow) record(now int64) {
+	previousCapacity := cap(w.events)
 	last := len(w.events) - 1
 	switch {
 	case last < 0 || w.events[last].second < now:
@@ -1220,6 +1222,10 @@ func (w *eventWindow) record(now int64) {
 		} else {
 			w.events = slices.Insert(w.events, i, eventBucket{second: now, count: 1})
 		}
+	}
+	// Both append and an out-of-order insertion can move the suffix.
+	if cap(w.events) != previousCapacity {
+		w.discarded = 0
 	}
 	w.pending++
 }

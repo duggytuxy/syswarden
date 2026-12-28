@@ -6,6 +6,11 @@ from the current boundary. It reads no earlier history. This part of
 conventions of the [investigation view](RESPONSE_INVESTIGATION.md#read-the-terminal-view).
 It runs locally and offers no response or policy controls.
 
+The [local dashboard](FLEET_TRIAGE.md#move-from-the-local-dashboard-to-live-alerts)
+opens this same interactive viewer with a starting source filter. Only
+that entry point displays **Esc Dashboard**. Esc from its feed stops the
+followers and starts a fresh local dashboard. Ctrl+C exits either viewer.
+
 The separate [historical fleet reader](FLEET_TRIAGE.md) can expand groups
 and switch between all layers and L4/L7 on an authorized page. These keys
 and page counts are specific to historical review.
@@ -82,9 +87,28 @@ not establish chronological order across sources or a durable event ID.
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
 | `s` | Toggle the selected WAF service or kernel context. Open details to inspect the exact filter key. |
+| `r` | On the feed, follow the selected report kind. Press again to clear just this filter. |
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Follow a report kind
+
+Select a WAF detection in the feed and press `r`. **WAF+DETECTED**
+means both the WAF source and the detection kind are selected.
+**ALL+DETECTED** also shows only WAF detections because the kind includes
+its source. Shadow alerts, simulations and ban reports stay separate.
+A kernel observation can be filtered as a kind. An unrecognized report
+cannot start this filter. The `r` key inside IP history still opens the
+ban review.
+
+Press `p` to resume while keeping the filter. All sources still consume
+space in the two bounded windows. Press `x` to compare matching retained
+and pending rows. An empty table after changing the source can mean the
+filters no longer overlap. Press `r` to remove the kind even with no
+visible selection, or `c` to clear all filters. The
+[session tests](../../src/core/syswarden-cli/cmd/alerts_dashboard_linux_amd64_test.go)
+exercise the shared viewer with unavailable sources and pending overflow.
 
 ## Inspect a report by kind
 

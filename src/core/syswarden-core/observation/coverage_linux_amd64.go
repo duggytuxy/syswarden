@@ -39,6 +39,15 @@ func (a LocalAssessment) At(identity v5.NodeIdentity, now int64) (LocalCoverage,
 	return LocalCoverage{ReducedCoverage: true, Disposition: disposition, Native: sources}, true
 }
 
+// AtScan preserves the independent input and adds interruptions from the
+// acknowledged file scan at that instant. An absent report stays missing.
+func (a LocalAssessment) AtScan(identity v5.NodeIdentity, now int64, gaps FileGaps) (LocalCoverage, bool) {
+	if a != (LocalAssessment{}) {
+		a.Gaps = a.Gaps.Merge(gaps)
+	}
+	return a.At(identity, now)
+}
+
 // FileGaps records reported interruptions in one authorized historical
 // window. A false field cannot establish continuous monitoring.
 type FileGaps struct {

@@ -131,7 +131,7 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 		if p.Kind == Quarantine {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
-		if purpose == unverifiedExpiry {
+		if purpose == unverifiedExpiry || purpose.unverifiedRollback() {
 			if r.phase != started && r.phase != Applied {
 				return Receipt{}, Observation{}, nil, ErrTransition
 			}
@@ -145,13 +145,14 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 			state = p.BeforeSHA256
 		}
 	case RollbackStarted:
+		// Ordinary recording accepts a lingering effect after either expiry.
+		// The separate unverified review also checks the replayed predecessor.
+		eligible := r.phase == Verified || r.phase == Expired
 		if purpose.unverifiedRollback() {
-			// A partial application can have measured either state. Only
-			// compare an intact effect with the same effect at rollback intent.
-			if (r.phase != Applied && r.phase != Partial) || r.observed.Event != r.phase || !r.ownedNetworkEffect(r.observed) {
-				return Receipt{}, Observation{}, nil, ErrTransition
-			}
-		} else if (r.phase != Verified && r.phase != Expired) || !r.ownedNetworkEffect(r.observed) {
+			eligible = r.phase == Applied || r.phase == Partial ||
+				(r.phase == Expired && (r.expiredFrom == started || r.expiredFrom == Applied))
+		}
+		if !eligible || r.observed.Event != r.phase || !r.ownedNetworkEffect(r.observed) {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
 		procedure = p.RollbackSHA256
@@ -282,6 +283,13 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 	} else if r.head != v.HeadSHA256 {
 		return inspectionReview{}, ErrProjection
 	}
+	// A later rollback observation cannot replace the expiry measurement.
+	if r.observed.Event == Expired {
+		result.expiryState = "effect_present"
+		if r.observed.StateSHA256 == r.plan.BeforeSHA256 {
+			result.expiryState = "original_state"
+		}
+	}
 	result.history = r.State()
 	switch purpose {
 	case confirmedOutcome:
@@ -293,10 +301,6 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 		if r.phase != Expired || (purpose == networkExpiry && len(raw) != 3) ||
 			(purpose == unverifiedExpiry && (len(raw) < 1 || len(raw) > 2)) {
 			return inspectionReview{}, ErrProjection
-		}
-		result.expiryState = "effect_present"
-		if r.observed.StateSHA256 == r.plan.BeforeSHA256 {
-			result.expiryState = "original_state"
 		}
 	case unresolvedRollback:
 		if r.phase != RollbackStarted && (r.phase != Failed || r.rollback.Event != Failed) {
@@ -454,7 +458,7 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 	}
 	if err != nil || len(result.Timeline) != len(raw)+1 || report.History != result.history ||
 		report.Evidence.Observation != capsule.Redacted ||
-		((purpose == networkExpiry || purpose == unverifiedExpiry) && (!report.Evidence.EffectExpired || !report.Evidence.ApprovalExpired)) ||
+		(result.expiryState != "" && (!report.Evidence.EffectExpired || !report.Evidence.ApprovalExpired)) ||
 		report.Evidence.RollbackResult != rollback {
 		return inspectionReview{}, ErrProjection
 	}

@@ -121,8 +121,10 @@ func (s Selection) matches(m v5.FeedSnapshot) bool {
 	return s.IPv4 == (m.Parts[0].Family == "ipv4") && s.IPv6 == (m.Parts[len(m.Parts)-1].Family == "ipv6")
 }
 
+const maxManifestSignatureBytes = 72
+
 func verifyManifest(der [91]byte, wire, signature []byte) bool {
-	if len(signature) == 0 || len(signature) > 72 {
+	if len(signature) == 0 || len(signature) > maxManifestSignatureBytes {
 		return false
 	}
 	pub, err := x509.ParsePKIXPublicKey(der[:])

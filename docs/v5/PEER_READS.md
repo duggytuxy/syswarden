@@ -372,3 +372,23 @@ These labels describe the recorded refresh. They cannot determine the
 cause of an outage or whether the node blocked traffic. Verify the same
 batch and disclosure again before delivery. On a replacement or custody
 failure, discard every position and restart with a new selection.
+
+## Check the age of an affected peer's evidence
+
+Use `Reader.StructureTimelines` only with separate permission for
+positions, report origins and timing across the exact recorded selection.
+The reader checks the original challenge and report, including the
+synchronized node observation and the independently pinned firewall
+capture. Both must fall within that challenge and reach the collector
+by the assessment. Either measurement may precede the other.
+
+A current receipt with a structural difference or incomplete layer can
+supply times. A matching node, expired receipt, cached report or empty
+slot supplies no timing details. A replaced batch, changed pin, clock
+conflict or loss of replay custody invalidates the entire read. Request
+a new authorized refresh. Recheck the same disclosure before delivery.
+
+The [signed synthetic test](../../src/core/syswarden-core/peerread/structure_timing_linux_amd64_test.go)
+uses different capture and observation times and a disconnected peer.
+These private values support the [offline review](FLEET_CONSOLE.md#compare-firewall-and-node-ages).
+They establish no live transport or independent packet verdict.

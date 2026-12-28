@@ -28,9 +28,10 @@ type IntegrityPublication struct {
 type IntegrityOperation string
 
 const (
-	SignRedacted   IntegrityOperation = "sign_redacted"
-	VerifyPrivate  IntegrityOperation = "verify_private"
-	DisplayPrivate IntegrityOperation = "display_private"
+	SignRedacted      IntegrityOperation = "sign_redacted"
+	VerifyPrivate     IntegrityOperation = "verify_private"
+	DisplayPrivate    IntegrityOperation = "display_private"
+	ProvisionVerifier IntegrityOperation = "provision_verifier"
 )
 
 // IntegrityPermit is supplied by the current local authority. Each revision
@@ -216,6 +217,27 @@ func (p IntegrityPublication) protectedResolver(resolve IntegrityResolver, t cap
 		return grant, nil
 	}
 	return source, trust, current
+}
+
+// VerifierInput is for the independent evidence authority. Reconstruct
+// the approved commitment from protected history before disclosing the
+// offline verifier's private JSON. Keep it separate from the proof sender.
+func (p IntegrityPublication) VerifierInput(resolve IntegrityResolver, t capsule.Trust) ([]byte, error) {
+	p, t, resolve = p.protectedResolver(resolve, t, nil, nil)
+	grant, err := p.authorize(resolve, t, ProvisionVerifier)
+	if err != nil {
+		return nil, ErrIntegrityRead
+	}
+	// Check the independent trust signature before opening the journal.
+	data, err := capsule.EncodeIntegrityVerifierInput(grant.Expected, t, grant.Now.Unix())
+	if err != nil {
+		return nil, ErrIntegrityRead
+	}
+	if _, _, err := p.replay(grant, resolve, t); err != nil {
+		clear(data)
+		return nil, ErrIntegrityRead
+	}
+	return data, nil
 }
 
 // Sign returns the redacted capsule. The resolver must check current

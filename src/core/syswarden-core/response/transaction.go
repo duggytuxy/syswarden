@@ -159,7 +159,7 @@ type Receipt struct {
 	intentAt, deadline           int64
 	plan                         Plan
 	planHash, approvalHash, head string
-	phase                        Event
+	phase, expiredFrom           Event
 	at                           int64
 	observed, rollback           Observation
 	pins                         [5]observationPins
@@ -243,8 +243,9 @@ func (r Receipt) step(o Observation) (Receipt, error) {
 		if !expired || (r.phase != Verified && r.phase != Applied && r.phase != started) {
 			return Receipt{}, ErrTransition
 		}
-		// Expiry is a deadline. Record the observed state separately from any cleanup claim.
-		r.observed = o
+		// Replay the predecessor as well as the deadline measurement.
+		// Expiry alone cannot establish application verification.
+		r.expiredFrom, r.observed = r.phase, o
 	case RollbackStarted:
 		// Restoring a quarantined object needs a separate reviewed plan.
 		if p.Kind == Quarantine || !matched || (r.phase != Verified && r.phase != Applied && r.phase != Expired && r.phase != Partial) {

@@ -33,7 +33,8 @@ All modes reject a first scan earlier than the approved proposal.
    monitor on every exit. Copies share its state. The caller retains the journal.
 3. Poll immediately on startup, regularly for notifications and no later than
    `NextScan`. Supply a cancellable context and optional independent package
-   evidence. Each call drains at most one batch and performs at most one scan.
+   evidence. Each call performs at most one scan. It can drain one batch
+   before deciding to scan and one after capture.
    An idle result has `Scanned=false` and `Complete=false`. It confers no
    freshness. Apply a bounded polling rate and reserve journal capacity.
 4. Only use a complete, acknowledged comparison. Store the returned cursor
@@ -105,10 +106,27 @@ The [inotify reader](../../src/core/syswarden-core/integrity/notify_linux_amd64.
 watches the approved root, parents and files. Up to 513 watches share a
 private nonblocking queue. Installation temporarily pins all selected
 components and can require 517 additional descriptors. Each drain makes at
-most eight reads of 4 KiB. Queue overflow or an exhausted drain budget forces
-a scan and replacement of the watch set. Watch setup failure leaves scheduled
-scans active. Reinstallation is attempted on the next scan. Kernel queue
-limits, procfs trust and operating system resource budgets still apply.
+most eight reads of 4 KiB, at most 64 KiB across both drains. Overflow or
+an exhausted budget at entry forces a scan and replacement of the watch
+set. Watch setup failure leaves scheduled scans active. Reinstallation
+is attempted on the next scan. Kernel queue limits, procfs trust and
+operating system resource budgets still apply.
+
+### A notification arrives during capture
+
+A second bounded drain checks for changes before the final location and
+clock checks. A selected change, overflow, invalidation or read failure
+withholds all rows, attribution and the next deadline. Keep the acknowledged
+`fim_incomplete` and any accompanying warnings. A lost watch also records
+`fim_scan_only`. After a successful audit and a recoverable interruption,
+poll again at the configured retry rate. The retry compares the complete
+selection even if the second drain consumed the only notification.
+A failed watch close stops the monitor.
+
+The [live queue tests](../../src/core/syswarden-core/integrity/scan_loss_linux_amd64_test.go)
+exercise a write, same-content replacement, local drain exhaustion and an
+unrelated name. They do not measure installed load or kernel overflow.
+A change after the final drain can still arrive on the next poll.
 
 For [later incident review](INTEGRITY_REVIEW.md), retain the owned copy from
 `Observation.PrivateFiles()` under the same private custody as the approval.

@@ -90,6 +90,7 @@ func priorAuditFixture(t *testing.T) (*monitorFixture, AuditPublication) {
 	f.hints(t, Hints{Dirty: true}, nil)
 	drift := f.scan(t, nil)
 	proof := packageFixture(t, f.auth.Scope, drift.Head, drift.ObservationSHA256, f.now, "rpm")
+	f.hints(t, Hints{Dirty: true}, nil)
 	explained := f.scan(t, proof)
 	f.now = f.now.Add(time.Second)
 	f.hints(t, Hints{Overflow: true, Invalidated: true}, nil)

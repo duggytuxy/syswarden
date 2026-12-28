@@ -15,6 +15,9 @@ import (
 // ReviewSchema identifies one sealed, historical read request.
 const ReviewSchema = "syswarden.journal-review.v1"
 
+// CompareSchema authorizes a match result only, never receipt delivery.
+const CompareSchema = "syswarden.journal-compare.v1"
+
 // ReviewGrant carries one short-lived historical read. The launcher must resolve both anchors, the authority and the directory
 // independently of the segment. Seals protect transport, not issuer identity.
 type ReviewGrant struct {
@@ -88,7 +91,19 @@ func reviewPipe(file *os.File) (syscall.Stat_t, bool) {
 // The caller owns all descriptors and is responsible for a private recipient.
 // A receipt is not a live verdict or permission to advance continuity.
 func ReviewPublication(directory, grant, output *os.File, now func() time.Time) bool {
-	if directory == nil || grant == nil || output == nil || now == nil || os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
+	return reviewHistorical(directory, grant, output, nil, now)
+}
+
+// ComparePublication checks the complete sealed receipt against a fresh
+// authenticated read, without emitting a replacement or moving any cursor.
+// The caller supplies an independent comparison grant and owns all handles.
+func ComparePublication(directory, grant, receipt *os.File, now func() time.Time) bool {
+	return reviewHistorical(directory, grant, nil, receipt, now)
+}
+
+func reviewHistorical(directory, grant, output, candidate *os.File, now func() time.Time) bool {
+	if directory == nil || grant == nil || (output == nil) == (candidate == nil) ||
+		now == nil || os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
 		return false
 	}
 	dir, ok := reviewInput(directory, true)
@@ -99,8 +114,14 @@ func ReviewPublication(directory, grant, output *os.File, now func() time.Time) 
 	if !ok {
 		return false
 	}
-	pipe, ok := reviewPipe(output)
-	if !ok {
+	schema := ReviewSchema
+	check := func() (syscall.Stat_t, bool) { return reviewPipe(output) }
+	if candidate != nil {
+		schema = CompareSchema
+		check = func() (syscall.Stat_t, bool) { return reviewInput(candidate, false) }
+	}
+	channel, ok := check()
+	if !ok || (candidate != nil && channel.Size > contracts.MaxJournalExportBytes) {
 		return false
 	}
 	data := make([]byte, auth.Size+1)
@@ -109,7 +130,7 @@ func ReviewPublication(directory, grant, output *os.File, now func() time.Time) 
 		return false
 	}
 	var g ReviewGrant
-	if json.Unmarshal(data[:n], &g) != nil || g.Schema != ReviewSchema ||
+	if json.Unmarshal(data[:n], &g) != nil || g.Schema != schema ||
 		g.Device != dir.Dev || g.Inode != dir.Ino || g.From <= 0 || g.Until <= g.From || g.Until-g.From > 60 {
 		return false
 	}
@@ -143,6 +164,15 @@ func ReviewPublication(directory, grant, output *os.File, now func() time.Time) 
 	if len(receipt) == 0 || len(receipt) > contracts.MaxJournalExportBytes {
 		return false
 	}
+	if candidate != nil {
+		// exportPublication has already authenticated both anchors and
+		// produced the canonical bytes. Never parse candidate fields as trust.
+		data := make([]byte, len(receipt)+1)
+		n, err := candidate.ReadAt(data, 0)
+		if err != io.EOF || n != len(receipt) || !bytes.Equal(data[:n], receipt) {
+			return false
+		}
+	}
 	end := now().UTC()
 	if end.Before(start) || end.Unix() >= g.Until {
 		return false
@@ -153,7 +183,7 @@ func ReviewPublication(directory, grant, output *os.File, now func() time.Time) 
 	if after, ok := reviewInput(grant, false); !ok || after != auth {
 		return false
 	}
-	if after, ok := reviewPipe(output); !ok || after != pipe {
+	if after, ok := check(); !ok || after != channel {
 		return false
 	}
 	// Finish both closes before releasing any bytes. An output stall must
@@ -161,6 +191,9 @@ func ReviewPublication(directory, grant, output *os.File, now func() time.Time) 
 	if !identity.Matches(directory, g.Segment) || reader.Close() != nil ||
 		time.Since(sample) >= time.Unix(g.Until, 0).Sub(start) {
 		return false
+	}
+	if candidate != nil {
+		return true
 	}
 	n, err = output.Write(receipt)
 	return err == nil && n == len(receipt)

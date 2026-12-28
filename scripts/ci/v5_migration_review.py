@@ -121,7 +121,7 @@ def _check_records(records, campaign, package):
         limit = delivery.gate.MAX_PACKAGE_BYTES if name == SOURCE else MAX_RECORD_BYTES
         raw = records.read(name, limit, pin)
         if name == SOURCE:
-            source_executables = deb.check_source(raw)
+            source_members = deb.migration_members(raw, source=True)
         elif name.endswith((".log", ".config")):
             retirement.check_text_export(name, raw)
         elif campaign["schema"] in SIGNED_SCHEMAS and name in ("approval.bin", "repeat-approval.bin"):
@@ -129,7 +129,7 @@ def _check_records(records, campaign, package):
         del raw
     if campaign["schema"] in SIGNED_SCHEMAS:
         _approvals(campaign, package, approvals)
-    return source_executables
+    return source_members
 
 
 def _rebuild_options(campaign, base, pie_builds, apk_builds, reserved, now_ms):
@@ -288,12 +288,41 @@ def _package_owners(stack, directory, campaign, seen, original):
     return dict(package_owners_compared=owners, original_binaries_compared=binaries)
 
 
+def _package_controls(stack, directory, campaign, seen, original, candidate):
+    """Check separately retained dpkg scripts and catalogs without running any member."""
+    root, _ = stack.enter_context(delivery.v5_package_payload._private_root(directory))
+    records = private.Records(root)
+    hooks = catalogs = 0
+    for row in campaign["history"]["observations"]:
+        stage = row["stage"]
+        records.read(stage + ".log", MAX_RECORD_BYTES, row["evidence_sha256"])
+        if stage == "interrupted":
+            continue
+        members = original if stage in history.V4_STAGES else candidate
+        # A missing export is never proof of absence. Require the collector
+        # to report each hook explicitly, including the retired fourth hook.
+        inventory = b"".join(
+            f"{name}\t{'present' if name in members.hooks else 'absent'}\n".encode("ascii")
+            for name in ("preinst", "postinst", "prerm", "postrm")
+        )
+        if records.read(stage + ".hooks", 256) != inventory:
+            raise ValueError("unexpected Debian maintainer script inventory")
+        for name, pin in members.hooks.items():
+            records.read(stage + "." + name, 256 << 10, pin)
+            hooks += 1
+        records.read(stage + ".signatures.json", delivery.v5_package_payload.MAX_FILE_BYTES, members.catalog)
+        catalogs += 1
+    records.claim_files(seen)
+    stack.callback(records.recheck)
+    return dict(maintainer_scripts_compared=hooks, signature_catalogs_compared=catalogs)
+
+
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
             recovery_image, rollback_directory, restore_exports, upgrade_exports, configuration_expectation,
             unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds,
-            baseline_exports, package_status, package_owners, debian_inventory):
+            baseline_exports, package_status, package_owners, package_controls, debian_inventory):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
@@ -339,6 +368,9 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
     if package_owners is not None and (
             package_status is None or not isinstance(package_owners, Path) or not package_owners.is_absolute()):
         raise ValueError("package ownership requires status and upgrade comparisons")
+    if package_controls is not None and (
+            package_owners is None or not isinstance(package_controls, Path) or not package_controls.is_absolute()):
+        raise ValueError("package controls require program ownership and status comparisons")
     if type(debian_inventory) is not bool or debian_inventory and baseline_exports is None:
         raise ValueError("native inventory requires all signed and independent exports")
     if recovery_image is not None and recovery_expectation is None:
@@ -402,7 +434,7 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         counts = {"rebuilds": _rebuild_result(campaign, preview)} if paired else {}
         archive = observed.read(directory / "assets" / TARGET, delivery.gate.MAX_PACKAGE_BYTES)
         delivery._match(archive, package)
-        deb.check_target(archive)
+        candidate = deb.migration_members(archive, source=False)
         del archive
         stages = history.check_history(
             campaign["history"], source_sha256=campaign["source_sha256"], package_sha256=package,
@@ -466,7 +498,9 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                     if package_status is not None:
                         counts["package_statuses_compared"] = _package_status(images, package_status, campaign, seen)
                     if package_owners is not None:
-                        counts.update(_package_owners(images, package_owners, campaign, seen, original))
+                        counts.update(_package_owners(images, package_owners, campaign, seen, original.programs))
+                    if package_controls is not None:
+                        counts.update(_package_controls(images, package_controls, campaign, seen, original, candidate))
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
                           campaign["go_version"], attempted_ms=(facts["approved_unix_ms"] if signed
@@ -522,7 +556,8 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            restore_exports: tuple[Path, Path] | None = None,
            upgrade_exports: tuple[Path, ...] | None = None,
            baseline_exports: tuple[Path, Path] | None = None, package_status: Path | None = None,
-           package_owners: Path | None = None, debian_inventory: bool = False,
+           package_owners: Path | None = None, package_controls: Path | None = None,
+           debian_inventory: bool = False,
            recovery_image: Path | None = None, configuration_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
@@ -538,7 +573,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
                        rollback_directory=rollback_directory, restore_exports=restore_exports,
                        upgrade_exports=upgrade_exports, baseline_exports=baseline_exports, package_status=package_status,
-                       package_owners=package_owners, debian_inventory=debian_inventory,
+                       package_owners=package_owners, package_controls=package_controls, debian_inventory=debian_inventory,
                        recovery_image=recovery_image, configuration_expectation=configuration_expectation,
                        recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                        access_inventory=access_inventory, build_base=build_base,
@@ -589,6 +624,8 @@ def main() -> int:
                         help="Also check independent access and baseline exports before the first upgrade.")
     parser.add_argument("--package-status", type=Path, action=_Once,
                         help="Compare separate dpkg status exports and logs through both restores.")
+    parser.add_argument("--package-controls", type=Path, action=_Once,
+                        help="Check separate dpkg maintainer script and signature catalog exports.")
     parser.add_argument("--package-owners", type=Path, action=_Once,
                         help="Check dpkg program owners and original program bytes through both restores.")
     parser.add_argument("--debian-inventory", nargs=0, action=_Once, default=argparse.SUPPRESS,

@@ -1519,6 +1519,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	var alerts dashboardAlerts
+	alertPipe := dashboardAlertsPipe(3)
+	if alertPipe != nil {
+		defer alertPipe.Close()
+	}
 	app = tview.NewApplication()
 
 	// 1. Header (System Info)
@@ -1530,6 +1535,14 @@ func main() {
 		SetTitle(fmt.Sprintf(" [white::b]SYSwarden %s[-:-:-] ", SysWardenVersion)).
 		SetTitleColor(tcell.ColorAqua).
 		SetBorderColor(tcell.ColorBlue)
+
+	if alertPipe != nil {
+		app.SetBeforeDrawFunc(func(tcell.Screen) bool {
+			node, _ := activeNode.snapshot()
+			headerText.SetTitle(dashboardAlertTitle(node))
+			return false
+		})
+	}
 
 	// 2. L3 Blocks
 	l3Text = tview.NewTextView().SetDynamicColors(true).SetWrap(false)
@@ -1570,7 +1583,7 @@ func main() {
 		SetSelectable(true, false).
 		SetFixed(1, 0)
 	bannedTable.SetBorder(true).
-		SetTitle(" [white]❖ WAF ALLOWED/BANNED IP REGISTRY (L4/L7)[-] ").
+		SetTitle(" [white]❖ WAF AND KERNEL REPORTS (SNAPSHOT)[-] ").
 		SetBorderColor(tcell.ColorBlue)
 
 	// Layout Setup
@@ -1680,6 +1693,21 @@ func main() {
 			app.Stop()
 			return nil
 		}
+		if alertPipe != nil {
+			node, _ := activeNode.snapshot()
+			if alerts.key(event, node == "local", app.GetFocus() == bannedTable) {
+				switch {
+				case alerts.confirmed:
+					cancel()
+					app.Stop()
+				case alerts.open:
+					app.SetRoot(alerts.panel(), true)
+				default:
+					app.SetRoot(mainFlex, true).SetFocus(bannedTable)
+				}
+				return nil
+			}
+		}
 		if event.Key() == tcell.KeyEscape {
 			if runtimeHistoryOpen {
 				runtimeHistoryOpen = false
@@ -1714,6 +1742,11 @@ func main() {
 	cancel()
 	if exitCode := reportTUIRunResult(runErr, os.Stderr); exitCode != 0 {
 		os.Exit(exitCode)
+	}
+	node, _ := activeNode.snapshot()
+	if !alerts.finish(alertPipe, node == "local") {
+		fmt.Fprintln(os.Stderr, "[SYSWARDEN-TUI] Local alert selection unavailable")
+		os.Exit(1)
 	}
 }
 
