@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -739,5 +740,59 @@ func TestRetiredReportingValidatesProjectedRestart(t *testing.T) {
 	assertFileContent(t, other, good)
 	if err := ParseConfig(root); err != nil || GlobalConfig.Interfaces != "sw0" {
 		t.Fatal("corrected policy did not survive reload", err)
+	}
+}
+
+func TestRetiredReportingRechecksRestartInputs(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	for _, phase := range []string{"before exchange", "after exchange"} {
+		for _, cause := range []string{"override", "canceled"} {
+			t.Run(phase+"/"+cause, func(t *testing.T) {
+				root, user := initializedUserModule(t)
+				if err := ParseConfig(root); err != nil {
+					t.Fatal(err)
+				}
+				current := GlobalConfig
+				const keep = "[network]\ninterfaces='sw0'\n"
+				original := keep + "[integrations." + retiredReporter + "]\napi_key='" + reportingSentinel + "'\n"
+				if err := writeV4ReportingFixture(user, []byte(original), 0600); err != nil {
+					t.Fatal(err)
+				}
+				before := intentFixtureFiles(t, root)
+				t.Run("interruption", func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					observed := false
+					err := RemoveRetiredReportingConfigurationWithPreflight(ctx, root, func() error {
+						files := intentFixtureFiles(t, root)
+						if observed || len(files) <= len(before) || (files[user] == keep) != (phase == "after exchange") {
+							return nil
+						}
+						observed = true
+						if cause == "override" {
+							t.Setenv("SYSWARDEN_NETWORK_INTERFACES", reportingSentinel)
+						} else {
+							cancel()
+						}
+						return nil
+					})
+					if !observed || err == nil || strings.Contains(err.Error(), reportingSentinel) ||
+						(cause == "override" && !strings.Contains(err.Error(), "TOML-only")) ||
+						(cause == "canceled" && !errors.Is(err, context.Canceled)) {
+						t.Fatal("late lifecycle change was missed or disclosed")
+					}
+				})
+				if current != GlobalConfig || !reflect.DeepEqual(before, intentFixtureFiles(t, root)) {
+					t.Fatal("interruption changed the active snapshot or left an exchange stage")
+				}
+				if err := RemoveRetiredReportingConfiguration(root); err != nil {
+					t.Fatal(err)
+				}
+				assertFileContent(t, user, keep)
+				if err := ParseConfig(root); err != nil || GlobalConfig.Interfaces != "sw0" {
+					t.Fatal("clean restart lost the selected interface", err)
+				}
+			})
+		}
 	}
 }

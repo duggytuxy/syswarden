@@ -123,10 +123,10 @@ func TestFirewalldSelectedZoneSourceCollision(t *testing.T) {
 }
 
 func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T) {
-	// The eighth probe is the final reinspection after the nft commit and the
-	// permanent/runtime port mutations. Earlier probes cover the same race at
-	// the precommit and pre-mutation boundaries.
-	for _, probe := range []int{2, 3, 4, 5, 6, 7, 8} {
+	// Probes eight and nine surround the last membership checks after
+	// both port writes. Earlier probes cover the same race at precommit
+	// and before mutation.
+	for _, probe := range []int{2, 3, 4, 5, 6, 7, 8, 9} {
 		t.Run(strconv.Itoa(probe), func(t *testing.T) {
 			directory := t.TempDir()
 			ownership := filepath.Join(directory, "ownership.state")
@@ -158,7 +158,7 @@ func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T
 			if got := string(readRootedTestFile(t, ownership)); got != linuxWrapperStateVersion+"\nfirewalld\tport\t62028\tpublic\towned\n" {
 				t.Fatalf("final ownership was not verified: %q", got)
 			}
-			if got := strings.TrimSpace(string(readRootedTestFile(t, filepath.Join(directory, "probes")))); got != "8" {
+			if got := strings.TrimSpace(string(readRootedTestFile(t, filepath.Join(directory, "probes")))); got != "9" {
 				t.Fatalf("final reinspection was not exercised: %q", got)
 			}
 			commands := string(readRootedTestFile(t, logPath))
@@ -287,6 +287,8 @@ func TestFirewalldZoneInterfaceDrift_SW_FW_001(t *testing.T) {
 		{name: "peer replaced before reconciliation", probe: 4, after: "work\n  interfaces: br-api0 br-test\npublic\n  interfaces: docker0", wantApply: 1},
 		{name: "unique zone changes interfaces before mutation", probe: 5, unscoped: true, after: "work\n  interfaces: docker0", wantApply: 1},
 		{name: "bridge joins during final verification", probe: 8, after: expanded, wantApply: 1},
+		{name: "bridge joins during final permission read", probe: 9, after: expanded, wantApply: 1},
+		{name: "source joins during final permission read", probe: 9, sourceChange: true, after: initialWithSources + " ipset:extra", wantApply: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
@@ -333,7 +335,7 @@ func TestFirewalldZoneInterfaceDrift_SW_FW_001(t *testing.T) {
 				t.Fatalf("scope change lost or promoted pending ownership: %q", got)
 			}
 			want := otherRules
-			if test.probe == 8 {
+			if test.probe >= 8 {
 				// Final verification runs after both port writes. Preserve the
 				// permission and pending receipt for verified attribution.
 				want += "work|port=64123/tcp\n"
@@ -441,5 +443,48 @@ func TestFirewalldSelectedZoneSourceAliases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFirewalldReplayRechecksZoneAfterMembership(t *testing.T) {
+	const policy = "public|port=64123/tcp\nwork|port=64123/tcp\n"
+	const zones = "work\n  interfaces: sw0\npublic\n  interfaces: br0"
+	for _, owner := range []string{"owned", "external"} {
+		for _, change := range []string{"bridge", "source"} {
+			t.Run(owner+"/"+change, func(t *testing.T) {
+				f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+				receipt := linuxWrapperStateVersion + "\n"
+				if owner == "owned" {
+					receipt += "firewalld\tport\t64123\twork\towned\n"
+				}
+				f.write(t, f.receipt, receipt)
+				f.write(t, f.rules, policy)
+				f.write(t, f.rules+".runtime", policy)
+				after := "work\n  interfaces: sw0 br0"
+				if change == "source" {
+					after = strings.Replace(zones, "sw0", "sw0\n  sources: ipset:extra", 1)
+				}
+				// No writes on replay. The fourth and fifth observations
+				// surround the final permanent and runtime membership reads.
+				t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", "5")
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", zones)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", after)
+				plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = reconcileLinuxFirewallWrapperPlan(plan)
+				if err == nil || !strings.Contains(err.Error(), "bindings in firewalld port zone") || strings.Contains(err.Error(), "ipset:extra") {
+					t.Fatal("late zone change ignored or exposed")
+				}
+				f.assertNoMutation(t)
+				for path, want := range map[string]string{f.rules: policy, f.rules + ".runtime": policy, f.receipt: receipt} {
+					if got := string(readRootedTestFile(t, path)); got != want {
+						t.Fatal("replay changed policy or ownership")
+					}
+				}
+			})
+		}
 	}
 }

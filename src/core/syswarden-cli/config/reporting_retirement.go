@@ -200,6 +200,14 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 				return err
 			}
 		}
+		// The projected restart uses only TOML. Recheck that assumption
+		// after each lifecycle callback while rollback is still possible.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := rejectActivationPolicyEnvironment(); err != nil {
+			return errors.New("retired reporting migration requires TOML-only configuration")
+		}
 		if err := RefusePendingModuleEdit(root); err != nil {
 			return err
 		}

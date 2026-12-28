@@ -24,20 +24,21 @@ else:
     from v5_archive_members import ArchiveInventory
 
 
-def _check_control(data: bytes, release: str) -> None:
-    # Match the native header reader's single paragraph and scalar identity
-    # fields. Other fields, including Description, may use continuations.
-    if len(data) > 64 << 10 or not data.endswith(b"\n"):
-        raise ValueError("invalid DEB control length or termination")
+MAX_DATABASE_BYTES = 16 << 20
+
+
+def _control_fields(data: bytes, scalar) -> dict[str, str]:
+    """Read one bounded paragraph. Description and other nonidentity fields may continue."""
+    if len(data) > 1 << 20 or not data.endswith(b"\n"):
+        raise ValueError("invalid Debian paragraph length or termination")
     text = data.decode("utf-8")
     if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
         raise ValueError("invalid DEB control character")
-    expected = {"package": "syswarden", "version": release.removeprefix("v"), "architecture": "amd64"}
     fields = {}
     previous = None
     for line in text.rstrip("\n").split("\n"):
         if line.startswith((" ", "\t")):
-            if previous is None or previous in expected:
+            if previous is None or previous in scalar:
                 raise ValueError("ambiguous DEB identity continuation")
             continue
         key, separator, value = line.partition(":")
@@ -45,8 +46,46 @@ def _check_control(data: bytes, release: str) -> None:
             raise ValueError("malformed or duplicate DEB control field")
         previous = key.lower()
         fields[previous] = value.strip(" \t")
+    return fields
+
+
+def _check_control(data: bytes, release: str) -> None:
+    if len(data) > 64 << 10:
+        raise ValueError("invalid DEB control length")
+    expected = {"package": "syswarden", "version": release.removeprefix("v"), "architecture": "amd64"}
+    fields = _control_fields(data, expected)
     if any(fields.get(key) != value for key, value in expected.items()):
         raise ValueError("unexpected DEB identity")
+
+
+def status_inventory(raw: bytes, installed: bytes | None) -> bytes:
+    """Project a complete dpkg status copy into the signed inventory's four columns."""
+    if type(raw) is not bytes or not raw.endswith(b"\n") or len(raw) > MAX_DATABASE_BYTES:
+        raise ValueError("invalid Debian status database size or termination")
+    columns = ("package", "version", "architecture", "status")
+    packages = {}
+    offset = 0
+    while offset < len(raw):
+        end = raw.find(b"\n\n", offset)
+        if end == -1:
+            end = len(raw) - 1
+        fields = _control_fields(raw[offset:end + 1], columns)
+        offset = end + 2
+        name = fields.get("package")
+        if (not name or name in packages or name == "syswarden-base" or len(packages) >= 32768
+                or any("\t" in fields.get(key, "") for key in columns)):
+            raise ValueError("ambiguous Debian status identity")
+        # Neither preflight nor interruption has a signed installed version.
+        # Exclude only the full package at those observations.
+        if name == "syswarden" and installed is None:
+            packages[name] = None
+            continue
+        if not all(fields.get(key) for key in columns):
+            raise ValueError("incomplete Debian status fields")
+        packages[name] = ("\t".join(fields[key] for key in columns) + "\n").encode("ascii")
+    if packages.pop("syswarden", None) != installed:
+        raise ValueError("status database differs from the observed installation")
+    return b"".join(packages[name] for name in sorted(packages))
 
 
 @dataclass(frozen=True)

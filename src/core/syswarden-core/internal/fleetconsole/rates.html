@@ -321,6 +321,28 @@ tr:hover { background: var(--tint) }
 </dl>
 <p class="hint">Each node counts once. A missing component takes priority over a mismatch, then an unknown result. Stale receipts supply no current findings.</p>
 {{if .NodeChecks}}
+{{if .Affected}}
+<section class="records history" id="layer-review" aria-labelledby="layer-review-title">
+<h2 id="layer-review-title">Review by layer</h2>
+<p class="hint">Open a layer to find positions in this selection. A node can appear in several lists.</p>
+{{range .ByLayer}}
+<details>
+<summary>{{.Label}}<span>{{.Differences}} to compare</span><span>{{.Refresh}} to refresh</span></summary>
+{{if .Positions}}
+{{if .Differences}}<p class="hint">{{.Compare}} Keep shared rules, active claims and expiry intact.</p>{{end}}
+{{if .Refresh}}<p class="hint">Request a fresh observation for each gap before considering a repair.</p>{{end}}
+<ol aria-label="{{.Label}} positions to review">
+{{range .Positions}}
+<li><strong>Position {{.Position}}</strong><span>{{if eq .Finding "missing" "mismatch"}}Compare policy{{else}}Refresh evidence{{end}}</span><span class="quality">{{.Finding}}</span></li>
+{{end}}
+</ol>
+{{else}}
+<p class="hint">All selected nodes matched this layer. Verify packet delivery separately.</p>
+{{end}}
+</details>
+{{end}}
+</section>
+{{end}}
 <section class="records history layers" aria-labelledby="affected-title">
 <h2 id="affected-title">Nodes to review</h2>
 {{if .Affected}}

@@ -2,6 +2,7 @@ package geoip
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"io"
 	"unicode/utf8"
 )
@@ -102,17 +103,17 @@ func (m *countryMetadata) labels(description bool) bool {
 
 // Require the nine standard metadata fields exactly once, in any order.
 // Restrict review to format 2.0 and a dual-stack tree.
-func (m countryMetadata) treeBytes(review MaxMindCountryPreview) (int64, bool) {
+func (m countryMetadata) treeLayout(review MaxMindCountryPreview) (int, int, bool) {
 	n, ok := m.size(7)
 	if !ok || n != 9 {
-		return 0, false
+		return 0, 0, false
 	}
 	seen := make(map[string]bool)
 	var nodes, bits int64
 	for range n {
 		key, ok := m.text()
 		if !ok || seen[key] {
-			return 0, false
+			return 0, 0, false
 		}
 		seen[key] = true
 		switch key {
@@ -134,25 +135,25 @@ func (m countryMetadata) treeBytes(review MaxMindCountryPreview) (int64, bool) {
 		case "languages", "description":
 			ok = m.labels(key == "description")
 		default:
-			return 0, false
+			return 0, 0, false
 		}
 		if !ok {
-			return 0, false
+			return 0, 0, false
 		}
 	}
 	if len(m) != 0 || nodes == 0 || (bits != 24 && bits != 28 && bits != 32) {
-		return 0, false
+		return 0, 0, false
 	}
 	// A node contains two records. Bound the multiplication by the
 	// same source limit used for the whole database.
 	width := bits / 4
 	if nodes > maxMindSourceBytes/width {
-		return 0, false
+		return 0, 0, false
 	}
-	return nodes * width, true
+	return int(nodes), int(width), true
 }
 
-func matchesCountryMetadata(file io.ReaderAt, size int64, review MaxMindCountryPreview) bool {
+func matchesCountryDatabase(file io.ReaderAt, size int64, review MaxMindCountryPreview) bool {
 	if size <= 0 || size > maxMindSourceBytes {
 		return false
 	}
@@ -167,11 +168,26 @@ func matchesCountryMetadata(file io.ReaderAt, size int64, review MaxMindCountryP
 		return false
 	}
 	m := countryMetadata(tail[marker+len(countryMetadataMarker):])
-	tree, ok := m.treeBytes(review)
+	nodes, width, ok := m.treeLayout(review)
+	tree := int64(nodes * width)
 	var separator [16]byte
 	if !ok || tree+int64(len(separator)) >= start+int64(marker) {
 		return false
 	}
 	n, err := file.ReadAt(separator[:], tree)
-	return err == nil && n == len(separator) && separator == [16]byte{}
+	if err != nil || n != len(separator) || separator != [16]byte{} {
+		return false
+	}
+	body := make([]byte, start+int64(marker))
+	if n, err := file.ReadAt(body, 0); err != nil || n != len(body) || !bytes.Equal(body[tree:tree+16], separator[:]) {
+		return false
+	}
+	// Hash the exact bytes used for traversal and metadata decoding.
+	hash := sha256.New()
+	_, _ = hash.Write(body)
+	_, _ = hash.Write(tail[marker:])
+	if [sha256.Size]byte(hash.Sum(nil)) != review.DatabaseSHA256 {
+		return false
+	}
+	return matchCountryTree(body[:tree], width, body[tree+16:], review)
 }

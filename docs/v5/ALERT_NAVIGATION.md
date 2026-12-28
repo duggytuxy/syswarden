@@ -87,10 +87,32 @@ not establish chronological order across sources or a durable event ID.
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
 | `s` | Toggle the selected WAF service or kernel context. Open details to inspect the exact filter key. |
+| `/` | Choose a report kind even if there are no matching receipts. |
 | `r` | On the feed, follow the selected report kind. Press again to clear just this filter. |
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Choose a kind before a receipt
+
+From the feed, press `/`. Use Left or Right, Up or Down, Home or End
+to highlight a kind. Enter applies it. Esc cancels. **All report kinds**
+clears only this filter. The source, address and exact context still
+apply. For example, with **WAF** selected, press `/`, Right, Enter to
+follow detections. The [local dashboard](FLEET_TRIAGE.md#move-from-the-local-dashboard-to-live-alerts)
+can start the viewer with this same choice.
+
+Compare **Retained** and **Pending** before changing the kind. Each
+count previews that choice while keeping the other filters. A zero
+count is selectable. Unrecognized reports count only under **All report
+kinds**. The `x` report table instead uses every active filter, including
+the selected kind, and lets you open an individual retained receipt.
+
+Opening the chooser leaves a following feed live. In a paused session,
+arrivals stay pending. Close the chooser before pressing `p` to resume.
+The [keyboard and pipe tests](../../src/core/syswarden-cli/cmd/alerts_choose_linux_amd64_test.go)
+use synthetic data and simulated terminals. They cannot establish
+installed handoff behavior or upstream loss.
 
 ## Follow a report kind
 
@@ -228,9 +250,11 @@ cover paused selection, pending counts and independent removal.
 
 Filters apply only on the feed. Escape returns from details or help.
 Filtering preserves a paused selection by its session row number when
-it still matches. Otherwise the newest match is selected. With no matches
-there is no confirmation or detail action. Press `c` to return to the
-entire window. Filtering leaves collection, source diagnostics,
+it still matches. If it disappears, the newest match receives focus.
+Restoring the filters brings the original paused receipt back into
+focus unless you moved to or inspected another receipt or resumed
+following. No matches means there is no receipt to inspect. Press `c`
+to return to the entire window. Filtering leaves collection, source diagnostics,
 the structure check, the text stream and the pending queue unchanged.
 
 ## Account for missing rows

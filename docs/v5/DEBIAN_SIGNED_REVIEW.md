@@ -629,6 +629,32 @@ Require `debian_inventories_compared` equal to 9. Verify the Debian
 release, package authenticity, effective hardening and continued access
 on the actual system independently.
 
+### Reconcile the original dpkg database
+
+With both `--debian-inventory` and `--package-status`, add
+`--dpkg-database`. Keep a separate copy of the complete
+`/var/lib/dpkg/status` in the status directory for preflight and each
+of the eight observations. Name each file `<stage>.database`. Preserve
+the exact bytes privately with mode 0400 or 0600. Collect a consistent
+snapshot alongside each query. If dpkg has pending database updates,
+keep those separately and investigate before relying on the comparison.
+The reader does not apply pending updates or access a running system.
+
+The reader accepts up to 16 MiB and 32,768 unique package paragraphs
+per snapshot with at most 1 MiB per paragraph. It compares Package,
+Version, Architecture and Status with the signed unrelated inventory,
+including holds, at all nine observations. Duplicate fields or package
+names, continued identity fields and any `syswarden-base` entry stop
+this full-package migration review.
+
+For the seven known installations, the full `syswarden` row must also
+match the separate status query and the signed stage version. No product
+state is inferred at preflight or interruption. Require
+`dpkg_databases_compared` equal to 9 and `dpkg_installations_compared`
+equal to 7. Preserve discrepancies for independent investigation.
+These additional copies remain outside the seal. Verify the collector,
+effective hardening, service behavior and actual restores separately.
+
 ### Compare installed maintainer scripts and detection catalogs
 
 After the program ownership comparison, add

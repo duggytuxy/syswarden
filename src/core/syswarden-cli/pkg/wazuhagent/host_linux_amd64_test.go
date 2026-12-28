@@ -572,7 +572,7 @@ func TestWazuhReleaseIdentityAcrossInventory(t *testing.T) {
 					return sample.release, ok && source == before
 				})
 				if change == "stable" || change == "during approval" {
-					if err != nil || !queried || h.Family == "" || !before.current(p) {
+					if err != nil || !queried || h.Family == "" || h.release != before || !before.current(p) {
 						t.Fatal("stable OS identity refused")
 					}
 					changed = change == "during approval"
@@ -583,6 +583,71 @@ func TestWazuhReleaseIdentityAcrossInventory(t *testing.T) {
 				}
 				if err == nil || h != (Host{}) || queried != (change == "during query") || strings.Contains(err.Error(), "/etc/") {
 					t.Fatal("unsafe or changed release exposed a host or ran a query")
+				}
+			})
+		}
+	}
+}
+
+func TestWazuhReleaseContinuityAcrossInstallation(t *testing.T) {
+	for _, family := range []string{"deb", "rpm"} {
+		for _, change := range []string{"stable", "package test", "authorization", "postflight", "service", "existing"} {
+			t.Run(family+"/"+change, func(t *testing.T) {
+				f := newFirstInstall(t, family)
+				f.host.release = releaseIdentity{path: "private-selector", selector: fileIdentity{inode: 7}, target: fileIdentity{inode: 8}}
+				token := f.token
+				switch change {
+				case "package test":
+					f.preflight = func() error { f.host.release.selector.inode++; return nil }
+				case "authorization":
+					run := f.engine.run
+					f.engine.run = func(ctx context.Context, plan review, file *os.File, dryRun bool, confirm func() error) error {
+						if !dryRun {
+							f.host.release.target.inode++
+						}
+						return run(ctx, plan, file, dryRun, confirm)
+					}
+				case "postflight":
+					f.apply = func() error {
+						f.host.Version, f.host.ConfigPresent = nativeVersion, true
+						f.host.release.target.modified.Sec++
+						return nil
+					}
+				case "existing", "service":
+					if change == "existing" {
+						f.host.Version, f.host.ConfigPresent, token = nativeVersion, true, ""
+					}
+					f.engine.service = func(context.Context) string {
+						f.host.release.selector.inode++
+						return "active/running"
+					}
+				}
+				out, err := f.attempt(t.Context(), token)
+				if strings.Contains(out, "private-selector") || strings.Contains(out, "active/running") {
+					t.Fatal("private release identity or stale service observation disclosed")
+				}
+				switch change {
+				case "stable":
+					f.assertFiles(intentName, outcomeName)
+					raw, readErr := fixtureRoot(t, f.dir).ReadFile(outcomeName)
+					if err != nil || readErr != nil || strings.Contains(string(raw), "private-selector") {
+						t.Fatal("stable installation refused or release identity persisted")
+					}
+				case "existing", "package test":
+					f.assertFiles()
+					if !errors.Is(err, errStale) || slices.Contains(f.calls, "apply") {
+						t.Fatal("changed release allowed confirmation or dispatch")
+					}
+				case "authorization", "postflight":
+					f.assertFiles(intentName)
+					if !errors.Is(err, errPending) || slices.Contains(f.calls, "apply") != (change == "postflight") {
+						t.Fatal("incorrect dispatch or recovery after release change")
+					}
+				case "service":
+					f.assertFiles(intentName, outcomeName)
+					if !errors.Is(err, errPending) {
+						t.Fatal("reported success after a late release change")
+					}
 				}
 			})
 		}

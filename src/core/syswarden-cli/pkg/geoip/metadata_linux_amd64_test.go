@@ -8,9 +8,13 @@ import (
 	"testing"
 )
 
-// One synthetic node, zero separator and a dummy data byte. Only the
-// metadata is decoded. These bytes cannot establish any country record.
 func syntheticCountryFile(edition string, epoch int64) string {
+	return syntheticMMDB(edition, epoch, syntheticCountryRows(epoch), 24)
+}
+
+// Construct the search tree from disjoint synthetic prefixes. Unused
+// edges are zero, data offsets are negative until the node count is known.
+func syntheticMMDB(edition string, epoch int64, rows []MaxMindCountryNetwork, bits byte) string {
 	text := func(s string) string {
 		size := len(s)
 		if size > 28 {
@@ -23,9 +27,64 @@ func syntheticCountryFile(edition string, epoch int64) string {
 		panic("invalid synthetic metadata time")
 	}
 	binary.BigEndian.PutUint64(build[:], uint64(epoch))
-	return strings.Repeat("\x00", 6+16) + "\xe0\xab\xcd\xefMaxMind.com\xe9" +
-		text("node_count") + "\xc1\x01" +
-		text("record_size") + "\xa1\x18" +
+	nodes := make([][2]int, 1)
+	var data, tree []byte
+	for _, row := range rows {
+		address, depth := row.Network.Addr().As16(), row.Network.Bits()
+		if row.Network.Addr().Is4() {
+			address[10], address[11] = 0, 0
+			depth += 96
+		}
+		index := 0
+		for i := range depth {
+			side := (address[i/8] >> (7 - i%8)) & 1
+			if i == depth-1 {
+				nodes[index][side] = -1 - len(data)
+				break
+			}
+			if nodes[index][side] == 0 {
+				nodes[index][side] = len(nodes)
+				nodes = append(nodes, [2]int{})
+			}
+			index = nodes[index][side]
+		}
+		first := len(data)
+		data = append(data, 0xe0)
+		fields := []string{"country", "registered_country", "represented_country"}
+		for i, code := range []string{row.Country, row.RegisteredCountry, row.RepresentedCountry} {
+			if code != "" {
+				data[first]++
+				data = append(data, text(fields[i])+"\xe1"+text("iso_code")+text(code)...)
+			}
+		}
+	}
+	for _, node := range nodes {
+		var pair [2][4]byte
+		for i, ref := range node {
+			if ref == 0 {
+				ref = len(nodes)
+			} else if ref < 0 {
+				ref = len(nodes) + 15 - ref
+			}
+			if ref < 0 || ref > 0xffffff {
+				panic("unrepresentable synthetic reference")
+			}
+			binary.BigEndian.PutUint32(pair[i][:], uint32(ref))
+		}
+		if bits == 32 {
+			tree = append(tree, pair[0][:]...)
+			tree = append(tree, pair[1][:]...)
+		} else {
+			tree = append(tree, pair[0][1:]...)
+			if bits == 28 {
+				tree = append(tree, 0)
+			}
+			tree = append(tree, pair[1][1:]...)
+		}
+	}
+	return string(tree) + strings.Repeat("\x00", 16) + string(data) + "\xab\xcd\xefMaxMind.com\xe9" +
+		text("node_count") + "\xc4" + syntheticNodeCount(len(nodes)) +
+		text("record_size") + "\xa1" + string([]byte{bits}) +
 		text("ip_version") + "\xa1\x06" +
 		text("database_type") + text(edition) +
 		text("languages") + "\x01\x04" + text("en") +
@@ -35,11 +94,25 @@ func syntheticCountryFile(edition string, epoch int64) string {
 		text("description") + "\xe1" + text("en") + text("synthetic")
 }
 
+func syntheticNodeCount(n int) string {
+	if n < 1 || n > 0xffffff {
+		panic("unrepresentable synthetic node count")
+	}
+	return string(binary.BigEndian.AppendUint32(nil, uint32(n)))
+}
+
+func syntheticTreeSize(raw string) int {
+	index := strings.LastIndex(raw, "node_count\xc4") + len("node_count\xc4")
+	return int(binary.BigEndian.Uint32([]byte(raw[index:index+4]))) * 6
+}
+
 func TestMaxMindCountryChecksPinnedFileMetadata(t *testing.T) {
 	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
 		t.Run(edition, func(t *testing.T) {
 			g, policy := syntheticMaxMind(t, edition)
 			valid := syntheticCountryFile(edition, g.BuildEpoch)
+			tree := syntheticTreeSize(valid)
+			count := "node_count\xc4" + syntheticNodeCount(tree/6)
 			dir, err := os.OpenRoot(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -62,8 +135,8 @@ func TestMaxMindCountryChecksPinnedFileMetadata(t *testing.T) {
 			}
 			for name, data := range map[string]string{
 				"valid":                 valid,
-				"valid 28":              "\x00" + change("record_size\xa1\x18", "record_size\xa1\x1c"),
-				"valid 32":              "\x00\x00" + change("record_size\xa1\x18", "record_size\xa1\x20"),
+				"valid 28":              syntheticMMDB(edition, g.BuildEpoch, g.Networks, 28),
+				"valid 32":              syntheticMMDB(edition, g.BuildEpoch, g.Networks, 32),
 				"valid extended string": change("\x49synthetic", "\x5d\x00"+strings.Repeat("x", 29)),
 				"valid long string":     change("\x49synthetic", "\x5e\x00\x00"+strings.Repeat("x", 285)),
 				"out of range epoch":    change("build_epoch\x08\x02\x00", "build_epoch\x08\x02\x80"),
@@ -74,12 +147,12 @@ func TestMaxMindCountryChecksPinnedFileMetadata(t *testing.T) {
 				"truncated":             valid[:len(valid)-1],
 				"extra bytes":           valid + "x",
 				"duplicate":             change("ip_version", "node_count"),
-				"wrong field type":      change("node_count\xc1", "node_count\xa1"),
-				"empty tree":            change("node_count\xc1\x01", "node_count\xc0"),
-				"oversize tree":         change("node_count\xc1\x01", "node_count\xc4\xff\xff\xff\xff"),
+				"wrong field type":      change("node_count\xc4", "node_count\xa4"),
+				"empty tree":            change(count, "node_count\xc0"),
+				"oversize tree":         change(count, "node_count\xc4\xff\xff\xff\xff"),
 				"wrong width":           change("record_size\xa1\x18", "record_size\xa1\x19"),
-				"separator":             valid[:6] + "\x01" + valid[7:],
-				"no data":               valid[:22] + valid[23:],
+				"separator":             valid[:tree] + "\x01" + valid[tree+1:],
+				"no data":               valid[:tree+16] + valid[strings.LastIndex(valid, countryMetadataMarker):],
 				"ipv4 only":             change("ip_version\xa1\x06", "ip_version\xa1\x04"),
 				"format":                change("major_version\xa1\x02", "major_version\xa1\x03"),
 				"pointer":               change("languages\x01\x04", "languages\x20\x00"),
@@ -107,7 +180,7 @@ func TestMaxMindCountryChecksPinnedFileMetadata(t *testing.T) {
 			}
 			review := syntheticMaxMindReview(t, g, policy)
 			for i := range len(valid) {
-				if matchesCountryMetadata(strings.NewReader(valid), int64(i), review.Preview) {
+				if matchesCountryDatabase(strings.NewReader(valid), int64(i), review.Preview) {
 					t.Fatal("truncated metadata accepted")
 				}
 			}
@@ -134,9 +207,9 @@ func TestMaxMindCountryMetadataRejectsShortReads(t *testing.T) {
 	g, policy := syntheticMaxMind(t, "GeoLite2-Country")
 	review := syntheticMaxMindReview(t, g, policy)
 	valid := syntheticCountryFile(g.DatabaseType, g.BuildEpoch)
-	for _, offset := range []int64{0, 6} {
+	for _, offset := range []int64{0, int64(syntheticTreeSize(valid))} {
 		reader := shortCountryRead{strings.NewReader(valid), offset}
-		if matchesCountryMetadata(reader, int64(len(valid)), review.Preview) {
+		if matchesCountryDatabase(reader, int64(len(valid)), review.Preview) {
 			t.Fatal("inconsistent read yielded metadata")
 		}
 	}

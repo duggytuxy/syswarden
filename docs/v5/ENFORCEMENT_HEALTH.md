@@ -352,6 +352,27 @@ expiry warrants checking ownership and any renewal. The difference
 cannot establish how long packets were blocked or extend evidence
 validity. An inconsistent comparison withholds the timing projection.
 
+## Choose the next check by layer
+
+In an authorized [fleet review](FLEET_CONSOLE.md#review-a-layer-across-nodes),
+use **Compare policy** for a missing or mismatched component. Check the
+input table and hook, device hooks and drop rules, forwarding chain or
+declared input rules as indicated. Confirm the approved configuration,
+ownership and shared dependencies before considering any repair.
+Preserve administrator policy, independent services, active claims and
+remaining lifetimes.
+
+Use **Refresh evidence** for unknown or stale results. A single position
+can require a policy comparison for forwarding and a fresh observation
+for declared rules. An expired sample supplies no previous findings.
+Obtain a new measurement from the approved collector. A match still
+requires a separate check of packet outcomes.
+
+The [layer tests](../../src/core/syswarden-core/alertview/structure_layers_linux_amd64_test.go)
+exercise mixed, expired and absent observations under a fixed clock.
+These read-only lists authorize no changes. Native reconciliation,
+packet tests and persistence across reload and reboot remain open.
+
 ## Read the firewall capture age
 
 For an affected node in an authorized [recorded review](FLEET_CONSOLE.md#compare-firewall-and-node-ages),

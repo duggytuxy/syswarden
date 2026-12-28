@@ -82,6 +82,67 @@ class IsolationTests(unittest.TestCase):
         stream = io.BytesIO(self.prefix + frame(index) + suffix)
         return isolation.review(stream, *self.pins, pin(index), native=True)
 
+    def progress(self, previous, records, *, approved=None, native=True):
+        current = json.dumps(self.doc).encode()
+        stream = io.BytesIO(self.prefix + frame(current) + frame(previous) + records)
+        return isolation.review(stream, *self.pins, pin(current), native=native,
+                                previous_sha256=approved or pin(previous))
+
+    def test_native_progress_counts_new_observations_without_erasing_failures(self):
+        self.native_inventory()
+        remove = self.receipt(0, 6, b"remove", "failed")
+        partial = self.receipt(1, 7, b"unresolved", "timed_out")
+        prior = json.dumps(self.doc).encode()
+        uninstall = self.receipt(0, 5, b"uninstall")
+        purge = self.receipt(0, 7, b"purge", "skipped")
+        records = uninstall + remove + purge + partial
+        review = self.progress(prior, records)
+        delta = dict.fromkeys(isolation.STAGES, 0)
+        delta.update(uninstall=1, purge=1)
+        self.assertEqual(review["progress"], dict(previous_sha256=pin(prior), retained=2, added_by_operation=delta))
+        self.assertEqual(review["native"], dict(reported_pass=1, incomplete=2, failed=1, missing=380))
+        self.assertEqual(review["native_campaigns"]["removal"], dict(reported_pass=0, failed=1, incomplete=1, missing=46))
+        self.assertFalse(review["execution_verified"] or review["release_acceptance"])
+        self.assertEqual(review["ivv"], "not_assessed")
+        self.assertNotIn("unresolved", json.dumps(review))
+        with self.assertRaises(ValueError):
+            self.progress(prior, uninstall + purge + partial)
+        with self.assertRaises(ValueError):
+            self.progress(prior, records + remove)
+        with self.assertRaises(ValueError):
+            self.progress(prior, uninstall + remove + self.receipt(0, 7, b"remove") + partial)
+
+    def test_native_progress_refuses_replacement_or_relabeling_of_previous_evidence(self):
+        self.native_inventory()
+        failed = self.receipt(0, 6, b"original", "failed")
+        prior = json.dumps(self.doc).encode()
+        with self.assertRaises(ValueError):
+            self.progress(prior, failed)
+        # Re-encoding alone changes the pin without adding evidence.
+        with self.assertRaises(ValueError):
+            self.progress(prior + b"\n", failed)
+        purge = self.receipt(0, 7, b"purge")
+        with self.assertRaises(ValueError):
+            self.progress(prior, failed + purge, approved="0" * 64)
+        with self.assertRaises(ValueError):
+            self.progress(prior, failed + purge, native=False)
+        for key in ("source", "components", "schema"):
+            changed = json.dumps({**json.loads(prior), key: "different"}).encode()
+            with self.assertRaises(ValueError):
+                self.progress(changed, failed + purge)
+        for key, value in (("stage", "purge"), ("identity", "other"), ("record_sha256", pin(b"unexpected"))):
+            doc = json.loads(prior)
+            doc["cells"][0]["rows"][5][key] = value
+            with self.assertRaises(ValueError):
+                self.progress(json.dumps(doc).encode(), failed + purge)
+        for outcome in ("failed", "passed"):
+            replacement = self.receipt(0, 6, b"replacement", outcome)
+            with self.assertRaises(ValueError):
+                self.progress(prior, replacement + purge)
+        self.doc["cells"][0]["rows"][6].update(checks=None, record_sha256=None)
+        with self.assertRaises(ValueError):
+            self.progress(prior, purge)
+
     def test_native_campaigns_require_one_target_and_account(self):
         self.native_inventory()
         records = []

@@ -190,7 +190,7 @@ p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
 i            Toggle selected IP (+IP)      c Clear filters
-r            Toggle selected report kind on the feed
+r            Toggle selected report kind   / Choose a kind
 
 Review pauses the display. Collection and source status continue.
 Rows show matches / retained. Counts cover both sources this session.
@@ -204,6 +204,9 @@ An empty display does not establish source or host health.`
 type alertReview struct {
 	dashboard                     bool
 	kind                          int // One-based closed report kind, zero for all kinds.
+	kindChoice                    int
+	choices                       *tview.TextView
+	hiddenSelection               uint64
 	table                         *tview.Table
 	status, detail                *tview.TextView
 	health                        *tview.TextView
@@ -248,10 +251,11 @@ func (counts *alertSourceCounts) add(source string) {
 
 func newAlertReview() *alertReview {
 	v := &alertReview{
-		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 1),
-		status: tview.NewTextView().SetWrap(false),
-		detail: tview.NewTextView(),
-		health: tview.NewTextView().SetWrap(false),
+		table:   tview.NewTable().SetSelectable(true, false).SetFixed(1, 1),
+		status:  tview.NewTextView().SetWrap(false),
+		detail:  tview.NewTextView(),
+		health:  tview.NewTextView().SetWrap(false),
+		choices: tview.NewTextView().SetWrap(false),
 	}
 	// Keep a text marker for monochrome terminals. A common focus style
 	// avoids inverting each observation color into a different background.
@@ -293,6 +297,7 @@ func newAlertReview() *alertReview {
 	})
 	v.pages = tview.NewPages().
 		AddPage("feed", v.table, true, true).
+		AddPage("kinds", v.choices, true, false).
 		AddPage("detail", v.detail, true, false).
 		AddPage("health", v.health, true, false).
 		AddPage("help", tview.NewTextView().SetText(alertReviewHelp), true, false)
@@ -313,12 +318,15 @@ func (item terminalAlert) reportedBan() bool {
 }
 
 func (v *alertReview) matches(item terminalAlert) bool {
+	return v.matchesScope(item) && (v.kind == 0 || item.reportKind()+1 == v.kind)
+}
+
+func (v *alertReview) matchesScope(item terminalAlert) bool {
 	source := v.filter == "" || item.source == v.filter
 	if v.filter == "WAF BANS" {
 		source = item.reportedBan()
 	}
-	return source && (v.kind == 0 || item.reportKind()+1 == v.kind) &&
-		(v.address == "" || item.ip == v.address) &&
+	return source && (v.address == "" || item.ip == v.address) &&
 		(v.contextKey == "" || item.contextKey == v.contextKey)
 }
 
@@ -332,8 +340,11 @@ func (v *alertReview) setFilterKind(source, address, contextKey string, kind int
 	}
 	v.clearPicks()
 	v.filter, v.address, v.contextKey, v.kind = source, address, contextKey, kind
+	// Keep one session number while a filter hides a paused receipt.
+	// An explicit move, inspection or resume replaces that preference.
+	preferred := cmp.Or(v.hiddenSelection, v.selected)
 	v.resetTable()
-	selected := 0
+	selected, restored := 0, 0
 	for i := range v.retained {
 		item := v.history[(v.oldest+i)%alertReviewLimit]
 		if v.matches(item) {
@@ -341,9 +352,16 @@ func (v *alertReview) setFilterKind(source, address, contextKey string, kind int
 			if v.paused && item.number == v.selected {
 				selected = v.table.GetRowCount() - 1
 			}
+			if v.paused && item.number == preferred {
+				restored = v.table.GetRowCount() - 1
+			}
 		}
 	}
-	v.focusRow(selected)
+	v.focusRow(cmp.Or(restored, selected))
+	v.hiddenSelection = 0
+	if v.paused && restored == 0 {
+		v.hiddenSelection = preferred
+	}
 }
 
 func (v *alertReview) updateStatus() {
@@ -395,6 +413,9 @@ func (v *alertReview) selectRow(row, _ int) {
 		return
 	}
 	v.marker = cell.SetText(">")
+	if item.number != v.selected {
+		v.hiddenSelection = 0
+	}
 	v.selected = item.number
 	if row != v.table.GetRowCount()-1 && !v.paused {
 		v.paused = true
@@ -458,6 +479,7 @@ func (v *alertReview) showRow(item terminalAlert) {
 }
 
 func (v *alertReview) follow() {
+	v.hiddenSelection = 0
 	v.paused = false
 	v.showAddress, v.showAddressTimes, v.showBanReview = false, false, false
 	for v.count > 0 {
@@ -478,6 +500,7 @@ func (v *alertReview) focusRow(selected int) {
 		v.table.Select(n, 0).ScrollToEnd()
 	} else {
 		v.marker = nil
+		v.selected = 0
 		v.table.SetOffset(0, 0)
 	}
 	v.updateStatus()
@@ -500,6 +523,7 @@ func (v *alertReview) showDetail(step int, address bool) {
 		return
 	}
 	v.paused = true
+	v.hiddenSelection = 0
 	v.table.Select(target, 0)
 	v.updateStatus()
 	// Commit the requested view only after finding a valid target. A
@@ -527,6 +551,10 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			v.beforeHelp = page
 			v.pages.SwitchToPage("help")
 		}
+		return nil
+	}
+	if page == "kinds" {
+		v.chooseKind(event)
 		return nil
 	}
 	if event.Key() == tcell.KeyEscape {
@@ -639,6 +667,13 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	if page == "feed" {
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
+			case '/':
+				v.kindChoice = v.kind
+				if !v.offersKind(v.kindChoice) {
+					v.kindChoice = 0
+				}
+				v.pages.SwitchToPage("kinds")
+				return nil
 			case 'b':
 				next := "WAF BANS"
 				if v.filter == next {

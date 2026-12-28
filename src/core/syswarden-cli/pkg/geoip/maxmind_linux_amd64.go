@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"net/netip"
 	"slices"
 	"strings"
@@ -78,6 +79,18 @@ func (g MaxMindCountryGeneration) Digest() ([sha256.Size]byte, error) {
 	return digest, err
 }
 
+// The local MMDB walk and the independent projection must use the same
+// ordered encoding, including unselected networks and missing locations.
+func countryGenerationHash(edition string, epoch int64, source [sha256.Size]byte) hash.Hash {
+	h := sha256.New()
+	fmt.Fprintf(h, "syswarden.maxmind-generation.v1\n%s\n%d\n%x\n", edition, epoch, source)
+	return h
+}
+
+func (row MaxMindCountryNetwork) writeDigest(h hash.Hash) {
+	fmt.Fprintf(h, "%s,%s,%s,%s\n", row.Network, row.Country, row.RegisteredCountry, row.RepresentedCountry)
+}
+
 func (g MaxMindCountryGeneration) canonical(codes map[string]country) ([]MaxMindCountryNetwork, [sha256.Size]byte, error) {
 	var zero [sha256.Size]byte
 	if g.DatabaseType != "GeoLite2-Country" && g.DatabaseType != "GeoIP2-Country" {
@@ -94,8 +107,7 @@ func (g MaxMindCountryGeneration) canonical(codes map[string]country) ([]MaxMind
 		return comparePrefixes(a.Network, b.Network)
 	})
 
-	h := sha256.New()
-	fmt.Fprintf(h, "syswarden.maxmind-generation.v1\n%s\n%d\n%x\n", g.DatabaseType, g.BuildEpoch, g.DatabaseSHA256)
+	h := countryGenerationHash(g.DatabaseType, g.BuildEpoch, g.DatabaseSHA256)
 	globalIPv6 := netip.MustParsePrefix("2000::/3")
 	var ipv4, ipv6 int
 	for i, row := range rows {
@@ -128,7 +140,7 @@ func (g MaxMindCountryGeneration) canonical(codes map[string]country) ([]MaxMind
 				return nil, zero, errors.New("unsupported MaxMind country code")
 			}
 		}
-		fmt.Fprintf(h, "%s,%s,%s,%s\n", p, row.Country, row.RegisteredCountry, row.RepresentedCountry)
+		row.writeDigest(h)
 	}
 	return rows, [sha256.Size]byte(h.Sum(nil)), nil
 }

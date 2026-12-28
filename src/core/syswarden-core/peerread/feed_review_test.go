@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -45,6 +46,12 @@ func (q feedRequest) deny(t *testing.T, r *Reader, want error) {
 }
 
 func TestFeedWindowAtomicReview(t *testing.T) {
+	// Advance trusted time explicitly while holding elapsed time fixed
+	// at the one-nanosecond boundary. Separate tests advance both clocks.
+	synctest.Test(t, feedWindowAtomicReview)
+}
+
+func feedWindowAtomicReview(t *testing.T) {
 	f := setup(t, 2)
 	r := f.reader(t)
 	q := feedPair(t, f, r)

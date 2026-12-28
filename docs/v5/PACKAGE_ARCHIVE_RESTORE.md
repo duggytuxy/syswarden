@@ -374,6 +374,20 @@ Require `archive_sizes_compared` equal to 6. This comparison uses the
 current baseline compiler. It cannot establish compiler trial performance,
 toolchain adoption or native rollback.
 
+To check executable growth alongside archive sizes, use
+`syswarden-archive-size-plan/v2` in the same file. Keep every archive
+limit and add `binary_limits` with exactly two objects, `pie` and
+`static-apk`. In each object supply the same pair of integer ceilings
+for each of `syswarden-cli`, `syswarden-core` and `syswarden-tui`.
+The maximum accepted byte ceiling for an executable is 128 MiB.
+Approve the entire plan before the patch commit.
+
+Check `binary_growth_bytes` for six differences in bytes relative to the
+same program and profile in the retained build. A negative value means
+the program shrank. A smaller package cannot compensate for growth
+above a program limit. A v1 plan leaves these comparisons unchecked.
+Keep earlier approvals unchanged.
+
 ## Check the files captured during a patch and return
 
 Use this offline comparison after an independently authorized native
@@ -539,6 +553,36 @@ files eventually matched. Require `reader_responses_compared` equal to
 download or establish live routing. Independently verify the requests,
 transport, response collection and outage handling before cutover.
 
+### Check transfer results and response cache directives
+
+For a private rehearsal of an uncached discovery endpoint and immutable
+versioned assets, keep the same files and use
+`syswarden-reader-responses/v2` in `responses.json`. Capture each
+request with a client supporting this extended curl write-out format.
+
+```text
+%{url_effective}\t%{response_code}\t%{num_redirects}\t%{size_download}\t%{exitcode}\t%{ssl_verify_result}\t%{header_json}\n
+```
+
+Keep the original output, including any line breaks inside a header JSON
+object. Each reader file can contain up to 128 KiB. Treat all headers as
+private. Keep the existing URL, byte count and status checks. Require
+zero transfer and TLS verification results and one matching
+`Content-Length`. A location, partial range, transfer encoding or content
+encoding stops this narrow comparison.
+
+Use one `Cache-Control` value per transfer. Require `no-store` on
+discovery and an absent or zero `Age`. For each immutable asset require
+`public`, `immutable` and a positive `max-age` in seconds. If present,
+`Age` must be below that lifetime. Investigate any other caching design
+separately. Never relax verification to collect a successful response.
+
+Require `reader_headers_compared` to equal `reader_responses_compared`.
+The original v1 summaries omit these checks. Independently confirm
+certificate verification was enabled and verify actual cache behavior
+under promotion and outage. These records alone cannot demonstrate
+transport authenticity, clock accuracy or live cache freshness.
+
 ## Compare configuration and data after returning to the baseline
 
 Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)
@@ -663,8 +707,39 @@ Require `support_review_signature_verified` to be true. Preserve each
 failed attempt privately and investigate mismatched or expired inputs.
 The signature covers the historical comparison only. The policy
 issuer, actual support terms and updater authorization still require
-independent verification. `support_policy_authenticated` and
-`rollback_authorized` remain false.
+independent verification. With only this reviewer,
+`support_policy_authenticated` and `rollback_authorized` remain false.
+
+### Authenticate the issuer of the support policy
+
+Keep the historical reviewer check and add
+`--support-issuer "${ISSUER_DIRECTORY:?}" "${ISSUER_SHA256:?}"`.
+Obtain the dedicated policy issuer key digest and current revocation
+list independently before comparison. Repeat
+`--revoked-issuer "${REVOKED_ISSUER_SHA256:?}"` for each revoked issuer
+key. Never obtain a trust pin from the file being checked.
+
+Use the historical review directory permissions and a separate directory
+containing only two files. Supply the issuer's 44-byte Ed25519 public key
+in DER SubjectPublicKeyInfo format as `issuer.der`, and the detached
+64-byte signature as `support.sig`. The external pin covers all bytes
+of `issuer.der`. The issuer must differ from the historical reviewer
+and from every updater key in the retained releases.
+
+The signature covers the ASCII string `syswarden-patch-support/v1`,
+one zero byte, the 32 binary digest bytes of the exact discovery record
+and the 32 binary digest bytes of the original `support.json`, in order.
+A renewed discovery record requires its own signature. Verify the
+issuer's authority and the time of approval independently before the
+first observation. The signature authenticates the declared times
+without providing an independent timestamp.
+
+Require both `support_policy_authenticated` and
+`support_review_signature_verified` to be true. An absent, revoked,
+reused or substituted key stops review. Preserve the inputs privately
+and investigate before retrying. This check grants no update, rollback
+or publication authority. Actual compatibility and native recovery
+remain separate requirements.
 
 ## Remaining acceptance
 

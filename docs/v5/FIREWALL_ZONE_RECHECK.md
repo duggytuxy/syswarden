@@ -39,6 +39,14 @@ Check the receipt and both scopes before retrying. The regression
 `TestFirewalldReplayRejectsLatePermissionWithdrawal` covers both owners
 with a separate bridge zone.
 
+The CLI also rechecks the selected zone after reading those permissions.
+If a bridge joins the zone or a source changes, the same port may now
+admit different traffic even when both permission queries succeeded.
+Reconciliation stops and any new ownership stays pending. Check the
+effective bindings and both scopes before retrying.
+`TestFirewalldReplayRechecksZoneAfterMembership` covers late changes
+on replay with both owned and administrator permissions.
+
 If ownership changes during reconciliation, preserve the current receipt.
 Check runtime and permanent policy against independent administrator
 records before retrying. Do not reconstruct ownership from a visible port.

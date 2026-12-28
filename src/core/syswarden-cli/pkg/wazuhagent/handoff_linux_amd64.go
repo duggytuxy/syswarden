@@ -327,7 +327,7 @@ func RunGuard() error {
 		return errGuard
 	}
 	observed, err := InspectHost(ctx)
-	if err != nil || checkPristine(ctx, request.Family) != nil {
+	if err != nil || observed.release != release || checkPristine(ctx, request.Family) != nil {
 		return errGuard
 	}
 	reviewedAt := time.Now()

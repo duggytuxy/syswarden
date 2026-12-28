@@ -69,12 +69,13 @@ func newFirstInstallWithScope(t *testing.T, family string, scope Scope) *firstIn
 	sum := sha256.Sum256(f.request)
 	f.token = hex.EncodeToString(sum[:])
 	f.engine = installer{
-		inspect:  func(context.Context) (Host, error) { return f.host, f.inspectErr },
-		service:  func(context.Context) string { return unknownService },
-		guard:    func(context.Context) error { return f.guardErr },
-		pristine: func(context.Context, string) error { return f.pristineErr },
-		now:      func() time.Time { return f.clock },
-		stage:    func() (*os.File, error) { return os.Open(f.activeDir) },
+		inspect:        func(context.Context) (Host, error) { return f.host, f.inspectErr },
+		currentRelease: func(id releaseIdentity) bool { return id == f.host.release },
+		service:        func(context.Context) string { return unknownService },
+		guard:          func(context.Context) error { return f.guardErr },
+		pristine:       func(context.Context, string) error { return f.pristineErr },
+		now:            func() time.Time { return f.clock },
+		stage:          func() (*os.File, error) { return os.Open(f.activeDir) },
 		copy: func(dir *os.File, a artifact, uid uint32) (*os.File, error) {
 			if dir.Name() != f.dir || a != plan.Archive || uid != 0 {
 				t.Fatal("snapshot requested for an unreviewed archive")

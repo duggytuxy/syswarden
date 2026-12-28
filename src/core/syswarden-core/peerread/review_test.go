@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -28,6 +29,12 @@ func refuseReview(t *testing.T, r *Reader, row Row, trust Trust, want error) {
 }
 
 func TestReviewWindowDeadlines(t *testing.T) {
+	// Advance trusted time explicitly while holding elapsed time fixed
+	// at the one-nanosecond boundary. Separate tests advance both clocks.
+	synctest.Test(t, reviewWindowDeadlines)
+}
+
+func reviewWindowDeadlines(t *testing.T) {
 	f := setup(t, 1)
 	r := f.reader(t)
 	calls := 0

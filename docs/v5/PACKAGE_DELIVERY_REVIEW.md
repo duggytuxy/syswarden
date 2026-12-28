@@ -281,6 +281,20 @@ The reader never runs the examples. Verify rendering, placeholder
 instructions, failure handling and execution on the intended native
 systems independently. `commands_verified` remains false.
 
+For blocks mentioning `/prod/linux/releases`, inspect
+`package_urls_need_review`. A true value stops the rendered copy check,
+even for a byte-for-byte match. The reader permits at most one literal
+discovery URL ending in `latest/channel.json` before any immutable
+download. All literal package and verification URLs must then use the
+same canonical version on the proposed origin. The reader checks exact
+names against the [delivery inventory](PACKAGE_ORIGIN_REHEARSAL.md),
+including both package identities and the detached Debian signatures.
+Treat a root-relative path, template or mixed-version example as a
+separate review item. Preserve historical instructions in their original
+scope. This text check cannot follow shell variables, link discovery
+output to a version, verify that every required file is fetched or confirm
+that a script stops after a failed verification.
+
 ### Compare rendered release links
 
 With both pinned revisions and `--dispositions`, add

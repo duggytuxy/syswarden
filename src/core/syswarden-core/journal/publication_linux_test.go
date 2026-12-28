@@ -645,3 +645,36 @@ func TestPublicationProcessInterruption(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicationReserveFailureKeepsFrozenWriterRetryable(t *testing.T) {
+	dir, _ := testDirectory(t)
+	s := create(t, dir, testLimits())
+	appendEvent(t, s)
+	before := freeze(t, s)
+	cp, sig, ctx := signed(t, before)
+	ops := s.publicationOps()
+	ops.create = func(string) (segmentFile, error) {
+		t.Fatal("attempted creation without a reserve")
+		return nil, unix.EIO
+	}
+	for _, refusal := range []error{ErrStoragePressure, errors.Join(ErrUnsafeStorage, unix.EIO)} {
+		ops.checkReserve = func() error { return refusal }
+		got, err := s.publishCheckpoint(cp, sig, ctx, ops)
+		if got != (Publication{}) || !errors.Is(err, refusal) || errors.Is(err, ErrCommitUncertain) {
+			t.Fatal("pre-write refusal reported a publication or uncertain write", err)
+		}
+		if err := requireUnpublished(dir, testName); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Append(before.End, nil); !errors.Is(err, ErrSealed) {
+			t.Fatal("refusal reopened the frozen writer", err)
+		}
+		after := freeze(t, s)
+		if !bytes.Equal(before.Data, after.Data) || before.Receipt != after.Receipt {
+			t.Fatal("refusal changed frozen evidence")
+		}
+	}
+	if _, err := s.PublishCheckpoint(cp, sig, ctx); err != nil {
+		t.Fatal("could not publish after restoring capacity", err)
+	}
+}

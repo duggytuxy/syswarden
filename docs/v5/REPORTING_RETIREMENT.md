@@ -61,6 +61,14 @@ and repeat the dry run after correction. The regression
 in edited and unchanged modules and a reload after correction. This
 check neither activates the policy nor verifies live enforcement.
 
+The migration checks again for modular environment overrides after each
+lifecycle check. An override appearing before or just after exchange can
+invalidate the reviewed TOML settings. Cancellation also stops the current
+edit. If the exchanged pair still matches, the writer restores the original
+file. Keep it private, remove the override from the migration process and
+start a new review. `TestRetiredReportingRechecksRestartInputs` verifies
+these refusals and a subsequent clean reload using synthetic inputs.
+
 Each replacement is atomic for one file. An interruption can leave a mix
 of cleaned and historical modules. Recheck the current policy and rerun
 the dry run and explicit migration. Clean files are left in place.

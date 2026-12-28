@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -28,6 +29,12 @@ func refuseTriage(t *testing.T, r *Reader, rows []Row, trust Trust, want error) 
 }
 
 func TestTriageWindowHistoricalBatch(t *testing.T) {
+	// Advance trusted time explicitly while holding elapsed time fixed
+	// at the one-nanosecond boundary. Separate tests advance both clocks.
+	synctest.Test(t, triageWindowHistoricalBatch)
+}
+
+func triageWindowHistoricalBatch(t *testing.T) {
 	f := setup(t, 5)
 	r := f.reader(t)
 	read(t, r, 5)
@@ -133,6 +140,12 @@ func TestTriageWindowExactBatchAndScope(t *testing.T) {
 }
 
 func TestTriageWindowRefreshAndExpiry(t *testing.T) {
+	// Advance trusted time explicitly while holding elapsed time fixed
+	// at the one-nanosecond boundary. Separate tests advance both clocks.
+	synctest.Test(t, triageWindowRefreshAndExpiry)
+}
+
+func triageWindowRefreshAndExpiry(t *testing.T) {
 	f := setup(t, 1)
 	f.auth.Trust.ValidUntil = f.now.Add(8*time.Second + time.Nanosecond)
 	f.report(t, 0, 1, f.now)

@@ -423,6 +423,28 @@ or stale layer. A node needing both appears once with both instructions.
 The two follow-up counts can overlap. The summary above the list still
 counts each node under one finding. All checks are read only.
 
+### Review a layer across nodes
+
+With `ReadNodeChecks` on a recorded selection, **Review by layer**
+appears when any position needs attention. Counts alone reveal no
+positions. Focus **Forwarding** with Tab, then press Space. Compare
+the positions marked **Compare policy** against the approved forwarding
+chain. For **Refresh evidence**, obtain another observation.
+
+Press Tab and Enter to open **Declared rules** alongside forwarding.
+For example, a forwarding mismatch and an unknown rule check at position
+1 require [both checks](ENFORCEMENT_HEALTH.md#choose-the-next-check-by-layer).
+A missing report at position 2 requires refreshing all four layers.
+Do not add layer totals to count distinct nodes. Use **Nodes to review**
+for all four outcomes and report availability at a given position.
+
+This view uses only the authorized positions in the same static page.
+It has no separate node lookup or repair action. Timing still requires
+its own grant. Discard the page at the displayed deadline or when access
+ends. The [delivery tests](../../src/core/syswarden-core/peerread/structure_layers_delivery_linux_amd64_test.go)
+withhold output on session changes, revocation and changed evidence,
+including a changed receipt for a matching node.
+
 ### Compare firewall and node ages
 
 Under **Nodes to review**, open an affected position with Enter or Space.

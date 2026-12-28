@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"syswarden-cli/config"
 	"syswarden-cli/pkg/firewall"
 	"syswarden-cli/pkg/platformpaths"
@@ -142,17 +143,17 @@ func dashboardSelection(read *os.File) (string, error) {
 	if err := read.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		return "", err
 	}
-	body, err := io.ReadAll(io.LimitReader(read, 32))
+	// The longest choice is 41 bytes. Read beyond it to reject extra
+	// bytes even when another choice or a long suffix follows.
+	body, err := io.ReadAll(io.LimitReader(read, 48))
 	if err == nil {
-		switch string(body) {
-		case "":
+		if len(body) == 0 {
 			return "", nil
-		case "syswarden.alerts.v1 ALL\n":
-			return "ALL", nil
-		case "syswarden.alerts.v1 KERNEL\n":
-			return "KERNEL", nil
-		case "syswarden.alerts.v1 WAF\n":
-			return "WAF", nil
+		}
+		text, prefix := strings.CutPrefix(string(body), "syswarden.alerts.v1 ")
+		choice, suffix := strings.CutSuffix(text, "\n")
+		if _, _, valid := dashboardFilter(choice); prefix && suffix && valid {
+			return choice, nil
 		}
 	}
 	return "", errors.New("invalid local alert selection")

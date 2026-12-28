@@ -50,7 +50,7 @@ func TestDashboardSelectionAcceptsOneVersionedMessage(t *testing.T) {
 // Exercise the application loop itself with no event data. Source loss
 // must remain visible and returning to the dashboard must reap both workers.
 func TestDashboardLiveAlertsReturnOnlyFromFeed(t *testing.T) {
-	for _, mode := range []string{"back", "interrupt", "cancel", "standalone"} {
+	for _, mode := range []string{"back", "interrupt", "cancel", "standalone", "filtered"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -70,8 +70,11 @@ func TestDashboardLiveAlertsReturnOnlyFromFeed(t *testing.T) {
 				stopped <- struct{}{}
 			}
 			source := "WAF"
-			if mode == "standalone" {
+			switch mode {
+			case "standalone":
 				source = ""
+			case "filtered":
+				source = "WAF+DETECTED"
 			}
 			done := make(chan error, 1)
 			var back bool
@@ -108,6 +111,15 @@ func TestDashboardLiveAlertsReturnOnlyFromFeed(t *testing.T) {
 				press(tcell.KeyEscape, 0)
 			} else if !strings.Contains(first, "Filter WAF") || !strings.Contains(first, "No matching rows") {
 				t.Fatal("initial filter not applied")
+			}
+			if mode == "filtered" {
+				if !strings.Contains(first, "WAF+DETECTED") {
+					t.Fatal("opening report kind lost")
+				}
+				press(tcell.KeyRune, '/')
+				frame("> WAF detection")
+				press(tcell.KeyEscape, 0)
+				frame("RCVD UTC")
 			}
 			press(tcell.KeyRune, '?')
 			frame("Keyboard help")

@@ -253,7 +253,7 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         capture("interrupted.signatures.json", b"{}\n")
         self.reject(**options)
 
-    def test_debian_inventory_checks_signed_native_rows_at_all_access_observations(self):
+    def debian_exports(self):
         manager = b"dpkg\t1.22.1\tamd64\tinstall ok installed\n"
         held = b"example-data\t2.0~rc1-1+deb13u1\tall\thold ok installed\n"
         server = b"openssh-server\t1:10.0p1-1\tamd64\tinstall ok installed\n"
@@ -269,6 +269,11 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         self.sign()
         options = dict(self.restore_options(), upgrade_exports=self.upgrade_copies(),
                        baseline_exports=self.restore_copies(("preflight", "initial")), debian_inventory=True)
+        return options, manager, held, server
+
+    def test_debian_inventory_checks_signed_native_rows_at_all_access_observations(self):
+        options, manager, held, server = self.debian_exports()
+        raw = manager + held + server
         result = self.compare(**options)
         self.assertEqual(result["debian_inventories_compared"], 9)
         self.assertNotIn("openssh-server", json.dumps(result))
@@ -282,6 +287,75 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                         raw.replace(b"hold ok installed", b"install ok unpacked"), raw + b"\n"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 migration.continuity._installed_packages(invalid)
+
+    def database_exports(self):
+        options, manager, held, server = self.debian_exports()
+        directory = self.package_status()
+
+        def paragraph(row):
+            name, version, architecture, status = row.rstrip(b"\n").split(b"\t")
+            return (b"Package: " + name + b"\nStatus: " + status + b"\nArchitecture: " + architecture
+                    + b"\nVersion: " + version + b"\nDescription: fixture\n continued\n\n")
+
+        other = paragraph(server) + paragraph(manager) + paragraph(held)
+        for stage in ("preflight", *self.rows):
+            if stage == "interrupted":
+                package = b"Package: syswarden\nStatus: install ok unpacked\n\n"
+            elif stage == "preflight":
+                package = b""
+            else:
+                package = paragraph((directory / (stage + ".status")).read_bytes())
+            path = directory / (stage + ".database")
+            path.write_bytes(package + other)
+            path.chmod(0o600)
+        return options | dict(package_status=directory, dpkg_database=True), other
+
+    def test_raw_dpkg_database_matches_the_recovered_and_restored_full_package(self):
+        options, other = self.database_exports()
+        directory = options["package_status"]
+        report = self.compare(**options)
+        self.assertEqual(report["dpkg_installations_compared"], 7)
+        self.assertEqual(report["stages"][1]["status"], "interrupted")
+        self.assertFalse(report["native_installation_acceptance"])
+        self.reject(**(options | dict(package_status=None)))
+        self.reject(**(options | dict(dpkg_database=1)))
+        for stage, before, after in (
+                ("initial", b"4.10.4", b"5.00.0"), ("restored", b"4.10.4", b"5.00.0"),
+                ("final_restore", b"install ok installed", b"install ok unpacked"),
+                ("recovered", b"5.00.0", b"4.10.4"), ("rebooted", b"amd64", b"all"),
+                ("reloaded", b"syswarden", b"syswarden-base"), ("repeated", b"5.00.0", b"5.00.0\n continued")):
+            path = directory / (stage + ".database")
+            original = path.read_bytes()
+            path.write_bytes(original.replace(before, after, 1))
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            path.write_bytes(original)
+        (directory / "repeated.database").write_bytes(other)
+        self.reject(**options)
+
+    def test_raw_dpkg_inventory_preserves_held_and_unrelated_packages_even_at_interruption(self):
+        options, other = self.database_exports()
+        report = self.compare(**options)
+        self.assertEqual(report["dpkg_databases_compared"], 9)
+        self.assertNotIn("openssh-server", json.dumps(report))
+        self.reject(**(options | dict(debian_inventory=False)))
+        directory = options["package_status"]
+        for stage in ("preflight", "interrupted", "final_restore"):
+            path = directory / (stage + ".database")
+            original = path.read_bytes()
+            path.write_bytes(original.replace(b"hold ok", b"install ok"))
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            path.write_bytes(original)
+        status = migration.deb.status_inventory
+        self.assertEqual(status(other, None), status(other[:-1], None))
+        for bad in (other[:-2], other + other, other + b"\n", other.replace(b"dpkg", b"syswarden-base"),
+                    other.replace(b"dpkg", b"dpkg\npACKAGE: dpkg"), other.replace(b"dpkg", b"dpkg\t1"),
+                    other.replace(b"dpkg", b"dpkg\x00"), other.replace(b"Status:", b"Other:")):
+            with self.subTest(size=len(bad)), self.assertRaises(ValueError):
+                status(bad, None)
+        (directory / "interrupted.database").unlink()
+        self.reject(**options)
 
     def test_dpkg_status_follows_recovery_repeat_and_both_signed_returns(self):
         directory = self.package_status()
@@ -763,6 +837,7 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                             (image + configs + rollback + restores, 0), (image + configs + restores, 1),
                             (image + configs + rollback + restores + upgrades, 0),
                             (image + configs + rollback + restores + upgrades + baseline + status, 0),
+                            (["--dpkg-database"] * 2, 2), (["--dpkg-database"], 1),
                             (baseline * 2, 2), (status * 2, 2), (status, 1), (baseline, 1),
                             (image + configs + rollback + upgrades, 1), (upgrades * 2, 2),
                             (image + configs + rollback + restores * 2, 2),
