@@ -9,7 +9,7 @@ import (
 
 func TestBlockTimingSeparatesEvidenceAndReview(t *testing.T) {
 	at := time.Unix(1767225620, 100_000_000).UTC()
-	r := v5.BlockReview{Current: "effective", ObservedAt: at.Add(-7900 * time.Millisecond).Format(time.RFC3339Nano),
+	r := v5.BlockReview{Current: "effective", ExpiryRelation: "no_deadline", ObservedAt: at.Add(-7900 * time.Millisecond).Format(time.RFC3339Nano),
 		RecordedAt:    at.Add(-8900 * time.Millisecond).Format(time.RFC3339Nano),
 		CollectedAt:   at.Format(time.RFC3339Nano),
 		EvidenceUntil: at.Add(15*time.Second + time.Nanosecond), Limits: v5.BlockEvidenceLimits{Report: true}}
@@ -49,7 +49,7 @@ func TestBlockTimingSeparatesEvidenceAndReview(t *testing.T) {
 
 func TestBlockTimingRequiresCoherentControlExpiry(t *testing.T) {
 	at := time.Unix(1767225620, 100_000_000).UTC()
-	r := v5.BlockReview{Current: "effective", ObservedAt: at.Add(-time.Second).Format(time.RFC3339Nano),
+	r := v5.BlockReview{Current: "effective", ExpiryRelation: "no_deadline", ObservedAt: at.Add(-time.Second).Format(time.RFC3339Nano),
 		RecordedAt:    at.Add(-2 * time.Second).Format(time.RFC3339Nano),
 		CollectedAt:   at.Format(time.RFC3339Nano),
 		EvidenceUntil: at.Add(15 * time.Second), Limits: v5.BlockEvidenceLimits{Report: true}}
@@ -94,7 +94,7 @@ func TestBlockTimingRequiresCoherentControlExpiry(t *testing.T) {
 func TestBlockTimingSeparatesVerifierCollectionFromAssessment(t *testing.T) {
 	at := time.Unix(1767225620, 0).UTC()
 	observed := at.Add(-5 * time.Second)
-	r := v5.BlockReview{Current: "effective", ObservedAt: observed.Format(time.RFC3339Nano),
+	r := v5.BlockReview{Current: "effective", ExpiryRelation: "no_deadline", ObservedAt: observed.Format(time.RFC3339Nano),
 		RecordedAt:    observed.Add(-time.Second).Format(time.RFC3339Nano),
 		EvidenceUntil: at.Add(15 * time.Second), Limits: v5.BlockEvidenceLimits{Age: true}}
 	for _, spec := range []struct {
@@ -138,7 +138,10 @@ func TestBlockTimingExplainsAttemptDeadline(t *testing.T) {
 		CollectedAt: at.Format(time.RFC3339), EvidenceUntil: at.Add(time.Minute),
 		Limits: v5.BlockEvidenceLimits{Age: true}, AttemptDeadline: deadline}
 	for _, state := range []string{"effective", "absent"} {
-		review.Current = state
+		review.Current, review.ExpiryRelation = state, "no_expiry"
+		if state == "absent" {
+			review.ExpiryRelation = "absent"
+		}
 		got, err := ProjectBlockTiming(review, at, at.Add(time.Second))
 		advice := "The control was active at or after the attempt deadline. Review ownership and any renewal before cleanup."
 		if state == "absent" {
@@ -172,7 +175,7 @@ func TestBlockTimingExplainsAttemptDeadline(t *testing.T) {
 func TestBlockTimingBindsOutcomeToVerifierObservation(t *testing.T) {
 	at := time.Unix(1767225620, 0).UTC()
 	observed := at.Add(-12 * time.Second)
-	review := v5.BlockReview{Outcome: "verified", ObservedAt: observed.Format(time.RFC3339),
+	review := v5.BlockReview{Outcome: "verified", ExpiryRelation: "no_deadline", ObservedAt: observed.Format(time.RFC3339),
 		CollectedAt:   at.Add(-10 * time.Second).Format(time.RFC3339),
 		EvidenceUntil: observed.Add(time.Minute), Limits: v5.BlockEvidenceLimits{Age: true}}
 	for _, current := range []string{"effective", "absent"} {
@@ -198,9 +201,47 @@ func TestBlockTimingBindsOutcomeToVerifierObservation(t *testing.T) {
 			t.Fatal("disputed outcome timing disclosed", got)
 		}
 	}
-	review.Outcome, review.AttemptDeadline = "expired", observed
+	review.Outcome, review.AttemptDeadline, review.ExpiryRelation = "expired", observed, "absent"
 	review.RecordedAt = observed.Add(-time.Nanosecond).Format(time.RFC3339Nano)
 	if got, err := ProjectBlockTiming(review, at, review.EvidenceUntil); err != ErrInvalidView || got != (BlockTiming{}) {
 		t.Fatal("premature expiry became a measured interval")
+	}
+}
+
+func TestBlockTimingSeparatesExpiryDifferenceFromEvidence(t *testing.T) {
+	at := time.Unix(1767225620, 0).UTC()
+	deadline := at.Add(100 * time.Second)
+	r := v5.BlockReview{Current: "effective", AttemptDeadline: deadline,
+		RecordedAt: at.Add(-17 * time.Second).Format(time.RFC3339), ObservedAt: at.Add(-12 * time.Second).Format(time.RFC3339),
+		CollectedAt: at.Add(-10 * time.Second).Format(time.RFC3339), EvidenceUntil: at.Add(48 * time.Second),
+		Limits: v5.BlockEvidenceLimits{Age: true}}
+	for _, test := range []struct {
+		offset               time.Duration
+		relation, difference string
+	}{
+		{-time.Nanosecond, "earlier", "under 1s earlier"},
+		{0, "aligned", "0s"},
+		{time.Nanosecond, "later", "under 1s later"},
+		{time.Minute - time.Nanosecond, "later", "59s later"},
+		{24*time.Hour + time.Nanosecond, "later", "over 24h later"},
+	} {
+		r.ExpiresAt = deadline.Add(test.offset).Format(time.RFC3339Nano)
+		r.ExpiryRelation = test.relation
+		for _, delay := range []time.Duration{0, 5 * time.Second} {
+			got, err := ProjectBlockTiming(r, at.Add(delay), at.Add(30*time.Second))
+			if err != nil || got.ExpiryDifference != test.difference || got.EvidenceLeft != (48*time.Second-delay).String() ||
+				got.ReviewLeft != (30*time.Second-delay).String() {
+				t.Fatal("comparison changed with assessment or replaced a deadline", got, err)
+			}
+		}
+		r.ExpiryRelation = "no_deadline"
+		if got, err := ProjectBlockTiming(r, at, r.EvidenceUntil); err != ErrInvalidView || got != (BlockTiming{}) {
+			t.Fatal("disputed comparison displayed")
+		}
+	}
+	r.AttemptDeadline = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	r.ExpiryRelation = "earlier"
+	if got, err := ProjectBlockTiming(r, at, r.EvidenceUntil); err != nil || got.ExpiryDifference != "over 24h earlier" {
+		t.Fatal("distant deadline changed the sign", got, err)
 	}
 }

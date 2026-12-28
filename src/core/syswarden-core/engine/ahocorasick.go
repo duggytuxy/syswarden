@@ -829,6 +829,10 @@ func extractRequestTarget(logLine string) (string, bool) {
 	if looksLikeJSONObject(trimmed) {
 		return extractTopLevelJSONRequestTarget(logLine)
 	}
+	if !validTextFraming(logLine) {
+		return "", false
+	}
+	trimmed = strings.Trim(logLine, " \t")
 	if target, ok := extractCommonAccessLogRequestTarget(trimmed); ok {
 		return target, true
 	}
@@ -897,11 +901,21 @@ func extractCommonAccessLogRequestTarget(logLine string) (string, bool) {
 // extractPrefixedRequestTarget preserves the compact access-record form used
 // by direct collectors and existing integrations: host METHOD target HTTP/x.
 func extractPrefixedRequestTarget(logLine string) (string, bool) {
-	fields := strings.Fields(logLine)
-	if len(fields) < 4 || !isAccessLogSource(fields[0]) {
+	position := 0
+	host, ok := consumeAccessLogToken(logLine, &position)
+	if !ok || !isAccessLogSource(host) || !consumeAccessLogWhitespace(logLine, &position) {
 		return "", false
 	}
-	return parseHTTPRequestLine(strings.Join(fields[1:4], " "))
+	// Keep the exact method, target, version and intervening bytes.
+	// Splitting the whole record would normalize ambiguous separators
+	// and allocate space for every field in a potentially long trailer.
+	start := position
+	for range 3 {
+		if _, ok := consumeAccessLogToken(logLine, &position); !ok {
+			return "", false
+		}
+	}
+	return parseHTTPRequestLine(logLine[start:position])
 }
 
 func isAccessLogSource(value string) bool {
@@ -1255,6 +1269,18 @@ func looksLikeJSONObject(trimmed string) bool {
 	return strings.HasPrefix(trimmed, "{")
 }
 
+// The collector already removed the transport terminator. A plain record
+// must be one line. Only horizontal ASCII separators delimit the first
+// field. An ambiguous boundary cannot transfer trust to a later capture.
+func validTextFraming(record string) bool {
+	if strings.ContainsAny(record, "\x00\r\n") {
+		return false
+	}
+	line := strings.TrimLeft(record, " \t")
+	end := strings.IndexFunc(line, func(r rune) bool { return r == '\ufeff' || unicode.IsSpace(r) })
+	return end < 0 || line[end] == ' ' || line[end] == '\t'
+}
+
 // A leading address or JSON object reserves source attribution even when
 // the address is excluded or the object cannot establish a unique host.
 // Only records without either structure may use a trusted service capture.
@@ -1267,10 +1293,13 @@ func authoritativeRecordHost(record string) (netip.Addr, bool) {
 		addr, _ := extractTopLevelJSONAddr(record)
 		return addr, true
 	}
+	if !validTextFraming(record) {
+		return netip.Addr{}, true
+	}
 
 	// A leading address is authoritative for conventional access logs. Checking it
 	// first prevents attacker-controlled text later in the record from replacing it.
-	leadingEnd := strings.IndexAny(logLine, " \t\r\n")
+	leadingEnd := strings.IndexAny(logLine, " \t")
 	if leadingEnd < 0 {
 		leadingEnd = len(logLine)
 	}

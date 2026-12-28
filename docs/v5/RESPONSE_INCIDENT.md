@@ -71,6 +71,14 @@ time withholds the response link regardless of delivery order. Keep the
 originals available for historical replay and investigate clock quality
 separately. Never edit timestamps to force agreement.
 
+If the journal lacks an event, compare its declared digest across all
+supplemental decisions, expected evaluations and relationships. Two
+different digests for the same event ID withhold the response link even
+when the selected decision used a different event. Preserve both inputs
+for historical replay and resolve the discrepancy against the authorized
+source. Agreement on a missing event supplies neither its receipt time
+nor proof that the event occurred.
+
 A relationship must also be recorded at or after both available endpoints
 and its supporting evidence descriptor. Compare the receipt time for an
 event and the recorded, evaluation or collection time for other inputs.

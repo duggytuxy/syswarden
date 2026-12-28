@@ -142,6 +142,16 @@ publication handles and a bounded read context. Authorize private event
 access before entry. Keep the inputs and directories under exclusive
 custody throughout the decision.
 
+Before acquiring custody, the reader compares each segment's stored
+length and declared frame interval with its own limits. It also checks
+the checkpoint size ceiling. A retained read must meet every individual
+limit even if the combined window has room. A refusal releases no prefix
+or receipt. Verify the independent cursors and budgets and preserve both
+files for review. Never raise limits solely to fit disputed storage.
+The [budget tests](../../src/core/syswarden-core/journal/retained_linux_amd64_test.go)
+also exercise exact byte and frame limits. File lengths alone cannot
+authenticate a publication.
+
 The reader takes the custody lease, then the read-only local anchor lock
 and finally the publication lock. It requires no pending intent, the
 current signer policy and the exact last two anchors in the complete

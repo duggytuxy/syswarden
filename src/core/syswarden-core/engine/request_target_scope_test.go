@@ -336,6 +336,33 @@ func statusPathDetector(t *testing.T) *Engine {
 	return engine
 }
 
+func TestCompactRequestScopePreservesFieldBoundaries(t *testing.T) {
+	detector := statusPathDetector(t)
+	for _, host := range []string{"192.0.2.10", "2001:db8::10"} {
+		for _, separator := range []string{"  ", "\t", "\u00a0", "\v", "\f", "\n", "\r\n"} {
+			for _, request := range []string{
+				"GET" + separator + "/status HTTP/1.1",
+				"GET /status" + separator + "HTTP/1.1",
+			} {
+				line := host + " " + request
+				if target, ok := extractRequestTarget(line); ok || target != "" || detector.Scan(line) != nil {
+					t.Fatal("an ambiguous compact request reached a target rule")
+				}
+			}
+		}
+		for _, line := range []string{
+			host + " GET /status HTTP/1.1",
+			"\t" + host + " \tHEAD /status HTTP/2\t200 0" + strings.Repeat(" detail", 8192),
+			host + " GET /st%61tus HTTP/3",
+		} {
+			got := detector.ScanIngress(IngressSourceDirect, line+"\r\n")
+			if got == nil || got.Host.String() != host || got.Payload != line || got.Action != "detect" || got.RuleID != "status" {
+				t.Fatal("a valid status request lost the original record or detection-only action")
+			}
+		}
+	}
+}
+
 func TestRequestScopeRequiresConsistentRequestLines(t *testing.T) {
 	engine := statusPathDetector(t)
 	for _, source := range []string{"192.0.2.10", "2001:db8::10"} {

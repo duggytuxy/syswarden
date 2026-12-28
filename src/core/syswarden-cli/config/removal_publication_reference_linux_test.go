@@ -5,16 +5,106 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// A signal can interrupt the wait while the real child is starting. Retry
+// only the readiness check, never the descriptor transfer or a lock check.
+func waitReferenceTestPacket(fd int, now func() time.Time, poll func([]unix.PollFd, int) (int, error)) error {
+	if fd < 0 || fd > math.MaxInt32 {
+		return unix.EBADF
+	}
+	deadline := now().Add(3 * time.Second)
+	for range 8 {
+		left := deadline.Sub(now())
+		if left <= 0 {
+			return os.ErrDeadlineExceeded
+		}
+		target := unix.PollFd{Fd: int32(fd), Events: unix.POLLIN}
+		set := []unix.PollFd{target}
+		n, err := poll(set, int((left+time.Millisecond-1)/time.Millisecond))
+		if !now().Before(deadline) {
+			return os.ErrDeadlineExceeded
+		}
+		if n == -1 && err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return os.ErrDeadlineExceeded
+		}
+		// The child can exit immediately after sending its final receipt.
+		// A hangup alone cannot stand in for the actual queued packet.
+		events := set[0].Revents
+		if n != 1 || set[0].Fd != target.Fd || set[0].Events != target.Events ||
+			(events != unix.POLLIN && events != unix.POLLIN|unix.POLLHUP) {
+			return unix.EIO
+		}
+		return nil
+	}
+	return unix.EINTR
+}
+
+func TestRemovalPublicationReferenceInterruptedWait(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		count     int
+		events    int16
+		result    int
+		err, want error
+	}{
+		{"readable", 2, unix.POLLIN, 1, nil, nil},
+		{"queued at exit", 2, unix.POLLIN | unix.POLLHUP, 1, nil, nil},
+		{"hangup alone", 2, unix.POLLHUP, 1, nil, unix.EIO},
+		{"invalid", 2, unix.POLLIN | unix.POLLNVAL, 1, nil, unix.EIO},
+		{"timeout", 2, 0, 0, nil, os.ErrDeadlineExceeded},
+		{"late", 2, unix.POLLIN, 1, nil, os.ErrDeadlineExceeded},
+		{"failed", 2, 0, -1, unix.EBADF, unix.EBADF},
+		{"ambiguous", 2, 0, 1, unix.EINTR, unix.EINTR},
+		{"persistent", 8, 0, -1, unix.EINTR, unix.EINTR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := time.Now()
+			calls := 0
+			err := waitReferenceTestPacket(42, func() time.Time { return at }, func(set []unix.PollFd, ms int) (int, error) {
+				if len(set) != 1 || set[0] != (unix.PollFd{Fd: 42, Events: unix.POLLIN}) || ms != 3000-calls*250 {
+					t.Fatal("original descriptor, fresh events or remaining wait budget lost")
+				}
+				calls++
+				if calls == 1 {
+					set[0].Revents = unix.POLLIN
+					at = at.Add(250 * time.Millisecond)
+					return -1, unix.EINTR
+				}
+				if tc.name == "late" {
+					at = at.Add(2750 * time.Millisecond)
+				} else {
+					at = at.Add(250 * time.Millisecond)
+				}
+				set[0].Revents = tc.events
+				return tc.result, tc.err
+			})
+			if calls != tc.count || !errors.Is(err, tc.want) {
+				t.Fatal("unexpected readiness result", calls, err)
+			}
+		})
+	}
+}
+
 func referenceTestReceive(fd int) (string, []int, *unix.Ucred, error) {
+	if err := waitReferenceTestPacket(fd, time.Now, unix.Poll); err != nil {
+		return "", nil, nil, err
+	}
 	data, control := make([]byte, 64), make([]byte, unix.CmsgSpace(4)+unix.CmsgSpace(unix.SizeofUcred))
-	n, c, flags, _, err := unix.Recvmsg(fd, data, control, unix.MSG_CMSG_CLOEXEC)
+	n, c, flags, _, err := unix.Recvmsg(fd, data, control, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
 	if err != nil {
 		return "", nil, nil, err
 	}

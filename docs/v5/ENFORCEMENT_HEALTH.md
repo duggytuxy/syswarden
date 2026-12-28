@@ -296,3 +296,11 @@ withholds the timing projection. Intervals longer than a day display
 **over 24h** alongside the separate exact UTC expiry. A fresh absence
 observation has its own age and evidence deadline. A gap has no timing
 estimate. Check the control again to establish actual removal.
+
+When both expiry and attempt deadline are available, the private review
+also measures the difference between them. For example, a control due
+to expire at 12:00:20 UTC precedes a 12:00:30 UTC attempt deadline by
+10 seconds. Request a new observation at the earlier time. A later
+expiry warrants checking ownership and any renewal. The difference
+cannot establish how long packets were blocked or extend evidence
+validity. An inconsistent comparison withholds the timing projection.

@@ -10,9 +10,6 @@ func (r Receipt) Evidence(redact bool) (capsule.Evidence, error) {
 		if o.Event == "" {
 			return capsule.Observation{Status: capsule.Missing}
 		}
-		if redact {
-			return capsule.Observation{Status: capsule.Redacted}
-		}
 		return capsule.Observation{Status: capsule.Present, StateSHA256: o.StateSHA256, EvidenceSHA256: o.EvidenceSHA256}
 	}
 	e := capsule.Evidence{
@@ -28,6 +25,9 @@ func (r Receipt) Evidence(redact bool) (capsule.Evidence, error) {
 		if r.phase == RolledBack {
 			e.RollbackResult = read(r.rollback)
 		}
+	}
+	if redact {
+		return e.Redact()
 	}
 	if err := e.Validate(); err != nil {
 		return capsule.Evidence{}, err

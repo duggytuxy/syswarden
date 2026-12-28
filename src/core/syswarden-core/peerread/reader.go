@@ -145,6 +145,7 @@ func (r *Reader) RefreshWithCheckpoints(ctx context.Context, between []v5.NodeRe
 		return nil, err
 	}
 	latest, _, now, err := r.authorize()
+	stamp := &assessmentStamp{at: now, sampled: time.Now()}
 	if err != nil || r.bind(latest, nil) != nil || a.Trust != latest.Trust {
 		r.cache = nil
 		return nil, ErrAuthority
@@ -178,7 +179,7 @@ func (r *Reader) RefreshWithCheckpoints(ctx context.Context, between []v5.NodeRe
 		}
 	}
 	for i := range rows {
-		rows[i].assessment = &now
+		rows[i].assessment = stamp
 	}
 	r.review = reviewBatch{rows: slices.Clone(rows), peers: latest.Peers}
 	return rows, nil
@@ -227,7 +228,7 @@ func (r *Reader) reviewWindow(matches func([]Row) bool, permits func(Trust, peer
 		r.cache = nil
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
-	until := r.review.rows[0].assessment.Add(MaxAge)
+	until := r.review.rows[0].assessment.at.Add(MaxAge)
 	if a.Trust.ValidUntil.Before(until) {
 		until = a.Trust.ValidUntil
 	}

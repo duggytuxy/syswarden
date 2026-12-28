@@ -169,6 +169,22 @@ requires actual service-owned logs, applicable user namespace mappings, mandator
 access controls, service reload/reboot, and separate uninstall/remove/purge
 preservation checks. Keep issue #390 open until that evidence is available.
 
+## Plain text record boundaries
+
+Configure the producer to emit one record per line. Use only spaces or
+tabs for optional leading padding and to separate the first field from
+the next. Each collector strips one transport terminator. A remaining
+carriage return, line feed or NUL anywhere in
+plain text prevents attribution. A byte order mark or nonstandard space
+at the first field boundary also leaves the address unknown. In either
+case a later service notice cannot supply a substitute address.
+
+The [collector tests](../../src/core/syswarden-core/engine/source_authority_test.go)
+retain original record matches without pairing the two deliveries. Check
+line endings and field separators at the producer. Keep the original
+evidence private and verify a fresh ordinary record through both paths
+before relying on attribution again.
+
 ## JSON input encoding
 
 Only JSON whitespace may surround an object. A byte order mark, a

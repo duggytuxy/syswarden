@@ -795,3 +795,98 @@ func TestAlertBanReviewComparesExactServices(t *testing.T) {
 	key('r')
 	check(1, "WAF service: 3 same | 0 other | 0 unknown", "Kernel: 0")
 }
+
+func TestAlertBanReviewMeasuresSelectedReceipt(t *testing.T) {
+	v := newAlertReview()
+	start := time.Unix(1767225600, 0).UTC()
+	waf := func(code, service string, received time.Time) terminalAlert {
+		t.Helper()
+		r, ok := wafTerminalRow(`{"action":"`+code+`","ip":"2001:db8:1234:5678:9abc:def0:1111:2222","jail":"`+service+`","timestamp":"2025-12-31T23:59:58Z"}`, alertPhaseLive, received)
+		if !ok {
+			t.Fatal("invalid receipt")
+		}
+		return r
+	}
+	ban := waf("BANNED", "login", start)
+	for _, item := range []terminalAlert{
+		waf("DETECTED", "login", start), ban, waf("ALLOWED", "login", start.Add(time.Nanosecond)),
+		waf("SIMULATED-BAN", "other", start.Add(-time.Second)),
+		waf("ALLOWED", "", time.Time{}), waf("BANNED", "other", start.Add(5*time.Second)),
+		waf("ALLOWED", "login", start.Add(12*time.Second)),
+		{source: "KERNEL", code: "OBSERVATION", ip: ban.ip, received: start.Add(25 * time.Hour)},
+	} {
+		v.receive(item)
+	}
+	key := func(k rune) { reviewKey(v, tcell.KeyRune, k) }
+	open := func() {
+		reviewKey(v, tcell.KeyEnter, 0)
+		key('a')
+		key('r')
+	}
+	key('i')
+	open()
+	key('?')
+	for range alertReviewLimit {
+		v.receive(ban)
+	}
+	if strings.Contains(v.detail.GetText(false), "Session gaps") {
+		t.Fatal("full pending queue reported as a gap")
+	}
+	v.receive(ban)
+	if page, _ := v.pages.GetFrontPage(); page != "help" || !strings.Contains(v.detail.GetText(false), "Session gaps") {
+		t.Fatal("first overflow changed focus or left a stale warning")
+	}
+	key('?')
+	check := func(row uint64, interval, service string) {
+		t.Helper()
+		got := v.detail.GetText(false)
+		if !v.paused || v.selected != row || v.count != alertReviewLimit || v.missed != 1 ||
+			strings.Contains(got, "To selected receipt:") != (interval != "") ||
+			interval != "" && !strings.Contains(got, "To selected receipt: "+interval) ||
+			strings.Contains(got, "Selected service:") != (service != "") ||
+			service != "" && !strings.Contains(got, "Selected service: "+service) {
+			t.Fatal("incorrect interval or selected service", got)
+		}
+	}
+	check(8, "over 24h", "")
+	key('[')
+	check(7, "7s", "other")
+	key('[')
+	check(6, "", "")
+	key('[')
+	check(5, "unavailable", "unknown")
+	key('[')
+	check(4, "clock reversed", "other")
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+		screen.SetSize(size[0], size[1])
+		screen.Clear()
+		v.pages.SetRect(1, 7, size[0]-2, size[1]-10)
+		v.pages.Draw(screen)
+		got := alertScreenText(screen)
+		for _, label := range []string{"Selected service: other", "To selected receipt: clock reversed", "Filters active", "Session gaps", "Expiry and removal are unknown.", "p Resume"} {
+			if !strings.Contains(got, label) {
+				t.Fatal(label, got)
+			}
+		}
+	}
+	key('(')
+	check(3, "under 1s", "same")
+	key('[')
+	check(2, "", "")
+	key('[')
+	check(1, "", "")
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	key('s')
+	open()
+	key('>')
+	key(')')
+	key(')')
+	// Filtering hides the second report. Row seven now follows row two.
+	check(7, "12s", "same")
+}

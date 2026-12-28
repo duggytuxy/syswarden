@@ -332,3 +332,68 @@ func TestBlockReviewRequiresMeasurementAcrossAttemptDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockReviewChecksExpiryDifference(t *testing.T) {
+	records, selection, now := blockFixture(t)
+	deadline := now.Add(100 * time.Second)
+	for _, test := range []struct {
+		relation string
+		offset   time.Duration
+		finite   bool
+	}{
+		{"earlier", -time.Nanosecond, true},
+		{"later", time.Nanosecond, true},
+		{"aligned", 0, true},
+		{"absent", 0, false},
+		{"no_expiry", 0, false},
+		{"no_deadline", 0, false},
+	} {
+		t.Run(test.relation, func(t *testing.T) {
+			r, s := records, selection
+			s.AttemptUntil = deadline.Unix()
+			r.Control.EffectExpiresAt.Value = deadline.Add(test.offset).Format(time.RFC3339Nano)
+			switch test.relation {
+			case "no_deadline":
+				s.AttemptUntil = 0
+			case "absent", "no_expiry":
+				r.Control.EffectExpiresAt = Field{State: NotApplicable}
+				if test.relation == "absent" {
+					r.Control.State.Value = "absent"
+				}
+			}
+			var err error
+			s.Pins, err = r.Pins()
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := ReviewBlock(r, s, now)
+			if err != nil || review.ExpiryRelation != test.relation {
+				t.Fatal("wrong review", err)
+			}
+			expiry, d, err := review.CheckExpiry()
+			finite := !expiry.IsZero() && !review.AttemptDeadline.IsZero()
+			if err != nil || finite != test.finite || d != test.offset.Abs() || !expiry.IsZero() && expiry.Format(time.RFC3339Nano) != review.ExpiresAt {
+				t.Fatal("wrong comparison", d, expiry, err)
+			}
+			for _, edit := range []func(*BlockReview){
+				func(x *BlockReview) { x.ExpiryRelation = "" },
+				func(x *BlockReview) {
+					x.ExpiryRelation = "later"
+					if test.relation == "later" {
+						x.ExpiryRelation = "earlier"
+					}
+				},
+				func(x *BlockReview) { x.AttemptDeadline = deadline.Add(time.Nanosecond) },
+				func(x *BlockReview) { x.ExpiresAt = "2026-01-01T00:02:00.0Z" },
+				func(x *BlockReview) { x.Gap = "stale" },
+				func(x *BlockReview) { x.Current = "unverified" },
+			} {
+				x := review
+				edit(&x)
+				if expiry, d, err := x.CheckExpiry(); err != ErrBlockReview || !expiry.IsZero() || d != 0 {
+					t.Fatal("disputed difference", d, expiry, err)
+				}
+			}
+		})
+	}
+}

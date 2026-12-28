@@ -131,7 +131,11 @@ fail the whole selection.
 
 During each capture the reader also holds every distinct intermediate
 directory below the enrolled root. Allow up to 480 additional temporary
-descriptors for 32 paths with 15 parents each. A change to a directory's
+descriptors for 32 paths with 15 parents each. Before reading each file on
+both passes, the reader checks the root and every parent of that path.
+For example, if permissions change on a shared parent after the first
+file, the next read stops even if both files still resolve. The reader
+also checks the full selection after the last read. A change to a directory's
 identity or metadata during capture invalidates every row, even when the
 same file remains at the same path. A concurrent sibling change can cause
 this refusal. Retry with a fresh observation once the tree is stable.

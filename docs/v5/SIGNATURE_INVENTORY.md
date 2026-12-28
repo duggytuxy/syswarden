@@ -234,6 +234,20 @@ new observed results to the exact candidate and artifacts. Required checks
 remain incomplete until the reviewed IVV plan has the applicable evidence
 and protected acceptance succeeds.
 
+## Compact request lines
+
+In a compact access record, separate the source from the method with
+spaces or tabs. Use exactly one ASCII space between method, target and
+HTTP version, as in `GET /status HTTP/1.1`. The matcher checks the original
+separators before decoding the target. A repeated space, tab or line break
+between request fields prevents target selection. The compact parser
+stops at the end of the HTTP version field.
+
+After changing a producer, compare an ordinary request and its encoded
+form, then check a malformed line separately. The [compact request tests](../../src/core/syswarden-core/engine/request_target_scope_test.go)
+include both address families and a long trailer. The control rule only
+detects a status path. It provides no evidence of host enforcement.
+
 ## Ambiguous request fields
 
 For a JSON access record, the engine accepts only the documented exact

@@ -52,8 +52,8 @@ func (w CustodiedWindow) ReadRetainedWindows(directory *os.File, history []Retai
 	return read.windows, nil
 }
 
-// Budget actual lengths and frame intervals before opening any payload.
-// The individual limits still apply during the authenticated reads.
+// Check each private read budget and the combined ceiling before taking
+// custody. These metadata checks cannot replace the authenticated reads.
 func observeSuffix(directory *os.File, history []RetainedSegment) ([]PublicationIdentity, error) {
 	files := make([]PublicationIdentity, len(history))
 	seen := make(map[string]bool, len(history))
@@ -64,7 +64,7 @@ func observeSuffix(directory *os.File, history []RetainedSegment) ([]Publication
 		trust := entry.Trust
 		start, end := trust.Source.Anchor.Cursor, trust.ExpectedNext.Cursor
 		limits := Limits{MaxBytes: trust.MaxBytes, MaxFrames: trust.MaxFrames}
-		if seen[entry.Name] || i > 0 && expected != trust.Source.Anchor ||
+		if seen[entry.Name] || i > 0 && expected != trust.Source.Anchor || limits.MaxFrames < 1 ||
 			validateOptions(entry.Name, start, limits) != nil || end.NextSequence < start.NextSequence {
 			return nil, ErrInvalidOptions
 		}
@@ -74,7 +74,10 @@ func observeSuffix(directory *os.File, history []RetainedSegment) ([]Publication
 			return nil, err
 		}
 		frames := end.NextSequence - start.NextSequence
-		if file.segment.Size > bytesLeft || frames > framesLeft {
+		if file.segment.Size > int64(limits.MaxBytes) || file.checkpoint.Size > maxCheckpointBundleBytes {
+			return nil, ErrUnsafeStorage
+		}
+		if file.segment.Size > bytesLeft || frames > framesLeft || frames > uint64(limits.MaxFrames) {
 			return nil, ErrFull
 		}
 		bytesLeft -= file.segment.Size

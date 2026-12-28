@@ -170,6 +170,23 @@ func (p capturePin) bound(dir int) bool {
 	return unix.Close(fd) == nil && ok
 }
 
+// A pinned leaf can still resolve after its parent chain changes. Check
+// the approved root and just this path's ancestors before each read, even
+// on the second pass. Keep the final checks across the whole selection.
+func (p capturePin) boundPath(dir int, base unix.Stat_t, parents []capturePin) bool {
+	if !sameCapture(dir, base) {
+		return false
+	}
+	for i := range parents {
+		parent := &parents[i]
+		suffix, ok := strings.CutPrefix(p.name, parent.name)
+		if ok && strings.HasPrefix(suffix, "/") && !parent.bound(dir) {
+			return false
+		}
+	}
+	return p.bound(dir)
+}
+
 // Pin the full selection before any readable open. Rehash every file and
 // recheck every binding after the last read. Any detected change invalidates
 // the entire observation. The reads do not constitute an atomic snapshot.
@@ -297,7 +314,7 @@ func captureSelection(ctx context.Context, root *os.File, paths []string, expect
 			if e := ctx.Err(); e != nil {
 				return Root{}, nil, e
 			}
-			if !p.bound(dir) {
+			if !p.boundPath(dir, base, parents) {
 				return Root{}, nil, ErrCaptureChanged
 			}
 			if p.fd < 0 {

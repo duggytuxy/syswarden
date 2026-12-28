@@ -12,7 +12,7 @@ type BlockTiming struct {
 	ObservationAge, EvidenceLeft, ReviewLeft, ControlLeft string `json:"-"`
 	OutcomeToObservation                                  string `json:"-"`
 	ObservationToCollection, CollectionToAssessment       string `json:"-"`
-	AttemptDeadline, AttemptAdvice                        string `json:"-"`
+	AttemptDeadline, AttemptAdvice, ExpiryDifference      string `json:"-"`
 }
 
 // ProjectBlockTiming requires the result of an independently authorized
@@ -44,13 +44,13 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 	}
 	// Compare the observation itself with the approved deadline. A later
 	// collection cannot turn an earlier sample into a cleanup check.
+	expiry, distance, err := review.CheckExpiry()
+	if err != nil {
+		return BlockTiming{}, ErrInvalidView
+	}
 	deadline := review.AttemptDeadline
 	var attempt, advice string
 	if !deadline.IsZero() {
-		if deadline.Unix() <= 0 || deadline.Year() > 9999 || deadline.Location() != time.UTC || deadline.Nanosecond() != 0 ||
-			review.Limits.Attempt != deadline.Equal(review.EvidenceUntil) {
-			return BlockTiming{}, ErrInvalidView
-		}
 		attempt = deadline.Format(time.RFC3339)
 		switch {
 		case observed.Before(deadline):
@@ -63,8 +63,6 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 		default:
 			advice = "The control was absent at or after the attempt deadline. Other owners may still block this address."
 		}
-	} else if review.Limits.Attempt {
-		return BlockTiming{}, ErrInvalidView
 	}
 	interval := func(d time.Duration) string {
 		if d == 0 {
@@ -80,16 +78,15 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 		}
 		return d.Truncate(time.Second).String()
 	}
-	var control string
-	if review.ExpiresAt != "" {
-		expiry, err := time.Parse(time.RFC3339Nano, review.ExpiresAt)
-		if err != nil || expiry.UTC().Format(time.RFC3339Nano) != review.ExpiresAt || review.Current != "effective" ||
-			expiry.Before(review.EvidenceUntil) || review.Limits.Effect != expiry.Equal(review.EvidenceUntil) {
-			return BlockTiming{}, ErrInvalidView
-		}
+	var control, difference string
+	if !expiry.IsZero() {
 		control = interval(expiry.Sub(at))
-	} else if review.Limits.Effect {
-		return BlockTiming{}, ErrInvalidView
+		if !deadline.IsZero() {
+			difference = interval(distance)
+			if distance > 0 {
+				difference += " " + review.ExpiryRelation
+			}
+		}
 	}
 	return BlockTiming{
 		ObservationAge:          interval(at.Sub(observed)),
@@ -99,6 +96,7 @@ func ProjectBlockTiming(review v5.BlockReview, at, until time.Time) (BlockTiming
 		EvidenceLeft:            interval(review.EvidenceUntil.Sub(at)),
 		ReviewLeft:              interval(until.Sub(at)),
 		ControlLeft:             control,
+		ExpiryDifference:        difference,
 		AttemptDeadline:         attempt,
 		AttemptAdvice:           advice,
 	}, nil

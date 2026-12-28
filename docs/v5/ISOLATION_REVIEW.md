@@ -280,3 +280,35 @@ reordered review or mismatched controller value prevents a result. The
 checker compares reports with independently approved inputs. It cannot
 authenticate the guest or rule out fabricated reports. Keep controller
 evidence private. Do not copy component results into installed rows.
+
+### Check write access with an independent control
+
+The current response harness emits `SYSWARDEN_PRIVATE_EXPIRY_V2`.
+Use the same command, framing and digest fields as above with the plan
+schema `syswarden.expiry-files.v2`. Keep the old v1 schema for archived
+v1 runs. Compare two reports from the same harness version. Never relabel
+a v1 capture or substitute an unobserved write check.
+
+For each of three test identities and each of four evidence files the
+fixture owner creates a separate empty file in the same disposable
+directory. Each file has mode 0600 and belongs to the identity that will
+write to it. The owner retains the original descriptor. The identity
+must write one byte to its own control. The owner checks that byte through
+the retained descriptor and compares the directory entry with that file.
+A missing, reused or replaced control cannot establish a positive result.
+
+In the same check, a write-only open of the synthetic evidence must return
+a permission denial. It requests neither creation nor truncation. No bytes
+are written to the evidence. The kernel must also deny write permission on
+the containing directory. This permission check does not exercise a live
+unlink, exchange or rename. Keep the existing read controls and authorized
+history checks at both ends.
+
+After the owner rechecks all four files, the role reports exactly one
+`SYSWARDEN_PRIVATE_EXPIRY_WRITE_V2` marker with its role and file count.
+Each guest must report 12 positive writes, 12 denied write opens and 12
+parent write permission denials. Missing markers and checks under a
+different identity stop the review. Compare both profiles independently.
+These are disposable component results. Installed paths, service accounts,
+local policy and the behavior of unrelated applications still require
+their own measurements.

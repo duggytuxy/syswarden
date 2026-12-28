@@ -567,3 +567,54 @@ func TestBlockDetailDisplaysOnlyConsistentExpiryComparisons(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockDetailQuantifiesExpiryDifference(t *testing.T) {
+	f, sample := blockExample(t)
+	now := time.Unix(sample.At, 0).UTC()
+	deadline := time.Unix(f.Rows[0].EffectUntil, 0).UTC()
+	for _, version := range []string{"v1", "v2", "v3"} {
+		for _, test := range []struct {
+			offset         time.Duration
+			relation, text string
+		}{
+			{-time.Nanosecond, "earlier", "precedes the attempt deadline by under 1s"},
+			{0, "aligned", "Difference: 0s"},
+			{time.Nanosecond, "later", "follows the attempt deadline by under 1s"},
+			{time.Minute - time.Nanosecond, "later", "follows the attempt deadline by 59s"},
+			{24*time.Hour + time.Nanosecond, "later", "follows the attempt deadline by over 24h"},
+		} {
+			var v View
+			update(t, &v, f)
+			v.Key("enter")
+			b := sample
+			b.Schema = "syswarden.block-detail." + version
+			b.Expires = deadline.Add(test.offset).Format(time.RFC3339Nano)
+			if version != "v1" {
+				b.AttemptUntil, b.ExpiryRelation = deadline.Unix(), test.relation
+			}
+			if version == "v3" {
+				b.RecordedAt = "2026-01-01T00:00:03Z"
+			}
+			if err := attachBlock(t, &v, b, now); err != nil {
+				t.Fatal(err)
+			}
+			v.Key("b")
+			for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+				text := v.Render(size[0], size[1], now)
+				if strings.Contains(text, test.text) != (version != "v1") ||
+					!strings.Contains(text, "Current enforcement: unverified") || !strings.Contains(text, "b Block") ||
+					!strings.Contains(text, b.Expires) || strings.Count(text, "\n") >= size[1] {
+					t.Fatal("incorrect expiry comparison", version, text)
+				}
+				for line := range strings.SplitSeq(text, "\n") {
+					if len(line) > size[0] {
+						t.Fatal("overflow", line)
+					}
+				}
+			}
+			if text := v.Render(80, 24, time.Unix(b.Until, 0)); strings.Contains(text, test.text) || strings.Contains(text, b.Address) {
+				t.Fatal("comparison outlived review")
+			}
+		}
+	}
+}

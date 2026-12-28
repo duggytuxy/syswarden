@@ -681,3 +681,19 @@ custody separately. A total-only capture lacks the event correspondence
 required here. Record that limitation and repeat the affected observation
 under the approved plan. Never synthesize event identifiers retrospectively
 or use the preview to establish release acceptance.
+
+## Distinguish missing write evidence from a refusal
+
+For #222, #236 and #337 retain the original schema when reviewing
+[private expiry controls](ISOLATION_REVIEW.md#check-write-access-with-an-independent-control).
+A v1 result covers read access and the original permission checks. It has
+no positive write controls. If the impact plan requires the new checks,
+collect two fresh v2 reports against the exact approved harness. Do not
+combine runs across versions.
+
+Verify that the guest could write each designated control, that opening
+the evidence for writing failed for the expected reason, and that the
+parent directory denied write permission. Require all three roles in
+order and a second successful owner review. The checker cannot establish
+the authenticity of a supplied event stream. Review the execution and
+capture chain independently and leave missing installed observations open.

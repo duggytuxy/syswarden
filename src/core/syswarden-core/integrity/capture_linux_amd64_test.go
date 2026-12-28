@@ -243,6 +243,53 @@ func TestCaptureChangeInvalidatesWholeSelection(t *testing.T) {
 	}
 }
 
+func TestCaptureChecksAncestorsBeforeEachRead(t *testing.T) {
+	for _, changed := range []string{".", "profile", "profile/group"} {
+		for _, after := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("%s/after-%d", changed, after), func(t *testing.T) {
+				r, dir := captureFixture(t)
+				if err := r.Chmod(".", 0700); err != nil {
+					t.Fatal(err)
+				}
+				for _, parent := range []string{"profile", "profile/group"} {
+					if err := r.Mkdir(parent, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				paths := []string{"profile/group/a", "profile/group/b"}
+				for _, path := range paths {
+					captureWrite(t, r, path, []byte("unchanged"))
+				}
+				calls := 0
+				read := func(ctx context.Context, proc int, pin capturePin, budget *int) (File, error) {
+					file, err := readCapture(ctx, proc, pin, budget)
+					calls++
+					if calls == after {
+						if err := r.Chmod(changed, 0500); err != nil {
+							t.Fatal(err)
+						}
+						if !pin.bound(int(dir.Fd())) {
+							t.Fatal("fixture changed a selected file")
+						}
+					}
+					return file, err
+				}
+				root := captureFixtureIdentity(t, dir)
+				got, files, err := captureFiles(t.Context(), dir, paths, root, read)
+				if calls != after || err != ErrCaptureChanged || got != (Root{}) || files != nil {
+					t.Fatal("continued reading after a directory change or released partial rows", calls, err)
+				}
+				if err := r.Chmod(changed, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if got, files, err := capture(t.Context(), dir, paths, root); err != nil || got != root || len(files) != 2 {
+					t.Fatal("fresh capture after restoring permissions failed", err)
+				}
+			})
+		}
+	}
+}
+
 func TestCapturePinsIntermediateDirectoriesAcrossReads(t *testing.T) {
 	for _, change := range []string{"subtree", "mode", "appeared", "unchanged"} {
 		t.Run(change, func(t *testing.T) {

@@ -243,6 +243,57 @@ class IsolationTests(unittest.TestCase):
                          (b"authorized-after", b"authorized-before")):
             check(report.replace(old, new, 1))
 
+    @staticmethod
+    def write_reports(*reports):
+        upgraded = []
+        for raw in reports:
+            records = []
+            for line in raw.splitlines():
+                event = json.loads(line.replace(b"EXPIRY_V1", b"EXPIRY_V2"))
+                records.append(event)
+                role = event.get("Test", "").rsplit("/", 1)[-1]
+                if event["Action"] == "run" and role in isolation.IDENTITIES:
+                    msg = "    expiry_permissions_linux_amd64_test.go:221: SYSWARDEN_PRIVATE_EXPIRY_WRITE_V2 "
+                    records.append(dict(event, Action="output", Output=msg + role + " 4\n"))
+            upgraded.append(b"\n".join(json.dumps(item).encode() for item in records))
+        return upgraded
+
+    def test_expiry_write_controls_are_separate_from_native_results(self):
+        plan = dict(schema="syswarden.expiry-files.v2")
+        result = self.pair(expiry=plan, change_expiry=self.write_reports)
+        earlier = self.pair(expiry={})
+        for profile in ("permitted", "denied"):
+            original = earlier["expiry_file_controls"][profile]
+            self.assertNotIn("positive_writes", original)
+            self.assertEqual(result["expiry_file_controls"][profile],
+                             dict(original, positive_writes=12, write_opens_denied=12, parent_writes_denied=12))
+        self.assertEqual(result["native"], earlier["native"])
+        self.assertEqual(result["native"]["missing"], 384)
+        self.assertFalse(result["execution_verified"] or result["release_acceptance"])
+        with self.assertRaises(ValueError):
+            self.pair(expiry=plan)
+        with self.assertRaises(ValueError):
+            self.pair(expiry={}, change_expiry=self.write_reports)
+        with self.assertRaises(ValueError):
+            self.pair(expiry=plan, change_expiry=lambda a, b: (self.write_reports(a)[0], b))
+
+    def test_expiry_write_markers_require_their_own_role_and_four_files(self):
+        def modify(a, b):
+            first, second = self.write_reports(a, b)
+            lines = second.splitlines()
+            index = next(i for i, line in enumerate(lines) if b"WRITE_V2 ordinary_user" in line)
+            lines[index:index + 1] = mutation(lines[index])
+            return first, b"\n".join(lines)
+
+        for mutation in (lambda line: [], lambda line: [line, line],
+                         lambda line: [line.replace(b"ordinary_user 4", b"ordinary_user 3")],
+                         lambda line: [line.replace(b"ordinary_user 4", b"unrelated_service 4")],
+                         lambda line: [line.replace(b"/ordinary_user", b"/unrelated_service")],
+                         lambda line: [line.replace(b"WRITE_V2", b"WRITE_V1")],
+                         lambda line: [line.replace(b'"output"', b'"write"')]):
+            with self.assertRaises(ValueError):
+                self.pair(expiry=dict(schema="syswarden.expiry-files.v2"), change_expiry=modify)
+
     def test_expiry_captures_require_the_exact_guest_pair_and_response_harness(self):
         for changes in (dict(pair_sha256=pin(b"other pair")), dict(harness_sha256=pin(b"other harness")),
                         dict(harness_sha256=pin(b"test harness")), dict(schema="other"), dict(extra=True),

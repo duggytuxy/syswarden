@@ -569,3 +569,70 @@ func TestFeedAcquireRecoversRejectedStrongETag(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedAcquireRefusesOlderSameBodyProof(t *testing.T) {
+	for _, scenario := range []string{"active", "rejected", "lost", "corrupt", "expired"} {
+		t.Run(scenario, func(t *testing.T) {
+			l, lease := leaseFixture()
+			s := lease.Source
+			before := l.caches[s].clone()
+			const original = `"original"`
+			before.ETag = original
+			switch scenario {
+			case "rejected":
+				before.RejectedETagSHA256 = before.strongTagPin(original)
+				before.ETag, before.LastModified = "", ""
+			case "lost":
+				before.Bytes = nil
+			case "corrupt":
+				before.Bytes = []byte("damaged")
+			case "expired":
+				before.Proof.ExpiresAt = acquisitionNow
+			}
+			l.caches[s] = before.clone()
+			at, calls := acquisitionNow, 0
+			clock := func() int64 { return at }
+			fetch := func(_ context.Context, source FeedSource, conditions Conditions) (FetchResponse, VerifiedFeed) {
+				calls++
+				want := Conditions{}
+				if scenario == "active" {
+					want = Conditions{original, before.LastModified}
+				}
+				if source != s || conditions != want {
+					t.Fatal("sent stale conditions or lost the selected source")
+				}
+				body := []byte("old")
+				tag, observed := `"stale"`, before.Proof.ObservedAt-1
+				if calls == 2 {
+					// The conflicting strong tag must still refer to the
+					// original digest across a publisher handoff.
+					body, tag, observed = []byte("replacement"), original, at
+				}
+				return FetchResponse{Source: s, Status: http.StatusOK, ETag: tag,
+						LastModified: acquisitionDate(observed), Bytes: body},
+					VerifiedFeed{s, fingerprint(body), observed, at + 600}
+			}
+			got, err := AcquireOnce(t.Context(), l, lease, clock, fetch)
+			gate := l.checkpoint.Gate
+			if err != nil || got != "retry" || calls != 1 || gate.Failures != 1 || gate.RetryAt <= at ||
+				!l.checkpoint.quiescent() || !before.same(l.caches[s]) {
+				t.Fatal("older observation altered the cache or skipped backoff", got, err)
+			}
+			lease.Epoch++
+			lease.PublisherSHA256 = reviewRef("replacement").SHA256
+			if err := HandoffPublisher(t.Context(), l, l.checkpoint, lease, clock); err != nil || l.checkpoint.Gate != gate {
+				t.Fatal("lost the original cooldown", err)
+			}
+			at = gate.RetryAt - 1
+			if _, err := AcquireOnce(t.Context(), l, lease, clock, fetch); err != ErrCoolingDown || calls != 1 {
+				t.Fatal("successor issued an early request", err)
+			}
+			at++
+			got, err = AcquireOnce(t.Context(), l, lease, clock, fetch)
+			if err != nil || got != "suspended" || calls != 2 || !l.checkpoint.Gate.Suspended ||
+				l.checkpoint.Gate.RetryAt != 0 || !before.same(l.caches[s]) {
+				t.Fatal("older proof displaced the strong tag comparison", got, err)
+			}
+		})
+	}
+}

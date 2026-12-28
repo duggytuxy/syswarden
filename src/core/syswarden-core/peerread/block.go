@@ -37,7 +37,7 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 		return nil, ErrAuthority
 	}
 	e := row.entry
-	if row.cached || e.ReportState != v5.Present || e.CurrentReachability != "reachable" ||
+	if row.assessment == nil || row.cached || e.ReportState != v5.Present || e.CurrentReachability != "reachable" ||
 		e.ObservedAt.State != v5.Present || row.issuedAt.IsZero() ||
 		e.ClockQuality.State != v5.Present || e.ClockQuality.Reported.Value != "synchronized" {
 		return nil, ErrAuthority
@@ -87,10 +87,25 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 	if err != nil {
 		return nil, ErrAuthority
 	}
-	// Give the store at most one peer timeout, shortened by the remaining
-	// disclosure, row and attempt lifetimes. Use a relative budget because the
-	// trusted review clock need not be the process wall clock.
-	lookup, cancel := context.WithTimeout(ctx, min(r.timeout, first.limit.Sub(first.at)))
+	// Keep the elapsed budget from refresh, including time spent waiting
+	// for a viewer or checking access. A stalled trusted clock must not
+	// restart that budget. A clock advance can only shorten it.
+	cutoffFor := func(until time.Time) time.Time {
+		original := row.assessment.sampled.Add(until.Sub(row.assessment.at))
+		latest := first.sampled.Add(until.Sub(first.at))
+		if latest.Before(original) {
+			return latest
+		}
+		return original
+	}
+	limit := cutoffFor(first.limit)
+	if time.Until(limit) < time.Second {
+		return nil, ErrAuthority
+	}
+	if timeout := time.Now().Add(r.timeout); timeout.Before(limit) {
+		limit = timeout
+	}
+	lookup, cancel := context.WithDeadline(ctx, limit)
 	deadline, _ := lookup.Deadline()
 	records, err := r.resolveBlock(lookup, e.Identity, first.selection.Pins, resolve)
 	// A timer callback can still be waiting to run when the store returns.
@@ -107,7 +122,7 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 	// advance can shorten the budget before staging. A subsequent stall
 	// must never restore the time spent sealing the private descriptors.
 	until := time.Unix(delivery.Until, 0)
-	cutoff := first.sampled.Add(until.Sub(first.at))
+	cutoff := cutoffFor(until)
 	// A lookup can outlast the grant or lose replay custody. Check the
 	// original projection before copying any private bytes into descriptors.
 	recheck := func() bool {

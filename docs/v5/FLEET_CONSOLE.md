@@ -435,6 +435,13 @@ prevents comparison. An unverified control has no comparison.
 The [shared review](ACTION_AND_CONTROL.md#compare-the-reported-expiry-with-the-attempt-deadline)
 uses the full timestamp precision, including fractions of a second.
 
+**Difference from attempt deadline** shows how early or late the
+reported expiry falls. A value of **under 1s earlier** means the two
+times differ even if their whole seconds look close. Only an exact
+match gives **0s**. Use the UTC times for precision. An absent control,
+an indefinite control or a missing attempt deadline has no difference
+to display. The value stays fixed throughout the review.
+
 Under **Recorded attempt**, **Outcome to observation** shows how long
 after the recorded outcome the verifier sampled the control. This
 interval cannot establish when enforcement changed. A verification

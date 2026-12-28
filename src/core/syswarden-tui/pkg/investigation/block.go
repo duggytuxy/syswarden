@@ -113,12 +113,17 @@ func (b blockFrame) valid(v *View, now time.Time) bool {
 
 func (b blockFrame) expiryAdvice() string {
 	switch b.ExpiryRelation {
-	case "earlier":
-		return "Reported expiry precedes the attempt deadline. Recheck at expiry."
+	case "earlier", "later":
+		// The validated v2 or v3 detail carries both exact endpoints.
+		// Subtract them directly, before rounding either display timer.
+		expiry, _ := time.Parse(time.RFC3339Nano, b.Expires)
+		deadline := time.Unix(b.AttemptUntil, 0)
+		if b.ExpiryRelation == "earlier" {
+			return "Reported expiry precedes the attempt deadline by " + blockInterval(deadline.Sub(expiry)) + ". Recheck at expiry."
+		}
+		return "Reported expiry follows the attempt deadline by " + blockInterval(expiry.Sub(deadline)) + ". Check ownership."
 	case "aligned":
-		return "Reported expiry matches the attempt deadline. Recheck then."
-	case "later":
-		return "Reported expiry follows the attempt deadline. Review the planned duration."
+		return "Reported expiry matches the attempt deadline. Difference: 0s. Recheck then."
 	case "no_expiry":
 		return "No control expiry for this timed attempt. Check ownership."
 	case "absent":

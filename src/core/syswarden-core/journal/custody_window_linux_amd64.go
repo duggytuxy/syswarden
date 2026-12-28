@@ -88,7 +88,8 @@ func (w CustodiedWindow) ReadBoundWindow(directory *os.File, name string, trust 
 	if directory == nil {
 		return PublishedWindow{}, "", ErrInvalidOptions
 	}
-	publication, err := ObservePublication(directory, name)
+	history := []RetainedSegment{{Name: name, Trust: trust}}
+	files, err := observeSuffix(directory, history)
 	if err != nil {
 		return PublishedWindow{}, "", err
 	}
@@ -97,8 +98,8 @@ func (w CustodiedWindow) ReadBoundWindow(directory *os.File, name string, trust 
 		return PublishedWindow{}, "", err
 	}
 	read := retainedRead{
-		history: []RetainedSegment{{Name: name, Trust: trust}},
-		files:   []PublicationIdentity{publication},
+		history: history,
+		files:   files,
 		windows: []PublishedWindow{result.window},
 	}
 	if err := read.recheckClosed(directory); err != nil {

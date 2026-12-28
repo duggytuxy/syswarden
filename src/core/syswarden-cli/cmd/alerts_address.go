@@ -42,6 +42,19 @@ type banReceipts struct {
 	sameService                                                   receiptPosition
 }
 
+// Compare validated keys with the report, never a shortened feed label.
+// Two missing service keys cannot match.
+func (b *banReceipts) serviceMatch(r terminalAlert) string {
+	switch {
+	case b.report.historyContext() == "unavailable" || r.historyContext() == "unavailable":
+		return "unknown"
+	case b.report.contextKey == r.contextKey:
+		return "same"
+	default:
+		return "other"
+	}
+}
+
 func (b *banReceipts) add(r terminalAlert, index, row, selected int) {
 	switch {
 	case r.reportedBan():
@@ -51,15 +64,13 @@ func (b *banReceipts) add(r terminalAlert, index, row, selected int) {
 	case r.source == "KERNEL":
 		b.kernel++
 	case r.source == "WAF":
-		// Compare validated keys with the report, never the highlighted
-		// receipt or a shortened feed label. Two missing keys cannot match.
-		switch {
-		case b.report.historyContext() == "unavailable" || r.historyContext() == "unavailable":
-			b.unknownService++
-		case b.report.contextKey == r.contextKey:
+		switch b.serviceMatch(r) {
+		case "same":
 			b.sameService.add(row, selected)
-		default:
+		case "other":
 			b.otherService++
+		default:
+			b.unknownService++
 		}
 		switch r.code {
 		case "DETECTED":
@@ -283,17 +294,28 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 
 func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "WAF ban review | READ ONLY | Current enforcement: unverified.\nSource IP: %s\n", item.ip)
-	fmt.Fprintf(&out, "Selected session row %d | %s %s\n", item.number, item.source, item.code)
 	b := w.after
+	fmt.Fprintf(&out, "WAF ban review | READ ONLY | Current enforcement: unverified.\nSource IP: %s", item.ip)
+	if b.index > 0 && !item.reportedBan() && item.source == "WAF" {
+		fmt.Fprintf(&out, " | Selected service: %s", b.serviceMatch(item))
+	}
+	fmt.Fprintf(&out, "\nSelected session row %d | %s %s\n", item.number, item.source, item.code)
 	if b.index == 0 {
 		out.WriteString("No visible ban report at or before this receipt.\n")
 		if w.bans.next > 0 {
 			out.WriteString("Press > to inspect the first visible report for this IP.\n")
 		}
 	} else {
-		fmt.Fprintf(&out, "Ban report %d of %d | Session row %d\nReceived UTC %s\n",
+		fmt.Fprintf(&out, "Ban report %d of %d | Session row %d\nReceived UTC %s",
 			b.index, w.bans.total, b.report.number, addressTimestamp(b.report.received))
+		if !item.reportedBan() {
+			elapsed := receiptInterval(b.report.received, item.received, false)
+			if elapsed == "earlier" {
+				elapsed = "clock reversed"
+			}
+			fmt.Fprintf(&out, " | To selected receipt: %s", elapsed)
+		}
+		out.WriteByte('\n')
 		fmt.Fprintf(&out, "Reported service: %s", b.report.historyContext())
 		if b.sameService.index > 0 {
 			fmt.Fprintf(&out, " | Match %d of %d", b.sameService.index, b.sameService.total)

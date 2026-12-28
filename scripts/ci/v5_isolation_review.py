@@ -217,17 +217,18 @@ def _check_capture(report: bytes, gate, fields: list[str], profile: str) -> None
 
 
 _EXPIRY = "TestPrivateExpiryFileControls"
-_EXPIRY_MARKER = "SYSWARDEN_PRIVATE_EXPIRY_V1"
+_EXPIRY_MARKER = "SYSWARDEN_PRIVATE_EXPIRY_"
 _MAX_EXPIRY = 64 * 1024
 
 
-def _expiry_events(data: bytes, run: str, harness: str) -> None:
+def _expiry_events(data: bytes, run: str, harness: str, *, writes: bool = False) -> None:
     """Require one sequential permissions suite bracketed by authorized reviews."""
     expected = [("start", None), ("run", _EXPIRY)]
     for case in ("authorized-before", *IDENTITIES, "authorized-after"):
         if case == IDENTITIES[0]:
             expected.append(("capture", _EXPIRY))
-        expected.extend((action, _EXPIRY + "/" + case) for action in ("run", "pass"))
+        actions = ("run", "write", "pass") if writes and case in IDENTITIES else ("run", "pass")
+        expected.extend((action, _EXPIRY + "/" + case) for action in actions)
     expected.extend((("pass", _EXPIRY), ("pass", None)))
     active = []
     position = 0
@@ -243,10 +244,16 @@ def _expiry_events(data: bytes, run: str, harness: str) -> None:
             _check(position > 0 and isinstance(text, str) and owner == (active[-1] if active else None))
             if _EXPIRY_MARKER not in text:
                 continue
-            marker = f"{_EXPIRY_MARKER} {run} {harness}\n"
+            action, required_owner = expected[position]
+            _check(owner == required_owner and action in ("write", "capture"))
+            if action == "write":
+                role = owner.rsplit("/", 1)[-1]
+                marker = f"{_EXPIRY_MARKER}WRITE_V2 {role} 4\n"
+            else:
+                version = "V2" if writes else "V1"
+                marker = f"{_EXPIRY_MARKER}{version} {run} {harness}\n"
             _check(re.fullmatch(r" *expiry_permissions_linux_amd64_test\.go:[1-9][0-9]*: "
                                 + re.escape(marker), text) is not None)
-            action = "capture"
         else:
             _check(action in ("start", "run", "pass") and "Output" not in event)
         _check((action, owner) == expected[position])
@@ -265,7 +272,9 @@ def _expiry_reports(stream: BinaryIO, approval: str, pair_sha256: str, pair: dic
     plan = packages.gate.decode_json(raw, "expiry file controls")
     packages.gate.exact_keys(plan, {"schema", "pair_sha256", "harness_sha256",
                                    "permitted_sha256", "denied_sha256"}, "expiry file controls")
-    _check(plan["schema"] == "syswarden.expiry-files.v1" and plan["pair_sha256"] == pair_sha256)
+    _check(plan["schema"] in ("syswarden.expiry-files.v1", "syswarden.expiry-files.v2")
+           and plan["pair_sha256"] == pair_sha256)
+    writes = plan["schema"] == "syswarden.expiry-files.v2"
     harness = plan["harness_sha256"]
     _check(isinstance(harness, str) and re.fullmatch("[0-9a-f]{64}", harness) is not None
            and harness != "0" * 64 and harness not in seen)
@@ -276,8 +285,11 @@ def _expiry_reports(stream: BinaryIO, approval: str, pair_sha256: str, pair: dic
         pin = _digest(data)
         _check(pin == plan[profile + "_sha256"] and pin not in seen)
         seen.add(pin)
-        _expiry_events(data, pair[profile + "_run"], harness)
+        _expiry_events(data, pair[profile + "_run"], harness, writes=writes)
         checks[profile] = {"identities": list(IDENTITIES), "authorized_reviews": 2, "files_per_identity": 4}
+        if writes:
+            count = 4 * len(IDENTITIES)
+            checks[profile].update(positive_writes=count, write_opens_denied=count, parent_writes_denied=count)
     return checks
 
 

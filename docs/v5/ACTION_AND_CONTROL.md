@@ -272,6 +272,14 @@ expiry one nanosecond before or after the attempt deadline differs from
 an exact match. This comparison never changes the historical outcome or
 extends the observation. A verification gap withholds the comparison.
 
+For an authorized review, `BlockReview.CheckExpiry` checks the reported
+direction against both deadlines and verifies which deadlines limit the
+evidence. Discard the result on a conflict. Show a difference only when
+both the attempt deadline and the reported expiry are present. An exact
+match then gives zero. Missing endpoints cannot establish a match.
+Keep the full UTC times for long intervals. The comparison uses the
+existing fields and leaves the versioned documents unchanged.
+
 For a compatible terminal, opt in with `BlockDisclosure.CompareExpiry`.
 The `syswarden.block-detail.v2` attachment adds the authorized
 `AttemptUntil` in whole UTC seconds, omitted for zero, and the required
