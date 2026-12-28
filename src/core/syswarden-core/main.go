@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"syswarden-core/config"
 	"syswarden-core/engine"
 	"syswarden-core/firewall"
 	"syswarden-core/internal/runtimepaths"
+	"syswarden-core/journal"
 	"syswarden-core/logger"
 	"syswarden-core/network"
 	"syswarden-core/security"
@@ -129,6 +131,15 @@ func main() {
 
 	if err := config.VerifyNativeUpdateDebt(context.Background()); err != nil {
 		log.Fatalf("[SYSWARDEN-Core] Refusing unresolved native update state: %v", err)
+	}
+	// The service has no arguments. A review, including a refused one, must
+	// never fall through to service activation or firewall initialization.
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "--v5-journal-receipt" ||
+			!journal.ReviewPublication(os.NewFile(3, "journal-directory"), os.NewFile(4, "review-grant"), os.Stdout, time.Now) {
+			log.Fatal("[SYSWARDEN-Core] Private journal review refused")
+		}
+		return
 	}
 	if err := config.LoadRuntimeConfig(); err != nil {
 		log.Fatalf("[SYSWARDEN-Core] Refusing invalid modular config: %v", err)

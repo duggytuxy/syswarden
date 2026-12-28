@@ -155,7 +155,11 @@ unconditional. A distinct strong tag or accepted change of content
 replaces the comparison with the new response's validators.
 
 Only changed content can proceed to a separate
-[distribution review](FLEET_FEED_REVIEW.md). None of these decisions
+[acquisition and distribution comparison](FLEET_FEED_REVIEW.md#compare-a-signed-target-with-acknowledged-downloads).
+For this optional check, retain the in-process record from
+`NetworkAcquisitionPolicy.AcquireForReview`. The coordinator issues it
+only after comparing the stored proof and bytes and confirming the
+publisher lease again. None of these decisions
 authorizes activation or renews a ban. Expiry still applies during cooldown.
 
 ## Bound retries

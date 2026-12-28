@@ -101,6 +101,7 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 type acquisitionChecks struct {
 	validate        func([]byte) bool
 	maxEntryChanges int
+	changed         func(VerifiedFeed, int, int64)
 }
 
 // NetworkAcquisitionPolicy selects one already canonical feed representation.
@@ -124,6 +125,11 @@ type NetworkAcquisitionPolicy struct {
 // accepting a body or reusing the reserved cache. A 304 has no new body to
 // validate. Malformed cached data requires an unconditional retry after backoff.
 func (p NetworkAcquisitionPolicy) AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne) (string, error) {
+	return p.acquire(ctx, ledger, lease, clock, fetch, nil)
+}
+
+func (p NetworkAcquisitionPolicy) acquire(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne,
+	changed func(VerifiedFeed, int, int64)) (string, error) {
 	if p.Source != lease.Source || p.Entries == (FeedEntryRange{}) || p.MaxAddresses == "" ||
 		p.MaxEntryChanges < 0 || p.MaxEntryChanges > 2*maxFeedNetworks {
 		return "", ErrUnavailable
@@ -148,7 +154,9 @@ func (p NetworkAcquisitionPolicy) AcquireOnce(ctx context.Context, ledger Acquis
 	validate := func(body []byte) bool {
 		return selected.validFeedNetworks([]v5.FeedPart{{Family: p.Family}}, [][]byte{body}, maxFeedNetworks, protected)
 	}
-	return acquireOnce(ctx, ledger, lease, clock, fetch, acquisitionChecks{validate, p.MaxEntryChanges})
+	return acquireOnce(ctx, ledger, lease, clock, fetch, acquisitionChecks{
+		validate: validate, maxEntryChanges: p.MaxEntryChanges, changed: changed,
+	})
 }
 
 // Compare two already validated, numerically ordered bodies in linear time
@@ -293,6 +301,9 @@ func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	if delivered < end || !lease.current(complete, delivered) || ctx.Err() != nil || !stored.same(expected) ||
 		((outcome == "changed" || outcome == "reused" || outcome == "unchanged") && delivered >= expected.Proof.ExpiresAt) {
 		return "", ErrUnavailable
+	}
+	if outcome == "changed" && checks.changed != nil {
+		checks.changed(expected.Proof, len(expected.Bytes), delivered)
 	}
 	return outcome, nil
 }

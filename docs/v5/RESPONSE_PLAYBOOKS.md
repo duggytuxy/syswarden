@@ -198,6 +198,23 @@ cannot establish any of these facts. A different target with a newly
 computed digest still fails the [comparison](../../src/core/syswarden-core/response/unresolved_linux_amd64_test.go).
 Quarantine requires its own separate restore process.
 
+## Inspect a network rollback result
+
+For #231, use `Receipt.PrepareOutcome` for the separate `RolledBack`
+inspection only after checking the exact original owned state against
+the approved rollback procedure. Both the preceding observation and the
+rollback intent must show the owned effect and preserved access. A later
+return to the original state cannot resolve missing ownership or access
+at either earlier step. Preserve uncertain observations through ordinary
+recording. Do not repair them by substituting the expected state.
+
+For a [disputed result without application verification](RESPONSE_INVESTIGATION.md#reconcile-a-disputed-rollback-result-before-verification),
+recheck the incident, owner, address or isolation scope, SSH, console,
+HA, exclusions, timer and unrelated policy at both fresh inspections.
+The [synthetic tests](../../src/core/syswarden-core/response/unverified_result_linux_amd64_test.go)
+reject a replacement even with a recomputed target digest. Confirm
+native ownership, uninterrupted access and actual recovery separately.
+
 ## Check a quarantine restore destination
 
 Before a [separate restore review](RESPONSE_INVESTIGATION.md#review-a-separate-restore-approval),

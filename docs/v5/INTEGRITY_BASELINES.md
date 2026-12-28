@@ -272,6 +272,18 @@ exercise key rotation, a different signed predecessor and a signed
 checkpoint fork over identical events. They do not establish installed
 key custody, revocation or isolation against a separate local account.
 
+For a [private incident comparison](INTEGRITY_HISTORY_REVIEW.md#follow-one-incident-across-a-replacement),
+authorize the enrolled location separately before entry. Supply the trusted
+parent descriptor and [directory attribute policy](INTEGRITY_LOCATION.md#check-directory-attributes)
+used by both generations. The reader verifies both signed approval records
+and holds the original directories through replay. It checks every name,
+identity and visible attribute digest after each authorization lookup.
+Substituting an ancestor can invalidate the comparison even if the same
+approved directory reappears under its original name. Preserve the evidence,
+verify enrollment independently and start a fresh review after recovery.
+The reader samples directory bindings only. It never learns a new root
+or recaptures monitored file contents.
+
 ### Read a replacement after restart
 
 When the same monitored location remains enrolled, use

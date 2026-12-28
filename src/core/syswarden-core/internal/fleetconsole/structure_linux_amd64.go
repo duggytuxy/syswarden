@@ -2,12 +2,14 @@ package fleetconsole
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"slices"
 	"time"
 
 	"syswarden-core/alertview"
 	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/peerread"
 )
 
 // StructureGrant authorizes counts for one whole selection at a single
@@ -20,6 +22,9 @@ type StructureGrant struct {
 	ReadAt, ExpiresAt                                       time.Time
 	Enabled, Revoked, AllowPasswordTOTP, RequireDeviceBound bool
 	ReadCounts, IncludeForward, IncludeDeclared             bool
+	// A nonzero revision requires a matching recorded refresh. Never
+	// downgrade this grant to an ordinary offline structure read.
+	PeerRevision uint64
 }
 
 // StructureAccess comes from the authenticated server, never the browser.
@@ -48,7 +53,9 @@ type structureLayer struct {
 
 type structurePanel struct {
 	alertview.StructureSummary
-	Layers [4]structureLayer
+	Layers            [4]structureLayer
+	Recorded          bool
+	Differences, Gaps int
 }
 
 // RenderStructure builds an offline point-in-time summary. Check the same
@@ -58,32 +65,100 @@ func RenderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 	if current == nil {
 		return nil, alertview.ErrUnavailable
 	}
+	return renderStructure(fleet, inputs, func() (structureDecision, error) {
+		a, at, err := current()
+		if a.Grant.PeerRevision != 0 {
+			return structureDecision{}, alertview.ErrUnavailable
+		}
+		return structureDecision{StructureAccess: a, at: at.UTC(), until: a.Grant.ExpiresAt.UTC()}, err
+	})
+}
+
+type structureDecision struct {
+	StructureAccess
+	at, until time.Time
+}
+
+// RenderPeerStructure binds an offline counts grant to the complete latest
+// recorded refresh. The trusted resolver supplies both the viewer decision
+// and its peer revision. Keep inputs immutable and reauthorize at delivery.
+func RenderPeerStructure(ctx context.Context, reader *peerread.Reader, rows []peerread.Row, fleet v5.FleetStateView,
+	inputs []alertview.TopologyInput, current func() (StructureAccess, error)) ([]byte, error) {
+	if ctx == nil || current == nil || reader == nil || len(rows) == 0 || len(rows) > peerread.MaxPeers || len(rows) != len(inputs) {
+		return nil, alertview.ErrUnavailable
+	}
+	batch := slices.Clone(rows)
+	resolve := func() (structureDecision, error) {
+		if ctx.Err() != nil {
+			return structureDecision{}, alertview.ErrUnavailable
+		}
+		a, err := current()
+		if err != nil || a.Grant.PeerRevision == 0 || len(a.Pins) != len(inputs) || ctx.Err() != nil {
+			return structureDecision{}, alertview.ErrUnavailable
+		}
+		if _, ok := a.authorize(fleet, fleet.AssessedAt()); !ok {
+			return structureDecision{}, alertview.ErrUnavailable
+		}
+		pins := slices.Clone(a.Pins)
+		samples := make([]peerread.StructureSample, len(inputs))
+		for i, pin := range pins {
+			if inputs[i].Identity != pin.Identity {
+				return structureDecision{}, alertview.ErrUnavailable
+			}
+			samples[i] = peerread.StructureSample{Identity: pin.Identity, Digest: pin.Digest,
+				EarliestUnixMS: pin.EarliestUnixMS, Wire: inputs[i].Wire}
+		}
+		deadline := a.Session.readUntil(a.Grant.ExpiresAt.UTC())
+		at, until, err := reader.StructureWindow(batch, fleet, a.Grant.PeerRevision, samples, deadline)
+		if err != nil || ctx.Err() != nil || !slices.Equal(batch, rows) || !slices.Equal(pins, a.Pins) {
+			return structureDecision{}, alertview.ErrUnavailable
+		}
+		return structureDecision{StructureAccess: a, at: at, until: until}, nil
+	}
+	page, err := renderStructure(fleet, inputs, resolve)
+	if err != nil || ctx.Err() != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	return page, nil
+}
+
+func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, current func() (structureDecision, error)) ([]byte, error) {
 	started := time.Now()
-	a, at, err := current()
-	at = at.UTC()
+	a, err := current()
+	at := a.at
 	role, ok := a.authorize(fleet, at)
-	if err != nil || !ok || !at.Equal(a.Grant.ReadAt) {
+	if err != nil || !ok || (a.Grant.PeerRevision == 0 && !at.Equal(a.Grant.ReadAt)) {
 		return nil, alertview.ErrUnavailable
 	}
 	a.Pins = slices.Clone(a.Pins)
 	g := a.Grant
-	read := alertview.TopologyRead{Access: alertview.Authorized, Selection: g.Selection, Now: at, ValidUntil: g.ExpiresAt,
+	read := alertview.TopologyRead{Access: alertview.Authorized, Selection: g.Selection, Now: g.ReadAt, ValidUntil: g.ExpiresAt,
 		Pins: a.Pins, IncludeForward: g.IncludeForward, IncludeDeclared: g.IncludeDeclared}
 	counts, err := alertview.SummarizeStructure(read, fleet, inputs)
 	if err != nil {
 		return nil, alertview.ErrUnavailable
 	}
-	panel := structurePanel{StructureSummary: counts, Layers: [4]structureLayer{
-		{"Input", counts.Input}, {"Ingress", counts.Ingress}, {"Forwarding", counts.Forward}, {"Declared rules", counts.Declared},
-	}}
-	data := panelData{Role: role, Group: groupName(fleet.Group()), ReadAt: at.Format(time.RFC3339Nano), Structure: &panel}
+	counts.RecheckAt = a.Session.readUntil(counts.RecheckAt)
+	if a.until.Before(counts.RecheckAt) {
+		counts.RecheckAt = a.until
+	}
+	if !at.Before(counts.RecheckAt) {
+		return nil, alertview.ErrUnavailable
+	}
+	panel := structurePanel{StructureSummary: counts, Recorded: g.PeerRevision != 0,
+		Differences: counts.Nodes.Missing + counts.Nodes.Mismatch, Gaps: counts.Nodes.Unknown + counts.Nodes.Stale,
+		Layers: [4]structureLayer{
+			{"Input", counts.Input}, {"Ingress", counts.Ingress}, {"Forwarding", counts.Forward}, {"Declared rules", counts.Declared},
+		}}
+	data := panelData{Role: role, Group: groupName(fleet.Group()), ReadAt: g.ReadAt.UTC().Format(time.RFC3339Nano), Structure: &panel}
 	var out bytes.Buffer
 	if data.Group == "" || ratesPage.Execute(&out, data) != nil {
 		return nil, alertview.ErrUnavailable
 	}
-	last, end, err := current()
-	end = end.UTC()
-	if err != nil || end.Before(at) || !end.Before(counts.RecheckAt) || last.Session != a.Session || last.Grant != g || !slices.Equal(last.Pins, a.Pins) {
+	last, err := current()
+	end := last.at
+	if err != nil || end.Before(at) || !end.Before(counts.RecheckAt) || !last.until.Equal(a.until) ||
+		last.Session != a.Session || last.Grant != g || !slices.Equal(last.Pins, a.Pins) {
 		return nil, alertview.ErrUnavailable
 	}
 	// Do not return time spent rendering if the authority clock stalls.

@@ -100,18 +100,7 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 
 // This is an upper bound. An earlier revocation must still stop delivery.
 func (a BlockAccess) reviewWindow(review v5.BlockReview) (time.Time, string) {
-	s := a.Session
-	end := a.Grant.ValidUntil.UTC()
-	limits := []time.Time{s.ExpiresAt, s.LastInteraction.Add(15 * time.Minute), s.CheckedAt.Add(time.Minute),
-		s.AuthenticatedAt.Add(8 * time.Hour)}
-	if s.Role != "read-only" {
-		limits = append(limits, s.AuthenticatedAt.Add(5*time.Minute))
-	}
-	for _, limit := range limits {
-		if !limit.IsZero() && limit.Before(end) {
-			end = limit.UTC()
-		}
-	}
+	end := a.Session.readUntil(a.Grant.ValidUntil.UTC())
 	// A viewer deadline never extends the control observation. Name both
 	// requirements on a tie, without exposing session metadata.
 	evidence := review.EvidenceUntil.UTC()

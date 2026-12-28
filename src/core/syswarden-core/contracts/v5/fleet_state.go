@@ -87,6 +87,12 @@ func (v FleetStateView) InScope(scope RateReference) bool {
 	return len(v.manifest) != 0 && v.binding.NodeState.Scope == scope
 }
 
+// InMembership checks the independently pinned membership used to
+// construct this view. A group can still select only some of its members.
+func (v FleetStateView) InMembership(membership RateReference) bool {
+	return len(v.manifest) != 0 && v.binding.NodeState.Membership == membership
+}
+
 // UnderPolicy binds a new read to the exact policy used for all three
 // component inventories. The caller still authorizes each disclosure.
 func (v FleetStateView) UnderPolicy(policy RateReference) bool {

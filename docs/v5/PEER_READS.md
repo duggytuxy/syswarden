@@ -323,3 +323,31 @@ On rejection, confirm the selected epoch and clock before requesting a
 new capture and grant. A cached row cannot substitute for a fresh read.
 An unreadable but authentic observation remains unknown. This component
 starts no transport and relies on a bounded local authority callback.
+
+## Bind a fleet summary to recorded peers
+
+Use [`Reader.StructureWindow`](../../src/core/syswarden-core/peerread/structure.go)
+before and after generating the [private console page](FLEET_CONSOLE.md#review-firewall-structure).
+Supply the complete latest recorded refresh in its original order.
+The fleet selection must cover those same identities and epochs under
+the active registry snapshot, policy and viewer scope. Submit one
+independently authorized slot per member in fleet order.
+
+For every supplied v3 observation, pin the exact bytes, observer, boot
+and namespace outside the reader. Use the original challenge time in
+whole Unix milliseconds as the lower bound. Capture must still fall
+within the challenge at full precision. The selected synchronized report
+must agree with both the recorded refresh and the fleet inventory.
+A current collector report cannot renew expired structural evidence.
+
+For a disconnected member, a trusted selection can explicitly leave its
+slot empty. Supply only the identity and retain the member as unknown.
+Never clear an expected pin to hide a failed check. Missing expected
+bytes, a cached claim, lost replay custody or a replacement refresh
+invalidate the read. Obtain a new selection and repeat the complete
+review. A successful window check grants no disclosure rights.
+
+The [synthetic regression](../../src/core/syswarden-core/peerread/structure_window_linux_amd64_test.go)
+uses signed collector statements, an isolated replay fixture and a
+disconnected peer. It opens no connection and establishes no production
+enrollment, durable custody or transport guarantee.

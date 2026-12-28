@@ -121,6 +121,30 @@ func runAlertsTUIWithSources(parent context.Context, app *tview.Application, ker
 	return runAlertsScreen(parent, app, kernelSource, wafSource, nil)
 }
 
+func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStatus *tview.TextView) *tview.Frame {
+	content := tview.NewFlex().
+		SetDirection(tview.FlexRow).
+		AddItem(kernelStatus, 1, 0, false).
+		AddItem(wafStatus, 1, 0, false).
+		AddItem(panel.text, 1, 0, false).
+		AddItem(panel.forwardText, 1, 0, false).
+		AddItem(review.status, 1, 0, false).
+		AddItem(review.pages, 0, 1, true)
+
+	frame := tview.NewFrame(content).
+		SetBorders(0, 0, 0, 0, 0, 0).
+		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorLightSkyBlue).
+		AddText("Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
+		AddText("h Health g Gaps o Stats s Context Enforcement unverified. x Reports v Firewall", false, tview.AlignLeft, tcell.ColorSilver)
+
+	frame.SetBorder(true).
+		SetBorderColor(tcell.ColorSteelBlue).
+		SetTitleColor(tcell.ColorWhite).
+		SetTitleAlign(tview.AlignCenter)
+
+	return frame
+}
+
 func runAlertsScreen(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource, probe topologyProbe) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -139,26 +163,7 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 	wafStatus := tview.NewTextView().
 		SetTextColor(tcell.ColorYellow).
 		SetText(alertTerminalStatus("WAF", alertSourceStatus{}))
-	content := tview.NewFlex().
-		SetDirection(tview.FlexRow).
-		AddItem(kernelStatus, 1, 0, false).
-		AddItem(wafStatus, 1, 0, false).
-		AddItem(panel.text, 1, 0, false).
-		AddItem(panel.forwardText, 1, 0, false).
-		AddItem(review.status, 1, 0, false).
-		AddItem(review.pages, 0, 1, true)
-
-	frame := tview.NewFrame(content).
-		SetBorders(0, 0, 0, 0, 0, 0).
-		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorLightSkyBlue).
-		AddText("Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
-		AddText("h Health g Gaps o Stats s Context  Enforcement unverified.", false, tview.AlignLeft, tcell.ColorSilver)
-
-	frame.SetBorder(true).
-		SetBorderColor(tcell.ColorSteelBlue).
-		SetTitleColor(tcell.ColorWhite).
-		SetTitleAlign(tview.AlignCenter)
-
+	frame := alertFrame(review, panel, kernelStatus, wafStatus)
 	uiQueue := newAlertUIQueue(ctx, app)
 	var streams sync.WaitGroup
 	var startStreams sync.Once

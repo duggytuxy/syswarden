@@ -75,7 +75,9 @@ not establish chronological order across sources or a durable event ID.
 | `g` | Pause and inspect matching rows and gaps by source. Press again to go back. |
 | `o` | Pause and count matching rows by source in the retained and pending windows. |
 | `m` | Compare receipt ages of retained and pending matches at each draw. |
-| Escape | Return from Health, Gaps, Stats, Ages or help to the previous view, or from details to the selected row. |
+| `x` | Compare reports by kind and open the latest retained match with Enter. |
+| `v` | Inspect the current [firewall check](ENFORCEMENT_HEALTH.md#inspect-a-local-sample) without starting another probe. |
+| Escape | Return from a summary or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
@@ -83,6 +85,29 @@ not establish chronological order across sources or a durable event ID.
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Inspect a report by kind
+
+Press `x` in interactive alerts. Both columns use the current filters.
+**Retained** counts receipts you can open. **Pending** counts arrivals
+waiting for resume. Press `]` for the next kind with retained rows or
+`[` for the previous one. Enter opens the last retained match in local
+receipt order. Check its session row number, source time and context.
+Esc returns to that row. Press `p` to resume with the same filters.
+
+For example, two WAF detections and one simulation produce three rows.
+If another detection arrives during inspection, the pending count rises
+to one. Enter still opens the second retained detection. A WAF ban report
+requires an explicit action and a usable source address. Simulations,
+shadow alerts, kernel observations and compliance reports remain separate.
+The stream cannot establish active controls, expiry or policy severity.
+
+Malformed WAF input counts under **WAF JSON error**. Ambiguous or
+unsupported actions count under **Unknown report**. Neither can supply
+a ban report. Check `g` for missed or evicted rows outside both windows.
+The [keyboard regression](../../src/core/syswarden-cli/cmd/alerts_guidance_linux_amd64_test.go)
+uses synthetic receipts. The redirected text stream keeps its existing
+format.
 
 ## Compare receipt ages while paused
 

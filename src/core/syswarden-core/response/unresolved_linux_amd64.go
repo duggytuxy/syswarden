@@ -70,7 +70,7 @@ type EffectInspection struct {
 	Coverage                            observation.LocalAssessment `json:"-"`
 }
 
-// EffectReview separates a point measurement from an incomplete signed
+// EffectReview separates a point measurement from the signed
 // history. ExpiryInspectionState is populated only for ReviewUnverifiedExpiry and
 // describes the historical inspection. ObservedState describes the fresh
 // comparison. Neither can confirm who changed the state, when or how.
@@ -133,6 +133,19 @@ func (v OfflineReview) ReviewUnverifiedRollbackFailure(directory, prefix, succes
 		return EffectReview{}, ErrProjection
 	}
 	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, unverifiedRollbackFailure, current)
+}
+
+// ReviewUnverifiedRollbackResult compares a signed network rollback intent
+// with one disputed return to the original owned state. The application
+// still lacks verification. A fresh measurement may differ from that result.
+// Authorize both capsules and the private inputs under one exclusive lease.
+func (v OfflineReview) ReviewUnverifiedRollbackResult(directory, prefix, successor *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	kind := v.Request.Trust.Expected.Kind
+	if kind != Block && kind != Isolate {
+		return EffectReview{}, ErrProjection
+	}
+	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, unverifiedRollbackResult, current)
 }
 
 // ReviewUnresolvedRollback compares two fresh local inspections around

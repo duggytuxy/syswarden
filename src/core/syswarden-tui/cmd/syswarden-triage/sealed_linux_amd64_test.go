@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"syswarden-tui/pkg/investigation"
 )
 
 func sealedFixture(t *testing.T, data []byte, seals int) *os.File {
@@ -51,7 +53,7 @@ func TestSealedBlockRequiresBothImmutableInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	const full = unix.F_SEAL_WRITE | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_SEAL
-	if fullySealed(full) {
+	if investigation.FullySealedTriageInput(full) {
 		t.Fatal("missing execution seal accepted")
 	}
 	for _, phase := range []string{"valid", "named-page", "named-grant", "write", "grow", "shrink", "freeze", "alias", "regular-mode", "deadline", "offset", "changed-mode", "mixed"} {

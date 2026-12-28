@@ -185,7 +185,7 @@ b            WAF bans          b / n        Detail rows    a IP history
 h            Times and firewall changes  ( ) Same service in ban review
 u/U Allowed  d/D Detected   Same service in ban review. Shift for previous.
 g Gaps by source   o Source totals and field coverage
-m            Receipt ages   [ ] Pick band   Enter Last
+m Ages   x Reports   [ ] Pick   Enter Last   v Firewall
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
@@ -210,6 +210,9 @@ type alertReview struct {
 	beforeHelp                    string
 	beforeHealth                  string
 	showGaps, showStats, showAges bool
+	showReports, showChecks       bool
+	reportRows                    [len(reportKinds)]int
+	reportPick                    int
 	showAddress, showAddressTimes bool
 	showBanReview                 bool
 	ageRows                       [6]int // Last retained table row at each age on the most recent draw.
@@ -315,7 +318,7 @@ func (v *alertReview) setFilter(source, address, contextKey string) {
 	if v.filter == source && v.address == address && v.contextKey == contextKey {
 		return
 	}
-	v.agePick, v.ageRows = 0, [6]int{}
+	v.clearPicks()
 	v.filter, v.address, v.contextKey = source, address, contextKey
 	v.resetTable()
 	selected := 0
@@ -523,10 +526,13 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
-	if page != "help" && event.Key() == tcell.KeyRune && strings.ContainsRune("hgom", event.Rune()) {
-		v.agePick, v.ageRows = 0, [6]int{}
-		gaps, stats, ages := event.Rune() == 'g', event.Rune() == 'o', event.Rune() == 'm'
-		if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages {
+	if page != "help" && event.Key() == tcell.KeyRune && strings.ContainsRune("hgomxv", event.Rune()) {
+		v.clearPicks()
+		key := event.Rune()
+		gaps, stats, ages := key == 'g', key == 'o', key == 'm'
+		reports, checks := key == 'x', key == 'v'
+		if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages &&
+			v.showReports == reports && v.showChecks == checks {
 			v.pages.SwitchToPage(v.beforeHealth)
 		} else {
 			v.paused = true
@@ -534,20 +540,25 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 				v.beforeHealth = page
 			}
 			v.showGaps, v.showStats, v.showAges = gaps, stats, ages
+			v.showReports, v.showChecks = reports, checks
 			v.updateStatus()
 			v.health.ScrollToBeginning()
 			v.pages.SwitchToPage("health")
 		}
 		return nil
 	}
-	if page == "health" && v.showAges && v.paused {
+	if page == "health" && (v.showAges || v.showReports) && v.paused {
+		pick, rows := &v.agePick, v.ageRows[:]
+		if v.showReports {
+			pick, rows = &v.reportPick, v.reportRows[:]
+		}
 		if event.Key() == tcell.KeyRune && (event.Rune() == '[' || event.Rune() == ']') {
-			v.pickAge(event.Rune() == ']')
+			*pick = pickReceipt(rows, *pick, event.Rune() == ']')
 			return nil
 		}
 		if event.Key() == tcell.KeyEnter {
-			if v.agePick > 0 {
-				if row := v.ageRows[v.agePick-1]; row > 0 && row < v.table.GetRowCount() {
+			if *pick > 0 {
+				if row := rows[*pick-1]; row > 0 && row < v.table.GetRowCount() {
 					v.focusRow(row)
 					v.showDetail(0, false)
 				}
@@ -654,20 +665,26 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	return event
 }
 
+func (v *alertReview) clearPicks() {
+	v.agePick, v.reportPick = 0, 0
+	clear(v.ageRows[:])
+	clear(v.reportRows[:])
+}
+
 // Only retained rows have inspectable detail. Pending counts continue
 // updating while the retained table and active filters remain frozen.
-func (v *alertReview) pickAge(forward bool) {
-	step, start := 1, v.agePick
+func pickReceipt(rows []int, picked int, forward bool) int {
+	step, start := 1, picked
 	if !forward {
 		step = -1
 		if start == 0 {
-			start = len(v.ageRows) + 1
+			start = len(rows) + 1
 		}
 	}
-	for i := start + step; i > 0 && i <= len(v.ageRows); i += step {
-		if v.ageRows[i-1] != 0 {
-			v.agePick = i
-			return
+	for i := start + step; i > 0 && i <= len(rows); i += step {
+		if rows[i-1] != 0 {
+			return i
 		}
 	}
+	return picked
 }

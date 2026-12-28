@@ -128,6 +128,17 @@ exercise every lookup during signing, verification and display. Metadata
 checks cannot detect every change between samples. Keep the underlying
 lease throughout, including for a [multi-page review](INTEGRITY_HISTORY_REVIEW.md).
 
+For a joint history, pair or [replacement review](INTEGRITY_HISTORY_REVIEW.md#follow-one-incident-across-a-replacement),
+check key roles across the entire selection. Rotation within a role is
+allowed. For example, an evidence signer in the first window cannot serve
+as the trust root for a later proof. Both proofs may verify individually
+while the joint review refuses them. The
+[disclosure checks](../../src/core/syswarden-core/incident/integrity_replacement_linux_amd64_test.go)
+also withdraw the grant and replace an earlier checkpoint at the final
+lookup. Neither case releases a partial result. Only the original
+redacted statements support offline verification. No directory binding,
+comparison history or native assessment enters the signed format.
+
 ## Wire and verifier inputs
 
 The [format](../../src/core/syswarden-core/capsule/integrity.go) is fixed at

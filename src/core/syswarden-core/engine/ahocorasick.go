@@ -365,16 +365,8 @@ func NewEngine(configFile string, defaultThreshold, defaultWindow int) (*Engine,
 			if err != nil {
 				return nil, fmt.Errorf("invalid regex for rule %s: %w", rule.ID, err)
 			}
-			if rule.TrustedHostCapture {
-				hostCaptureCount := 0
-				for _, name := range re.SubexpNames() {
-					if name == "host" {
-						hostCaptureCount++
-					}
-				}
-				if hostCaptureCount != 1 {
-					return nil, fmt.Errorf("rule %s must compile to exactly one trusted host capture", rule.ID)
-				}
+			if rule.TrustedHostCapture && !singleHostCapture(re) {
+				return nil, fmt.Errorf("rule %s must compile to exactly one trusted host capture", rule.ID)
 			}
 			e.regexRules = append(e.regexRules, compiledRegex{def: rule, re: re, prefilter: compileRegexPrefilter(re.String())})
 		}
@@ -414,7 +406,8 @@ func (e *Engine) Scan(logLine string) *Match {
 	decodedTarget, decodeErr := url.QueryUnescape(requestTarget)
 	decodedText := regexScanText{text: decodedTarget}
 	hasDecodedTarget := hasRequestTarget && decodeErr == nil && decodedTarget != requestTarget
-	addRegexCandidate := func(rr compiledRegex, input *regexScanText) {
+	var firstRules [2]recordCandidate
+	addRegexCandidate := func(rr *compiledRegex, input *regexScanText) {
 		if !input.matches(rr.prefilter) {
 			return
 		}
@@ -437,6 +430,9 @@ func (e *Engine) Scan(logLine string) *Match {
 			}
 		}
 
+		if len(regexCandidates) < len(firstRules) {
+			firstRules[len(regexCandidates)] = recordCandidate{rr, indexes}
+		}
 		regexCandidates = append(regexCandidates, regexCandidate{match: &Match{
 			RuleID:           rr.def.ID,
 			Payload:          logLine,
@@ -452,7 +448,8 @@ func (e *Engine) Scan(logLine string) *Match {
 			Host:             host,
 		}, start: indexes[0]})
 	}
-	for _, rr := range e.regexRules {
+	for i := range e.regexRules {
+		rr := &e.regexRules[i]
 		if rr.def.MatchScope == matchScopeRecord {
 			addRegexCandidate(rr, &recordText)
 			continue
@@ -464,6 +461,12 @@ func (e *Engine) Scan(logLine string) *Match {
 		if hasDecodedTarget {
 			addRegexCandidate(rr, &decodedText)
 		}
+	}
+
+	// A numeric final IPv6 group is part of the address. It must not
+	// decide a tie against a service that repeats the full source.
+	if len(regexCandidates) >= 2 && structuralHost.Is6() && preferCompleteSource(logLine, structuralHost, firstRules) {
+		regexCandidates[0], regexCandidates[1] = regexCandidates[1], regexCandidates[0]
 	}
 
 	// A syslog record does not have a structural leading or JSON address. In
@@ -689,6 +692,58 @@ func (e *Engine) removeIngressObservation(observation *ingressObservation, remov
 	if e.ingressCount < 0 {
 		panic("engine ingress observation count invariant violated")
 	}
+}
+
+func singleHostCapture(re *regexp.Regexp) bool {
+	count := 0
+	for _, name := range re.SubexpNames() {
+		if name == "host" {
+			count++
+		}
+	}
+	return count == 1
+}
+
+type recordCandidate struct {
+	*compiledRegex
+	indexes []int
+}
+
+// Only break an exact policy tie between two record expressions. Never
+// suppress a sole match, promote an untrusted source or change risk ranking.
+func preferCompleteSource(line string, source netip.Addr, rules [2]recordCandidate) bool {
+	endpoint, service := rules[0], rules[1]
+	a, b := &endpoint.def, &service.def
+	if a.Action != "track" || b.Action != "track" || a.MatchScope != matchScopeRecord || b.MatchScope != matchScopeRecord ||
+		a.Threshold != b.Threshold || a.Window != b.Window || a.MetricEligible != b.MetricEligible || a.RiskCategory != b.RiskCategory ||
+		a.TrustedHostCapture || b.TrustedHostCapture || !strings.HasPrefix(a.Pattern, `<HOST>:\d+ `) ||
+		strings.Count(b.Pattern, "<HOST>") != 1 || !singleHostCapture(endpoint.re) || !singleHostCapture(service.re) {
+		return false
+	}
+	record := strings.TrimLeftFunc(line, unicode.IsSpace)
+	end := strings.IndexAny(record, " \t")
+	if end <= 0 {
+		return false
+	}
+	leading, err := netip.ParseAddr(record[:end])
+	if err != nil || leading != source {
+		return false
+	}
+	offset := len(line) - len(record)
+	hit := endpoint.indexes
+	port := strings.LastIndexByte(record[:end], ':')
+	if len(hit) < 4 || hit[0] != offset || hit[3] != offset+port || port < 1 {
+		return false
+	}
+	fields := service.indexes
+	index := service.re.SubexpIndex("host") * 2
+	if index < 2 || index+1 >= len(fields) || fields[0] < offset+end || fields[index] < 0 {
+		return false
+	}
+	repeated, err := netip.ParseAddr(line[fields[index]:fields[index+1]])
+	// Keep the normal order when another endpoint in the body
+	// independently explains the first service.
+	return err == nil && repeated == source && !endpoint.re.MatchString(record[end:])
 }
 
 func preferHigherImpactMatch(current, candidate *Match) *Match {

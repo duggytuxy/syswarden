@@ -377,6 +377,31 @@ Discard the document at the first access or evidence deadline and on
 revocation. The server must authorize delivery again if delayed. This
 preview supplies no browser session, live refresh or repair action.
 
+### Review a recorded refresh
+
+For a selection backed by the [recorded reader](PEER_READS.md#bind-a-fleet-summary-to-recorded-peers),
+use [`RenderPeerStructure`](../../src/core/syswarden-core/internal/fleetconsole/structure_linux_amd64.go).
+The trusted resolver must set the matching nonzero `PeerRevision` in
+the counts grant. The ordinary renderer refuses this grant. Supply the entire authorized refresh, including gaps,
+and the exact receipt pins. Keep the inputs immutable. A changed refresh,
+denied read or canceled request withholds the page. Do not retry a refusal
+through a different reader.
+
+In **What to check next**, compare the number of nodes with a structural
+difference against the number with unknown or stale results. Review
+unknown layers even when another check already found a difference.
+For example, one forwarding mismatch, one absent report and one complete
+match require a policy comparison and a new observation. None establishes
+whether a particular address was blocked.
+
+The displayed deadline accounts for session expiry, inactivity, assurance,
+the last revocation check, the counts grant and the evidence. A recorded
+refresh can shorten it further. Treat this as an upper bound and discard
+the page immediately on revocation. The
+[delivery test](../../src/core/syswarden-core/peerread/structure_delivery_linux_amd64_test.go)
+uses an offline synthetic session. It provides no deployed sign-in service
+or authenticated network transport.
+
 ## Private block details
 
 The internal [block page](../../src/core/syswarden-core/internal/fleetconsole/block_linux_amd64.go)

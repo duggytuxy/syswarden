@@ -28,7 +28,7 @@ func integritySample(t *testing.T) ([]byte, grant) {
 	if hex.EncodeToString(sum[:]) != pin {
 		t.Fatal("unexpected synthetic integrity page")
 	}
-	return data, grant{"syswarden.integrity-page-grant.v1", strings.Repeat("c", 64), strings.Repeat("a", 64), 7, pin}
+	return data, grant{Schema: "syswarden.integrity-page-grant.v1", Scope: strings.Repeat("c", 64), Selection: strings.Repeat("a", 64), Revision: 7, SHA256: pin}
 }
 
 func TestTriageIntegritySamePage(t *testing.T) {

@@ -144,3 +144,19 @@ func (s SessionEvidence) utc() SessionEvidence {
 	s.ExpiresAt = s.ExpiresAt.UTC()
 	return s
 }
+
+// readUntil caps a displayed deadline with the absolute, idle, assurance
+// and revocation limits of a session that already passed readRole.
+func (s SessionEvidence) readUntil(end time.Time) time.Time {
+	limits := []time.Time{s.ExpiresAt, s.LastInteraction.Add(15 * time.Minute), s.CheckedAt.Add(time.Minute),
+		s.AuthenticatedAt.Add(8 * time.Hour)}
+	if s.Role != "read-only" {
+		limits = append(limits, s.AuthenticatedAt.Add(5*time.Minute))
+	}
+	for _, limit := range limits {
+		if !limit.IsZero() && limit.Before(end) {
+			end = limit.UTC()
+		}
+	}
+	return end
+}
