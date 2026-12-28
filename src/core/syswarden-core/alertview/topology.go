@@ -57,7 +57,7 @@ type ForwardPage struct {
 // selection. Every member must be accounted for, even when acquisition
 // failed. Dropping an expected report invalidates the entire page.
 func ProjectTopology(c TopologyRead, fleet v5.FleetStateView, inputs []TopologyInput) (TopologyPage, error) {
-	access, rows, err := projectTopologyRows(c, fleet, inputs, v5.DecodeNativeTopology,
+	access, rows, err := projectTopologyRows(c, fleet, inputs, v5.DecodeNativeTopology, v5.NativeTopology.Evaluate,
 		v5.NativeTopologyView{Status: Unknown})
 	if err != nil {
 		return TopologyPage{Access: access}, err
@@ -72,7 +72,7 @@ func ProjectForward(c TopologyRead, fleet v5.FleetStateView, inputs []TopologyIn
 	if c.Access == Authorized && !c.IncludeForward {
 		return ForwardPage{}, ErrUnavailable
 	}
-	access, rows, err := projectTopologyRows(c, fleet, inputs, v5.DecodeNativeForward,
+	access, rows, err := projectTopologyRows(c, fleet, inputs, v5.DecodeNativeForward, v5.NativeForward.Evaluate,
 		v5.NativeForwardView{Status: Unknown, Forward: Unknown})
 	if err != nil {
 		return ForwardPage{Access: access}, err
@@ -96,15 +96,16 @@ func ProjectDeclared(c TopologyRead, fleet v5.FleetStateView, inputs []TopologyI
 		return DeclaredPage{}, ErrUnavailable
 	}
 	absent := v5.NativeDeclaredView{NativeForwardView: v5.NativeForwardView{Status: Unknown, Forward: Unknown}, Declared: Unknown}
-	access, rows, err := projectTopologyRows(c, fleet, inputs, v5.DecodeNativeDeclared, absent)
+	access, rows, err := projectTopologyRows(c, fleet, inputs, v5.DecodeNativeDeclared, v5.NativeDeclared.Evaluate, absent)
 	if err != nil {
 		return DeclaredPage{Access: access}, err
 	}
 	return DeclaredPage{Access: access, Group: fleet.Group(), SelectionSHA256: c.Selection.SHA256, ReadAt: c.Now.UTC(), Rows: rows}, nil
 }
 
-func projectTopologyRows[Row any, Receipt interface{ Evaluate(time.Time, int64) Row }](
-	c TopologyRead, fleet v5.FleetStateView, inputs []TopologyInput, decode func([]byte) (Receipt, error), absent Row,
+func projectTopologyRows[Row, Receipt any](
+	c TopologyRead, fleet v5.FleetStateView, inputs []TopologyInput, decode func([]byte) (Receipt, error),
+	evaluate func(Receipt, time.Time, int64) Row, absent Row,
 ) (string, []Row, error) {
 	switch c.Access {
 	case Authorized:
@@ -149,7 +150,7 @@ func projectTopologyRows[Row any, Receipt interface{ Evaluate(time.Time, int64) 
 		if err != nil {
 			return "", nil, ErrInvalidView
 		}
-		rows[i] = receipt.Evaluate(now, pin.EarliestUnixMS)
+		rows[i] = evaluate(receipt, now, pin.EarliestUnixMS)
 	}
 	return Authorized, rows, nil
 }

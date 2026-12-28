@@ -83,3 +83,36 @@ func (r NativeDeclared) Evaluate(now time.Time, earliestUnixMS int64) NativeDecl
 	}
 	return NativeDeclaredView{NativeForwardView: f, Declared: d}
 }
+
+// NativeStructureReview classifies one v3 observation for triage. The
+// underlying layer readings stay independent. Finding describes structure
+// only and cannot establish enforcement or authorize a repair.
+type NativeStructureReview struct {
+	NativeDeclaredView
+	Finding   string
+	RecheckAt time.Time
+}
+
+// Review uses the first applicable finding for a disjoint count of nodes.
+// A known loss takes precedence over a mismatch or incomplete check. A
+// missing or stale observation never supplies a layer match.
+func (r NativeDeclared) Review(now time.Time, earliestUnixMS int64) NativeStructureReview {
+	v := r.Evaluate(now, earliestUnixMS)
+	out := NativeStructureReview{NativeDeclaredView: v, Finding: v.Status}
+	if v.Status == Stale || !r.valid() || !nativeCaptureInRange(now, earliestUnixMS, r.CapturedUnixMS) {
+		return out
+	}
+	out.RecheckAt = time.UnixMilli(min(earliestUnixMS, r.CapturedUnixMS)).UTC().Add(NativeTopologyLifetime)
+	has := member(v.Input, v.Ingress, v.Forward, v.Declared)
+	switch {
+	case has("missing"):
+		out.Finding = "missing"
+	case has("mismatch"):
+		out.Finding = "mismatch"
+	case has("unknown"):
+		out.Finding = "unknown"
+	default:
+		out.Finding = "matched"
+	}
+	return out
+}

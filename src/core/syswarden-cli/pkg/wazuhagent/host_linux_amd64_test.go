@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +36,7 @@ func fixtureConfigFile() unix.Stat_t {
 func fakeHostProbe(t *testing.T, inventory string, tree bool) hostProbe {
 	t.Helper()
 	return hostProbe{
+		emptyUpdates: func(path string, _ fileIdentity) bool { return path == debUpdates },
 		lstat: func(path string, st *unix.Stat_t) error {
 			st.Mode = unix.S_IFDIR | 0755
 			switch path {
@@ -440,6 +443,74 @@ func checkWazuhRPMSidecar(t *testing.T, suffix string) {
 			wantQuery := change != "linked" && change != "unreadable"
 			if queried != wantQuery || err == nil || h != (Host{}) || strings.Contains(err.Error(), rpmDatabase) {
 				t.Fatal("untrusted sidecar used or exposed during inspection")
+			}
+		})
+	}
+}
+
+func TestWazuhDebianRequiresEmptyUpdates(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "updates")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sample := func(name string) fileIdentity {
+		t.Helper()
+		var st unix.Stat_t
+		if err := unix.Lstat(name, &st); err != nil {
+			t.Fatal(err)
+		}
+		return identityOf(st)
+	}
+	old := sample(path)
+	if !emptyUpdateDirectory(path, old) {
+		t.Fatal("empty directory rejected")
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if emptyUpdateDirectory(link, old) {
+		t.Fatal("followed a directory link")
+	}
+	if err := os.Rename(path, filepath.Join(root, "original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if emptyUpdateDirectory(path, old) {
+		t.Fatal("replacement directory accepted")
+	}
+	if err := os.Symlink("missing", filepath.Join(path, "0000")); err != nil {
+		t.Fatal(err)
+	}
+	if emptyUpdateDirectory(path, sample(path)) {
+		t.Fatal("pending update entry ignored")
+	}
+	for _, change := range []string{"before", "after", "directory changed"} {
+		t.Run(change, func(t *testing.T) {
+			p := fakeHostProbe(t, dpkgRow, false)
+			stat, run := p.lstat, p.run
+			queried, checked := false, false
+			p.run = func(cmd *exec.Cmd) error {
+				queried = true
+				return run(cmd)
+			}
+			p.emptyUpdates = func(path string, _ fileIdentity) bool {
+				checked = true
+				return path == debUpdates && change != "before" && !queried
+			}
+			p.lstat = func(path string, st *unix.Stat_t) error {
+				err := stat(path, st)
+				if checked && change == "directory changed" && path == debUpdates {
+					st.Ino++
+				}
+				return err
+			}
+			h, err := p.inspect(t.Context(), debianOS)
+			if !checked || queried != (change == "after") || err == nil || h != (Host{}) || strings.Contains(err.Error(), debUpdates) {
+				t.Fatal("pending or uncertain update directory allowed inventory or leaked its path")
 			}
 		})
 	}

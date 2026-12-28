@@ -29,6 +29,12 @@ and every parsed entry, including its zone and ownership status. It reads
 back its own pending and final writes. A withdrawn ownership entry can
 therefore stop removal even when the port still exists in both scopes.
 
+After final frontend and zone inspection, the CLI checks both scopes
+again for each firewalld entry it would promote or retire. A reload can
+restore a removed permission or withdraw an addition during inspection.
+A mismatch stops the receipt update. The CLI leaves intervening changes
+in place and checks the receipt again after the permission queries.
+
 If ownership changes during reconciliation, preserve the current receipt.
 Check runtime and permanent policy against independent administrator
 records before retrying. Do not reconstruct ownership from a visible port.

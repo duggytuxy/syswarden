@@ -82,7 +82,7 @@ func (probe hostProbe) verifyAgentAccounts(ctx context.Context, lookup accountLo
 // Vendor scripts can reuse an existing account or replace an old service
 // definition even on first install. Neither case is part of this grant.
 func checkPristine(ctx context.Context, family string) error {
-	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	probe := hostProbe{lstat: unix.Lstat, emptyUpdates: emptyUpdateDirectory, run: (*exec.Cmd).Run}
 	if err := probe.checkAgentServices(ctx, "/", 0); err != nil {
 		return err
 	}
@@ -90,8 +90,7 @@ func checkPristine(ctx context.Context, family string) error {
 		return errors.New("cannot establish absence of Wazuh service accounts")
 	}
 	if family == "deb" {
-		items, err := os.ReadDir(debUpdates)
-		if err != nil || len(items) > 0 {
+		if _, ok := probe.checkedUpdates(); !ok {
 			return errors.New("resolve pending dpkg updates before Wazuh installation")
 		}
 	}

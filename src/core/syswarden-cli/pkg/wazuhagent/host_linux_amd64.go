@@ -53,9 +53,10 @@ func identityOf(st unix.Stat_t) fileIdentity {
 }
 
 type hostProbe struct {
-	lstat      func(string, *unix.Stat_t) error
-	configStat func(string) (configIdentity, error)
-	run        func(*exec.Cmd) error
+	lstat        func(string, *unix.Stat_t) error
+	emptyUpdates func(string, fileIdentity) bool
+	configStat   func(string) (configIdentity, error)
+	run          func(*exec.Cmd) error
 }
 
 const releaseLimit = 64 << 10
@@ -68,7 +69,7 @@ const (
 
 // InspectHost observes existing state only. It never reads agent configuration.
 func InspectHost(ctx context.Context) (Host, error) {
-	probe := hostProbe{unix.Lstat, statAgentConfig, (*exec.Cmd).Run}
+	probe := hostProbe{lstat: unix.Lstat, emptyUpdates: emptyUpdateDirectory, configStat: statAgentConfig, run: (*exec.Cmd).Run}
 	path, err := filepath.EvalSymlinks("/etc/os-release")
 	if err != nil || (path != "/etc/os-release" && path != "/usr/lib/os-release") ||
 		!probe.trusted("/etc", unix.S_IFDIR) || !probe.trusted(path, unix.S_IFREG) {
@@ -289,6 +290,38 @@ func (p hostProbe) rpmSidecar(path string) (fileIdentity, bool) {
 	return identityOf(st), true
 }
 
+// A stable directory identity can still describe pending dpkg updates.
+// Look for at most one name without following links or opening any entry.
+func emptyUpdateDirectory(path string, expected fileIdentity) bool {
+	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return false
+	}
+	dir := os.NewFile(uintptr(fd), path)
+	defer func() { _ = dir.Close() }()
+	same := func() bool {
+		var st unix.Stat_t
+		return unix.Fstat(int(dir.Fd()), &st) == nil && identityOf(st) == expected
+	}
+	if !same() {
+		return false
+	}
+	names, err := dir.Readdirnames(1)
+	return err == io.EOF && len(names) == 0 && same()
+}
+
+func (p hostProbe) checkedUpdates() (fileIdentity, bool) {
+	before, ok := p.trustedIdentity(debUpdates, unix.S_IFDIR)
+	if !ok || p.emptyUpdates == nil || !p.emptyUpdates(debUpdates, before) {
+		return fileIdentity{}, false
+	}
+	after, ok := p.trustedIdentity(debUpdates, unix.S_IFDIR)
+	return before, ok && before == after
+}
+
 func (p hostProbe) dispatchInventory(family string) (dispatchInventory, bool) {
 	result := dispatchInventory{family: family}
 	var ok bool
@@ -297,7 +330,7 @@ func (p hostProbe) dispatchInventory(family string) (dispatchInventory, bool) {
 		if result.database, ok = p.trustedIdentity(debDatabase, unix.S_IFREG); !ok {
 			return dispatchInventory{}, false
 		}
-		result.updates, ok = p.trustedIdentity(debUpdates, unix.S_IFDIR)
+		result.updates, ok = p.checkedUpdates()
 	case "rpm":
 		// The sidecar names share the previously checked database directory.
 		if result.database, ok = p.trustedIdentity(rpmDatabase, unix.S_IFREG); !ok {

@@ -244,6 +244,43 @@ judge a justification or confirm that a literal token matches its
 rendered destination. Review the rendered pages, commands, historical
 scope and retained links separately before cutover.
 
+### Compare commands copied from rendered pages
+
+Add `--command-inventory` to the joint inventory to locate simple shell
+examples. The optional `command_blocks` list gives the surface, entry,
+one-based opening fence line and SHA-256 of the UTF-8 bytes between the
+fences, including the final line feed. The original inventory digest
+remains unchanged. The reader recognizes backtick and tilde fences
+labelled `sh`, `bash`, `shell` or `zsh` in Markdown and MDX files.
+Review HTML, templates, nested lists, unlabelled blocks and other formats
+separately. Empty examples, blocks over 256 KiB, unclosed fences and
+more than 4096 examples stop this additional inventory.
+
+Render both pinned revisions privately. Capture the actual text returned
+by each copy control without trimming or changing line endings. Preserve
+originals privately. Use a separate comparison directory with the same
+permissions and size limits as the disposition review. Include the
+identical `dispositions.json` and one new `copies.json` containing these
+four fields.
+
+| Field | Required contents |
+| --- | --- |
+| `schema` | `syswarden.guidance-copies.v1` |
+| `inventory_sha256` | Joint wiki and site inventory digest |
+| `dispositions_sha256` | Digest of the independently reviewed dispositions |
+| `copies` | One object per block in inventory order with `surface`, `entry`, `line` and the copied string in `text` |
+
+Use the joint command with `--dispositions` pointing to this directory
+and add `--rendered-commands "${COPIES_SHA256:?}"` with the independently
+approved digest. Require a positive `rendered_copies_compared` matching
+the number of blocks. A line starting with a dollar sign or number sign
+followed by a space or tab raises `possible_prompt` and blocks the copy
+comparison. Inspect flagged comments and prompts manually. Preserve
+historical material and investigate any difference before retrying.
+The reader never runs the examples. Verify rendering, placeholder
+instructions, failure handling and execution on the intended native
+systems independently. `commands_verified` remains false.
+
 ## Remaining acceptance
 
 | Issue | Reviewed here | Outstanding |

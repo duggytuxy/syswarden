@@ -890,3 +890,88 @@ func TestAlertBanReviewMeasuresSelectedReceipt(t *testing.T) {
 	// Filtering hides the second report. Row seven now follows row two.
 	check(7, "12s", "same")
 }
+
+func serviceReviewFixture(t *testing.T) (*alertReview, terminalAlert) {
+	t.Helper()
+	v := newAlertReview()
+	now := time.Unix(1767225600, 0).UTC()
+	var pending terminalAlert
+	for i, entry := range [][2]string{
+		{"ALLOWED", "login"}, {"BANNED", "login"}, {"ALLOWED", "other"}, {"SIMULATED-BAN", "login"},
+		{"DETECTED", "login"}, {"ALLOWED", "login"}, {"DETECTED", ""}, {"SHADOW-ALERT", "login"},
+		{"DETECTED", "login"}, {"ALLOWED", "login"}, {"BANNED", "other"}, {"ALLOWED", "login"},
+	} {
+		item, ok := wafTerminalRow(`{"ip":"2001:db8::8","jail":"`+entry[1]+`","action":"`+entry[0]+`"}`, alertPhaseLive, now.Add(time.Duration(i)*time.Second))
+		if !ok {
+			t.Fatal("bad receipt")
+		}
+		v.receive(item)
+		pending = item
+	}
+	v.table.Select(2, 0)
+	reviewKey(v, tcell.KeyRune, 'i')
+	reviewKey(v, tcell.KeyEnter, 0)
+	reviewKey(v, tcell.KeyRune, 'a')
+	reviewKey(v, tcell.KeyRune, 'r')
+	return v, pending
+}
+
+func TestAlertBanReviewFindsAllowedAndDetectedForService(t *testing.T) {
+	v, pending := serviceReviewFixture(t)
+	for range alertReviewLimit + 1 {
+		v.receive(pending)
+	}
+	step := func(key rune, row uint64) {
+		t.Helper()
+		reviewKey(v, tcell.KeyRune, key)
+		if !v.paused || !v.showBanReview || v.selected != row || v.count != alertReviewLimit || v.missed != 1 {
+			t.Fatal("wrong receipt", key, row, v.detail.GetText(false))
+		}
+	}
+	step('U', 2)
+	step('d', 5)
+	step('u', 6)
+	step('u', 10)
+	step('u', 10)
+	step('D', 9)
+	step('D', 5)
+	step('D', 5)
+	step('d', 9)
+	step('U', 6)
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+		screen.SetSize(size[0], size[1])
+		screen.Clear()
+		v.pages.SetRect(1, 7, size[0]-2, size[1]-10)
+		v.pages.Draw(screen)
+		text := alertScreenText(screen)
+		for _, label := range []string{"Same service  u/U Allowed 2  d/D Detected 2", "WAF detected: 3 | Allowed: 3",
+			"Selected session row 6", "Current enforcement: unverified.", "Session gaps", "Filters active", "p Resume"} {
+			if !strings.Contains(text, label) {
+				t.Fatal("missing", label, text)
+			}
+		}
+	}
+	step('>', 11)
+	step('u', 11)
+	if strings.Contains(v.detail.GetText(false), "u/U") {
+		t.Fatal("advertised a jump without a match")
+	}
+	step('<', 2)
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyEscape, 0)
+	reviewKey(v, tcell.KeyRune, 's')
+	reviewKey(v, tcell.KeyEnter, 0)
+	reviewKey(v, tcell.KeyRune, 'a')
+	reviewKey(v, tcell.KeyRune, 'r')
+	step('u', 6)
+	step('u', 10)
+	step('u', 12)
+	if !strings.Contains(v.detail.GetText(false), "u/U Allowed 3") {
+		t.Fatal("did not recompute the filtered interval")
+	}
+}

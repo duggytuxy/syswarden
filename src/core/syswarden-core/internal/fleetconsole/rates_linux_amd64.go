@@ -42,6 +42,7 @@ type indicator struct {
 }
 
 type panelData struct {
+	Structure                       *structurePanel
 	BlockUntil, BlockNext           string
 	Block                           *v5.BlockReview
 	BlockTiming                     *alertview.BlockTiming

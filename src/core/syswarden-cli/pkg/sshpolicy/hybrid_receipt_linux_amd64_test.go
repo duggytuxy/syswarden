@@ -266,7 +266,7 @@ func TestHybridAccessReceiptUsesExplicitListeners(t *testing.T) {
 	endpoint := netip.MustParseAddrPort("[2001:db8::1]:2222")
 	for listener, want := range map[string]bool{"[2001:db8::1]:2222": true, "[::]:2222": true, "0.0.0.0:2222": false} {
 		dump := []byte("Port 22\nAddressFamily any\nListenAddress " + listener + "\nKexAlgorithms " + testMLKEM + "\n")
-		if matchesHybridEndpointConfig(dump, endpoint, HybridHopEvidence{Server: HybridKEXLists{Effective: []string{testMLKEM}}}, "administrator", "") != want {
+		if matchesHybridEndpointConfig(dump, endpoint, HybridHopEvidence{Server: HybridKEXLists{Effective: []string{testMLKEM}}}, "administrator", "", nil) != want {
 			t.Fatal("incorrect IPv6 endpoint match")
 		}
 	}
@@ -491,5 +491,87 @@ func TestHybridReceiptRequiresEnrolledLogin(t *testing.T) {
 	if !permitsHybridUser(sshEffective{"allowusers": {"*"}}, "operator") ||
 		permitsHybridUser(sshEffective{"allowusers": {"administrator"}}, "operator") {
 		t.Fatal("login check ignored the supplied account")
+	}
+}
+
+func TestHybridReceiptRequiresVerifiedGroupMembership(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		for index := range exchange.Hops {
+			h := &exchange.Hops[index]
+			original := string(h.ServerConfig)
+			h.ServerConfig = []byte(original + "denygroups blocked\nallowgroups other\nallowgroups support operators\n")
+			refuseHybridReceipt(t, pins, exchange, now)
+			group := HybridGroupObservation{
+				User: "administrator", SessionSHA256: h.Authentication.SessionSHA256,
+				Names: []string{"primary", "operators"}, Complete: true,
+			}
+			if string(hybridFixtureWire(t, group)) != "{}" {
+				t.Fatal("group evidence leaked into exported data")
+			}
+			for _, fault := range []string{"incomplete", "empty", "large", "duplicate", "wildcard", "unlisted", "denied", "account", "session"} {
+				bad := group
+				switch fault {
+				case "incomplete":
+					bad.Complete = false
+				case "empty":
+					bad.Names = nil
+				case "large":
+					bad.Names = make([]string, 257)
+				case "duplicate":
+					bad.Names = []string{"operators", "operators"}
+				case "wildcard":
+					bad.Names = []string{"operators", "*"}
+				case "unlisted":
+					bad.Names = []string{"Operators"}
+				case "denied":
+					bad.Names = []string{"operators", "blocked"}
+				case "account":
+					bad.User = "other"
+				case "session":
+					bad.SessionSHA256 = exchange.Hops[(index+1)%len(exchange.Hops)].Authentication.SessionSHA256
+				}
+				h.Groups = &bad
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			h.Groups = &group
+			valid := h.ServerConfig
+			for _, rule := range []string{"denygroups *", "allowgroups ops*", "denygroups support  blocked", "denygroups primary"} {
+				h.ServerConfig = []byte(string(valid) + rule + "\n")
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			h.ServerConfig = valid
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback || got[2].KEX != KEXHybrid {
+			t.Fatal("compatible group lists lost the jump fallback", err)
+		}
+	}
+}
+
+func TestHybridReceiptRequiresControllerKeySource(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		for index := range exchange.Hops {
+			h := &exchange.Hops[index]
+			original := string(h.ServerConfig)
+			for _, row := range []string{
+				"authorizedkeysfile none", "authorizedkeysfile none\nauthorizedkeyscommand none",
+				"authorizedkeysfile none\nauthorizedkeyscommand relative",
+				"authorizedkeysfile none .ssh/authorized_keys", "authorizedkeysfile .ssh/keys\nauthorizedkeysfile none",
+				"authorizedkeyscommand none\nauthorizedkeyscommand /fixture",
+			} {
+				h.ServerConfig = []byte(original + row + "\n")
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			h.ServerConfig = []byte(original + "authorizedkeysfile .ssh/authorized_keys\nauthorizedkeyscommand none\n")
+			if h.Jump {
+				h.ServerConfig = []byte(original + "authorizedkeysfile none\nauthorizedkeyscommand /fixture %u\nauthorizedkeyscommanduser lookup\n")
+			}
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
+			t.Fatal("compatible key source lost the jump fallback", err)
+		}
 	}
 }

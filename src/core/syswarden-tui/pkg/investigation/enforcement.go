@@ -144,6 +144,7 @@ type capturePin struct {
 // EnforcementView adds one read-only structural observation to a View. The
 // zero value is ready for use by a single event loop. Discard on scope change.
 type EnforcementView struct {
+	inspect bool
 	view    View
 	receipt enforcementReceipt
 	lastMS  int64
@@ -152,6 +153,7 @@ type EnforcementView struct {
 
 // Invalidate clears both disclosures but keeps ordering across reconnects.
 func (v *EnforcementView) Invalidate() {
+	v.inspect = false
 	v.view.Invalidate()
 	v.receipt = enforcementReceipt{}
 }
@@ -171,6 +173,7 @@ func (v *EnforcementView) Replace(data []byte, expected [sha256.Size]byte, scope
 	if !v.advance(now) {
 		return ErrFrame
 	}
+	v.inspect = false
 	err := v.view.Replace(data, expected, scope, now)
 	if !v.Paused() {
 		v.receipt = enforcementReceipt{}
@@ -244,6 +247,9 @@ func (v *EnforcementView) ReplaceEnforcement(data []byte, expected EnforcementSe
 			r = enforcementReceipt{Schema: r.Schema}
 		}
 		v.receipt = r
+		if r.Schema != enforcementDeclaredSchema {
+			v.inspect = false
+		}
 	}
 	return nil
 }
@@ -251,6 +257,21 @@ func (v *EnforcementView) ReplaceEnforcement(data []byte, expected EnforcementSe
 func (v *EnforcementView) Paused() bool { return v.view.Paused() }
 
 func (v *EnforcementView) Key(key string) {
+	if key == "n" && v.receipt.Schema == enforcementDeclaredSchema && !v.Paused() {
+		v.inspect = !v.inspect
+		return
+	}
+	if v.inspect {
+		switch key {
+		case "esc":
+			v.inspect = false
+			return
+		case "p":
+			v.inspect = false
+		default:
+			return
+		}
+	}
 	index, paused := v.view.index, v.Paused()
 	v.view.Key(key)
 	switch {
@@ -266,6 +287,7 @@ func (v *EnforcementView) Key(key string) {
 // Use the blank header line so the investigation still fits in 80x24.
 func (v *EnforcementView) Render(width, height int, now time.Time) string {
 	v.advance(now)
+	v.view.firewallKey = !v.Paused() && v.receipt.Schema == enforcementDeclaredSchema
 	screen := v.view.Render(width, height, now)
 	if width < 80 || height < 24 || len(v.view.snapshot.Rows) == 0 {
 		return screen
@@ -293,5 +315,60 @@ func (v *EnforcementView) Render(width, height int, now time.Time) string {
 	} else if current {
 		line += fmt.Sprintf(" | input %s, ingress %s | %ds", r.Input, r.Ingress, (v.lastMS-r.ageFrom)/1000)
 	}
+	if v.inspect && r.Schema == enforcementDeclaredSchema {
+		return v.structureDetail(status)
+	}
 	return strings.Replace(screen, "\n\n", "\n"+line+"\n", 1)
+}
+
+// Use only the selected v3 receipt. Never fill gaps from an older
+// observation or from the peer's historical action outcome.
+func (v *EnforcementView) structureDetail(status string) string {
+	node := v.view.snapshot.Rows[v.view.index]
+	lines := []string{
+		"SYSwarden | Firewall structure | READ ONLY",
+		fmt.Sprintf("Node %d of %d", v.view.index+1, len(v.view.snapshot.Rows)),
+		"Node: " + node.Node[:min(len(node.Node), 74)],
+	}
+	if len(node.Node) > 74 {
+		lines = append(lines, "  "+node.Node[74:])
+	}
+	lines = append(lines, "Current enforcement: unverified", "")
+	if status == "unknown" || status == "stale" {
+		lines = append(lines, "Observation: "+status, "Request a fresh observation before comparing layers.")
+	} else {
+		r := v.receipt
+		lines = append(lines, fmt.Sprintf("Input and ingress: %s | Observation age: %ds", status, (v.lastMS-r.ageFrom)/1000),
+			"", "Layer             Result        Scope of check")
+		for _, layer := range [][3]string{
+			{"Input", r.Input, "Local dynamic block rules"},
+			{"Ingress", r.Ingress, "Device ingress rules"},
+			{"Forwarding", r.Forward, "Forwarded traffic rules"},
+			{"Declared rules", r.Declared, "Operator policy chain"},
+		} {
+			lines = append(lines, fmt.Sprintf("%-17s %-13s %s", layer[0], layer[1], layer[2]))
+		}
+		lines = append(lines, "", "Next checks")
+		if r.Input == "missing" {
+			lines = append(lines, "Input, forwarding and declared rules share the missing table.")
+		}
+		if r.Ingress == "missing" {
+			lines = append(lines, "Check the ingress table and intended network devices.")
+		}
+		if r.Input != "missing" && r.Forward == "missing" {
+			lines = append(lines, "Check the forwarding chain separately from local traffic.")
+		}
+		if r.Input == "mismatch" || r.Ingress == "mismatch" || r.Forward == "mismatch" || r.Declared == "mismatch" {
+			lines = append(lines, "Compare mismatched layers with the approved policy and hook order.")
+		}
+		if r.Forward == "unknown" || r.Declared == "unknown" {
+			lines = append(lines, "Request a fresh observation for each unknown result.")
+		}
+		if status == "matched" && r.Forward == "matched" && r.Declared == "matched" {
+			lines = append(lines, "All four structural checks matched at capture.")
+		}
+		lines = append(lines, "Verify ownership and shared dependencies before considering a repair.")
+	}
+	lines = append(lines, "", "Structure cannot confirm a specific ban or packet delivery.", "n / Esc Back   p Pause")
+	return strings.Join(lines, "\n")
 }

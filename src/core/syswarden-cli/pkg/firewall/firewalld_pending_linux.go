@@ -51,3 +51,27 @@ func reattestAbsentPendingFirewalldPorts(plan *linuxWrapperReconciliationPlan) e
 	}
 	return nil
 }
+
+// A reload during final frontend and zone inspection can invalidate a
+// previously verified permission. Before promoting a pending record or
+// dropping ownership, confirm the exact rule in both scopes once more.
+// A changed observation never authorizes corrective writes.
+func (plan *linuxWrapperReconciliationPlan) verifyFirewalldReceiptChanges(final map[string]linuxWrapperRule) error {
+	for key, rule := range plan.expectedState {
+		next, keep := final[key]
+		if rule.backend != "firewalld" || keep && next == rule {
+			continue
+		}
+		path := plan.paths[rule.backend]
+		if path == "" {
+			return errors.New("firewalld unavailable before ownership update")
+		}
+		for _, permanent := range linuxWrapperRuleScopes(rule) {
+			present, err := linuxWrapperRulePresent(rule, path, true, permanent)
+			if err != nil || present != keep {
+				return errors.Join(err, errors.New("firewalld permission changed before ownership update, preserve the current receipt"))
+			}
+		}
+	}
+	return plan.verifyReceipt()
+}

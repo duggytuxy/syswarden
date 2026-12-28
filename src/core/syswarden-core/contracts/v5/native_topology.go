@@ -69,12 +69,18 @@ type NativeTopologyView struct {
 	Status, Input, Ingress string
 }
 
+// The same trusted acquisition interval applies to every receipt version.
+func nativeCaptureInRange(now time.Time, earliestUnixMS, capturedUnixMS int64) bool {
+	return now.UTC().Year() >= 1970 && now.UTC().Year() <= 9999 && earliestUnixMS > 0 &&
+		earliestUnixMS <= now.UnixMilli() && capturedUnixMS <= now.UnixMilli()
+}
+
 // Evaluate requires the trusted acquisition window for this exact receipt.
 // Use a verified request start or a conservative independent lower bound on
 // capture time. Receipt arrival alone cannot make old observations fresh.
 func (r NativeTopology) Evaluate(now time.Time, earliestUnixMS int64) NativeTopologyView {
 	v := NativeTopologyView{Status: "unknown"}
-	if earliestUnixMS < 1 || earliestUnixMS > now.UnixMilli() || !r.valid() || now.UTC().Year() < 1970 || now.UTC().Year() > 9999 || now.UnixMilli() < r.CapturedUnixMS {
+	if !r.valid() || !nativeCaptureInRange(now, earliestUnixMS, r.CapturedUnixMS) {
 		return v
 	}
 	if now.UnixMilli()-min(earliestUnixMS, r.CapturedUnixMS) >= NativeTopologyLifetime.Milliseconds() {

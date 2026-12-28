@@ -196,6 +196,56 @@ Completion timestamps alone cannot establish that fact. These paired
 sizes leave `runtime_performance_verified` false. Measure package size,
 allocations, memory, CPU and throughput in separate campaigns.
 
+### Compare repeated runtime measurements
+
+Approve both budgets together before building. For a fixed workload on
+one Linux AMD64 profile, add the following option to the size comparison.
+
+```sh
+--runtime-comparison "${RUNTIME_DIRECTORY:?}" "${RUNTIME_BUDGET_SHA256:?}" "${MEASUREMENTS_SHA256:?}"
+```
+
+Obtain both digests independently. Use another absolute private directory
+with the permissions above and only these four files. Retain the original
+measurements, failed runs and collection logs privately.
+
+| File | Required contents |
+| --- | --- |
+| `workload.bin`, `environment.bin` | Separate reviewed descriptions of the exact workload and test environment, each at most 1 MiB |
+| `runtime-budget.json` | UTF-8 budget object, at most 4096 bytes |
+| `measurements.json` | UTF-8 results object, at most 32768 bytes |
+
+Use schema `syswarden.compiler-runtime-budget.v1`, the approved
+`size_budget_sha256` and the same `approved_unix_ms` as the size budget.
+Include `workload_sha256`, `environment_sha256` and a fixed positive
+integer `operations` count. The last field, `max_regression_bps`, contains
+`trial` and `restored` objects. Give each an integer limit from 0 to
+9999 basis points for `allocations`, `peak_rss_bytes`, `cpu_ns` and
+`throughput`. One hundred basis points equals one percent.
+
+In the results use schema `syswarden.compiler-runtime-samples.v1`,
+`runtime_budget_sha256`, `plan_sha256`, `rebuild_plan_sha256` and
+`samples`. Supply nine consecutive sample objects in these three rounds.
+
+1. Baseline, trial, restored.
+2. Trial, restored, baseline.
+3. Restored, baseline, trial.
+
+For each sample set `role` in lowercase. Repeat the two description
+digests and operation count. Record `started_unix_ms`, total
+`allocations`, `peak_rss_bytes`, `cpu_ns` and `elapsed_ns` as integers.
+Only allocations may be zero. Both builds must finish before the first
+sample. The intervals must be complete, ordered and nonoverlapping.
+
+Each round compares both other roles with its own baseline. A cost
+increase or throughput drop above its limit stops the comparison.
+Throughput uses the same operation count divided by elapsed time.
+The reader compares ratios without rounding. Require three rounds and
+nine samples in `runtime_rounds_compared` and `runtime_samples_compared`.
+These checks cannot establish the reported measurements or the identity of
+the running programs. Independently validate collection, package costs,
+protocol behavior and native rollback before any toolchain decision.
+
 ## Compare source with the three executables
 
 Add `--builds` and `--builds-sha256` together to include the

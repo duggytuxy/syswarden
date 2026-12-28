@@ -359,6 +359,9 @@ def main(argv=None):
                         help="compare both compiler archives while reviewing a paired trial and return")
     parser.add_argument("--size-budget", nargs=2, action="append", default=[], metavar=("DIRECTORY", "SHA256"),
                         help="also check trial and restored binary sizes against predeclared growth limits")
+    parser.add_argument("--runtime-comparison", nargs=3, action="append", default=[],
+                        metavar=("DIRECTORY", "BUDGET_SHA256", "RESULTS_SHA256"),
+                        help="also compare three rounds of runtime costs against a jointly approved budget")
     inputs = {k: v for k, v in vars(parser.parse_args(argv)).items() if v}
     try:
         if any(len(values) != 1 for values in inputs.values()):
@@ -372,6 +375,9 @@ def main(argv=None):
         static_apk = args.pop("static_apk", False)
         archives = args.pop("compiler_archives", None)
         budget = args.pop("size_budget", None)
+        runtime = args.pop("runtime_comparison", None)
+        if runtime is not None and budget is None:
+            raise ValueError("runtime measurements require the pinned size budget")
         if budget is not None and archives is None:
             raise ValueError("a size budget requires both pinned compiler archives")
         if ((builds is None) != (digest is None) or builds == ""
@@ -395,14 +401,17 @@ def main(argv=None):
             else:
                 import v5_build_review
             with ExitStack() as stack:
-                approved = None
+                approved = deadline = None
                 if archives is not None:
                     downloads = _compiler_archives(stack, archives, result)
                     if budget is not None:
                         approved, limits = _size_budget(stack, budget, downloads, result, static_apk)
+                        if runtime is not None:
+                            deadline = v5_build_review.runtime_comparison(
+                                stack, runtime, budget[1], approved, (digest, second_digest))
                 result = v5_build_review.compare(
                     args["repository"], result, Path(builds), digest,
-                    static_apk=static_apk, build_after_ms=approved,
+                    static_apk=static_apk, build_after_ms=approved, build_before_ms=deadline,
                     rebuilds=Path(rebuilds) if rebuilds is not None else None, rebuilds_sha256=second_digest,
                 )
                 if archives is not None:
@@ -410,6 +419,8 @@ def main(argv=None):
                 if budget is not None:
                     result.update(size_growth_bytes=_size_growth(result, limits), size_budget_sha256=budget[1],
                                   runtime_performance_verified=False)
+                if runtime is not None:
+                    result.update(runtime_samples_compared=9, runtime_rounds_compared=3)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Source review refused. Preserve the previous inventory.", file=sys.stderr)
         return 1

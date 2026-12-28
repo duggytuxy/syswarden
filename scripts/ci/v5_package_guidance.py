@@ -167,7 +167,40 @@ _MAX_LINES = 1_000_000
 _MAX_DISPOSITION_BYTES = 16 << 20
 
 
-def external_inventory(repository: Path, commit: str, surface: str) -> dict:
+def _shell_blocks(raw, surface, entry, blocks):
+    """Keep exact bytes between simple Markdown fences, including the final line feed."""
+    fence = None
+    body = 0
+    opening = 0
+    offset = 0
+    for number, line in enumerate(raw.split(b"\n"), 1):
+        next_line = offset + len(line) + 1
+        line = line.removesuffix(b"\r")
+        if fence is None:
+            match = re.fullmatch(rb" {0,3}(`{3,}|~{3,})(.*)", line)
+            if match:
+                fence, info = match.groups()
+                language = info.strip().split(None, 1)
+                if language and language[0].lower() in (b"sh", b"bash", b"shell", b"zsh"):
+                    opening, body = number, next_line
+        else:
+            closing = line.lstrip(b" ")
+            if len(line) - len(closing) <= 3 and closing.startswith(fence) and not closing.rstrip(
+                    b" \t").strip(fence[:1]):
+                if opening:
+                    data = raw[body:offset]
+                    if not data.strip() or len(data) > MAX_BYTES or len(blocks) >= 4096:
+                        raise ValueError("empty or excessive command example")
+                    prompt = bool(re.search(rb"(?m)^[ \t]*[$#][ \t]+", data))
+                    blocks.append(dict(surface=surface, entry=entry, line=opening,
+                                       sha256=hashlib.sha256(data).hexdigest(), possible_prompt=prompt))
+                opening, fence = 0, None
+        offset = next_line
+    if fence is not None:
+        raise ValueError("unfinished Markdown fence")
+
+
+def external_inventory(repository: Path, commit: str, surface: str, *, commands=None) -> dict:
     """Locate lines for private review without printing supplied paths or text."""
     if surface not in ("wiki", "site") or not repository.is_absolute():
         raise ValueError("expected an absolute documentation repository")
@@ -188,6 +221,8 @@ def external_inventory(repository: Path, commit: str, surface: str) -> dict:
             if lines > _MAX_LINES or b"\0" in raw:
                 raise ValueError("documentation content unavailable")
             pages += int(kind == "page")
+            if commands is not None and suffix in (".md", ".mdx", ".markdown"):
+                _shell_blocks(raw, surface, index, commands)
             matches = {}
             links = []
             for number, line in enumerate(raw.decode("utf-8").split("\n"), 1):
@@ -233,7 +268,27 @@ def _positions(inventories):
                     yield (surface, entry, line, target["column"]), target.get("version_sha256")
 
 
-def _dispositions(selection, inventories, inventory_pin):
+def _compare_copies(records, pin, commands, inventory_pin, decisions_pin):
+    """Match private copy-control exports to every identified block. Never execute the contents."""
+    wire = records.read("copies.json", _MAX_DISPOSITION_BYTES, pin)
+    document = json.loads(wire.decode("utf-8"), object_pairs_hook=v5_acceptance.unique_object)
+    if type(document) is not dict:
+        raise ValueError("invalid rendered command inventory")
+    copies = document.pop("copies", None)
+    if (document != dict(schema="syswarden.guidance-copies.v1", inventory_sha256=inventory_pin,
+                         dispositions_sha256=decisions_pin) or type(copies) is not list or not commands):
+        raise ValueError("incorrect rendered command scope")
+    for expected, row in zip(commands, copies, strict=True):
+        if (type(row) is not dict or set(row) != {"surface", "entry", "line", "text"}
+                or type(row["entry"]) is not int or type(row["line"]) is not int
+                or type(row["text"]) is not str or expected["possible_prompt"]):
+            raise ValueError("invalid copy or possible shell prompt")
+        if (any(row[key] != expected[key] for key in ("surface", "entry", "line"))
+                or hashlib.sha256(row["text"].encode("utf-8")).hexdigest() != expected["sha256"]):
+            raise ValueError("rendered command differs from its source")
+
+
+def _dispositions(selection, inventories, inventory_pin, commands, copies_pin):
     """Compare complete reviewer coverage without disclosing any private text."""
     if __package__:
         from . import v5_migration_records as private
@@ -267,6 +322,9 @@ def _dispositions(selection, inventories, inventory_pin):
             if action == "historical" and tag_pin and hashlib.sha256(version.encode()).hexdigest() != tag_pin:
                 raise ValueError("historical version differs from the literal release target")
             counts[action] += 1
+        if copies_pin is not None:
+            _compare_copies(records, copies_pin, commands, inventory_pin, pin)
+            records.claim_files(set())
         records.recheck()
     return counts
 
@@ -282,14 +340,23 @@ def main(argv=None):
         parser.add_argument("--" + surface, action="append", nargs=2, metavar=("REPOSITORY", "COMMIT"))
     parser.add_argument("--dispositions", action="append", nargs=2, metavar=("DIRECTORY", "SHA256"),
                         help="compare a pinned decision for every file, marked line and literal target")
+    parser.add_argument("--command-inventory", action="count", default=0,
+                        help="include positions and digests for Markdown shell examples")
+    parser.add_argument("--rendered-commands", action="append", metavar="SHA256",
+                        help="compare private copies from rendered pages with the pinned shell examples")
     options = vars(parser.parse_args(argv))
     dispositions = options.pop("dispositions")
+    inventory = options.pop("command_inventory")
+    copies = options.pop("rendered_commands")
+    commands = [] if inventory or copies else None
     inventories = []
     try:
+        if inventory > 1 or copies is not None and (len(copies) != 1 or dispositions is None):
+            raise ValueError("ambiguous or incomplete command selections")
         for surface, selections in options.items():
             if selections is not None:
                 (repository, commit), = selections
-                inventories.append(external_inventory(Path(repository), commit, surface))
+                inventories.append(external_inventory(Path(repository), commit, surface, commands=commands))
         if not inventories:
             raise ValueError("missing inventory")
         pin = sources._digest(inventories)
@@ -298,7 +365,12 @@ def main(argv=None):
                       release_acceptance=False)
         if dispositions is not None:
             selection, = dispositions
-            report.update(dispositions=_dispositions(selection, inventories, pin), commands_verified=False)
+            counts = _dispositions(selection, inventories, pin, commands, copies[0] if copies else None)
+            report.update(dispositions=counts, commands_verified=False)
+        if commands is not None:
+            report.update(command_blocks=commands, commands_verified=False)
+            if copies:
+                report["rendered_copies_compared"] = len(commands)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Documentation inventory failed. No report issued.", file=sys.stderr)
         return 1

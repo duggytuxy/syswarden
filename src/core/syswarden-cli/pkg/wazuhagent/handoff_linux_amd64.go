@@ -317,7 +317,7 @@ func RunGuard() error {
 		return errGuard
 	}
 	defer func() { _ = lock.Close() }()
-	probe := hostProbe{lstat: unix.Lstat, run: (*exec.Cmd).Run}
+	probe := hostProbe{lstat: unix.Lstat, emptyUpdates: emptyUpdateDirectory, run: (*exec.Cmd).Run}
 	inventory, ok := probe.dispatchInventory(request.Family)
 	if !ok {
 		return errGuard

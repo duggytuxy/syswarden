@@ -132,6 +132,20 @@ path separately. Pausing hides the current results. A conflicting retry
 at the same capture time cannot restore them. At expiry all four results
 become stale together. See the [receipt contract](NATIVE_ENFORCEMENT.md).
 
+### Inspect the selected node
+
+When **n Firewall** appears, press `n` from the list or node details.
+The read-only panel keeps input, ingress, forwarding and declared rules
+on separate lines. For the example above, compare the forwarding chain
+with approved policy even though the local checks match. If the input
+table is missing, verify that shared table before treating the three
+affected checks as independent losses. Check ownership before any repair.
+
+Press `n` or Escape to return to the same selection. A pause closes the
+panel. At expiry the panel removes the layer values and requests a fresh
+observation. Changing node or accepting a new investigation requires a
+new authorized receipt. The panel is part of the development model.
+
 ## Reading block history
 
 The registry in `syswarden tui` labels the state as reported. The

@@ -85,6 +85,7 @@ func TestMaxMindCountryRecoveryAddressImpact(t *testing.T) {
 			plan := recoveryPlan(mode, previous, next, at)
 			old := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, plan.ValidUntil}
 			target := MaxMindRetentionLimit{next.Policy.GenerationSHA256, plan.ValidUntil}
+			plan.PreviousDeleteBy, plan.TargetDeleteBy = old.DeleteBy, target.DeleteBy
 			got, err := CompareRetainedMaxMindRecovery(previous, next, plan, old, target, at)
 			const size = "79228162514264337593543950336"
 			if err != nil || got.AllowIPv4 != allow || got.BlockIPv4 != block ||
@@ -117,6 +118,7 @@ func TestMaxMindCountryRecoveryRetentionLimits(t *testing.T) {
 				}
 				a := MaxMindRetentionLimit{GenerationSHA256: previous.Policy.GenerationSHA256, DeleteBy: plan.ValidUntil}
 				b := MaxMindRetentionLimit{GenerationSHA256: target.Policy.GenerationSHA256, DeleteBy: plan.ValidUntil + 1}
+				plan.PreviousDeleteBy, plan.TargetDeleteBy = a.DeleteBy, b.DeleteBy
 				if got, err := CompareRetainedMaxMindRecovery(previous, target, plan, a, b, at); err != nil || got != want {
 					t.Fatal("valid retention evidence changed the comparison", err)
 				}
@@ -142,6 +144,7 @@ func TestMaxMindCountryRecoveryRetentionLimits(t *testing.T) {
 				}
 				// Only a separately shortened plan can respect these limits.
 				a.DeleteBy, b.DeleteBy = at+1, at+2
+				plan.PreviousDeleteBy, plan.TargetDeleteBy = a.DeleteBy, b.DeleteBy
 				plan.ValidUntil, want.ValidUntil, want.TargetRemainingSeconds = at+1, at+1, 2
 				if got, err := CompareRetainedMaxMindRecovery(previous, target, plan, a, b, at); err != nil || got != want {
 					t.Fatal("comparison deadline and target lifetime were conflated", err)

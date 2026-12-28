@@ -119,3 +119,74 @@ func TestDeclaredViewKeepsForwardingSeparateOnTableLoss(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclaredFirewallDetailKeepsSelectionAndDropsExpiredLayers(t *testing.T) {
+	now := time.UnixMilli(1800000000000)
+	raw := declaredExample(t)
+	for _, size := range [][2]int{{80, 24}, {120, 40}, {180, 50}} {
+		v, grant := declaredSelection(t, now, raw)
+		if err := v.ReplaceEnforcement(raw, grant, now); err != nil {
+			t.Fatal(err)
+		}
+		render := func(at time.Time) string {
+			t.Helper()
+			text := v.Render(size[0], size[1], at)
+			lines := strings.Split(text, "\n")
+			if len(lines) > size[1] {
+				t.Fatal("too many lines")
+			}
+			for _, line := range lines {
+				if len(line) > size[0] {
+					t.Fatal("clipped", line)
+				}
+			}
+			return text
+		}
+		v.Key("enter")
+		prior := render(now)
+		if !strings.Contains(prior, "n Firewall") {
+			t.Fatal("missing shortcut")
+		}
+		v.Key("n")
+		v.Key("j")
+		got := render(now)
+		for _, label := range []string{"Firewall structure", "Input and ingress: matched", "Forwarding        mismatch", "Declared rules    matched",
+			"Compare mismatched layers", "Current enforcement: unverified", "Esc Back", "READ ONLY"} {
+			if !strings.Contains(got, label) {
+				t.Fatal(label, got)
+			}
+		}
+		v.Key("esc")
+		if render(now) != prior {
+			t.Fatal("lost prior detail")
+		}
+		v.Key("n")
+		late := render(now.Add(30 * time.Second))
+		if !strings.Contains(late, "Observation: stale") || strings.Contains(late, "matched") || strings.Contains(late, "mismatch") {
+			t.Fatal("late observation", late)
+		}
+		v.Key("p")
+		paused := render(now.Add(30 * time.Second))
+		if !v.Paused() || strings.Contains(paused, "n Firewall") || strings.Contains(paused, "Next checks") {
+			t.Fatal(paused)
+		}
+		v.Invalidate()
+		if got := render(now.Add(31 * time.Second)); strings.Contains(got, "Node:") || strings.Contains(got, "Firewall") {
+			t.Fatal("private detail survived denial")
+		}
+	}
+	missing := strings.NewReplacer("matched", "missing", "mismatch", "missing").Replace(string(raw))
+	v, g := declaredSelection(t, now, []byte(missing))
+	if err := v.ReplaceEnforcement([]byte(missing), g, now); err != nil {
+		t.Fatal(err)
+	}
+	v.Key("n")
+	got := v.Render(80, 24, now)
+	if !strings.Contains(got, "share the missing table") || !strings.Contains(got, "Check the ingress table") {
+		t.Fatal(got)
+	}
+	g.IncludeDeclared = false
+	if err := v.ReplaceEnforcement([]byte(missing), g, now); err != ErrFrame || strings.Contains(v.Render(80, 24, now), "missing table") {
+		t.Fatal("lost grant retained a detail")
+	}
+}

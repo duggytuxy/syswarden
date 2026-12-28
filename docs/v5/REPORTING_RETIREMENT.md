@@ -21,7 +21,10 @@ separately during native testing.
 - Modular cleanup accepts the original integration table with the typed
   selection and credential fields. It validates all files before publication,
   removes only the recognized entries and compares the decoded remaining
-  policy. Unrelated keys with the same leaf name belong to their owners.
+  policy. This includes dotted fields inside an inline integrations table,
+  even when an unrelated entry separates the two fields. Review the
+  remaining integration settings after a restart. Unrelated keys with the
+  same leaf name belong to their owners.
 - The core discards the retired table before exposing runtime settings.
   Historical templates with an empty key and disabled selection remain
   recognizable for comparison. Neither a template, environment variable,

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-ZOKdr9jcgVJPJ/9Bno14cmw11CnPMsK+/VeMH/OCbzI='">
 <meta name="referrer" content="no-referrer">
-<title>{{if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
+<title>{{if .Structure}}Firewall structure{{else if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -263,7 +263,11 @@ tr:hover { background: var(--tint) }
 </strong>
 <nav id="navigation" aria-label="Fleet console">
 <p class="menu">Fleet</p>
-{{if .Inventory}}
+{{if .Structure}}
+<a id="home-link" href="#overview" aria-label="Firewall structure" title="Firewall structure">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z"/><path d="M8 9h8M8 13h8M11 9v4"/></svg>
+<span class="label">Firewall</span></a>
+{{else if .Inventory}}
 <a id="home-link" href="#overview" aria-label="Inventory" title="Inventory">
 <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M6 6.5h2M6 17.5h2"/></svg>
 <span class="label">Inventory</span></a>
@@ -301,7 +305,50 @@ tr:hover { background: var(--tint) }
 </header>
 <main>
 <section id="overview" tabindex="-1" aria-labelledby="overview-title">
-{{if .Inventory}}
+{{if .Structure}}
+<div class="context"><h1 id="overview-title">Firewall structure</h1><p class="scope">{{.Group}}</p></div>
+<small>Assessed at <time>{{.ReadAt}}</time>. Request a new read by <time>{{.Structure.RecheckAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time>.</small>
+{{with .Structure}}
+{{if .Total}}
+<dl class="metrics" aria-label="One finding per selected node">
+<div><dt>Selected nodes</dt><dd>{{.Total}}</dd></div>
+<div><dt>Missing</dt><dd>{{.Nodes.Missing}}</dd></div>
+<div><dt>Mismatch</dt><dd>{{.Nodes.Mismatch}}</dd></div>
+<div><dt>Unknown</dt><dd>{{.Nodes.Unknown}}</dd></div>
+<div><dt>Stale</dt><dd>{{.Nodes.Stale}}</dd></div>
+<div><dt>All matched</dt><dd>{{.Nodes.Matched}}</dd></div>
+</dl>
+<p class="hint">Each node counts once. A missing component takes priority over a mismatch, then an unknown result. Stale receipts supply no current findings.</p>
+<section class="records layers" aria-labelledby="structure-title">
+<h2 id="structure-title">Checks by layer</h2>
+<p class="hint">Each row covers all {{.Total}} selected nodes. One missing table can affect several checks.</p>
+<table aria-labelledby="structure-title">
+<thead><tr><th scope="col">Layer</th><th scope="col">Missing</th><th scope="col">Mismatch</th><th scope="col">Unknown</th><th scope="col">Stale</th><th scope="col">Matched</th></tr></thead>
+<tbody>{{range .Layers}}
+<tr><th scope="row">{{.Label}}</th>
+<td><small aria-hidden="true">Missing</small>{{.Missing}}</td>
+<td><small aria-hidden="true">Mismatch</small>{{.Mismatch}}</td>
+<td><small aria-hidden="true">Unknown</small>{{.Unknown}}</td>
+<td><small aria-hidden="true">Stale</small>{{.Stale}}</td>
+<td><small aria-hidden="true">Matched</small>{{.Matched}}</td></tr>
+{{end}}</tbody>
+</table>
+</section>
+<section class="sheet" aria-labelledby="review-title">
+<h2 id="review-title">What to check next</h2>
+{{if or .Nodes.Missing .Nodes.Mismatch}}
+<div><strong>Structural differences</strong><p>Compare the affected layers with the approved policy. Verify ownership and shared dependencies before considering a repair.</p></div>
+{{end}}
+{{if or .Input.Unknown .Ingress.Unknown .Forward.Unknown .Declared.Unknown .Nodes.Stale}}
+<div><strong>Evidence gaps</strong><p>Request a fresh observation for unknown or stale results. Confirm the capture clock and the collector's read permissions.</p></div>
+{{end}}
+<div><strong>Limits</strong><p>A structural match cannot confirm a specific ban, packet delivery or protection after restart.</p></div>
+</section>
+{{else}}
+<p class="hint">No nodes in the authorized selection. No structural assessment is available.</p>
+{{end}}
+{{end}}
+{{else if .Inventory}}
 <div class="context"><h1 id="overview-title">Asset inventory</h1><p class="scope">{{.Group}}</p></div>
 <small>Historical fleet snapshot at <time>{{.MeasuredAt}}</time></small>
 {{with .Inventory}}

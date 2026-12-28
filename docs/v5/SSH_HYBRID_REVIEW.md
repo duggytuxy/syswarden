@@ -110,8 +110,26 @@ An allow list must include the account. The reviewer accepts literal
 case-sensitive names and the whole-name wildcard `*` across repeated rows.
 Partial patterns, host restrictions and ambiguous lists withhold the
 comparison. Keep existing restrictions and verify these routes separately.
-Group membership, account status and per-key authorization still need
-independent evidence.
+For a hop with `AllowGroups` or `DenyGroups`, supply a complete,
+independently authenticated observation of the enrolled account's primary
+and supplementary group names for the same signed session. The reviewer
+accepts up to 256 distinct literal names. A denial of any membership
+takes precedence. An allow list must match at least one group. The same
+pattern restrictions apply as for users. A missing, incomplete or reused
+observation withholds the entire route comparison.
+
+The receipt does not attest group membership. The reviewer neither
+queries an account directory nor changes account or key policy. Verify
+the origin and completeness of the group list, account status and per-key
+authorization independently.
+
+For an enrolled controller presenting a plain public key, an explicit
+`AuthorizedKeysFile none` requires a visible `AuthorizedKeysCommand`
+with an absolute path. Repeated settings or a mixed file list containing
+`none` withhold the comparison. Older dumps without the file setting
+leave this check incomplete. The reviewer never opens a named key file
+or executes the configured command. Check the actual key, command,
+account and restrictions on the server independently.
 
 A signed ProxyJump route must also agree with explicit forwarding
 settings on its bastion. Check `DisableForwarding` and `AllowTcpForwarding`

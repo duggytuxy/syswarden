@@ -589,3 +589,55 @@ func TestFirewalldRemovalRechecksExactPermission(t *testing.T) {
 		})
 	}
 }
+
+func TestFirewalldReceiptRequiresFinalPermission(t *testing.T) {
+	const header = linuxWrapperStateVersion + "\n"
+	const admin = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	const both = admin + "work|port=64123/tcp\n"
+	const zones = `if [ "$1" = "--get-zones" ]; then`
+	const hook = `
+    if [ -f "$state.changed" ]; then
+        target="$runtime"
+        [ "$SYSWARDEN_TEST_SCOPE" = "permanent" ] && target="$state"
+        printf '%s' "$SYSWARDEN_TEST_RESTORED" > "$target"
+    fi`
+	for _, operation := range []string{"add", "remove"} {
+		for _, scope := range []string{"permanent", "runtime"} {
+			t.Run(operation+"/"+scope, func(t *testing.T) {
+				script := strings.Replace(statefulFirewalldWrapperTestScript, zones, zones+hook, 1)
+				write := `selector="$zone|${argument#--` + operation + `-}"`
+				script = strings.Replace(script, write, write+`
+        if [ "$permanent" = "0" ]; then : > "$state.changed"; fi`, 1)
+				f := newPendingFirewalldFixture(t, script)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "work\n  interfaces: sw0")
+				t.Setenv("SYSWARDEN_TEST_SCOPE", scope)
+				initial, changed, receipt := admin, both, header+pendingTestReceipt
+				ports := []string{pendingTestPort}
+				if operation == "remove" {
+					initial, changed, receipt = both, admin, header+"firewalld\tport\t64123\twork\towned\n"
+					ports = nil
+				}
+				f.write(t, f.receipt, receipt)
+				f.write(t, f.rules, initial)
+				f.write(t, f.rules+".runtime", initial)
+				t.Setenv("SYSWARDEN_TEST_RESTORED", initial)
+				err := applyLinuxFirewallWrappers(nil, ports)
+				if err == nil || !strings.Contains(err.Error(), "permission changed before ownership update") {
+					t.Fatal("late scope change did not stop the ownership update", err)
+				}
+				for name, path := range map[string]string{"permanent": f.rules, "runtime": f.rules + ".runtime"} {
+					want := changed
+					if name == scope {
+						want = initial
+					}
+					if string(readRootedTestFile(t, path)) != want {
+						t.Fatal("reconciler rewrote an intervening change or an unrelated permission")
+					}
+				}
+				if string(readRootedTestFile(t, f.receipt)) != receipt {
+					t.Fatal("ownership changed after an inconsistent final observation")
+				}
+			})
+		}
+	}
+}

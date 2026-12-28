@@ -427,7 +427,7 @@ func TestFirstInstallPreservesChangedPackageInventory(t *testing.T) {
 	for family, database := range map[string]string{"deb": debDatabase, "rpm": rpmDatabase} {
 		cases := []string{"before authorization", "replacement", "edit", "missing", "untrusted", "read only"}
 		if family == "deb" {
-			cases = append(cases, "updates changed", "updates linked")
+			cases = append(cases, "updates changed", "updates linked", "late update entry")
 		} else {
 			cases = append(cases, "late WAL", "late rollback journal", "late shared memory")
 		}
@@ -437,6 +437,9 @@ func TestFirstInstallPreservesChangedPackageInventory(t *testing.T) {
 				probe := fakeHostProbe(t, "", false)
 				stat := probe.lstat
 				late := false
+				probe.emptyUpdates = func(path string, _ fileIdentity) bool {
+					return path == debUpdates && !(late && change == "late update entry")
+				}
 				probe.lstat = func(path string, st *unix.Stat_t) error {
 					err := stat(path, st)
 					if late {

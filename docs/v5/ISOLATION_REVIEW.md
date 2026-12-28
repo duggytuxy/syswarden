@@ -312,3 +312,58 @@ different identity stop the review. Compare both profiles independently.
 These are disposable component results. Installed paths, service accounts,
 local policy and the behavior of unrelated applications still require
 their own measurements.
+
+## Bind each installed observation to its original receipt
+
+Use the native modes for new campaigns. The original modes keep reading
+v1 inventories of opaque records. A v1 record alone cannot establish
+which operation its collector observed. Keep the original material intact.
+Obtain a new receipt from the original trusted collection process before
+using an observation in a v2 inventory.
+
+Start with the three frames from [scope setup](#establish-the-scope).
+Create a private empty inventory with the exact source and qualification
+pins. Supply an independently approved digest for the populated index.
+
+```bash
+umask 077
+python3 -B scripts/ci/v5_isolation_review.py template-native \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" < "${COMPONENT_STREAM:?}"
+```
+
+The schema is `syswarden.isolation.v2`. Preserve the generated order and
+keep the two nulls for every missing row. For each observed row, append
+two frames after the approved index, in row order.
+
+1. Supply the original UTF-8 JSON receipt, at most 4 KiB. Its SHA-256
+   must equal the row's `record_sha256`. Use the exact fields below.
+2. Supply the original private observation bytes, at most 1 MiB. Their
+   SHA-256 must equal the receipt's `evidence_sha256`. Count both payloads
+   toward the 64 MiB total. Keep all original newlines.
+
+| Receipt fields | Required value |
+| --- | --- |
+| `schema` | `syswarden.isolation-receipt.v1` |
+| `source`, `release`, `qualification_sha256` | The approved candidate and qualification |
+| `profile`, `platform`, `package`, `artifact_sha256` | The exact installed package cell |
+| `identity`, `stage`, `checks` | The original identity class, operation and seven outcomes |
+| `evidence_sha256` | The lowercase SHA-256 of the following observation frame |
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py review-native \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  < "${PRIVATE_NATIVE_STREAM:?}"
+```
+
+For the combined guest and file review, use `review-native-expiry` with
+the same arguments and frame order as `review-expiry`, a v2 index, and
+the two frames above for each observed row. Approve the build plan
+against that exact index before reviewing the pair. The version of the
+file control harness is independent of the installed inventory version.
+
+An observation cannot be counted twice by changing the receipt, check
+outcomes or stage. Compare `receipts_compared` with the original inventory
+and inspect every missing, failed and incomplete position. A successful
+comparison cannot establish who produced the evidence, whether the host
+ran the approved package or whether the reported outcomes were truthful.
+Those checks require independent custody and installed verification.

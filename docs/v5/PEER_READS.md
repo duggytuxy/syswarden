@@ -302,3 +302,24 @@ most one second, even if the review clock then stops.
 Elapsed time can shorten a review. It cannot grant access, refresh
 evidence or override an earlier cutoff. Investigate a stalled clock
 before requesting a new review.
+
+## Check a selected peer's firewall structure
+
+After a recorded refresh, use `Reader.ReviewStructure` with the selected
+row and a separately acquired [v3 receipt](NATIVE_ENFORCEMENT.md).
+The trusted authority must bind the exact bytes, observer, boot and
+namespace to the same collector challenge. Resolve the viewer scope,
+peer revision, node and epoch, report selection and receipt digest
+independently. Authorize structure, forwarding and declared rules together
+for at most 30 seconds.
+
+Both the synchronized agent observation and the firewall capture must fall
+between the challenge and collection. A fresh row cannot renew an older
+capture. The reader checks the row, disclosure and replay custody before
+and after projection. Use the earlier of the grant, row and evidence
+deadlines. Reauthorize at delivery.
+
+On rejection, confirm the selected epoch and clock before requesting a
+new capture and grant. A cached row cannot substitute for a fresh read.
+An unreadable but authentic observation remains unknown. This component
+starts no transport and relies on a bounded local authority callback.

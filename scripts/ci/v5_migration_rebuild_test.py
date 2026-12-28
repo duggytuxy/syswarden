@@ -84,15 +84,20 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             path.chmod(0o400)
         return directory
 
-    def restore_copies(self):
+    def restore_copies(self, stages=("restored", "final_restore")):
         copies = []
-        for stage in ("restored", "final_restore"):
+        for stage in stages:
             directory = self.evidence.parent / stage
             directory.mkdir(mode=0o700)
             copies.append(directory)
             for role in ("config", "route", "hardening", "ssh_policy", "ssh_keys", "ssh_trust",
                          "unrelated_packages", "unrelated_config", "access", "session", migration.SOURCE):
                 source, name = stage + "." + role, role.replace("_", "-") + ".bin"
+                if stage == "preflight":
+                    if role in ("config", migration.SOURCE):
+                        continue
+                    if role == "access":
+                        source = "ssh.bin"
                 if role == migration.SOURCE:
                     name = source = role
                 path = directory / name
@@ -128,6 +133,73 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 path.write_bytes(source.read_bytes())
                 path.chmod(0o600)
         return tuple(copies)
+
+    def package_status(self):
+        directory = self.evidence.parent / "status"
+        directory.mkdir(mode=0o700)
+        for stage in self.rows:
+            log = directory / (stage + ".log")
+            log.write_bytes((self.evidence / log.name).read_bytes())
+            log.chmod(0o600)
+            if stage != "interrupted":
+                version = "4.10.4" if stage in ("initial", "restored", "final_restore") else "5.00.0"
+                path = directory / (stage + ".status")
+                path.write_bytes(f"syswarden\t{version}\tamd64\tinstall ok installed\n".encode())
+                path.chmod(0o600)
+        return directory
+
+    def test_dpkg_status_follows_recovery_repeat_and_both_signed_returns(self):
+        directory = self.package_status()
+        options = dict(self.restore_options(), upgrade_exports=self.upgrade_copies(), package_status=directory)
+        result = self.compare(**options)
+        self.assertEqual(result["package_statuses_compared"], 7)
+        self.assertFalse(result["native_installation_acceptance"])
+        self.reject(**(options | dict(upgrade_exports=None)))
+        for name, old, new in (("initial.status", b"4.10.4", b"5.00.0"),
+                               ("recovered.status", b"installed", b"half-configured"),
+                               ("reloaded.status", b"syswarden", b"syswarden-base"),
+                               ("rebooted.status", b"amd64", b"all"),
+                               ("restored.status", b"4.10.4", b"5.00.0"),
+                               ("repeated.status", b"5.00.0", b"4.10.4"),
+                               ("final_restore.status", b"\n", b"\nextra\n"),
+                               ("interrupted.log", b"", b"changed")):
+            path = directory / name
+            original = path.read_bytes()
+            path.write_bytes(original.replace(old, new, 1))
+            with self.subTest(name=name):
+                self.reject(**options)
+            path.write_bytes(original)
+        extra = directory / "interrupted.status"
+        extra.write_bytes((directory / "initial.status").read_bytes())
+        extra.chmod(0o600)
+        self.reject(**options)
+        extra.unlink()
+        (directory / "restored.status").unlink()
+        self.reject(**options)
+
+    def test_independent_preflight_and_initial_exports_bind_distinct_sessions_and_baseline(self):
+        before, initial = self.restore_copies(("preflight", "initial"))
+        options = dict(self.restore_options(), upgrade_exports=self.upgrade_copies(),
+                       baseline_exports=(before, initial))
+        result = self.compare(**options)
+        self.assertEqual(result["baseline_files_compared"], 20)
+        self.assertFalse(result["ssh_negotiations_verified"])
+        for change in (dict(upgrade_exports=None), dict(baseline_exports=(initial, before)),
+                       dict(baseline_exports=(before,)), dict(baseline_exports=(before, before))):
+            self.reject(**(options | change))
+        for path in (before / "hardening.bin", before / "ssh-policy.bin", before / "route.bin",
+                     initial / "config.bin", initial / migration.SOURCE, initial / "unrelated-config.bin",
+                     initial / "session.bin", initial / "access.bin"):
+            original = path.read_bytes()
+            path.write_bytes((before / path.name).read_bytes() if path.name in ("session.bin", "access.bin")
+                             else b"changed")
+            with self.subTest(name=path.name):
+                self.reject(**options)
+            path.write_bytes(original)
+        extra = before / "config.bin"
+        extra.write_bytes((initial / extra.name).read_bytes())
+        extra.chmod(0o600)
+        self.reject(**options)
 
     def test_interruption_and_installed_exports_follow_the_signed_upgrade_and_repeat(self):
         exports = self.upgrade_copies()
@@ -541,6 +613,8 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         rollback = ["--rollback-directory", str(self.rollback_copy())]
         restores = ["--restore-exports", *map(str, self.restore_copies())]
         upgrades = ["--upgrade-exports", *map(str, self.upgrade_copies())]
+        baseline = ["--baseline-exports", *map(str, self.restore_copies(("preflight", "initial")))]
+        status = ["--package-status", str(self.package_status())]
         configs = ["--configuration-expectation", signed.digest(b"synthetic:original config"),
                    signed.digest(b"synthetic:migrated config")]
         args = self.documented_args()
@@ -548,11 +622,13 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                    self.inputs["baseline_sha256"], self.inputs["ssh_expectation"][1],
                    *self.inputs["recovery_expectation"], *self.inputs["access_inventory"],
                    *self.inputs["unrelated_expectation"], *self.inputs["pie_builds"], *self.inputs["apk_builds"],
-                   *restores[1:], *upgrades[1:]]
+                   *restores[1:], *upgrades[1:], *baseline[1:], *status[1:]]
         for extra, code in (([], 0), (["--revoked-key-sha256", self.inputs["trusted_key_sha256"]], 1),
                             (image + configs + rollback, 0), (image + rollback, 1),
                             (image + configs + rollback + restores, 0), (image + configs + restores, 1),
                             (image + configs + rollback + restores + upgrades, 0),
+                            (image + configs + rollback + restores + upgrades + baseline + status, 0),
+                            (baseline * 2, 2), (status * 2, 2), (status, 1), (baseline, 1),
                             (image + configs + rollback + upgrades, 1), (upgrades * 2, 2),
                             (image + configs + rollback + restores * 2, 2),
                             (image + configs + rollback + rollback, 2),
@@ -588,6 +664,9 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                         self.assertNotIn("cold_restore_files_compared", result)
                     if "--upgrade-exports" in extra:
                         self.assertEqual(result["upgrade_files_compared"], 66)
+                        if "--baseline-exports" in extra:
+                            self.assertEqual(result["baseline_files_compared"], 20)
+                            self.assertEqual(result["package_statuses_compared"], 7)
                     else:
                         self.assertNotIn("upgrade_files_compared", result)
                     if extra:

@@ -144,9 +144,9 @@ func checkLocalMaxMindAccess(dir *os.File, review MaxMindReview, limit MaxMindRe
 // MaxMindReturnPlan requires independent approval to return to the embedded
 // provider. The earlier switch approval cannot authorize a reverse change.
 type MaxMindReturnPlan struct {
-	Allow, Block                 Selection
-	SourcePolicy, RequiredSHA256 [sha256.Size]byte
-	SourceReviewedAt             int64
+	Allow, Block                     Selection
+	SourcePolicy, RequiredSHA256     [sha256.Size]byte
+	SourceReviewedAt, SourceDeleteBy int64
 }
 
 // MaxMindReturn compares address membership from the local generation to
@@ -163,7 +163,7 @@ type MaxMindReturn struct {
 func (plan MaxMindReturnPlan) CheckLocal(dir *os.File, review MaxMindReview, limit MaxMindRetentionLimit,
 	required []netip.Prefix, clock func() int64) (MaxMindReturn, error) {
 	var empty MaxMindReturn
-	if dir == nil || clock == nil || plan.SourceReviewedAt != review.ReviewedAt ||
+	if dir == nil || clock == nil || plan.SourceReviewedAt != review.ReviewedAt || plan.SourceDeleteBy != limit.DeleteBy ||
 		plan.SourcePolicy != review.Preview.PolicySHA256 || plan.RequiredSHA256 == [sha256.Size]byte{} {
 		return empty, errMaxMindSource
 	}
@@ -195,11 +195,12 @@ func (plan MaxMindReturnPlan) CheckLocal(dir *os.File, review MaxMindReview, lim
 	}, nil
 }
 
-// MaxMindRefreshPlan binds both reviews and the public ingress list to
+// MaxMindRefreshPlan binds both reviews, deletion deadlines and public ingress to
 // independently retained approvals for an ordinary forward refresh.
 type MaxMindRefreshPlan struct {
 	PreviousPolicy, NextPolicy, RequiredSHA256 [sha256.Size]byte
 	PreviousReviewedAt, TargetReviewedAt       int64
+	PreviousDeleteBy, TargetDeleteBy           int64
 }
 
 // CheckLocal withholds the entire comparison if either generation expires
@@ -211,7 +212,8 @@ func (plan MaxMindRefreshPlan) CheckLocal(dir *os.File, previous, target MaxMind
 	if dir == nil || clock == nil || len(required) == 0 || len(required) > MaxMindAccessLimit ||
 		plan.RequiredSHA256 == [sha256.Size]byte{} || plan.PreviousPolicy != previous.Preview.PolicySHA256 ||
 		plan.NextPolicy != target.Preview.PolicySHA256 || plan.PreviousReviewedAt != previous.ReviewedAt ||
-		plan.TargetReviewedAt != target.ReviewedAt {
+		plan.TargetReviewedAt != target.ReviewedAt || plan.PreviousDeleteBy != previousLimit.DeleteBy ||
+		plan.TargetDeleteBy != targetLimit.DeleteBy {
 		return empty, MaxMindRetainedRefresh{}, errMaxMindSource
 	}
 	start := clock()

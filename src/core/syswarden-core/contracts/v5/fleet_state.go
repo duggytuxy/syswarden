@@ -87,6 +87,12 @@ func (v FleetStateView) InScope(scope RateReference) bool {
 	return len(v.manifest) != 0 && v.binding.NodeState.Scope == scope
 }
 
+// UnderPolicy binds a new read to the exact policy used for all three
+// component inventories. The caller still authorizes each disclosure.
+func (v FleetStateView) UnderPolicy(policy RateReference) bool {
+	return len(v.manifest) != 0 && v.binding.NodeState.Policy == policy
+}
+
 func (v FleetStateView) Reference(ref string) (RateReference, error) {
 	return fleetStateReference(v.manifest, ref)
 }

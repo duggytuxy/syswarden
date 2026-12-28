@@ -138,3 +138,27 @@ func (r *Reader) evaluate(p Peer, e v5.NodeStateInventoryEntry, reason string, n
 	}
 	return Row{entry: e, until: until, issuedAt: p.IssuedAt}
 }
+
+// synchronizedReport checks the collector challenge before allowing an
+// independently authorized live read. The reader must also check that the
+// exact row still belongs to the most recent refresh under replay custody.
+func (row Row) synchronizedReport() (time.Time, error) {
+	e := row.entry
+	if row.assessment == nil || row.cached || e.ReportState != v5.Present || e.CurrentReachability != "reachable" ||
+		e.ObservedAt.State != v5.Present || row.issuedAt.IsZero() ||
+		e.ClockQuality.State != v5.Present || e.ClockQuality.Reported.Value != "synchronized" {
+		return time.Time{}, ErrAuthority
+	}
+	collected, err := time.Parse(time.RFC3339Nano, e.CollectedAt)
+	if err != nil {
+		return time.Time{}, ErrAuthority
+	}
+	// A fresh collector receipt can carry an old agent measurement. Only
+	// disclose a current reading for a synchronized observation made within
+	// the selected challenge, including its exact endpoints.
+	observed, err := time.Parse(time.RFC3339Nano, e.ObservedAt.Reported.Value)
+	if err != nil || observed.Before(row.issuedAt) || observed.After(collected) {
+		return time.Time{}, ErrAuthority
+	}
+	return collected, nil
+}
