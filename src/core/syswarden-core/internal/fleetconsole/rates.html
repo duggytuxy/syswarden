@@ -320,6 +320,30 @@ tr:hover { background: var(--tint) }
 <div><dt>All matched</dt><dd>{{.Nodes.Matched}}</dd></div>
 </dl>
 <p class="hint">Each node counts once. A missing component takes priority over a mismatch, then an unknown result. Stale receipts supply no current findings.</p>
+{{if .NodeChecks}}
+<section class="records history layers" aria-labelledby="affected-title">
+<h2 id="affected-title">Nodes to review</h2>
+{{if .Affected}}
+<p class="hint">{{len .Affected}} of {{.Total}} selected nodes need attention. Positions refer to this selection only. Open a row to compare layers.</p>
+{{range .Affected}}
+<details>
+<summary>Position {{.Position}}<span>{{.Source}}</span><span>{{if and .Difference .Refresh}}Compare policy and refresh evidence{{else if .Difference}}Compare policy{{else}}Refresh evidence{{end}}</span></summary>
+<table aria-label="Layer checks for position {{.Position}}">
+<thead><tr><th scope="col">Input</th><th scope="col">Ingress</th><th scope="col">Forwarding</th><th scope="col">Declared rules</th></tr></thead>
+<tbody><tr>
+<td><small aria-hidden="true">Input</small>{{.Input}}</td>
+<td><small aria-hidden="true">Ingress</small>{{.Ingress}}</td>
+<td><small aria-hidden="true">Forwarding</small>{{.Forward}}</td>
+<td><small aria-hidden="true">Declared rules</small>{{.Declared}}</td>
+</tr></tbody>
+</table>
+</details>
+{{end}}
+{{else}}
+<p class="hint">All structural checks matched. Confirm blocking separately.</p>
+{{end}}
+</section>
+{{end}}
 <section class="records layers" aria-labelledby="structure-title">
 <h2 id="structure-title">Checks by layer</h2>
 <p class="hint">Each row covers all {{.Total}} selected nodes. One missing table can affect several checks.</p>
@@ -341,7 +365,7 @@ tr:hover { background: var(--tint) }
 <div><strong>Structural differences</strong><p>Review {{.Differences}} of {{.Total}} node{{if ne .Total 1}}s{{end}} with missing or changed components. Compare the affected layers with the approved policy. Verify ownership and shared dependencies before considering a repair.</p></div>
 {{end}}
 {{if or .Input.Unknown .Ingress.Unknown .Forward.Unknown .Declared.Unknown .Nodes.Stale}}
-<div><strong>Evidence gaps</strong><p>{{if .Gaps}}Refresh evidence for {{.Gaps}} of {{.Total}} node{{if ne .Total 1}}s{{end}} with unknown or stale results. {{end}}Check the capture clock and collector permissions. Repeat any unknown layer check even on a node with a known difference.</p></div>
+<div><strong>Evidence gaps</strong><p>{{if .Gaps}}Refresh evidence for {{.Gaps}} of {{.Total}} node{{if ne .Total 1}}s{{end}} with {{if .NodeChecks}}at least one unknown or stale layer{{else}}unknown or stale results{{end}}. {{end}}Check the capture clock and collector permissions. Repeat any unknown layer check even on a node with a known difference.</p></div>
 {{end}}
 <div><strong>Limits</strong><p>A structural match cannot confirm a specific ban, packet delivery or protection after restart.</p></div>
 </section>

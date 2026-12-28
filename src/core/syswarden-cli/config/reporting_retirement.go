@@ -235,6 +235,21 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 	if err := requireCompleteActivationPolicy(snapshot); err != nil {
 		return err
 	}
+	// A syntactically valid replacement may still leave a policy that
+	// cannot reload. Check the entire projected inventory before the first
+	// exchange, including unmodified modules and later overrides. Never
+	// return validator details that could contain private values.
+	projected := make(map[string][]byte, len(plan))
+	for _, edit := range plan {
+		projected[edit.target.relative] = edit.content
+	}
+	merged, err := readMergedPolicy(root, snapshot, projected)
+	if err != nil || validateConfig(merged) != nil {
+		return errors.New("retired reporting migration requires a valid merged policy, review the active configuration privately")
+	}
+	if err := snapshot.revalidate(root, false, nil); err != nil {
+		return err
+	}
 	if !publish {
 		return nil
 	}

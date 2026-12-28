@@ -318,7 +318,8 @@ func checkLocalMaxMindFile(dir *os.File, fresh MaxMindCountryPreview, start, lif
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(file, before.file.Size+1))
-	if err != nil || n != before.file.Size || [sha256.Size]byte(hash.Sum(nil)) != fresh.DatabaseSHA256 {
+	if err != nil || n != before.file.Size || [sha256.Size]byte(hash.Sum(nil)) != fresh.DatabaseSHA256 ||
+		!matchesCountryMetadata(file, n, fresh) {
 		return empty, errMaxMindSource
 	}
 	end := clock()

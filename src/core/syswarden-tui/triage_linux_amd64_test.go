@@ -209,3 +209,22 @@ func TestPackagedTriageRejectsNamedAndOccupiedPipes(t *testing.T) {
 		t.Fatal("mixed delivery", err)
 	}
 }
+
+func TestPackagedOverviewUsesOnlySealedFilteredReceipts(t *testing.T) {
+	raw, g := triageSample(t)
+	page, grant := triageInput(t, raw, true), triageInput(t, g, true)
+	args := []string{"--v5-triage", "--trusted-fd=3", "--overview", "--l4-l7", "--stale-only"}
+	out := runTriageReview(t, args, page, grant, true)
+	got := strings.Join(strings.Fields(string(out)), " ")
+	for _, want := range []string{"Events 1/4", "Peers 2 | Gaps 1", "L4 1 1 1 0", "L7 0 0 0 0", "Current enforcement unknown"} {
+		if !strings.Contains(got, want) {
+			t.Fatal("missing", want)
+		}
+	}
+	if strings.Contains(got, "EventRef") || strings.Contains(got, "2026-01-01T00:00:01Z") {
+		t.Fatal("overview disclosed hidden data")
+	}
+	runTriageReview(t, append(args, "--summary"), page, grant, false)
+	runTriageReview(t, append(args, "--overview"), page, grant, false)
+	runTriageReview(t, args, namedTriageInput(t, raw), grant, false)
+}

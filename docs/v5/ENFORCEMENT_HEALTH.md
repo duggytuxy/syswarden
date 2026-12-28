@@ -217,6 +217,20 @@ clocks or a changed pin withhold all counts. Repeat the read at the
 earliest evidence or access deadline. No counts identify a node or prove
 that packets reached or failed to reach an application.
 
+### Check incomplete layers on affected nodes
+
+Use `InspectStructure` only with independent authorization for the entire
+[per-node review](FLEET_CONSOLE.md#locate-affected-nodes). A missing ingress
+hook and an unknown declared check on the same node require two actions.
+Compare the hook with the approved policy and request a new observation
+of the declared rules. An unknown check cannot clear a known difference.
+The review suppresses previous layer values after expiry and withholds
+all results if any pin fails, even for an otherwise matching node.
+
+Keep source-owned bans, expiry and shared administrator rules intact.
+Verify actual controls and packet outcomes separately. No finding in this
+view authorizes a repair or proves a block survived a reload or reboot.
+
 ## Local runtime claims
 
 The Core firewall manager records failed or inconsistent set reads in its

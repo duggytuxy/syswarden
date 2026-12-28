@@ -261,6 +261,58 @@ class ExternalGuidanceTests(unittest.TestCase):
         (path.parent / "unreviewed").touch()
         self.inventory(*args, *selected, reject=True)
 
+    def test_rendered_links_match_literal_targets_and_browser_destinations_in_inventory_order(self):
+        target = "https://example.invalid/releases/download/v4.10.4/private-name.deb"
+        line = f"[First]({target}) [Second]({target})"
+        self.write("Home.md", (line + "\n").encode())
+        self.write("blog/private-name.html", b"<p>No package links here.</p>\n")
+        wiki = self.commit(self.site)
+        args = ("--wiki", str(self.repo), wiki, "--site", str(self.repo), self.site)
+        report = self.inventory(*args)
+        scope = report["inventory_sha256"]
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+
+        def pin(name, data):
+            wire = json.dumps(data).encode()
+            path = Path(private.name) / name
+            path.write_bytes(wire)
+            path.chmod(0o600)
+            return hashlib.sha256(wire).hexdigest()
+
+        decisions = [dict(surface=surface, entry=entry, line=number, column=column,
+                          action="retain", reason="synthetic review", version=None)
+                     for (surface, entry, number, column), _ in guidance._positions(report["inventories"])]
+        review = pin("dispositions.json", dict(schema="syswarden.external-guidance-dispositions.v1",
+                                               inventory_sha256=scope, decisions=decisions))
+        selected = ("--dispositions", private.name, review)
+        relative = "/prod/linux/releases/v5.00.0/"
+        entries = [dict(surface="wiki", entry=2, line=1, column=column, attribute=target, destination=target)
+                   for column in (line.index(target) + 1, line.rindex(target) + 1)]
+        entries.append(dict(surface="site", entry=5, line=2, column=10, attribute=relative,
+                            destination="https://syswarden.io" + relative))
+        document = dict(schema="syswarden.guidance-links.v1", inventory_sha256=scope,
+                        dispositions_sha256=review, links=entries)
+
+        def option(data):
+            return ("--rendered-links", pin("links.json", data))
+
+        with patch.dict(entries[2], destination="https://github.com" + relative):
+            self.inventory(*args, *selected, *option(document), reject=True)
+        extra = option(document)
+        checked = self.inventory(*args, *selected, *extra)
+        self.assertEqual(checked["rendered_links_compared"], 3)
+        self.assertFalse(checked["remote_targets_verified"] or checked["published_pages_verified"])
+        self.inventory(*args, *extra, reject=True)
+        self.inventory(*args, *selected, *extra, *extra, reject=True)
+        for change in (dict(links=entries[:-1]), dict(links=entries[::-1]), dict(links=entries + entries[:1]),
+                       dict(dispositions_sha256="b" * 64), dict(inventory_sha256="b" * 64)):
+            self.inventory(*args, *selected, *option(document | change), reject=True)
+        for change in (dict(attribute=target.replace("v4.10.4", "latest")), dict(destination=target + "#other"),
+                       dict(line=True), dict(column=entries[1]["column"])):
+            with patch.dict(entries[0], change):
+                self.inventory(*args, *selected, *option(document), reject=True)
+
     def test_rendered_copies_require_every_exact_shell_block_on_the_pinned_revisions(self):
         body = 'verify "private-name" \\\n  --manifest pinned.json || exit 1\n'
         page = "~~~~text\n```sh\nignore\n```\n~~~~\n```bash\n" + body + "```\n"

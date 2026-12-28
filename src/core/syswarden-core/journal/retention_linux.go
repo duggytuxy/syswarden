@@ -195,6 +195,22 @@ func rotationUsage(dir *os.File, directory unix.Stat_t, files map[string]unix.St
 	return report, nil
 }
 
+// Apply the same conservative per-file rounding and free inode floor as
+// rotation. This is a per-append check, not a rescan of retained history.
+func checkAppendReserve(size int, fs unix.Statfs_t) error {
+	if size <= 0 || size > contracts.MaxJournalScanBytes {
+		return ErrInvalidOptions
+	}
+	pressure, err := rotationPressure(RotationCapacity{}, int64(size), fs)
+	if err != nil {
+		return err
+	}
+	if pressure {
+		return ErrStoragePressure
+	}
+	return nil
+}
+
 func rotationPressure(r RotationCapacity, next int64, fs unix.Statfs_t) (bool, error) {
 	// Available blocks exclude privileged reserves. Round both new files up
 	// independently and budget a directory block for their entries.

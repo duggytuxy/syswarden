@@ -183,6 +183,16 @@ func (v *TriageView) Key(key string, now time.Time) {
 			return
 		}
 	}
+	if p.mode == showOverview {
+		switch key {
+		case "[", "]":
+			p.pickOverview(key == "]")
+			return
+		case "enter":
+			p.openOverview()
+			return
+		}
+	}
 	if p.mode == showLayerSummary {
 		switch key {
 		case "[", "]":
@@ -193,10 +203,12 @@ func (v *TriageView) Key(key string, now time.Time) {
 			return
 		}
 	}
-	if key == "o" || key == "g" || key == "f" || key == "m" {
+	if key == "o" || key == "g" || key == "f" || key == "m" || key == "v" {
 		p.summaryLayer, p.summaryAge = "", 0
 		mode := showLayerSummary
-		if key == "m" {
+		if key == "v" {
+			mode = showOverview
+		} else if key == "m" {
 			mode = showReceiptAges
 		}
 		if key == "g" {
@@ -378,6 +390,9 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	if p.mode == showReceiptContext {
 		return p.receiptContextLines(lines)
 	}
+	if p.mode == showOverview {
+		return append(p.summaryLines(lines), "[ ] Pick  Enter Latest receipt  v/Esc Back  2-7/u/t s/w/r Filters  x Reset")
+	}
 	if p.mode == showLayerSummary {
 		hint := "[ ] Pick layer  Esc Back  2-7/u Layer  t L4/L7  s Sev w Window r Stale x Reset"
 		if p.summaryLayer != "" {
@@ -391,7 +406,7 @@ func (v *TriageView) Lines(width, height int, now time.Time) []string {
 	if p.mode != showEvents {
 		return append(p.summaryLines(lines), "o/g/f View Esc Back 2-7 Layer u Uncertain t L4/L7 s Sev w Window r Stale x Reset")
 	}
-	move := "Up/Down k/j Move Enter Events Esc Back o Summary g Rating gaps f Explain filters"
+	move := "Up/Down Move  Enter Events  v Overview  o Summary  g Gaps  f Explain filters"
 	if p.expanded && p.group >= 0 {
 		move = "Up/Down k/j Move  c Context  Esc Back  o/g/f Views"
 		if p.timeline {

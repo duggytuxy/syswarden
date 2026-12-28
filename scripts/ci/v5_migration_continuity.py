@@ -6,6 +6,8 @@ the complete history. No file in this profile authorizes an SSH policy change.
 
 from __future__ import annotations
 
+import re
+
 if __package__:
     from . import v5_delivery_review as delivery
     from . import v5_migration_history as history
@@ -67,7 +69,28 @@ def _access(records, stage, receipt, expected, baseline, used, earliest, observe
         records.read(stage + "." + role, _MAX_EXPORT, baseline[role + "_sha256"])
 
 
-def _unrelated_exports(records, baseline, expectation):
+def _installed_packages(raw):
+    """Check a deliberately narrow native inventory. Preserve holds as part of the baseline."""
+    required = {b"dpkg", b"openssh-server"}
+    previous = b""
+    if not raw.endswith(b"\n"):
+        raise ValueError("incomplete Debian inventory")
+    for line in raw[:-1].split(b"\n"):
+        name, version, architecture, status = line.split(b"\t")
+        if (not re.fullmatch(rb"[a-z0-9][a-z0-9+.-]{1,254}", name)
+                or name <= previous or name in (b"syswarden", b"syswarden-base")
+                or not re.fullmatch(rb"(?:[0-9]{1,10}:)?[0-9][A-Za-z0-9.+~-]{0,254}", version)
+                or architecture not in (b"amd64", b"all")
+                or status not in (b"install ok installed", b"hold ok installed")):
+            raise ValueError("invalid or ambiguous Debian inventory")
+        if architecture == b"amd64":
+            required.discard(name)
+        previous = name
+    if required:
+        raise ValueError("missing native package manager or SSH service package")
+
+
+def _unrelated_exports(records, baseline, expectation, debian_inventory):
     # History already checks these two roles at all eight stages. Also
     # require the original bytes, including preflight and interruption.
     roles = ("unrelated_packages", "unrelated_config")
@@ -76,7 +99,9 @@ def _unrelated_exports(records, baseline, expectation):
     compared = 0
     for stage in ("preflight", *history.STAGES):
         for role, pin in zip(roles, expectation, strict=True):
-            records.read(stage + "." + role, _MAX_EXPORT, pin)
+            data = records.read(stage + "." + role, _MAX_EXPORT, pin)
+            if debian_inventory and role == "unrelated_packages":
+                _installed_packages(data)
             compared += 1
     return compared
 
@@ -100,7 +125,8 @@ def check_continuity(records, campaign, used: set[str], *,
                      recovery_expectation: tuple[str, str] | None = None,
                      configuration_expectation: tuple[str, str] | None = None,
                      unrelated_expectation: tuple[str, str] | None = None,
-                     access_inventory: tuple[str, str, str] | None = None) -> dict:
+                     access_inventory: tuple[str, str, str] | None = None,
+                     debian_inventory: bool = False) -> dict:
     """Reserve evidence roles and count only the optional checks requested."""
     facts = campaign["history"]
     initial = facts["observations"][0]
@@ -129,8 +155,13 @@ def check_continuity(records, campaign, used: set[str], *,
                 raise ValueError("unexpected configuration transition")
             compared += 1
         counts["configuration_exports_compared"] = compared
+    if debian_inventory and unrelated_expectation is None:
+        raise ValueError("missing independent package inventory pin")
     if unrelated_expectation is not None:
-        counts["unrelated_exports_compared"] = _unrelated_exports(records, baseline, unrelated_expectation)
+        compared = _unrelated_exports(records, baseline, unrelated_expectation, debian_inventory)
+        counts["unrelated_exports_compared"] = compared
+        if debian_inventory:
+            counts["debian_inventories_compared"] = compared // 2
     if access_inventory is not None:
         if ssh_expectation is None or recovery_expectation is None:
             raise ValueError("independent access and recovery pins required")

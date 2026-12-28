@@ -687,3 +687,57 @@ func TestRetiredReportingMigratesInlineDottedFields(t *testing.T) {
 		})
 	}
 }
+
+func TestRetiredReportingValidatesProjectedRestart(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	root, user := initializedUserModule(t)
+	if err := ParseConfig(root); err != nil {
+		t.Fatal(err)
+	}
+	before := GlobalConfig
+	master := filepath.Join(root, "config.toml")
+	base := intentFixtureFiles(t, root)[master]
+	retired := "\n[integrations." + retiredReporter + "]\nenabled=true\napi_key='" + reportingSentinel + "'\n"
+	if err := writeV4ReportingFixture(master, []byte(base+retired), 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "modules", "98-extra.toml")
+	const invalid = "[core]\nssh_port='70000'\n"
+	const good = "[network]\ninterfaces='sw0'\n"
+	for _, change := range []string{"untouched", "edited"} {
+		sibling, override := invalid, good
+		if change == "edited" {
+			sibling, override = good, invalid
+		}
+		if err := writeV4ReportingFixture(other, []byte(sibling), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeV4ReportingFixture(user, []byte(override+retired), 0600); err != nil {
+			t.Fatal(err)
+		}
+		files := intentFixtureFiles(t, root)
+		for _, run := range []func(string) error{ReviewRetiredReportingConfiguration, RemoveRetiredReportingConfiguration} {
+			err := run(root)
+			if err == nil || !strings.Contains(err.Error(), "valid merged policy") || strings.Contains(err.Error(), reportingSentinel) ||
+				strings.Contains(err.Error(), "70000") || GlobalConfig != before || !reflect.DeepEqual(files, intentFixtureFiles(t, root)) {
+				t.Fatal("invalid merged restart was published or exposed private configuration", change)
+			}
+		}
+	}
+	const corrected = "[core]\nssh_port='2222'\n"
+	if err := writeV4ReportingFixture(user, []byte(corrected+retired), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReviewRetiredReportingConfiguration(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveRetiredReportingConfiguration(root); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContent(t, master, base+"\n")
+	assertFileContent(t, user, corrected+"\n")
+	assertFileContent(t, other, good)
+	if err := ParseConfig(root); err != nil || GlobalConfig.Interfaces != "sw0" {
+		t.Fatal("corrected policy did not survive reload", err)
+	}
+}

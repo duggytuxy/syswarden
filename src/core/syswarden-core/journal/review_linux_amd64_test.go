@@ -3,6 +3,7 @@ package journal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"syscall"
@@ -209,5 +210,36 @@ func TestReviewPublicationRejectsLateInPlaceChanges(t *testing.T) {
 				t.Fatal("review did not reach the delivery check")
 			}
 		})
+	}
+}
+
+func TestReviewHoldsWriterExclusionUntilHandoff(t *testing.T) {
+	dir, g, want := prepareReview(t)
+	input := authorityLaunchMemfdFixture(t, reviewBytes(t, g), authorityLaunchSeals, false)
+	for _, accepted := range []bool{false, true} {
+		calls := 0
+		expected := want
+		if !accepted {
+			expected = nil
+		}
+		captureReview(t, dir, input, func() time.Time {
+			calls++
+			if calls == 2 {
+				if lease, err := openDirectory(dir); !errors.Is(err, ErrLocked) {
+					if lease != nil {
+						_ = lease.Close()
+					}
+					t.Fatal("competing lease during final review", err)
+				}
+				if !accepted {
+					return time.Unix(g.Until, 0)
+				}
+			}
+			return reviewTime()
+		}, expected)
+		after, err := ExportPublishedSegment(dir, g.Segment, g.Trust)
+		if calls != 2 || err != nil || !bytes.Equal(after, want) {
+			t.Fatal("review leaked a lock or changed the publication", err)
+		}
 	}
 }

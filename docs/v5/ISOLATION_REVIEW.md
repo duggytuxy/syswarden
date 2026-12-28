@@ -367,3 +367,53 @@ and inspect every missing, failed and incomplete position. A successful
 comparison cannot establish who produced the evidence, whether the host
 ran the approved package or whether the reported outcomes were truthful.
 Those checks require independent custody and installed verification.
+
+## Find incomplete campaigns
+
+Both native review modes report `native_campaigns` alongside the individual
+observations. Each of the 16 package and platform cells has three account
+classes. Count 48 campaigns per group. These are coverage groups, not a
+request to run every destructive operation on the same installation.
+
+- `all_stages` requires all eight stages for the same cell and account class.
+- `removal` requires independent `uninstall`, `remove` and `purge` results.
+  Use separately restored installations. A result for another account,
+  platform or package cannot complete the group.
+
+A single failure makes the group `failed`. No observations makes it
+`missing`. All required rows must report success for `reported_pass`.
+Every other combination is `incomplete`. Use the per-cell gaps to
+identify what to repeat. The two groups overlap. Do not add them together
+or infer successful native execution from a complete inventory.
+
+## Compare the original package files
+
+Use `review-native-archives` to check the files retained for installation
+against the protected qualification summary. Start with the same four
+frames as `review-native`. Before the first receipt, insert one frame per
+file in the order below. Use a four-byte unsigned big-endian byte count
+followed by the original bytes. Do not extract, repackage or normalize
+an archive or signature.
+
+1. Supply the six signed packages in qualification inventory order.
+2. Supply the two detached Debian signatures in the order of the
+   `deb_signatures` inventory.
+3. Continue with the original receipt and observation pairs.
+
+```sh
+python3 -B scripts/ci/v5_isolation_review.py review-native-archives \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  < "${PRIVATE_ARCHIVE_STREAM:?}"
+```
+
+For `review-native-expiry-archives`, keep the arguments and all component
+frames of `review-native-expiry` in their original order. Insert the same
+eight file frames immediately before the receipts. Use only a bounded
+private stream with a caller-enforced deadline. The reviewer checks the
+declared lengths and streams the hashes in chunks of at most 64 KiB.
+A missing, changed or additional file prevents a result.
+
+Inspect `archives_compared` separately. Byte equality with the approved
+summary does not verify signature trust, the path used by a package
+manager, the installed files or subsequent system behavior. Verify those
+independently. Neither archive mode grants release acceptance.

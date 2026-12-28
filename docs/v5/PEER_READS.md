@@ -351,3 +351,24 @@ The [synthetic regression](../../src/core/syswarden-core/peerread/structure_wind
 uses signed collector statements, an isolated replay fixture and a
 disconnected peer. It opens no connection and establishes no production
 enrollment, durable custody or transport guarantee.
+
+## Explain a missing firewall receipt
+
+For a viewer allowed to inspect positions and collector availability,
+`Reader.StructureSources` adds one label per authorized fleet slot to
+the same window check. Pass the original refresh and the fleet in their
+respective orders. The reader aligns them by exact identity and epoch.
+
+| Recorded source | What to check |
+| --- | --- |
+| Supplied | Inspect the independently pinned layer results and their deadline. |
+| No receipt | The slot has no selected firewall sample. Check acquisition and field access. |
+| No report | Check the collector and its last successful contact. |
+| Cached only | Request a fresh report. A previous report supplies no current finding. |
+| Stale report | Check the acquisition window and the source clock. |
+| Rejected report | Verify membership, report selection and replay custody before retrying. |
+
+These labels describe the recorded refresh. They cannot determine the
+cause of an outage or whether the node blocked traffic. Verify the same
+batch and disclosure again before delivery. On a replacement or custody
+failure, discard every position and restart with a new selection.

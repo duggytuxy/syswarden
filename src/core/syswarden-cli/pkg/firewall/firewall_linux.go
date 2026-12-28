@@ -2784,10 +2784,13 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 	if err := reattestLinuxWrapperPlan(&finalPlan); err != nil {
 		return fmt.Errorf("reinspect compatibility wrappers after reconciliation: %w", err)
 	}
-	if !sameLinuxWrapperRules(pendingOwned, finalOwned) {
-		if err := plan.verifyFirewalldReceiptChanges(finalOwned); err != nil {
+	receiptChanges := !sameLinuxWrapperRules(pendingOwned, finalOwned)
+	if receiptChanges || (paths["firewalld"] != "" && len(desired) != 0) {
+		if err := plan.verifyFinalFirewalldPermissions(finalOwned); err != nil {
 			return err
 		}
+	}
+	if receiptChanges {
 		return plan.publishReceipt(finalOwned)
 	}
 	return nil

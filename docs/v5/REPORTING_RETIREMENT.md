@@ -49,6 +49,18 @@ ownership or a protected migration receipt requires separate review.
 Preserve the source and use the corresponding owner or recovery procedure.
 A refusal leaves removal incomplete.
 
+For #252, run the dry run without modular environment overrides.
+Before exchanging any file, both review and migration validate the
+combined TOML policy in memory. The check substitutes every proposed
+replacement in the normal merge order and reads unchanged modules too.
+An invalid setting in a separate module can prevent a clean restart even
+if the edited file is valid. The refusal omits configuration values.
+Inspect the affected settings privately, preserve the original inputs
+and repeat the dry run after correction. The regression
+`TestRetiredReportingValidatesProjectedRestart` covers an invalid port
+in edited and unchanged modules and a reload after correction. This
+check neither activates the policy nor verifies live enforcement.
+
 Each replacement is atomic for one file. An interruption can leave a mix
 of cleaned and historical modules. Recheck the current policy and rerun
 the dry run and explicit migration. Clean files are left in place.

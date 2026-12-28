@@ -515,3 +515,76 @@ func TestWazuhDebianRequiresEmptyUpdates(t *testing.T) {
 		})
 	}
 }
+
+func TestWazuhReleaseIdentityAcrossInventory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "release")
+	if err := os.WriteFile(path, []byte(debianOS), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	pinned := releaseIdentity{path: path, target: identityOf(st)}
+	if data, ok := readOSRelease(pinned); !ok || data != debianOS {
+		t.Fatal("stable OS release could not be read")
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".old", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readOSRelease(pinned); ok {
+		t.Fatal("followed a replacement link")
+	}
+	for _, sample := range []struct{ inventory, release string }{{dpkgRow, debianOS}, {rpmRow, "ID=rhel\nVERSION_ID=10\n"}} {
+		for _, change := range []string{"stable", "before query", "during query", "during approval", "shared", "oversize"} {
+			t.Run(sample.inventory[:3]+"/"+change, func(t *testing.T) {
+				p := fakeHostProbe(t, sample.inventory, false)
+				stat, run := p.lstat, p.run
+				changed, queried := false, false
+				p.lstat = func(path string, st *unix.Stat_t) error {
+					if path != "/etc/os-release" {
+						return stat(path, st)
+					}
+					st.Mode, st.Size = unix.S_IFREG|0644, int64(len(sample.release))
+					if changed {
+						st.Ino++
+					}
+					switch change {
+					case "shared":
+						st.Mode |= 0020
+					case "oversize":
+						st.Size = releaseLimit + 1
+					}
+					return nil
+				}
+				p.run = func(cmd *exec.Cmd) error {
+					queried = true
+					changed = change == "during query"
+					return run(cmd)
+				}
+				before, ok := p.releaseIdentity()
+				h, err := p.inspectRelease(t.Context(), func(source releaseIdentity) (string, bool) {
+					changed = change == "before query"
+					return sample.release, ok && source == before
+				})
+				if change == "stable" || change == "during approval" {
+					if err != nil || !queried || h.Family == "" || !before.current(p) {
+						t.Fatal("stable OS identity refused")
+					}
+					changed = change == "during approval"
+					if before.current(p) == changed {
+						t.Fatal("incorrect OS identity at dispatch")
+					}
+					return
+				}
+				if err == nil || h != (Host{}) || queried != (change == "during query") || strings.Contains(err.Error(), "/etc/") {
+					t.Fatal("unsafe or changed release exposed a host or ran a query")
+				}
+			})
+		}
+	}
+}

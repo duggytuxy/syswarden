@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 if __package__:
     from . import v5_acceptance, v5_source_review as sources
@@ -200,7 +201,7 @@ def _shell_blocks(raw, surface, entry, blocks):
         raise ValueError("unfinished Markdown fence")
 
 
-def external_inventory(repository: Path, commit: str, surface: str, *, commands=None) -> dict:
+def external_inventory(repository: Path, commit: str, surface: str, *, commands=None, anchors=None) -> dict:
     """Locate lines for private review without printing supplied paths or text."""
     if surface not in ("wiki", "site") or not repository.is_absolute():
         raise ValueError("expected an absolute documentation repository")
@@ -246,6 +247,11 @@ def external_inventory(repository: Path, commit: str, surface: str, *, commands=
                         if version:
                             link["version_sha256"] = hashlib.sha256(version[1].encode()).hexdigest()
                         links.append(link)
+                        # Do not silently classify URLs in shell commands or prose as anchors.
+                        if anchors is not None and line[max(0, match.start() - 6):match.start()].lower().endswith(
+                                ("](", 'href="', "href='")):
+                            anchors.append(dict(surface=surface, entry=index, line=number,
+                                                column=link["column"], sha256=link["sha256"]))
             row["lines"] = matches
             row["targets"] = links
         files.append(row)
@@ -288,7 +294,36 @@ def _compare_copies(records, pin, commands, inventory_pin, decisions_pin):
             raise ValueError("rendered command differs from its source")
 
 
-def _dispositions(selection, inventories, inventory_pin, commands, copies_pin):
+def _compare_links(records, pin, anchors, inventory_pin, decisions_pin):
+    """Compare literal attributes and the browser's resolved destination without following links."""
+    wire = records.read("links.json", _MAX_DISPOSITION_BYTES, pin)
+    document = json.loads(wire.decode("utf-8"), object_pairs_hook=v5_acceptance.unique_object)
+    if type(document) is not dict:
+        raise ValueError("invalid rendered link inventory")
+    links = document.pop("links", None)
+    if (document != dict(schema="syswarden.guidance-links.v1", inventory_sha256=inventory_pin,
+                         dispositions_sha256=decisions_pin) or type(links) is not list or not anchors):
+        raise ValueError("incorrect rendered link scope")
+    position = ("surface", "entry", "line", "column")
+    for expected, row in zip(anchors, links, strict=True):
+        if (type(row) is not dict or set(row) != {*position, "attribute", "destination"}
+                or any(type(row[key]) is not type(expected[key]) or row[key] != expected[key] for key in position)):
+            raise ValueError("misplaced rendered link")
+        value = row["attribute"]
+        if (type(value) is not str or len(value) > 4096 or not value.isascii() or not value.isprintable()
+                or "\\" in value or hashlib.sha256(value.encode("ascii")).hexdigest() != expected["sha256"]):
+            raise ValueError("rendered link differs from source")
+        if value.startswith("/") and not value.startswith("//"):
+            origin = "https://syswarden.io" if expected["surface"] == "site" else "https://github.com"
+            value = origin + value
+        url = urlsplit(value)
+        if (url.scheme != "https" or not url.hostname or url.username is not None or url.port is not None
+                or (url.path.startswith("/prod/linux/") and url.netloc != "syswarden.io")
+                or row["destination"] != value):
+            raise ValueError("unexpected rendered destination")
+
+
+def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, anchors=None, links_pin=None):
     """Compare complete reviewer coverage without disclosing any private text."""
     if __package__:
         from . import v5_migration_records as private
@@ -324,7 +359,9 @@ def _dispositions(selection, inventories, inventory_pin, commands, copies_pin):
             counts[action] += 1
         if copies_pin is not None:
             _compare_copies(records, copies_pin, commands, inventory_pin, pin)
-            records.claim_files(set())
+        if links_pin is not None:
+            _compare_links(records, links_pin, anchors, inventory_pin, pin)
+        records.claim_files(set())
         records.recheck()
     return counts
 
@@ -344,19 +381,25 @@ def main(argv=None):
                         help="include positions and digests for Markdown shell examples")
     parser.add_argument("--rendered-commands", action="append", metavar="SHA256",
                         help="compare private copies from rendered pages with the pinned shell examples")
+    parser.add_argument("--rendered-links", action="append", metavar="SHA256",
+                        help="compare private rendered release links and resolved destinations")
     options = vars(parser.parse_args(argv))
     dispositions = options.pop("dispositions")
     inventory = options.pop("command_inventory")
     copies = options.pop("rendered_commands")
+    links = options.pop("rendered_links")
+    anchors = [] if links else None
     commands = [] if inventory or copies else None
     inventories = []
     try:
-        if inventory > 1 or copies is not None and (len(copies) != 1 or dispositions is None):
+        if inventory > 1 or any(option is not None and (len(option) != 1 or dispositions is None)
+                                for option in (copies, links)):
             raise ValueError("ambiguous or incomplete command selections")
         for surface, selections in options.items():
             if selections is not None:
                 (repository, commit), = selections
-                inventories.append(external_inventory(Path(repository), commit, surface, commands=commands))
+                inventories.append(external_inventory(Path(repository), commit, surface,
+                                                      commands=commands, anchors=anchors))
         if not inventories:
             raise ValueError("missing inventory")
         pin = sources._digest(inventories)
@@ -365,8 +408,11 @@ def main(argv=None):
                       release_acceptance=False)
         if dispositions is not None:
             selection, = dispositions
-            counts = _dispositions(selection, inventories, pin, commands, copies[0] if copies else None)
+            counts = _dispositions(selection, inventories, pin, commands, copies[0] if copies else None,
+                                   anchors, links[0] if links else None)
             report.update(dispositions=counts, commands_verified=False)
+            if links:
+                report.update(rendered_links_compared=len(anchors), remote_targets_verified=False)
         if commands is not None:
             report.update(command_blocks=commands, commands_verified=False)
             if copies:

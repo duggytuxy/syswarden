@@ -5,11 +5,12 @@ import "math"
 // AppendAccounting records completed Append calls on one handle. It counts
 // attempts, not distinct events. It cannot measure losses before submission
 // or restore the counters of a previous writer after reopening a segment.
-// Unless Saturated, Attempts equals the sum of the six outcome counters.
+// Unless Saturated, Attempts equals the sum of the seven outcome counters.
 type AppendAccounting struct {
 	Attempts     uint64
 	Acknowledged uint64 // Fully written, synchronized and verified.
 	Full         uint64 // Frame or byte capacity refused the append.
+	Pressure     uint64 // Filesystem space or inode reserves prevented the write.
 	Conflicts    uint64 // The caller supplied a different cursor.
 	Invalid      uint64 // The observation could not be encoded.
 	Unavailable  uint64 // Other pre-write refusals, including a poisoned handle.

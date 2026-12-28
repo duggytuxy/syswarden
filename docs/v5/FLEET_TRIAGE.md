@@ -64,6 +64,30 @@ Use [receipt windows and severity filters](INCIDENT_GAPS.md#which-fleet-observat
 to narrow individual events within a group. Press x to reset all filters.
 The full page is checked before any filtering takes place.
 
+## Open the alert overview
+
+Press `v` in the historical triage model or select `--overview` in the
+standalone or packaged reader. The packaged path uses the same sealed
+page and independent grant as the other historical views. For example,
+append `--overview --l4-l7` to the authorized reader arguments. The
+text readers render once and exit.
+
+The overview shows the latest matching receipt in UTC for each row.
+**Other exact** includes L2, L3, L5 and L6. **Uncertain** includes all
+layers without an exact classification. **High+** counts exact high and
+critical ratings. **Unrated** counts every receipt without an exact
+severity, including a partial critical rating. Stale counts can overlap
+either group. On the example above, both L4 receipts count toward High+.
+One of them is stale. The L7 receipt counts toward Unrated.
+
+In the interactive model, press `]` or `[` to pick a populated row.
+Enter opens its newest matching receipt. Ties use the original page
+order. Esc from the overview cancels the choice. Filters and page
+replacement clear the pending choice. The underlying receipt keeps its
+focus while it remains visible and authorized. Gaps and source coverage
+describe the full selection even when no events match. Neither a rating
+nor a receipt time establishes current enforcement.
+
 ## Produce a private page
 
 1. Obtain the exact selected [fleet state](FLEET_STATE.md) and authorized
@@ -108,8 +132,9 @@ interval means no page. A report that has already expired counts as a gap.
 The command is available from source. It shares the terminal decoder,
 filters and counters. By default it expands every selected group in
 plain text and exits. Choose `--timeline` for individual receipts in
-newest-first order. For a table without receipt details, choose `--summary`,
-`--severity-gaps` or `--explain-filters`. These four modes are mutually exclusive.
+newest-first order. Use `--overview` for the latest matching times.
+For a table without individual times, choose `--summary`, `--receipt-ages`,
+`--severity-gaps` or `--explain-filters`. Select only one display mode.
 It is separate from the installed [live viewer](ALERT_NAVIGATION.md).
 
 Use a reviewed checkout, the project Go toolchain, an ordinary user and a

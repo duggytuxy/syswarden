@@ -80,6 +80,7 @@ once. Until saturation, `Attempts` equals the sum of the following outcomes.
 | --- | --- |
 | `Acknowledged` | The write, synchronization and readback succeeded. Retain the returned cursor. |
 | `Full` | A byte or frame limit prevented the write. Stop accepting dependent work until there is capacity. |
+| `Pressure` | The filesystem would lose the recovery reserve or cannot support a checkpoint. Preserve the input and obtain a new capacity assessment. |
 | `Conflicts` | The expected cursor differed. Reconcile ownership before submitting new work. |
 | `Invalid` | The observation failed encoding. Correct the input without inserting fictional events. |
 | `Unavailable` | No write was attempted. Check for closure, freezing, an exhausted sequence or an earlier failure. |
@@ -192,8 +193,12 @@ not an interactive command or a source of new grants.
    shrink, seal and execute seals. Use a fresh private anonymous pipe
    for stdout. Reject named pipes and mixed output. Close unrelated
    descriptors before starting the process. Maintain a private read lease
-   through delivery. The reader checks the segment and checkpoint metadata
-   again before handoff and checks elapsed time against the remaining grant.
+   through delivery. The reader holds the cooperating journal lock during
+   authentication and the final clock, descriptor and metadata checks.
+   It closes the segment and releases the lock before writing the receipt
+   so a stalled recipient cannot delay a cooperating writer. The launcher
+   still owns the external read lease. The reader checks elapsed time
+   against the remaining grant before writing.
    These observations cannot rule out every intervening change.
 5. Require successful exit and one exact receipt before accepting anything.
    Verify it independently against the protected original with

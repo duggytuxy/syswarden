@@ -190,7 +190,17 @@ cannot establish uninterrupted custody. The
 [regression tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
 use synthetic inventories for both package families.
 
-For #541, the guard also compares the main package database across the
+For #541, keep `/etc/os-release` stable throughout inspection and
+authorization. The selector must be a trusted regular file or a direct
+link to `/usr/lib/os-release` using its absolute or standard relative
+path. The CLI checks the selector and target identities around the read
+and package query. The guard checks them again before authorization and
+dispatch. On failure, verify the distribution files with the administrator
+before a fresh review. Do not retry a pending request. The regression
+`TestWazuhReleaseIdentityAcrossInventory` uses temporary files and
+simulated DEB and RPM inventories.
+
+The guard also compares the main package database across the
 entire authorization exchange under the native lock. It samples trusted
 metadata before inspecting installed packages, before asking for approval
 and after the final service, account and policy checks. Each sample and

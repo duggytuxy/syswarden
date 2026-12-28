@@ -35,6 +35,8 @@ func ParseTriageFilter(args []string) (TriageFilter, error) {
 			f.mode = showReceiptAges
 		case key == "--timeline" && !assigned && f.mode == showEvents:
 			f.mode = showTimeline
+		case key == "--overview" && !assigned && f.mode == showEvents:
+			f.mode = showOverview
 		case key == "--summary" && !assigned && f.mode == showEvents:
 			f.mode = showLayerSummary
 		case key == "--severity-gaps" && !assigned && f.mode == showEvents:

@@ -106,3 +106,59 @@ func TestFleetStructureDeliveryRequiresRecordedPeers(t *testing.T) {
 		})
 	}
 }
+
+func TestFleetNodeChecksRequireSeparateRecordedDisclosure(t *testing.T) {
+	for _, test := range []string{"approved", "counts only", "revoked", "replaced", "ordinary", "matching node changed"} {
+		t.Run(test, func(t *testing.T) {
+			b, inputs, a := structureDelivery(t)
+			a.Grant.ReadNodeChecks = test != "counts only"
+			if test == "ordinary" {
+				a.Grant.PeerRevision = 0
+				out, err := fleetconsole.RenderStructure(b.View, inputs, func() (fleetconsole.StructureAccess, time.Time, error) {
+					return a, a.Grant.ReadAt, nil
+				})
+				if err != alertview.ErrUnavailable || out != nil {
+					t.Fatal("ordinary disclosure accepted Node checks")
+				}
+				return
+			}
+			calls := 0
+			out, err := fleetconsole.RenderPeerStructure(t.Context(), b.Reader, b.Rows, b.View, inputs, func() (fleetconsole.StructureAccess, error) {
+				calls++
+				if calls == 2 {
+					switch test {
+					case "revoked":
+						a.Grant.ReadNodeChecks = false
+					case "replaced":
+						if _, err := b.Reader.Refresh(t.Context()); err != nil {
+							t.Fatal(err)
+						}
+					case "matching node changed":
+						inputs[2].Wire[0] = '!'
+					}
+				}
+				return a, nil
+			})
+			if test != "approved" && test != "counts only" {
+				if err != alertview.ErrUnavailable || out != nil {
+					t.Fatal("private view survived a changed decision")
+				}
+				return
+			}
+			if err != nil || len(out) == 0 || calls != 2 {
+				t.Fatal(err)
+			}
+			page := string(out)
+			for _, text := range []string{"Nodes to review", "2 of 3 selected nodes need attention", "Position 1<span>Supplied", "Position 2<span>No report", "Compare policy", "Refresh evidence</span>", "Forwarding</small>mismatch"} {
+				if strings.Contains(page, text) != a.Grant.ReadNodeChecks {
+					t.Fatalf("wrong disclosure for %q", text)
+				}
+			}
+			for _, restricted := range []string{"Position 3", inputs[0].Identity.NodeID, a.Grant.Selection.SHA256, "captured_unix_ms", "<script"} {
+				if strings.Contains(page, restricted) {
+					t.Fatalf("unexpected contents for %s", test)
+				}
+			}
+		})
+	}
+}

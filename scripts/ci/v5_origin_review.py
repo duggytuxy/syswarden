@@ -563,8 +563,61 @@ def _patch_support(stack, selection, state, state_pin, observations, seen, now_m
     return end
 
 
+def _support_review(stack, selection, revoked, policy, history, latest_ms, options, channel_pin, previous_commit,
+                    seen, now_ms):
+    """Verify a detached historical review of the policy and the exact interrupted attempt."""
+    if (type(selection) not in (tuple, list) or len(selection) != 2 or type(selection[0]) is not str
+            or not Path(selection[0]).is_absolute() or type(revoked) not in (tuple, list)):
+        raise ValueError("invalid patch reviewer selection")
+    root, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
+    records = private.Records(root)
+    document = records.read("review-seal.json", private.seal.MAX_DOCUMENT_BYTES)
+    signature = records.read("review-seal.sig", private.seal.SIGNATURE_BYTES)
+    key = records.read("reviewer.der", private.seal.KEY_BYTES)
+    records.claim_files(seen)
+    stack.callback(records.recheck)
+    scope = b"syswarden-patch-support-review/v1\0" + bytes.fromhex(policy) + bytes.fromhex(history)
+    expires = private.seal.verify_seal(
+        document, signature, key, evidence_sha256=ivv.digest(scope), binding_sha256=options["binding_sha256"],
+        channel_sha256=channel_pin, commit=options["commit"], trusted_key_sha256=selection[1],
+        latest_ms=latest_ms, now_ms=now_ms, revoked_key_sha256=tuple(revoked),
+    )
+    # Rotation can remove a predecessor's updater key from the patch trust set.
+    for commit in (previous_commit, options["commit"]):
+        private._separate_reviewer(options["repository"], commit, key)
+    return expires
+
+
+def _archive_sizes(plan, baseline, patch):
+    """Compare actual archive sizes by package and format, with no rounding across limits."""
+    limits = plan.pop("limits", None)
+    approved = plan.pop("approved_unix_ms", None)
+    if (plan != dict(schema="syswarden-archive-size-plan/v1", baseline=baseline["commit"], patch=patch["release"],
+                     go_version=patch["rebuilds"]["source"]["go_version"])
+            or type(approved) is not int or not 0 < approved < patch["rebuilds"]["source_date_epoch"] * 1000
+            or type(limits) is not dict):
+        raise ValueError("invalid or late package size plan")
+
+    def measured(report):
+        files = {item["filename"]: item["size"] for item in report["objects"]}
+        return {(item.family, item.package_name): (item.filename, files[item.filename])
+                for item in delivery.identity.identity_coordinates(report["release"])}
+
+    before, after = measured(baseline), measured(patch)
+    if before.keys() != after.keys() or set(limits) != {name for name, _ in after.values()}:
+        raise ValueError("incomplete package size matrix")
+    for role, (name, size) in after.items():
+        bounds = delivery.gate.exact_keys(limits[name], {"max_bytes", "max_growth_bps"}, "package size")
+        ceiling, growth = bounds["max_bytes"], bounds["max_growth_bps"]
+        if (type(ceiling) is not int or not size <= ceiling <= delivery.gate.MAX_PACKAGE_BYTES
+                or type(growth) is not int or not 0 <= growth <= 10000 * delivery.gate.MAX_PACKAGE_BYTES
+                or size * 10000 > before[role][1] * (10000 + growth)):
+            raise ValueError("package size outside declared limits")
+    return len(after)
+
+
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
-                   recovery=None, captures=None):
+                   recovery=None, captures=None, size_plan=None):
     """Rebuild each checkpoint inventory from a separate approved archive review."""
     if len(retained) != len(releases) - 1:
         raise ValueError("one review per earlier release required")
@@ -641,6 +694,8 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
         raise ValueError("installed package not verified")
     if recovery is not None:
         report.update(_check_recovery(recovery, baseline, report, source["filename"], options))
+        if size_plan is not None:
+            report["archive_sizes_compared"] = _archive_sizes(size_plan, baseline, report)
         if captures is not None:
             report.update(_check_captures(captures, baseline, report, catalogs, options["family"]))
     for recheck in rechecks:
@@ -676,12 +731,46 @@ def _observe_releases(stack, seen, root, releases):
     return objects
 
 
-def _promotion_readers(stack, selection, previous, current, objects, options, seen, now_ms):
+def _reader_responses(stack, selection, readers_pin, seen):
+    """Keep the original transfer summaries and their independent review pin under observation."""
+    if (type(selection) not in (tuple, list) or len(selection) != 2 or type(selection[0]) is not str
+            or not Path(selection[0]).is_absolute()):
+        raise ValueError("invalid response export")
+    root, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
+    records = private.Records(root)
+    plan = ivv.strict_json(records.read("responses.json", 1024, delivery._require_pin(selection[1])))
+    delivery.gate.exact_keys(plan, {"schema", "readers_sha256", "before", "after"}, "response pins")
+    if plan["schema"] != "syswarden-reader-responses/v1" or plan["readers_sha256"] != readers_pin:
+        raise ValueError("wrong response scope")
+    summaries = {role: records.read(role + ".tsv", 4096, delivery._require_pin(plan[role]))
+                 for role in ("before", "after")}
+    records.claim_files(seen)
+    stack.callback(records.recheck)
+    return summaries
+
+
+def _compare_responses(raw, urls, captured):
+    """Require one direct HTTP 200 response per captured file, beginning with discovery."""
+    def line(url, name):
+        return f"{url}\t200\t0\t{captured[name][0]}".encode("ascii")
+
+    discovery = line(BASE + "latest/channel.json", "channel.json")
+    expected = [line(url, name) for name, url in urls.items()]
+    first, *objects, end = raw.split(b"\n")
+    if first != discovery or end or sorted(objects) != sorted(expected):
+        raise ValueError("missing, redirected or incomplete reader response")
+    return len(objects) + 1
+
+
+def _promotion_readers(stack, selection, previous, current, objects, options, seen, now_ms, responses=None):
     """Check two overlapping transfers, each pinned to its own discovery result."""
     root, plan = _private_plan(stack, selection, "readers.json", {"before", "after"}, seen)
     delivery.gate.exact_keys(plan, {"schema", "before", "after"}, "reader comparison")
     if plan["schema"] != "syswarden-promotion-readers/v1":
         raise ValueError("wrong reader profile")
+    if responses is not None:
+        summaries = _reader_responses(stack, responses, selection[1], seen)
+    compared = 0
     family = options["family"]
     package = "syswarden-base" if options["installation"] == "fresh" else options["installation"]
     switch = current.issued_at * 1000
@@ -709,12 +798,16 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         captured = stack.enter_context(files.observe_directory(root / role, set(expected), seen=seen))
         if captured != expected:
             raise ValueError("reader received a mixed or incomplete release")
+        if responses is not None:
+            compared += _compare_responses(summaries[role], row["urls"], captured)
+    return compared
 
 
 def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, retained,
              installed_sha256, staged=None, builds=None, retained_builds=None, recovery_copy=None,
              patch_captures=None, patch_state=None, patch_interruption=None, cache_copy=None,
-             before_promotion=None, promotion_readers=None, patch_support=None, **options):
+             before_promotion=None, promotion_readers=None, reader_responses=None, patch_support=None,
+             support_review=None, revoked_reviewer=(), archive_size_plan=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -724,6 +817,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("paired patch review requires the staged transfer")
     if recovery_copy is not None and (retained is None or builds is None or retained_builds is None):
         raise ValueError("recovery requires the complete patch build history")
+    if archive_size_plan is not None and recovery_copy is None:
+        raise ValueError("archive size limits require the complete recovery pair")
     if patch_captures is not None and recovery_copy is None:
         raise ValueError("patch captures require a reviewed recovery copy")
     if patch_state is not None and patch_captures is None:
@@ -732,8 +827,13 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("interruption history requires patch state")
     if patch_support is not None and patch_interruption is None:
         raise ValueError("a support comparison requires the interrupted patch history")
+    if ((support_review is not None and patch_support is None)
+            or (revoked_reviewer and support_review is None)):
+        raise ValueError("incomplete patch reviewer selection")
     if promotion_readers is not None and before_promotion is None:
         raise ValueError("reader comparison requires both promotion snapshots")
+    if reader_responses is not None and promotion_readers is None:
+        raise ValueError("responses require separate reader exports")
     if cache_copy is not None and (retained is None or not isinstance(cache_copy, Path)
                                    or not cache_copy.is_absolute()):
         raise ValueError("cache comparison requires archive review and an absolute path")
@@ -760,6 +860,9 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         recovery = None
         if recovery_copy is not None:
             recovery = _recovery_copy(stack, recovery_copy, releases[-2], options, seen)
+        size_plan = None
+        if archive_size_plan is not None:
+            _, size_plan = _private_plan(stack, archive_size_plan, "sizes.json", set(), seen)
         captures = None if patch_captures is None else _observe_captures(stack, patch_captures, seen)
         if patch_state is not None:
             state = _observe_patch_state(stack, patch_state, recovery_copy[1], seen)
@@ -769,6 +872,13 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                 if patch_support is not None:
                     support_end = _patch_support(stack, patch_support, state, patch_state[1], observations,
                                                  seen, start // 1_000_000)
+                    if support_review is not None:
+                        expires = _support_review(
+                            stack, support_review, revoked_reviewer, patch_support[1], patch_interruption[1],
+                            observations[-1]["observed_unix_ms"], options, channel_sha256, releases[-2].commit,
+                            seen, start // 1_000_000,
+                        )
+                        support_end = min(support_end, expires)
         objects = _observe_releases(stack, seen, origin, releases)
         if before_promotion is not None:
             # While discovery still selects the previous version, the new
@@ -785,14 +895,15 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             stack.enter_context(files.pinned_discovery(cache_copy / "latest", channel_sha256, seen=seen))
             _observe_releases(stack, seen, cache_copy, releases)
         if promotion_readers is not None:
-            _promotion_readers(stack, promotion_readers, history[-1], current, objects, options, seen,
-                               start // 1_000_000)
+            responses = _promotion_readers(stack, promotion_readers, history[-1], current, objects, options, seen,
+                                           start // 1_000_000, reader_responses)
         # A match to the historical bytes cannot replace the current review.
         if retained is None:
             report = _candidate(current, options)
         else:
             report = _audit_history(stack, seen, releases, retained, installed_sha256, options,
-                                    build_reviews=build_reviews, recovery=recovery, captures=captures)
+                                    build_reviews=build_reviews, recovery=recovery, captures=captures,
+                                    size_plan=size_plan)
         if staged is not None:
             selected = {report["selected_url"], *report["verification_urls"]}
             expected = {item["filename"]: (item["size"], item["sha256"])
@@ -811,8 +922,12 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                           interrupted_recovery_verified=False)
         if patch_support is not None:
             report.update(patch_support_compared=True, support_policy_authenticated=False)
+            if support_review is not None:
+                report.update(support_review_signature_verified=True)
         if promotion_readers is not None:
             report.update(reader_exports_compared=2, concurrent_downloads_verified=False)
+            if reader_responses is not None:
+                report.update(reader_responses_compared=responses, live_routing_verified=False)
     if retained is None:
         report.update(schema="syswarden-origin-restore-preview/v1", historical_signatures_rechecked=False)
     elif staged is not None:
@@ -909,6 +1024,8 @@ def main() -> int:
                 help="also check that every object was present with the preceding discovery record")
             add("--promotion-readers", nargs=2, metavar=("DIRECTORY", "READERS_SHA256"),
                 help="compare two overlapping reader exports across the discovery switch")
+            add("--reader-responses", nargs=2, metavar=("DIRECTORY", "RESPONSES_SHA256"),
+                help="compare direct HTTP response summaries for both readers including discovery")
             add("--staged", type=Path, help="check the selected package and verification files in a private copy")
             add("--recovery-copy", nargs=2, metavar=("DIRECTORY", "PAIR_SHA256"),
                 help="compare a pinned recovery plan and the prior package with the full patch build history")
@@ -920,6 +1037,12 @@ def main() -> int:
                 help="compare the preflight backup and ordered logs of an interrupted patch rehearsal")
             add("--patch-support", nargs=2, metavar=("DIRECTORY", "SUPPORT_SHA256"),
                 help="check the declared support period and recovery mode for this exact patch history")
+            add("--support-review", nargs=2, metavar=("DIRECTORY", "REVIEWER_SHA256"),
+                help="verify a detached historical review of this policy and interrupted patch")
+            mode.add_argument("--revoked-reviewer", action="append", default=[], metavar="SHA256",
+                              help="exclude this reviewer key from a signed support comparison")
+            add("--archive-size-plan", nargs=2, metavar=("DIRECTORY", "SIZES_SHA256"),
+                help="compare measured package sizes with limits set before the patch commit")
             add_build_options(mode, _Once)
             mode.add_argument("--retained", action="append", nargs=3,
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])

@@ -44,6 +44,16 @@ Every constructor requires explicit byte and frame ceilings, bounded by 8 MiB
 and 1,024 frames. Existing file size is checked before allocation. Each append
 checks remaining capacity before writing. A full segment returns `ErrFull`;
 the writer never silently evicts a record, rotates or retries a write.
+
+After verifying the committed prefix, the writer asks the filesystem of the
+open segment for available space. It budgets the next complete frame, a
+checkpoint, one directory block and the 8 MiB recovery reserve. The same
+free inode floor as rotation applies. This check uses space available to
+an unprivileged process. It cannot reserve the space, detect every quota
+or prevent an allocation error after the check. A failed capacity query
+stops the append before a write. A subsequent write failure still requires
+recovery even if the capacity check succeeded.
+
 [Append accounting and explicit rotation](JOURNAL_EXPORT.md) track the outcomes
 of submitted calls and check the retained directory before a new segment.
 The caller still owns queue bounds, upstream loss reporting and provisioning
@@ -75,6 +85,7 @@ an intact prefix. Check capacity separately and retain exclusive use.
 | --- | --- |
 | `ErrConflict` | Another position is current. Stop the consumer and resolve the trusted cursor independently. |
 | `ErrSealed` or `ErrClosed` | The handle cannot support active observation. Verify the handoff before using another writer. |
+| `ErrStoragePressure` | No frame was written. Preserve the observation externally, restore capacity and recheck the original cursor before a deliberate retry. |
 | `ErrChanged` | Preserve the evidence. A failed storage check disables this writer even if the original names return. |
 | `ErrCheckpointCollision` | A pending or final name was occupied. Inspect both entries and the segment before recovery. |
 
@@ -99,7 +110,9 @@ history. Keep all disputed copies for review.
 flowchart TD
     E[Exact expected cursor and event] --> L[Lock handle and attest storage]
     L --> B[Validate frame and byte/frame capacity]
-    B --> W[One kernel append write]
+    B --> P{Recovery reserve available?}
+    P -->|No| N[Refuse before write]
+    P -->|Yes| W[One kernel append write]
     W --> S[File fsync]
     S --> V[Verify entry, descriptor and expected size]
     V --> R[Advance handle cursor and return receipt]

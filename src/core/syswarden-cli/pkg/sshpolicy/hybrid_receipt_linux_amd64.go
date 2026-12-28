@@ -3,12 +3,15 @@
 package sshpolicy
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // HybridAccessPins come from independent approval of the exact exchange.
@@ -36,6 +39,14 @@ type HybridGroupObservation struct {
 	Complete            bool     `json:"-"`
 }
 
+// HybridAuthorizedKey holds the single effective authorized_keys entry
+// independently observed for this session. Keep it private, including any
+// options. The signed receipt cannot identify the matching entry itself.
+type HybridAuthorizedKey struct {
+	User, SessionSHA256 string `json:"-"`
+	Entry               []byte `json:"-"`
+}
+
 // HybridAccessHop is a separately authenticated observation of the signed
 // session. For a forwarded route supply the jump before the destination.
 // The receipt commits to session identities, not to the negotiated methods.
@@ -45,6 +56,7 @@ type HybridAccessHop struct {
 	ClientOffer              []string                   `json:"-"`
 	Server                   HybridKEXLists             `json:"-"`
 	ServerConfig             []byte                     `json:"-"`
+	AuthorizedKey            *HybridAuthorizedKey       `json:"-"`
 	Groups                   *HybridGroupObservation    `json:"-"`
 	Authentication           HybridServerAuthentication `json:"-"`
 }
@@ -230,7 +242,55 @@ func permitsHybridForward(values sshEffective, target string) bool {
 	return matched
 }
 
+// Accept a bounded, canonical subset only. Compare the exact wire key
+// and declared type. Never ignore a second entry, a forced command,
+// an unresolved condition or an unsupported forwarding restriction.
+func (a *HybridAuthorizedKey) permits(pin sshAccessPin, session, jumpTarget string) bool {
+	if a == nil || a.User != pin.User || a.SessionSHA256 != session || len(a.Entry) == 0 || len(a.Entry) > 32<<10 {
+		return false
+	}
+	line := bytes.TrimSuffix(a.Entry, []byte("\n"))
+	if bytes.ContainsAny(line, "\r\n\x00") {
+		return false
+	}
+	key, _, options, rest, err := ssh.ParseAuthorizedKey(line)
+	if err != nil || len(rest) != 0 || !bytes.Equal(key.Marshal(), pin.ClientKey) || len(options) > 32 {
+		return false
+	}
+	canonical := string(bytes.TrimSuffix(ssh.MarshalAuthorizedKey(key), []byte("\n")))
+	if len(options) > 0 {
+		canonical = strings.Join(options, ",") + " " + canonical
+	}
+	if string(line) != canonical && !bytes.HasPrefix(line, []byte(canonical+" ")) {
+		return false
+	}
+	seen := make(map[string]bool)
+	for _, option := range options {
+		if seen[option] {
+			return false
+		}
+		seen[option] = true
+		switch option {
+		case "no-pty", "no-agent-forwarding", "no-X11-forwarding", "no-user-rc":
+		case "restrict", "no-port-forwarding":
+			if jumpTarget != "" {
+				return false
+			}
+		default:
+			if jumpTarget == "" || option != `permitopen="`+jumpTarget+`"` {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []HybridAccessHop) ([]HybridHopReview, error) {
+	// Partial observations must never look like a check of the full route.
+	checkKeys := false
+	for _, hop := range hops {
+		checkKeys = checkKeys || hop.AuthorizedKey != nil
+	}
 	results := make([]HybridHopReview, 0, len(hops))
 	var refusal error
 	check := func(id, jumpTarget string, pin sshAccessPin, session string) bool {
@@ -242,6 +302,7 @@ func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []Hybri
 		endpoint, err := netip.ParseAddrPort(pin.Address)
 		if err != nil || h.ContextID != id || h.Jump != (jumpTarget != "") || auth.SessionSHA256 != session ||
 			(h.Groups != nil && h.Groups.SessionSHA256 != session) ||
+			(checkKeys && !h.AuthorizedKey.permits(pin, session, jumpTarget)) ||
 			!matchesHybridKey(pin.HostKey, h.HostKeySHA256, auth.HostKey) || !matchesHybridClientKey(pin.ClientKey, auth) {
 			return false
 		}
