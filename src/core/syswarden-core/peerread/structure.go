@@ -95,6 +95,33 @@ type StructureSample struct {
 // fleet order. Supply the earliest viewer or grant deadline. The returned
 // instants confer no permission to read counts.
 func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time) (time.Time, time.Time, error) {
+	return r.structureWindow(rows, fleet, revision, samples, deadline, nil)
+}
+
+// StructureTimeline keeps the two measurements inside the same authenticated
+// challenge. Capture and node observation may occur in either order. The
+// collector must have received both by assessment. Only affected positions
+// with current receipts can carry times.
+type StructureTimeline struct {
+	Source                                      string    `json:"-"`
+	Challenge, Capture, Observation, Collection time.Time `json:"-"`
+}
+
+// StructureTimelines requires a separate disclosure for report origins and
+// timing on the full selection. Never reuse these private times after expiry.
+func (r *Reader) StructureTimelines(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time, allowTiming bool) (time.Time, time.Time, []StructureTimeline, error) {
+	if !allowTiming || len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
+		return time.Time{}, time.Time{}, nil, ErrAuthority
+	}
+	times := make([]StructureTimeline, len(rows))
+	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, times)
+	if err != nil {
+		return time.Time{}, time.Time{}, nil, err
+	}
+	return at, until, times, nil
+}
+
+func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time, times []StructureTimeline) (time.Time, time.Time, error) {
 	if r == nil || r.replay == nil || len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
@@ -127,6 +154,9 @@ func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		if !ok || entries[i].NodeState.Identity != sample.Identity {
 			return time.Time{}, time.Time{}, ErrAuthority
 		}
+		if times != nil {
+			times[i].Source = row.structureSource(sample)
+		}
 		if sample.Digest == ([sha256.Size]byte{}) {
 			if len(sample.Wire) != 0 || sample.EarliestUnixMS != 0 {
 				return time.Time{}, time.Time{}, ErrAuthority
@@ -149,6 +179,14 @@ func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		// Expired receipts can only contribute a stale count. An expired
 		// window during a read still invalidates all previously fresh rows.
 		review := receipt.Review(fleet.AssessedAt(), sample.EarliestUnixMS)
+		if times != nil && review.Finding != v5.Stale && review.Finding != "matched" {
+			observed, err := time.Parse(time.RFC3339Nano, row.entry.ObservedAt.Reported.Value)
+			if err != nil || collected.After(fleet.AssessedAt()) || review.RecheckAt.IsZero() {
+				return time.Time{}, time.Time{}, ErrAuthority
+			}
+			times[i].Challenge, times[i].Capture = row.issuedAt.UTC(), capture.UTC()
+			times[i].Observation, times[i].Collection = observed.UTC(), collected.UTC()
+		}
 		if review.Finding != v5.Stale && review.RecheckAt.Before(until) {
 			until = review.RecheckAt
 		}
@@ -183,21 +221,24 @@ func (r *Reader) StructureSources(rows []Row, fleet v5.FleetStateView, revision 
 	}
 	sources := make([]string, len(pins))
 	for i, pin := range pins {
-		row := reports[pin.Identity]
-		switch {
-		case pin.Digest != ([sha256.Size]byte{}):
-			sources[i] = "Supplied"
-		case row.cached:
-			sources[i] = "Cached only"
-		case row.entry.ReportState == v5.Stale:
-			sources[i] = "Stale report"
-		case row.entry.ReportState == v5.Rejected:
-			sources[i] = "Rejected report"
-		case row.entry.ReportState == v5.Unavailable:
-			sources[i] = "No report"
-		default:
-			sources[i] = "No receipt"
-		}
+		sources[i] = reports[pin.Identity].structureSource(pin)
 	}
 	return at, until, sources, nil
+}
+
+func (row Row) structureSource(pin StructureSample) string {
+	switch {
+	case pin.Digest != ([sha256.Size]byte{}):
+		return "Supplied"
+	case row.cached:
+		return "Cached only"
+	case row.entry.ReportState == v5.Stale:
+		return "Stale report"
+	case row.entry.ReportState == v5.Rejected:
+		return "Rejected report"
+	case row.entry.ReportState == v5.Unavailable:
+		return "No report"
+	default:
+		return "No receipt"
+	}
 }

@@ -46,9 +46,9 @@ func (r Receipt) PrepareUnverifiedExpiry(unrelatedSHA256 string, check OutcomeIn
 }
 
 // PrepareUnverifiedRollbackIntent checks a private inspection of an owned
-// network effect following an applied or partial observation. Retain the
-// signed prefix and private bytes independently before Record. This records
-// only intent and grants no permission to change the host.
+// network effect after application, partial application or an expiry
+// without verification. Retain the signed prefix and private bytes
+// independently before Record. This grants no permission to change the host.
 func (r Receipt) PrepareUnverifiedRollbackIntent(unrelatedSHA256 string, check OutcomeInspection) (Observation, []byte, error) {
 	if r.reviewOnly || check.Event != RollbackStarted {
 		return Observation{}, nil, ErrTransition
@@ -71,8 +71,8 @@ type EffectInspection struct {
 }
 
 // EffectReview separates a point measurement from the signed
-// history. ExpiryInspectionState is populated only for ReviewUnverifiedExpiry and
-// describes the historical inspection. ObservedState describes the fresh
+// history. ExpiryInspectionState describes a signed expiry measurement
+// when the timeline includes one. ObservedState describes the fresh
 // comparison. Neither can confirm who changed the state, when or how.
 type EffectReview struct {
 	OfflineIncidentReport   `json:"-"`
@@ -110,9 +110,9 @@ func (v OfflineReview) ReviewUnverifiedExpiry(directory, prefix, successor *os.F
 }
 
 // ReviewUnverifiedRollbackIntent compares a disputed rollback intent with
-// its signed application prefix. Authorize both capsules and all private
-// reads under one exclusive lease. The result remains missing even if the
-// current state matches the original state.
+// the signed application or expiry prefix. Authorize both capsules and
+// all private reads under one exclusive lease. The result remains missing
+// even if the current state matches the original state.
 func (v OfflineReview) ReviewUnverifiedRollbackIntent(directory, prefix, successor *os.File, basis incident.ResponseBasis, files []*os.File,
 	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
 	kind := v.Request.Trust.Expected.Kind

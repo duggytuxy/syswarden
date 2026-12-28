@@ -628,3 +628,43 @@ review. Preserve administrator choices and investigate any difference.
 Require `debian_inventories_compared` equal to 9. Verify the Debian
 release, package authenticity, effective hardening and continued access
 on the actual system independently.
+
+### Compare installed maintainer scripts and detection catalogs
+
+After the program ownership comparison, add
+`--package-controls "${CONTROLS_DIRECTORY:?}"` to the same review.
+Keep the status and ownership inputs. Use another absolute private
+directory with the same permissions and independent copies of all eight
+signed stage logs. Keep only the log for the interrupted attempt.
+
+For each of the seven known installations, have the independent collector
+record the presence of all four maintainer script names in the dpkg
+control inventory of the full package. Store the observation in
+`<stage>.hooks` with exactly one tab between each name and state and a
+final newline. The expected original inventory is shown below.
+
+```text
+preinst	present
+postinst	present
+prerm	present
+postrm	present
+```
+
+At the four v5 observations the last state must be `absent`. Record
+absence only after a successful complete inventory. Do not infer it from
+a failed query or missing copy. For each present script retain its exact
+bytes as `<stage>.<name>`. Keep the original three or four scripts for
+each stage without running them. For the detection catalog copy the
+exact installed `/opt/syswarden/signatures.json` as
+`<stage>.signatures.json`. Do not reformat JSON or regenerate any script.
+
+The offline check compares 24 script copies and seven catalogs with the
+validated DEB members. It uses the original package at `initial`,
+`restored` and `final_restore`, and the reviewed candidate at
+`recovered`, `reloaded`, `rebooted` and `repeated`.
+Require `maintainer_scripts_compared` equal to 24 and
+`signature_catalogs_compared` equal to 7. A difference, including an
+authorized local edit, needs independent investigation. Preserve the
+files. The reader does not establish collector authenticity, script
+execution, the catalog loaded by the service or native lifecycle
+acceptance. This optional comparison does not extend an existing seal.

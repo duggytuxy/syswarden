@@ -113,6 +113,23 @@ func ReviewPublishedIntegrity(directory *os.File, name string, access IntegrityA
 	return v5.EncodeIntegrityReview(review.IntegrityReview)
 }
 
+// ReviewScan connects one in-process monitor result to an independently
+// selected event in a signed publication. Leave Evidence.Files nil. Only
+// the acknowledged scan supplies the private rows. The caller needs the
+// same disclosure authority and read lease as ReviewPublishedIntegrity.
+func (p IntegrityPublication) ReviewScan(access IntegrityAccess, scan integrity.Observation) ([]byte, error) {
+	event, err := scan.ComparisonReference()
+	if err != nil || event != p.Plan.Event || scan.Head != p.Evidence.Approval.Expected || p.Evidence.Files != nil {
+		return nil, ErrIntegrityRead
+	}
+	p.Evidence.Files = scan.PrivateFiles()
+	replay, _, err := readIntegrityPublication(p.Directory, p.Name, access, p.Plan, p.Evidence)
+	if err != nil || replay.end != scan.Cursor {
+		return nil, ErrIntegrityRead
+	}
+	return v5.EncodeIntegrityReview(replay.IntegrityReview)
+}
+
 // A capsule and a private review use the same validated projection and the
 // same publication. Never reopen the journal to obtain a separate receipt.
 func readIntegrityPublication(directory *os.File, name string, access IntegrityAccess, plan IntegrityPlan, evidence IntegrityEvidence) (*integrityReplay, string, error) {
@@ -154,6 +171,7 @@ func readIntegrityPublication(directory *os.File, name string, access IntegrityA
 type integrityReplay struct {
 	v5.IntegrityReview
 	window        journal.PublishedWindow // Authenticated publication for optional scan audits.
+	end           v5.JournalCursor        // End of the selected comparison, even inside a longer window.
 	previous      uint64
 	between       IntegritySignals
 	timeline      IntegritySignalTimeline
@@ -240,6 +258,9 @@ func (in Input) integrityFrame(event v5.IncidentRecordReference, selection strin
 	if err != nil {
 		return nil, err
 	}
+	replay.end = cursor
+	replay.end.NextSequence++
+	replay.end.PreviousSHA256 = selected.frameSHA256
 	review.Sequence, review.Manager = cursor.NextSequence, comparison.Manager
 	review.Files, review.Changed = len(evidence.Files), len(comparison.Changes)
 	for _, c := range comparison.Changes {

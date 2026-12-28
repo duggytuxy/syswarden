@@ -1,6 +1,7 @@
 package integrity
 
 import (
+	"context"
 	"os"
 	"strings"
 
@@ -26,6 +27,7 @@ type LocationChain []Location
 type rootBinding struct {
 	parent    int
 	active    bool
+	lost      bool
 	base      Root
 	ancestors []capturePin
 	attrs     []string
@@ -95,7 +97,7 @@ func (b *rootBinding) pin(name string, want Root) (capturePin, error) {
 // the leaf. Its identity alone cannot rule out a substituted ancestor.
 func (b *rootBinding) resolve() (int, error) {
 	var base unix.Stat_t
-	if b == nil || !b.active || unix.Fstat(b.parent, &base) != nil || base.Mode&unix.S_IFMT != unix.S_IFDIR ||
+	if b == nil || !b.active || b.lost || unix.Fstat(b.parent, &base) != nil || base.Mode&unix.S_IFMT != unix.S_IFDIR ||
 		base.Nlink == 0 || captureIdentity(base) != b.base {
 		return -1, ErrCaptureChanged
 	}
@@ -137,6 +139,17 @@ func (b *rootBinding) check() error {
 		return ErrCaptureChanged
 	}
 	return nil
+}
+
+// Even a full selection pinned under the original descriptor can now be
+// outside the enrolled path. Check the entire policy before each readable
+// open. A later restoration must not mask a loss from the final check.
+func (b *rootBinding) readCapture(ctx context.Context, proc int, p capturePin, budget *int) (File, error) {
+	if b != nil && b.check() != nil {
+		b.lost = true
+		return File{}, ErrCaptureChanged
+	}
+	return readCapture(ctx, proc, p, budget)
 }
 
 func (b *rootBinding) close() error {

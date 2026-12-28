@@ -154,13 +154,28 @@ network effects remain outside this path.
 ## Measure an unverified effect before rollback
 
 For a network block or outbound isolation, `Receipt.PrepareUnverifiedRollbackIntent`
-requires an applied or partial observation of the exact owned effect
-with access preserved. Measure that effect again using the signed rollback
-procedure. Check the target, owner, SSH access, console recovery, HA,
+requires an applied, partial or expired observation of the exact owned
+effect with access preserved. Measure that effect again using the signed
+rollback procedure. Check the target, owner, SSH access, console recovery, HA,
 exclusions, local timer and unrelated policy. Preserve the private
 inspection and protect its digest separately before recording the intent.
 This procedure records evidence only. A failed application, a partial
 observation of the original state or a quarantine requires separate review.
+
+For #231, if expiry came directly after intent or application, verify the
+[expiry inspection](#measure-an-expired-network-effect) before preparing
+the rollback intent. It must show the owned effect using the local expiry
+procedure. The rollback inspection must independently show the same effect
+using the rollback procedure. Stop if the effect was absent at expiry,
+ownership was uncertain or access changed. Preserve those observations
+through ordinary recording. A verified application followed by expiry
+still uses `PrepareOutcome` for the intent.
+
+The [preservation checks](../../src/core/syswarden-core/response/expiry_rollback_linux_amd64_test.go)
+exercise both network playbooks and reject changed safeguards at the final
+lookup. Review any [disputed append](RESPONSE_INVESTIGATION.md#review-a-disputed-rollback-after-unverified-expiry)
+with both signed records. This comparison cannot arm a timer or authorize
+an effect.
 
 At [restart](RESPONSE_INVESTIGATION.md#review-a-rollback-intent-before-verification),
 resolve the complete plan and actual state twice. Both fresh measurements

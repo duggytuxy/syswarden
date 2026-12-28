@@ -72,12 +72,22 @@ type monitorHints struct {
 func (s monitorHints) drain() (Hints, error) { return s.h, s.err }
 func (s monitorHints) close() error          { return nil }
 
+// One queued batch is consumed by the first drain. A later drain during
+// the same poll must not manufacture a second copy of the input.
+type queuedHints struct{ monitorHints }
+
+func (s *queuedHints) drain() (Hints, error) {
+	batch := s.monitorHints
+	s.monitorHints = monitorHints{}
+	return batch.drain()
+}
+
 func (f *monitorFixture) hints(t *testing.T, h Hints, err error) {
 	t.Helper()
 	if e := f.m.state.dropWatch(); e != nil {
 		t.Fatal(e)
 	}
-	f.m.state.watch = monitorHints{h, err}
+	f.m.state.watch = &queuedHints{monitorHints{h, err}}
 }
 
 func TestMonitorMissedNotificationDeadlineAndRestart(t *testing.T) {

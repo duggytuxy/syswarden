@@ -68,6 +68,29 @@ normalize supplied evidence. No network request is needed for verification.
 An offline verifier cannot discover a newer revocation. Suspend use if the
 trust history or the current time is uncertain.
 
+## Prepare the independent verifier input
+
+The evidence authority can prepare the private bytes for `verification.json`
+from its own protected originals. Use
+[IntegrityPublication.VerifierInput](../../src/core/syswarden-core/incident/integrity_proof_linux_amd64.go)
+with the independently enrolled public trust and a resolver that authorizes
+`ProvisionVerifier` for the intended recipient, revision and commitments.
+Signing, display and private verification permissions alone cannot release
+this input. The resolver must check current authority and revocation again
+after replay. The evidence authority must authenticate the recipient and
+protect delivery separately.
+
+The [encoder](../../src/core/syswarden-core/capsule/integrity.go)
+checks the signed trust snapshot. Replay reconstructs every commitment
+before returning any bytes. Neither operation needs an incoming proof
+or a private key. Preserve the returned compact JSON exactly, without
+a trailing newline. It contains private identifiers and raw commitments.
+Keep it separate from the proof and out of logs. If a commitment, grant,
+snapshot or journal binding changes, withhold the input and repeat the
+independent review. The [provisioning checks](../../src/core/syswarden-core/incident/verifier_input_linux_amd64_test.go)
+exercise these failures against a signed monitor history. No file is
+created or delivered automatically.
+
 ## Issue a proof from the protected originals
 
 1. Recover the [approved baseline](INTEGRITY_BASELINES.md), complete private
@@ -110,7 +133,7 @@ changes a baseline or authorizes a response.
 ### Keep the original journal pair stable
 
 Obtain private read custody of the journal directory before calling
-`Sign`, `Verify` or `Page`. Each operation checks the directory, segment and
+`Sign`, `Verify`, `VerifierInput` or `Page`. Each operation checks the directory, segment and
 checkpoint metadata before the first authorization lookup and again after
 each lookup. These checks do not open the files. Private verification and
 display authenticate the proof before opening the journal for replay.

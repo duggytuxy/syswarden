@@ -122,6 +122,23 @@ scan lists cannot clear those warnings. An absent review or invalid
 assessment returns no coverage. This [synthetic regression](../../src/core/syswarden-core/integrity/replacement_linux_amd64_test.go)
 does not enable a sensor or measure installed fallback performance.
 
+### Check one live file scan
+
+For an acknowledged [monitor call](INTEGRITY_RECONCILIATION.md#a-notification-arrives-during-capture),
+use [Observation.FileCoverage](../../src/core/syswarden-core/integrity/scan_receipt_linux_amd64.go)
+with independently checked start and end journal cursors and the local
+assessment for the same node, epoch and recorded second. Use both cursors
+even when two scans finished in the same second. The assessment source
+and its association with the scan still require independent authentication.
+An idle poll or an uncertain append returns no assessment.
+
+The private receipt keeps the warnings from the acknowledged scan.
+Editing the displayed fields cannot clear them. The check combines these
+warnings with independently observed gaps. An empty assessment keeps
+every native source unknown. A [live queue check](../../src/core/syswarden-core/integrity/scan_coverage_linux_amd64_test.go)
+exhausts the local drain budget and verifies that replacing watches cannot
+hide the gap. This check neither loads eBPF nor measures installed performance.
+
 ### Compare coverage by baseline generation
 
 If the native assessment changed across a replacement, use

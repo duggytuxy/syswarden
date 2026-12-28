@@ -150,7 +150,7 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 path.chmod(0o600)
         return directory
 
-    def test_dpkg_program_owners_and_original_bytes_follow_each_known_installation(self):
+    def ownership_exports(self):
         directory = self.evidence.parent / "owners"
         directory.mkdir(mode=0o700)
         expected = b"".join(f"syswarden: /{path}\n".encode() for path in sorted(BINARIES))
@@ -169,6 +169,11 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                     capture(stage + "." + Path(path).name, data)
         options = dict(self.restore_options(), upgrade_exports=self.upgrade_copies(),
                        package_status=self.package_status(), package_owners=directory)
+        return options, capture, expected
+
+    def test_dpkg_program_owners_and_original_bytes_follow_each_known_installation(self):
+        options, capture, expected = self.ownership_exports()
+        directory = options["package_owners"]
         result = self.compare(**options)
         self.assertEqual((result["package_owners_compared"], result["original_binaries_compared"]), (21, 9))
         self.assertFalse(result["native_installation_acceptance"])
@@ -187,6 +192,65 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 self.reject(**options)
             capture(name, original)
         capture("interrupted.owners", expected)
+        self.reject(**options)
+
+    def control_exports(self):
+        options, _, _ = self.ownership_exports()
+        directory = self.evidence.parent / "controls"
+        directory.mkdir(mode=0o700)
+
+        def capture(name, data):
+            output = directory / name
+            output.write_bytes(data)
+            output.chmod(0o600)
+
+        for stage in self.rows:
+            capture(stage + ".log", (self.evidence / (stage + ".log")).read_bytes())
+            if stage == "interrupted":
+                continue
+            original = stage in ("initial", "restored", "final_restore")
+            hooks = ("preinst", "postinst", "prerm")
+            for hook in hooks:
+                capture(stage + "." + hook, hook.encode("ascii"))
+            if original:
+                capture(stage + ".postrm", b"after removal")
+            inventory = b"preinst\tpresent\npostinst\tpresent\nprerm\tpresent\npostrm\t"
+            capture(stage + ".hooks", inventory + (b"present\n" if original else b"absent\n"))
+            capture(stage + ".signatures.json", b"{}\n" if original else b'{"fixture":true}\n')
+        return options | dict(package_controls=directory), capture
+
+    def test_maintainer_scripts_follow_upgrade_and_cold_restores(self):
+        options, capture = self.control_exports()
+        directory = options["package_controls"]
+        report = self.compare(**options)
+        self.assertEqual(report["maintainer_scripts_compared"], 24)
+        self.assertFalse(report["native_installation_acceptance"])
+        self.reject(**(options | dict(package_owners=None)))
+        for name in ("initial.preinst", "restored.postrm", "final_restore.postrm",
+                     "recovered.hooks", "reloaded.postinst", "rebooted.prerm", "repeated.hooks"):
+            with self.subTest(name=name):
+                original = (directory / name).read_bytes()
+                capture(name, original.replace(b"absent", b"present") if name.endswith(".hooks") else b"changed")
+                self.reject(**options)
+                capture(name, original)
+        capture("recovered.postrm", b"after removal")
+        self.reject(**options)
+
+    def test_catalog_exports_require_exact_deb_and_signed_stage(self):
+        options, capture = self.control_exports()
+        directory = options["package_controls"]
+        report = self.compare(**options)
+        self.assertEqual(report["signature_catalogs_compared"], 7)
+        self.assertFalse(report["release_acceptance"])
+        for name, other in (("initial.signatures.json", "recovered.signatures.json"),
+                            ("repeated.signatures.json", "restored.signatures.json"),
+                            ("interrupted.log", "initial.log")):
+            with self.subTest(name=name):
+                original = (directory / name).read_bytes()
+                capture(name, (directory / other).read_bytes())
+                self.reject(**options)
+                capture(name, original)
+        capture("interrupted.signatures.json", b"{}\n")
         self.reject(**options)
 
     def test_debian_inventory_checks_signed_native_rows_at_all_access_observations(self):

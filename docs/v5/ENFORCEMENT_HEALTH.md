@@ -351,3 +351,22 @@ to expire at 12:00:20 UTC precedes a 12:00:30 UTC attempt deadline by
 expiry warrants checking ownership and any renewal. The difference
 cannot establish how long packets were blocked or extend evidence
 validity. An inconsistent comparison withholds the timing projection.
+
+## Read the firewall capture age
+
+For an affected node in an authorized [recorded review](FLEET_CONSOLE.md#compare-firewall-and-node-ages),
+compare the age of the firewall capture with the age of the node report's
+observation. Each age ends at fleet assessment. For example, a firewall
+capture 280 milliseconds after the challenge followed by 720 milliseconds
+to collection is already 720 milliseconds old if assessed at collection.
+A simultaneous node observation has age zero. Neither proves traffic
+was blocked.
+
+The [interval calculation](../../src/core/syswarden-core/alertview/structure_timing_linux_amd64.go)
+uses the earlier challenge boundary and the first deadline for access or
+evidence. It rounds elapsed and remaining intervals down to milliseconds.
+A positive fraction below one millisecond reads **under 1ms**. The age of
+the capture excludes the interval before it began. The review deadline
+still accounts for that interval. Out-of-order or expired evidence cannot
+supply a current timing estimate. Obtain a fresh observation before
+drawing conclusions about present enforcement or planning recovery.

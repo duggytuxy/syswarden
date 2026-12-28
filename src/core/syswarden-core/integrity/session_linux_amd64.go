@@ -122,7 +122,7 @@ func (st *sessionState) observe(ctx context.Context, root *os.File) ([]File, err
 	if err := st.checkLocation(); err != nil {
 		return nil, err
 	}
-	actual, files, err := capture(ctx, root, st.authority.Scope.Paths, st.authority.Scope.Root)
+	actual, files, err := captureFiles(ctx, root, st.authority.Scope.Paths, st.authority.Scope.Root, st.binding.readCapture)
 	if lost := st.checkLocation(); lost != nil {
 		return nil, lost
 	}

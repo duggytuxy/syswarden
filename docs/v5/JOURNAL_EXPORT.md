@@ -213,3 +213,38 @@ during delivery. The reader samples authorization again before writing.
 It cannot retract released bytes. It neither consumes a grant nor advances
 an anchor. Fresh authorization and immutable package verification on an
 installed host still need independent validation.
+
+## Check an existing receipt with a separate comparison grant
+
+A reviewer can now compare the exact output from the private receipt
+command with a new authenticated read of the original publication. This
+is a second operation. Obtain a new authorization for the comparison and
+resolve both continuity anchors and signer policy independently. Never
+take these values from a receipt, the journal or an earlier grant.
+
+Use the same verified candidate, directory, access restrictions, sealed
+memory file requirements, time limits and private launcher as above.
+The service remains argument-free. For the comparison child use exactly
+`--v5-compare-journal-receipt` and the following descriptors.
+
+| Descriptor | Input |
+| --- | --- |
+| 3 | Private journal directory opened read-only |
+| 4 | Independently authorized canonical `ReviewGrant` with schema `syswarden.journal-compare.v1` |
+| 5 | Original receipt bytes in a separate sealed read-only memory file at offset zero, at most 512 bytes |
+
+The two schemas cannot substitute for one another. Keep the receipt
+unchanged, including field order and the absence of a trailing newline.
+The comparison reproduces the receipt under the journal lease and checks
+the entire byte string. It does not interpret any receipt field as an
+instruction, key or selector. A pending checkpoint, a changed descriptor,
+expired authorization or unresolved removal blocks the comparison.
+Resolve a pending publication through the original recovery procedure.
+The comparison never repairs it or advances the journal cursor.
+
+Require successful process exit and empty standard output. Treat any
+other outcome as no match or an incomplete check. The child never
+returns a corrected receipt. Keep the comparison outcome private and
+recheck recipient authorization and freshness before relying on it.
+A match says nothing about current enforcement, events lost before
+collection or permission to distribute the original evidence.

@@ -54,6 +54,7 @@ type Observation struct {
 	Changes                                       []Change
 	ObservationSHA256, Manager, TransactionSHA256 string
 	privateFiles                                  []File
+	receipt                                       scanReceipt
 }
 
 // PrivateFiles returns a copy of the complete selection after an acknowledged
@@ -202,7 +203,7 @@ func (st *monitorState) lostLocation(out Observation, at time.Time) (Observation
 	return st.publish(out, at, errors.Join(ErrStale, ErrCaptureChanged))
 }
 
-// Poll serializes one bounded drain and at most one full comparison. Resolve
+// Poll serializes bounded drains and at most one full comparison. Resolve
 // the current protected head separately on every call. Do not initialize a
 // new history to resolve a lost head, clock discontinuity or uncertain write.
 func (m Monitor) Poll(ctx context.Context, current Head, proof *PackageEvidence) (Observation, error) {
@@ -295,7 +296,12 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	out.ScanOnly = st.watch == nil
 	out.Scanned = true
 	out.Started = start.wall
-	_, files, err := captureSelection(ctx, st.root, st.scope.Paths, st.scope.Root, readCapture, true)
+	_, files, err := captureSelection(ctx, st.root, st.scope.Paths, st.scope.Root, st.binding.readCapture, true)
+	// A selected change or loss can arrive while a different file is
+	// being read. Charge the final drain to the same scan deadline.
+	if late := st.afterCapture(&out); late != nil {
+		err = errors.Join(err, late)
+	}
 	// Include the final lookup in the scan budget, even on capture
 	// failure. Do not retain file rows or attribution before it succeeds.
 	detached = st.binding != nil && st.binding.check() != nil
@@ -305,7 +311,7 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 		return st.lostLocation(out, out.Finished)
 	}
 	if finish.reversed(start) || finish.reached(deadline) {
-		st.failed = finish.reversed(start)
+		st.failed = st.failed || finish.reversed(start)
 		out.Stale = true
 		err = errors.Join(err, ErrStale)
 	}
@@ -325,6 +331,33 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	st.due = scanInstant(start.raw.Add(ScanInterval))
 	out.NextScan = st.due.wall
 	return st.publish(out, out.Finished, nil)
+}
+
+// Do not acknowledge a comparison behind a newly observed change. Keep
+// earlier loss signals, consume at most one further batch and leave retry
+// to the caller. A detached watch must be replaced before the next scan.
+func (st *monitorState) afterCapture(out *Observation) error {
+	if st.watch == nil {
+		return nil
+	}
+	h, err := st.watch.drain()
+	if err != nil {
+		h.Invalidated = true
+	}
+	if !h.Dirty && !h.Overflow && !h.Invalidated {
+		return nil
+	}
+	out.Hints.Dirty = true
+	out.Hints.Overflow = out.Hints.Overflow || h.Overflow
+	out.Hints.Invalidated = out.Hints.Invalidated || h.Invalidated
+	if h.Overflow || h.Invalidated {
+		out.ScanOnly = true
+		if closeErr := st.dropWatch(); closeErr != nil {
+			st.failed = true
+			return errors.Join(ErrMonitor, closeErr)
+		}
+	}
+	return errors.Join(ErrCaptureChanged, err)
 }
 
 func compareFiles(approved, actual []File) []Change {
@@ -397,15 +430,18 @@ func (st *monitorState) publish(out Observation, at time.Time, cause error) (Obs
 		}
 		st.capacity = left
 	}
+	start := st.cursor
+	var terminal []byte
 	for _, event := range group {
-		next, err := appendIntegrityEvent(st.log, st.cursor, at, event.code, event.ref, event.attr)
+		next, payload, err := writeIntegrityEvent(st.log, st.cursor, at, event.code, event.ref, event.attr)
 		if err != nil {
 			st.failed = true
 			return Observation{}, errors.Join(cause, ErrAudit, err)
 		}
-		st.cursor = next
+		st.cursor, terminal = next, payload
 	}
 	out.Cursor = st.cursor
+	out.receipt = acknowledgedScan(start, out, at, terminal)
 	// Charge the whole group once, including a terminal fim_incomplete.
 	// Idle calls and failed appends never reach this point.
 	if st.remaining > 0 {

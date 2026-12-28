@@ -100,15 +100,21 @@ func VerifyCoverageSignal(cursor contracts.JournalCursor, payload []byte) (strin
 }
 
 func appendIntegrityEvent(s *journal.Segment, expected contracts.JournalCursor, when time.Time, decision, reference string, attribution contracts.Field) (contracts.JournalCursor, error) {
+	end, _, err := writeIntegrityEvent(s, expected, when, decision, reference, attribution)
+	return end, err
+}
+
+// Return the exact event bytes only after the writer acknowledges them.
+func writeIntegrityEvent(s *journal.Segment, expected contracts.JournalCursor, when time.Time, decision, reference string, attribution contracts.Field) (contracts.JournalCursor, []byte, error) {
 	payload, err := encodeIntegrityEvent(expected, when, decision, reference, attribution)
 	if err != nil {
-		return contracts.JournalCursor{}, err
+		return contracts.JournalCursor{}, nil, err
 	}
 	receipt, err := s.Append(expected, payload)
 	if err != nil {
-		return contracts.JournalCursor{}, err
+		return contracts.JournalCursor{}, nil, err
 	}
-	return receipt.End, nil
+	return receipt.End, payload, nil
 }
 
 func encodeIntegrityEvent(expected contracts.JournalCursor, when time.Time, decision, reference string, attribution contracts.Field) ([]byte, error) {

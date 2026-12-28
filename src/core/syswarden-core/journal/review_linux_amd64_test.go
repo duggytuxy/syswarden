@@ -243,3 +243,116 @@ func TestReviewHoldsWriterExclusionUntilHandoff(t *testing.T) {
 		}
 	}
 }
+
+func comparisonInputs(t *testing.T, data []byte) *os.File {
+	t.Helper()
+	return authorityLaunchMemfdFixture(t, data, authorityLaunchSeals, false)
+}
+
+func TestJournalComparisonSeparatesReadPermissions(t *testing.T) {
+	dir, g, raw := prepareReview(t)
+	receipt := comparisonInputs(t, raw)
+	export := comparisonInputs(t, reviewBytes(t, g))
+	if ComparePublication(dir, export, receipt, reviewTime) {
+		t.Fatal("export grant also authorized comparison")
+	}
+	g.Schema = CompareSchema
+	grant := comparisonInputs(t, reviewBytes(t, g))
+	captureReview(t, dir, grant, reviewTime, nil)
+	if !ComparePublication(dir, grant, receipt, reviewTime) {
+		t.Fatal("valid comparison refused")
+	}
+	g.Trust.ExpectedNext.Cursor.NextSequence++
+	if ComparePublication(dir, comparisonInputs(t, reviewBytes(t, g)), receipt, reviewTime) {
+		t.Fatal("replaced independent anchor accepted")
+	}
+}
+
+func TestJournalComparisonRequiresExactEncoding(t *testing.T) {
+	dir, g, raw := prepareReview(t)
+	g.Schema = CompareSchema
+	wire := reviewBytes(t, g)
+	grant := comparisonInputs(t, wire)
+	receipt := comparisonInputs(t, raw)
+	for _, b := range [][]byte{
+		[]byte("null"), bytes.Repeat([]byte{' '}, contracts.MaxJournalExportBytes+1),
+		raw[:len(raw)-1], append(bytes.Clone(raw), '\n'),
+		bytes.Replace(raw, []byte("unknown"), []byte("trusted"), 1),
+	} {
+		if bytes.Equal(raw, b) || ComparePublication(dir, grant, comparisonInputs(t, b), reviewTime) {
+			t.Fatal("accepted noncanonical or changed receipt")
+		}
+	}
+	for _, b := range [][]byte{append(bytes.Clone(wire), ' '), append([]byte(`{"Device":0,`), wire[1:]...)} {
+		if ComparePublication(dir, comparisonInputs(t, b), receipt, reviewTime) {
+			t.Fatal("accepted ambiguous or rewritten grant")
+		}
+	}
+}
+
+func TestJournalComparisonReopensWithoutRepair(t *testing.T) {
+	dir, g, raw := prepareReview(t)
+	g.Schema = CompareSchema
+	grant, receipt := comparisonInputs(t, reviewBytes(t, g)), comparisonInputs(t, raw)
+	pending, _ := checkpointNames(g.Segment)
+	// Model an unresolved checkpoint left by an interrupted publisher.
+	fd, err := unix.Openat(int(dir.Fd()), pending, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
+	if err != nil || unix.Close(fd) != nil {
+		t.Fatal("cannot create pending checkpoint")
+	}
+	if ComparePublication(dir, grant, receipt, reviewTime) {
+		t.Fatal("accepted a publication during recovery")
+	}
+	// Only the fixture owner resolves the pending file.
+	if err := unix.Unlinkat(int(dir.Fd()), pending, 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if !ComparePublication(dir, grant, receipt, reviewTime) {
+			t.Fatal("comparison changed continuity or left a lease")
+		}
+	}
+	after, err := ExportPublishedSegment(dir, g.Segment, g.Trust)
+	if err != nil || !bytes.Equal(after, raw) {
+		t.Fatal("historical comparison modified the committed evidence")
+	}
+}
+
+func TestJournalComparisonRechecksSealedDescriptor(t *testing.T) {
+	dir, g, raw := prepareReview(t)
+	g.Schema = CompareSchema
+	grant := comparisonInputs(t, reviewBytes(t, g))
+	for _, input := range []*os.File{nil, grant, dir,
+		authorityLaunchMemfdFixture(t, raw, 0, false),
+		authorityLaunchMemfdFixture(t, raw, authorityLaunchSeals, true)} {
+		if ComparePublication(dir, grant, input, reviewTime) {
+			t.Fatal("accepted unsafe receipt transport")
+		}
+	}
+	receipt := comparisonInputs(t, raw)
+	calls := 0
+	if ComparePublication(dir, grant, receipt, func() time.Time {
+		calls++
+		if calls == 2 {
+			if _, err := receipt.Seek(1, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return reviewTime()
+	}) || calls != 2 {
+		t.Fatal("missing final receipt descriptor check")
+	}
+	if _, err := receipt.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	if ComparePublication(dir, grant, receipt, func() time.Time {
+		calls++
+		if calls == 2 {
+			return time.Unix(g.Until, 0)
+		}
+		return reviewTime()
+	}) || calls != 2 {
+		t.Fatal("accepted comparison at the exclusive deadline")
+	}
+}

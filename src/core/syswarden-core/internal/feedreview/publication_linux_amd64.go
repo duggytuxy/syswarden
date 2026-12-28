@@ -3,6 +3,7 @@ package feedreview
 import (
 	"bytes"
 	"context"
+	"slices"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -69,18 +70,59 @@ func (a AcquiredPart) matches(m v5.FeedSnapshot, part v5.FeedPart) bool {
 // and approval. The result describes historical acquisition only.
 func ReadAcquired(r *peerread.Reader, publisher, consumer peerread.Row, current func() (PublicationGrant, error),
 	packet Packet, parts ...AcquiredPart) (View, error) {
+	return readAcquired(r, publisher, consumer, current, nil, packet, parts)
+}
+
+// ReadAcquiredCatchUp compares an acknowledged target with the signed
+// path from one consumer's checkpoint. Historical links establish only
+// continuity. Require a separate approval of this exact gap and target.
+// Hold the payloads immutable as for ReadAcquired.
+func ReadAcquiredCatchUp(r *peerread.Reader, publisher, consumer peerread.Row, current func() (PublicationGrant, error),
+	history []SignedManifest, packet Packet, parts ...AcquiredPart) (View, error) {
+	if len(history) == 0 || len(history) > MaxSkippedManifests {
+		return View{}, ErrUnavailable
+	}
+	return readAcquired(r, publisher, consumer, current, history, packet, parts)
+}
+
+func sameSignedManifest(a, b SignedManifest) bool {
+	return bytes.Equal(a.Manifest, b.Manifest) && bytes.Equal(a.Signature, b.Signature)
+}
+
+// Keep bounded copies of the signed headers for comparison across both
+// authority lookups. A resolver may reuse its storage on the final read.
+func (s SignedManifest) snapshot() (SignedManifest, bool) {
+	if len(s.Manifest) == 0 || len(s.Manifest) > v5.MaxFeedSnapshotBytes ||
+		len(s.Signature) == 0 || len(s.Signature) > maxManifestSignatureBytes {
+		return SignedManifest{}, false
+	}
+	return SignedManifest{bytes.Clone(s.Manifest), bytes.Clone(s.Signature)}, true
+}
+
+func readAcquired(r *peerread.Reader, publisher, consumer peerread.Row, current func() (PublicationGrant, error),
+	history []SignedManifest, packet Packet, parts []AcquiredPart) (View, error) {
 	m, err := v5.DecodeFeedSnapshot(packet.Manifest)
 	if err != nil || current == nil || len(parts) != len(m.Parts) {
 		return View{}, ErrUnavailable
 	}
-	// Verify the same manifest compared here even if an authority callback
-	// reuses a borrowed buffer. Never use a later header with these pins.
-	manifest := packet.Manifest
-	packet.Manifest = bytes.Clone(manifest)
+	borrowed := SignedManifest{packet.Manifest, packet.Signature}
+	target, ok := borrowed.snapshot()
+	if !ok {
+		return View{}, ErrUnavailable
+	}
+	packet.Manifest, packet.Signature = target.Manifest, target.Signature
+	links := make([]SignedManifest, len(history))
+	for i, link := range history {
+		links[i], ok = link.snapshot()
+		if !ok {
+			return View{}, ErrUnavailable
+		}
+	}
+	records := slices.Clone(parts)
 	var sources [2]PublicationSource
 	var delivered int64
 	until := m.ExpiresAt
-	for i, part := range parts {
+	for i, part := range records {
 		if !part.matches(m, m.Parts[i]) {
 			return View{}, ErrUnavailable
 		}
@@ -95,14 +137,15 @@ func ReadAcquired(r *peerread.Reader, publisher, consumer peerread.Row, current 
 			return View{}, ErrUnavailable
 		}
 	}
-	view, err := Read(r, publisher, consumer, func() (Grant, error) {
+	view, err := read(r, publisher, consumer, func() (Grant, error) {
 		g, err := current()
 		if err != nil || g.Sources != sources || g.Approval.ApprovedAt < delivered {
 			return Grant{}, ErrUnavailable
 		}
 		return g.Grant, nil
-	}, packet)
-	if err != nil || !bytes.Equal(manifest, packet.Manifest) || view.At.Unix() >= until {
+	}, links, packet)
+	if err != nil || !sameSignedManifest(borrowed, target) || !slices.EqualFunc(history, links, sameSignedManifest) ||
+		!slices.Equal(parts, records) || view.At.Unix() >= until {
 		return View{}, ErrUnavailable
 	}
 	if limit := time.Unix(until, 0).UTC(); view.Until.After(limit) {

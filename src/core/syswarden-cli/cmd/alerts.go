@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -131,10 +132,16 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 		AddItem(review.status, 1, 0, false).
 		AddItem(review.pages, 0, 1, true)
 
+	title := "SYSwarden | Local alerts | READ ONLY | No replay"
+	keys := "Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit"
+	if review.dashboard {
+		title += " | Esc Dashboard"
+		keys += " r Kind"
+	}
 	frame := tview.NewFrame(content).
 		SetBorders(0, 0, 0, 0, 0, 0).
-		AddText("SYSwarden | Local alerts | READ ONLY | No replay", true, tview.AlignLeft, tcell.ColorLightSkyBlue).
-		AddText("Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit", false, tview.AlignLeft, tcell.ColorYellow).
+		AddText(title, true, tview.AlignLeft, tcell.ColorLightSkyBlue).
+		AddText(keys, false, tview.AlignLeft, tcell.ColorYellow).
 		AddText("h Health g Gaps o Stats s Context Enforcement unverified. x Reports v Firewall", false, tview.AlignLeft, tcell.ColorSilver)
 
 	frame.SetBorder(true).
@@ -146,10 +153,29 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 }
 
 func runAlertsScreen(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource, probe topologyProbe) error {
+	_, err := runAlertsViewer(parent, app, kernelSource, wafSource, probe, "")
+	return err
+}
+
+// Both entry points use the same event loop, probes and source callbacks.
+// An empty source denotes standalone operation with no dashboard return.
+func runAlertsViewer(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource, probe topologyProbe, source string) (bool, error) {
+	if parent.Err() != nil {
+		return false, parent.Err()
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
+	back := false
 	review := newAlertReview()
+	review.dashboard = source != ""
+	switch source {
+	case "", "ALL":
+	case "KERNEL", "WAF":
+		review.setFilter(source, "", "")
+	default:
+		return false, errors.New("unsupported local alert selection")
+	}
 	panel := newTopologyPanel()
 	app.SetBeforeDrawFunc(func(tcell.Screen) bool {
 		now := time.Now()
@@ -222,7 +248,15 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 		start()
 	})
 	app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyEscape && review.dashboard {
+			if page, _ := review.pages.GetFrontPage(); page == "feed" && ctx.Err() == nil {
+				back = true
+				cancel()
+				return nil
+			}
+		}
 		if event.Key() == tcell.KeyCtrlC {
+			back = false
 			// Keep the tview event loop alive until the context-bound followers
 			// have exited and been reaped. This lets any already queued update
 			// complete instead of stranding QueueUpdate callers after Run.
@@ -236,7 +270,7 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 	close(applicationReturned)
 	cancel()
 	<-shutdownDone
-	return err
+	return back && parent.Err() == nil && err == nil, err
 }
 
 // Use the follower's acceptance decision for both displays. Only the safe

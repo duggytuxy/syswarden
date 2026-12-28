@@ -190,6 +190,7 @@ p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
 i            Toggle selected IP (+IP)      c Clear filters
+r            Toggle selected report kind on the feed
 
 Review pauses the display. Collection and source status continue.
 Rows show matches / retained. Counts cover both sources this session.
@@ -201,6 +202,8 @@ An empty display does not establish source or host health.`
 // The event loop owns one receipt window and a separate pending ring.
 // The table displays only matching rows from that window.
 type alertReview struct {
+	dashboard                     bool
+	kind                          int // One-based closed report kind, zero for all kinds.
 	table                         *tview.Table
 	status, detail                *tview.TextView
 	health                        *tview.TextView
@@ -266,8 +269,12 @@ func newAlertReview() *alertReview {
 	// ordinary mouse scrolling between size changes.
 	lastHeight := 0
 	v.table.SetDrawFunc(func(screen tcell.Screen, x, y, width, height int) (int, int, int, int) {
-		if (v.filter != "" || v.address != "" || v.contextKey != "") && v.table.GetRowCount() == 1 && height > 1 {
-			tview.Print(screen, "No matching rows. Press c to clear filters.",
+		if v.table.GetRowCount() == 1 && height > 1 {
+			message := "No receipts yet. Check both source states above."
+			if v.filter != "" || v.address != "" || v.contextKey != "" || v.kind != 0 {
+				message = "No matching rows. Press c to clear filters."
+			}
+			tview.Print(screen, message,
 				x, y+1, width, tview.AlignLeft, tcell.ColorYellow)
 		}
 		if height != lastHeight && v.marker != nil {
@@ -310,16 +317,21 @@ func (v *alertReview) matches(item terminalAlert) bool {
 	if v.filter == "WAF BANS" {
 		source = item.reportedBan()
 	}
-	return source && (v.address == "" || item.ip == v.address) &&
+	return source && (v.kind == 0 || item.reportKind()+1 == v.kind) &&
+		(v.address == "" || item.ip == v.address) &&
 		(v.contextKey == "" || item.contextKey == v.contextKey)
 }
 
 func (v *alertReview) setFilter(source, address, contextKey string) {
-	if v.filter == source && v.address == address && v.contextKey == contextKey {
+	v.setFilterKind(source, address, contextKey, v.kind)
+}
+
+func (v *alertReview) setFilterKind(source, address, contextKey string, kind int) {
+	if v.filter == source && v.address == address && v.contextKey == contextKey && v.kind == kind {
 		return
 	}
 	v.clearPicks()
-	v.filter, v.address, v.contextKey = source, address, contextKey
+	v.filter, v.address, v.contextKey, v.kind = source, address, contextKey, kind
 	v.resetTable()
 	selected := 0
 	for i := range v.retained {
@@ -343,6 +355,9 @@ func (v *alertReview) updateStatus() {
 	if source == "" {
 		source = "ALL"
 	}
+	if v.kind > 0 {
+		source += "+" + reportKinds[v.kind-1].code
+	}
 	if v.address != "" {
 		source += "+IP"
 	}
@@ -354,7 +369,7 @@ func (v *alertReview) updateStatus() {
 		state, source, rows, v.retained, v.missed, v.count, alertReviewLimit, v.evicted)
 	if v.statusWidth > 0 && len(line) > v.statusWidth {
 		totals := fmt.Sprintf("%d/%d", rows, v.retained)
-		if v.filter == "" && v.address == "" && v.contextKey == "" {
+		if v.filter == "" && v.address == "" && v.contextKey == "" && v.kind == 0 {
 			totals = fmt.Sprintf("Rows %d", rows)
 		}
 		line = fmt.Sprintf("%s %s %s Missed %d Pending %d/%d Evicted %d",
@@ -660,8 +675,18 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 					}
 				}
 				return nil
+			case 'r':
+				if v.kind != 0 {
+					v.setFilterKind(v.filter, v.address, v.contextKey, 0)
+				} else if v.marker != nil {
+					item, ok := v.marker.GetReference().(terminalAlert)
+					if ok && item.reportKind() < len(reportKinds)-1 {
+						v.setFilterKind(v.filter, v.address, v.contextKey, item.reportKind()+1)
+					}
+				}
+				return nil
 			case 'c':
-				v.setFilter("", "", "")
+				v.setFilterKind("", "", "", 0)
 				return nil
 			}
 		}

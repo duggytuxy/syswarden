@@ -304,6 +304,14 @@ time must fall between the two signatures, inclusive. The [offline tests](../../
 reject a torn append, changed pins and disclosed commitments. Keep both
 states and the timeline private. The capsule remains incomplete.
 
+If the expiry is acknowledged and the owned effect remained, follow the
+[rollback comparison after expiry](RESPONSE_INVESTIGATION.md#review-a-disputed-rollback-after-unverified-expiry).
+For a disputed intent, pin the expiry capsule as the prefix. For a disputed
+failure or result, pin the acknowledged intent capsule instead. Keep the
+expiry inspection after any application inspection and before rollback
+intent. Each comparison requires its own redacted successor and current
+pins. Neither capsule supplies the missing application verification.
+
 ## Compare a rollback intent without verification
 
 For [restart review](RESPONSE_INVESTIGATION.md#review-a-rollback-intent-before-verification),
@@ -329,9 +337,11 @@ observation time must fall between the two signatures, inclusive.
 Reconfirm the successor pins and current trust throughout the comparison.
 
 Supply three or four separately pinned private files in order. Start
-with the application inspection, the partial inspection or both. Follow
-with the rollback intent and failure inspections. The primary observation
-is redacted and the rollback result stays missing in both capsules.
+with the application inspection, the partial inspection or both. For
+expiry before verification, start with the expiry inspection preceded by
+any application inspection. Follow with the rollback intent and failure
+inspections. The primary observation is redacted and the rollback result
+stays missing in both capsules.
 The [comparison tests](../../src/core/syswarden-core/response/unverified_failure_linux_amd64_test.go)
 reject mismatched histories, disclosed commitments, substituted inspections
 and interrupted custody. This comparison authorizes no disclosure.

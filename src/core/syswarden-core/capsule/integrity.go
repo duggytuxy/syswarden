@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"time"
@@ -109,6 +110,25 @@ func integrityMessage(e IntegrityCommitment, s Snapshot, signedAt int64) []byte 
 		b = append(b, commitment(pin)...)
 	}
 	return signingMessage(integrityDomain, b)
+}
+
+// EncodeIntegrityVerifierInput encodes the offline verifier's private
+// trusted input from independently approved commitments and public trust.
+// It accepts no proof or signing secret. The authority must authorize this
+// disclosure separately and protect these bytes apart from the proof.
+func EncodeIntegrityVerifierInput(expected IntegrityCommitment, t Trust, now int64) ([]byte, error) {
+	if err := t.checkIntegrity(expected, now, now); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(struct {
+		Schema   string              `json:"schema"`
+		Expected IntegrityCommitment `json:"expected"`
+		Trust    Trust               `json:"trust"`
+	}{"syswarden.integrity-verifier.v1", expected, t})
+	if err != nil || len(data) > 8192 {
+		return nil, ErrTrust
+	}
+	return data, nil
 }
 
 // SignIntegrity signs a digest-only statement for a previously authorized

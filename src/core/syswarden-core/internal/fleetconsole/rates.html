@@ -336,7 +336,25 @@ tr:hover { background: var(--tint) }
 <td><small aria-hidden="true">Forwarding</small>{{.Forward}}</td>
 <td><small aria-hidden="true">Declared rules</small>{{.Declared}}</td>
 </tr></tbody>
-</table>
+</table>{{if $.Structure.EvidenceTiming}}
+{{if .Timing}}
+<details>
+<summary>Evidence timing for position {{.Position}}<span>Capture age {{.Timing.CaptureAge}} at assessment</span></summary>
+<div class="block-state">{{with .Timing}}
+<dl class="block-facts" aria-label="Elapsed time at assessment">
+<div><dt>Challenge to capture</dt><dd>{{.ChallengeToCapture}}</dd></div>
+<div><dt>Capture to collection</dt><dd>{{.CaptureToCollection}}</dd></div>
+<div><dt>Collection to assessment</dt><dd>{{.CollectionToAssessment}}</dd></div>
+<div><dt>Firewall capture age</dt><dd>{{.CaptureAge}}</dd></div>
+<div><dt>Node observation age</dt><dd>{{.ObservationAge}}</dd></div>
+<div><dt>Review time left at assessment</dt><dd>{{.ReviewLeft}}</dd></div>
+</dl>
+<p class="hint">The node and firewall were measured separately. Collection cannot refresh either measurement. These intervals describe the snapshot.</p>
+{{end}}</div>
+</details>
+{{else}}
+<p class="hint">No current timing evidence for this position. Obtain a fresh report and firewall observation together.</p>
+{{end}}{{end}}
 </details>
 {{end}}
 {{else}}

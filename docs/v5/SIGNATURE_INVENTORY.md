@@ -113,15 +113,29 @@ the peak reached 4,096 keys and at most one eighth remain. It counts keys
 retired by threshold crossings as well as expiry. No active window is
 evicted to meet a size target. The next peak starts at the live count.
 
-One long custom window can also retain storage for many expired seconds.
-If a single trim starts with at least 256 occupied seconds and leaves at
-most one eighth, the engine copies the surviving buckets into separate
-storage. This applies during admission and periodic cleanup. The rule's
-threshold and inclusive cutoff stay unchanged.
-`TestThresholdLongWindowReleasesExpiredBuckets` checks both paths with
-32 surviving seconds followed by another observation. The test verifies
-that the live buckets are independent of the old array. It does not
-measure when the allocator returns memory to the operating system.
+One long custom window can retain storage for expired seconds. The
+tracker now counts expired buckets across successive trims of the same
+array. Once that array held at least 256 occupied seconds and at most
+one eighth remain, it copies the surviving buckets into separate storage.
+Admission and periodic cleanup use the same test. Growth into a new array
+resets the count, including after a clock correction. The bookkeeping
+costs one extra integer per active window. Measure overall memory use
+with representative workloads before deployment.
+
+For #242, the [paired notice test](../../src/core/syswarden-core/engine/notice_window_test.go)
+alternates the first collector and equivalent address spellings in plain
+and JSON records. Each source contributes 256 occupied seconds. Seven
+cleanup passes leave 32 seconds per source, including the oldest second
+still in range. The test checks that each live window has released the
+old array and that only one copy per notice reaches the counter.
+`TestThresholdLongWindowReleasesExpiredBuckets` checks the same storage
+boundary after one large trim. These synthetic checks leave the catalog,
+actions and threshold policy unchanged. Neither measures how quickly the
+allocator returns memory to the operating system.
+
+~~~sh
+GOMAXPROCS=1 go test -p=1 -count=1 -run '^Test(PairedNoticesPreserveCountersAcrossGradualExpiry|GradualExpiryForgetsReleasedPrefixOnGrowth)$' ./src/core/syswarden-core/engine
+~~~
 
 `TestThresholdSparseCleanup` checks that all 512 remaining windows out of
 4,096 still trigger at their original inclusive boundary. The synthetic

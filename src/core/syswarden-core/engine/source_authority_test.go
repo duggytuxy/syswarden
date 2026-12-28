@@ -9,12 +9,17 @@ import (
 
 func newNoticeEngine(t *testing.T) *Engine {
 	t.Helper()
+	return newNoticeEngineWithWindow(t, 3, 60)
+}
+
+func newNoticeEngineWithWindow(t *testing.T, threshold, seconds int) *Engine {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "catalog.json")
 	const catalog = `{"rules":[{"id":"notice","type":"regex","pattern":"^.*notice from <HOST>","service":"test","action":"track","trusted_host_capture":true}]}`
 	if err := os.WriteFile(path, []byte(catalog), 0600); err != nil {
 		t.Fatal(err)
 	}
-	e, err := NewEngine(path, 3, 60)
+	e, err := NewEngine(path, threshold, seconds)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,6 +56,29 @@ A later match cannot establish what happened during the gap.
    `IntegrityAccess` again on each read. A digest alone grants no permission.
    Enforce access expiration and revocation before redisplay or disclosure.
 
+## Match an in-process scan to the signed window
+
+Call `Observation.ComparisonReference()` on a complete acknowledged
+comparison to identify the native event for an incident claim. Keep the
+observation private. The reference comes from the exact terminal event
+written by the monitor. An idle poll, interrupted comparison or failed
+append supplies no comparison reference. Resolve the incident plan and
+trust boundaries independently before reading the publication.
+
+For an authorized read, call [IntegrityPublication.ReviewScan](../../src/core/syswarden-core/incident/integrity_linux_amd64.go)
+with the access decision and the original observation. Leave
+`Evidence.Files` nil. The reader uses the scan's private selection and
+requires its approval, event and ending cursor to match the signed replay.
+The chosen event can precede later comparisons in the same window.
+A [live notification test](../../src/core/syswarden-core/incident/monitor_scan_linux_amd64_test.go)
+observes a write, then repeats the comparison without another change.
+Even identical file digests cannot substitute the second event for the
+first. The resulting frame matches private replay and proof verification.
+
+After process exit, use the retained rows and the procedure below.
+The in-memory reference grants no read authority and cannot establish
+a new checkpoint or imply a causal link.
+
 ## Read and verify
 
 Call [ReviewPublishedIntegrity](../../src/core/syswarden-core/incident/integrity_linux_amd64.go)

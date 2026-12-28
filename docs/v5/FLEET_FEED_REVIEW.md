@@ -121,7 +121,7 @@ cannot establish reachability. Repeating a review never commits a checkpoint.
 ## Compare a signed target with acknowledged downloads
 
 For #455, the optional [acquisition comparison](../../src/core/syswarden-core/internal/feedreview/publication_linux_amd64.go)
-links a direct consumer review to the publisher's
+links a direct or catch-up consumer review to the publisher's
 [canonical network checks](FEED_ACQUISITION.md#check-a-canonical-network-response).
 Use it only inside a single trusted process with independent access to
 both sets of private records. Keep ordinary distribution review separate.
@@ -272,6 +272,30 @@ uses synthetic signed documents and no live telemetry. The chain proves
 continuity from the supplied checkpoint. Establishing that the checkpoint
 survived restore and that the target is the latest publication still
 requires independent evidence.
+
+### Compare the final acquisition after a gap
+
+For #455, use `ReadAcquiredCatchUp` when the trusted process also holds
+the [acknowledged downloads](#compare-a-signed-target-with-acknowledged-downloads)
+for the final target. Supply the same one to 32 signed links and independent
+catch-up approval as above. Supply one acquisition record per final family
+in manifest order. No intermediate payloads or additional requests are
+needed. `Fetched` applies only to the final packet. Discard the result at
+the earliest publisher lease or consumer review deadline.
+
+Keep the records, signatures, manifests and payloads immutable through
+both authority reads. The comparison retains bounded private copies of
+the signed headers and acquisition records to detect changes on return.
+With 32 missed publications, the 33 signed headers total at most
+137,544 bytes. Payloads remain borrowed. No consumer checkpoint
+advances. A missing record, expired lease or changed selection withholds
+the comparison. Reconcile locally before using any later result.
+
+The [two-consumer regression](../../src/core/syswarden-core/internal/feedreview/publication_catchup_linux_amd64_test.go)
+compares a direct review with a full gap for the same final acquisition.
+The approvals stay independent. A reapproved replacement still needs its
+own publisher evidence. The test uses in-memory responses and does not
+exercise live delivery, persistent recovery or enforcement.
 
 ## Reproduce the checks
 

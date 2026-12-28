@@ -143,6 +143,21 @@ These [directory checks](../../src/core/syswarden-core/integrity/capture_linux_a
 apply within one capture. Intermediate directories do not become signed
 baseline entries.
 
+For a [location-bound approval](INTEGRITY_LOCATION.md), each readable
+open also requires the enrolled path **above** the root to remain valid.
+The same rule applies during monitoring. If an ancestor was replaced but
+the original files still resolve, the reader stops before opening their
+contents. A failed location check stops that session or monitor, even
+after restoration. Preserve the refusal and verify enrollment independently
+before restarting. The [open checks](../../src/core/syswarden-core/integrity/active_location_linux_amd64_test.go)
+use file notifications to check proposal, approval and monitoring separately.
+
+Budget for at most 64 additional location checks across both passes.
+Each reuses the enrolled descriptors. With a directory attribute policy,
+allow two temporary descriptors and up to 256 KiB of visible attribute
+data per check, at most 16 MiB of additional attribute reads per capture.
+A change between the last check and the open can still escape detection.
+
 | Input | Bound or rule |
 | --- | --- |
 | Root | One pre-opened directory per scope, with device, inode, UID, GID and mode |

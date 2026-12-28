@@ -175,6 +175,31 @@ The states can differ. The [restart tests](../../src/core/syswarden-core/respons
 preserve both measurements without inferring application, timely cleanup
 or rollback. The history remains `expired` and grants no retry or export.
 
+## Review a disputed rollback after unverified expiry
+
+For #230, first establish the exact expiry head independently. This path
+applies only when the deadline inspection still showed the owned block or
+isolation. Keep the application inspection if one exists. A timeline may
+also go straight from intent to expiry. Never insert an application or
+verification record to fill that gap.
+
+Use the [original playbook checks](RESPONSE_PLAYBOOKS.md#measure-an-unverified-effect-before-rollback)
+and the two redacted capsules under one exclusive lease. Compare the signed
+prefix with exactly one disputed append. If the intent itself is uncertain,
+resolve it before evaluating a later step.
+
+| Acknowledged prefix ends in | Disputed append | Offline review method | Historical state and rollback evidence |
+| --- | --- | --- | --- |
+| Expiry | Rollback intent | `ReviewUnverifiedRollbackIntent` | `partial`, result missing |
+| Rollback intent | Failure | `ReviewUnverifiedRollbackFailure` | `failed`, result missing |
+| Rollback intent | Return to the original state | `ReviewUnverifiedRollbackResult` | `rolled_back`, result redacted |
+
+Compare `ExpiryInspectionState` with the later `ObservedState` separately.
+A fresh sighting of the original state cannot complete a missing result.
+The [reopened histories](../../src/core/syswarden-core/response/expiry_rollback_linux_amd64_test.go)
+use synthetic observations. They provide no writer receipt, retry authority,
+verified export or evidence of live cleanup.
+
 ## Review a rollback intent before verification
 
 After an interruption, a network attempt can have a signed `applied`

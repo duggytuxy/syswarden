@@ -7,6 +7,7 @@ No member is installed, opened by path or executed.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import re
 import stat
@@ -48,7 +49,19 @@ def _check_control(data: bytes, release: str) -> None:
         raise ValueError("unexpected DEB identity")
 
 
-def _check(data: bytes, *, source: bool) -> dict[str, str]:
+@dataclass(frozen=True)
+class MigrationMembers:
+    programs: dict[str, str]
+    hooks: dict[str, str]
+    catalog: str
+
+
+def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
+    """Return file digests only after validating the complete original or candidate DEB."""
+    if type(source) is not bool:
+        raise ValueError("invalid DEB role")
+    hooks = {}
+    catalog = None
     inventory = ArchiveInventory("deb")
     executables = {}
     required = {"opt/syswarden/signatures.json"}
@@ -56,21 +69,26 @@ def _check(data: bytes, *, source: bool) -> dict[str, str]:
         required.add("control/postrm")
 
     def add(name, mode, content):
+        nonlocal catalog
         # The published v4 package had a fourth hook. Keep its exception
         # local to the pinned source and the shared v5 inventory unchanged.
         if source and name == "control/postrm":
             if mode != stat.S_IFREG | 0o755 or not content:
                 raise ValueError("invalid historical DEB postrm")
+            hooks["postrm"] = hashlib.sha256(content).hexdigest()
             required.remove(name)
             return
         inventory.add(name, mode, content)
-        if source and name in payload._BINARIES:
+        if name in ("control/preinst", "control/postinst", "control/prerm"):
+            hooks[name.split("/")[1]] = hashlib.sha256(content).hexdigest()
+        if name in payload._BINARIES:
             executables[payload._BINARIES[name]] = hashlib.sha256(content).hexdigest()
         if name == "control/control":
             _check_control(content, history.SOURCE if source else history.TARGET)
         elif name == "opt/syswarden/signatures.json":
             if not stat.S_ISREG(mode) or not content:
                 raise ValueError("invalid DEB catalog")
+            catalog = hashlib.sha256(content).hexdigest()
             required.remove(name)
 
     read = archive.read_deb_source if source else archive.read_deb
@@ -78,16 +96,16 @@ def _check(data: bytes, *, source: bool) -> dict[str, str]:
     # Only finalize after both gzip trailers and the complete ar boundary.
     # This also requires the three AMD64 programs and the common DEB hooks.
     inventory.summary()
-    if required:
+    if required or catalog is None or len(hooks) != (4 if source else 3):
         raise ValueError("incomplete DEB payload")
-    return executables
+    return MigrationMembers(executables, hooks, catalog)
 
 
 def check_source(data: bytes) -> dict[str, str]:
     """Return program digests only after checking the entire published AMD64 DEB."""
-    return _check(data, source=True)
+    return migration_members(data, source=True).programs
 
 
 def check_target(data: bytes) -> None:
     """Check the selected, independently authenticated syswarden 5.00.0 DEB."""
-    _check(data, source=False)
+    migration_members(data, source=False)

@@ -423,6 +423,27 @@ or stale layer. A node needing both appears once with both instructions.
 The two follow-up counts can overlap. The summary above the list still
 counts each node under one finding. All checks are read only.
 
+### Compare firewall and node ages
+
+Under **Nodes to review**, open an affected position with Enter or Space.
+Press Tab to reach **Evidence timing** and open it to compare the firewall
+capture age with the node observation age. Use the three elapsed intervals
+to check where time passed between challenge, capture, collection and
+assessment. A new node observation can accompany an older firewall sample.
+The [timing example](ENFORCEMENT_HEALTH.md#read-the-firewall-capture-age)
+shows how to interpret the difference.
+
+**Review time left at assessment** is fixed in this offline page. Follow
+the absolute deadline above the list and discard the page earlier on
+revocation. A gap requires new evidence and supplies no timing estimate.
+
+The resolver must authorize `ReadEvidenceTiming` in addition to
+`ReadNodeChecks` for the same recorded selection. The
+[delivery tests](../../src/core/syswarden-core/peerread/structure_timing_delivery_linux_amd64_test.go)
+cover changed receipts, a shortened session and revoked timing access.
+A refusal withholds the page. A grant for node checks alone omits the
+timing panel and its contents.
+
 ## Private block details
 
 The internal [block page](../../src/core/syswarden-core/internal/fleetconsole/block_linux_amd64.go)
