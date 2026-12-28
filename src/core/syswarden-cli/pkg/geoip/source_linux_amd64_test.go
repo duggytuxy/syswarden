@@ -10,8 +10,8 @@ import (
 )
 
 func TestMaxMindCountryLocalSourceReview(t *testing.T) {
-	const data = "synthetic country source"
 	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		data := syntheticCountryFile(edition, 1_800_000_000)
 		for _, cause := range []string{"private", "read only", "missing", "damaged", "empty", "oversize", "link", "alias",
 			"fifo", "shared", "shared directory", "replacement", "late edit", "late permission", "bad pin",
 			"late directory permission", "closed directory", "late directory timestamp",
@@ -131,8 +131,8 @@ func TestMaxMindCountryLocalSourceReview(t *testing.T) {
 }
 
 func TestLocalMaxMindAccessBindsProtectedScope(t *testing.T) {
-	const data = "synthetic country source"
 	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		data := syntheticCountryFile(edition, 1_800_000_000)
 		t.Run(edition, func(t *testing.T) {
 			review, changed := syntheticMaxMindRefresh(t, edition)
 			g := review.Generation
@@ -181,7 +181,7 @@ func TestLocalMaxMindAccessBindsProtectedScope(t *testing.T) {
 						// A valid new generation now blocks an approved IPv4 network.
 						target = changed
 						retention.GenerationSHA256 = changed.Policy.GenerationSHA256
-						write("next synthetic source")
+						write(syntheticCountryFile(edition, changed.Generation.BuildEpoch))
 						defer write(data)
 					case "changed bytes":
 						write("other synthetic country source")
@@ -237,7 +237,7 @@ func TestLocalMaxMindSwitchRequiresSameReviewedInputs(t *testing.T) {
 			if err := dir.Chmod(0700); err != nil {
 				t.Fatal(err)
 			}
-			const data = "synthetic country source"
+			data := syntheticCountryFile(edition, 1_800_000_000)
 			name := edition + ".mmdb"
 			if err := root.WriteFile(name, []byte(data), 0600); err != nil {
 				t.Fatal(err)
@@ -319,12 +319,11 @@ func TestMaxMindCountryLocalRecoveryWindow(t *testing.T) {
 			t.Run(edition+"/"+mode, func(t *testing.T) {
 				previous, target := syntheticMaxMindRefresh(t, edition)
 				at := previous.Generation.BuildEpoch + previous.Policy.MaxAgeSeconds
-				data := "next synthetic source"
 				if mode == "rollback" {
 					previous, target = target, previous
 					at = previous.ReviewedAt + 1
-					data = "synthetic country source"
 				}
+				data := syntheticCountryFile(edition, target.Generation.BuildEpoch)
 				plan := recoveryPlan(mode, previous, target, at)
 				plan.ValidUntil = at + 3
 				old := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, at + 5}
@@ -407,8 +406,8 @@ func TestMaxMindCountryLocalRecoveryWindow(t *testing.T) {
 }
 
 func TestMaxMindLocalRefreshKeepsBothReviewWindows(t *testing.T) {
-	const data = "next synthetic source"
 	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		data := syntheticCountryFile(edition, 1_800_000_060)
 		t.Run(edition, func(t *testing.T) {
 			previous, next := syntheticMaxMindRefresh(t, edition)
 			at := next.ReviewedAt
@@ -531,7 +530,7 @@ func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := edition + ".mmdb"
-			if err := root.WriteFile(name, []byte("synthetic country source"), 0600); err != nil {
+			if err := root.WriteFile(name, []byte(syntheticCountryFile(edition, 1_800_000_000)), 0600); err != nil {
 				t.Fatal(err)
 			}
 			g, policy := syntheticMaxMind(t, edition)

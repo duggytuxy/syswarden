@@ -641,3 +641,85 @@ func TestFirewalldReceiptRequiresFinalPermission(t *testing.T) {
 		}
 	}
 }
+
+func TestFirewalldReplayRejectsLatePermissionWithdrawal(t *testing.T) {
+	const header = linuxWrapperStateVersion + "\n"
+	const admin = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	const both = admin + "work|port=64123/tcp\n"
+	const query = `selector="$zone|${argument#--query-}"`
+	const zones = `if [ "$1" = "--get-zones" ]; then`
+	// Each unchanged rule is queried once in preflight or ensure and
+	// once in final verification before the last zone inspection.
+	script := strings.Replace(statefulFirewalldWrapperTestScript, query, query+`
+        if [ "$permanent" = "0" ]; then
+            if [ -f "$state.queried" ]; then : > "$state.withdraw"; fi
+            : > "$state.queried"
+        fi`, 1)
+	script = strings.Replace(script, zones, zones+`
+    if [ -f "$state.withdraw" ]; then
+        target="$runtime"
+        [ "$SYSWARDEN_TEST_SCOPE" = "permanent" ] && target="$state"
+        printf '%s' "$SYSWARDEN_TEST_REMAINING" > "$target"
+    fi`, 1)
+	for _, owner := range []string{"owned", "external"} {
+		for _, scope := range []string{"permanent", "runtime"} {
+			t.Run(owner+"/"+scope, func(t *testing.T) {
+				f := newPendingFirewalldFixture(t, script)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "work\n  interfaces: sw0\npublic\n  interfaces: br0")
+				t.Setenv("SYSWARDEN_TEST_SCOPE", scope)
+				t.Setenv("SYSWARDEN_TEST_REMAINING", admin)
+				receipt := header
+				if owner == "owned" {
+					receipt += "firewalld\tport\t64123\twork\towned\n"
+				}
+				f.write(t, f.receipt, receipt)
+				f.write(t, f.rules, both)
+				f.write(t, f.rules+".runtime", both)
+				plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = reconcileLinuxFirewallWrapperPlan(plan)
+				if err == nil || !strings.Contains(err.Error(), "permission changed before ownership update") {
+					t.Fatal("late withdrawal escaped replay verification", err)
+				}
+				f.assertNoMutation(t)
+				for name, path := range map[string]string{"permanent": f.rules, "runtime": f.rules + ".runtime"} {
+					want := both
+					if name == scope {
+						want = admin
+					}
+					if string(readRootedTestFile(t, path)) != want {
+						t.Fatal("intervening or unrelated permission changed")
+					}
+				}
+				if string(readRootedTestFile(t, f.receipt)) != receipt {
+					t.Fatal("replay changed ownership")
+				}
+			})
+		}
+	}
+}
+
+func TestFirewalldRetirementRequiresActiveFrontend(t *testing.T) {
+	f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+	const receipt = linuxWrapperStateVersion + "\nfirewalld\tport\t64123\twork\towned\n"
+	f.write(t, f.receipt, receipt)
+	plan, err := prepareLinuxFirewallWrapperReconciliation(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model an inconsistent plan with a cleanup executable but no active
+	// frontend. Neither a cleanup query nor an empty zone proves authority.
+	plan.cleanupPaths["firewalld"] = plan.paths["firewalld"]
+	delete(plan.paths, "firewalld")
+	t.Setenv("PATH", t.TempDir())
+	err = reconcileLinuxFirewallWrapperPlan(plan)
+	if err == nil || !strings.Contains(err.Error(), "firewalld unavailable before ownership update") {
+		t.Fatal("inactive frontend allowed retirement", err)
+	}
+	f.assertNoMutation(t)
+	if string(readRootedTestFile(t, f.receipt)) != receipt {
+		t.Fatal("lost ownership while the frontend was unavailable")
+	}
+}

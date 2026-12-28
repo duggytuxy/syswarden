@@ -81,12 +81,27 @@ replacement, changed content or permissions, clock rollback or expired
 review withholds the entire result. Preserve shared files and permissions
 on refusal. The reader never writes the database or configures an updater.
 
+The [metadata reader](../../src/core/syswarden-cli/pkg/geoip/metadata_linux_amd64.go)
+checks the same open file before returning any result. Its supported
+subset requires a direct format 2.0 metadata map in the last 128 KiB,
+an IPv6 tree for dual-stack review, and records of 24, 28 or 32 bits.
+The declared node count must leave room for the zero separator and data.
+The edition and build epoch must match the reviewed projection exactly.
+A matching file digest cannot override a mismatch. Duplicate fields,
+pointers, unsupported layouts and malformed metadata stop the comparison.
+Keep the active policy and obtain a supported, independently verified
+input. Do not edit the database to pass this check.
+
+`TestMaxMindCountryChecksPinnedFileMetadata` uses synthetic metadata
+with matching file digests, including for the invalid examples. The
+check does not walk the tree or validate the dummy country records.
+
 Compare the returned database and policy digests with the independent
 review. The remaining seconds reflect the earlier freshness or deletion
 deadline at the last clock sample. The
 [component tests](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
 use synthetic bytes. Matching a file digest cannot establish that the
-supplied records came from that file. MMDB decoding, authentication,
+supplied records came from that file. Country record decoding, authentication,
 path selection and verification under a publication lock remain open.
 
 ## Compare a change from the embedded provider

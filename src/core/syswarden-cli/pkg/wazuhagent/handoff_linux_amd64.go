@@ -318,6 +318,10 @@ func RunGuard() error {
 	}
 	defer func() { _ = lock.Close() }()
 	probe := hostProbe{lstat: unix.Lstat, emptyUpdates: emptyUpdateDirectory, run: (*exec.Cmd).Run}
+	release, ok := probe.releaseIdentity()
+	if !ok {
+		return errGuard
+	}
 	inventory, ok := probe.dispatchInventory(request.Family)
 	if !ok {
 		return errGuard
@@ -340,7 +344,7 @@ func RunGuard() error {
 		return errGuard
 	}
 	manager, trusted := probe.trustedIdentity(cmd.Path, unix.S_IFREG)
-	if !trusted || !inventory.current(probe) {
+	if !trusted || !inventory.current(probe) || !release.current(probe) {
 		return errGuard
 	}
 	if n, err := unix.Write(channel, []byte(digest)); err != nil || n != len(digest) {
@@ -352,7 +356,7 @@ func RunGuard() error {
 			return dispatchPolicyCurrent(ctx, "/etc/syswarden/config", request.Scope, observeDispatchAbsence)
 		}) ||
 		!dispatchStageCurrent(dir, intent, raw, openStage) || !sameLock(lock) || !trustedParent(channel) ||
-		!probe.unchangedFile(cmd.Path, manager) || !inventory.current(probe) {
+		!probe.unchangedFile(cmd.Path, manager) || !inventory.current(probe) || !release.current(probe) {
 		return errGuard
 	}
 	// Pass only the archive and native lock from the guard to the manager.

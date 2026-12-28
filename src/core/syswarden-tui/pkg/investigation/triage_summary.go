@@ -17,6 +17,7 @@ const (
 	showFilterExplanation
 	showReceiptContext
 	showReceiptAges
+	showOverview
 )
 
 func triageSummaryLayer(layer string) string {
@@ -68,6 +69,9 @@ func (p *triagePage) filterExplanation(lines []string, layers []string) []string
 // Only the explicit explanation includes hidden events by layer. Source
 // coverage and collector gaps always refer to the full grant.
 func (p *triagePage) summaryLines(lines []string) []string {
+	if p.mode == showOverview {
+		return p.overviewLines(lines)
+	}
 	if p.mode == showReceiptAges {
 		return p.ageLines(lines)
 	}

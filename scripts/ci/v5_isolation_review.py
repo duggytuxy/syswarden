@@ -358,10 +358,44 @@ def _compare_pair(stream: BinaryIO, pair_sha256: str, builds_sha256: str, tools:
     return result
 
 
+def _compare_archives(stream: BinaryIO, summary: dict) -> dict:
+    """Compare the exact six candidate files and both detached signatures in order."""
+    # The qualification pin and both inventories have already been checked.
+    # Stream each object rather than loading up to six 256 MiB packages.
+    files = [item["file"] for item in summary["native_signatures"]["artifacts"]]
+    signatures = [item["file"] for item in summary["native_signatures"]["deb_signatures"]]
+    _check(len(files) == 6 and len(signatures) == 2)
+    for record in files + signatures:
+        remaining = record["size"]
+        header = stream.read(4)
+        _check(len(header) == 4 and int.from_bytes(header, "big") == remaining)
+        digest = hashlib.sha256()
+        while remaining:
+            limit = min(remaining, 64 * 1024)
+            chunk = stream.read(limit)
+            _check(0 < len(chunk) <= limit)
+            digest.update(chunk)
+            remaining -= len(chunk)
+        _check(digest.hexdigest() == record["sha256"])
+    return {"packages": len(files), "detached_signatures": len(signatures),
+            "signatures_verified": False, "installed_bytes_verified": False}
+
+
+def _campaign(states: list[str]) -> str:
+    """Count complete targets without averaging distinct operations or accounts."""
+    if "failed" in states:
+        return "failed"
+    if all(state == "missing" for state in states):
+        return "missing"
+    if all(state == "reported_pass" for state in states):
+        return "reported_pass"
+    return "incomplete"
+
+
 def review(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
            index_sha256: str, builds_sha256: str | None = None,
            pair_sha256: str | None = None, expiry_sha256: str | None = None, *,
-           native: bool = False) -> dict:
+           native: bool = False, archives: bool = False) -> dict:
     """Require the independently approved index before processing private records."""
     expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256)
     if native:
@@ -390,9 +424,13 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
             paired = _compare_pair(stream, pair_sha256, builds_sha256, tools, reports, seen, expiry_sha256)
         except (RuntimeError, ValueError, TypeError, RecursionError):
             raise ValueError("component pair comparison failed") from None
+    if archives:
+        _check(native)
+        paired["archives_compared"] = _compare_archives(stream, summary)
     remaining = MAX_TOTAL
     totals = dict.fromkeys(("reported_pass", "failed", "missing", "incomplete"), 0)
     by_operation = {stage: totals.copy() for stage in STAGES}
+    campaigns = {group: totals.copy() for group in ("all_stages", "removal")}
     cells = []
     for cell, target in zip(doc["cells"], expected["cells"], strict=True):
         _check(isinstance(cell, dict) and cell.keys() == target.keys())
@@ -400,12 +438,14 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
             _check(cell[name] == target[name])
         _check(isinstance(cell["rows"], list) and len(cell["rows"]) == len(target["rows"]))
         gaps = []
+        states = {identity: {} for identity in IDENTITIES}
         by_stage = {stage: dict.fromkeys(totals, 0) for stage in STAGES}
         for row, slot in zip(cell["rows"], target["rows"], strict=True):
             _check(isinstance(row, dict) and row.keys() == slot.keys())
             _check(row["identity"] == slot["identity"] and row["stage"] == slot["stage"])
             binding = _receipt_binding(expected, target, slot) if native else None
             status, length = _row(stream, row, seen, remaining, binding)
+            states[slot["identity"]][slot["stage"]] = status
             by_operation[slot["stage"]][status] += 1
             remaining -= length
             by_stage[slot["stage"]][status] += 1
@@ -416,11 +456,16 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
                 reasons = {name: result for name, result in (row["checks"] or {}).items() if result != "passed"}
                 gaps.append({"identity": slot["identity"], "stage": slot["stage"],
                              "status": status, "checks": reasons})
+        for identity in IDENTITIES:
+            outcomes = states[identity]
+            campaigns["all_stages"][_campaign([outcomes[k] for k in STAGES])] += 1
+            removal = [outcomes[k] for k in ("uninstall", "remove", "purge")]
+            campaigns["removal"][_campaign(removal)] += 1
         cells.append({"profile": target["profile"], "package": target["package"], "stages": by_stage,
                       "gaps": gaps})
     _check(stream.read(1) == b"")
     if native:
-        paired.update(native_by_operation=by_operation,
+        paired.update(native_by_operation=by_operation, native_campaigns=campaigns,
                       receipts_compared=sum(totals.values()) - totals["missing"],
                       execution_verified=False)
     return {**paired, "ivv": "not_assessed", "release_acceptance": False, "source": source,
@@ -433,19 +478,23 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
 def main() -> int:
     args = sys.argv[1:]
     modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8,
-             "template-native": 4, "review-native": 5, "review-native-expiry": 8}
+             "template-native": 4, "review-native": 5, "review-native-expiry": 8,
+             "review-native-archives": 5, "review-native-expiry-archives": 8}
     if not args or len(args) != modes.get(args[0]):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
-              "review or review-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
+              "review or review-native or review-native-archives RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
               "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
               "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 or "
-              "review-expiry or review-native-expiry RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
+              "review-expiry or review-native-expiry or review-native-expiry-archives RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256",
               file=sys.stderr)
         return 2
     try:
         operation = template if args[0] in ("template", "template-native") else review
-        result = operation(sys.stdin.buffer, *args[1:], native="native" in args[0])
+        options = {"native": "native" in args[0]}
+        if args[0].endswith("-archives"):
+            options["archives"] = True
+        result = operation(sys.stdin.buffer, *args[1:], **options)
     except (ValueError, TypeError, RecursionError, RuntimeError, OSError):
         print("Private isolation review failed.", file=sys.stderr)
         return 1

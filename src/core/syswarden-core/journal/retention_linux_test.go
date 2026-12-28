@@ -220,3 +220,33 @@ func TestRotationCapacityRequiresCompleteEnumeration(t *testing.T) {
 		})
 	}
 }
+
+func TestJournalAppendKeepsRecoveryReserve(t *testing.T) {
+	const block = 4096
+	const required = (rotationRecovery / block) + 2 + (maxCheckpointBundleBytes+block-1)/block + 1
+	fs := unix.Statfs_t{Frsize: block, Blocks: required, Bfree: required, Bavail: required, Files: 3, Ffree: 3}
+	check := func(next unix.Statfs_t, want error) {
+		t.Helper()
+		if err := checkAppendReserve(block+1, next); !errors.Is(err, want) {
+			t.Fatalf("reserve verdict: got %v, want %v", err, want)
+		}
+	}
+	check(fs, nil)
+	low := fs
+	low.Bavail--
+	check(low, ErrStoragePressure)
+	low = fs
+	low.Ffree--
+	check(low, ErrStoragePressure)
+	low = fs
+	low.Flags |= unix.ST_RDONLY
+	check(low, ErrStoragePressure)
+	low = fs
+	low.Frsize = 0
+	check(low, ErrUnsafeStorage)
+	low = fs
+	low.Files, low.Ffree = 0, 0
+	check(low, ErrStoragePressure)
+	low.Type = unix.BTRFS_SUPER_MAGIC
+	check(low, nil)
+}

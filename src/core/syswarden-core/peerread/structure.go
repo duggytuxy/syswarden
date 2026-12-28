@@ -162,3 +162,42 @@ func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision u
 	}
 	return at, until, nil
 }
+
+// StructureSources adds the recorded origin of each slot in fleet order.
+// Require separate permission for positions and report availability on
+// the whole selection. A gap pin always withholds the underlying receipt,
+// including when the same peer supplied a usable collector report.
+func (r *Reader) StructureSources(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time) (time.Time, time.Time, []string, error) {
+	if len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
+		return time.Time{}, time.Time{}, nil, ErrAuthority
+	}
+	// Keep the origins tied to the same pins across the registry lookup.
+	pins := slices.Clone(samples)
+	at, until, err := r.StructureWindow(rows, fleet, revision, pins, deadline)
+	if err != nil {
+		return time.Time{}, time.Time{}, nil, err
+	}
+	reports := make(map[v5.NodeIdentity]Row, len(rows))
+	for _, row := range rows {
+		reports[row.entry.Identity] = row
+	}
+	sources := make([]string, len(pins))
+	for i, pin := range pins {
+		row := reports[pin.Identity]
+		switch {
+		case pin.Digest != ([sha256.Size]byte{}):
+			sources[i] = "Supplied"
+		case row.cached:
+			sources[i] = "Cached only"
+		case row.entry.ReportState == v5.Stale:
+			sources[i] = "Stale report"
+		case row.entry.ReportState == v5.Rejected:
+			sources[i] = "Rejected report"
+		case row.entry.ReportState == v5.Unavailable:
+			sources[i] = "No report"
+		default:
+			sources[i] = "No receipt"
+		}
+	}
+	return at, until, sources, nil
+}

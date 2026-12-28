@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func hybridFixtureWire(t *testing.T, data any) []byte {
@@ -572,6 +574,68 @@ func TestHybridReceiptRequiresControllerKeySource(t *testing.T) {
 		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
 		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
 			t.Fatal("compatible key source lost the jump fallback", err)
+		}
+	}
+}
+
+func TestHybridReceiptChecksAuthorizedKeyRestrictions(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		var enrollment sshAccessAuthorityDocument
+		if err := json.Unmarshal(exchange.Enrollment, &enrollment); err != nil {
+			t.Fatal(err)
+		}
+		forwarded := enrollment.Routes[0]
+		route := []sshAccessPin{enrollment.Routes[1].Target, *forwarded.Jump, forwarded.Target}
+		plain := make([]string, len(route))
+		for i, pin := range route {
+			key, err := ssh.ParsePublicKey(pin.ClientKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain[i] = strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(key)), "\n")
+			options := "restrict,no-pty"
+			if exchange.Hops[i].Jump {
+				options = `no-agent-forwarding,permitopen="` + forwarded.Target.Address + `"`
+			}
+			h := &exchange.Hops[i]
+			h.AuthorizedKey = &HybridAuthorizedKey{pin.User, h.Authentication.SessionSHA256, []byte(options + " " + plain[i] + " test\n")}
+			if string(hybridFixtureWire(t, h.AuthorizedKey)) != "{}" {
+				t.Fatal("authorization evidence exported")
+			}
+		}
+		for i := range exchange.Hops {
+			h := &exchange.Hops[i]
+			original := h.AuthorizedKey
+			h.AuthorizedKey = nil
+			refuseHybridReceipt(t, pins, exchange, now)
+			bad := *original
+			h.AuthorizedKey = &bad
+			bad.User = "other"
+			refuseHybridReceipt(t, pins, exchange, now)
+			bad = *original
+			bad.SessionSHA256 = exchange.Hops[(i+1)%len(route)].Authentication.SessionSHA256
+			refuseHybridReceipt(t, pins, exchange, now)
+			bad = *original
+			for _, entry := range []string{
+				plain[(i+1)%len(route)], plain[i] + "\n" + plain[i], "invalid " + plain[i],
+				"no-pty,no-pty " + plain[i], `command="wrapper" ` + plain[i],
+				`permitopen="other:22" ` + plain[i], strings.Repeat("x", 32<<10+1),
+			} {
+				bad.Entry = []byte(entry)
+				refuseHybridReceipt(t, pins, exchange, now)
+			}
+			if h.Jump {
+				for _, option := range []string{"restrict", "no-port-forwarding"} {
+					bad.Entry = []byte(option + " " + plain[i])
+					refuseHybridReceipt(t, pins, exchange, now)
+				}
+			}
+			h.AuthorizedKey = original
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
+			t.Fatal("compatible per-key restrictions lost the jump fallback", err)
 		}
 	}
 }

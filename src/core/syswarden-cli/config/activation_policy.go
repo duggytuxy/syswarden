@@ -227,16 +227,19 @@ func rejectActivationPolicyEnvironment() error {
 	return nil
 }
 
-// The existing merged validator establishes the source contract first. Decode
-// the same bounded, identity-pinned bytes with the runtime's shared defaults,
-// alias resolution and validation, without invoking its process-global loader.
-func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*ModularConfig, *Config, error) {
+// Read each identity-pinned input in its original merge position.
+// A migration can substitute reviewed bytes for validation in memory.
+// Activation always reads the actual files with no substitutions.
+func readMergedPolicy(root string, snapshot *mergedConfigSnapshot, projected map[string][]byte) (*ModularConfig, error) {
 	v := viper.New()
 	v.SetConfigType("toml")
 	setDefaults(v, root)
 	observed := make(map[string]struct{})
 	var inventory unconfiguredProfileInventory
 	err := snapshot.visitSources(root, func(relative string, raw []byte) error {
+		if replacement, changed := projected[relative]; changed {
+			raw = replacement
+		}
 		document, err := parseTOMLDocument(raw, relative)
 		if err != nil {
 			return err
@@ -246,25 +249,37 @@ func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*Modul
 		return v.MergeConfigMap(document)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := inventory.validate(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := rejectActivationPolicyEnvironment(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	resolveModularSaaSAliasFromTOML(v, observed)
 	if err := inventory.selector.resolve(v); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := resolveOptionalModules(v); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var modular ModularConfig
 	if err := v.Unmarshal(&modular); err != nil {
+		return nil, err
+	}
+	return &modular, nil
+}
+
+// The existing merged validator establishes the source contract first. Decode
+// the same bounded, identity-pinned bytes with the runtime's shared defaults,
+// alias resolution and validation, without invoking its process-global loader.
+func decodeActivationPolicy(root string, snapshot *mergedConfigSnapshot) (*ModularConfig, *Config, error) {
+	decoded, err := readMergedPolicy(root, snapshot, nil)
+	if err != nil {
 		return nil, nil, err
 	}
+	modular := *decoded
 	// Refuse compatibility work rather than silently approving a normalized
 	// interpretation. The original sources and previous global snapshot remain.
 	probe := modular

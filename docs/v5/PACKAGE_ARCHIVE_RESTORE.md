@@ -343,6 +343,37 @@ status for the pair, native signatures, configuration and data compatibility,
 backups and a native restoration exercise. Keep the two source comparisons
 and remaining IVV obligations separate.
 
+### Compare archive sizes with a prior plan
+
+With the recovery pair and all paired builds, add
+`--archive-size-plan "${SIZE_DIRECTORY:?}" "${SIZE_PLAN_SHA256:?}"`.
+Use a separate absolute 0700 directory containing only `sizes.json`,
+a private 0600 UTF-8 file of at most 8192 bytes. Independently approve
+and pin the limits before the patch commit. Verify the approval date
+under independent custody. The reader can compare recorded dates only.
+
+Use exactly these fields.
+
+| Field | Required contents |
+| --- | --- |
+| `schema` | `syswarden-archive-size-plan/v1` |
+| `baseline` | Full installed source commit |
+| `patch` | Planned direct patch version including the leading `v` |
+| `go_version` | Exact development compiler version without the `go` prefix |
+| `approved_unix_ms` | Positive integer Unix milliseconds before the patch source epoch |
+| `limits` | Object keyed by all six exact target archive filenames |
+
+For each filename give integer `max_bytes` and `max_growth_bps` only.
+Use a positive byte ceiling within the package reader limit and
+nonnegative growth in basis points. A limit of 100 allows one percent
+growth. Both limits are inclusive. The reader compares actual byte
+counts across matching package names and formats with integer arithmetic.
+An excess in any archive blocks the comparison, including an unselected
+format. Preserve failures and review the original limits before retrying.
+Require `archive_sizes_compared` equal to 6. This comparison uses the
+current baseline compiler. It cannot establish compiler trial performance,
+toolchain adoption or native rollback.
+
 ## Check the files captured during a patch and return
 
 Use this offline comparison after an independently authorized native
@@ -480,6 +511,34 @@ signature, an incomplete transfer or nonoverlapping times stops review.
 These files cannot prove concurrency or the actual request path. Check
 live routing, redirects, clocks and outage behavior independently.
 
+### Check direct response records for both readers
+
+With `--promotion-readers` add
+`--reader-responses "${RESPONSE_DIRECTORY:?}" "${RESPONSE_PLAN_SHA256:?}"`.
+Use a separate absolute 0700 directory with only `responses.json`,
+`before.tsv` and `after.tsv`. Each must be an unlinked, reviewer-owned
+regular file with mode 0400 or 0600. Pin the JSON independently.
+
+Use a UTF-8 object of at most 1024 bytes with `schema` set to
+`syswarden-reader-responses/v1`, `readers_sha256` set to the exact
+`readers.json` digest, and `before` and `after` set to the respective
+TSV file digests. Preserve the original records privately. Each file
+contains at most 4096 bytes of unmodified transfer summaries, one per
+completed request, in this curl write-out format.
+
+```text
+%{url_effective}\t%{response_code}\t%{num_redirects}\t%{size_download}\n
+```
+
+Discovery must come first at the proposed `latest/channel.json` URL,
+then each immutable object exactly once in any order. Require HTTP 200,
+zero redirects and the exact captured byte count for every response.
+A partial, repeated or redirected response stops review even if the
+files eventually matched. Require `reader_responses_compared` equal to
+12 for RPM or APK and 14 for DEB. This comparison does not initiate a
+download or establish live routing. Independently verify the requests,
+transport, response collection and outage handling before cutover.
+
 ## Compare configuration and data after returning to the baseline
 
 Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)
@@ -578,6 +637,34 @@ The entire rehearsal and review must fit within the period. Require
 expires, retain the attempt and seek a new independent review. Authenticate
 the policy and verify actual compatibility separately. A signed historical
 package alone cannot establish eligibility for a return.
+
+### Authenticate a historical patch review
+
+With `--patch-support` add
+`--support-review "${REVIEW_DIRECTORY:?}" "${REVIEWER_SHA256:?}"`.
+Obtain the current dedicated reviewer key digest and revocations from
+independent custody. Repeat `--revoked-reviewer "${REVOKED_SHA256:?}"`
+for each revoked key. The reviewer must be separate from the updater
+keys of both the installed version and the patch. Keep `review-seal.json`,
+`review-seal.sig` and `reviewer.der` alone in a separate absolute 0700
+directory as unlinked reviewer-owned files with mode 0400 or 0600.
+
+Use the [historical review seal](DEBIAN_SIGNED_REVIEW.md#check-the-decisions-and-seal).
+Compute `evidence_sha256` over the concatenation of the ASCII string
+`syswarden-patch-support-review/v1`, one zero byte, the 32 binary digest
+bytes of `support.json` and the 32 binary digest bytes of `history.json`,
+in that order. Bind the target delivery digest `binding_sha256`, target
+commit and discovery digest from this comparison. Use the restored
+observation as `latest_observed_unix_ms`. The review must follow that
+observation. Its validity lasts at most 24 hours. The seal, support
+window and discovery must all remain valid through the final check.
+
+Require `support_review_signature_verified` to be true. Preserve each
+failed attempt privately and investigate mismatched or expired inputs.
+The signature covers the historical comparison only. The policy
+issuer, actual support terms and updater authorization still require
+independent verification. `support_policy_authenticated` and
+`rollback_authorized` remain false.
 
 ## Remaining acceptance
 

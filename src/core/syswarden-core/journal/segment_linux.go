@@ -22,6 +22,7 @@ var (
 	ErrLocked          = errors.New("journal directory already has a cooperating writer or reader")
 	ErrConflict        = errors.New("journal append cursor does not match committed state")
 	ErrFull            = errors.New("journal segment capacity exhausted")
+	ErrStoragePressure = errors.New("journal storage reserve unavailable")
 	ErrClosed          = errors.New("journal segment is closed")
 	ErrSealed          = errors.New("authenticated journal segment is read-only")
 	ErrChanged         = errors.New("journal storage changed outside this handle")
@@ -412,6 +413,19 @@ func (s *Segment) Append(expected contracts.JournalCursor, payload []byte) (Rece
 	}
 	prefix, err := s.verifiedPrefix()
 	if err != nil {
+		return Receipt{}, err
+	}
+	// Space may have disappeared since rotation. Do not spend the
+	// checkpoint or recovery allowance on another event. This snapshot
+	// cannot prevent a later device error or a concurrent allocation.
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(s.file.Fd()), &fs); err != nil {
+		return Receipt{}, errors.Join(ErrUnsafeStorage, err)
+	}
+	if err := checkAppendReserve(len(frame), fs); err != nil {
+		if errors.Is(err, ErrStoragePressure) {
+			outcome = &s.appends.Pressure
+		}
 		return Receipt{}, err
 	}
 	outcome = &s.appends.Uncertain

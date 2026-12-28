@@ -70,21 +70,83 @@ const (
 // InspectHost observes existing state only. It never reads agent configuration.
 func InspectHost(ctx context.Context) (Host, error) {
 	probe := hostProbe{lstat: unix.Lstat, emptyUpdates: emptyUpdateDirectory, configStat: statAgentConfig, run: (*exec.Cmd).Run}
-	path, err := filepath.EvalSymlinks("/etc/os-release")
-	if err != nil || (path != "/etc/os-release" && path != "/usr/lib/os-release") ||
-		!probe.trusted("/etc", unix.S_IFDIR) || !probe.trusted(path, unix.S_IFREG) {
+	return probe.inspectRelease(ctx, readOSRelease)
+}
+
+// Pin both the distribution selector and the resolved file. A package
+// lock does not exclude an independent system restore or OS replacement.
+type releaseIdentity struct {
+	path             string
+	selector, target fileIdentity
+}
+
+func (p hostProbe) releaseIdentity() (releaseIdentity, bool) {
+	const selector = "/etc/os-release"
+	var st unix.Stat_t
+	if !p.trusted("/etc", unix.S_IFDIR) || p.lstat(selector, &st) != nil || st.Uid != 0 {
+		return releaseIdentity{}, false
+	}
+	path := selector
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		dest, err := os.Readlink(selector)
+		if err != nil || (dest != "../usr/lib/os-release" && dest != "/usr/lib/os-release") {
+			return releaseIdentity{}, false
+		}
+		path = "/usr/lib/os-release"
+	}
+	target, ok := p.trustedIdentity(path, unix.S_IFREG)
+	if !ok || target.size > releaseLimit || (path == selector && target != identityOf(st)) {
+		return releaseIdentity{}, false
+	}
+	return releaseIdentity{path, identityOf(st), target}, true
+}
+
+func (before releaseIdentity) current(p hostProbe) bool {
+	after, ok := p.releaseIdentity()
+	return ok && before == after
+}
+
+func readOSRelease(source releaseIdentity) (string, bool) {
+	fd, err := unix.Openat2(unix.AT_FDCWD, source.path, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY,
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return "", false
+	}
+	file := os.NewFile(uintptr(fd), source.path)
+	defer func() { _ = file.Close() }()
+	same := func() bool {
+		var st unix.Stat_t
+		return unix.Fstat(int(file.Fd()), &st) == nil && identityOf(st) == source.target
+	}
+	if !same() {
+		return "", false
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, releaseLimit+1))
+	if err != nil || int64(len(raw)) != source.target.size || !same() {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func (p hostProbe) inspectRelease(ctx context.Context, read func(releaseIdentity) (string, bool)) (Host, error) {
+	before, ok := p.releaseIdentity()
+	if !ok {
 		return Host{}, errors.New("untrusted OS release metadata")
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return Host{}, errors.New("cannot open OS release metadata")
+	raw, ok := read(before)
+	if !ok || !before.current(p) {
+		return Host{}, errors.New("cannot establish stable OS release metadata")
 	}
-	defer func() { _ = file.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(file, releaseLimit+1))
+	host, err := p.inspect(ctx, raw)
 	if err != nil {
-		return Host{}, errors.New("cannot read OS release metadata")
+		return Host{}, err
 	}
-	return probe.inspect(ctx, string(raw))
+	if !before.current(p) {
+		return Host{}, errors.New("OS release metadata changed during host inspection")
+	}
+	return host, nil
 }
 
 func (p hostProbe) trusted(path string, kind uint32) bool {

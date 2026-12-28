@@ -82,6 +82,74 @@ class IsolationTests(unittest.TestCase):
         stream = io.BytesIO(self.prefix + frame(index) + suffix)
         return isolation.review(stream, *self.pins, pin(index), native=True)
 
+    def test_native_campaigns_require_one_target_and_account(self):
+        self.native_inventory()
+        records = []
+        # The first three outcomes belong to three different campaigns.
+        for cell, position in ((0, 5), (0, 14), (1, 7)):
+            records.append(self.receipt(cell, position, f"sample {cell} {position}".encode()))
+        separate = self.review_native(b"".join(records))
+        for group in separate["native_campaigns"].values():
+            self.assertEqual(group, dict(reported_pass=0, failed=0, incomplete=3, missing=45))
+
+        self.native_inventory()
+        partial = b"".join(self.receipt(0, i, f"sample {i}".encode()) for i in (5, 6, 7))
+        partial += self.receipt(0, 13, b"failed", "failed")
+        partial += self.receipt(0, 22, b"timed out", "timed_out")
+        grouped = self.review_native(partial)["native_campaigns"]
+        self.assertEqual(grouped["removal"], dict(reported_pass=1, failed=1, incomplete=1, missing=45))
+        self.assertEqual(grouped["all_stages"], dict(reported_pass=0, failed=1, incomplete=2, missing=45))
+        self.native_inventory()
+        one = self.review_native(b"".join(self.receipt(1, i, str(i).encode()) for i in range(8)))
+        for group in one["native_campaigns"].values():
+            self.assertEqual(group, dict(reported_pass=1, failed=0, incomplete=0, missing=47))
+
+    def test_native_archives_match_the_qualified_packages_and_signatures(self):
+        self.native_inventory()
+        records = self.receipt(0, 7, b"purge observation")
+        index = json.dumps(self.doc).encode()
+        snapshot = list(self.files.values())
+        self.assertEqual(len(snapshot), 8)
+
+        def compare(parts, tail=records):
+            stream = io.BytesIO(self.prefix + frame(index) + b"".join(frame(b) for b in parts) + tail)
+            return isolation.review(stream, *self.pins, pin(index), native=True, archives=True)
+
+        result = compare(snapshot)
+        self.assertEqual(result.pop("archives_compared"),
+                         dict(packages=6, detached_signatures=2, signatures_verified=False, installed_bytes_verified=False))
+        self.assertEqual(result, self.review_native(records))
+        for position, original in enumerate(snapshot):
+            for replacement in (original[:-1], bytes([original[0] ^ 1]) + original[1:], original + b"X"):
+                parts = snapshot.copy()
+                parts[position] = replacement
+                with self.subTest(position=position), self.assertRaises(ValueError):
+                    compare(parts)
+        for parts in (snapshot[:-1], snapshot[::-1], snapshot + [snapshot[0]], []):
+            with self.assertRaises(ValueError):
+                compare(parts)
+        with self.assertRaises(ValueError):
+            compare(snapshot, records[:-1])
+        with self.assertRaises(ValueError):
+            compare(snapshot, records + b"X")
+
+    def test_archive_review_reads_bounded_chunks(self):
+        class Bounded(io.BytesIO):
+            def read(self, n=-1):
+                if not 0 < n <= 65536:
+                    raise AssertionError("unbounded read")
+                return super().read(min(n, 1051))
+
+        summary = json.loads(self.raw)
+        payload = b"binary" * 25000
+        file = summary["native_signatures"]["artifacts"][0]["file"]
+        file.update(size=len(payload), sha256=pin(payload))
+        data = frame(payload) + b"".join(frame(blob) for blob in list(self.files.values())[1:])
+        self.assertEqual(isolation._compare_archives(Bounded(data), summary)["packages"], 6)
+        for short in (data[:1], data[:65542], data[:-1]):
+            with self.assertRaises(ValueError):
+                isolation._compare_archives(Bounded(short), summary)
+
     def test_native_progress_counts_operations_without_granting_ivv(self):
         self.native_inventory()
         empty = self.review_native(b"")

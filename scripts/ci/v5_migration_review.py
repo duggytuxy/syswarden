@@ -121,7 +121,7 @@ def _check_records(records, campaign, package):
         limit = delivery.gate.MAX_PACKAGE_BYTES if name == SOURCE else MAX_RECORD_BYTES
         raw = records.read(name, limit, pin)
         if name == SOURCE:
-            deb.check_source(raw)
+            source_executables = deb.check_source(raw)
         elif name.endswith((".log", ".config")):
             retirement.check_text_export(name, raw)
         elif campaign["schema"] in SIGNED_SCHEMAS and name in ("approval.bin", "repeat-approval.bin"):
@@ -129,6 +129,7 @@ def _check_records(records, campaign, package):
         del raw
     if campaign["schema"] in SIGNED_SCHEMAS:
         _approvals(campaign, package, approvals)
+    return source_executables
 
 
 def _rebuild_options(campaign, base, pie_builds, apk_builds, reserved, now_ms):
@@ -262,12 +263,37 @@ def _package_status(stack, directory, campaign, seen):
     return compared
 
 
+def _package_owners(stack, directory, campaign, seen, original):
+    """Match the owners of the three programs and recover original bytes from the pinned DEB."""
+    root, _ = stack.enter_context(delivery.v5_package_payload._private_root(directory))
+    records = private.Records(root)
+    expected = b"".join(f"syswarden: /opt/syswarden/bin/{name}\n".encode("ascii")
+                        for name in sorted(build.BINARIES))
+    owners = binaries = 0
+    for row in campaign["history"]["observations"]:
+        stage = row["stage"]
+        records.read(stage + ".log", MAX_RECORD_BYTES, row["evidence_sha256"])
+        if stage == "interrupted":
+            continue
+        if records.read(stage + ".owners", 512) != expected:
+            raise ValueError("unexpected Debian executable owner")
+        owners += len(build.BINARIES)
+        # The four v5 exports already compare program bytes to the target.
+        if stage in history.V4_STAGES:
+            for name in build.BINARIES:
+                records.read(stage + "." + name, delivery.v5_package_payload.MAX_BINARY_BYTES, original[name])
+                binaries += 1
+    records.claim_files(seen)
+    stack.callback(records.recheck)
+    return dict(package_owners_compared=owners, original_binaries_compared=binaries)
+
+
 def _review(*, repository, directory, support, origin, evidence, evidence_sha256,
             binding_sha256, commit, channel_sha256, first, previous, previous_sha256,
             trusted_key_sha256, revoked_key_sha256, baseline_sha256, ssh_expectation, recovery_expectation,
             recovery_image, rollback_directory, restore_exports, upgrade_exports, configuration_expectation,
             unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds,
-            baseline_exports, package_status):
+            baseline_exports, package_status, package_owners, debian_inventory):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
@@ -310,6 +336,11 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
     if package_status is not None and (
             upgrade_exports is None or not isinstance(package_status, Path) or not package_status.is_absolute()):
         raise ValueError("package status requires the complete upgrade comparison")
+    if package_owners is not None and (
+            package_status is None or not isinstance(package_owners, Path) or not package_owners.is_absolute()):
+        raise ValueError("package ownership requires status and upgrade comparisons")
+    if type(debian_inventory) is not bool or debian_inventory and baseline_exports is None:
+        raise ValueError("native inventory requires all signed and independent exports")
     if recovery_image is not None and recovery_expectation is None:
         raise ValueError("independent image and route pins required")
     for pair in (recovery_expectation, configuration_expectation, unrelated_expectation):
@@ -395,13 +426,13 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                 records, campaign, pins, ssh_expectation=ssh_expectation,
                 configuration_expectation=configuration_expectation,
                 recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
-                access_inventory=access_inventory,
+                access_inventory=access_inventory, debian_inventory=debian_inventory,
             ))
             if recovery_image is not None:
                 images.enter_context(private.observe_image(recovery_image, recovery_expectation[0]))
                 counts["recovery_image_compared"] = True
         firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
-        _check_records(records, campaign, package)
+        original = _check_records(records, campaign, package)
         rollback = None
         if rollback_directory is not None:
             # Use only independently pinned values or digests already checked
@@ -434,6 +465,8 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                             images, baseline_exports, ("preflight", "initial"), campaign, seen, common)
                     if package_status is not None:
                         counts["package_statuses_compared"] = _package_status(images, package_status, campaign, seen)
+                    if package_owners is not None:
+                        counts.update(_package_owners(images, package_owners, campaign, seen, original))
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
                           campaign["go_version"], attempted_ms=(facts["approved_unix_ms"] if signed
@@ -489,6 +522,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            restore_exports: tuple[Path, Path] | None = None,
            upgrade_exports: tuple[Path, ...] | None = None,
            baseline_exports: tuple[Path, Path] | None = None, package_status: Path | None = None,
+           package_owners: Path | None = None, debian_inventory: bool = False,
            recovery_image: Path | None = None, configuration_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
@@ -504,6 +538,7 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        baseline_sha256=baseline_sha256, ssh_expectation=ssh_expectation,
                        rollback_directory=rollback_directory, restore_exports=restore_exports,
                        upgrade_exports=upgrade_exports, baseline_exports=baseline_exports, package_status=package_status,
+                       package_owners=package_owners, debian_inventory=debian_inventory,
                        recovery_image=recovery_image, configuration_expectation=configuration_expectation,
                        recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
                        access_inventory=access_inventory, build_base=build_base,
@@ -554,6 +589,10 @@ def main() -> int:
                         help="Also check independent access and baseline exports before the first upgrade.")
     parser.add_argument("--package-status", type=Path, action=_Once,
                         help="Compare separate dpkg status exports and logs through both restores.")
+    parser.add_argument("--package-owners", type=Path, action=_Once,
+                        help="Check dpkg program owners and original program bytes through both restores.")
+    parser.add_argument("--debian-inventory", nargs=0, action=_Once, default=argparse.SUPPRESS,
+                        help="Require a sorted native dpkg inventory for the signed unrelated package baseline.")
     parser.add_argument("--configuration-expectation", nargs=2, action=_Once, metavar=("V4_SHA256", "V5_SHA256"),
                         help="Require the independent original and migrated configuration digests.")
     parser.add_argument("--unrelated-expectation", nargs=2, action=_Once, metavar=("PACKAGES_SHA256", "CONFIG_SHA256"),

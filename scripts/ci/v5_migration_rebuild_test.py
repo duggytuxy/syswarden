@@ -11,9 +11,11 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
+    from .v5_archive_members_test import BINARIES
     from . import v5_migration_review_test as signed
     from . import v5_origin_build_test as builds
 else:
+    from v5_archive_members_test import BINARIES
     import v5_migration_review_test as signed
     import v5_origin_build_test as builds
 
@@ -147,6 +149,75 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 path.write_bytes(f"syswarden\t{version}\tamd64\tinstall ok installed\n".encode())
                 path.chmod(0o600)
         return directory
+
+    def test_dpkg_program_owners_and_original_bytes_follow_each_known_installation(self):
+        directory = self.evidence.parent / "owners"
+        directory.mkdir(mode=0o700)
+        expected = b"".join(f"syswarden: /{path}\n".encode() for path in sorted(BINARIES))
+
+        def capture(name, data):
+            output = directory / name
+            output.write_bytes(data)
+            output.chmod(0o600)
+
+        for stage in self.rows:
+            capture(stage + ".log", (self.evidence / (stage + ".log")).read_bytes())
+            if stage != "interrupted":
+                capture(stage + ".owners", expected)
+            if stage in ("initial", "restored", "final_restore"):
+                for path, (_, data) in BINARIES.items():
+                    capture(stage + "." + Path(path).name, data)
+        options = dict(self.restore_options(), upgrade_exports=self.upgrade_copies(),
+                       package_status=self.package_status(), package_owners=directory)
+        result = self.compare(**options)
+        self.assertEqual((result["package_owners_compared"], result["original_binaries_compared"]), (21, 9))
+        self.assertFalse(result["native_installation_acceptance"])
+        self.reject(**(options | dict(package_status=None)))
+        for name, data in (("initial.syswarden-cli", b"modified"),
+                           ("restored.syswarden-core", self.executable_bytes("syswarden-core", "deb")),
+                           ("final_restore.syswarden-tui", b"missing bytes"),
+                           ("recovered.owners", expected.replace(b"syswarden:", b"syswarden-base:")),
+                           ("reloaded.owners", expected + expected),
+                           ("rebooted.owners", expected.replace(b"/bin/", b"/other/")),
+                           ("repeated.owners", expected + b"local diversion\n"),
+                           ("interrupted.log", b"substitution")):
+            original = (directory / name).read_bytes()
+            capture(name, data)
+            with self.subTest(name=name):
+                self.reject(**options)
+            capture(name, original)
+        capture("interrupted.owners", expected)
+        self.reject(**options)
+
+    def test_debian_inventory_checks_signed_native_rows_at_all_access_observations(self):
+        manager = b"dpkg\t1.22.1\tamd64\tinstall ok installed\n"
+        held = b"example-data\t2.0~rc1-1+deb13u1\tall\thold ok installed\n"
+        server = b"openssh-server\t1:10.0p1-1\tamd64\tinstall ok installed\n"
+        raw = manager + held + server
+        pin = signed.digest(raw)
+        for row in self.rows.values():
+            row["unrelated_packages_sha256"] = pin
+        self.inputs.update(self.prepare_access_inventory())
+        self.campaign["schema"] = migration.PAIRED
+        self.inputs["unrelated_expectation"] = (pin, self.inputs["unrelated_expectation"][1])
+        for stage in ("preflight", *self.rows):
+            self.retain(stage + ".unrelated_packages", raw)
+        self.sign()
+        options = dict(self.restore_options(), upgrade_exports=self.upgrade_copies(),
+                       baseline_exports=self.restore_copies(("preflight", "initial")), debian_inventory=True)
+        result = self.compare(**options)
+        self.assertEqual(result["debian_inventories_compared"], 9)
+        self.assertNotIn("openssh-server", json.dumps(result))
+        self.reject(**(options | dict(baseline_exports=None)))
+        self.reject(**(options | dict(debian_inventory=1)))
+        (options["upgrade_exports"][0] / "unrelated-packages.bin").write_bytes(manager + server)
+        self.reject(**options)
+        for invalid in (raw[:-1], manager + held, server + manager, manager + manager + server,
+                        raw.replace(b"dpkg", b"syswarden"), raw.replace(b"example-data", b"syswarden-base"),
+                        raw.replace(b"1.22.1", b"unknown"), raw.replace(b"amd64", b"all"),
+                        raw.replace(b"hold ok installed", b"install ok unpacked"), raw + b"\n"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                migration.continuity._installed_packages(invalid)
 
     def test_dpkg_status_follows_recovery_repeat_and_both_signed_returns(self):
         directory = self.package_status()

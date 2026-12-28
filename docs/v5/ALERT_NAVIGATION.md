@@ -75,7 +75,7 @@ not establish chronological order across sources or a durable event ID.
 | `g` | Pause and inspect matching rows and gaps by source. Press again to go back. |
 | `o` | Pause and count matching rows by source in the retained and pending windows. |
 | `m` | Compare receipt ages of retained and pending matches at each draw. |
-| `x` | Compare reports by kind and open the latest retained match with Enter. |
+| `x` | Choose a report kind, move with Left or Right and inspect a receipt with Enter. |
 | `v` | Inspect the current [firewall check](ENFORCEMENT_HEALTH.md#inspect-a-local-sample) without starting another probe. |
 | Escape | Return from a summary or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
@@ -91,13 +91,21 @@ not establish chronological order across sources or a durable event ID.
 Press `x` in interactive alerts. Both columns use the current filters.
 **Retained** counts receipts you can open. **Pending** counts arrivals
 waiting for resume. Press `]` for the next kind with retained rows or
-`[` for the previous one. Enter opens the last retained match in local
-receipt order. Check its session row number, source time and context.
-Esc returns to that row. Press `p` to resume with the same filters.
+`[` for the previous one. Each new kind starts on its latest retained
+match in local receipt order. Left and Right step within that kind.
+Home and End jump to its first and last receipts. The cursor stops at
+both ends. **Receipt** gives the position within that kind. **Filtered
+row** gives its position among all matching kinds in the paused feed.
+
+Enter opens that receipt. Check its session row number, source time and
+context. Esc from the report table cancels a pending choice. Esc from
+details returns to the selected row. Press `p` to resume with the same
+filters.
 
 For example, two WAF detections and one simulation produce three rows.
 If another detection arrives during inspection, the pending count rises
-to one. Enter still opens the second retained detection. A WAF ban report
+to one. Left moves from the second detection to the first, even if both
+have identical timestamps and no usable address. A WAF ban report
 requires an explicit action and a usable source address. Simulations,
 shadow alerts, kernel observations and compliance reports remain separate.
 The stream cannot establish active controls, expiry or policy severity.

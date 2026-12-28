@@ -25,6 +25,9 @@ type StructureGrant struct {
 	// A nonzero revision requires a matching recorded refresh. Never
 	// downgrade this grant to an ordinary offline structure read.
 	PeerRevision uint64
+	// ReadNodeChecks additionally authorizes selection positions, report
+	// availability and the intersection of layer findings for this batch.
+	ReadNodeChecks bool
 }
 
 // StructureAccess comes from the authenticated server, never the browser.
@@ -51,11 +54,18 @@ type structureLayer struct {
 	alertview.StructureCounts
 }
 
+type affectedNode struct {
+	alertview.StructureCheck
+	Source string
+}
+
 type structurePanel struct {
 	alertview.StructureSummary
 	Layers            [4]structureLayer
 	Recorded          bool
 	Differences, Gaps int
+	NodeChecks        bool
+	Affected          []affectedNode
 }
 
 // RenderStructure builds an offline point-in-time summary. Check the same
@@ -67,7 +77,7 @@ func RenderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 	}
 	return renderStructure(fleet, inputs, func() (structureDecision, error) {
 		a, at, err := current()
-		if a.Grant.PeerRevision != 0 {
+		if a.Grant.PeerRevision != 0 || a.Grant.ReadNodeChecks {
 			return structureDecision{}, alertview.ErrUnavailable
 		}
 		return structureDecision{StructureAccess: a, at: at.UTC(), until: a.Grant.ExpiresAt.UTC()}, err
@@ -77,6 +87,7 @@ func RenderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 type structureDecision struct {
 	StructureAccess
 	at, until time.Time
+	sources   []string
 }
 
 // RenderPeerStructure binds an offline counts grant to the complete latest
@@ -109,11 +120,17 @@ func RenderPeerStructure(ctx context.Context, reader *peerread.Reader, rows []pe
 				EarliestUnixMS: pin.EarliestUnixMS, Wire: inputs[i].Wire}
 		}
 		deadline := a.Session.readUntil(a.Grant.ExpiresAt.UTC())
-		at, until, err := reader.StructureWindow(batch, fleet, a.Grant.PeerRevision, samples, deadline)
+		var at, until time.Time
+		var sources []string
+		if a.Grant.ReadNodeChecks {
+			at, until, sources, err = reader.StructureSources(batch, fleet, a.Grant.PeerRevision, samples, deadline)
+		} else {
+			at, until, err = reader.StructureWindow(batch, fleet, a.Grant.PeerRevision, samples, deadline)
+		}
 		if err != nil || ctx.Err() != nil || !slices.Equal(batch, rows) || !slices.Equal(pins, a.Pins) {
 			return structureDecision{}, alertview.ErrUnavailable
 		}
-		return structureDecision{StructureAccess: a, at: at, until: until}, nil
+		return structureDecision{StructureAccess: a, at: at, until: until, sources: sources}, nil
 	}
 	page, err := renderStructure(fleet, inputs, resolve)
 	if err != nil || ctx.Err() != nil {
@@ -134,7 +151,16 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 	g := a.Grant
 	read := alertview.TopologyRead{Access: alertview.Authorized, Selection: g.Selection, Now: g.ReadAt, ValidUntil: g.ExpiresAt,
 		Pins: a.Pins, IncludeForward: g.IncludeForward, IncludeDeclared: g.IncludeDeclared}
-	counts, err := alertview.SummarizeStructure(read, fleet, inputs)
+	var inspection alertview.StructureInspection
+	if g.ReadNodeChecks {
+		if g.PeerRevision == 0 || len(a.sources) != len(inputs) {
+			return nil, alertview.ErrUnavailable
+		}
+		inspection, err = alertview.InspectStructure(read, fleet, inputs, g.ReadNodeChecks)
+	} else {
+		inspection.StructureSummary, err = alertview.SummarizeStructure(read, fleet, inputs)
+	}
+	counts := inspection.StructureSummary
 	if err != nil {
 		return nil, alertview.ErrUnavailable
 	}
@@ -150,6 +176,12 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 		Layers: [4]structureLayer{
 			{"Input", counts.Input}, {"Ingress", counts.Ingress}, {"Forwarding", counts.Forward}, {"Declared rules", counts.Declared},
 		}}
+	if g.ReadNodeChecks {
+		panel.NodeChecks, panel.Gaps = true, inspection.Refresh
+		for _, row := range inspection.Affected {
+			panel.Affected = append(panel.Affected, affectedNode{row, a.sources[row.Position-1]})
+		}
+	}
 	data := panelData{Role: role, Group: groupName(fleet.Group()), ReadAt: g.ReadAt.UTC().Format(time.RFC3339Nano), Structure: &panel}
 	var out bytes.Buffer
 	if data.Group == "" || ratesPage.Execute(&out, data) != nil {
@@ -158,7 +190,7 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 	last, err := current()
 	end := last.at
 	if err != nil || end.Before(at) || !end.Before(counts.RecheckAt) || !last.until.Equal(a.until) ||
-		last.Session != a.Session || last.Grant != g || !slices.Equal(last.Pins, a.Pins) {
+		last.Session != a.Session || last.Grant != g || !slices.Equal(last.Pins, a.Pins) || !slices.Equal(last.sources, a.sources) {
 		return nil, alertview.ErrUnavailable
 	}
 	// Do not return time spent rendering if the authority clock stalls.

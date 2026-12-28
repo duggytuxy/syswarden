@@ -7,16 +7,19 @@ No member is installed, opened by path or executed.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import stat
 
 if __package__:
     from . import v5_archive_tar as archive
     from . import v5_migration_history as history
+    from . import v5_package_payload as payload
     from .v5_archive_members import ArchiveInventory
 else:
     import v5_archive_tar as archive
     import v5_migration_history as history
+    import v5_package_payload as payload
     from v5_archive_members import ArchiveInventory
 
 
@@ -45,8 +48,9 @@ def _check_control(data: bytes, release: str) -> None:
         raise ValueError("unexpected DEB identity")
 
 
-def _check(data: bytes, *, source: bool) -> None:
+def _check(data: bytes, *, source: bool) -> dict[str, str]:
     inventory = ArchiveInventory("deb")
+    executables = {}
     required = {"opt/syswarden/signatures.json"}
     if source:
         required.add("control/postrm")
@@ -60,6 +64,8 @@ def _check(data: bytes, *, source: bool) -> None:
             required.remove(name)
             return
         inventory.add(name, mode, content)
+        if source and name in payload._BINARIES:
+            executables[payload._BINARIES[name]] = hashlib.sha256(content).hexdigest()
         if name == "control/control":
             _check_control(content, history.SOURCE if source else history.TARGET)
         elif name == "opt/syswarden/signatures.json":
@@ -74,11 +80,12 @@ def _check(data: bytes, *, source: bool) -> None:
     inventory.summary()
     if required:
         raise ValueError("incomplete DEB payload")
+    return executables
 
 
-def check_source(data: bytes) -> None:
-    """Require the published syswarden 4.10.4 AMD64 DEB and its full streams."""
-    _check(data, source=True)
+def check_source(data: bytes) -> dict[str, str]:
+    """Return program digests only after checking the entire published AMD64 DEB."""
+    return _check(data, source=True)
 
 
 def check_target(data: bytes) -> None:

@@ -281,6 +281,34 @@ The reader never runs the examples. Verify rendering, placeholder
 instructions, failure handling and execution on the intended native
 systems independently. `commands_verified` remains false.
 
+### Compare rendered release links
+
+With both pinned revisions and `--dispositions`, add
+`--rendered-links "${LINKS_SHA256:?}"`. Capture each supported link
+from the privately rendered page. Keep `links.json` in the disposition
+directory with the same permissions and 16 MiB limit. It can coexist
+with `copies.json` when comparing rendered commands in the same run.
+Obtain the digest independently.
+
+Use a UTF-8 object with `schema` set to `syswarden.guidance-links.v1`,
+`inventory_sha256`, `dispositions_sha256` and an array `links`.
+For each recognized release or package target immediately following
+`](`, `href="` or `href='`, supply one object in inventory order.
+Use the original `surface`, `entry`, `line` and `column` plus
+`attribute` from the anchor's literal DOM attribute and `destination`
+from the browser's resolved URL. Preserve repeated occurrences separately.
+
+This comparison covers simple printable ASCII HTTPS URLs and root-relative
+paths up to 4096 characters. Root-relative paths resolve against the wiki
+or site origin. Links under `/prod/linux/` must resolve on `syswarden.io`.
+Explicit ports, credentials and changed attributes or destinations stop
+review. Inspect relative paths, escaped markup, images, templates, example
+text and generated links manually. Never change historical evidence to
+satisfy the comparison. Require a positive `rendered_links_compared`
+matching the reviewed occurrences. The reader follows no links. Check
+live availability, redirects, anchors and historical scope independently
+before publication.
+
 ## Remaining acceptance
 
 | Issue | Reviewed here | Outstanding |

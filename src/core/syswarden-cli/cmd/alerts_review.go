@@ -185,7 +185,7 @@ b            WAF bans          b / n        Detail rows    a IP history
 h            Times and firewall changes  ( ) Same service in ban review
 u/U Allowed  d/D Detected   Same service in ban review. Shift for previous.
 g Gaps by source   o Source totals and field coverage
-m Ages   x Reports   [ ] Pick   Enter Last   v Firewall
+m Ages  x Reports  [ ] Pick  Enter Inspect  Left/Right Receipt  v Firewall
 p            Pause or follow the newest matching row
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
@@ -212,7 +212,7 @@ type alertReview struct {
 	showGaps, showStats, showAges bool
 	showReports, showChecks       bool
 	reportRows                    [len(reportKinds)]int
-	reportPick                    int
+	reportPick, reportOffset      int
 	showAddress, showAddressTimes bool
 	showBanReview                 bool
 	ageRows                       [6]int // Last retained table row at each age on the most recent draw.
@@ -551,14 +551,25 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		pick, rows := &v.agePick, v.ageRows[:]
 		if v.showReports {
 			pick, rows = &v.reportPick, v.reportRows[:]
+			switch event.Key() {
+			case tcell.KeyLeft, tcell.KeyRight, tcell.KeyHome, tcell.KeyEnd:
+				v.moveReport(event.Key())
+				return nil
+			}
 		}
 		if event.Key() == tcell.KeyRune && (event.Rune() == '[' || event.Rune() == ']') {
-			*pick = pickReceipt(rows, *pick, event.Rune() == ']')
+			if next := pickReceipt(rows, *pick, event.Rune() == ']'); next != *pick {
+				*pick, v.reportOffset = next, 0
+			}
 			return nil
 		}
 		if event.Key() == tcell.KeyEnter {
 			if *pick > 0 {
-				if row := rows[*pick-1]; row > 0 && row < v.table.GetRowCount() {
+				row := rows[*pick-1]
+				if v.showReports {
+					row, _ = v.reportTarget()
+				}
+				if row > 0 && row < v.table.GetRowCount() {
 					v.focusRow(row)
 					v.showDetail(0, false)
 				}
@@ -666,7 +677,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 }
 
 func (v *alertReview) clearPicks() {
-	v.agePick, v.reportPick = 0, 0
+	v.agePick, v.reportPick, v.reportOffset = 0, 0, 0
 	clear(v.ageRows[:])
 	clear(v.reportRows[:])
 }

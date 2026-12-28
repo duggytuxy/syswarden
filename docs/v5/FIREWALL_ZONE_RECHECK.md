@@ -30,10 +30,14 @@ back its own pending and final writes. A withdrawn ownership entry can
 therefore stop removal even when the port still exists in both scopes.
 
 After final frontend and zone inspection, the CLI checks both scopes
-again for each firewalld entry it would promote or retire. A reload can
-restore a removed permission or withdraw an addition during inspection.
-A mismatch stops the receipt update. The CLI leaves intervening changes
-in place and checks the receipt again after the permission queries.
+again for every desired firewalld permission and every retirement. This
+includes replay when the receipt needs no update. A reload can restore
+a removed permission or withdraw an existing one during inspection.
+A mismatch stops reconciliation. The CLI leaves the intervening change
+in place. It never adopts a pre-existing administrator permission.
+Check the receipt and both scopes before retrying. The regression
+`TestFirewalldReplayRejectsLatePermissionWithdrawal` covers both owners
+with a separate bridge zone.
 
 If ownership changes during reconciliation, preserve the current receipt.
 Check runtime and permanent policy against independent administrator

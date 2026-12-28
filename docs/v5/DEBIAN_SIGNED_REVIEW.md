@@ -569,3 +569,62 @@ exports against signed history. The extra files are outside the campaign
 seal. Verify their origin, native package state, services and effective
 protection independently. Test uninstall, remove, purge and reinstall
 as separate operations.
+
+### Compare program ownership and the original installation
+
+With the complete package status comparison add
+`--package-owners "${OWNERS_DIRECTORY:?}"`. Use a separate absolute
+0700 directory with reviewer-owned 0400 or 0600 regular files, each
+without links. Preserve a new copy of each signed `<stage>.log`.
+For each known installation capture `<stage>.owners` from the exact
+standard output of this read-only query on the observed system.
+
+```sh
+LC_ALL=C dpkg-query --search /opt/syswarden/bin/syswarden-cli \
+  /opt/syswarden/bin/syswarden-core /opt/syswarden/bin/syswarden-tui || exit 1
+```
+
+Require exactly one ownership record per path in query order for the full
+package. Preserve diagnostics, diversions and multiple owners privately
+for review. Do not repair or remove files to satisfy the comparison.
+At `initial`, `restored` and `final_restore` also retain each installed
+program as `<stage>.syswarden-cli`, `<stage>.syswarden-core` and
+`<stage>.syswarden-tui`. The reader compares these bytes against the
+programs decoded from the complete pinned original DEB. It uses the four
+upgrade exports for the corresponding v5 programs. Keep only the log
+for the interruption. Require `package_owners_compared` equal to 21
+and `original_binaries_compared` equal to 9.
+
+These are separate exports outside the seal. Verify the collection,
+running processes, metadata and effective protection independently.
+Matching package records grant no authority to alter administrator files.
+
+### Reproduce a Debian package baseline
+
+Add `--debian-inventory` to a comparison with `--baseline-exports`, the
+upgrade exports and both cold returns. Select this format before recording
+and signing the unrelated package inventory. Keep all existing evidence
+unchanged. For this profile use the same read-only query at preflight and
+all eight stages. Capture the full output privately and stop on failure.
+
+```sh
+LC_ALL=C dpkg-query --show --showformat='${Package}\t${Version}\t${Architecture}\t${Status}\n' || exit 1
+```
+
+For the separate reproducible export exclude exactly `syswarden` and
+`syswarden-base` by package name and sort by the first tab-separated
+field in ascending byte order. Preserve the remaining rows, tabs and final
+line feeds exactly. Retain the full originals separately. Use the resulting
+bytes for each signed `<stage>.unrelated_packages` and corresponding
+independent `unrelated-packages.bin`. Each export has the existing 1 MiB
+limit. The approved independent digest must cover this exact format.
+
+This narrow profile accepts unique installed packages with architecture
+`amd64` or `all`, including `hold ok installed`. It requires native
+`dpkg` and `openssh-server` rows. The comparison screens package names
+and version syntax without interpreting version precedence. Incomplete
+or residual states, multiarch inventories and other profiles need separate
+review. Preserve administrator choices and investigate any difference.
+Require `debian_inventories_compared` equal to 9. Verify the Debian
+release, package authenticity, effective hardening and continued access
+on the actual system independently.

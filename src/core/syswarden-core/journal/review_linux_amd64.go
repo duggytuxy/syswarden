@@ -126,8 +126,21 @@ func ReviewPublication(directory, grant, output *os.File, now func() time.Time) 
 	if err != nil {
 		return false
 	}
-	receipt, err := ExportPublishedSegment(directory, g.Segment, g.Trust)
-	if err != nil || len(receipt) == 0 || len(receipt) > contracts.MaxJournalExportBytes {
+	// Keep cooperating writers out until handoff, including the final clock,
+	// grant and destination checks. Only the reader owns the directory lock.
+	limits := Limits{MaxBytes: g.Trust.MaxBytes, MaxFrames: g.Trust.MaxFrames}
+	reader, err := acquire(directory, g.Segment, g.Trust.Source.Anchor.Cursor, limits, false)
+	if err != nil {
+		return false
+	}
+	// Close is idempotent. A refusal must release the lease too.
+	defer func() { _ = reader.Close() }()
+	publication, err := reader.exportPublication(g.Trust)
+	if err != nil {
+		return false
+	}
+	receipt := publication.receipt
+	if len(receipt) == 0 || len(receipt) > contracts.MaxJournalExportBytes {
 		return false
 	}
 	end := now().UTC()
@@ -143,7 +156,10 @@ func ReviewPublication(directory, grant, output *os.File, now func() time.Time) 
 	if after, ok := reviewPipe(output); !ok || after != pipe {
 		return false
 	}
-	if !identity.Matches(directory, g.Segment) || time.Since(sample) >= time.Unix(g.Until, 0).Sub(start) {
+	// Finish both closes before releasing any bytes. An output stall must
+	// never hold the cooperating writer lock.
+	if !identity.Matches(directory, g.Segment) || reader.Close() != nil ||
+		time.Since(sample) >= time.Unix(g.Until, 0).Sub(start) {
 		return false
 	}
 	n, err = output.Write(receipt)

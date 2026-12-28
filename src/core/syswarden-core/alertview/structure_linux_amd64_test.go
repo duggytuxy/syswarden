@@ -66,3 +66,55 @@ func TestStructureSummaryCountsEachPeerOnce(t *testing.T) {
 	in[5].Wire[0] = '!'
 	refuse()
 }
+
+func TestStructureInspectionKeepsIncompleteLayersAlongsideLoss(t *testing.T) {
+	now := time.UnixMilli(1800000000000).UTC()
+	c, fleet, inputs := topologySelection(t, 6, now)
+	c.IncludeForward, c.IncludeDeclared = true, true
+	for i := range 5 {
+		r := v5.NativeDeclared{Schema: v5.NativeDeclaredSchema, Scope: v5.NativeDeclaredScope, CapturedUnixMS: now.UnixMilli(),
+			Generation: 1, Input: "matched", Ingress: "matched", Forward: "matched", Declared: "matched"}
+		c.Pins[i].EarliestUnixMS = now.UnixMilli()
+		switch i {
+		case 1:
+			r.Ingress, r.Declared = "missing", "unknown"
+		case 2:
+			r.Forward = "mismatch"
+		case 3:
+			c.Pins[i].EarliestUnixMS -= v5.NativeTopologyLifetime.Milliseconds()
+		case 4:
+			r.Generation, r.Input, r.Ingress, r.Forward, r.Declared = 0, "unknown", "unknown", "unknown", "unknown"
+		}
+		wire, err := v5.EncodeNativeDeclared(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs[i].Wire = wire
+		c.Pins[i].Digest = sha256.Sum256(wire)
+	}
+	summary, err := SummarizeStructure(c, fleet, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := InspectStructure(c, fleet, inputs, true)
+	if err != nil || got.StructureSummary != summary || got.Refresh != 4 || len(got.Affected) != 5 ||
+		got.Affected[0] != (StructureCheck{2, "matched", "missing", "matched", "unknown", true, true}) ||
+		got.Affected[1] != (StructureCheck{3, "matched", "matched", "mismatch", "matched", true, false}) {
+		t.Fatal("lost overlapping findings", got, err)
+	}
+	for i, state := range []string{"stale", "unknown", "unknown"} {
+		if got.Affected[i+2] != (StructureCheck{i + 4, state, state, state, state, false, true}) {
+			t.Fatal("stale or absent receipt exposed an old result")
+		}
+	}
+	for _, allow := range []bool{false, true} {
+		if allow {
+			// A matched node is still part of the authorized selection.
+			inputs[0].Wire[0] = '!'
+		}
+		got, err := InspectStructure(c, fleet, inputs, allow)
+		if err == nil || got.Affected != nil || got.Refresh != 0 || got.StructureSummary != (StructureSummary{}) {
+			t.Fatal("invalid inspection disclosed rows or counts")
+		}
+	}
+}

@@ -402,6 +402,27 @@ the page immediately on revocation. The
 uses an offline synthetic session. It provides no deployed sign-in service
 or authenticated network transport.
 
+### Locate affected nodes
+
+For an independently authorized recorded refresh, set `ReadNodeChecks`
+only when the viewer may see positions, collector availability and all
+four layer findings together for every selected node. Check this decision
+on both reads. Counts alone leave **Nodes to review** hidden. The ordinary
+renderer refuses this additional permission.
+
+Open a row with Enter or Space. **Position** is the one-based index in the
+current fleet selection. Use the same private manifest to locate that
+member. Do not correlate positions across refreshes. The
+[recorded source](PEER_READS.md#explain-a-missing-firewall-receipt)
+explains where evidence was unavailable. A missing report leaves all
+four layers unknown.
+
+**Compare policy** calls for checking differences against the approved
+configuration. **Refresh evidence** includes every node with an unknown
+or stale layer. A node needing both appears once with both instructions.
+The two follow-up counts can overlap. The summary above the list still
+counts each node under one finding. All checks are read only.
+
 ## Private block details
 
 The internal [block page](../../src/core/syswarden-core/internal/fleetconsole/block_linux_amd64.go)

@@ -131,6 +131,23 @@ leave this check incomplete. The reviewer never opens a named key file
 or executes the configured command. Check the actual key, command,
 account and restrictions on the server independently.
 
+For #454, when comparing key restrictions, supply one private
+`HybridAuthorizedKey` observation per transport. Identify the exact
+authorized entry used for each login independently on the server.
+Keep the entry, comments and session identifiers out of reports.
+Supplying any entry requires all hops to match the enrolled user, key
+and signed session. Omitting every entry leaves per-key policy unchecked.
+
+The comparison accepts a single canonical public key line up to 32 KiB.
+It permits options disabling PTY, agent forwarding, X11 forwarding or
+user startup scripts. A destination can also use `restrict` or
+`no-port-forwarding`. A jump can constrain `permitopen` to the exact
+forwarded endpoint. Forced commands, duplicate options, unknown conditions
+and other forms need separate review. Preserve existing restrictions.
+`TestHybridReceiptChecksAuthorizedKeyRestrictions` exercises both
+activation and restoration. Collection, revocation and key lifecycle
+checks remain independent.
+
 A signed ProxyJump route must also agree with explicit forwarding
 settings on its bastion. Check `DisableForwarding` and `AllowTcpForwarding`
 for local TCP forwarding. The reviewer accepts `PermitOpen any` or a

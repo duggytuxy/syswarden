@@ -16,7 +16,7 @@ func syntheticMaxMind(t testing.TB, edition string) (MaxMindCountryGeneration, M
 	g := MaxMindCountryGeneration{
 		DatabaseType:   edition,
 		BuildEpoch:     1_800_000_000,
-		DatabaseSHA256: sha256.Sum256([]byte("synthetic country source")),
+		DatabaseSHA256: sha256.Sum256([]byte(syntheticCountryFile(edition, 1_800_000_000))),
 		Networks: []MaxMindCountryNetwork{
 			{Network: prefix("2400:2::/32"), Country: "FR", RegisteredCountry: "DE"},
 			{Network: prefix("1.2.0.0/16"), Country: "DE", RepresentedCountry: "FR"},
@@ -348,7 +348,7 @@ func syntheticMaxMindRefresh(t *testing.T, edition string) (MaxMindReview, MaxMi
 	g, p := syntheticMaxMind(t, edition)
 	previous := syntheticMaxMindReview(t, g, p)
 	g.BuildEpoch += 60
-	g.DatabaseSHA256 = sha256.Sum256([]byte("next synthetic source"))
+	g.DatabaseSHA256 = sha256.Sum256([]byte(syntheticCountryFile(edition, g.BuildEpoch)))
 	g.Networks = slices.Clone(g.Networks)
 	g.Networks[4].Country = "DE"
 	g.Networks[3].Network = netip.MustParsePrefix("2400:4::/32")
