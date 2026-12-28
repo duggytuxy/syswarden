@@ -233,6 +233,15 @@ the operator key and reopens the local custody store. The earlier drift
 and incomplete scan remain visible beside the later match. These checks
 use synthetic timing and package evidence.
 
+To join these reports to a single incident, use the
+[replacement review](INTEGRITY_HISTORY_REVIEW.md#follow-one-incident-across-a-replacement).
+Join each completed scan to its private explanation by terminal sequence
+within its generation. Retain the other scan rows with their warnings.
+In the [directory interruption test](../../src/core/syswarden-core/incident/integrity_replacement_linux_amd64_test.go),
+an incomplete scan precedes drift at restart. A separate operator approval
+then makes the new contents match. Dropping either earlier comparison
+withholds both generations even if every remaining proof verifies.
+
 ### Compare after a replacement restart
 
 After [restarting the monitor](INTEGRITY_BASELINES.md#restart-monitoring-after-an-approved-replacement),

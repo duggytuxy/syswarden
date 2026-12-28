@@ -213,6 +213,29 @@ access and the timer independently. The [restart tests](../../src/core/syswarden
 use synthetic observations. This review issues no writer receipt, export
 or permission to repeat the operation.
 
+## Reconcile a disputed rollback result before verification
+
+For #230, a block or isolation may have a signed rollback intent after
+an application or partial observation, with no separate verification.
+If the acknowledgement for the return to the original state was lost,
+use [`OfflineReview.ReviewUnverifiedRollbackResult`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go).
+Authorize both redacted capsules and the private files under one exclusive
+lease. Resolve the acknowledged intent head independently. Reconstruct
+the application, any partial observation, intent and one exact result
+against the latest custodied incident publication.
+
+Repeat the [ownership and access checks](RESPONSE_PLAYBOOKS.md#inspect-a-network-rollback-result)
+before and after replay. Compare the last timeline entry with `EffectUntil`
+and the fresh measurement at `ObservedAt`. A historical `rolled_back` result
+can coexist with a later `effect_present` measurement. Investigate that
+disagreement independently. Neither measurement supplies the missing
+application verification or establishes when a live rule changed.
+
+The [restart checks](../../src/core/syswarden-core/response/unverified_result_linux_amd64_test.go)
+also reject a failure, a missing prefix, reordered inspections and lost
+custody. This private comparison grants no retry, receipt, head update
+or verified outcome export. Native effect and persistence tests remain open.
+
 ## Inspect an unresolved network rollback
 
 After an interruption, a protected head can end at rollback intent

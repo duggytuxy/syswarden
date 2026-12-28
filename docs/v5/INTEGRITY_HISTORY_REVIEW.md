@@ -136,6 +136,52 @@ the reports under the same deadline. No scan details enter the display
 frame, proof or export. Use [`FileCoverage`](OPTIONAL_OBSERVATION.md#apply-file-monitor-warnings)
 to retain the warnings in a private native source assessment.
 
+## Follow one incident across a replacement
+
+Use [`ReviewIntegrityReplacement`](../../src/core/syswarden-core/incident/integrity_replacement_linux_amd64.go)
+when the same incident spans two adjacent, dedicated approval windows.
+A later match can reflect an operator approving changed contents. Check
+the generation before interpreting that match as a restoration.
+
+1. Obtain private read permission for the [enrolled directories](INTEGRITY_BASELINES.md#verify-an-approved-replacement),
+   both publications and all original evidence. Keep these records under
+   one stable lease. Resolve both protected heads and checkpoint anchors
+   independently. This historical comparison cannot establish that the
+   selected publication is the latest one.
+2. Supply two to four `IntegrityPoint` values in total. Include one proof
+   for every completed comparison, at least one per window. Use journal
+   order. Keep the node epoch, incident, audience and required source set
+   fixed. Use the same approval and journal trust for each page within a
+   window. Apply [key separation](INTEGRITY_PROOF.md#keep-the-original-journal-pair-stable)
+   across all pages.
+3. At each lookup resolve `IntegrityReplacementGrant` with
+   `AllowReplacement`, the ordered page grants and the two independent
+   [native assessments](OPTIONAL_OBSERVATION.md#compare-coverage-by-baseline-generation).
+   Check current authority, revocation and one trusted time. This grant
+   covers both full scan audits, their relationship and the coverage
+   rows. Ordinary history and pair grants stay within one approval.
+4. Read `Previous` and `Replacement` separately. Each contains
+   `Report.Scans`, the authorized `Reviews` and the generation's
+   `Coverage`. Count the window totals once per generation. Discard both
+   results on revocation or at the earliest exclusive `Until`. If any
+   input changes, preserve both originals and obtain fresh authorization.
+
+The [synthetic test](../../src/core/syswarden-core/incident/integrity_replacement_linux_amd64_test.go)
+uses a temporary directory, independent signers and these scan results.
+
+| Generation | Sequence | Result | Incident evidence |
+| --- | --- | --- | --- |
+| 1 | 4 | Match | Contradictory claims and an absent source remain visible |
+| 1 | 7 | Incomplete after an ancestor moved | No comparison or incident page for this scan |
+| 1 | 9 | Content drift after restart | Package attribution unknown |
+| 2 | 13 | Match under the new approval | The previous interruption and drift remain in generation 1 |
+
+Every completed review reproduces the private frame from its individual
+proof. A separately valid page for a different incident invalidates the
+joint review. This comparison creates no new proof and supplies no restart,
+publication or enforcement authority. Installed consumer agreement and
+protected key custody still require independent verification.
+
 ## Protect the original evidence
 
 Take private read custody of each supplied journal directory before the
@@ -178,6 +224,14 @@ GOMAXPROCS=2 go test -p=1 -count=1 -race \
 GOMAXPROCS=2 go test -p=1 -count=1 \
   -run '^Test(AuditWindowBindsApprovalAndBoundaries|AuditWindowPreservesEveryScan|IntegrityHistoryScanAudit|FileGapsOnlyLowerObservedCoverage)$' \
   ./src/core/syswarden-core/integrity ./src/core/syswarden-core/incident ./src/core/syswarden-core/observation
+```
+
+Run the replacement checks separately on a supported local filesystem.
+
+```sh
+GOMAXPROCS=1 go test -p=1 -count=1 \
+  -run '^TestIntegrityReplacement(Location|Reconciliation|Incident|Coverage|Disclosure)$' \
+  ./src/core/syswarden-core/incident
 ```
 
 ## Remaining acceptance

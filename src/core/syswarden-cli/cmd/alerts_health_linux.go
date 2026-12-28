@@ -48,6 +48,14 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	if page, _ := v.pages.GetFrontPage(); page != "health" {
 		return
 	}
+	if v.showReports {
+		v.renderReports()
+		return
+	}
+	if v.showChecks {
+		v.renderChecks(p, now)
+		return
+	}
 	if v.showAges {
 		v.renderAges(now.UTC())
 		return

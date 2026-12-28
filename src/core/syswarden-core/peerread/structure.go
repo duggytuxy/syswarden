@@ -78,3 +78,87 @@ func (r *Reader) ReviewStructure(ctx context.Context, row Row, raw []byte, curre
 	result.RecheckAt = until
 	return result, nil
 }
+
+// StructureSample binds one submitted receipt to the independent pin for
+// its exact node, boot and namespace. Only Identity is set for an explicit
+// gap. Never use a receipt to supply its own digest or challenge time.
+type StructureSample struct {
+	Identity       v5.NodeIdentity   `json:"-"`
+	Digest         [sha256.Size]byte `json:"-"`
+	EarliestUnixMS int64             `json:"-"`
+	Wire           []byte            `json:"-"`
+}
+
+// StructureWindow checks the complete recorded refresh and the selected
+// fleet in one registry lookup. Call before and after projection under a
+// separate disclosure grant. Rows follow refresh order, samples follow
+// fleet order. Supply the earliest viewer or grant deadline. The returned
+// instants confer no permission to read counts.
+func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time) (time.Time, time.Time, error) {
+	if r == nil || r.replay == nil || len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	// A resolver can reuse caller storage during the registry lookup.
+	// Keep the exact authorized rows and pin values across that callback.
+	suppliedRows := rows
+	rows, samples = slices.Clone(rows), slices.Clone(samples)
+	at, until, err := r.reviewWindow(func(batch []Row) bool {
+		return slices.Equal(batch, rows)
+	}, func(t Trust, keys peerKeys) bool {
+		return revision == t.Revision && fleet.InScope(t.Scope) && fleet.UnderPolicy(keys.policy) &&
+			fleet.InMembership(r.checkpoint.Snapshot)
+	})
+	if err != nil || !slices.Equal(suppliedRows, rows) || at.Before(fleet.AssessedAt()) || !utcTime(deadline) || !at.Before(deadline) {
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	if deadline.Before(until) {
+		until = deadline
+	}
+	entries := fleet.Entries()
+	if len(entries) != len(samples) {
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	byID := make(map[v5.NodeIdentity]Row, len(rows))
+	for _, row := range rows {
+		byID[row.entry.Identity] = row
+	}
+	for i, sample := range samples {
+		row, ok := byID[sample.Identity]
+		if !ok || entries[i].NodeState.Identity != sample.Identity {
+			return time.Time{}, time.Time{}, ErrAuthority
+		}
+		if sample.Digest == ([sha256.Size]byte{}) {
+			if len(sample.Wire) != 0 || sample.EarliestUnixMS != 0 {
+				return time.Time{}, time.Time{}, ErrAuthority
+			}
+			continue
+		}
+		// A historical report cannot corroborate a present finding. Only
+		// an independently selected gap can represent a missing peer.
+		collected, err := row.synchronizedReport()
+		if err != nil || entries[i].NodeState != row.entry || !at.Before(row.until) ||
+			len(sample.Wire) > v5.MaxNativeTopologyBytes || sha256.Sum256(sample.Wire) != sample.Digest ||
+			sample.EarliestUnixMS != row.issuedAt.UnixMilli() {
+			return time.Time{}, time.Time{}, ErrAuthority
+		}
+		receipt, err := v5.DecodeNativeDeclared(sample.Wire)
+		capture := time.UnixMilli(receipt.CapturedUnixMS)
+		if err != nil || capture.Before(row.issuedAt) || capture.After(collected) {
+			return time.Time{}, time.Time{}, ErrAuthority
+		}
+		// Expired receipts can only contribute a stale count. An expired
+		// window during a read still invalidates all previously fresh rows.
+		review := receipt.Review(fleet.AssessedAt(), sample.EarliestUnixMS)
+		if review.Finding != v5.Stale && review.RecheckAt.Before(until) {
+			until = review.RecheckAt
+		}
+		if row.until.Before(until) {
+			until = row.until
+		}
+	}
+	stamp := rows[0].assessment
+	if stamp == nil || !at.Before(until) || time.Since(stamp.sampled) >= until.Sub(stamp.at) {
+		return time.Time{}, time.Time{}, ErrAuthority
+	}
+	return at, until, nil
+}

@@ -15,6 +15,8 @@ import (
 	"syswarden-tui/pkg/investigation"
 )
 
+type grant = investigation.TriageGrant
+
 const fixtures = "../../../syswarden-core/alertview/testdata/"
 
 // Pin the actual output of TestTriageSignedPage independently of the decoder.
@@ -42,8 +44,8 @@ func checkedSample(t *testing.T, page []byte, schema, digest string) ([]byte, gr
 	if hex.EncodeToString(sum[:]) != digest {
 		t.Fatal("unexpected synthetic fleet page")
 	}
-	return page, grant{schema, strings.Repeat("a", 64),
-		"554d476b10bfc68da91825b654c27dc353e85bc6f501f1193ebde10dc1ca92f0", 7, digest}
+	return page, grant{Schema: schema, Scope: strings.Repeat("a", 64),
+		Selection: "554d476b10bfc68da91825b654c27dc353e85bc6f501f1193ebde10dc1ca92f0", Revision: 7, SHA256: digest}
 }
 
 func privateFile(t *testing.T, data []byte) *os.File {

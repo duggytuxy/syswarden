@@ -309,6 +309,7 @@ tr:hover { background: var(--tint) }
 <div class="context"><h1 id="overview-title">Firewall structure</h1><p class="scope">{{.Group}}</p></div>
 <small>Assessed at <time>{{.ReadAt}}</time>. Request a new read by <time>{{.Structure.RecheckAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}</time>.</small>
 {{with .Structure}}
+{{if .Recorded}}<p class="hint">Each supplied observation was checked against its selected collector report. Missing observations count as unknown.</p>{{end}}
 {{if .Total}}
 <dl class="metrics" aria-label="One finding per selected node">
 <div><dt>Selected nodes</dt><dd>{{.Total}}</dd></div>
@@ -337,10 +338,10 @@ tr:hover { background: var(--tint) }
 <section class="sheet" aria-labelledby="review-title">
 <h2 id="review-title">What to check next</h2>
 {{if or .Nodes.Missing .Nodes.Mismatch}}
-<div><strong>Structural differences</strong><p>Compare the affected layers with the approved policy. Verify ownership and shared dependencies before considering a repair.</p></div>
+<div><strong>Structural differences</strong><p>Review {{.Differences}} of {{.Total}} node{{if ne .Total 1}}s{{end}} with missing or changed components. Compare the affected layers with the approved policy. Verify ownership and shared dependencies before considering a repair.</p></div>
 {{end}}
 {{if or .Input.Unknown .Ingress.Unknown .Forward.Unknown .Declared.Unknown .Nodes.Stale}}
-<div><strong>Evidence gaps</strong><p>Request a fresh observation for unknown or stale results. Confirm the capture clock and the collector's read permissions.</p></div>
+<div><strong>Evidence gaps</strong><p>{{if .Gaps}}Refresh evidence for {{.Gaps}} of {{.Total}} node{{if ne .Total 1}}s{{end}} with unknown or stale results. {{end}}Check the capture clock and collector permissions. Repeat any unknown layer check even on a node with a known difference.</p></div>
 {{end}}
 <div><strong>Limits</strong><p>A structural match cannot confirm a specific ban, packet delivery or protection after restart.</p></div>
 </section>

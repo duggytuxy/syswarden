@@ -82,10 +82,11 @@ const (
 	unverifiedExpiry
 	unverifiedRollbackIntent
 	unverifiedRollbackFailure
+	unverifiedRollbackResult
 )
 
 func (purpose inspectionPurpose) unverifiedRollback() bool {
-	return purpose == unverifiedRollbackIntent || purpose == unverifiedRollbackFailure
+	return purpose == unverifiedRollbackIntent || purpose == unverifiedRollbackFailure || purpose == unverifiedRollbackResult
 }
 
 func (purpose inspectionPurpose) requiresSignedPrefix() bool {
@@ -98,6 +99,13 @@ func (r Receipt) ownedNetworkEffect(o Observation) bool {
 	p := r.plan
 	return (p.Kind == Block || p.Kind == Isolate) && o.PlanSHA256 == r.planHash &&
 		o.StateSHA256 == p.AfterSHA256 && o.OwnershipSHA256 == p.OwnershipSHA256 && o.AccessPreserved
+}
+
+// Neither a return to the original state nor a lingering effect can
+// establish ownership or uninterrupted access at either earlier step.
+func (r Receipt) ownedRollbackIntent() bool {
+	return r.phase == RollbackStarted && r.rollback.Event == RollbackStarted &&
+		r.ownedNetworkEffect(r.observed) && r.ownedNetworkEffect(r.rollback)
 }
 
 // On a disposable copy, require the unaffected-policy pin to be separate
@@ -143,16 +151,19 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 			if (r.phase != Applied && r.phase != Partial) || r.observed.Event != r.phase || !r.ownedNetworkEffect(r.observed) {
 				return Receipt{}, Observation{}, nil, ErrTransition
 			}
-		} else if r.phase != Verified && (r.phase != Expired || r.observed.StateSHA256 != p.AfterSHA256) {
+		} else if (r.phase != Verified && r.phase != Expired) || !r.ownedNetworkEffect(r.observed) {
 			return Receipt{}, Observation{}, nil, ErrTransition
 		}
 		procedure = p.RollbackSHA256
 	case RolledBack:
+		if !r.ownedRollbackIntent() {
+			return Receipt{}, Observation{}, nil, ErrTransition
+		}
 		procedure, state = p.RollbackSHA256, p.BeforeSHA256
 	case Partial, Failed:
 		switch {
 		case (purpose == unresolvedRollback || purpose == unverifiedRollbackFailure) && check.Event == Failed && r.phase == RollbackStarted:
-			if r.rollback.Event != RollbackStarted || !r.ownedNetworkEffect(r.rollback) || !r.ownedNetworkEffect(r.observed) {
+			if !r.ownedRollbackIntent() {
 				return Receipt{}, Observation{}, nil, ErrTransition
 			}
 			procedure = p.RollbackSHA256
@@ -229,7 +240,7 @@ type inspectionReview struct {
 
 // Reconstruct the entire chain without reading the disputed transaction.
 // Only the unverified rollback comparisons accept a rollback intent
-// without an earlier verification. Neither can certify a result.
+// without an earlier verification. Preserve that gap even after restoration.
 func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpose inspectionPurpose) (inspectionReview, error) {
 	at := v.Request.Inspection.ObservedAt
 	base, err := v.Request.authorize(at)
@@ -299,6 +310,10 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 		if r.phase != Failed || r.rollback != result.proposed {
 			return inspectionReview{}, ErrProjection
 		}
+	case unverifiedRollbackResult:
+		if r.phase != RolledBack || r.rollback != result.proposed {
+			return inspectionReview{}, ErrProjection
+		}
 	case unverifiedApplication:
 		if r.rollback.Event != "" || (r.phase != Applied && r.phase != Partial && r.phase != Failed) {
 			return inspectionReview{}, ErrProjection
@@ -345,7 +360,7 @@ func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, fu
 		minFiles = 3
 	case unverifiedRollbackIntent:
 		maxFiles = 3
-	case unverifiedRollbackFailure:
+	case unverifiedRollbackFailure, unverifiedRollbackResult:
 		minFiles, maxFiles = 3, 4
 	case confirmedOutcome:
 	default:
@@ -432,7 +447,7 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		return appendPins, now, err
 	})
 	rollback := capsule.NotApplicable
-	if purpose == unresolvedRollback || purpose.unverifiedRollback() {
+	if purpose == unresolvedRollback || purpose == unverifiedRollbackIntent || purpose == unverifiedRollbackFailure {
 		rollback = capsule.Missing
 	} else if result.history == string(RolledBack) {
 		rollback = capsule.Redacted

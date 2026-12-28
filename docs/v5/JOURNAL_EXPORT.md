@@ -1,10 +1,12 @@
 # Verifying a journal export and rotating a segment
 
-This guide covers the inactive WP03 component in [issue #225](https://github.com/duggytuxy/syswarden/issues/225).
+This guide covers the WP03 component in [issue #225](https://github.com/duggytuxy/syswarden/issues/225).
 An authorized reader can compare a small receipt with a private original.
 An authorized writer can open a successor while retaining every existing
 publication. The running service does not collect, rotate or send these
-receipts. There is no new network endpoint or installed command.
+receipts. The candidate adds a separate, explicit local read mode to the
+core executable. It opens no listener. Published v4 packages do not
+provide this mode.
 
 The private [integrity review](INTEGRITY_REVIEW.md) uses `ReadPublishedWindow`
 with separate raw-read authorization. It reuses the publication checks without
@@ -155,3 +157,54 @@ late failures, a full inventory and concurrent submissions. The separate
 cross-UID and authority executable gates require their dedicated fixtures.
 The component tests do not establish device power-loss durability, a timed
 reboot recovery, sustained production throughput or release IVV.
+
+## Request a historical receipt through the candidate core
+
+The [core entry point](../../src/core/syswarden-core/main.go) now accepts
+one argument, `--v5-journal-receipt`, from an authorized local launcher.
+Keep the service invocation argument-free. Unknown and extra arguments
+stop startup. After the removal and native update checks, a review exits
+before loading the service configuration or starting any network, logging
+or firewall work. A refusal never selects the service path.
+
+Use only an independently verified candidate binary. An older executable
+can ignore arguments and start its service. Never probe for this feature
+by invoking an unknown version. This is a private descriptor protocol,
+not an interactive command or a source of new grants.
+
+1. Authenticate the requester and the permitted recipient. Resolve the
+   current signer policy and both historical continuity anchors from
+   independent protected records. Verify the approved executable before
+   opening the handoff. Do not copy trust from the segment.
+2. Open the private journal directory read-only on descriptor 3. Use a
+   directory owned by the reader with mode 0700. Keep exclusive control
+   of both the directory handle and the review process.
+3. On descriptor 4 pass the compact Go JSON encoding of
+   [ReviewGrant](../../src/core/syswarden-core/journal/review_linux_amd64.go)
+   in declaration order. Use at most 8,192 bytes without a newline.
+   Set `Schema` to `syswarden.journal-review.v1`, `Device` and `Inode`
+   to the opened directory identity and `Segment` to its exact segment
+   basename. Set `From` and `Until` to positive Unix seconds covering
+   at most 60 seconds with an exclusive end. `Trust` is the independently
+   resolved `JournalExportContext`, including both scan bounds.
+4. Use an anonymous non-executable memory file owned by the reader,
+   mode 0400 and read-only at offset zero. Require the write, grow,
+   shrink, seal and execute seals. Use a fresh private anonymous pipe
+   for stdout. Reject named pipes and mixed output. Close unrelated
+   descriptors before starting the process. Maintain a private read lease
+   through delivery. The reader checks the segment and checkpoint metadata
+   again before handoff and checks elapsed time against the remaining grant.
+   These observations cannot rule out every intervening change.
+5. Require successful exit and one exact receipt before accepting anything.
+   Verify it independently against the protected original with
+   `VerifyJournalExport`. Discard output on failure. Recheck access,
+   expiry and revocation before further delivery.
+
+The seals protect bytes, not the identity of the launcher. An arbitrary
+caller can prepare its own inputs and can inspect only what its operating
+system rights permit. Do not grant extra privileges to run a review.
+A trusted launcher must enforce revocation, recipient control and deadlines
+during delivery. The reader samples authorization again before writing.
+It cannot retract released bytes. It neither consumes a grant nor advances
+an anchor. Fresh authorization and immutable package verification on an
+installed host still need independent validation.

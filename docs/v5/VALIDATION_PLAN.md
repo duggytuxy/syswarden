@@ -715,3 +715,20 @@ and incomplete observations. It is never a completion percentage. Even
 Before making a release decision, verify the provenance of the captures,
 the actual installation, independent postconditions and the applicable
 protected acceptance record.
+
+## Verify the two private entry points
+
+Bind the exact reviewed core and TUI binaries to the signed package before
+invocation. The older service may ignore unknown arguments. Keep startup
+and review trials on isolated systems. For each supported build profile,
+exercise the [journal receipt](JOURNAL_EXPORT.md#request-a-historical-receipt-through-the-candidate-core)
+and [terminal handoff](FLEET_TRIAGE.md#use-the-candidate-tui-for-one-sealed-review).
+Compare the receipt with the independently retained publication. Compare
+the report with the standalone result over the same authorized selection.
+
+Require silence on stdout and failure for substituted inputs, missing seals,
+expiry or an active removal barrier. Check that the ordinary service and
+dashboard did not start. Verify no change in anchors, files, firewall or
+third-party service behavior. Exercise both ordinary argument-free entries
+separately after reboot. These read modes cannot validate a live producer,
+a deployed launcher, native recovery or protected release acceptance.

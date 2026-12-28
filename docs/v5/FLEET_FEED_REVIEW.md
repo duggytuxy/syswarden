@@ -118,6 +118,41 @@ Fetch, application and current enforcement each remain `unknown`.
 Discard the view at the earliest exclusive deadline. Missing telemetry
 cannot establish reachability. Repeating a review never commits a checkpoint.
 
+## Compare a signed target with acknowledged downloads
+
+For #455, the optional [acquisition comparison](../../src/core/syswarden-core/internal/feedreview/publication_linux_amd64.go)
+links a direct consumer review to the publisher's
+[canonical network checks](FEED_ACQUISITION.md#check-a-canonical-network-response).
+Use it only inside a single trusted process with independent access to
+both sets of private records. Keep ordinary distribution review separate.
+
+1. Resolve one `PublicationSource` per selected family from the approved
+   catalog. Bind the lease owner to the enrolled publisher, feed epoch,
+   fleet scope, configuration, source, representation and constituents.
+   The publisher and consumer must resolve this mapping independently.
+2. Call `NetworkAcquisitionPolicy.AcquireForReview` once per family. Keep
+   the private comparison record only for an acknowledged `changed` response.
+   An unchanged 200, a 304 or a lost final acknowledgement supplies no new
+   record. Do not retry upstream to obtain a missing record.
+3. Use `ReadAcquired` with the signed target and the records in manifest
+   order. Supply the currently authorized sources in `PublicationGrant`
+   at both lookups. Leave the unused slot empty. Require the exact bytes
+   and observation second for each family. Two families must use different
+   representations under the same publisher, origin and credential scope.
+   Different observations cannot be combined into one timestamp.
+4. Require independent approval at or after the final acknowledgement.
+   The manifest cannot extend either proof's expiry. Discard the view
+   by the earliest lease or ordinary review deadline. The consumer's
+   signature, checkpoint, local exclusions and limits still apply.
+
+`Fetched` now reads `acknowledged_change` only for this comparison.
+It describes past acquisition. `Applied` and `Enforced` stay `unknown`.
+The [synthetic regression](../../src/core/syswarden-core/internal/feedreview/publication_linux_amd64_test.go)
+also checks that a newly signed and approved replacement cannot use the
+old comparison record. The records cannot cross a process restart or
+attest live transport. Durable custody, publisher fencing, mixed update
+times, disconnected delivery and atomic activation remain open.
+
 ## Check a consumer's protected networks
 
 For either an ordinary or a catch-up review, the trusted local resolver

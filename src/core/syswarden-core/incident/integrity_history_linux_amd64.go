@@ -123,80 +123,108 @@ func sameSources(a, b []string) bool {
 	return slices.Equal(x, y)
 }
 
-func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryGrant, error), consecutive bool) (IntegrityHistory, error) {
-	if resolve == nil || len(points) < 2 || len(points) > MaxIntegrityPoints {
-		return IntegrityHistory{}, ErrIntegrityRead
+// Keep each authorized copy of a publication and every borrowed input
+// stable even while replaying another page.
+type integritySelection struct {
+	points, saved []IntegrityPoint
+	journals      []func() bool
+	grants        []IntegrityPageGrant
+	last          time.Time
+}
+
+func pinIntegritySelection(points []IntegrityPoint) *integritySelection {
+	if len(points) < 2 || len(points) > MaxIntegrityPoints {
+		return nil
 	}
-	saved := make([]IntegrityPoint, len(points))
-	// Each point may use a separate authorized copy of the same signed
-	// window. Keep all copies stable even while reviewing another page.
-	journals := make([]func() bool, len(points))
+	selection := &integritySelection{points: points}
+	roles := make(integrityKeyRoles)
 	for i, p := range points {
-		if len(p.Proof) == 0 || len(p.Proof) > capsule.MaxBytes {
-			return IntegrityHistory{}, ErrIntegrityRead
+		if len(p.Proof) == 0 || len(p.Proof) > capsule.MaxBytes || !roles.accept(p.Publication, p.Trust) {
+			return nil
 		}
 		pub, trust, sameJournal := p.Publication.pageSnapshot(p.Trust)
-		if sameJournal == nil || i > 0 && !sameSources(saved[0].Publication.Plan.RequiredNativeSources, pub.Plan.RequiredNativeSources) {
-			return IntegrityHistory{}, ErrIntegrityRead
+		if sameJournal == nil || i > 0 && !sameSources(selection.saved[0].Publication.Plan.RequiredNativeSources, pub.Plan.RequiredNativeSources) {
+			return nil
 		}
-		journals[i] = sameJournal
-		saved[i] = IntegrityPoint{Publication: pub, Proof: bytes.Clone(p.Proof), Trust: trust}
+		selection.journals = append(selection.journals, sameJournal)
+		selection.saved = append(selection.saved, IntegrityPoint{Publication: pub, Proof: bytes.Clone(p.Proof), Trust: trust})
 	}
+	return selection
+}
 
-	var grants []IntegrityPageGrant
+// A zero boundary requires one common publication. Only the replacement
+// reader can authorize a different publication after a specified index.
+func (s *integritySelection) accept(next []IntegrityPageGrant, boundary int) bool {
+	if len(next) != len(s.saved) || !reflect.DeepEqual(s.points, s.saved) {
+		return false
+	}
+	now := next[0].Permit.Now.UTC()
+	if now.Before(s.last) {
+		return false
+	}
+	for i, g := range next {
+		if !s.journals[i]() || !now.Equal(g.Permit.Now.UTC()) || !g.Permit.current(s.saved[i].Trust, DisplayPrivate) ||
+			now.Unix() >= g.ValidUntil || g.ProofSHA256 != proofSHA256(s.saved[i].Proof) {
+			return false
+		}
+		if s.grants != nil {
+			prior := s.grants[i]
+			prior.Permit.Now = g.Permit.Now
+			if g != prior {
+				return false
+			}
+		}
+		for j, earlier := range next[:i] {
+			if !compatiblePages(earlier, g, j < boundary && i >= boundary) {
+				return false
+			}
+		}
+	}
+	s.grants, s.last = slices.Clone(next), now
+	return true
+}
+
+func (s *integritySelection) page(i int, refresh func() bool) (v5.IntegrityPage, integrityReplay, error) {
+	p := s.saved[i]
+	var replay integrityReplay
+	result, err := p.Publication.page(p.Proof, func() (IntegrityPageGrant, error) {
+		if !refresh() {
+			return IntegrityPageGrant{}, ErrIntegrityRead
+		}
+		return s.grants[i], nil
+	}, p.Trust, &replay)
+	if err != nil {
+		return v5.IntegrityPage{}, integrityReplay{}, ErrIntegrityRead
+	}
+	page, err := v5.DecodeIntegrityPage(result.Frame)
+	return page, replay, err
+}
+
+func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryGrant, error), consecutive bool) (IntegrityHistory, error) {
+	if resolve == nil {
+		return IntegrityHistory{}, ErrIntegrityRead
+	}
+	selection := pinIntegritySelection(points)
+	if selection == nil {
+		return IntegrityHistory{}, ErrIntegrityRead
+	}
 	var allowEdges, allowTimeline, allowAudit bool
-	var last time.Time
 	refresh := func() bool {
 		next, err := resolve()
-		if err != nil || !next.AllowHistory || len(next.Pages) != len(saved) || !reflect.DeepEqual(points, saved) {
+		if err != nil || !next.AllowHistory || next.AllowScanAudit && (!consecutive || !next.AllowEdges || !next.AllowTimeline) {
 			return false
 		}
-		if next.AllowScanAudit && (!consecutive || !next.AllowEdges || !next.AllowTimeline) {
-			return false
-		}
-		if grants != nil && (next.AllowEdges != allowEdges || next.AllowTimeline != allowTimeline || next.AllowScanAudit != allowAudit) {
+		if selection.grants != nil && (next.AllowEdges != allowEdges || next.AllowTimeline != allowTimeline || next.AllowScanAudit != allowAudit) {
 			return false
 		}
 		allowEdges, allowTimeline, allowAudit = next.AllowEdges, next.AllowTimeline, next.AllowScanAudit
-		now := next.Pages[0].Permit.Now.UTC()
-		if now.Before(last) {
-			return false
-		}
-		for i, g := range next.Pages {
-			if !journals[i]() || !now.Equal(g.Permit.Now.UTC()) || !g.Permit.current(saved[i].Trust, DisplayPrivate) ||
-				now.Unix() >= g.ValidUntil || g.ProofSHA256 != proofSHA256(saved[i].Proof) {
-				return false
-			}
-			if grants != nil {
-				prior := grants[i]
-				prior.Permit.Now = g.Permit.Now
-				if g != prior {
-					return false
-				}
-			}
-			for _, earlier := range next.Pages[:i] {
-				if !compatiblePages(earlier, g) {
-					return false
-				}
-			}
-		}
-		grants, last = slices.Clone(next.Pages), now
-		return true
+		return selection.accept(next.Pages, 0)
 	}
 
+	saved := selection.saved
 	var out IntegrityHistory
-	for i, p := range saved {
-		var replay integrityReplay
-		result, err := p.Publication.page(p.Proof, func() (IntegrityPageGrant, error) {
-			if !refresh() {
-				return IntegrityPageGrant{}, ErrIntegrityRead
-			}
-			return grants[i], nil
-		}, p.Trust, &replay)
-		if err != nil {
-			return IntegrityHistory{}, ErrIntegrityRead
-		}
-		page, err := v5.DecodeIntegrityPage(result.Frame)
+	for i := range saved {
+		page, replay, err := selection.page(i, refresh)
 		if err != nil {
 			return IntegrityHistory{}, ErrIntegrityRead
 		}
@@ -230,12 +258,12 @@ func compareIntegrity(points []IntegrityPoint, resolve func() (IntegrityHistoryG
 		}
 		out.Reviews = append(out.Reviews, page.Review)
 		if allowAudit && i == len(saved)-1 {
-			if err := out.auditScans(saved, replay.window); err != nil {
+			if err := out.auditScans(saved, replay.window.Data); err != nil {
 				return IntegrityHistory{}, ErrIntegrityRead
 			}
 		}
 	}
-	if !refresh() || last.Unix() >= out.Until {
+	if !refresh() || selection.last.Unix() >= out.Until {
 		return IntegrityHistory{}, ErrIntegrityRead
 	}
 	return out, nil
@@ -270,10 +298,11 @@ func (h *IntegrityHistory) auditScans(points []IntegrityPoint, window []byte) er
 	return nil
 }
 
-func compatiblePages(a, b IntegrityPageGrant) bool {
+func compatiblePages(a, b IntegrityPageGrant, replacement bool) bool {
 	x, y := a.Permit.Expected, b.Permit.Expected
 	return a.ScopeSHA256 == b.ScopeSHA256 &&
 		a.ProofSHA256 != b.ProofSHA256 && x.SelectionSHA256 != y.SelectionSHA256 &&
-		x.Identity == y.Identity && x.JournalSHA256 == y.JournalSHA256 &&
-		x.BaselineSHA256 == y.BaselineSHA256 && x.EventSHA256 != y.EventSHA256
+		x.Identity == y.Identity && x.EventSHA256 != y.EventSHA256 &&
+		(x.JournalSHA256 != y.JournalSHA256) == replacement &&
+		(x.BaselineSHA256 != y.BaselineSHA256) == replacement
 }

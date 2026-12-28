@@ -139,6 +139,14 @@ in both rows. Keep both rows with their respective `not_requested` or
 `deferred` disposition. The second row alone cannot describe the whole
 interval. No diagnostic runs and no sensor is activated by this review.
 
+For an [incident spanning both approvals](INTEGRITY_HISTORY_REVIEW.md#follow-one-incident-across-a-replacement),
+resolve both assessments with every joint grant. An assessment change,
+a missing row or a mismatched checkpoint anchor withholds the entire
+review. Each `Coverage` row retains reduced coverage, even with matched
+capabilities and BTF metadata. An earlier invalidation can degrade only
+that generation's notifications. Recheck independent log, audit and
+filtering states for each interval. Optional eBPF remains deferred.
+
 ### Compare fallback coverage across restarts
 
 After [replaying a replacement and its successors](INTEGRITY_RECONCILIATION.md#compare-after-a-replacement-restart),

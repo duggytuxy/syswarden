@@ -1501,6 +1501,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "[SYSWARDEN-TUI] Refusing startup while the removal barrier is present")
 		os.Exit(1)
 	}
+	// A failed private review must never fall back to the local dashboard.
+	if len(os.Args) > 1 {
+		if refuseTUIPreparationDebt() != nil || !reviewTriage(os.Args[1:], os.Stdin, os.NewFile(3, "triage-grant"), os.Stdout, time.Now) {
+			fmt.Fprintln(os.Stderr, "[SYSWARDEN-TUI] Private review refused")
+			os.Exit(1)
+		}
+		return
+	}
 	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		printDashboardText()
 		return

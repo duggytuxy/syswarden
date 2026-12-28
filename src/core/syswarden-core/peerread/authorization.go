@@ -97,6 +97,7 @@ func utcTime(t time.Time) bool {
 type peerKeys struct {
 	collector *ecdsa.PublicKey
 	members   []v5.NodeAdmissionMember
+	policy    v5.RateReference
 }
 
 func parsePeerKey(raw [91]byte) (*ecdsa.PublicKey, string) {
@@ -143,7 +144,7 @@ func (a Authorization) validate(now time.Time) (peerKeys, error) {
 	if key == nil {
 		return peerKeys{}, ErrAuthority
 	}
-	keys := peerKeys{collector: key, members: s.Registry.Members()}
+	keys := peerKeys{collector: key, members: s.Registry.Members(), policy: s.Generation.Policy}
 	active := make(map[v5.NodeIdentity]bool)
 	for _, m := range keys.members {
 		if usesNodeKey(m, pin) {

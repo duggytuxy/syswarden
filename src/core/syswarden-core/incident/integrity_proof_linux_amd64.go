@@ -122,21 +122,29 @@ func (p IntegrityPublication) rebuild(access IntegrityAccess, revision uint64, f
 // evidence signer must all be independent. Provenance and separation from
 // release credentials still require independent enrollment.
 func (p IntegrityPublication) separateKeys(t capsule.Trust) bool {
-	keys := []ed25519.PublicKey{p.Plan.Trust.Source.Authority.PublicKey, p.Evidence.Approval.Authority.PublicKey, t.Root, t.Snapshot.Signer}
-	if w := p.Evidence.Package; w != nil {
-		keys = append(keys, w.Authority.PublicKey)
-	}
-	for i, key := range keys {
+	return make(integrityKeyRoles).accept(p, t)
+}
+
+// Within a joint review, rotation within a role is permitted. A key used
+// in another publication or proof must never change its role.
+type integrityKeyRoles map[string]string
+
+func (roles integrityKeyRoles) accept(p IntegrityPublication, t capsule.Trust) bool {
+	allow := func(role string, key ed25519.PublicKey) bool {
 		if len(key) != ed25519.PublicKeySize {
 			return false
 		}
-		for _, prior := range keys[:i] {
-			if bytes.Equal(key, prior) {
-				return false
-			}
+		if previous, ok := roles[string(key)]; ok {
+			return previous == role
 		}
+		roles[string(key)] = role
+		return true
 	}
-	return true
+	witness := p.Evidence.Package
+	return allow("journal", p.Plan.Trust.Source.Authority.PublicKey) &&
+		allow("operator", p.Evidence.Approval.Authority.PublicKey) &&
+		allow("evidence root", t.Root) && allow("evidence signer", t.Snapshot.Signer) &&
+		(witness == nil || allow("package", witness.Authority.PublicKey))
 }
 
 // IntegrityResolver must apply current membership, revocation, key and

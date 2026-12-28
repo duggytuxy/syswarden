@@ -178,6 +178,54 @@ remain usable. A valid leading address or unambiguous JSON source still
 takes precedence. `TestRecordConflictingTrustedCapturesRemainUnattributed`
 checks both rule orders and both collector paths with synthetic notices.
 
+## Service attribution baseline
+
+For #242, [`TestBundledServiceNoticeEvidence`](../../src/core/syswarden-core/engine/service_evidence_test.go)
+checks synthetic notices for all 35 rules whose catalog service differs
+from `http`, plus one detection-only documentation label. Run from the
+repository root to see one subtest per rule and address family.
+
+~~~sh
+GOMAXPROCS=1 go test -p=1 -count=1 -v -run '^TestBundledServiceNoticeEvidence$' \
+  ./src/core/syswarden-core/engine
+~~~
+
+The test pins the catalog above and an ordered fixture digest of
+`b57e3bc3b35e4733754b297154942b3e5bbb23bb032c20ea9a0721845f1c3ed3`.
+All 73 synthetic selections match the intended rule. All 72 ordinary
+controls remain unmatched. These counts apply only to the listed examples.
+
+| Source in the synthetic record | Track IDs | Default ban IDs | Detect IDs |
+| --- | ---: | ---: | ---: |
+| Trusted service capture | 12 | 3 | 0 |
+| Leading address required for attribution | 11 | 8 | 1 |
+| No usable source in this format | 1 | 0 | 0 |
+
+Both collector orders check the primary examples in IPv4 and IPv6.
+An attributed record must preserve the observation, action, risk metadata
+and exact source while suppressing the paired delivery. For 23 tracking
+IDs the test replays the matched records through expiry, the inclusive
+window boundary and threshold crossing. The `nginx-scanner` notice has
+no authoritative source and stays outside the counter check. The
+detection-only label measures a match on text alone.
+
+### Numeric IPv6 endings and service attribution
+
+The additional single sign-on example starts with an IPv6 address whose
+last group is numeric. The Redis endpoint expression can read that group
+as a port. A later sign-on field repeats the complete source. In the
+candidate, when the first two record matches are tracking rules with
+identical thresholds, windows, eligibility and risk category, the second
+takes precedence if it independently captures the complete source in the
+body and the first relies on splitting the leading IPv6 address. A separate
+endpoint match in the body preserves normal order. A sole match remains
+visible. Neither expression can replace the source address.
+
+This can change which service counter receives an observation. Verify the
+formats with approved producers before rollout. The fixture checks both
+collector orders and paired delivery. It does not authenticate a collector,
+exercise a firewall or establish production detection rates.
+
 ## Benign controls
 
 Run the [ordinary event controls](../../src/core/syswarden-core/engine/benign_catalog_test.go)

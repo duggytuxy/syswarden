@@ -123,6 +123,24 @@ rollback clears both histories and invalidates outstanding probes while
 preserving the session counts. Opening Health performs no additional
 firewall read.
 
+## Inspect a local sample
+
+In interactive `syswarden alerts`, press `v` to pause event navigation.
+Check the UTC start time, elapsed whole seconds and kernel generation.
+The age includes time spent acquiring and displaying the sample. The
+30-second limit still applies while paused. A failure or expiry hides
+the previous generation and layer results. Wait for a new observation
+and use `h` to check for intervening gaps. Press Esc to return to the
+paused selection or `p` to resume.
+
+Check input, ingress and forwarding separately. Declared rules appear
+only for the declared profile. A missing forwarding chain can coexist
+with a local match. Compare that chain with the approved profile before
+considering a repair. An unknown layer requires a fresh observation.
+The [viewer](../../src/core/syswarden-cli/cmd/alerts_checks_linux.go)
+uses the existing sample and has no repair action. A match cannot
+verify a WAF report, individual ban or packet outcome.
+
 ## Preserve evidence before intervention
 
 Keep the observation, configuration revision, service history and any

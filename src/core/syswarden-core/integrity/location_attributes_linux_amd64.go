@@ -2,6 +2,7 @@ package integrity
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 
@@ -125,4 +126,43 @@ func directoryAttrs(pin int, st unix.Stat_t, budget *int) (string, error) {
 		return "", err
 	}
 	return digest, nil
+}
+
+// ReviewLocation holds every enrolled directory through a private review.
+// The caller must authorize the directory reads before entry. Call check
+// after each authority lookup, serially and only within review. Keep any
+// result private until this method succeeds. No file rows are captured.
+func (p LocationPolicy) ReviewLocation(parent *os.File, scope Scope, review func(check func() error) error) (err error) {
+	if review == nil {
+		return ErrCaptureScope
+	}
+	binding, root, err := openLocation(parent, p.Chain, scope)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close(), binding.close()) }()
+	if !binding.bindAttributes(p.XAttrsSHA256) {
+		return ErrCaptureScope
+	}
+	chain, paths := slices.Clone(p.Chain), slices.Clone(scope.Paths)
+	// A later restoration cannot clear an earlier failure. Check both the
+	// borrowed parent and the descriptors held through the review.
+	var failed error
+	check := func() error {
+		if failed != nil {
+			return failed
+		}
+		id, err := InspectRoot(parent)
+		if err != nil || id != binding.base || !slices.Equal(chain, p.Chain) ||
+			!slices.Equal(paths, scope.Paths) || !slices.Equal(binding.attrs, p.XAttrsSHA256) {
+			failed = ErrCaptureChanged
+		} else {
+			failed = binding.check()
+		}
+		return failed
+	}
+	if err := review(check); err != nil {
+		return err
+	}
+	return check()
 }

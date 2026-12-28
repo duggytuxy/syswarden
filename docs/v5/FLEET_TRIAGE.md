@@ -193,3 +193,42 @@ v2 page, request a breakdown of matching L4 and L7 receipts.
 Omit `--coverage` for a v1 page and its v1 grant. Use a single output
 mode. The standalone reader requires access to the full input page,
 even when it emits only totals. Keep the output private.
+
+## Use the candidate TUI for one sealed review
+
+A trusted launcher can use the candidate `syswarden-tui` executable
+directly with the arguments `--v5-triage --trusted-fd=3` followed by
+the standalone reader options. The ordinary `syswarden tui` command
+still starts the local dashboard. It does not forward review descriptors.
+Do not pass extra arguments to the dashboard. Never try the new mode on
+an older binary that could ignore the arguments and display a dashboard.
+Check the executable and approved package identity before dispatch.
+
+The [TUI route](../../src/core/syswarden-tui/triage_linux_amd64.go)
+requires two distinct anonymous memory files, one on stdin and one for
+the grant on descriptor 3. Both must be read-only at offset zero, mode
+0400, owned by the reader or root and sealed against writing, resizing,
+further seal changes and changes to executable mode. Keep both files
+private. Use the same exact page and grant bytes as the standalone
+reader. A missing seal or an unsupported option refuses the request.
+The packaged route does not retry with named files.
+
+Use `--l4-l7` for the two-layer selection, `--coverage` for a v2
+coverage page, `--integrity` for an integrity page or `--sealed-block`
+for one private block review. Use a private terminal, a launcher-controlled
+anonymous pipe or a new, empty, single-link file owned by the reader
+with mode 0600. The pipe must be empty and owned by the reader. Supply a
+dedicated write end. Pipe output is limited to 4096 bytes in one write.
+Use the private file for larger reports. The binary checks wall time
+and elapsed time before handoff. The launcher must bound delivery time
+and recheck disclosure before displaying a buffered report.
+Check the exit status before accepting any bytes. The removal and update
+preparation guards still apply. Refusal does not open the dashboard.
+
+The [shared reader](../../src/core/syswarden-tui/pkg/investigation/transport_linux_amd64.go)
+renders one historical report. Its inputs require independent authorization
+and current disclosure checks by the launcher. The transport does not
+create a login, authenticate an issuer, track revocation or verify live
+enforcement. Keep the standalone reader available when rehearsing migration.
+Compare authorized output and rehearse recovery with the original binary
+and its supported transport. Never downgrade a failed sealed request.
