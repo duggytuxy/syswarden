@@ -449,3 +449,33 @@ campaign failed. Read `native_by_operation` for the actual outcomes.
 Preserve a rerun in a separate inventory for independent review. This
 comparison cannot establish collection order, authenticate the collector,
 verify native execution or grant release acceptance.
+
+## Require a complete collection before independent review
+
+Use `require-native-coverage` when a collection job must stop on missing
+or unsuccessful observations. Pass exactly the arguments, pins and
+framed bytes of `review-native-expiry-archives`, in the same order.
+Supply the private inputs through standard input. A previous report
+cannot substitute for the original stream.
+
+| Exit | Meaning | Operator action |
+| --- | --- | --- |
+| 0 | All 384 rows report a pass | Independently assess the underlying observations and the candidate |
+| 3 | The stream is valid and coverage is incomplete | Read the private JSON report and retain failures |
+| 1 | Review failed | Recheck the approved pins, framing and original bytes |
+| 2 | Invalid invocation | Check the mode and arguments |
+
+Treat every unexpected status or missing report as a stop. The
+`coverage.targets` list gives each profile and package its own
+`open_rows` count. Its `next` entry selects a failed row first, then an
+incomplete row, then a missing row. Ties follow inventory order.
+A null entry means the target has no outstanding row.
+`coverage.open_by_operation` keeps uninstall, remove and purge separate.
+For example, one unresolved purge for the last account still returns 3
+even if all 383 other rows report a pass. Preserve the earlier observation
+and its original receipt when arranging a new collection.
+
+Success describes reporting coverage for 48 account campaigns across
+16 targets. Component captures and byte comparisons cannot prove
+installation, signature validity or actual execution of an operation.
+The command leaves IVV unassessed and release acceptance false.

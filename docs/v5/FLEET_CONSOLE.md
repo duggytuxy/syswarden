@@ -431,12 +431,21 @@ positions. Focus **Forwarding** with Tab, then press Space. Compare
 the positions marked **Compare policy** against the approved forwarding
 chain. For **Refresh evidence**, obtain another observation.
 
-Press Tab and Enter to open **Declared rules** alongside forwarding.
+Tab through the **Inspect all checks** links to **Declared rules** and
+press Enter to open it alongside forwarding.
 For example, a forwarding mismatch and an unknown rule check at position
 1 require [both checks](ENFORCEMENT_HEALTH.md#choose-the-next-check-by-layer).
 A missing report at position 2 requires refreshing all four layers.
 Do not add layer totals to count distinct nodes. Use **Nodes to review**
 for all four outcomes and report availability at a given position.
+
+The assessed count includes both matches and differences. Open a layer
+to separate [absent, expired and inconclusive readings](ENFORCEMENT_HEALTH.md#read-layer-coverage).
+On a gap, check the [collector status](PEER_READS.md#distinguish-the-two-gaps).
+Press Enter on **Inspect all checks** to focus that position in **Nodes
+to review**. Press Space to open or close its four checks. The link stays
+inside this document. The [coverage checks](../../src/core/syswarden-core/peerread/structure_coverage_delivery_linux_amd64_test.go)
+verify that counts alone disclose no links or reasons for absent samples.
 
 This view uses only the authorized positions in the same static page.
 It has no separate node lookup or repair action. Timing still requires

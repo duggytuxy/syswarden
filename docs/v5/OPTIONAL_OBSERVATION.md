@@ -139,6 +139,24 @@ every native source unknown. A [live queue check](../../src/core/syswarden-core/
 exhausts the local drain budget and verifies that replacing watches cannot
 hide the gap. This check neither loads eBPF nor measures installed performance.
 
+### Follow coverage through a retry
+
+For a [retained interval](INTEGRITY_RECONCILIATION.md#retain-every-acknowledged-attempt),
+call [ScanHistory.FileCoverage](../../src/core/syswarden-core/integrity/scan_assessment_linux_amd64.go)
+with one `ScanAssessment` per attempt. Authenticate each start and end
+cursor and its local report independently. For a missing report supply
+both cursors and a zero `Local` value. A disputed cursor, epoch or time
+withholds the entire result, including earlier rows.
+
+Each row applies the file warnings from the beginning of the interval
+through that attempt, including independent gaps. A missing row stays
+unknown. Its acknowledged warnings still affect later observed sources.
+Keep the rows together because log, audit and filtering states apply only
+to their respective reports. The [retry test](../../src/core/syswarden-core/integrity/scan_assessment_linux_amd64_test.go)
+exhausts the local notification processing budget before a canceled
+comparison. A complete retry retains both warnings. This review runs no
+probe and eBPF remains deferred.
+
 ### Compare coverage by baseline generation
 
 If the native assessment changed across a replacement, use

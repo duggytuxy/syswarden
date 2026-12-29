@@ -13,6 +13,7 @@ import (
 
 	"syswarden-core/capsule"
 	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/integrity"
 )
 
 // IntegrityPublication borrows private inputs for one selected comparison.
@@ -28,10 +29,11 @@ type IntegrityPublication struct {
 type IntegrityOperation string
 
 const (
-	SignRedacted      IntegrityOperation = "sign_redacted"
-	VerifyPrivate     IntegrityOperation = "verify_private"
-	DisplayPrivate    IntegrityOperation = "display_private"
-	ProvisionVerifier IntegrityOperation = "provision_verifier"
+	SignRedacted          IntegrityOperation = "sign_redacted"
+	VerifyPrivate         IntegrityOperation = "verify_private"
+	DisplayPrivate        IntegrityOperation = "display_private"
+	ProvisionVerifier     IntegrityOperation = "provision_verifier"
+	ProvisionScanVerifier IntegrityOperation = "provision_scan_verifier"
 )
 
 // IntegrityPermit is supplied by the current local authority. Each revision
@@ -223,8 +225,29 @@ func (p IntegrityPublication) protectedResolver(resolve IntegrityResolver, t cap
 // the approved commitment from protected history before disclosing the
 // offline verifier's private JSON. Keep it separate from the proof sender.
 func (p IntegrityPublication) VerifierInput(resolve IntegrityResolver, t capsule.Trust) ([]byte, error) {
+	return p.verifierInput(resolve, t, nil)
+}
+
+// VerifierInputForScans requires ProvisionScanVerifier for this recipient
+// and all private scan groups. Leave Evidence.Files nil. No scan rows or
+// claims about the completeness of observation enter the verifier input.
+func (p IntegrityPublication) VerifierInputForScans(resolve IntegrityResolver, t capsule.Trust, h integrity.ScanHistory) ([]byte, error) {
+	return p.verifierInput(resolve, t, &h)
+}
+
+func (p IntegrityPublication) verifierInput(resolve IntegrityResolver, t capsule.Trust, h *integrity.ScanHistory) ([]byte, error) {
+	op := ProvisionVerifier
+	var cursor v5.JournalCursor
+	if h != nil {
+		var err error
+		p, cursor, err = p.selectScan(*h)
+		if err != nil {
+			return nil, ErrIntegrityRead
+		}
+		op = ProvisionScanVerifier
+	}
 	p, t, resolve = p.protectedResolver(resolve, t, nil, nil)
-	grant, err := p.authorize(resolve, t, ProvisionVerifier)
+	grant, err := p.authorize(resolve, t, op)
 	if err != nil {
 		return nil, ErrIntegrityRead
 	}
@@ -233,7 +256,13 @@ func (p IntegrityPublication) VerifierInput(resolve IntegrityResolver, t capsule
 	if err != nil {
 		return nil, ErrIntegrityRead
 	}
-	if _, _, err := p.replay(grant, resolve, t); err != nil {
+	grant, projection, err := p.replay(grant, resolve, t)
+	if err == nil && h != nil {
+		if _, err = p.auditHistory(*h, cursor, projection.review); err == nil {
+			_, err = grant.refresh(resolve, t)
+		}
+	}
+	if err != nil {
 		clear(data)
 		return nil, ErrIntegrityRead
 	}

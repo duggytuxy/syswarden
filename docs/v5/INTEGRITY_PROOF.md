@@ -91,6 +91,24 @@ independent review. The [provisioning checks](../../src/core/syswarden-core/inci
 exercise these failures against a signed monitor history. No file is
 created or delivered automatically.
 
+### Require every monitor receipt before provisioning
+
+When the independent authority requires a full [scan audit](INTEGRITY_REVIEW.md#audit-the-window-around-a-live-comparison),
+retain the original in-process history and leave `Evidence.Files` nil.
+Authorize `ProvisionScanVerifier` for the recipient and every scan group.
+Call [IntegrityPublication.VerifierInputForScans](../../src/core/syswarden-core/incident/integrity_proof_linux_amd64.go)
+with this resolver, independent trust and the history. The resolver must
+confirm authority again after incident replay and after checking all
+monitor receipts. Keep this permission separate from `ProvisionVerifier`.
+If any attempt is missing, withhold delivery and recover the evidence.
+
+The [recipient test](../../src/core/syswarden-core/incident/scan_verifier_linux_amd64_test.go)
+verifies the redacted statement using the same compact private bytes as
+an independently reconstructed single review. The extra audit controls
+provisioning locally. No new fields describe the scans to the recipient.
+The redacted statement cannot attest to continuous observation, recipient
+authentication or secure delivery.
+
 ## Issue a proof from the protected originals
 
 1. Recover the [approved baseline](INTEGRITY_BASELINES.md), complete private

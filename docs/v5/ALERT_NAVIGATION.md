@@ -84,6 +84,7 @@ not establish chronological order across sources or a durable event ID.
 | `v` | Inspect the current [firewall check](ENFORCEMENT_HEALTH.md#inspect-a-local-sample) without starting another probe. |
 | Escape | Return from a summary or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
+| Shift+P | While following the feed, pause once on the next match or cancel that request. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
 | `s` | Toggle the selected WAF service or kernel context. Open details to inspect the exact filter key. |
@@ -92,6 +93,28 @@ not establish chronological order across sources or a durable event ID.
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Pause on the next match
+
+From an unfiltered feed, press `b` to show WAF ban reports, then Shift+P.
+**PAUSE NEXT** waits for the next new receipt matching every active
+filter, including an exact address or service. Existing rows cannot
+trigger the pause. A simulation, shadow alert or ambiguous ban report
+cannot trigger it under this ban filter.
+
+At **PAUSED**, press Enter to inspect the receipt. The source lines
+and [firewall checks](ENFORCEMENT_HEALTH.md) keep updating. Press `v`
+to check the latest observation. A report supplies no proof of current
+blocking or expiry. Later receipts from both sources enter the pending
+window. Check `g` for losses, then press `p` to resume. Resuming leaves
+automatic pause off.
+
+Press Shift+P again while waiting to cancel. A filter change or manual
+pause also cancels the request. Canceling the kind picker with Esc
+preserves it. Shift+P leaves a paused selection in place. The
+[synthetic feed checks](../../src/core/syswarden-cli/cmd/alerts_pause_linux_amd64_test.go)
+cover pending overflow and a firewall observation that expires during
+review. This session provides no durable replay.
 
 ## Choose a kind before a receipt
 

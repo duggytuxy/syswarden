@@ -248,3 +248,33 @@ returns a corrected receipt. Keep the comparison outcome private and
 recheck recipient authorization and freshness before relying on it.
 A match says nothing about current enforcement, events lost before
 collection or permission to distribute the original evidence.
+
+## Compare two receipts across a rotation
+
+Use a verified candidate that implements `--v5-compare-journal-pair`.
+Pass that option alone to a dedicated child. Never probe an unknown
+service executable with review arguments. The trusted launcher must
+authorize disclosure of the relationship between two publications.
+Possession of two single grants does not establish that permission.
+
+1. Supply the private directory on descriptor 3 as above.
+2. On descriptor 4 provide at most 8192 bytes of canonical Go JSON for
+   `ComparePairGrant`. Use schema `syswarden.journal-compare-pair.v1`,
+   the directory device and inode, and positive Unix seconds for
+   `From` (inclusive) and `Until` (exclusive), at most 60 seconds apart.
+   Pin exactly two distinct `RetainedSegment` entries in `Publications`,
+   earlier first. Obtain both authorities and anchors independently of
+   the journal and receipts. The entire expected next anchor of the
+   first publication must equal the starting anchor of the second.
+3. Put the original earlier and later receipts on descriptors 5 and 6
+   respectively, at most 512 bytes each. Apply the same private, sealed,
+   read-only memory file requirements to descriptors 4 through 6.
+4. Require exit status zero with empty standard output. Discard the
+   result on any error or delay beyond the approved interval.
+
+Both publications are checked under one writer exclusion. No partial
+result is returned. Both UTC samples limit the elapsed time available
+for final checks, including single-receipt review. Recovery remains
+separate. A match establishes historical adjacency for those pins only.
+It cannot establish that the second entry is the latest or replace a
+trusted grant issuer.

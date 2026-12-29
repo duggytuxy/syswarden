@@ -373,6 +373,24 @@ exercise mixed, expired and absent observations under a fixed clock.
 These read-only lists authorize no changes. Native reconciliation,
 packet tests and persistence across reload and reboot remain open.
 
+### Read layer coverage
+
+For each layer, **assessed** counts matches, missing components and
+mismatches across the same selected nodes. A missing component calls
+for a policy comparison. The other positions need a new measurement.
+
+| Evidence gap | Next check |
+| --- | --- |
+| Without a receipt | Check the collector report and the permission to acquire a firewall sample. |
+| Expired | Request a fresh observation. Discard the old layer findings. |
+| Inconclusive | A current receipt left this check unknown. Review access and dependencies for that layer. |
+
+For example, one matched forwarding chain, one mismatch and one absent
+receipt give two assessed nodes out of three. Only one matched. Neither
+the assessed count nor the match establishes packet delivery. The
+[coverage tests](../../src/core/syswarden-core/alertview/structure_coverage_linux_amd64_test.go)
+keep these outcomes separate without extending the review deadline.
+
 ## Read the firewall capture age
 
 For an affected node in an authorized [recorded review](FLEET_CONSOLE.md#compare-firewall-and-node-ages),

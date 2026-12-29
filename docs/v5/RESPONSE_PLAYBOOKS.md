@@ -142,6 +142,16 @@ reconcile it separately. The [inspection tests](../../src/core/syswarden-core/re
 reject early observations, changed safeguards and quarantine. This check
 neither arms a timer nor runs a compensation.
 
+For #231, verify the preceding measurement even if the expiry check
+finds the original state. A verified block or isolation requires a
+verification of the owned effect with preserved access at the exact
+recorded time. For a [disputed expiry](RESPONSE_INVESTIGATION.md#reconcile-a-lost-expiry-receipt-after-verification),
+resolve the target, owner, timer, access safeguards and unrelated policy
+again before and after replay. A replacement with a valid digest of its
+own still stops review. The [synthetic checks](../../src/core/syswarden-core/response/disputed_expiry_linux_amd64_test.go)
+also require both fresh measurements to agree. They provide no proof of
+continuous access between observations.
+
 If verification never occurred, use [`Receipt.PrepareUnverifiedExpiry`](../../src/core/syswarden-core/response/unresolved_linux_amd64.go)
 only after intent or application. Retain the signed prefix and protect
 the new inspection and its digest before calling `Record`. Use the same

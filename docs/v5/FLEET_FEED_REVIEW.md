@@ -69,6 +69,7 @@ chosen representation, its constituents and approved validation policy.
 | Approval | At most 300 seconds, starting at or after observation |
 | Peer review | At most 90 seconds from the last refresh, limited by the grant |
 | Work per read | One pair, two authority checks, at most 16 MiB of payload hashing |
+| Temporary payload storage | One private copy of the validated final parts, at most 16 MiB per active read |
 
 The [reader](../../src/core/syswarden-core/internal/feedreview/review.go)
 borrows immutable buffers. Future transport must bound input before
@@ -117,6 +118,24 @@ A successful view identifies the preview and reports `signature_and_bytes`.
 Fetch, application and current enforcement each remain `unknown`.
 Discard the view at the earliest exclusive deadline. Missing telemetry
 cannot establish reachability. Repeating a review never commits a checkpoint.
+
+### Keep the delivery stable through the final lookup
+
+For #455, hold the supplied packet and every signed link immutable
+through both authority reads. A resolver that recycles an input buffer
+can change the apparent delivery after verification. The reader checks
+the signed headers across both lookups. After validating both signatures,
+payload digests, networks and local policy, it copies the final payloads
+for an exact byte comparison when the second lookup returns. A changed
+family, payload or signed header withholds the entire view. Preserve the
+last accepted checkpoint and investigate locally before reviewing again.
+
+The [synthetic delivery test](../../src/core/syswarden-core/internal/feedreview/delivery_linux_amd64_test.go)
+checks direct and catch-up consumers with and without acquisition records.
+Restoring the original buffers permits a fresh review with no new upstream
+request. Account for the temporary copy when budgeting concurrent reads.
+These comparisons cannot make concurrent writes safe or establish live
+delivery, durable activation or recovery after reboot.
 
 ## Compare a signed target with acknowledged downloads
 
@@ -287,7 +306,8 @@ Keep the records, signatures, manifests and payloads immutable through
 both authority reads. The comparison retains bounded private copies of
 the signed headers and acquisition records to detect changes on return.
 With 32 missed publications, the 33 signed headers total at most
-137,544 bytes. Payloads remain borrowed. No consumer checkpoint
+137,544 bytes. The [temporary payload copy](#keep-the-delivery-stable-through-the-final-lookup)
+covers only the final target. No consumer checkpoint
 advances. A missing record, expired lease or changed selection withholds
 the comparison. Reconcile locally before using any later result.
 

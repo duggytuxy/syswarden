@@ -79,6 +79,24 @@ After process exit, use the retained rows and the procedure below.
 The in-memory reference grants no read authority and cannot establish
 a new checkpoint or imply a causal link.
 
+### Audit the window around a live comparison
+
+Suppose a canceled scan precedes a content change and another scan stops
+after the change. To review both interruptions with the incident, retain
+[all acknowledged attempts](INTEGRITY_RECONCILIATION.md#retain-every-acknowledged-attempt)
+from one approval window. Resolve `IntegrityScanAccess.Review` for the
+selected comparison and require separate `AllowScanAudit` permission for
+every group. Keep `Evidence.Files` nil and the read lease active.
+
+[IntegrityPublication.ReviewScanHistory](../../src/core/syswarden-core/incident/scan_history_linux_amd64.go)
+checks the selected event and cursor and replays all groups against the
+same signed journal bytes. The [incident test](../../src/core/syswarden-core/incident/scan_history_linux_amd64_test.go)
+reproduces the ordinary private frame, including conflicting evidence and
+missing inputs. The separate scan rows preserve both interruptions. A
+missing first attempt blocks both outputs even when the selected event and
+ending cursor match. Keep the rows private. A successful review cannot
+explain changes during an interruption.
+
 ## Read and verify
 
 Call [ReviewPublishedIntegrity](../../src/core/syswarden-core/incident/integrity_linux_amd64.go)

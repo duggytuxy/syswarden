@@ -95,6 +95,19 @@ func (v OfflineReview) ReviewUnverifiedApplication(directory, incoming *os.File,
 	return v.reviewEffect(directory, incoming, nil, basis.WithCustody(source), files, unverifiedApplication, current)
 }
 
+// ReviewDisputedExpiry compares a signed verification with exactly one
+// disputed expiry append. Authorize both capsules and all three private
+// inspections under one exclusive lease. The fresh state may differ from
+// the timer measurement. Neither establishes rollback or authorizes retry.
+func (v OfflineReview) ReviewDisputedExpiry(directory, prefix, successor *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	kind := v.Request.Trust.Expected.Kind
+	if kind != Block && kind != Isolate {
+		return EffectReview{}, ErrProjection
+	}
+	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, disputedVerifiedExpiry, current)
+}
+
 // ReviewUnverifiedExpiry checks one signed expiry following a pending or
 // applied network attempt. OfflineReview pins the prefix. Each fresh
 // inspection must independently pin the successor and the private history.

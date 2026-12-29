@@ -1,6 +1,9 @@
 package feedreview
 
 import (
+	"bytes"
+	"slices"
+
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/peerread"
 )
@@ -11,6 +14,39 @@ const MaxSkippedManifests = 32
 // intermediate addresses are requested, trusted or returned to the viewer.
 type SignedManifest struct {
 	Manifest, Signature []byte
+}
+
+func sameSignedManifest(a, b SignedManifest) bool {
+	return bytes.Equal(a.Manifest, b.Manifest) && bytes.Equal(a.Signature, b.Signature)
+}
+
+func (s SignedManifest) snapshot() (SignedManifest, bool) {
+	if len(s.Manifest) == 0 || len(s.Manifest) > v5.MaxFeedSnapshotBytes ||
+		len(s.Signature) == 0 || len(s.Signature) > maxManifestSignatureBytes {
+		return SignedManifest{}, false
+	}
+	return SignedManifest{bytes.Clone(s.Manifest), bytes.Clone(s.Signature)}, true
+}
+
+// Hold private copies of the signed target and any intervening headers.
+// Check the borrowed originals after each authority lookup.
+func (p Packet) freezeHeaders(history []SignedManifest) (Packet, []SignedManifest, func() bool) {
+	borrowed := SignedManifest{p.Manifest, p.Signature}
+	target, ok := borrowed.snapshot()
+	if !ok || len(history) > MaxSkippedManifests {
+		return Packet{}, nil, nil
+	}
+	p.Manifest, p.Signature = target.Manifest, target.Signature
+	links := make([]SignedManifest, len(history))
+	for i, link := range history {
+		links[i], ok = link.snapshot()
+		if !ok {
+			return Packet{}, nil, nil
+		}
+	}
+	return p, links, func() bool {
+		return sameSignedManifest(borrowed, target) && slices.EqualFunc(history, links, sameSignedManifest)
+	}
 }
 
 // follow advances only a private copy. Expired publications are eligible

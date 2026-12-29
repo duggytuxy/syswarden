@@ -59,6 +59,16 @@ var dashboardWAFKinds = [...]struct{ code, label string }{
 type dashboardAlerts struct {
 	open, confirmed bool
 	source, kind    int
+	pauseNext       bool
+}
+
+// Global exit shortcuts also discard any pending dashboard handoff.
+func (d *dashboardAlerts) quit(event *tcell.EventKey) bool {
+	if event.Rune() != 'q' && event.Rune() != 'Q' && event.Key() != tcell.KeyCtrlC {
+		return false
+	}
+	*d = dashboardAlerts{}
+	return true
 }
 
 func (d dashboardAlerts) panel() *tview.TextView {
@@ -81,7 +91,12 @@ func (d dashboardAlerts) panel() *tview.TextView {
 	} else {
 		text.WriteString("\n  Select WAF to choose a report kind with Left/Right.\n\n")
 	}
-	text.WriteString("\n  No snapshot rows or peer data enter the feed.\n")
+	if d.pauseNext {
+		text.WriteString("  P  Pause on first match       ON\n")
+	} else {
+		text.WriteString("  P  Pause on first match       OFF\n")
+	}
+	text.WriteString("  No snapshot rows or peer data enter the feed.\n")
 	text.WriteString("  Silence cannot verify health or blocking.\n\n")
 	text.WriteString("  In the feed\n")
 	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
@@ -119,8 +134,11 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	case tcell.KeyDown:
 		d.source = min(len(dashboardAlertSources)-1, d.source+1)
 	case tcell.KeyRune:
-		if event.Rune() == 'f' {
+		switch event.Rune() {
+		case 'f':
 			d.source = (d.source + 1) % len(dashboardAlertSources)
+		case 'P':
+			d.pauseNext = !d.pauseNext
 		}
 	}
 	if dashboardAlertSources[d.source].key != "WAF" {
@@ -142,6 +160,9 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 			return false
 		}
 		choice += "+" + dashboardWAFKinds[d.kind].code
+	}
+	if d.pauseNext {
+		choice = "NEXT+" + choice
 	}
 	msg := "syswarden.alerts.v1 " + choice + "\n"
 	n, err := pipe.WriteString(msg)
