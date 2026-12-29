@@ -54,6 +54,7 @@ func ExportPublishedSegment(directory *os.File, name string, trust contracts.Jou
 // All readers use the same authenticated scan and storage rechecks. Only
 // the digest-only receipt may leave through ExportPublishedSegment.
 type verifiedPublication struct {
+	authenticated   contracts.JournalReceipt
 	window          PublishedWindow
 	receipt         []byte
 	receiptSHA256   string
@@ -104,14 +105,16 @@ func (s *Segment) exportPublication(trust contracts.JournalExportContext) (*veri
 	if err != nil {
 		return nil, err
 	}
-	receipt, err := contracts.RedactJournalSegment(data, checkpoint, signature, trust)
+	authenticated, err := contracts.ReadJournalReceipt(data, checkpoint, signature, trust)
 	if err != nil {
 		return nil, err
 	}
 	if err = s.recheckPublication(data, bundle, before); err != nil {
 		return nil, err
 	}
+	receipt := authenticated.Bytes()
 	return &verifiedPublication{
+		authenticated:   authenticated,
 		window:          PublishedWindow{Data: data, Checkpoint: checkpoint, Signature: signature},
 		receipt:         receipt,
 		receiptSHA256:   recoveryDigest(receipt),

@@ -236,6 +236,36 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         capture("recovered.postrm", b"after removal")
         self.reject(**options)
 
+    def test_dpkg_file_lists_match_original_and_candidate_members_across_both_returns(self):
+        options, capture = self.control_exports()
+        options["package_lists"] = True
+        directory = options["package_controls"]
+        rows = [b"/opt/syswarden/signatures.json", *(b"/" + name.encode() for name in sorted(BINARIES))]
+        current = b"\n".join(rows[::-1]) + b"\n"
+        previous = b"/.\n/opt\n" + current
+        for stage in self.rows:
+            if stage != "interrupted":
+                original = stage in ("initial", "restored", "final_restore")
+                capture(stage + ".list", previous if original else current)
+        report = self.compare(**options)
+        self.assertEqual(report["package_lists_compared"], 7)
+        self.assertNotIn("/opt/", json.dumps(report))
+        self.assertFalse(report["native_installation_acceptance"])
+        self.reject(**(options | dict(package_controls=None)))
+        self.reject(**(options | dict(package_lists=1)))
+        for stage, replacement in (
+                ("initial", current), ("restored", previous + b"/opt\n"), ("final_restore", previous[:-1]),
+                ("recovered", previous), ("reloaded", current + b"/control/postinst\n"),
+                ("rebooted", current.replace(rows[0], rows[1])), ("repeated", current + b"/local\n")):
+            name = stage + ".list"
+            original = (directory / name).read_bytes()
+            capture(name, replacement)
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            capture(name, original)
+        capture("interrupted.list", current)
+        self.reject(**options)
+
     def test_catalog_exports_require_exact_deb_and_signed_stage(self):
         options, capture = self.control_exports()
         directory = options["package_controls"]
@@ -356,6 +386,35 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 status(bad, None)
         (directory / "interrupted.database").unlink()
         self.reject(**options)
+
+    def test_pinned_debian_baseline_keeps_unrelated_conffiles_and_dependencies_through_recovery(self):
+        options, other = self.database_exports()
+        directory = options["package_status"]
+        fields = b"Depends: fixture\nConffiles:\n /etc/example.conf " + b"a" * 32 + b"\n"
+        retained = other.replace(b"Description:", fields + b"Description:", 1)
+        for stage in ("preflight", *self.rows):
+            path = directory / (stage + ".database")
+            path.write_bytes(path.read_bytes().replace(other, retained))
+        # Paragraph order can change when dpkg rewrites the database.
+        path = directory / "preflight.database"
+        reordered = b"\n\n".join(reversed(retained[:-2].split(b"\n\n"))) + b"\n\n"
+        path.write_bytes(reordered)
+        options["dpkg_baseline"] = signed.digest(reordered)
+        report = self.compare(**options)
+        self.assertEqual(report["dpkg_metadata_snapshots_compared"], 9)
+        self.assertNotIn("example.conf", json.dumps(report))
+        self.assertFalse(report["live_protection_verified"])
+        self.reject(**(options | dict(dpkg_baseline=signed.digest(retained))))
+        self.reject(**(options | dict(dpkg_database=False)))
+        for stage, change in (("initial", fields.replace(b"fixture", b"changed")),
+                              ("interrupted", fields.replace(b"a" * 32, b"b" * 32)),
+                              ("restored", fields.replace(b"conf ", b"conf.old ")), ("final_restore", b"")):
+            path = directory / (stage + ".database")
+            original = path.read_bytes()
+            path.write_bytes(original.replace(fields, change))
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            path.write_bytes(original)
 
     def test_dpkg_status_follows_recovery_repeat_and_both_signed_returns(self):
         directory = self.package_status()
@@ -838,6 +897,8 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                             (image + configs + rollback + restores + upgrades, 0),
                             (image + configs + rollback + restores + upgrades + baseline + status, 0),
                             (["--dpkg-database"] * 2, 2), (["--dpkg-database"], 1),
+                            (["--dpkg-baseline", "a" * 64] * 2, 2), (["--dpkg-baseline", "a" * 64], 1),
+                            (["--package-lists"] * 2, 2), (["--package-lists"], 1),
                             (baseline * 2, 2), (status * 2, 2), (status, 1), (baseline, 1),
                             (image + configs + rollback + upgrades, 1), (upgrades * 2, 2),
                             (image + configs + rollback + restores * 2, 2),

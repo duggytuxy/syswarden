@@ -365,7 +365,14 @@ tr:hover { background: var(--tint) }
 <td><small aria-hidden="true">Forwarding</small>{{.Forward}}</td>
 <td><small aria-hidden="true">Declared rules</small>{{.Declared}}</td>
 </tr></tbody>
-</table>{{if $.Structure.EvidenceTiming}}
+</table>{{if .Steps}}
+<div class="block-state">
+<h3>Next checks for position {{.Position}}</h3>
+{{if .CollectorCheck}}<p class="hint">{{.CollectorCheck}}</p>{{end}}
+{{with .Steps.Compare}}<p><strong>Compare with approved policy</strong> &middot; {{range $i, $label := .}}{{if $i}}, {{end}}{{$label}}{{end}}</p>{{end}}
+{{with .Steps.Refresh}}<p><strong>Obtain fresh evidence</strong> &middot; {{range $i, $label := .}}{{if $i}}, {{end}}{{$label}}{{end}}</p>{{end}}
+<p class="hint">Verify ownership and dependencies before any repair. Check packet delivery separately.</p>
+</div>{{end}}{{if $.Structure.EvidenceTiming}}
 {{if .Timing}}
 <details>
 <summary>Evidence timing for position {{.Position}}<span>Capture age {{.Timing.CaptureAge}} at assessment</span></summary>

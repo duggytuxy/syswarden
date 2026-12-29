@@ -190,6 +190,16 @@ cannot establish uninterrupted custody. The
 [regression tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
 use synthetic inventories for both package families.
 
+The CLI checks the same inventory again after inspecting the agent
+directory and any installed configuration. A package change during
+that inspection can invalidate either a finding of absence or an
+existing registration. The native guard also compares the query
+executable throughout authorization, including `dpkg-query` when the
+installer is `dpkg`. Preserve any pending request and reconcile the
+package inventory with the agent files before recovery.
+`TestWazuhInventoryCoversAgentTreeInspection` simulates both agent
+states on DEB and RPM hosts.
+
 For #541, keep `/etc/os-release` stable throughout inspection and
 authorization. The selector must be a trusted regular file or a direct
 link to `/usr/lib/os-release` using its absolute or standard relative

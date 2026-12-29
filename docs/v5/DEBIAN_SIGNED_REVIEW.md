@@ -655,6 +655,24 @@ equal to 7. Preserve discrepancies for independent investigation.
 These additional copies remain outside the seal. Verify the collector,
 effective hardening, service behavior and actual restores separately.
 
+### Preserve unrelated package metadata
+
+With `--dpkg-database`, add `--dpkg-baseline "${PREFLIGHT_SHA256:?}"`.
+Obtain this digest independently from the approved, complete
+`preflight.database` before the upgrade. The reader verifies that exact
+file and compares every unrelated package paragraph with its preflight
+bytes in all eight subsequent copies, including the interruption.
+Paragraph order and the separator after the last paragraph can vary.
+Within each paragraph, even a change in a continued field such as
+`Conffiles` or a dependency list requires investigation. The full
+product follows the separate installation checks above.
+
+Require `dpkg_metadata_snapshots_compared` equal to 9. Preserve every
+discrepancy privately, including a change in serialization. Do not edit
+the database or substitute a new baseline. This compares recorded
+metadata only. Independently verify installed configuration bytes,
+effective access and the restored service behavior.
+
 ### Compare installed maintainer scripts and detection catalogs
 
 After the program ownership comparison, add
@@ -694,3 +712,23 @@ authorized local edit, needs independent investigation. Preserve the
 files. The reader does not establish collector authenticity, script
 execution, the catalog loaded by the service or native lifecycle
 acceptance. This optional comparison does not extend an existing seal.
+
+### Compare installed paths with both DEBs
+
+Add `--package-lists` to the complete `--package-controls` comparison.
+For each known installation retain the exact output of the following
+read-only query as `<stage>.list` in the controls directory. Stop on
+query failure. Leave the interrupted stage without a list.
+
+```sh
+LC_ALL=C dpkg-query --listfiles syswarden || exit 1
+```
+
+Require `package_lists_compared` equal to 7. The reader matches each
+list to explicit data members in the corresponding validated archive.
+It accepts a leading `/.` root marker and any order of the remaining
+unique absolute paths. Missing entries, extra paths, duplicates and
+diversion diagnostics stop this comparison. Keep the originals and
+review ownership independently before taking any action. This check
+reads recorded names only. It cannot prove file contents, identify
+untracked remnants or establish removal and reinstall behavior.

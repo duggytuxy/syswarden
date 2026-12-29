@@ -96,7 +96,7 @@ type StructureSample struct {
 // fleet order. Supply the earliest viewer or grant deadline. The returned
 // instants confer no permission to read counts.
 func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample, deadline time.Time) (time.Time, time.Time, error) {
-	return r.structureWindow(rows, fleet, revision, samples, deadline, nil, nil)
+	return r.structureWindow(rows, fleet, revision, samples, deadline, nil, nil, nil)
 }
 
 // StructureTimeline keeps the two measurements inside the same authenticated
@@ -116,7 +116,7 @@ func (r *Reader) StructureTimelines(rows []Row, fleet v5.FleetStateView, revisio
 	}
 	times := make([]StructureTimeline, len(rows))
 	sources := make([]string, len(rows))
-	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, sources, times)
+	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, sources, times, nil)
 	if err != nil {
 		return time.Time{}, time.Time{}, nil, err
 	}
@@ -127,7 +127,7 @@ func (r *Reader) StructureTimelines(rows []Row, fleet v5.FleetStateView, revisio
 }
 
 func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample,
-	deadline time.Time, sources []string, times []StructureTimeline) (time.Time, time.Time, error) {
+	deadline time.Time, sources []string, times []StructureTimeline, checks []string) (time.Time, time.Time, error) {
 	if r == nil || r.replay == nil || len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
@@ -172,7 +172,16 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 			// synchronized collector report from a gap in both readings.
 			if sources != nil {
 				var limit time.Time
-				sources[i], limit = row.structureGap(entries[i].NodeState, fleet.AssessedAt())
+				var check string
+				sources[i], check, limit = row.structureGap(entries[i].NodeState, fleet.AssessedAt())
+				if checks != nil {
+					checks[i] = check
+					// Even an inconclusive assessment of a present report
+					// cannot disclose a specific check past its deadline.
+					if !row.until.IsZero() {
+						limit = row.until
+					}
+				}
 				if !limit.IsZero() && limit.Before(until) {
 					until = limit
 				}
@@ -197,6 +206,9 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		review := receipt.Review(fleet.AssessedAt(), sample.EarliestUnixMS)
 		if sources != nil {
 			sources[i] = "Supplied"
+		}
+		if checks != nil && review.Finding == v5.Stale {
+			checks[i] = "Request a fresh firewall observation and discard the expired findings."
 		}
 		if times != nil && review.Finding != v5.Stale && review.Finding != "matched" {
 			observed, err := time.Parse(time.RFC3339Nano, row.entry.ObservedAt.Reported.Value)
@@ -229,29 +241,69 @@ func (r *Reader) StructureSources(rows []Row, fleet v5.FleetStateView, revision 
 		return time.Time{}, time.Time{}, nil, ErrAuthority
 	}
 	sources := make([]string, len(rows))
-	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, sources, nil)
+	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, sources, nil, nil)
 	if err != nil {
 		return time.Time{}, time.Time{}, nil, err
 	}
 	return at, until, sources, nil
 }
 
+// StructureFollowUp adds a bounded next check for a recorded gap. No
+// report content, identity or internal error is part of the advice.
+type StructureFollowUp struct {
+	StructureTimeline `json:"-"`
+	Check             string `json:"-"`
+}
+
+// StructureFollowUps requires separate authorization for collector checks
+// on every position. A timing grant remains independent. Resolve the whole
+// selection once so the advice and optional times share one read window.
+func (r *Reader) StructureFollowUps(rows []Row, fleet v5.FleetStateView, revision uint64, samples []StructureSample,
+	deadline time.Time, allowChecks, allowTiming bool) (time.Time, time.Time, []StructureFollowUp, error) {
+	if !allowChecks || len(rows) == 0 || len(rows) > MaxPeers || len(rows) != len(samples) {
+		return time.Time{}, time.Time{}, nil, ErrAuthority
+	}
+	sources, checks := make([]string, len(rows)), make([]string, len(rows))
+	var times []StructureTimeline
+	if allowTiming {
+		times = make([]StructureTimeline, len(rows))
+	}
+	at, until, err := r.structureWindow(rows, fleet, revision, samples, deadline, sources, times, checks)
+	if err != nil {
+		return time.Time{}, time.Time{}, nil, err
+	}
+	out := make([]StructureFollowUp, len(rows))
+	for i := range out {
+		if allowTiming {
+			out[i].StructureTimeline = times[i]
+		}
+		out[i].Source, out[i].Check = sources[i], checks[i]
+	}
+	return at, until, out, nil
+}
+
 // A selected collector report can be available even when no firewall
 // sample was selected. Never extend that distinction past report expiry.
-func (row Row) structureGap(entry v5.NodeStateInventoryEntry, assessed time.Time) (string, time.Time) {
+func (row Row) structureGap(entry v5.NodeStateInventoryEntry, assessed time.Time) (string, string, time.Time) {
 	switch {
 	case row.cached:
-		return "Cached only", time.Time{}
+		return "Cached only", "Request a new collector report before inspecting the firewall.", time.Time{}
 	case row.entry.ReportState == v5.Stale:
-		return "Stale report", time.Time{}
+		return "Stale report", "Check the collection window and source clock.", time.Time{}
 	case row.entry.ReportState == v5.Rejected:
-		return "Rejected report", time.Time{}
+		return "Rejected report", "Verify membership, report selection and replay history.", time.Time{}
+	case row.entry.ReportState == v5.Unavailable && row.entry.Reason == "selection_changed":
+		return "No report", "Recheck the selected inventory and collector report together.", time.Time{}
 	case row.entry.ReportState == v5.Unavailable:
-		return "No report", time.Time{}
+		return "No report", "Check collector availability and last contact.", time.Time{}
+	case entry != row.entry:
+		return "Unverified report", "Recheck the selected inventory and collector report together.", time.Time{}
+	case row.entry.CurrentReachability != "reachable":
+		return "Unverified report", "Confirm reachability before requesting a fresh report.", time.Time{}
 	}
 	collected, err := row.synchronizedReport()
-	if err != nil || entry != row.entry || collected.After(assessed) || row.until.IsZero() {
-		return "Unverified report", time.Time{}
+	if err != nil || collected.After(assessed) || row.until.IsZero() {
+		return "Unverified report", "Check clock synchronization and the observation window.", time.Time{}
 	}
-	return "No receipt", row.until
+	return "No receipt", "Check access to the firewall sample and its collection.", row.until
 }

@@ -141,12 +141,21 @@ and signed session. Omitting every entry leaves per-key policy unchecked.
 The comparison accepts a single canonical public key line up to 32 KiB.
 It permits options disabling PTY, agent forwarding, X11 forwarding or
 user startup scripts. A destination can also use `restrict` or
-`no-port-forwarding`. A jump can constrain `permitopen` to the exact
-forwarded endpoint. Forced commands, duplicate options, unknown conditions
-and other forms need separate review. Preserve existing restrictions.
+`no-port-forwarding`. Forced commands, unknown conditions and other
+unsupported forms need separate review. Preserve existing restrictions.
 `TestHybridReceiptChecksAuthorizedKeyRestrictions` exercises both
 activation and restoration. Collection, revocation and key lifecycle
 checks remain independent.
+
+For a bastion key with one or more `permitopen` options, the exact
+forwarded destination must appear in the list. Each value must be a
+quoted canonical numeric address and port. Use brackets around IPv6
+addresses. The reviewer checks every entry, including those after a
+match. Repeated destinations, repeated single-use options, names and
+wildcards withhold the comparison. The limit is 32 options per key.
+The daemon must independently permit the same forwarding request.
+`TestHybridReceiptChecksBastionKeyDestinations` covers both signed
+workflows with synthetic IPv4 and IPv6 destinations.
 
 A time-limited entry must cover the entire approved challenge. For
 `expiry-time` the comparison accepts only a quoted UTC value in

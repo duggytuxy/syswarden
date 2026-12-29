@@ -454,6 +454,22 @@ ends. The [delivery tests](../../src/core/syswarden-core/peerread/structure_laye
 withhold output on session changes, revocation and changed evidence,
 including a changed receipt for a matching node.
 
+### Inspect the next checks at one position
+
+Open an affected position under **Nodes to review**. If authorized,
+**Next checks** lists the [layers to compare and refresh](ENFORCEMENT_HEALTH.md#review-all-checks-for-one-position)
+together. For example, compare forwarding against approved policy while
+requesting a fresh observation of declared rules. For a missing report,
+[check the collector](PEER_READS.md#identify-the-next-collector-check)
+before requesting fresh evidence for all four layers. No action runs
+from this page.
+
+The recorded grant must explicitly enable `ReadFollowUps` together
+with `ReadNodeChecks` for the entire selection. This does not grant
+access to timing. The [delivery tests](../../src/core/syswarden-core/peerread/structure_followup_delivery_linux_amd64_test.go)
+cover changed permissions, expired sessions and replaced observations.
+Discard the page at the first access or evidence deadline.
+
 ### Compare firewall and node ages
 
 Under **Nodes to review**, open an affected position with Enter or Space.

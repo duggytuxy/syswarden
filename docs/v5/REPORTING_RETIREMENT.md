@@ -69,6 +69,15 @@ file. Keep it private, remove the override from the migration process and
 start a new review. `TestRetiredReportingRechecksRestartInputs` verifies
 these refusals and a subsequent clean reload using synthetic inputs.
 
+An explicit retry after the last exchange still checks the complete
+installed configuration, including the merged settings needed for a
+restart. A missing root, a modular environment override, an invalid
+setting or unresolved lifecycle work can stop the retry even when every
+retired entry is gone. Resolve the reported condition and repeat the
+dry run. The retry leaves clean files and the active snapshot in place.
+`TestRetiredReportingRevalidatesCleanRetry` covers the interruption,
+retry and subsequent reload.
+
 Each replacement is atomic for one file. An interruption can leave a mix
 of cleaned and historical modules. Recheck the current policy and rerun
 the dry run and explicit migration. Clean files are left in place.

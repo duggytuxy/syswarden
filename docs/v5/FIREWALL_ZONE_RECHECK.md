@@ -47,6 +47,14 @@ effective bindings and both scopes before retrying.
 `TestFirewalldReplayRechecksZoneAfterMembership` covers late changes
 on replay with both owned and administrator permissions.
 
+An obsolete pending port in a different zone also requires checks in
+both scopes. The CLI compares the intended API zone again after those
+queries. A bridge or source moving during the queries can stop nftables
+apply or trigger rollback before persistence. Preserve the pending receipt
+and recheck both zones after any reload.
+`TestFirewalldPendingRetirementRechecksAPIIngress` simulates both timings
+and verifies that a stable check leaves the administrator's ports alone.
+
 If ownership changes during reconciliation, preserve the current receipt.
 Check runtime and permanent policy against independent administrator
 records before retrying. Do not reconstruct ownership from a visible port.

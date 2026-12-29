@@ -49,7 +49,10 @@ func reattestAbsentPendingFirewalldPorts(plan *linuxWrapperReconciliationPlan) e
 			return err
 		}
 	}
-	return nil
+	// A stale receipt may refer to a different zone. Its permission
+	// queries can span a reload that moves a bridge into the API zone.
+	// Recheck the intended scope before the caller verifies the receipt.
+	return plan.verifyPortZone()
 }
 
 // A reload during final zone inspection can withdraw even an unchanged

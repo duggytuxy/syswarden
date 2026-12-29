@@ -93,7 +93,7 @@ func (v *alertReview) renderKindChoices() {
 	}
 	b.WriteString("All includes unknowns in scope. No block is verified.\n")
 	if v.paused {
-		b.WriteString("Paused. Arrivals stay pending until you resume.")
+		b.WriteString("Paused. Arrivals stay pending until you step or resume.")
 	} else {
 		b.WriteString("Following. New receipts can change these counts.")
 	}

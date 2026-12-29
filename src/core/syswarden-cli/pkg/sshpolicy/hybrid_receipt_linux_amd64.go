@@ -265,8 +265,25 @@ func (a *HybridAuthorizedKey) permits(pin sshAccessPin, session, jumpTarget stri
 		return false
 	}
 	seen := make(map[string]bool)
+	var restricted, matched bool
 	for _, option := range options {
-		name, _, _ := strings.Cut(option, "=")
+		name, value, _ := strings.Cut(option, "=")
+		// A bastion key may serve several enrolled destinations. Check
+		// every restriction, including entries after the matching one.
+		if name == "permitopen" {
+			if jumpTarget == "" || seen[option] || len(value) < 3 || value[0] != '"' || value[len(value)-1] != '"' {
+				return false
+			}
+			target := value[1 : len(value)-1]
+			endpoint, err := netip.ParseAddrPort(target)
+			if err != nil || endpoint.String() != target || endpoint.Port() == 0 || !contextAddress(endpoint.Addr().String()) {
+				return false
+			}
+			seen[option] = true
+			restricted = true
+			matched = matched || target == jumpTarget
+			continue
+		}
 		if seen[name] {
 			return false
 		}
@@ -288,12 +305,10 @@ func (a *HybridAuthorizedKey) permits(pin sshAccessPin, session, jumpTarget stri
 				return false
 			}
 		default:
-			if jumpTarget == "" || option != `permitopen="`+jumpTarget+`"` {
-				return false
-			}
+			return false
 		}
 	}
-	return true
+	return !restricted || matched
 }
 
 func (v verifiedSSHAccessReceipt) assessHybridHops(mode HybridMode, hops []HybridAccessHop) ([]HybridHopReview, error) {

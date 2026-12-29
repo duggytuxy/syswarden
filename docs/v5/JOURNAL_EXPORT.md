@@ -278,3 +278,31 @@ for final checks, including single-receipt review. Recovery remains
 separate. A match establishes historical adjacency for those pins only.
 It cannot establish that the second entry is the latest or replace a
 trusted grant issuer.
+
+## Deliver a pair to a private reviewer
+
+A launcher that has separate permission to disclose both receipts and
+their ordering can use `--v5-journal-pair-receipt` alone on the verified
+core executable. Keep the same private directory on descriptor 3. Use a
+sealed, read-only memory file on descriptor 4 with the same two independent
+pins, directory identity, canonical encoding, 8192-byte limit and time
+window as above. Set the grant schema to `syswarden.journal-review-pair.v1`.
+A comparison grant cannot authorize delivery, and a delivery grant cannot
+authorize comparison.
+
+Connect standard output to a new, empty anonymous pipe dedicated to the
+recipient. Do not share either endpoint with other jobs or capture the
+output in a service log. The core checks both publications under a single
+directory lock, repeats the checks and releases the lock before writing
+one bounded frame. Require a successful exit, EOF within the approved
+interval and at most `MaxJournalPairBytes` bytes. Discard all bytes on
+failure or timeout. No partial result is usable.
+
+The frame consists of the ASCII header `syswarden.journal-export-pair.v1`,
+an LF, the earlier receipt, an LF and the later receipt without a final
+newline. Each receipt retains its original bytes. The two records must
+share the full boundary anchor. `SplitJournalReceiptPair` only checks
+framing. Before relying on the pair, seal the two unmodified records
+separately and compare them as above with a fresh, independent comparison
+grant. This historical review cannot authorize a service operation,
+repair a journal or establish current enforcement.

@@ -6,6 +6,7 @@ Go metadata, executables and installation records are synthetic.
 
 import contextlib
 from dataclasses import replace
+from email.utils import formatdate
 import io
 import json
 from pathlib import Path
@@ -573,12 +574,9 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         private += (str(review), pin, policy)
         return selected, option, private, expires
 
-    def test_support_issuer_authenticates_the_existing_policy_for_one_discovery_record(self):
-        selected, reviewer, private, _ = self.support_fixture()
+    def issuer_fixture(self):
         directory = self.origin.parent / "issuer"
         directory.mkdir(mode=0o700)
-        policy = selected[-1]
-        channel = self.state["channel_sha256"]
 
         def signed(channel_pin, policy_pin):
             _, signature, key, pin = make_seal(
@@ -591,6 +589,45 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                 (directory / name).chmod(0o600)
             return ["--support-issuer", str(directory), pin]
 
+        return directory, signed
+
+    def test_support_issuer_appointment_matches_independent_approval_until_comparison_finishes(self):
+        selected, reviewer, private, expires = self.support_fixture()
+        _, signed = self.issuer_fixture()
+        issuer = signed(self.state["channel_sha256"], selected[-1])
+        args = selected + reviewer + issuer
+        approval = self.first.issued_at * 1000 - 1
+        until = expires - 1
+
+        def window(start=approval, receipt=approval, end=until):
+            return ["--issuer-window", str(start), str(receipt), str(end)]
+
+        private += (*issuer[1:], str(approval), str(until))
+        report = self.run_documented(args + window(), private, 0)
+        self.assertTrue(report["support_policy_authenticated"] and report["issuer_appointment_compared"])
+        self.assertFalse(report["rollback_authorized"] or report["release_acceptance"])
+        self.run_documented(args + window() * 2, private, 2)
+        with patch.object(origin, "_candidate") as candidate:
+            self.run_documented(selected + reviewer + window(), private, 1)
+            for bad in (window(start=0), window(start=approval + 1), window(receipt=approval + 1),
+                        window(end=approval + 1), window(end=253402300800000)):
+                self.run_documented(args + bad, private, 1)
+            candidate.assert_not_called()
+        finish = origin._finish
+
+        def expire(*values, **kwargs):
+            with patch.object(origin.time, "time_ns", return_value=until * 1_000_000):
+                return finish(*values, **kwargs)
+
+        with patch.object(origin, "_finish", side_effect=expire) as checked:
+            self.run_documented(args + window(), private, 1)
+            checked.assert_called_once()
+
+    def test_support_issuer_authenticates_the_existing_policy_for_one_discovery_record(self):
+        selected, reviewer, private, _ = self.support_fixture()
+        directory, signed = self.issuer_fixture()
+        policy = selected[-1]
+        channel = self.state["channel_sha256"]
         issuer = signed(channel, policy)
         args = selected + reviewer
         private += tuple(issuer[1:])
@@ -767,11 +804,13 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         private = (str(directory), extra[-1])
         return before, args, directory, switch, plan, option, extra, private
 
-    def response_fixture(self, *, headers=False):
+    def response_fixture(self, *, headers=False, dates=False):
         _, args, readers, _, plan, _, extra, private = self.promotion_fixture()
         directory = self.origin.parent / "responses"
         directory.mkdir(mode=0o700)
         schema = "syswarden-reader-responses/v2" if headers else "syswarden-reader-responses/v1"
+        if dates:
+            schema = "syswarden-reader-responses/v3"
         responses = dict(schema=schema, readers_sha256=extra[-1])
         data = {}
 
@@ -783,6 +822,10 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                 fields = {"content-length": [str(size)], "cache-control": [policy]}
                 if name != "channel.json":
                     fields["age"] = ["59"]
+                if dates:
+                    stamp = (plan[role]["resolved_unix_ms"] // 1000 if name == "channel.json"
+                             else plan[role]["completed_unix_ms"] // 1000 - 59)
+                    fields["date"] = [formatdate(stamp, usegmt=True)]
                 summary += "\t0\t0\t" + json.dumps(fields, indent=1)
             return (summary + "\n").encode()
 
@@ -825,6 +868,33 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                         self.run_documented(args + extra + option(**{role: changed}), private, 1)
             responses["schema"] = "syswarden-reader-responses/v1"
             self.run_documented(args + extra + option(), private, 1)
+            candidate.assert_not_called()
+
+    def test_reader_dates_keep_discovery_current_and_objects_fresh_through_completion(self):
+        args, extra, private, _, data, option = self.response_fixture(headers=True, dates=True)
+        selected = option()
+        private += tuple(selected[1:])
+        report = self.run_documented(args + extra + selected, private, 0)
+        self.assertEqual(report["reader_dates_compared"], 12)
+        self.assertFalse(report["live_cache_verified"] or report["live_routing_verified"])
+
+        def date(offset):
+            return formatdate(self.first.issued_at + offset, usegmt=True).encode("ascii")
+
+        with patch.object(origin, "_candidate") as candidate:
+            for role, wire in data.items():
+                discovery = date(-1 if role == "before" else 0)
+                for before, after in (
+                        (discovery, date(0 if role == "before" else -1)),
+                        (date(-59), date(-60)), (date(-59), date(1)),
+                        (date(-59), date(-59).replace(b"GMT", b"UTC")),
+                        (date(-59), b"Mon, 32 Jan 2022 00:00:00 GMT"),
+                        (date(-59), b"Xxx" + date(-59)[3:]),
+                        (b'"date"', b'"not-date"'), (discovery, discovery + b'", "' + discovery)):
+                    changed = wire.replace(before, after, 1)
+                    self.assertNotEqual(changed, wire)
+                    with self.subTest(role=role, value=after):
+                        self.run_documented(args + extra + option(**{role: changed}), private, 1)
             candidate.assert_not_called()
 
     def test_reader_response_summaries_bind_direct_complete_transfers_on_both_sides(self):
@@ -1162,7 +1232,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
 
         return args, row, plan, items, option
 
-    def test_paired_build_growth_checks_both_profiles_before_patch_selection(self):
+    def binary_size_fixture(self):
         args, _, plan, _, option = self.size_fixture()
         binaries = {}
         growth = {}
@@ -1175,6 +1245,11 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                 binaries[profile][name] = dict(max_bytes=after, max_growth_bps=10000)
                 growth[profile][name] = after - before
         plan.update(schema="syswarden-archive-size-plan/v2", binary_limits=binaries)
+        return args, plan, option, growth
+
+    def test_paired_build_growth_checks_both_profiles_before_patch_selection(self):
+        args, plan, option, growth = self.binary_size_fixture()
+        binaries = plan["binary_limits"]
         selected = option(plan)
         private = tuple(selected[1:])
         report = self.run_documented(args + selected, private, 0)
@@ -1188,6 +1263,55 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                                  ("pie", dict(max_bytes=True))):
             with patch.dict(binaries[profile]["syswarden-cli"], changes):
                 self.run_documented(args + option(plan), private, 1)
+
+    def test_go_trial_compares_every_raw_benchmark_sample_with_prior_growth_limits(self):
+        args, plan, option, growth = self.binary_size_fixture()
+        budget = dict(trial="1.27.1", package="fixture/core", name="BenchmarkRecord-2", samples=3,
+                      max_growth_bps={"ns/op": 100, "B/op": 0, "allocs/op": 0})
+        plan.update(schema="syswarden-archive-size-plan/v3", benchmark=budget)
+        directory = self.origin.parent / "benchmarks"
+        directory.mkdir(mode=0o700)
+
+        def transcript(version, timings):
+            header = (f"{self.commit}\ngo version go{version} linux/amd64\ngoos: linux\ngoarch: amd64\n"
+                      "pkg: fixture/core\ncpu: Synthetic processor\n")
+            rows = "".join(f"BenchmarkRecord-2 \t 12345 \t {elapsed} ns/op\t 128 B/op\t 0 allocs/op\n"
+                           for elapsed in timings)
+            return (header + rows + "PASS\nok  \tfixture/core\t1.200s\n").encode()
+
+        control = transcript(plan["go_version"], ("11.0", "9.0", "10.0"))
+        trial = transcript(budget["trial"], ("9.9", "10.1", "10.0"))
+
+        def exports(raw):
+            pins = []
+            for name, data in (("control", control), ("trial", raw)):
+                path = directory / (name + ".bench")
+                pins.append(write(path, data))
+                path.chmod(0o600)
+            return ["--go-benchmarks", str(directory), *pins]
+
+        selected, records = option(plan), exports(trial)
+        private = (*selected[1:], *records[1:], "fixture/core", "Synthetic processor", "BenchmarkRecord")
+        report = self.run_documented(args + selected + records, private, 0)
+        self.assertEqual(report["benchmark_samples_compared"], 6)
+        self.assertEqual(report["benchmark_metrics_compared"], 3)
+        self.assertEqual(report["binary_growth_bytes"], growth)
+        self.assertFalse(report["rebuilds"]["toolchain_accepted"])
+        self.run_documented(args + selected + records * 2, private, 2)
+        self.run_documented(args + selected, private, 1)
+        self.run_documented(args + records, private, 1)
+        self.run_documented(args + selected + records[:-1] + ["f" * 64], private, 1)
+        for before, after in (
+                (b"10.1", b"10.100000001"), (b"128 B/op", b"129 B/op"), (b"0 allocs", b"1 allocs"),
+                (b"12345", b"0"), (b"10.1", b"NaN"), (b"PASS", b"FAIL"),
+                (b"1.27.1", b"1.27.2"), (b"fixture/core", b"another"), (b"Record-2", b"Other-2"),
+                (b"Synthetic", b"Another"), (self.commit.encode(), self.prior.commit.encode())):
+            with self.subTest(field=before):
+                self.run_documented(args + selected + exports(trial.replace(before, after, 1)), private, 1)
+        self.run_documented(args + selected + exports(trial[:-1]), private, 1)
+        records = exports(trial)
+        for change in (dict(samples=True), dict(samples=2), dict(samples=5), dict(max_growth_bps={"ns/op": 0})):
+            self.run_documented(args + option(plan | dict(benchmark=budget | change)) + records, private, 1)
 
     def test_archive_size_plan_covers_all_paired_package_variants_before_selection(self):
         args, row, plan, items, option = self.size_fixture()
