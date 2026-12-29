@@ -23,7 +23,7 @@ func fixtureNFTPersistenceShared(t *testing.T) (nftPersistenceFilesystem, []byte
 		t.Fatal(err)
 	}
 	before := []byte("#!/usr/sbin/nft -f\n# Administrator policy stays byte-for-byte intact.\ntable inet administrator { chain input { type filter hook input priority 0; policy drop; } }\n" + legacyNFTIncludeMarker + "\n" + legacyNFTIncludeLine + "\ninclude \"/etc/nftables.d/administrator.nft\"\n")
-	if err := host.root.WriteFile(nftSharedFixturePath[1:], before, 0640); err != nil {
+	if err := host.root.WriteFile(nftSharedFixturePath[1:], before, 0600); err != nil {
 		t.Fatal(err)
 	}
 	file, err := host.root.Open(nftSharedFixturePath[1:])
@@ -236,7 +236,7 @@ func TestNFTPersistenceSharedEditRestoresAnUnexpectedExchangeSource(t *testing.T
 	ops.rename = func(oldFD int, old string, newFD int, next string, flags uint) error {
 		if flags == unix.RENAME_EXCHANGE && !injected {
 			injected = true
-			if err := host.root.WriteFile(nftSharedFixturePath[1:], changed, 0640); err != nil {
+			if err := host.root.WriteFile(nftSharedFixturePath[1:], changed, 0600); err != nil {
 				return err
 			}
 		}

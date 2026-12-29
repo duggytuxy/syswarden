@@ -326,7 +326,7 @@ func TestHardeningManagedFileRollsBackValidationFailure(t *testing.T) {
 	if err := root.WriteFile(name, []byte("original\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod(name, 0640); err != nil {
+	if err := root.Chmod(name, 0640); err != nil { // #nosec G302 -- [0640] Set a distinct 0640 mode to check rollback restores the original metadata.
 		t.Fatal(err)
 	}
 	injected := errors.New("invalid generated configuration")

@@ -373,7 +373,7 @@ func ApplyNativeUpdate(ctx context.Context, digest string, nft func(context.Cont
 }
 func armOriginalNativeUpdateHandoff(ctx context.Context, root, d, preparation *pinnedServiceDirectory, plan *nativeUpdatePreparation,
 	execution nativeUpdateExecution, digest string, coordinator apkNativeProcess, approvalRaw []byte) (_ *nativeUpdateHandoff, result error) {
-	helper, err := d.root.OpenFile(nativeUpdateHelper, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
+	helper, err := d.root.OpenFile(nativeUpdateHelper, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -381,7 +381,7 @@ func armOriginalNativeUpdateHandoff(ctx context.Context, root, d, preparation *p
 	if err == nil {
 		_, err = readNativeUpdateRetained(ctx, filepath.Join(preparation.file.Name(), "candidate"), plan.Candidate, target, helper)
 	}
-	err = errors.Join(err, helper.Chmod(0700), helper.Sync(), helper.Close(), d.sync())
+	err = errors.Join(finishPrivateNativeExecutable(helper, err), d.sync())
 	if err != nil {
 		return nil, err
 	}
@@ -393,12 +393,12 @@ func armOriginalNativeUpdateHandoff(ctx context.Context, root, d, preparation *p
 	if err != nil {
 		return nil, err
 	}
-	dispatcher, err := root.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
+	dispatcher, err := root.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
 	_, writeErr := dispatcher.Write(gate)
-	err = errors.Join(writeErr, dispatcher.Chmod(0700), dispatcher.Sync(), dispatcher.Close(), root.sync())
+	err = errors.Join(finishPrivateNativeExecutable(dispatcher, writeErr), root.sync())
 	if err != nil {
 		return nil, err
 	}

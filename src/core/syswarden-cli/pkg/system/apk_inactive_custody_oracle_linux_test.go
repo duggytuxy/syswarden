@@ -75,7 +75,7 @@ func TestAPKInactiveCoordinatorPublicationOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := root.WriteFile(nativeActivationDescriptorPath, raw, 0644); err != nil {
+	if err := root.WriteFile(nativeActivationDescriptorPath, raw, 0644); err != nil { // #nosec G306 -- [0644] The publication oracle reads the installed activation descriptor with an exact 0644 requirement.
 		t.Fatal(err)
 	}
 	capability, err := parseNativeActivationDescriptor(raw)

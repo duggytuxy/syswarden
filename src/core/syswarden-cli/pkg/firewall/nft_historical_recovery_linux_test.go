@@ -83,9 +83,9 @@ func TestHistoricalInputCaptureRejectsUnsafeOrChangedEvidence(t *testing.T) {
 			case "missing-file":
 				checked(host.root.Remove("root/historical-inputs/configuration.txt"))
 			case "public-file":
-				checked(host.root.Chmod("root/historical-inputs/configuration.txt", 0644))
+				checked(host.root.Chmod("root/historical-inputs/configuration.txt", 0644)) // #nosec G302 -- [0644] Expose the captured historical file to test refusal of nonprivate evidence.
 			case "public-directory":
-				checked(host.root.Chmod("root/historical-inputs", 0755))
+				checked(host.root.Chmod("root/historical-inputs", 0755)) // #nosec G302 -- [0755] Expose the historical input directory to test private ancestry requirements.
 			case "symlink", "hardlink":
 				checked(host.root.Remove("root/historical-inputs/configuration.txt"))
 				if mutation == "symlink" {

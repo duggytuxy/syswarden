@@ -267,13 +267,14 @@ reproducibility flags used by `build.ps1` and the Package workflow.
 
 ### Security workflow
 
-Reproduce the Security Audit workflow with its pinned versions:
+Reproduce the Security Audit workflow with its pinned versions. Include all
+of the following checks.
 
-- gosec v2.30.0, including tests, for CLI, Core, TUI and versionctl;
-- the reviewed nosec contract and empty gosec-baseline policy;
-- Gitleaks history and candidate scans;
-- Trivy and source SBOM validation;
-- formatting, fuzz, lint and vulnerability checks.
+- Run gosec v2.31.0, including tests, for CLI, Core, TUI and versionctl.
+- Check the reviewed nosec contract and the empty gosec baseline.
+- Scan the history and candidate with Gitleaks.
+- Validate the Trivy report and source SBOM.
+- Run formatting, fuzz, lint and vulnerability checks.
 
 Run the isolated nftables golden test in the pinned local sandbox. When an
 Ubuntu 24.04 runner with the exact Bubblewrap package and AppArmor host policy
@@ -287,6 +288,17 @@ Security Audit check remains mandatory.
 Do not make a baseline larger merely to obtain a green result. Fix production
 findings. A test-only suppression is acceptable only when it names the exact
 rule and documents the controlled fixture invariant on the same line.
+
+For the permission calls reviewed with gosec v2.31.0, the bracketed mode
+on each inline directive must match the operation and its literal argument.
+The security gate tests also bind the exact statements and justifications
+to their source paths, separately for product and test code. Review every
+changed call before updating a fingerprint. Renumbering lines alone does
+not require a new review. Keep rejection fixtures inside private directories.
+
+Native helpers and dispatchers start at 0600. A completed write permits
+0700 on the private executable or 0755 on the public APK commit hook.
+Run `TestNativeExecutablePublication` for both successful and interrupted writes.
 
 ### Package workflow
 

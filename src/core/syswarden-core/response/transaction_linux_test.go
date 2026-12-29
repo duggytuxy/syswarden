@@ -253,7 +253,7 @@ func TestResponseLedgerRejectsAlteration(t *testing.T) {
 			case "linked":
 				err = f.Link(name, "other")
 			case "permissions":
-				err = f.Chmod(name, 0644)
+				err = f.Chmod(name, 0644) // #nosec G302 -- [0644] This mode makes the response ledger readable by other users so recovery must reject the permission change.
 			case "foreign":
 				r.approvalHash = strings.Repeat("a", 64)
 			}

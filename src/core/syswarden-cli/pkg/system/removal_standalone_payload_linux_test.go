@@ -101,13 +101,13 @@ func TestStandalonePayloadRetirementUsesExactCompanionBindings(t *testing.T) {
 			name := "syswarden/bin/syswarden-core"
 			switch scenario {
 			case "modified":
-				err = root.WriteFile(name, []byte("Operator replacement.\n"), 0750)
+				err = root.WriteFile(name, []byte("Operator replacement.\n"), 0600)
 			case "unbound":
 				expected["bin/syswarden-core"] = ""
 			case "extra":
 				err = root.WriteFile("syswarden/operator.conf", []byte("keep"), 0600)
 			case "nested-extra":
-				err = root.WriteFile("syswarden/bin/operator-helper", []byte("keep"), 0700)
+				err = root.WriteFile("syswarden/bin/operator-helper", []byte("keep"), 0700) // #nosec G306 -- [0700] Model a separate owner-executable operator helper inside the payload directory.
 			case "symlink":
 				err = root.Rename(name, "operator-original")
 				if err == nil {
@@ -116,7 +116,7 @@ func TestStandalonePayloadRetirementUsesExactCompanionBindings(t *testing.T) {
 			case "hardlink":
 				err = root.Link(name, "operator-link")
 			case "permissions":
-				err = root.Chmod(name, 0770)
+				err = root.Chmod(name, 0770) // #nosec G302 -- [0770] Make the bound companion group-writable to exercise permission rejection.
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -129,7 +129,7 @@ func TestStandalonePayloadRetirementUsesExactCompanionBindings(t *testing.T) {
 			guard := func() error {
 				checks++
 				if scenario == "concurrent-entry" && checks == 2 {
-					return root.WriteFile("syswarden/bin/operator-helper", []byte("keep"), 0700)
+					return root.WriteFile("syswarden/bin/operator-helper", []byte("keep"), 0700) // #nosec G306 -- [0700] Introduce an owner-executable operator helper during retirement to test concurrent additions.
 				}
 				return nil
 			}

@@ -128,7 +128,7 @@ func TestUISnapshotRetirementRefusesUnprovenSharedOrChangedFiles(t *testing.T) {
 					err = root.Symlink("../original", name)
 				}
 			case "mode":
-				err = root.Chmod(name, 0644)
+				err = root.Chmod(name, 0644) // #nosec G302 -- [0644] Make a UI snapshot public to test refusal of untrusted metadata.
 			}
 			_ = file.Close()
 			if err != nil {
@@ -184,7 +184,7 @@ func TestEmptyUISnapshotDirectoryRetirementIsBoundedAndRetryable(t *testing.T) {
 					err = root.Symlink("administrator", "ui")
 				}
 			case "unsafe-mode":
-				err = root.Chmod("ui", 0770)
+				err = root.Chmod("ui", 0770) // #nosec G302 -- [0770] Make the empty UI directory group-writable to test unsafe mode rejection.
 			}
 			if err != nil {
 				t.Fatal(err)

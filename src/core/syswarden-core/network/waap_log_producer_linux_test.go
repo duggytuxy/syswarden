@@ -65,7 +65,7 @@ func TestExplicitProducerFollowerRotatesAndRefusesUntrustedReplacement(t *testin
 	if err := root.WriteFile("audit.log", []byte("unsafe\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod("audit.log", 0666); err != nil {
+	if err := root.Chmod("audit.log", 0666); err != nil { // #nosec G302 -- [0666] This mode makes the rotated replacement log writable by other users so the follower must reject its write bits.
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

@@ -232,7 +232,7 @@ func TestAPKManagedInstallPreflightPreservesExistingArchivePaths(t *testing.T) {
 				if err := root.Mkdir("shared", 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := root.Chmod("shared", 0755); err != nil { // reproduce the exact public archive mode inside the private fixture
+				if err := root.Chmod("shared", 0755); err != nil { // #nosec G302 -- [0755] Reproduce the exact shared archive directory mode for managed install admission.
 					t.Fatal(err)
 				}
 				if state == "overflow-directory-mode" {

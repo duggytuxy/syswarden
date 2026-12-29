@@ -57,11 +57,11 @@ func TestBoundApprovalTransfersOriginalPinsOnce(t *testing.T) {
 			refuse(record, start)
 			switch change {
 			case "location":
-				if err := files.Chmod("group", 0750); err != nil {
+				if err := files.Chmod("group", 0710); err != nil { // #nosec G302 -- [0710] Grant group traversal to test rejection of changed approval ancestry.
 					t.Fatal(err)
 				}
 				refuse(record, at)
-				if err := files.Chmod("group", 0700); err != nil {
+				if err := files.Chmod("group", 0700); err != nil { // #nosec G302 -- [0700] This mode restores the original ancestor mode to verify that the refused approval transfer stays invalid.
 					t.Fatal(err)
 				}
 				refuse(record, at)

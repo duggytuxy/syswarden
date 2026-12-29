@@ -133,7 +133,7 @@ func TestSSHOwnedPublicationRejectsChangedFiles(t *testing.T) {
 				}
 				f.write(DropInPath, string(p.DropIn.Data))
 			case "drop-in mode":
-				if err := fs.Chmod(relative(DropInPath), 0640); err != nil {
+				if err := fs.Chmod(relative(DropInPath), 0640); err != nil { // #nosec G302 -- [0640] Change SSH drop-in permissions to test refusal of altered published metadata.
 					t.Fatal(err)
 				}
 			case "selection":
@@ -168,7 +168,7 @@ func TestSSHOwnedPublicationRejectsChangedFiles(t *testing.T) {
 				}
 				f.write(name, string(data)+"\n")
 			case "record mode":
-				if err := fs.Chmod(relative(sshJournalDirectory+"/"+sshPublicationName(2, true)), 0644); err != nil {
+				if err := fs.Chmod(relative(sshJournalDirectory+"/"+sshPublicationName(2, true)), 0644); err != nil { // #nosec G302 -- [0644] Make the SSH publication record public to test refusal of changed journal permissions.
 					t.Fatal(err)
 				}
 			case "owner receipt":

@@ -2145,7 +2145,7 @@ func writeRootedExecutableTestFile(t *testing.T, path string, content []byte) {
 	if _, err := file.Write(content); err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Chmod(0700); err != nil {
+	if err := file.Chmod(0700); err != nil { // #nosec G302 -- [0700] Grant owner execution to the rooted test program without sharing it.
 		t.Fatal(err)
 	}
 }

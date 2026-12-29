@@ -91,7 +91,7 @@ func TestRejectUntrustedArchive(t *testing.T) {
 			case "missing":
 				a.Filename = "absent"
 			case "mode":
-				err = r.Chmod("input", 0644)
+				err = r.Chmod("input", 0644) // #nosec G302 -- [0644] Make the archive public to test the private input requirement.
 			case "hardlink":
 				err = r.Link("input", "link")
 			case "symlink":

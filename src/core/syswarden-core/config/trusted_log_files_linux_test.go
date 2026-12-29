@@ -93,14 +93,14 @@ func TestTrustedProducerFileAccessPinsAuthorizedParentsAndLeaf(t *testing.T) {
 		_ = unix.Close(fd)
 		t.Fatal("linked parent accepted")
 	}
-	if err := root.Chmod("logs", 0777); err != nil {
+	if err := root.Chmod("logs", 0777); err != nil { // #nosec G302 -- [0777] This mode makes the log parent writable by others and triggers the producer parent refusal.
 		t.Fatal(err)
 	}
 	if fd, _, err := access.OpenParent(path); err == nil {
 		_ = unix.Close(fd)
 		t.Fatal("writable producer parent accepted")
 	}
-	if err := root.Chmod("logs", 0700); err != nil {
+	if err := root.Chmod("logs", 0700); err != nil { // #nosec G302 -- [0700] This mode restores the private log parent and permits replacing its leaf for the separate symlink check.
 		t.Fatal(err)
 	}
 	if err := root.Remove("logs/access.log"); err != nil {

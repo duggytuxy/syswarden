@@ -379,7 +379,7 @@ func TestAPKRemovalChildParentDeathAndExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	copy, err := root.OpenFile("native-fixture", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	copy, err := root.OpenFile("native-fixture", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700) // #nosec G302 -- [0700] Allow owner execution of the copied native fixture for child process lifecycle checks.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestAPKRemovalChildExecutableRefusesUnboundImages(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			file, err := root.OpenFile("native", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0700)
+			file, err := root.OpenFile("native", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0700) // #nosec G302 -- [0700] Provide executable image metadata so the test reaches image binding checks.
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -527,7 +527,7 @@ func TestAPKRemovalChildExecutableStreamsCompleteImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	writer, err := root.OpenFile("native", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0700)
+	writer, err := root.OpenFile("native", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0700) // #nosec G302 -- [0700] Set owner execution so the image stream passes the executable mode check.
 	if err != nil {
 		t.Fatal(err)
 	}

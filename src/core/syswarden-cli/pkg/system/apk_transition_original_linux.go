@@ -373,7 +373,7 @@ func retainAPKOriginalPayloadAt(ctx context.Context, hostRoot, executionPath str
 	}()
 	// Publish exact metadata only through descriptors of this new exclusive
 	// evidence tree. A restrictive caller umask is not a different contract.
-	if err := saved.file.Chmod(0750); err != nil {
+	if err := saved.file.Chmod(0750); err != nil { // #nosec G302 -- [0750] The retained runtime root allows group reads and traversal with owner-only writes.
 		return nil, err
 	}
 	if err := saved.root.Mkdir("bin", 0750); err != nil {
@@ -397,7 +397,7 @@ func retainAPKOriginalPayloadAt(ctx context.Context, hostRoot, executionPath str
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(bin.file.Chmod(0750), bin.sync(), bin.file.Close(), bin.root.Close()); err != nil {
+	if err := errors.Join(bin.file.Chmod(0750), bin.sync(), bin.file.Close(), bin.root.Close()); err != nil { // #nosec G302 -- [0750] The retained bin directory allows group reads and traversal with owner-only writes.
 		return nil, err
 	}
 	if err := errors.Join(saved.sync(), execution.sync()); err != nil {

@@ -121,7 +121,7 @@ func testAuthorityExecutableSnapshot(t *testing.T) {
 			if err := root.WriteFile("image", contents, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := root.Chmod("image", 0555); err != nil {
+			if err := root.Chmod("image", 0555); err != nil { // #nosec G302 -- [0555] This mode supplies the exact valid source mode for executable snapshots before each isolated mutation.
 				t.Fatal(err)
 			}
 			flags := os.O_RDONLY
@@ -136,14 +136,14 @@ func testAuthorityExecutableSnapshot(t *testing.T) {
 			case "wrong-group":
 				err = os.Chown(path, 0, 1)
 			case "mode":
-				err = root.Chmod("image", 0755)
+				err = root.Chmod("image", 0755) // #nosec G302 -- [0755] This mode adds owner write to the required 0555 source mode to test refusal of writable images.
 			case "special-mode":
-				err = root.Chmod("image", 0555|os.ModeSetuid)
+				err = root.Chmod("image", 0555|os.ModeSetuid) // #nosec G302 -- [0555|os.ModeSetuid] Adding setuid to 0555 tests rejection of special bits with otherwise valid executable permissions.
 			case "hardlink":
 				err = os.Link(path, filepath.Join(dir, "alias"))
 			case "acl":
 				authorityTestACL(t, path, "system.posix_acl_access")
-				err = root.Chmod("image", 0555)
+				err = root.Chmod("image", 0555) // #nosec G302 -- [0555] This mode restores the expected mode after adding an ACL to isolate the named access check.
 			case "file-capability":
 				capability := make([]byte, 20)
 				binary.LittleEndian.PutUint32(capability, 0x02000001)

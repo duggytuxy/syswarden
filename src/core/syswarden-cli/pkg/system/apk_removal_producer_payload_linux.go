@@ -84,7 +84,7 @@ func retainAPKRemovalProducerPayload(ctx context.Context, host string, journal *
 	}()
 	// Only the just-created retained directory receives its fixed evidence
 	// mode. No existing named directory is repaired or adopted.
-	if err := saved.file.Chmod(0750); err != nil {
+	if err := saved.file.Chmod(0750); err != nil { // #nosec G302 -- [0750] Preserve group traversal on the archived runtime root without granting other access.
 		return nil, nil, err
 	}
 	bin, err := openAPKRemovalProducerChild(ctx, saved, "bin", true)
@@ -96,7 +96,7 @@ func retainAPKRemovalProducerPayload(ctx context.Context, host string, journal *
 			result = errors.Join(result, bin.file.Close(), bin.root.Close())
 		}
 	}()
-	if err := bin.file.Chmod(0750); err != nil {
+	if err := bin.file.Chmod(0750); err != nil { // #nosec G302 -- [0750] Preserve group traversal on the archived bin directory without granting other access.
 		return nil, nil, err
 	}
 	for _, entry := range proposal.Files {

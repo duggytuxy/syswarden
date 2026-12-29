@@ -231,9 +231,10 @@ request_timeout_seconds = 4
 	if err := loadModularConfig(root); err != nil {
 		t.Fatalf("load HA v2 configuration: %v", err)
 	}
+	const expectedHAPath = "/etc/syswarden/ha/v2.secret"
 	if !GlobalConfig.HAV2Enabled || GlobalConfig.HAEpoch != 7 || GlobalConfig.HAClusterID != "cluster-a" ||
 		GlobalConfig.HANodeID != "node-a" || GlobalConfig.HAPeerID != "node-b" || GlobalConfig.HARole != "writer" ||
-		GlobalConfig.HAV2SecretFile != "/etc/syswarden/ha/v2.secret" || GlobalConfig.HATLSCertFile != "/etc/syswarden/ha/node-a.crt" ||
+		GlobalConfig.HAV2SecretFile != expectedHAPath || GlobalConfig.HATLSCertFile != "/etc/syswarden/ha/node-a.crt" ||
 		GlobalConfig.HATLSKeyFile != "/etc/syswarden/ha/node-a.key" || GlobalConfig.HATLSCAFile != "/etc/syswarden/ha/ca.crt" ||
 		GlobalConfig.HAPeerTLSName != "node-b" || len(GlobalConfig.HAPeerCertSHA256) != 1 ||
 		GlobalConfig.HAHeartbeatIntervalSeconds != 3 || GlobalConfig.HAHeartbeatTimeoutSeconds != 12 || GlobalConfig.HARequestTimeoutSeconds != 4 {
@@ -492,7 +493,7 @@ func TestLoadModularConfigRejectsUnsafeModesAndSymlinks_SW_CFG_002(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := masterFile.Chmod(0666); err != nil {
+		if err := masterFile.Chmod(0666); err != nil { // #nosec G302 -- [0666] Set a world-writable master file so the modular loader must reject it.
 			_ = masterFile.Close()
 			t.Fatal(err)
 		}
@@ -533,7 +534,7 @@ func TestLoadModularConfigRejectsUnsafeModesAndSymlinks_SW_CFG_002(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := modulesFile.Chmod(0777); err != nil {
+		if err := modulesFile.Chmod(0777); err != nil { // #nosec G302 -- [0777] Make the module directory world-writable to exercise the directory refusal case.
 			_ = modulesFile.Close()
 			t.Fatal(err)
 		}
@@ -643,7 +644,7 @@ func TestEnsureDefaultsPreservesCompleteConfigAndOperatorState_SW_CFG_001(t *tes
 		_ = userFile.Close()
 		t.Fatal(err)
 	}
-	if err := userFile.Chmod(0640); err != nil {
+	if err := userFile.Chmod(0640); err != nil { // #nosec G302 -- [0640] Set the operator module mode independently of umask so defaults must preserve 0640.
 		_ = userFile.Close()
 		t.Fatal(err)
 	}

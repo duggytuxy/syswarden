@@ -137,7 +137,7 @@ func TestNativeRemovalAdmitsOnlyBoundActivationDescriptor(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mutation != "absent" {
-				if err := root.WriteFile(name, raw, 0644); err != nil {
+				if err := root.WriteFile(name, raw, 0600); err != nil {
 					t.Fatal(err)
 				}
 				if err := root.Chmod(name, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
@@ -150,11 +150,11 @@ func TestNativeRemovalAdmitsOnlyBoundActivationDescriptor(t *testing.T) {
 			case "unbound":
 				digests = nil
 			case "substituted-descriptor":
-				if err := root.WriteFile(name, []byte("{}\n"), 0644); err != nil {
+				if err := root.WriteFile(name, []byte("{}\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "modified-core":
-				if err := root.WriteFile("syswarden/bin/syswarden-core", []byte("changed runtime\n"), 0750); err != nil {
+				if err := root.WriteFile("syswarden/bin/syswarden-core", []byte("changed runtime\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "symlink":
@@ -169,7 +169,7 @@ func TestNativeRemovalAdmitsOnlyBoundActivationDescriptor(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "unsafe-mode":
-				if err := root.Chmod(name, 0666); err != nil {
+				if err := root.Chmod(name, 0666); err != nil { // #nosec G302 -- [0666] Make the activation descriptor world-writable to test unsafe mode rejection.
 					t.Fatal(err)
 				}
 			case "late-change", "late-replacement":
@@ -183,7 +183,7 @@ func TestNativeRemovalAdmitsOnlyBoundActivationDescriptor(t *testing.T) {
 						// Exercise a same-length content change on the original inode.
 						changed[len(changed)-1] = ' '
 					}
-					if err := root.WriteFile(name, changed, 0644); err != nil {
+					if err := root.WriteFile(name, changed, 0600); err != nil {
 						t.Fatal(err)
 					}
 					if err := root.Chmod(name, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask

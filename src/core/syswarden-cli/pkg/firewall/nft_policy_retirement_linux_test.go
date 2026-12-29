@@ -132,7 +132,7 @@ func TestNFTOwnedPolicyRejectsSharedEntryAndChangedOrigin(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "public-receipt":
-				if err := host.root.Chmod(path, 0644); err != nil {
+				if err := host.root.Chmod(path, 0644); err != nil { // #nosec G302 -- [0644] Make the policy receipt public to test refusal of untrusted ownership evidence.
 					t.Fatal(err)
 				}
 			case "changed-source":

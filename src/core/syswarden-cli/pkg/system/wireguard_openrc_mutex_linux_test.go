@@ -25,7 +25,7 @@ func openRCWireGuardMutexFixture(t *testing.T) (nativeOpenRCObserver, *os.Root) 
 			t.Error(err)
 		}
 	})
-	if err := root.MkdirAll(openRCWireGuardMutexDirectory, 0755); err != nil {
+	if err := root.MkdirAll(openRCWireGuardMutexDirectory, 0700); err != nil {
 		t.Fatal(err)
 	}
 	return host, root
@@ -141,7 +141,7 @@ func TestOpenRCWireGuardMutexPreservesSubstitutionAndRefusesLostCustody(t *testi
 			case "parent":
 				err = root.Rename(openRCWireGuardMutexDirectory, openRCWireGuardMutexDirectory+".original")
 				if err == nil {
-					err = root.Mkdir(openRCWireGuardMutexDirectory, 0755)
+					err = root.Mkdir(openRCWireGuardMutexDirectory, 0700)
 				}
 				if err == nil {
 					err = root.WriteFile(name, []byte("preserve replacement\n"), 0600)
@@ -149,7 +149,7 @@ func TestOpenRCWireGuardMutexPreservesSubstitutionAndRefusesLostCustody(t *testi
 			case "write":
 				err = root.WriteFile(name, []byte("preserve changed entry\n"), 0600)
 			case "mode":
-				err = root.Chmod(name, 0640)
+				err = root.Chmod(name, 0640) // #nosec G302 -- [0640] Change the mutex to group-readable to exercise loss of custody over its mode.
 			case "link":
 				err = root.Link(name, name+".other")
 			case "cancel":

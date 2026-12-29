@@ -1333,10 +1333,10 @@ func TestPrepareInstallConfigurationPreservesCompleteConfig_SW_CFG_001(t *testin
 	defer func() { _ = root.Close() }()
 	const userConfig = "# operator-owned\n[user]\nwebtui_password = \"remove-this-secret\"\nprofile_name = \"preserve-exactly\"\n"
 	const cleanedUserConfig = "# operator-owned\n[user]\nprofile_name = \"preserve-exactly\"\n"
-	if err := root.WriteFile("99-user.toml", []byte(userConfig), 0640); err != nil {
+	if err := root.WriteFile("99-user.toml", []byte(userConfig), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod("99-user.toml", 0640); err != nil {
+	if err := root.Chmod("99-user.toml", 0640); err != nil { // #nosec G302 -- [0640] Force 0640 despite umask for the installation test that checks operator mode preservation.
 		t.Fatal(err)
 	}
 

@@ -358,7 +358,7 @@ func TestUnverifiedExpiryRechecksPrivateFilesAtCustodyClosure(t *testing.T) {
 						if err := os.Link(f.Name(), alias); err != nil {
 							t.Fatal(err)
 						}
-					} else if err := f.Chmod(0640); err != nil {
+					} else if err := f.Chmod(0640); err != nil { // #nosec G302 -- [0640] This mode adds group read during the final custody check so the expiry comparison must withhold its report.
 						t.Fatal(err)
 					}
 				}}

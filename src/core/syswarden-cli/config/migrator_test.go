@@ -991,7 +991,7 @@ func TestMigratorRejectsSymlinkedOrUnsafeSource_SW_CFG_002(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := realSourceFile.Chmod(0666); err != nil {
+	if err := realSourceFile.Chmod(0666); err != nil { // #nosec G302 -- [0666] Make the migration source world-writable to exercise file permission rejection.
 		_ = realSourceFile.Close()
 		t.Fatal(err)
 	}
@@ -1434,7 +1434,7 @@ func TestMigrationCleanupRejectsSourceParentMutationAtFinalization_SW_CFG_002(t 
 					return err
 				}
 				defer func() { _ = parent.Close() }()
-				return parent.Chmod(0770)
+				return parent.Chmod(0770) // #nosec G302 -- [0770] Add group write access to the parent during finalization to test refusal of cleanup.
 			}
 			t.Cleanup(func() { sourceFinalizeHook = previousHook })
 
@@ -1445,7 +1445,7 @@ func TestMigrationCleanupRejectsSourceParentMutationAtFinalization_SW_CFG_002(t 
 			}
 			parent, openErr := parentRoot.Open(".")
 			if openErr == nil {
-				openErr = parent.Chmod(0700)
+				openErr = parent.Chmod(0700) // #nosec G302 -- [0700] Restore private directory traversal and writes after the finalization mutation.
 				_ = parent.Close()
 			}
 			_ = parentRoot.Close()
@@ -1645,7 +1645,7 @@ func TestMigratorRejectsUnsafeSourceParentBeforeCreatingOutput_SW_CFG_002(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := parentFile.Chmod(0777); err != nil {
+	if err := parentFile.Chmod(0777); err != nil { // #nosec G302 -- [0777] Make the source parent world-writable to test refusal before output creation.
 		_ = parentFile.Close()
 		t.Fatal(err)
 	}

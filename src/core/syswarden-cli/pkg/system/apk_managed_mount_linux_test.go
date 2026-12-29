@@ -25,7 +25,7 @@ func TestAPKManagedPreflightRefusesDistinctMountsBeforeDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The native reader requires the installed database to have the APK mode.
-			if err := anchor.Chmod("lib/apk/db/installed", 0644); err != nil {
+			if err := anchor.Chmod("lib/apk/db/installed", 0644); err != nil { // #nosec G302 -- [0644] Apply the native APK database mode so mount preflight reaches the intended check.
 				t.Fatal(err)
 			}
 			hook := filepath.Join(host, apkTransitionGateDirectory)

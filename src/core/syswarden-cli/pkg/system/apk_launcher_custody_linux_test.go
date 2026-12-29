@@ -45,7 +45,7 @@ func newAPKLauncherFixture(t *testing.T, kind string) apkLauncherFixture {
 	switch kind {
 	case "retained", "mixed":
 		// The interpreter-looking bytes are opaque fixture data, never executed.
-		if err := root.WriteFile(apkLauncherPaths[0], []byte("#!/bin/sh\nprintf changed > sentinel\n"), 0700); err != nil {
+		if err := root.WriteFile(apkLauncherPaths[0], []byte("#!/bin/sh\nprintf changed > sentinel\n"), 0700); err != nil { // #nosec G306 -- [0700] Model a retained administrator command with owner execution for subsequent mode drift.
 			t.Fatal(err)
 		}
 		if kind == "retained" {
@@ -281,7 +281,7 @@ func TestAPKLauncherCustodyRevalidationRejectsAliasAndParentDrift(t *testing.T) 
 				err = fixture.root.WriteFile(apkLauncherPaths[0], []byte("changed"), 0600)
 			case "replacement":
 				if err = fixture.root.Rename(apkLauncherPaths[0], apkLauncherPaths[0]+"-old"); err == nil {
-					err = fixture.root.WriteFile(apkLauncherPaths[0], fixture.original[4].Content, 0700)
+					err = fixture.root.WriteFile(apkLauncherPaths[0], fixture.original[4].Content, 0700) // #nosec G306 -- [0700] Replace the command while matching its 0700 mode to isolate the inode change.
 				}
 			case "mode":
 				err = fixture.root.Chmod(apkLauncherPaths[0], 0600)
@@ -294,7 +294,7 @@ func TestAPKLauncherCustodyRevalidationRejectsAliasAndParentDrift(t *testing.T) 
 					err = fixture.root.Mkdir("usr/local/bin", 0700)
 				}
 			case "parent-mode":
-				err = fixture.root.Chmod("usr/local/bin", 0750)
+				err = fixture.root.Chmod("usr/local/bin", 0750) // #nosec G302 -- [0750] Change launcher parent permissions to test revalidation of the reviewed directory.
 			case "prepared":
 				err = h.journal.WriteFile("launcher-prepared.json", append(append([]byte(nil), h.prepared...), ' '), 0600)
 			case "cancellation":

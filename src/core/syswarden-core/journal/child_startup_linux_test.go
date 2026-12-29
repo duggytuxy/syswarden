@@ -306,7 +306,7 @@ func authorityChildInputFixture(t *testing.T, images executableImages, c process
 		if err := root.WriteFile(name, data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := root.Chmod(name, 0555); err != nil {
+		if err := root.Chmod(name, 0555); err != nil { // #nosec G302 -- [0555] This mode matches the exact source mode for both authority and launcher images in the child startup fixture.
 			t.Fatal(err)
 		}
 	}

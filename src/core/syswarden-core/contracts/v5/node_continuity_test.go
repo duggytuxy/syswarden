@@ -439,7 +439,8 @@ func TestNodeContinuityRotationAndRetentionBoundary(t *testing.T) {
 	start, _ := time.Parse(time.RFC3339Nano, old.Grant.NotBefore)
 	old.AdmitUntil = start.Add(13 * time.Hour).Format(time.RFC3339Nano)
 	successor := *old
-	successor.Grant.CredentialID = "transport.successor"
+	const successorLabel = "transport.successor"
+	successor.Grant.CredentialID = successorLabel
 	successor.Grant.PublicKeySHA256 = nodeBytesSHA256([]byte("successor-key"))
 	successor.Grant.CertificateSHA256 = nodeBytesSHA256([]byte("successor-cert"))
 	successor.Grant.NotBefore = start.Add(12 * time.Hour).Format(time.RFC3339Nano)

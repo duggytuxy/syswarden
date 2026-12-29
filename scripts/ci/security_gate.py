@@ -23,9 +23,13 @@ FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 GOSEC_MODULE_LINE = re.compile(
     r"^\s*mod\s+github\.com/securego/gosec/v2\s+(v[^\s]+)\s+", re.MULTILINE
 )
-GOSEC_ADAPTER_VERSION = "v2.30.0"
-GOSEC_ADAPTER_SUM = "h1:67aF6LHa7SAL6QEc4es857GrXTT50gUqmrl0XPhtDx0="
+GOSEC_ADAPTER_VERSION = "v2.31.0"
+GOSEC_ADAPTER_SUM = "h1:IuH8Xg0aDCMfuKzbmObKKHxnjqaWBfpY5SXfGajp/i8="
 GOSEC_ADAPTER_MODULE = "scripts/gosecscan"
+GOSEC_REVIEWED_UPGRADES = (
+    ("v2.28.0", "v2.30.0"),
+    ("v2.30.0", "v2.31.0"),
+)
 GOSEC_FATAL_LOG = re.compile(
     r"(?i)(error building the ssa representation|error running analyzer|error waiting for analyzers|panic when running ssa analyzer|rule error:|package has type errors|failed to build package|panic:)"
 )
@@ -386,16 +390,18 @@ def issue_counter(scan: dict[str, Any]) -> collections.Counter[tuple[str, str, s
 def validate_gosec_evolution(current: dict[str, Any], previous: dict[str, Any] | None) -> None:
     if previous is None:
         return
-    if current.get("gosec_version") != previous.get("gosec_version"):
-        if previous.get("gosec_version") != "v2.28.0" or current.get("gosec_version") != "v2.30.0":
+    old_version = previous.get("gosec_version")
+    new_version = current.get("gosec_version")
+    if old_version != new_version:
+        if (old_version, new_version) not in GOSEC_REVIEWED_UPGRADES:
             raise ValueError("unreviewed gosec version transition")
-        if current != {**previous, "gosec_version": "v2.30.0"}:
-            raise ValueError("only the gosec version may change during the v2.30.0 transition")
+        if current != {**previous, "gosec_version": new_version}:
+            raise ValueError(f"only the gosec version may change during the {new_version} transition")
         scans = current.get("scans")
         if not isinstance(scans, dict) or not scans or any(
             not isinstance(scan, dict) or scan.get("issues") != [] for scan in scans.values()
         ):
-            raise ValueError("the gosec v2.30.0 transition requires an empty findings list in each scan")
+            raise ValueError(f"the gosec {new_version} transition requires an empty findings list in each scan")
     for field in ("schema_version", "baseline_commit"):
         if current.get(field) != previous.get(field):
             raise ValueError(f"gosec baseline field {field!r} cannot change")
@@ -722,6 +728,53 @@ def nosec_directive_bodies(comment: str, kind: str) -> list[str]:
     return directives
 
 
+# The bracketed mode records the permission approved for this call.
+MODE_REVIEW = re.compile(
+    r"#nosec (G301|G302|G306) -- \[(0[0-7]{3}(?:\|os\.ModeSet[ug]id)?)\] (\S.+)"
+)
+MODE_OPERATION = re.compile(r"\.(MkdirAll|Mkdir|OpenFile|Chmod|WriteFile)\(")
+GO_LITERAL = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
+MODE_RULE = {
+    "MkdirAll": "G301",
+    "Mkdir": "G301",
+    "OpenFile": "G302",
+    "Chmod": "G302",
+    "WriteFile": "G306",
+}
+
+
+def validate_mode_review(path: str, source: str, comment: str) -> None:
+    """Check one reviewed literal at the call site, including special mode bits."""
+    match = MODE_REVIEW.fullmatch(comment.strip())
+    code = source.removesuffix("//" + comment)
+    statement = GO_LITERAL.sub("literal", code)
+    operations = list(MODE_OPERATION.finditer(statement))
+    if not match or len(operations) != 1 or code == source:
+        raise ValueError(f"{path}: expected one inline permission review")
+    rule, mode, _ = match.groups()
+    operation = operations[0]
+    # Ignore commas in nested calls and stop before surrounding error handlers.
+    depth = 1
+    start = operation.end()
+    for index in range(start, len(statement)):
+        char = statement[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        elif char == "," and depth == 1:
+            start = index + 1
+    else:
+        raise ValueError(f"{path}: permission review requires a complete call")
+    actual = "".join(statement[start:index].split())
+    if actual == "os.ModePerm":
+        actual = "0777"
+    if MODE_RULE[operation.group(1)] != rule or actual != mode:
+        raise ValueError(f"{path}: permission review does not match {operation.group(1)} or mode {mode}")
+
+
 def nosec_inventory(files: Iterable[tuple[str, str]]) -> tuple[collections.Counter[tuple[str, str]], int, int]:
     legacy: collections.Counter[tuple[str, str]] = collections.Counter()
     total = 0
@@ -730,6 +783,8 @@ def nosec_inventory(files: Iterable[tuple[str, str]]) -> tuple[collections.Count
         for comment, source, kind in go_comments(content):
             for body in nosec_directive_bodies(comment, kind):
                 total += 1
+                if re.match(r"^\s*G30[126] -- \[0", body):
+                    validate_mode_review(path, source, comment)
                 if QUALIFIED_NOSEC_BODY.fullmatch(body) is not None:
                     qualified += 1
                 else:

@@ -285,7 +285,7 @@ func authorityExecutableFixture(t, owner *testing.T, prefix string) *os.File {
 	if err := target.WriteFile("syswarden-authority", data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := target.Chmod("syswarden-authority", 0555); err != nil {
+	if err := target.Chmod("syswarden-authority", 0555); err != nil { // #nosec G302 -- [0555] This mode gives the copied authority binary the exact source mode required for a sealed snapshot.
 		t.Fatal(err)
 	}
 	sourceImage, err := target.Open("syswarden-authority")
@@ -447,7 +447,7 @@ func executableCommand(t *testing.T, binary executableImages, c processFixtureCo
 		if _, err := f.Write([]byte("unsealed image")); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.Chmod(0555); err != nil {
+		if err := f.Chmod(0555); err != nil { // #nosec G302 -- [0555] This mode gives the unsealed memory file valid executable permissions for the missing seals case.
 			t.Fatal(err)
 		}
 		p.cmd.ExtraFiles[4] = f

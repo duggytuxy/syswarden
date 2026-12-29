@@ -668,7 +668,7 @@ func TestBeginSSHConfigurationTransactionRejectsUnsafeFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := root.Chmod(filepath.Base(path), 0620); err != nil {
+		if err := root.Chmod(filepath.Base(path), 0620); err != nil { // #nosec G302 -- [0620] Grant group writes to the SSH configuration to test rejection before a transaction.
 			_ = root.Close()
 			t.Fatal(err)
 		}

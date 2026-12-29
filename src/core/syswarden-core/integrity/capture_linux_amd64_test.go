@@ -222,7 +222,7 @@ func TestCaptureChangeInvalidatesWholeSelection(t *testing.T) {
 					case "second-read":
 						file.SHA256 = strings.Repeat("0", 64)
 					case "root":
-						err = r.Chmod(".", 0500)
+						err = r.Chmod(".", 0500) // #nosec G302 -- [0500] This mode removes owner write while retaining traversal during the final read so a changed root invalidates the entire capture.
 					}
 				}
 				if err != nil {
@@ -232,7 +232,7 @@ func TestCaptureChangeInvalidatesWholeSelection(t *testing.T) {
 			}
 			got, files, err := captureFiles(ctx, dir, []string{"a", "b"}, captureFixtureIdentity(t, dir), read)
 			if kind == "root" {
-				if e := r.Chmod(".", 0700); e != nil {
+				if e := r.Chmod(".", 0700); e != nil { // #nosec G302 -- [0700] This mode restores owner write and traversal after changing the capture root to 0500 so the temporary tree can be removed.
 					t.Fatal(e)
 				}
 			}
@@ -248,7 +248,7 @@ func TestCaptureChecksAncestorsBeforeEachRead(t *testing.T) {
 		for _, after := range []int{1, 2, 3} {
 			t.Run(fmt.Sprintf("%s/after-%d", changed, after), func(t *testing.T) {
 				r, dir := captureFixture(t)
-				if err := r.Chmod(".", 0700); err != nil {
+				if err := r.Chmod(".", 0700); err != nil { // #nosec G302 -- [0700] This mode sets a writable private root for creating descendants and establishes the baseline for the 0500 transition.
 					t.Fatal(err)
 				}
 				for _, parent := range []string{"profile", "profile/group"} {
@@ -265,7 +265,7 @@ func TestCaptureChecksAncestorsBeforeEachRead(t *testing.T) {
 					file, err := readCapture(ctx, proc, pin, budget)
 					calls++
 					if calls == after {
-						if err := r.Chmod(changed, 0500); err != nil {
+						if err := r.Chmod(changed, 0500); err != nil { // #nosec G302 -- [0500] This mode changes an ancestor while leaving the selected file accessible so capture must stop before another read.
 							t.Fatal(err)
 						}
 						if !pin.bound(int(dir.Fd())) {
@@ -279,7 +279,7 @@ func TestCaptureChecksAncestorsBeforeEachRead(t *testing.T) {
 				if calls != after || err != ErrCaptureChanged || got != (Root{}) || files != nil {
 					t.Fatal("continued reading after a directory change or released partial rows", calls, err)
 				}
-				if err := r.Chmod(changed, 0700); err != nil {
+				if err := r.Chmod(changed, 0700); err != nil { // #nosec G302 -- [0700] This mode restores the selected ancestor to its initial mode for a successful fresh capture.
 					t.Fatal(err)
 				}
 				if got, files, err := capture(t.Context(), dir, paths, root); err != nil || got != root || len(files) != 2 {
@@ -321,7 +321,7 @@ func TestCapturePinsIntermediateDirectoriesAcrossReads(t *testing.T) {
 						}
 						err = r.Rename("config/retained/group", "config/profile/group")
 					case "mode":
-						err = r.Chmod("config/profile", 0750)
+						err = r.Chmod("config/profile", 0710) // #nosec G302 -- [0710] Change only group traversal to test the second check of the intermediate directory.
 					case "appeared":
 						err = r.Mkdir("config/profile/missing", 0700)
 					}

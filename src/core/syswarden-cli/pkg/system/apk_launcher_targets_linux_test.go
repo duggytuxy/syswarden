@@ -54,11 +54,11 @@ func newAPKLauncherTargetFixture(t *testing.T, relative bool) *apkLauncherTarget
 	t.Helper()
 	base := newAPKLauncherFixture(t, "product-link")
 	f := &apkLauncherTargetFixture{apkLauncherFixture: base, effect: strings.Repeat("7", 64), candidate: [2][]byte{[]byte("candidate cli\n"), []byte("candidate tui\n")}}
-	if err := f.root.MkdirAll("opt/syswarden/bin", 0755); err != nil {
+	if err := f.root.MkdirAll("opt/syswarden/bin", 0755); err != nil { // #nosec G301 -- [0755] Give the target parent a baseline distinct from the 0700 parent drift case.
 		t.Fatal(err)
 	}
 	for i, target := range apkLauncherTargets {
-		if err := f.root.WriteFile(strings.TrimPrefix(target, "/"), []byte("original executable "+filepath.Base(target)+"\n"), 0755); err != nil {
+		if err := f.root.WriteFile(strings.TrimPrefix(target, "/"), []byte("original executable "+filepath.Base(target)+"\n"), 0700); err != nil { // #nosec G306 -- [0700] Original launcher targets must be executable by their owner before transfer.
 			t.Fatal(err)
 		}
 		if i == 0 {
@@ -149,7 +149,7 @@ func (f *apkLauncherTargetFixture) installTargets(t *testing.T) {
 	t.Helper()
 	for i, target := range apkLauncherTargets {
 		path := strings.TrimPrefix(target, "/")
-		if err := f.root.WriteFile(path+".candidate", f.candidate[i], 0750); err != nil {
+		if err := f.root.WriteFile(path+".candidate", f.candidate[i], 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.root.Chmod(path+".candidate", 0750); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask
@@ -237,7 +237,7 @@ func TestAPKLauncherTargetsRejectStaleOrDifferentApproval(t *testing.T) {
 			effect := f.effect
 			switch kind {
 			case "original-bytes":
-				if err := f.root.WriteFile("opt/syswarden/bin/syswarden-tui", []byte("changed\n"), 0755); err != nil {
+				if err := f.root.WriteFile("opt/syswarden/bin/syswarden-tui", []byte("changed\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "original-replacement":
@@ -248,11 +248,11 @@ func TestAPKLauncherTargetsRejectStaleOrDifferentApproval(t *testing.T) {
 				if err := f.root.Remove("opt/syswarden/bin/syswarden-cli"); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.root.WriteFile("opt/syswarden/bin/syswarden-cli", data, 0755); err != nil {
+				if err := f.root.WriteFile("opt/syswarden/bin/syswarden-cli", data, 0700); err != nil { // #nosec G306 -- [0700] Match the original owner-executable mode when replacing the launcher target.
 					t.Fatal(err)
 				}
 			case "parent-mode":
-				if err := f.root.Chmod("opt/syswarden/bin", 0700); err != nil {
+				if err := f.root.Chmod("opt/syswarden/bin", 0700); err != nil { // #nosec G302 -- [0700] Switch the directory from its initial public mode to owner-only to test stale approval.
 					t.Fatal(err)
 				}
 			case "parent-metadata":
@@ -325,7 +325,7 @@ func TestAPKLauncherTargetsRefuseUnsupportedDependencyAndTargetKinds(t *testing.
 					t.Fatal(err)
 				}
 			case "writable-target":
-				if err := f.root.Chmod("opt/syswarden/bin/syswarden-tui", 0777); err != nil {
+				if err := f.root.Chmod("opt/syswarden/bin/syswarden-tui", 0777); err != nil { // #nosec G302 -- [0777] Make the launcher target world-writable to exercise target rejection.
 					t.Fatal(err)
 				}
 			case "linked-target":
@@ -356,11 +356,11 @@ func TestAPKLauncherTargetsAttestationAndPublicationCannotBePromoted(t *testing.
 				if kind == "wrong-tui" {
 					index = 1
 				}
-				if err := f.root.WriteFile(strings.TrimPrefix(apkLauncherTargets[index], "/"), []byte("different"), 0750); err != nil {
+				if err := f.root.WriteFile(strings.TrimPrefix(apkLauncherTargets[index], "/"), []byte("different"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "wrong-mode":
-				if err := f.root.Chmod("opt/syswarden/bin/syswarden-tui", 0755); err != nil {
+				if err := f.root.Chmod("opt/syswarden/bin/syswarden-tui", 0755); err != nil { // #nosec G302 -- [0755] Make the installed TUI executable 0755 to differ from its required 0750 mode.
 					t.Fatal(err)
 				}
 			case "target-link":
@@ -381,7 +381,7 @@ func TestAPKLauncherTargetsAttestationAndPublicationCannotBePromoted(t *testing.
 				if err := f.root.Rename("opt/syswarden/bin", "opt/syswarden/old-bin"); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.root.Mkdir("opt/syswarden/bin", 0755); err != nil {
+				if err := f.root.Mkdir("opt/syswarden/bin", 0755); err != nil { // #nosec G301 -- [0755] Match the original parent mode while replacing its directory identity.
 					t.Fatal(err)
 				}
 			case "before-publish", "after-publish":

@@ -227,7 +227,7 @@ func TestPublishedHandleStopsAfterAccessChange(t *testing.T) {
 			pending, final := checkpointNames(testName)
 			switch change {
 			case "group read":
-				err = root.Chmod(final, 0640)
+				err = root.Chmod(final, 0640) // #nosec G302 -- [0640] This mode grants group read on the published checkpoint so freezing the handle must withhold journal data.
 			case "hard link":
 				err = root.Link(final, "alias")
 			case "symbolic link":
@@ -235,7 +235,7 @@ func TestPublishedHandleStopsAfterAccessChange(t *testing.T) {
 					err = root.Symlink("retained", final)
 				}
 			case "directory access":
-				err = root.Chmod(".", 0750)
+				err = root.Chmod(".", 0750) // #nosec G302 -- [0750] This mode adds group access to the private journal directory so freezing the handle must withhold journal data.
 			case "pending link":
 				err = root.Symlink(final, pending)
 			}

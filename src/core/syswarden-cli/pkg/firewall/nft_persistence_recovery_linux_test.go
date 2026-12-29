@@ -145,7 +145,7 @@ func TestNFTPersistenceGraphRecoveryRejectsUnreviewedChanges(t *testing.T) {
 			case "administrator-bytes":
 				write("/root/operator-policy.nft", "table inet changed { }\n")
 			case "administrator-mode":
-				if err := host.root.Chmod("root/operator-policy.nft", 0640); err != nil {
+				if err := host.root.Chmod("root/operator-policy.nft", 0640); err != nil { // #nosec G302 -- [0640] Change the administrator policy mode after review to test recovery refusal.
 					t.Fatal(err)
 				}
 			case "administrator-xattr":

@@ -98,7 +98,7 @@ func TestAPKHookDirectoryMarkerRecoveryPreservesOriginalObject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			file, err := d.root.OpenFile(apkTransitionGateName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0755)
+			file, err := d.root.OpenFile(apkTransitionGateName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 			if err != nil {
 				t.Fatal(err)
 			}

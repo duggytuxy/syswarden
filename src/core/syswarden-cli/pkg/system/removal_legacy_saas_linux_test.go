@@ -127,7 +127,7 @@ func TestLegacySaaSRetentionRejectsChangesAndAmbiguity(t *testing.T) {
 						err = os.WriteFile(path, []byte("private historical cache bytes\n"), 0600)
 					}
 				case "permissions":
-					err = directory.root.Chmod(name, 0640)
+					err = directory.root.Chmod(name, 0640) // #nosec G302 -- [0640] Change a legacy SaaS file to group-readable to test permission drift.
 				case "hardlink":
 					err = os.Link(path, filepath.Join(parent, "shared"))
 				case "symlink":

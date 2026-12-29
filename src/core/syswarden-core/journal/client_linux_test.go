@@ -147,11 +147,11 @@ func TestAuthorityClientRejectsMetadataAndInvalidStartup(t *testing.T) {
 				defer func() { _ = file.Close() }()
 				c.Directory = file
 			case "private-directory":
-				if err := dir.Chmod(0700); err != nil {
+				if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] This mode removes required group access from a 0750 endpoint to test client startup refusal.
 					t.Fatal(err)
 				}
 			case "write-directory":
-				if err := dir.Chmod(0770); err != nil {
+				if err := dir.Chmod(0770); err != nil { // #nosec G302 -- [0770] This mode adds group write to a 0750 endpoint to test client startup refusal.
 					t.Fatal(err)
 				}
 			case "directory-acl":
@@ -205,7 +205,7 @@ func TestAuthorityClientRefusesChangedEndpointAndMalformedRequest(t *testing.T) 
 			req := authorityMessage(t, authorityRequest{Operation: "resume"})
 			switch kind {
 			case "directory-mode":
-				if err := dir.Chmod(0770); err != nil {
+				if err := dir.Chmod(0770); err != nil { // #nosec G302 -- [0770] This mode adds group write after client setup so a request must detect the changed endpoint directory.
 					t.Fatal(err)
 				}
 			case "socket-mode":

@@ -231,13 +231,13 @@ func TestAgentUnitAmbiguousPaths(t *testing.T) {
 			if checkAgentUnits(dir, os.Geteuid()) != nil || checkAgentUnits(dir, -1) == nil {
 				t.Fatal("owner control failed")
 			}
-			if err := root.Chmod(entry, 0720); err != nil {
+			if err := root.Chmod(entry, 0720); err != nil { // #nosec G302 -- [0720] Grant group write access to test rejection of a writable agent unit directory.
 				t.Fatal(err)
 			}
 			if checkAgentUnits(dir, os.Geteuid()) == nil {
 				t.Fatal("writable directory accepted")
 			}
-			if err := root.Chmod(entry, 0700); err != nil {
+			if err := root.Chmod(entry, 0700); err != nil { // #nosec G302 -- [0700] Restore private traversal before testing a symlinked unit directory.
 				t.Fatal(err)
 			}
 			if err := root.Rename(entry, entry+".original"); err != nil {

@@ -53,7 +53,7 @@ func ensurePrivateDirectory(rootDirectory, relativePath string) error {
 		return fmt.Errorf("open private directory handle %q: %w", relativePath, err)
 	}
 	defer func() { _ = directory.Close() }()
-	if err := directory.Chmod(0700); err != nil {
+	if err := directory.Chmod(0700); err != nil { // #nosec G302 -- [0700] Allow only the owner to list, modify and traverse a private directory.
 		return fmt.Errorf("restrict private directory %q: %w", relativePath, err)
 	}
 	return nil

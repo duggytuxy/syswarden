@@ -105,7 +105,7 @@ func TestAPKRecoveryRefusesUnsafeInputsAndNeverOverwritesBackup(t *testing.T) {
 			var race func()
 			switch scenario {
 			case "changed-source":
-				if err := root.WriteFile("syswarden/bin/syswarden-core", []byte("changed"), 0750); err != nil {
+				if err := root.WriteFile("syswarden/bin/syswarden-core", []byte("changed"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "source-symlink":
@@ -122,12 +122,12 @@ func TestAPKRecoveryRefusesUnsafeInputsAndNeverOverwritesBackup(t *testing.T) {
 			case "missing-binding":
 				delete(expected, "bin/syswarden-core")
 			case "unsafe-parent":
-				if err := root.Chmod("backups", 0777); err != nil {
+				if err := root.Chmod("backups", 0777); err != nil { // #nosec G302 -- [0777] Make the backup parent world-writable to test refusal of unsafe recovery storage.
 					t.Fatal(err)
 				}
 			case "source-raced":
 				race = func() {
-					if err := root.WriteFile("syswarden/bin/syswarden-core", []byte("changed"), 0750); err != nil {
+					if err := root.WriteFile("syswarden/bin/syswarden-core", []byte("changed"), 0600); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -180,7 +180,7 @@ func TestAPKRecoveryScannerRefusesUnboundDeletedOriginalProcesses(t *testing.T) 
 			original := filepath.Join(base, "syswarden/bin", binary)
 			// A different inode with the original deleted alias must not be ignored.
 			other := filepath.Join(base, "other")
-			if err := root.WriteFile("other", []byte("other executable"), 0750); err != nil {
+			if err := root.WriteFile("other", []byte("other executable"), 0700); err != nil { // #nosec G306 -- [0700] The alternate image must run under the test owner with a different inode.
 				t.Fatal(err)
 			}
 			proc := filepath.Join(base, "proc")

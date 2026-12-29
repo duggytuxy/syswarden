@@ -126,10 +126,10 @@ func TestLegacyRetirementBackupParentRejectsUnsafePathsAndRaces(t *testing.T) {
 			case "backup-writable":
 				err = host.root.Mkdir("var/backups", 0700)
 				if err == nil {
-					err = host.root.Chmod("var/backups", 0777)
+					err = host.root.Chmod("var/backups", 0777) // #nosec G302 -- [0777] Make the backup directory world-writable to test refusal of unsafe storage.
 				}
 			case "var-writable":
-				err = host.root.Chmod("var", 0777)
+				err = host.root.Chmod("var", 0777) // #nosec G302 -- [0777] Make the backup ancestor world-writable to test refusal of unsafe ancestry.
 			default:
 				ops.checkpoint = func(at string) error {
 					switch {
@@ -171,7 +171,7 @@ func TestLegacyRetirementBackupParentPreservesExistingSharedStorage(t *testing.T
 	if err := host.root.MkdirAll("var/backups", 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := host.root.Chmod("var/backups", 0750); err != nil {
+	if err := host.root.Chmod("var/backups", 0750); err != nil { // #nosec G302 -- [0750] Create a shared but protected backup parent and verify its original permissions survive.
 		t.Fatal(err)
 	}
 	if err := host.root.WriteFile("var/backups/administrator", []byte("existing backup\n"), 0600); err != nil {

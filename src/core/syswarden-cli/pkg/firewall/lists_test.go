@@ -373,7 +373,7 @@ func TestListFileAtomicRewriteFailurePreservesOldContentAndRemovesStagingFile(t 
 		t.Fatal(err)
 	}
 	// Preserve a known non-default mode, independent of the runner umask.
-	if err := root.Chmod(target.name, 0640); err != nil {
+	if err := root.Chmod(target.name, 0640); err != nil { // #nosec G302 -- [0640] Set 0640 despite umask so failed list rewrites must leave the original mode intact.
 		t.Fatal(err)
 	}
 	before, err := root.Lstat(target.name)
@@ -493,7 +493,7 @@ func TestListFileAtomicRewritePreservesOwnerAndHardensMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(target.name, []byte("old\n"), 0640); err != nil {
+	if err := root.WriteFile(target.name, []byte("old\n"), 0640); err != nil { // #nosec G306 -- [0640] Start with a group-readable list to exercise hardening to 0600 after rewrite.
 		t.Fatal(err)
 	}
 	before, err := os.Lstat(filepath.Join(directory, target.name))

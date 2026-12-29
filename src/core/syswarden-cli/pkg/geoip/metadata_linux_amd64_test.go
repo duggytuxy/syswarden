@@ -143,7 +143,7 @@ func TestMaxMindCountryChecksPinnedFileMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = parent.Close() }()
-			if err := parent.Chmod(0700); err != nil {
+			if err := parent.Chmod(0700); err != nil { // #nosec G302 -- [0700] Set up a private, traversable parent for pinned MaxMind file metadata checks.
 				t.Fatal(err)
 			}
 			change := func(from, to string) string {

@@ -105,7 +105,7 @@ func createExpiryControl(t *testing.T, root *os.Root, identity expiryIdentity) {
 	if err = f.Chown(-1, expiryTestGroup); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.Chmod(0040); err != nil {
+	if err = f.Chmod(0040); err != nil { // #nosec G302 -- [0040] This mode makes the positive read control accessible only through the guest's supplementary group.
 		t.Fatal(err)
 	}
 }
@@ -219,7 +219,7 @@ func checkPrivateExpiryFiles(t *testing.T, c *unverifiedAppendCase) {
 			t.Fatal("private fixture directory changed")
 		}
 		parents = append(parents, parent)
-		if err = parent.Chmod(0711); err != nil {
+		if err = parent.Chmod(0711); err != nil { // #nosec G302 -- [0711] This mode allows guest identities to traverse the temporary parent without listing or writing it so file access checks reach their targets.
 			t.Fatal(err)
 		}
 		for _, identity := range expiryIdentities {

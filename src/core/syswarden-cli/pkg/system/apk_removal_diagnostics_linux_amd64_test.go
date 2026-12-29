@@ -28,7 +28,7 @@ func TestAPKRemovalAnonymousDiagnosticsOwnNoExecutableOrNamedFile(t *testing.T) 
 	if d.identity.Mode != unix.S_IFREG|0600 || d.identity.Links != 0 || d.identity.Size != 0 {
 		t.Fatal("prospective anonymous diagnostics metadata differs")
 	}
-	if err := d.write.Chmod(0700); !errors.Is(err, unix.EPERM) {
+	if err := d.write.Chmod(0700); !errors.Is(err, unix.EPERM) { // #nosec G302 -- [0700] Attempt to add execution to anonymous diagnostics and verify the kernel refuses it.
 		t.Fatal("anonymous diagnostics gained executable permission", err)
 	}
 	if _, err := d.write.Write([]byte("first\n")); err != nil {

@@ -34,7 +34,7 @@ printf '%s' "$value" > "$1" || exit 4
 printf '%s' "$1"
 printf 'edited' >&2
 `
-	if err := root.WriteFile("custom editor", []byte(script), 0700); err != nil {
+	if err := root.WriteFile("custom editor", []byte(script), 0700); err != nil { // #nosec G306 -- [0700] Execute the custom editor through its alias with owner-only access.
 		t.Fatal(err)
 	}
 	if err := root.Symlink("custom editor", "vi"); err != nil {
@@ -62,7 +62,7 @@ func TestConfigEditorRejectsRelativeAndUnsafeExecutables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := root.WriteFile("editor", []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+	if err := root.WriteFile("editor", []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil { // #nosec G306 -- [0700] Ensure the editor is executable before testing relative lookup and unsafe modes.
 		t.Fatal(err)
 	}
 	t.Chdir(dir)

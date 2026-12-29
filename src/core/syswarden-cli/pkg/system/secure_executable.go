@@ -38,7 +38,7 @@ func writeExecutableAtomically(directory, name string, content []byte) error {
 	if _, err := temporary.Write(content); err != nil {
 		return fmt.Errorf("write temporary executable: %w", err)
 	}
-	if err := temporary.Chmod(0755); err != nil {
+	if err := temporary.Chmod(0755); err != nil { // #nosec G302 -- [0755] Publish the completed command for all users with writes restricted to its owner.
 		return fmt.Errorf("set executable mode: %w", err)
 	}
 	if err := temporary.Sync(); err != nil {

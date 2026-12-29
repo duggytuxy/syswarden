@@ -48,7 +48,7 @@ func TestLegacyFail2banRecoveryFindsOnlyCanonicalReviewedKernelIntent(t *testing
 			case "bytes":
 				err = host.root.WriteFile(strings.TrimPrefix(journal.path, "/")+"/kernel.json", append(canonical, '\n'), 0600)
 			case "mode":
-				err = host.root.Chmod(strings.TrimPrefix(journal.path, "/")+"/kernel.json", 0644)
+				err = host.root.Chmod(strings.TrimPrefix(journal.path, "/")+"/kernel.json", 0644) // #nosec G302 -- [0644] Make the kernel journal public to test refusal of changed recovery metadata.
 			case "wrong-file-plan":
 				fileDigest = strings.Repeat("c", 64)
 			case "wrong-kernel":
@@ -105,7 +105,7 @@ func TestLegacyFail2banUnusedRecoveryBindsReviewAndRetainedRuntime(t *testing.T)
 		t.Fatal("retired definitions adopted changed runtime protection")
 	}
 	path := strings.TrimPrefix(legacyFail2banPlanPath(fixture.plan.sha256), "/") + "/unused-runtime.json"
-	if err := fixture.host.root.Chmod(path, 0644); err != nil {
+	if err := fixture.host.root.Chmod(path, 0644); err != nil { // #nosec G302 -- [0644] Expose the saved unused runtime record to test recovery refusal.
 		t.Fatal(err)
 	}
 	if _, err := inspectUnusedLegacyFail2banRecoveryIntent(fixture.host, fixture.plan, fixture.live); err == nil {

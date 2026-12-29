@@ -139,7 +139,7 @@ func preserveAPKPayload(sourcePath, backupParentPath string, expected map[string
 		return "", err
 	}
 	defer staging.close()
-	if err := staging.root.Chmod(".", 0750); err != nil {
+	if err := staging.root.Chmod(".", 0750); err != nil { // #nosec G302 -- [0750] Keep group traversal on the recovery copy root with owner-only writes.
 		return "", err
 	}
 	if err := staging.root.Mkdir("bin", 0750); err != nil {
@@ -165,7 +165,7 @@ func preserveAPKPayload(sourcePath, backupParentPath string, expected map[string
 		return "", err
 	}
 	// Only this newly created private copy receives the exact recovery mode.
-	err = errors.Join(bin.file.Chmod(0750), bin.sync(), bin.file.Close(), bin.root.Close())
+	err = errors.Join(bin.file.Chmod(0750), bin.sync(), bin.file.Close(), bin.root.Close()) // #nosec G302 -- [0750] Keep group traversal on the recovery bin directory with owner-only writes.
 	if err != nil {
 		return "", err
 	}

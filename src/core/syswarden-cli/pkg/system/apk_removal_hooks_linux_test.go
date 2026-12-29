@@ -72,7 +72,7 @@ func TestAPKRemovalHooksRequireExactFirstGate(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "wrong-mode":
-				if err := root.Chmod(name, 0700); err != nil {
+				if err := root.Chmod(name, 0700); err != nil { // #nosec G302 -- [0700] Set the gate to 0700 to test rejection of a departure from native 0755.
 					t.Fatal(err)
 				}
 			case "missing-binding":

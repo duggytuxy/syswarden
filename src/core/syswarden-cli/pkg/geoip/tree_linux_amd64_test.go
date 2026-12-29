@@ -22,7 +22,7 @@ func syntheticCountryDirectory(t *testing.T) (*os.Root, *os.File) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = parent.Close() })
-	if err := parent.Chmod(0700); err != nil {
+	if err := parent.Chmod(0700); err != nil { // #nosec G302 -- [0700] Create a private writable and traversable directory for synthetic country trees.
 		t.Fatal(err)
 	}
 	return dir, parent

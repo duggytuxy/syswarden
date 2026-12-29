@@ -847,7 +847,7 @@ func TestTUIHALegacyFallbackIsFailClosed_SW_HA_001(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := configHandle.Chmod(0666); err != nil {
+	if err := configHandle.Chmod(0666); err != nil { // #nosec G302 -- [0666] This mode makes the modular configuration writable by group and others to test the TUI's explicit writable file error.
 		_ = configHandle.Close()
 		t.Fatal(err)
 	}

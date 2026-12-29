@@ -43,10 +43,10 @@ func TestWriteWazuhConfigPreservesExistingFileMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := root.WriteFile(wazuhConfigName, []byte("old\n"), 0640); err != nil {
+	if err := root.WriteFile(wazuhConfigName, []byte("old\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod(wazuhConfigName, 0640); err != nil {
+	if err := root.Chmod(wazuhConfigName, 0640); err != nil { // #nosec G302 -- [0640] Set 0640 despite umask for the successful Wazuh metadata preservation assertion.
 		t.Fatal(err)
 	}
 	before, err := root.Lstat(wazuhConfigName)
@@ -86,10 +86,10 @@ func TestWriteWazuhConfigFailurePreservesOldContentAndRemovesStagingFile(t *test
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(wazuhConfigName, []byte("old-content\n"), 0640); err != nil {
+	if err := root.WriteFile(wazuhConfigName, []byte("old-content\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod(wazuhConfigName, 0640); err != nil {
+	if err := root.Chmod(wazuhConfigName, 0640); err != nil { // #nosec G302 -- [0640] Set 0640 despite umask for the failed Wazuh rewrite preservation assertion.
 		t.Fatal(err)
 	}
 	before, err := root.Lstat(wazuhConfigName)
@@ -133,7 +133,7 @@ func TestWriteWazuhConfigRejectsConcurrentSameInodeUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(wazuhConfigName, []byte("old-content\n"), 0640); err != nil {
+	if err := root.WriteFile(wazuhConfigName, []byte("old-content\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	err = writeWazuhConfigBeforeRename(root, []byte("replacement\n"), func() error {
@@ -177,14 +177,14 @@ func TestWriteWazuhConfigRejectsChangeAfterSourceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(wazuhConfigName, []byte("source\n"), 0640); err != nil {
+	if err := root.WriteFile(wazuhConfigName, []byte("source\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := root.ReadFile(wazuhConfigName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := root.WriteFile(wazuhConfigName, []byte("operator-update\n"), 0640); err != nil {
+	if err := root.WriteFile(wazuhConfigName, []byte("operator-update\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeWazuhConfigFromSnapshot(root, []byte("replacement\n"), snapshot); err == nil || !strings.Contains(err.Error(), "changed after it was read") {

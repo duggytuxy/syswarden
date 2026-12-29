@@ -31,7 +31,7 @@ func TestMaxMindCountryLocalSourceReview(t *testing.T) {
 				dir, err := root.Open(".")
 				must(err)
 				defer func() { _ = dir.Close() }()
-				must(dir.Chmod(0700))
+				must(dir.Chmod(0700)) // #nosec G302 -- [0700] Establish the private read-write directory baseline for local database review.
 				name := edition + ".mmdb"
 				g, policy := syntheticMaxMind(t, edition)
 				review := syntheticMaxMindReview(t, g, policy)
@@ -50,8 +50,8 @@ func TestMaxMindCountryLocalSourceReview(t *testing.T) {
 				switch cause {
 				case "read only":
 					must(root.Chmod(name, 0400))
-					must(dir.Chmod(0500))
-					defer func() { must(dir.Chmod(0700)) }()
+					must(dir.Chmod(0500))                    // #nosec G302 -- [0500] Allow owner traversal but no writes for the accepted read-only directory case.
+					defer func() { must(dir.Chmod(0700)) }() // #nosec G302 -- [0700] Restore owner writes and traversal so the read-only directory can be cleaned up.
 				case "damaged":
 					must(root.WriteFile(name, []byte("synthetic country sourcE"), 0600))
 				case "empty":
@@ -64,9 +64,9 @@ func TestMaxMindCountryLocalSourceReview(t *testing.T) {
 				case "alias":
 					must(root.Link(name, "alias"))
 				case "shared":
-					must(root.Chmod(name, 0640))
+					must(root.Chmod(name, 0640)) // #nosec G302 -- [0640] Grant group read access to test rejection of a shared database file.
 				case "shared directory":
-					must(dir.Chmod(0750))
+					must(dir.Chmod(0750)) // #nosec G302 -- [0750] Grant group traversal to test rejection of a shared database directory.
 				case "bad pin":
 					limit.GenerationSHA256[0] ^= 1
 				case "wrong generation":
@@ -92,7 +92,7 @@ func TestMaxMindCountryLocalSourceReview(t *testing.T) {
 						case "late permission":
 							must(root.Chmod(name, 0400))
 						case "late directory permission":
-							must(dir.Chmod(0500))
+							must(dir.Chmod(0500)) // #nosec G302 -- [0500] Remove directory write access during review to test late permission drift.
 						case "late directory timestamp":
 							must(unix.Futimes(int(dir.Fd()), []unix.Timeval{{Sec: 1}, {Sec: 2}}))
 						case "closed directory":
@@ -112,7 +112,7 @@ func TestMaxMindCountryLocalSourceReview(t *testing.T) {
 				}
 				got, err := CheckLocalMaxMindSource(dir, review, limit, clock)
 				if cause == "late directory permission" {
-					must(dir.Chmod(0700))
+					must(dir.Chmod(0700)) // #nosec G302 -- [0700] Restore owner writes and traversal after the late permission mutation.
 				}
 				if cause == "private" || cause == "read only" {
 					want := MaxMindLocalSource{g.DatabaseSHA256, review.Preview.PolicySHA256, int64(len(data)), 8}
@@ -154,7 +154,7 @@ func TestLocalMaxMindAccessBindsProtectedScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = dir.Close() }()
-			if err := dir.Chmod(0700); err != nil {
+			if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] Provide the private local database directory required for protected scope checks.
 				t.Fatal(err)
 			}
 			name := edition + ".mmdb"
@@ -235,7 +235,7 @@ func TestLocalMaxMindSwitchRequiresSameReviewedInputs(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = dir.Close() }()
-			if err := dir.Chmod(0700); err != nil {
+			if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] Keep reviewed input files in a private traversable directory for source switching.
 				t.Fatal(err)
 			}
 			data := syntheticCountryFile(edition, 1_800_000_000)
@@ -349,7 +349,7 @@ func TestMaxMindCountryLocalRecoveryWindow(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = dir.Close() }()
-				if err := dir.Chmod(0700); err != nil {
+				if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] Set private access on the local source directory for recovery window checks.
 					t.Fatal(err)
 				}
 				name := edition + ".mmdb"
@@ -433,7 +433,7 @@ func TestMaxMindLocalRefreshKeepsBothReviewWindows(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = dir.Close() }()
-			if err := dir.Chmod(0700); err != nil {
+			if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] Set private access on the local source directory for both refresh reviews.
 				t.Fatal(err)
 			}
 			name := edition + ".mmdb"
@@ -527,7 +527,7 @@ func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = dir.Close() }()
-			if err := dir.Chmod(0700); err != nil {
+			if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] Protect the local database directory during return to the embedded source.
 				t.Fatal(err)
 			}
 			name := edition + ".mmdb"

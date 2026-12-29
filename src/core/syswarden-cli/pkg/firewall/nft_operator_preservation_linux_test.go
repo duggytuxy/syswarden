@@ -187,7 +187,7 @@ func TestNFTOperatorPreservationRefusesEveryChangedBoundary(t *testing.T) {
 			case "receiver-bytes":
 				err = inspection.host.root.WriteFile(path, append(bytes.Clone(inspection.model.source), '\n'), 0600)
 			case "receiver-mode":
-				err = inspection.host.root.Chmod(path, 0644)
+				err = inspection.host.root.Chmod(path, 0644) // #nosec G302 -- [0644] Change the receiver mode to test refusal of altered operator policy metadata.
 			case "receiver-replaced":
 				if err = inspection.host.root.Rename(path, path+".original"); err == nil {
 					err = inspection.host.root.WriteFile(path, inspection.model.source, 0600)

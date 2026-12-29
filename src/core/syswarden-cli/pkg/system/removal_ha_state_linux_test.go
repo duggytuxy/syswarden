@@ -156,9 +156,9 @@ func TestHAStateRetentionRejectsUnsafeOrChangedInventory(t *testing.T) {
 					err = root.Symlink("../../administrator-fence", "state/ha/fence")
 				}
 			case "public-key-mode":
-				err = root.Chmod("state/ha/server.key", 0644)
+				err = root.Chmod("state/ha/server.key", 0644) // #nosec G302 -- [0644] Make the test HA key public to exercise inventory privacy checks.
 			case "public-fence-mode":
-				err = root.Chmod("state/ha/fence", 0755)
+				err = root.Chmod("state/ha/fence", 0755) // #nosec G302 -- [0755] Allow public traversal of the HA fence directory to test private state requirements.
 			case "lock-content":
 				err = root.WriteFile("state/ha/fence/native-sync-fence.lock", []byte("keep"), 0600)
 			case "oversized-key":

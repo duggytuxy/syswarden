@@ -164,7 +164,7 @@ func TestAPKRemovalOriginalReleaseRefusesMismatchedInputsBeforePublication(t *te
 					t.Fatal(err)
 				}
 			case "archive-mode":
-				if err := original.file.Chmod(0644); err != nil {
+				if err := original.file.Chmod(0644); err != nil { // #nosec G302 -- [0644] Expose the original release archive to test refusal before publication.
 					t.Fatal(err)
 				}
 			case "version":

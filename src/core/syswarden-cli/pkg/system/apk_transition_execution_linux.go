@@ -431,12 +431,12 @@ func retainAPKExecutionHelper(ctx context.Context, prepared *verifiedPreparedAPK
 	if apkTransitionDigest(helper.Bytes()) != prepared.candidate.cliSHA256 {
 		return errors.New("APK retained helper differs from authenticated CLI bytes")
 	}
-	file, err := directory.root.OpenFile(apkExecutionHelper, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
+	file, err := directory.root.OpenFile(apkExecutionHelper, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
 	_, writeErr := file.Write(helper.Bytes())
-	return errors.Join(writeErr, file.Sync(), file.Close(), directory.sync())
+	return errors.Join(finishPrivateNativeExecutable(file, writeErr), directory.sync())
 }
 
 func openAPKExecutionHelper(directory *pinnedServiceDirectory, digest string) (file *os.File, returnErr error) {

@@ -21,7 +21,7 @@ func TestEnsurePrivateDirectoryRestrictsExistingDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := privateDirectory.Chmod(0755); err != nil {
+	if err := privateDirectory.Chmod(0755); err != nil { // #nosec G302 -- [0755] Start with a public WireGuard directory and verify restriction to 0700.
 		_ = privateDirectory.Close()
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestEnsurePrivateDirectoryRejectsTraversalAndSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := outsideDirectory.Chmod(0755); err != nil {
+	if err := outsideDirectory.Chmod(0755); err != nil { // #nosec G302 -- [0755] Give the symlink target a distinct 0755 mode and verify it remains unchanged.
 		_ = outsideDirectory.Close()
 		t.Fatal(err)
 	}

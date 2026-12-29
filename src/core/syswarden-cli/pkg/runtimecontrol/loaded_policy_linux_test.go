@@ -161,7 +161,7 @@ func TestLoadedPolicyRequiresCurrentContextAndPrivateEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := root.Chmod("control.sock", 0660); err != nil {
+	if err := root.Chmod("control.sock", 0660); err != nil { // #nosec G302 -- [0660] Allow group access to the control socket to exercise the nonprivate endpoint refusal.
 		t.Fatal(err)
 	}
 	if _, err := observeLoadedPolicyAt(t.Context(), path, os.Geteuid(), expected); err == nil {

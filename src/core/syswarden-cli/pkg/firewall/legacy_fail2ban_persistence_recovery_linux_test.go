@@ -14,7 +14,7 @@ func fixtureLegacyFail2banPersistence(t *testing.T) (nftPersistenceFilesystem, l
 	t.Helper()
 	host, _, _, _ := fixtureNFTPersistenceShared(t)
 	_, _, kernel := fixtureLegacyFail2banNFTJournal(t, true)
-	if err := host.root.WriteFile("etc/nftables.conf", []byte(legacyFail2banPersistenceFixture), 0640); err != nil {
+	if err := host.root.WriteFile("etc/nftables.conf", []byte(legacyFail2banPersistenceFixture), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := host.root.WriteFile("etc/administrator.nft", []byte("table inet administrator { chain input { type filter hook input priority 0; policy accept; } }\n"), 0600); err != nil {
@@ -99,10 +99,10 @@ func TestLegacyFail2banPersistenceBindsDependenciesAndOriginalAuthority(t *testi
 				}
 				err = host.root.Rename("etc/nftables.conf", "etc/operator-saved.nft")
 				if err == nil {
-					err = host.root.WriteFile("etc/nftables.conf", original, 0640)
+					err = host.root.WriteFile("etc/nftables.conf", original, 0640) // #nosec G306 -- [0640] Recreate the reviewed entry at its prior 0640 mode to isolate the inode change.
 				}
 			case "mode":
-				err = host.root.Chmod("etc/administrator.nft", 0644)
+				err = host.root.Chmod("etc/administrator.nft", 0644) // #nosec G302 -- [0644] Change the administrator include mode to test dependency metadata binding.
 			case "include":
 				err = host.root.WriteFile("etc/administrator.nft", []byte("include \"/etc/additional.nft\"\n"), 0600)
 			case "absent-entry":
@@ -152,7 +152,7 @@ func TestLegacyFail2banPersistenceReviewReusesOnlyExactOriginalIntent(t *testing
 			case "content":
 				err = host.root.WriteFile(path[1:], append(bytes.Clone(wire), '\n'), 0600)
 			case "mode":
-				err = host.root.Chmod(path[1:], 0644)
+				err = host.root.Chmod(path[1:], 0644) // #nosec G302 -- [0644] Make the saved persistence intent public so it cannot authorize reuse.
 			case "guard":
 				guard = func() error { return errors.New("independent producer changed") }
 			}

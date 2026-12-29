@@ -166,26 +166,24 @@ func prepareAPKTransitionHandoff(ctx context.Context, prepared *verifiedPrepared
 			return nil, err
 		}
 	} else {
-		active, err := prepared.parent.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
+		active, err := prepared.parent.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			return nil, err
 		}
 		_, activeWrite := active.Write(body)
-		if err := errors.Join(activeWrite, active.Sync(), active.Close(), prepared.parent.sync()); err != nil {
+		if err := errors.Join(finishPrivateNativeExecutable(active, activeWrite), prepared.parent.sync()); err != nil {
 			return nil, err
 		}
 		h.record.Active, err = readAPKNativeHookMode(prepared.parent.root, "active-hook", 0700)
 		if err != nil {
 			return nil, err
 		}
-		file, err := h.hookDirectory.root.OpenFile(apkTransitionGateName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0755)
+		file, err := h.hookDirectory.root.OpenFile(apkTransitionGateName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			return nil, err
 		}
 		_, writeErr := file.Write(body)
-		// The descriptor was created exclusively; inherited umask must not narrow
-		// the reviewed native commit-hook mode. Existing entries remain refused.
-		err = errors.Join(writeErr, file.Chmod(0755), file.Sync(), file.Close(), h.hookDirectory.sync())
+		err = errors.Join(finishAPKTransitionGate(file, writeErr), h.hookDirectory.sync())
 		if err != nil {
 			return nil, err
 		}

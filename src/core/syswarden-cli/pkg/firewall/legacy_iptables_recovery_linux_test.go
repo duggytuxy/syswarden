@@ -194,11 +194,11 @@ func TestLegacyIPTablesRecoveryRefusesDriftBeforeKernelWrite(t *testing.T) {
 			case "origin bytes":
 				checked(session.host.root.WriteFile("root/iptables-capture/configuration.txt", []byte("changed"), 0600))
 			case "origin mode":
-				checked(session.host.root.Chmod("root/iptables-capture/configuration.txt", 0644))
+				checked(session.host.root.Chmod("root/iptables-capture/configuration.txt", 0644)) // #nosec G302 -- [0644] Make the original iptables capture public to test refusal before kernel changes.
 			case "origin missing":
 				checked(session.host.root.Remove("root/iptables-capture/nft-before.txt"))
 			case "private directory":
-				checked(session.host.root.Chmod("root/iptables-capture", 0755))
+				checked(session.host.root.Chmod("root/iptables-capture", 0755)) // #nosec G302 -- [0755] Allow public traversal of the private iptables capture to test directory rejection.
 			case "boot", "namespace":
 				epoch, _ := session.epoch()
 				if kind == "boot" {

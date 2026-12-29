@@ -159,7 +159,7 @@ func TestAPKLauncherFinalizationAllowsOnlyBoundSuccessor(t *testing.T) {
 			case "invalid-successor":
 				successor = "invalid"
 			case "unsafe-mode":
-				if err := store.anchor.Chmod(filepath.Join(apkTransitionGateDirectory, apkTransitionGateName), 0777); err != nil {
+				if err := store.anchor.Chmod(filepath.Join(apkTransitionGateDirectory, apkTransitionGateName), 0777); err != nil { // #nosec G302 -- [0777] Make the successor gate world-writable for the unsafe finalization case.
 					t.Fatal(err)
 				}
 			case "own-quarantine":

@@ -96,7 +96,7 @@ func TestSecureFileValidationRejectsModeOwnerLinksAndReplacement(t *testing.T) {
 			name: "wrong mode",
 			mutate: func(t *testing.T, file *os.File, _, _ string) int {
 				t.Helper()
-				if err := file.Chmod(0644); err != nil {
+				if err := file.Chmod(0644); err != nil { // #nosec G302 -- [0644] Expose the test file to exercise the upgrade validator's wrong-mode case.
 					t.Fatalf("Chmod() error = %v", err)
 				}
 				return os.Geteuid()

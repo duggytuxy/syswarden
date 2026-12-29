@@ -114,7 +114,7 @@ func TestLegacyConfigRetentionRejectsStaleOrUnsafeSourcesBeforeMutation(t *testi
 			case "content":
 				mutationErr = root.WriteFile("product/syswarden-auto.conf.bak", []byte("NEW=keep\n"), 0600)
 			case "mode":
-				mutationErr = root.Chmod("product/syswarden-auto.conf.bak", 0640)
+				mutationErr = root.Chmod("product/syswarden-auto.conf.bak", 0640) // #nosec G302 -- [0640] Grant group read access to a legacy backup to test rejection of changed permissions.
 			case "hardlink":
 				mutationErr = root.Link("product/syswarden-auto.conf.bak", "product/duplicate")
 			case "symlink", "fifo":
@@ -221,7 +221,7 @@ func TestLegacyConfigRetentionRefusesModifiedBackupAndChangedParents(t *testing.
 			case "extra":
 				err = saved.WriteFile("extra", []byte("keep"), 0600)
 			case "exposed":
-				err = root.Chmod("backups/syswarden-retired-v1", 0750)
+				err = root.Chmod("backups/syswarden-retired-v1", 0750) // #nosec G302 -- [0750] Expose the retained backup directory to the group for the exposed storage case.
 			case "source-parent":
 				err = root.Rename("product", "original")
 				if err == nil {

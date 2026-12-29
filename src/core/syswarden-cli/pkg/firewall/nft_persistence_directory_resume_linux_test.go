@@ -84,7 +84,7 @@ func TestNFTPersistenceRecoveryStillRejectsChangedParent(t *testing.T) {
 			}
 			switch change {
 			case "mode":
-				if err := host.root.Chmod("etc/syswarden", 0750); err != nil {
+				if err := host.root.Chmod("etc/syswarden", 0750); err != nil { // #nosec G302 -- [0750] Change the parent permissions so recovery must reject the previously reviewed directory.
 					t.Fatal(err)
 				}
 			case "replacement", "symlink":

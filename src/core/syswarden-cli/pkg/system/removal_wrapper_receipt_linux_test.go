@@ -32,7 +32,7 @@ func TestEmptyWrapperReceiptRetirementPreservesUnresolvedEvidence(t *testing.T) 
 			var err error
 			switch kind {
 			case "mode":
-				err = root.Chmod(name, 0640)
+				err = root.Chmod(name, 0640) // #nosec G302 -- [0640] Make a wrapper receipt group-readable to test retention of unresolved evidence.
 			case "hardlink":
 				err = root.Link(name, outside)
 			case "symlink":

@@ -195,7 +195,7 @@ func TestThreatListRetirementBlocksHistoricalFirewallCompatibilityPublication(t 
 	root := writeHistoricalDefaultFirewallCompatibilityFixture(t)
 	path := filepath.Join(root, "modules", "10-network.toml")
 	raw := "[network.blocklists]\nlist_choice='2'\ncustom_url='https://fixture.invalid/v4'\ncustom_hash='" + strings.Repeat("a", 64) + "'\n"
-	if err := configFixtureRoot(t, root).WriteFile(filepath.Join("modules", "10-network.toml"), []byte(raw), 0640); err != nil {
+	if err := configFixtureRoot(t, root).WriteFile(filepath.Join("modules", "10-network.toml"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := InspectHistoricalDefaultFirewallCompatibility(root)

@@ -197,7 +197,7 @@ func finalizeRetiredRHELDirectory(parent *pinnedServiceDirectory, name, state st
 	if len(entries) != 0 {
 		return fmt.Errorf("RPM skeleton acquired content before permission finalization")
 	}
-	if err := file.Chmod(0750); err != nil {
+	if err := file.Chmod(0750); err != nil { // #nosec G302 -- [0750] Restore the legacy RPM directory mode with group read and traversal, owner-only writes and no other access.
 		return err
 	}
 	return file.Sync()

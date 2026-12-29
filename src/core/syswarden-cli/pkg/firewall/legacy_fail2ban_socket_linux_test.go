@@ -121,7 +121,7 @@ func TestLegacyFail2banSocketChecksPeerBeforeSending(t *testing.T) {
 			case "guard-failure":
 				client.guard = func() error { return fmt.Errorf("fixture guard failed") }
 			case "unsafe-mode":
-				if err := client.host.root.Chmod("control.sock", 0622); err != nil {
+				if err := client.host.root.Chmod("control.sock", 0622); err != nil { // #nosec G302 -- [0622] Give other users write access to the socket to exercise refusal before sending.
 					t.Fatal(err)
 				}
 			case "link":

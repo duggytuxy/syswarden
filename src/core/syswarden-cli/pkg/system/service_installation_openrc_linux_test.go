@@ -410,7 +410,7 @@ func TestNativeOpenRCObserverRealProcfs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			executable, err := fixture.OpenFile("inert-core", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+			executable, err := fixture.OpenFile("inert-core", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700) // #nosec G302 -- [0700] Enable execution of the copied test core so the OpenRC observer can inspect a live process.
 			if err != nil {
 				t.Fatal(err)
 			}

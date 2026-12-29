@@ -1335,7 +1335,7 @@ func writeRootedExecutableTestFile(t *testing.T, path string, content []byte) {
 	if _, err := file.Write(content); err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Chmod(0700); err != nil {
+	if err := file.Chmod(0500); err != nil { // #nosec G302 -- [0500] The test owner must read and run the completed firewall command.
 		t.Fatal(err)
 	}
 }
