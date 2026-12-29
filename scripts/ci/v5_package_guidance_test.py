@@ -415,6 +415,44 @@ class ExternalGuidanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare([package, discovery], True)
 
+    def test_rendered_download_constants_resolve_once_and_keep_one_immutable_package_version(self):
+        declarations = ("root='https://syswarden.io/prod/linux/releases'\n"
+                        "version=5.00.0\n"
+                        'release="$root/v$version"\n'
+                        'package="syswarden-base_${version}_amd64.deb"\n')
+        discovery = 'curl -fsS -O "$root/latest/channel.json" || exit 1\n'
+        manifest = 'curl -fsS -O "$release/syswarden-update-manifest-v1.json" || exit 1\n'
+        download = 'curl -fsS -O "${release}/$package" || exit 1\n'
+        body = declarations + discovery + manifest + download
+
+        def compare(script, flagged):
+            commands = []
+            guidance._shell_blocks(("~~~sh\n" + script + "~~~\n").encode(), "site", 2, commands)
+            self.assertEqual(commands[0]["package_urls_need_review"], flagged)
+            self.assertEqual(commands[0]["sha256"], hashlib.sha256(script.encode()).hexdigest())
+            self.assertNotIn("syswarden.io", json.dumps(commands))
+            copies = [dict(surface="site", entry=2, line=1, text=script)]
+            data = dict(schema="syswarden.guidance-copies.v1", inventory_sha256="a" * 64,
+                        dispositions_sha256="b" * 64, copies=copies)
+            records = Mock()
+            records.read.return_value = json.dumps(data).encode()
+            guidance._compare_copies(records, "c" * 64, commands, "a" * 64, "b" * 64)
+
+        compare(body, False)
+        compare(body.replace(discovery, ""), False)
+        for invalid in (
+                body + discovery, body.replace(discovery, discovery * 2),
+                body.replace("syswarden.io", "example.invalid"),
+                body.replace("$release/", "$root/v5.00.1/"),
+                body.replace("${version}", "5.00.1"), body.replace("5.00.0", "$(version)"),
+                body.replace("version=5.00.0\n", ""), body.replace("v$version", "v$versionX"),
+                body.replace(download, "version=5.00.1\n" + download),
+                body.replace("$package", "${package:-other}"), body.replace('"$root/v$version"', "'$root/v$version'"),
+                body.replace("|| exit 1", "|| true"), body.replace("-fsS", "-fsSk"),
+                body.replace("$package", "$package" * 33), "version=5.00.0\n" + body):
+            with self.subTest(script=invalid), self.assertRaises(ValueError):
+                compare(invalid, True)
+
     def test_external_inventory_refuses_partial_results_and_unsafe_inputs(self):
         wiki = ("--wiki", str(self.repo), self.wiki)
         for args in ((), (*wiki, *wiki), (*wiki, "--site", str(self.repo), "HEAD"),

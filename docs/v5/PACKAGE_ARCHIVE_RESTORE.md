@@ -388,6 +388,46 @@ the program shrank. A smaller package cannot compensate for growth
 above a program limit. A v1 plan leaves these comparisons unchecked.
 Keep earlier approvals unchanged.
 
+### Compare repeated Go benchmarks on the same source
+
+For a compiler trial, use `syswarden-archive-size-plan/v3` with the
+complete v2 limits. Keep `go_version` equal to the control compiler
+in the paired builds. Before the patch commit, also approve a `benchmark`
+object with exactly the following entries.
+
+| Field | Required contents |
+| --- | --- |
+| `trial` | Exact Go 1.27 patch version without the `go` prefix |
+| `package` | One Go package import path |
+| `name` | One top-level benchmark label as printed, including `-2` for two workers |
+| `samples` | Odd number from 3 to 99 for each compiler |
+| `max_growth_bps` | Separate integer limits from 0 to 10000 for `ns/op`, `B/op` and `allocs/op` |
+
+Use the same clean patch commit, machine, worker count, inputs and
+benchmark settings with both compilers. Independently verify the
+compiler archives and actual compiler selection. For each run retain
+the complete standard output of `git rev-parse HEAD`, `go version`
+and one successful `go test` benchmark in order, without added labels.
+Use `-benchmem`, the approved `-count` and an exact benchmark filter.
+Keep failures and diagnostics separately and stop on any failed command.
+This reader expects Linux AMD64 output with the package and CPU lines,
+one row per sample in the three units above, `PASS` and the timed `ok`
+line. Extra metrics and subbenchmarks need separate review.
+
+Add `--go-benchmarks "${BENCHMARKS:?}" "${CONTROL_SHA256:?}" "${TRIAL_SHA256:?}"`
+to the size comparison. Use independently approved digests and another
+private 0700 directory containing only `control.bench` and `trial.bench`,
+each at most 128 KiB and mode 0400 or 0600. The CPU labels must agree.
+Each trial measurement must fit its metric's growth allowance relative
+to the control median. The limit is inclusive. A zero control median
+permits only zero in that metric. Preserve every outlier for review.
+
+Require `benchmark_samples_compared` equal to twice `samples` and
+`benchmark_metrics_compared` equal to 3. The archive and executable
+budgets still apply to the existing paired builds. This comparison
+does not authenticate the collectors, change compiler pins, measure
+the full workload or establish acceptance of trial-built packages.
+
 ## Check the files captured during a patch and return
 
 Use this offline comparison after an independently authorized native
@@ -583,6 +623,22 @@ certificate verification was enabled and verify actual cache behavior
 under promotion and outage. These records alone cannot demonstrate
 transport authenticity, clock accuracy or live cache freshness.
 
+### Compare response dates across promotion
+
+For synchronized readers and servers, use `syswarden-reader-responses/v3`
+with the same private header exports. Keep every v2 check. Require
+one canonical `Date` in GMT per response. Under this narrow profile the
+discovery date must match the second of the reader's recorded resolution.
+The readers on opposite sides of the switch cannot interchange those
+dates. An immutable response must be dated no later than the reader's
+completion second. Both the reported `Age` and the elapsed whole seconds
+from the response date to completion must be below `max-age`.
+
+Require `reader_dates_compared` equal to `reader_headers_compared`.
+Investigate clock skew, long transfers and cache reuse separately on a
+difference. Keep all original attempts. This conservative comparison
+does not reconstruct network delays or verify the deployed cache.
+
 ## Compare configuration and data after returning to the baseline
 
 Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)
@@ -740,6 +796,23 @@ reused or substituted key stops review. Preserve the inputs privately
 and investigate before retrying. This check grants no update, rollback
 or publication authority. Actual compatibility and native recovery
 remain separate requirements.
+
+### Compare appointment and approval times
+
+With `--support-issuer`, add
+`--issuer-window "${APPOINTED_MS:?}" "${APPROVED_MS:?}" "${UNTIL_MS:?}"`.
+Use positive integer Unix milliseconds from the independent appointment
+record for the pinned issuer and the independent receipt for that exact
+policy. Check the authority, key digest and scope of those records
+before use. Do not copy times from the policy to satisfy this input.
+
+The appointment starts inclusively. The receipt must match the signed
+approval time and fall within the appointment. This profile requires a
+current appointment through the end of the comparison. It stops at the
+earliest of the appointment, reviewer or support deadlines. Require
+`issuer_appointment_compared` in addition to the two signature results.
+Preserve discrepancies privately for independent review. A match does
+not authenticate the external clock or the appointment record itself.
 
 ## Remaining acceptance
 

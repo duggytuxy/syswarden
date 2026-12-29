@@ -120,7 +120,7 @@ func TestRuntimeIntentSlotRefusesMissingUnsafeAndMismatchedStorageAfterReopen(t 
 			case "short":
 				must(store.intentSlot.Truncate(100))
 			case "mode":
-				must(store.intentSlot.Chmod(0644))
+				must(store.intentSlot.Chmod(0644)) // #nosec G302 -- [0644] This mode exposes the private intent slot to other readers so reloading the reopened store must fail.
 			case "hardlink":
 				must(store.root.Link(runtimeIntentSlotName, "second-slot"))
 			case "symlink":

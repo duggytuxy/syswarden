@@ -266,7 +266,8 @@ func rotatingRegistryMember(t testing.TB, kind string) NodeAdmissionMember {
 		old := &v.Transport[0]
 		next := *old
 		old.AdmitUntil = "2026-10-19T22:00:00Z"
-		next.Grant.CredentialID = "credential.next"
+		const nextLabel = "credential.next"
+		next.Grant.CredentialID = nextLabel
 		next.Grant.PublicKeySHA256 = nodeBytesSHA256([]byte("next transport"))
 		next.Grant.CertificateSHA256 = nodeBytesSHA256([]byte("next certificate"))
 		next.Grant.NotBefore = "2026-10-19T21:00:00Z"

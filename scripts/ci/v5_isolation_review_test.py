@@ -88,6 +88,204 @@ class IsolationTests(unittest.TestCase):
         return isolation.review(stream, *self.pins, pin(current), native=native,
                                 previous_sha256=approved or pin(previous))
 
+    def command(self, mode, pins, data, status=0):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(isolation.sys, "argv", ["tool", mode, *self.pins, *pins]), \
+                mock.patch.object(isolation.sys, "stdin", buffer=io.BytesIO(data)), \
+                mock.patch.object(isolation.sys, "stdout", out), mock.patch.object(isolation.sys, "stderr", err):
+            self.assertEqual(isolation.main(), status)
+        if status in (0, 3):
+            self.assertEqual(err.getvalue(), "")
+            return out.getvalue()
+        self.assertEqual(out.getvalue(), "")
+        if status == 1:
+            self.assertEqual(err.getvalue(), "Private isolation review failed.\n")
+
+    def test_extend_native_replays_mixed_receipts_and_fills_only_one_slot(self):
+        self.native_inventory()
+        empty = json.dumps(self.doc).encode()
+        passed = self.receipt(0, 6, b"private remove")
+        first = self.command("extend-native", [pin(empty), self.doc["cells"][0]["rows"][6]["record_sha256"]],
+                             self.prefix + frame(empty) + passed)
+        self.assertEqual(json.loads(first), self.doc)
+        failed = self.receipt(1, 5, b"private uninstall", "failed")
+        partial = self.receipt(15, 23, b"private purge", "timed_out")
+        previous = json.dumps(self.doc).encode()
+        # The last pair in the extension stream belongs first in the new inventory.
+        skipped = self.receipt(0, 0, b"private install\r\n", "skipped")
+        receipt_pin = self.doc["cells"][0]["rows"][0]["record_sha256"]
+        data = self.prefix + frame(previous) + passed + failed + partial + skipped
+        result = self.command("extend-native", [pin(previous), receipt_pin], data)
+        self.assertEqual(result, json.dumps(self.doc, sort_keys=True) + "\n")
+        self.assertNotIn("private", result)
+        self.assertNotIn(pin(b"private install\r\n"), result)
+        report = self.progress(previous, skipped + passed + failed + partial)
+        self.assertEqual(report["progress"]["retained"], 3)
+        self.assertEqual(report["progress"]["added_by_operation"]["install"], 1)
+        self.assertEqual(report["native"], dict(reported_pass=1, incomplete=2, failed=1, missing=380))
+        pins = [pin(previous), receipt_pin]
+        self.command("extend-native", pins[:-1], data, 2)
+        self.command("extend-native", [pin(empty), receipt_pin], data, 1)
+        self.command("extend-native", [pin(previous), pin(b"other")], data, 1)
+        for records in (passed + partial, failed + passed + partial, passed + failed + partial[:-1]):
+            self.command("extend-native", pins, self.prefix + frame(previous) + records + skipped, 1)
+        changed = json.loads(previous)
+        changed["cells"][1]["rows"][5]["checks"]["integrity"] = "passed"
+        relabeled = json.dumps(changed).encode()
+        self.command("extend-native", [pin(relabeled), receipt_pin],
+                     self.prefix + frame(relabeled) + passed + failed + partial + skipped, 1)
+        for invalid in (data[:-1], data[:-1] + b"X", data + b"x", data + skipped):
+            self.command("extend-native", pins, invalid, 1)
+        limit = len(passed + failed + partial + skipped) - 8 * 4
+        with mock.patch.object(isolation, "MAX_TOTAL", limit):
+            self.assertEqual(self.command("extend-native", pins, data), result)
+        with mock.patch.object(isolation, "MAX_TOTAL", limit - 1):
+            self.command("extend-native", pins, data, 1)
+
+    def test_extend_native_refuses_occupied_slots_and_invalid_new_receipts(self):
+        self.native_inventory()
+        old = b"".join(self.receipt(0, i, status.encode(), status)
+                       for i, status in enumerate(isolation.RESULTS))
+        previous = json.dumps(self.doc).encode()
+        data = self.prefix + frame(previous) + old
+
+        def refuse(position=7, payload=b"private replacement", **changes):
+            new = self.receipt(0, position, payload, **changes)
+            receipt_pin = self.doc["cells"][0]["rows"][position]["record_sha256"]
+            self.command("extend-native", [pin(previous), receipt_pin], data + new, 1)
+
+        for i, status in enumerate(isolation.RESULTS):
+            with self.subTest(status=status):
+                refuse(i)
+        for payload in (b"failed", self.raw, self.cross, self.exe, previous, *self.files.values()):
+            refuse(payload=payload)
+        for edits in (dict(checks=None), dict(checks={}), dict(checks=dict.fromkeys(isolation.CHECKS, "ok")),
+                      dict(extra="private path"), dict(stage="other"), dict(artifact_sha256="7" * 64),
+                      dict(source="0" * 40), dict(evidence_sha256=pin(b"other"))):
+            refuse(edits=edits)
+        refuse(rewrite=lambda raw: b'{"checks":null,' + raw[1:])
+        refuse(rewrite=lambda raw: raw.ljust(isolation.MAX_RECEIPT + 1))
+        refuse(payload=b"x" * (isolation.MAX_RECORD + 1))
+
+    def test_native_coverage_prioritizes_failed_operations_on_each_target(self):
+        self.native_inventory()
+        records = (self.receipt(0, 5, b"private pending", "timed_out")
+                   + self.receipt(0, 14, b"private failure", "failed")
+                   + self.receipt(0, 23, b"other failure", "failed")
+                   + self.receipt(1, 7, b"not observed", "skipped"))
+        coverage = isolation._coverage(self.review_native(records))
+        first, second, third = coverage["targets"][:3]
+        self.assertFalse(coverage["all_rows_reported_pass"])
+        self.assertEqual(first["next"], dict(identity="unrelated_service", stage="remove",
+                                             status="failed", checks={"integrity": "failed"}))
+        self.assertEqual(second["next"]["stage"], "purge")
+        self.assertEqual(second["next"]["status"], "incomplete")
+        self.assertEqual(third["next"]["status"], "missing")
+        self.assertEqual(sum(coverage["open_by_operation"].values()), 384)
+        self.assertEqual([item["open_rows"] for item in coverage["targets"]], [24] * 16)
+        self.assertNotIn("private", json.dumps(coverage))
+
+    def test_native_coverage_requires_every_last_removal_receipt(self):
+        self.native_inventory()
+        records = b"".join(self.receipt(cell, i, f"sample {cell} {i}".encode())
+                           for cell in range(16) for i in range(24) if (cell, i) != (15, 23))
+        for status in (None, "failed", "skipped", "timed_out", "unsupported", "passed"):
+            with self.subTest(status=status):
+                last = self.receipt(15, 23, b"final purge", status) if status else b""
+                review = self.review_native(records + last)
+                coverage = isolation._coverage(review)
+                self.assertEqual(coverage["all_rows_reported_pass"], status == "passed")
+                self.assertEqual(coverage["open_by_operation"]["purge"], int(status != "passed"))
+                self.assertIsNone(coverage["targets"][0]["next"])
+                if status != "passed":
+                    self.assertEqual(coverage["targets"][-1]["next"]["identity"], "unintended_group")
+                self.assertFalse(review["execution_verified"])
+                self.assertFalse(review["release_acceptance"])
+                self.assertEqual(review["ivv"], "not_assessed")
+
+    def test_require_coverage_dispatches_all_pins_and_signals_open_rows(self):
+        self.native_inventory()
+        report = self.review_native(b"")
+        pins = [*self.pins, *[digit * 64 for digit in "abcd"]]
+        stream = io.BytesIO()
+        out = io.StringIO()
+        # Isolate argument routing and process status from the tests of
+        # component, archive and receipt validation.
+        with mock.patch.object(isolation.sys, "argv", ["tool", "require-native-coverage", *pins]), \
+                mock.patch.object(isolation.sys, "stdin", buffer=stream), \
+                mock.patch.object(isolation.sys, "stdout", out), \
+                mock.patch.object(isolation, "review", return_value=report) as verify:
+            self.assertEqual(isolation.main(), 3)
+        verify.assert_called_once_with(stream, *pins, native=True, archives=True)
+        self.assertEqual(json.loads(out.getvalue())["coverage"]["open_by_operation"], dict.fromkeys(isolation.STAGES, 48))
+
+    def test_require_native_progress_rejects_replaced_failure_at_full_coverage(self):
+        files = [builds.elf(name, static_apk=True) for name in isolation.TOOLS]
+        tools = dict(zip(isolation.TOOLS, map(pin, files), strict=True))
+        prefix, plan, denied = self.pair_inputs(list(tools.values()))
+        self.doc = isolation.template(io.BytesIO(prefix), *self.pins, native=True)
+        first = self.receipt(0, 0, b"private install")
+        initial = json.dumps(self.doc).encode()
+        failed = self.receipt(15, 23, b"private failure", "failed")
+        prior = json.dumps(self.doc).encode()
+        others = b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
+                          for i in range(16) for j in range(24) if (i, j) not in ((0, 0), (15, 23)))
+
+        def combined(previous, records, status, *, check_inputs=False):
+            current = json.dumps(self.doc).encode()
+            build = json.dumps(dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(current),
+                                    executables=tools)).encode()
+            pair = json.dumps(plan | dict(builds_sha256=pin(build))).encode()
+            expiry, reports = self.expiry_streams(plan, pin(pair))
+            reports = self.write_reports(*reports)
+            expiry.update(schema="syswarden.expiry-files.v2", permitted_sha256=pin(reports[0]),
+                          denied_sha256=pin(reports[1]))
+            controls = json.dumps(expiry).encode()
+            pins = list(map(pin, (current, build, pair, controls, previous)))
+            guest = (frame(build) + b"".join(map(frame, files)) + frame(pair) + denied
+                     + frame(controls) + b"".join(map(frame, reports)))
+            archives = b"".join(map(frame, self.files.values()))
+            head = prefix + frame(current) + frame(previous)
+            data = head + guest + archives + records
+            mode = "require-native-progress"
+            # The fixture has synthetic ELF headers and no Go metadata.
+            with mock.patch.object(isolation.build, "_check_metadata"):
+                result = self.command(mode, pins, data, status)
+                if check_inputs:
+                    self.command(mode, pins[:-1], data, 2)
+                    for i in range(len(pins)):
+                        wrong = pins.copy()
+                        wrong[i] = pin(b"wrong pin")
+                        self.command(mode, wrong, data, 1)
+                    self.command(mode, pins, prefix + frame(current) + guest + frame(previous) + archives + records, 1)
+                    self.command(mode, pins, head + guest + records, 1)
+                    self.command(mode, pins, head + guest + archives + records[len(first):], 1)
+                    self.command(mode, pins, data + b"x", 1)
+            if result:
+                self.assertNotIn("private", result)
+                return json.loads(result)
+
+        incomplete = combined(prior, first + others + failed, 3)
+        self.assertEqual(incomplete["progress"]["retained"], 2)
+        self.assertEqual(incomplete["coverage"]["open_by_operation"]["purge"], 1)
+        self.assertEqual(incomplete["coverage"]["targets"][-1]["next"]["status"], "failed")
+        self.doc["cells"][15]["rows"][23].update(checks=None, record_sha256=None)
+        combined(prior, first + others, 1)
+        passed = self.receipt(15, 23, b"replacement")
+        complete = first + others + passed
+        combined(prior, complete, 1)
+        combined(json.dumps(self.doc).encode() + b"\n", complete, 1)
+        # The same 384 passes extend only the checkpoint before the failure.
+        result = combined(initial, complete, 0, check_inputs=True)
+        self.assertTrue(result["coverage"]["all_rows_reported_pass"])
+        self.assertEqual(result["progress"]["previous_sha256"], pin(initial))
+        self.assertEqual(sum(result["progress"]["added_by_operation"].values()), 383)
+        self.assertEqual(result["receipts_compared"], 384)
+        self.assertEqual(result["archives_compared"]["packages"], 6)
+        self.assertEqual(result["expiry_file_controls"]["denied"]["write_opens_denied"], 12)
+        self.assertFalse(result["execution_verified"] or result["release_acceptance"])
+        self.assertEqual(result["ivv"], "not_assessed")
+
     def test_native_progress_counts_new_observations_without_erasing_failures(self):
         self.native_inventory()
         remove = self.receipt(0, 6, b"remove", "failed")
@@ -537,9 +735,8 @@ class IsolationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pair(expiry={}, change_expiry=lambda a, b: (a, b + b" " * isolation._MAX_EXPIRY))
 
-    def pair(self, change=None, trusted=None, expiry=None, change_expiry=None, approval=None, **edits):
+    def pair_inputs(self, tools, change=None):
         harness = pin(b"test harness")
-        tools = [pin(name.encode()) for name in isolation.TOOLS]
         runs = {profile: pin(profile.encode()) for profile in isolation._LINKS}
 
         def captured(profile, gate):
@@ -588,13 +785,19 @@ class IsolationTests(unittest.TestCase):
         if change:
             change(reports)
         prefix = frame(self.raw) + frame(reports[0]) + frame(reports[1])
-        index = json.dumps(isolation.template(io.BytesIO(prefix), *self.pins)).encode()
-        builds_pin = pin(b"builds")
-        plan = dict(schema="syswarden.isolation-pair.v1", builds_sha256=builds_pin, harness_sha256=harness,
+        plan = dict(schema="syswarden.isolation-pair.v1", harness_sha256=harness,
                     permitted_run=runs["permitted"], denied_run=runs["denied"],
                     denied_cross_sha256=pin(reports[2]), denied_executable_sha256=pin(reports[3]))
+        return prefix, plan, frame(reports[2]) + frame(reports[3])
+
+    def pair(self, change=None, trusted=None, expiry=None, change_expiry=None, approval=None, **edits):
+        tools = [pin(name.encode()) for name in isolation.TOOLS]
+        prefix, plan, denied = self.pair_inputs(tools, change)
+        index = json.dumps(isolation.template(io.BytesIO(prefix), *self.pins)).encode()
+        builds_pin = pin(b"builds")
+        plan["builds_sha256"] = builds_pin
         raw = json.dumps(plan | edits).encode()
-        data = prefix + frame(index) + frame(raw) + frame(reports[2]) + frame(reports[3])
+        data = prefix + frame(index) + frame(raw) + denied
         if expiry is not None:
             base, reports = self.expiry_streams(plan, pin(raw))
             if change_expiry:

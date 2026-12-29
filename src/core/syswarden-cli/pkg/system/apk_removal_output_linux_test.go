@@ -126,7 +126,7 @@ func TestAPKRemovalOutputBindsActualDescriptorAndProcess(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "public-output":
-				if err := writer.Chmod(0644); err != nil {
+				if err := writer.Chmod(0644); err != nil { // #nosec G302 -- [0644] Make the bound output publicly readable to exercise the public output refusal.
 					t.Fatal(err)
 				}
 			case "linked-output":

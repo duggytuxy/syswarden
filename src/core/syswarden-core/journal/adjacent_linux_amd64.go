@@ -92,6 +92,8 @@ type retainedRead struct {
 	history []RetainedSegment
 	files   []PublicationIdentity
 	windows []PublishedWindow
+	// Optional private comparison output, never derived from supplied receipts.
+	receipts []contracts.JournalReceipt
 }
 
 // A custody backend may perform I/O on release, after both local locks
@@ -139,6 +141,9 @@ func (r *retainedRead) visit(directory *os.File, count int, recheck bool) error 
 			}
 			if err == nil {
 				r.windows[i] = out.window
+				if r.receipts != nil {
+					r.receipts[i] = out.authenticated
+				}
 			}
 		}
 		if err = errors.Join(err, s.file.Close()); err != nil {

@@ -270,7 +270,7 @@ func prepareActualAuthorityInputs(t, owner *testing.T, binary *executableImages,
 	if err := root.WriteFile("syswarden-authority", data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod("syswarden-authority", 0555); err != nil {
+	if err := root.Chmod("syswarden-authority", 0555); err != nil { // #nosec G302 -- [0555] This mode enables the authority launch input reader to accept the copied image under its exact mode check.
 		t.Fatal(err)
 	}
 	dir, err := root.Open(".")

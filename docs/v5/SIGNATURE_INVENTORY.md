@@ -148,6 +148,23 @@ GOMAXPROCS=1 go test -p=1 -count=1 -run '^TestThresholdSparseCleanup$' \
   -bench '^BenchmarkThresholdSparseCleanup$' -benchmem -benchtime=10x ./src/core/syswarden-core/engine
 ~~~
 
+## Pair notices after a burst
+
+For #242, the engine counts distinct fingerprints separately from the
+pending observations in their queues. After a peak of at least 4,096
+fingerprints, a delivery that leaves at most one eighth of that peak
+rebuilds the index around the live queues. No live observation is
+evicted for compaction. Expiry still runs on the next eligible delivery.
+The five-second pairing limit remains inclusive.
+
+The [benign notice test](../../src/core/syswarden-core/engine/notice_pairing_test.go)
+starts with 4,096 distinct IPv4 and IPv6 records and repeats 512 through
+their original collectors. It checks both pairing and expiry of the
+older records. The remaining 512 queues still pair repeated observations
+in order, and each source crosses its threshold once. This test checks
+index replacement and accounting. Measure peak memory and time spent
+under the pairing lock separately before rollout.
+
 ## Check the source before acting
 
 The [engine](../../src/core/syswarden-core/engine/ahocorasick.go) reserves

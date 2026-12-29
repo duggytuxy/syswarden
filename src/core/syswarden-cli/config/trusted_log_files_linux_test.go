@@ -93,14 +93,14 @@ func TestTrustedProducerFileAccessPinsAuthorizedParentsAndLeaf(t *testing.T) {
 		_ = unix.Close(fd)
 		t.Fatal("linked parent accepted")
 	}
-	if err := root.Chmod("logs", 0777); err != nil {
+	if err := root.Chmod("logs", 0777); err != nil { // #nosec G302 -- [0777] Make the log directory world-writable to exercise parent rejection.
 		t.Fatal(err)
 	}
 	if fd, _, err := access.OpenParent(path); err == nil {
 		_ = unix.Close(fd)
 		t.Fatal("writable producer parent accepted")
 	}
-	if err := root.Chmod("logs", 0700); err != nil {
+	if err := root.Chmod("logs", 0700); err != nil { // #nosec G302 -- [0700] Restore the trusted private directory before testing the linked log file.
 		t.Fatal(err)
 	}
 	if err := root.Remove("logs/access.log"); err != nil {

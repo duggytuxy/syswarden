@@ -84,6 +84,8 @@ not establish chronological order across sources or a durable event ID.
 | `v` | Inspect the current [firewall check](ENFORCEMENT_HEALTH.md#inspect-a-local-sample) without starting another probe. |
 | Escape | Return from a summary or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
+| Shift+N | From the paused feed or details, preview the first pending receipt matching every filter. |
+| Shift+P | While following the feed, pause once on the next match or cancel that request. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
 | `s` | Toggle the selected WAF service or kernel context. Open details to inspect the exact filter key. |
@@ -92,6 +94,50 @@ not establish chronological order across sources or a durable event ID.
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Pause on the next match
+
+From an unfiltered feed, press `b` to show WAF ban reports, then Shift+P.
+**PAUSE NEXT** waits for the next new receipt matching every active
+filter, including an exact address or service. Existing rows cannot
+trigger the pause. A simulation, shadow alert or ambiguous ban report
+cannot trigger it under this ban filter.
+
+At **PAUSED**, press Enter to inspect the receipt. The source lines
+and [firewall checks](ENFORCEMENT_HEALTH.md) keep updating. Press `v`
+to check the latest observation. A report supplies no proof of current
+blocking or expiry. Later receipts from both sources enter the pending
+window. Check `g` for losses, then press `p` to resume. Resuming leaves
+automatic pause off.
+
+Press Shift+P again while waiting to cancel. A filter change or manual
+pause also cancels the request. Canceling the kind picker with Esc
+preserves it. Shift+P leaves a paused selection in place. The
+[synthetic feed checks](../../src/core/syswarden-cli/cmd/alerts_pause_linux_amd64_test.go)
+cover pending overflow and a firewall observation that expires during
+review. This session provides no durable replay.
+
+## Advance one pending match
+
+Press Shift+N from the paused feed or details in either local viewer.
+The preview shows matching and total rows in both windows. It identifies
+the first pending match by session number and shows how many retained
+rows would leave the window. Esc returns without advancing.
+
+For example, after a pause on a WAF ban report, two unrelated arrivals
+precede another ban report. Enter moves all three arrivals into the
+retained window and opens the new match. Clear the filters on the feed
+to see the intervening rows. Later arrivals stay pending. The display
+stays paused. Press Shift+N again to review the next match or return
+to the feed and press `p` to resume.
+
+An empty preview cannot select a later arrival automatically. If a
+new match appears in that case, or pending rows are lost to overflow,
+press Shift+N to review again before pressing Enter. Check `g` after
+leaving the preview for losses across both sources. A step cannot
+restore lost events or verify enforcement. The
+[synthetic tests](../../src/core/syswarden-cli/cmd/alerts_step_linux_amd64_test.go)
+cover cancellation, exact filters and overflow across both windows.
 
 ## Choose a kind before a receipt
 
@@ -136,7 +182,7 @@ exercise the shared viewer with unavailable sources and pending overflow.
 
 Press `x` in interactive alerts. Both columns use the current filters.
 **Retained** counts receipts you can open. **Pending** counts arrivals
-waiting for resume. Press `]` for the next kind with retained rows or
+waiting for a step or resume. Press `]` for the next kind with retained rows or
 `[` for the previous one. Each new kind starts on its latest retained
 match in local receipt order. Left and Right step within that kind.
 Home and End jump to its first and last receipts. The cursor stops at
@@ -267,9 +313,9 @@ selects the newest matching row.
 - **Pending** counts arrivals still waiting in the buffer.
 - **Missed** counts pending rows displaced before they could enter the table.
   This total remains visible after resuming.
-- **Evicted** counts rows that have aged out of the table, including on resume.
+- **Evicted** counts rows displaced during live updates, a step or resume.
 
-Rows counts matching rows over retained rows. Pending, missed and evicted
+**Rows** shows matching rows over retained rows. Pending, missed and evicted
 counts cover **both** sources even when filtering. A hidden arrival can
 evict the oldest visible entry. Narrow displays can shorten these counts
 to P, M and E respectively. A filtered empty table proves only that no
@@ -381,7 +427,8 @@ matching session row in the selected band. Movement skips empty bands and
 stops at either end. Clock conflicts have a separate row. Press Esc to
 cancel without moving the feed selection.
 
-Pending arrivals are counted separately and cannot be opened until follow
-resumes. If the selected target changes as the clock advances, the next
+Pending arrivals are counted separately. Return to the paused feed and
+[advance one match](#advance-one-pending-match) or resume to inspect them.
+If the selected target changes as the clock advances, the next
 draw clears the marker. Pick again before opening a row. Local ages follow
 the last draw. [Fleet ages](FLEET_ALERT_SUMMARY.md) use the fixed snapshot.

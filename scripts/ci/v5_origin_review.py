@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+from email.utils import format_datetime, parsedate_to_datetime
+from fractions import Fraction
 from functools import partial
 import hashlib
 import json
@@ -548,7 +550,7 @@ def _observe_interruption(stack, selection, state, state_pin, current, now_ms, s
     return plan["observations"]
 
 
-def _patch_support(stack, selection, state, state_pin, observations, seen, now_ms):
+def _patch_support(stack, selection, state, state_pin, observations, seen, now_ms, issuer_window):
     """Check declared eligibility for this recovery pair only. Never authorize a downgrade."""
     _, plan = _private_plan(stack, selection, "support.json", set(), seen)
     start = plan.pop("starts_unix_ms", None)
@@ -560,6 +562,16 @@ def _patch_support(stack, selection, state, state_pin, observations, seen, now_m
             or not 0 < approved < observations[0]["observed_unix_ms"]
             or not 0 < start <= observations[0]["observed_unix_ms"] <= now_ms < end <= 253402300799999):
         raise ValueError("unsupported patch pair, recovery mode or support period")
+    if issuer_window is not None:
+        # The independent appointment must cover both the external approval
+        # receipt and this comparison. Carry its deadline into the final check.
+        if (type(issuer_window) not in (tuple, list) or len(issuer_window) != 3
+                or any(type(value) is not int for value in issuer_window)):
+            raise ValueError("invalid issuer appointment")
+        appointed, receipt, until = issuer_window
+        if not (0 < appointed <= receipt == approved <= now_ms < until <= 253402300799999):
+            raise ValueError("support approval outside the issuer appointment")
+        end = min(end, until)
     return end
 
 
@@ -625,8 +637,72 @@ def _check_size(bounds, previous, current, maximum):
     return current - previous
 
 
-def _archive_sizes(plan, baseline, patch):
-    """Compare all archives and, with a v2 plan, each paired build output."""
+def _read_benchmarks(stack, selection, seen):
+    """Keep both independently pinned transcripts under observation until the final review."""
+    if (type(selection) not in (tuple, list) or len(selection) != 3 or type(selection[0]) is not str
+            or not Path(selection[0]).is_absolute() or selection[1] == selection[2]):
+        raise ValueError("invalid benchmark selection")
+    root, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
+    records = private.Records(root)
+    raw = tuple(records.read(role + ".bench", 128 << 10, delivery._require_pin(pin))
+                for role, pin in zip(("control", "trial"), selection[1:], strict=True))
+    records.claim_files(seen)
+    stack.callback(records.recheck)
+    return raw
+
+
+def _go_samples(raw, commit, version, package, name, count):
+    """Read one complete Linux AMD64 go test -benchmem run with a commit and compiler prefix."""
+    if not raw.endswith(b"\n") or raw.count(b"\n") != count + 8:
+        raise ValueError("incomplete benchmark transcript")
+    lines = raw[:-1].decode("ascii").split("\n")
+    if (lines[:5] != [commit, "go version go" + version + " linux/amd64",
+                      "goos: linux", "goarch: amd64", "pkg: " + package]
+            or not re.fullmatch(r"cpu: [!-~][ -~]{0,255}", lines[5])
+            or lines[-2] != "PASS"
+            or not re.fullmatch(r"ok[ \t]+" + re.escape(package) + r"[ \t]+[0-9]{1,8}\.[0-9]{3}s", lines[-1])):
+        raise ValueError("unexpected benchmark scope or outcome")
+    samples = []
+    for line in lines[6:-2]:
+        fields = re.split(r"[ \t]+", line)
+        if (len(fields) != 8 or fields[0] != name or fields[3::2] != ["ns/op", "B/op", "allocs/op"]
+                or not re.fullmatch(r"[1-9][0-9]{0,17}", fields[1])
+                or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,9})?", fields[2])
+                or any(not re.fullmatch(r"[0-9]{1,18}", value) for value in fields[4::2])):
+            raise ValueError("unexpected benchmark sample")
+        elapsed = Fraction(fields[2])
+        if elapsed <= 0:
+            raise ValueError("invalid benchmark duration")
+        samples.append((elapsed, int(fields[4]), int(fields[6])))
+    return lines[5], samples
+
+
+def _compare_benchmarks(plan, raw, commit, control):
+    """Apply the prior growth limit for each metric to every trial against the control median."""
+    delivery.gate.exact_keys(plan, {"trial", "package", "name", "samples", "max_growth_bps"}, "benchmark")
+    trial, package, name, count = (plan[key] for key in ("trial", "package", "name", "samples"))
+    metrics = ("ns/op", "B/op", "allocs/op")
+    limits = delivery.gate.exact_keys(plan["max_growth_bps"], set(metrics), "benchmark limits")
+    if (any(type(field) is not str for field in (trial, package, name))
+            or not re.fullmatch(r"1\.27\.(?:0|[1-9][0-9]{0,3})", trial) or trial == control
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,255}", package)
+            or not re.fullmatch(r"Benchmark[a-zA-Z0-9_]{1,128}(?:-2)?", name)
+            or type(count) is not int or not 3 <= count <= 99 or count % 2 == 0
+            or any(type(limit) is not int or not 0 <= limit <= 10000 for limit in limits.values())):
+        raise ValueError("invalid Go trial plan")
+    control_cpu, before = _go_samples(raw[0], commit, control, package, name, count)
+    trial_cpu, after = _go_samples(raw[1], commit, trial, package, name, count)
+    if control_cpu != trial_cpu:
+        raise ValueError("different benchmark CPUs")
+    for index, metric in enumerate(metrics):
+        baseline = sorted(row[index] for row in before)[count // 2]
+        if any(row[index] * 10000 > baseline * (10000 + limits[metric]) for row in after):
+            raise ValueError("Go trial exceeded the declared growth limit")
+    return dict(benchmark_samples_compared=count * 2, benchmark_metrics_compared=len(metrics))
+
+
+def _archive_sizes(plan, baseline, patch, benchmarks=None):
+    """Compare every archive and the paired builds and benchmarks selected by the approved plan."""
     if type(plan) is not dict:
         raise ValueError("invalid size plan")
     plan = plan.copy()
@@ -634,7 +710,11 @@ def _archive_sizes(plan, baseline, patch):
     approved = plan.pop("approved_unix_ms", None)
     schema = plan.pop("schema", None)
     binaries = None
-    if schema == "syswarden-archive-size-plan/v2":
+    if (schema == "syswarden-archive-size-plan/v3") != (benchmarks is not None):
+        raise ValueError("benchmark transcripts require the matching prior plan")
+    if benchmarks is not None:
+        benchmark_plan = plan.pop("benchmark", None)
+    if schema in ("syswarden-archive-size-plan/v2", "syswarden-archive-size-plan/v3"):
         binaries = delivery.gate.exact_keys(plan.pop("binary_limits", None), {"pie", "static-apk"}, "build profiles")
     elif schema != "syswarden-archive-size-plan/v1":
         raise ValueError("unsupported size plan")
@@ -667,11 +747,13 @@ def _archive_sizes(plan, baseline, patch):
                 for name, item in current.items()
             }
         counts["binary_growth_bytes"] = changes
+    if benchmarks is not None:
+        counts.update(_compare_benchmarks(benchmark_plan, benchmarks, patch["commit"], plan["go_version"]))
     return counts
 
 
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
-                   recovery=None, captures=None, size_plan=None):
+                   recovery=None, captures=None, size_plan=None, benchmarks=None):
     """Rebuild each checkpoint inventory from a separate approved archive review."""
     if len(retained) != len(releases) - 1:
         raise ValueError("one review per earlier release required")
@@ -749,7 +831,7 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
     if recovery is not None:
         report.update(_check_recovery(recovery, baseline, report, source["filename"], options))
         if size_plan is not None:
-            report.update(_archive_sizes(size_plan, baseline, report))
+            report.update(_archive_sizes(size_plan, baseline, report, benchmarks))
         if captures is not None:
             report.update(_check_captures(captures, baseline, report, catalogs, options["family"]))
     for recheck in rechecks:
@@ -794,7 +876,8 @@ def _reader_responses(stack, selection, readers_pin, seen):
     records = private.Records(root)
     plan = ivv.strict_json(records.read("responses.json", 1024, delivery._require_pin(selection[1])))
     delivery.gate.exact_keys(plan, {"schema", "readers_sha256", "before", "after"}, "response pins")
-    headers = plan["schema"] == "syswarden-reader-responses/v2"
+    dates = plan["schema"] == "syswarden-reader-responses/v3"
+    headers = dates or plan["schema"] == "syswarden-reader-responses/v2"
     if (not headers and plan["schema"] != "syswarden-reader-responses/v1") or plan["readers_sha256"] != readers_pin:
         raise ValueError("wrong response scope")
     limit = 128 << 10 if headers else 4096
@@ -802,10 +885,10 @@ def _reader_responses(stack, selection, readers_pin, seen):
                  for role in ("before", "after")}
     records.claim_files(seen)
     stack.callback(records.recheck)
-    return summaries, headers
+    return summaries, headers, dates
 
 
-def _cache_headers(fields, size, discovery):
+def _cache_headers(fields, size, discovery, observed_ms=None):
     """Check a narrow cache profile using curl's lowercase header arrays."""
     if (type(fields) is not dict or len(fields) > 128
             or any(not re.fullmatch(r"[a-z0-9-]+", key) or type(values) is not list or not values
@@ -819,19 +902,31 @@ def _cache_headers(fields, size, discovery):
     age, = fields.get("age", ["0"])
     if not re.fullmatch(r"0|[1-9][0-9]{0,9}", age):
         raise ValueError("invalid response age")
+    apparent_age = 0
+    if observed_ms is not None:
+        value, = fields.get("date", [])
+        if not re.fullmatch(r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", value):
+            raise ValueError("expected an HTTP date in GMT")
+        instant = parsedate_to_datetime(value)
+        if format_datetime(instant, usegmt=True) != value:
+            raise ValueError("noncanonical response date")
+        apparent_age = observed_ms // 1000 - int(instant.timestamp())
+        if apparent_age < 0:
+            raise ValueError("response dated after observation")
     if discovery:
-        if policy.lower() != "no-store" or age != "0":
+        if policy.lower() != "no-store" or age != "0" or apparent_age != 0:
             raise ValueError("discovery cannot be served from storage")
         return
     directives = [token.strip().lower() for token in policy.split(",")]
     if len(directives) != 3 or not {"public", "immutable"}.issubset(directives):
         raise ValueError("unexpected immutable cache policy")
     lifetime, = set(directives) - {"public", "immutable"}
-    if not re.fullmatch(r"max-age=[1-9][0-9]{0,9}", lifetime) or int(age) >= int(lifetime[8:]):
+    if (not re.fullmatch(r"max-age=[1-9][0-9]{0,9}", lifetime)
+            or max(int(age), apparent_age) >= int(lifetime[8:])):
         raise ValueError("invalid or stale response")
 
 
-def _compare_responses(raw, urls, captured, *, headers=False):
+def _compare_responses(raw, urls, captured, *, headers=False, interval=None):
     """Require one direct HTTP 200 response per captured file, beginning with discovery."""
     discovery = BASE + "latest/channel.json"
     pending = {discovery: "channel.json", **{url: name for name, url in urls.items()}}
@@ -847,7 +942,10 @@ def _compare_responses(raw, urls, captured, *, headers=False):
             if not body.startswith("\n", end):
                 raise ValueError("incomplete response headers")
             data = body[end + 1:]
-            _cache_headers(fields, size, index == 0)
+            # For this profile discovery must be current at resolution, and
+            # every immutable object must remain fresh through completion.
+            observed = None if interval is None else interval[0 if index == 0 else 1]
+            _cache_headers(fields, size, index == 0, observed)
         else:
             line, separator, data = data.partition("\n")
             if not separator:
@@ -869,7 +967,7 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
     if plan["schema"] != "syswarden-promotion-readers/v1":
         raise ValueError("wrong reader profile")
     if responses is not None:
-        summaries, headers = _reader_responses(stack, responses, selection[1], seen)
+        summaries, headers, dates = _reader_responses(stack, responses, selection[1], seen)
     compared = 0
     family = options["family"]
     package = "syswarden-base" if options["installation"] == "fresh" else options["installation"]
@@ -899,12 +997,15 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         if captured != expected:
             raise ValueError("reader received a mixed or incomplete release")
         if responses is not None:
-            compared += _compare_responses(summaries[role], row["urls"], captured, headers=headers)
+            compared += _compare_responses(summaries[role], row["urls"], captured, headers=headers,
+                                           interval=(start, end) if dates else None)
     if responses is None:
         return {}
     result = dict(reader_responses_compared=compared, live_routing_verified=False)
     if headers:
         result["reader_headers_compared"] = compared
+    if dates:
+        result["reader_dates_compared"] = compared
     return result
 
 
@@ -913,7 +1014,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
              patch_captures=None, patch_state=None, patch_interruption=None, cache_copy=None,
              before_promotion=None, promotion_readers=None, reader_responses=None, patch_support=None,
              support_review=None, revoked_reviewer=(), support_issuer=None, revoked_issuer=(),
-             archive_size_plan=None, **options):
+             issuer_window=None, archive_size_plan=None, go_benchmarks=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -925,6 +1026,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("recovery requires the complete patch build history")
     if archive_size_plan is not None and recovery_copy is None:
         raise ValueError("archive size limits require the complete recovery pair")
+    if go_benchmarks is not None and archive_size_plan is None:
+        raise ValueError("benchmark comparison requires a prior package size plan")
     if patch_captures is not None and recovery_copy is None:
         raise ValueError("patch captures require a reviewed recovery copy")
     if patch_state is not None and patch_captures is None:
@@ -937,7 +1040,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             or (revoked_reviewer and support_review is None)):
         raise ValueError("incomplete patch reviewer selection")
     if ((support_issuer is not None and support_review is None)
-            or (revoked_issuer and support_issuer is None)):
+            or ((revoked_issuer or issuer_window is not None) and support_issuer is None)):
         raise ValueError("incomplete policy issuer selection")
     if promotion_readers is not None and before_promotion is None:
         raise ValueError("reader comparison requires both promotion snapshots")
@@ -972,6 +1075,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         size_plan = None
         if archive_size_plan is not None:
             _, size_plan = _private_plan(stack, archive_size_plan, "sizes.json", set(), seen)
+        benchmarks = None if go_benchmarks is None else _read_benchmarks(stack, go_benchmarks, seen)
         captures = None if patch_captures is None else _observe_captures(stack, patch_captures, seen)
         if patch_state is not None:
             state = _observe_patch_state(stack, patch_state, recovery_copy[1], seen)
@@ -980,7 +1084,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                                                      current, start // 1_000_000, seen)
                 if patch_support is not None:
                     support_end = _patch_support(stack, patch_support, state, patch_state[1], observations,
-                                                 seen, start // 1_000_000)
+                                                 seen, start // 1_000_000, issuer_window)
                     if support_review is not None:
                         expires = _support_review(
                             stack, support_review, revoked_reviewer, patch_support[1], patch_interruption[1],
@@ -1015,7 +1119,7 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         else:
             report = _audit_history(stack, seen, releases, retained, installed_sha256, options,
                                     build_reviews=build_reviews, recovery=recovery, captures=captures,
-                                    size_plan=size_plan)
+                                    size_plan=size_plan, benchmarks=benchmarks)
         if staged is not None:
             selected = {report["selected_url"], *report["verification_urls"]}
             expected = {item["filename"]: (item["size"], item["sha256"])
@@ -1034,6 +1138,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                           interrupted_recovery_verified=False)
         if patch_support is not None:
             report.update(patch_support_compared=True, support_policy_authenticated=support_issuer is not None)
+            if issuer_window is not None:
+                report.update(issuer_appointment_compared=True)
             if support_review is not None:
                 report.update(support_review_signature_verified=True)
         if promotion_readers is not None:
@@ -1154,10 +1260,14 @@ def main() -> int:
                               help="exclude this reviewer key from a signed support comparison")
             add("--support-issuer", nargs=2, metavar=("DIRECTORY", "ISSUER_SHA256"),
                 help="also authenticate this channel's support policy with an independent issuer key")
+            add("--issuer-window", nargs=3, type=int, metavar=("FROM_MS", "APPROVAL_MS", "UNTIL_MS"),
+                help="compare independent appointment dates and approval time for the selected issuer")
             mode.add_argument("--revoked-issuer", action="append", default=[], metavar="SHA256",
                               help="exclude this policy issuer key from a signed support comparison")
             add("--archive-size-plan", nargs=2, metavar=("DIRECTORY", "SIZES_SHA256"),
                 help="compare measured package sizes with limits set before the patch commit")
+            add("--go-benchmarks", nargs=3, metavar=("DIRECTORY", "CONTROL_SHA256", "TRIAL_SHA256"),
+                help="compare repeated Go benchmark results on the patch source against prior limits")
             add_build_options(mode, _Once)
             mode.add_argument("--retained", action="append", nargs=3,
                               metavar=("DIRECTORY", "SUPPORT", "BINDING_SHA256"), default=[])

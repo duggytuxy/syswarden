@@ -96,7 +96,7 @@ func testAuthorityLaunchBundle(t *testing.T, launchBytes []byte) {
 			if err := root.WriteFile("inputs/syswarden-authority", data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := root.Chmod("inputs/syswarden-authority", 0555); err != nil {
+			if err := root.Chmod("inputs/syswarden-authority", 0555); err != nil { // #nosec G302 -- [0555] This mode establishes a valid authority image mode for launch bundle acquisition, including the invalid image content case.
 				t.Fatal(err)
 			}
 			var parents [3]*os.File
@@ -264,7 +264,7 @@ func prepareActualAuthorityBundle(t, owner *testing.T, binary *executableImages,
 	if err := root.WriteFile("syswarden-authority", data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod("syswarden-authority", 0555); err != nil {
+	if err := root.Chmod("syswarden-authority", 0555); err != nil { // #nosec G302 -- [0555] This mode sets the required executable mode on the copied authority binary for actual launch bundle preparation.
 		t.Fatal(err)
 	}
 	inputs, err := root.Open(".")

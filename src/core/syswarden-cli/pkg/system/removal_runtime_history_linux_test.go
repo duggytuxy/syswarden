@@ -227,7 +227,7 @@ func TestRuntimeHistoryRetirementPreservesUnprovenHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "mode":
-				if err := root.Chmod("state/runtime-lifecycle/anchor.json", 0644); err != nil {
+				if err := root.Chmod("state/runtime-lifecycle/anchor.json", 0644); err != nil { // #nosec G302 -- [0644] Make the lifecycle anchor public to test preservation of unproven history.
 					t.Fatal(err)
 				}
 			case "lease":

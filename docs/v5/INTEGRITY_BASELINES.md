@@ -101,6 +101,30 @@ obtain a fresh proposal and approval before retrying. The
 [review input tests](../../src/core/syswarden-core/integrity/review_inputs_linux_amd64_test.go)
 exercise both decision points.
 
+### Keep directory pins through the first scan
+
+When a single protected operation covers approval and monitoring in one
+active journal segment, use [BoundSession.StartMonitor](../../src/core/syswarden-core/integrity/bound_session_linux_amd64.go)
+before closing the session. Keep the original directory policy under
+exclusive custody. Independently confirm the accepted head, signed record,
+operator authority and exact approval cursor. Supply that record and cursor
+to the transfer. Preserve the protected commit and checkpoint requirements.
+If the commit requires freezing or rotating this writer first, use the
+separate [restart procedure](#restart-monitoring-after-an-approved-replacement).
+
+On success the monitor owns the original descriptors, including each
+enrolled ancestor and any attribute pins. Every session copy loses access
+to the writer. Closing a session copy leaves the monitor running. Poll
+immediately with a fresh head and close the monitor on every exit. The
+first scan still reports a startup gap. Its clock cannot precede the
+actual approval decision, even within the signed review interval.
+
+An intervening decision, frozen writer or lost directory blocks transfer.
+Preserve the accepted record and reconcile the interruption independently.
+Restoring a changed directory cannot revive a stopped session. The
+[transfer test](../../src/core/syswarden-core/integrity/approval_transfer_linux_amd64_test.go)
+also checks drift before the first poll and an attribute change afterward.
+
 ### When journal custody changes
 
 Session creation, `Propose`, `Approve` and `Current` verify the

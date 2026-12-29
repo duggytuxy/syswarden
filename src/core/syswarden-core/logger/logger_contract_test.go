@@ -103,7 +103,7 @@ func TestPersistentBlocklistWriterIsAtomicCanonicalAndFailClosed_SW_HA_003(t *te
 		_ = insecureFile.Close()
 		t.Fatal(err)
 	}
-	if err := insecureFile.Chmod(0644); err != nil {
+	if err := insecureFile.Chmod(0644); err != nil { // #nosec G302 -- [0644] This mode makes the existing blocklist publicly readable so the writer must refuse the update and preserve its contents.
 		_ = insecureFile.Close()
 		t.Fatal(err)
 	}

@@ -209,7 +209,7 @@ func (s *apkLauncherLifecycleStore) prepareManagedHookParent(intent apkFreshLaun
 			return nil, empty, "", err
 		}
 		defer stage.close()
-		if err := stage.file.Chmod(0755); err != nil {
+		if err := stage.file.Chmod(0755); err != nil { // #nosec G302 -- [0755] Give the new shared APK hook directory read and search access for all, with owner-only writes.
 			return nil, empty, "", err
 		}
 		if err := errors.Join(stage.sync(), s.journal.sync()); err != nil {

@@ -148,7 +148,7 @@ func newAPKRecoveryTransportFixture(t *testing.T, wrongSource bool) apkRecoveryT
 		t.Fatal(err)
 	}
 	_, copyErr := io.Copy(sourceOutput, sourceInput)
-	if err := errors.Join(copyErr, sourceInput.Close(), sourceOutput.Chmod(0750), sourceOutput.Sync(), sourceOutput.Close()); err != nil {
+	if err := errors.Join(copyErr, sourceInput.Close(), sourceOutput.Chmod(0750), sourceOutput.Sync(), sourceOutput.Close()); err != nil { // #nosec G302 -- [0750] Establish the exact 0750 CLI identity required by precommit recovery.
 		t.Fatal(err)
 	}
 	sourceInfo, err := os.Lstat(sourcePath)

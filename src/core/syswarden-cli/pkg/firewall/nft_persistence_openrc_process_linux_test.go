@@ -108,7 +108,7 @@ func TestNFTOpenRCProcessesRejectAmbiguousEvidence(t *testing.T) {
 			writeNFTOpenRCFixture(t, h, "/proc/42/stat", "42 (invalid) S\n")
 		},
 		"untrusted PID 1": func(t *testing.T, h nftPersistenceFilesystem) {
-			if err := h.root.Chmod("proc/1/comm", 0666); err != nil {
+			if err := h.root.Chmod("proc/1/comm", 0666); err != nil { // #nosec G302 -- [0666] Make the simulated PID 1 command metadata writable by others to test refusal.
 				t.Fatal(err)
 			}
 		},

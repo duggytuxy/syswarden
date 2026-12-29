@@ -105,7 +105,7 @@ func TestNFTRemovalProgressRejectsChangedAuthorityAndMissingReference(t *testing
 					t.Fatal(err)
 				}
 			case "public-progress":
-				if err := session.host.root.Chmod(nftRemovalProgressPath[1:], 0644); err != nil {
+				if err := session.host.root.Chmod(nftRemovalProgressPath[1:], 0644); err != nil { // #nosec G302 -- [0644] Make the progress record public to test refusal of changed removal authority.
 					t.Fatal(err)
 				}
 			case "modified-receipt":

@@ -103,7 +103,7 @@ func testAuthorityRuntimeInputs(t *testing.T, launchBytes []byte) {
 				case "group":
 					err = root.Chown(item.name, -1, 1)
 				case "mode":
-					err = root.Chmod(item.name, 0777)
+					err = root.Chmod(item.name, 0777) // #nosec G302 -- [0777] This mode adds write access for others across the four runtime directory cases, including the normally public 0755 parent.
 				case "acl":
 					authorityTestACL(t, path, "system.posix_acl_access")
 					err = root.Chmod(item.name, item.mode)

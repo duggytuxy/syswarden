@@ -74,7 +74,7 @@ func TestSystemdPolicyCompletionRequiresLiveGuardAndUnchangedLineage(t *testing.
 			case "lost-guard":
 				guard = func() error { return errors.New("native lease lost") }
 			case "changed-lineage":
-				if err := files.Chmod("etc/systemd/system/.syswarden-wg-policy-fence-v1.retained", 0644); err != nil {
+				if err := files.Chmod("etc/systemd/system/.syswarden-wg-policy-fence-v1.retained", 0644); err != nil { // #nosec G302 -- [0644] Expose retained systemd fence evidence to test refusal of changed policy lineage.
 					t.Fatal(err)
 				}
 			}

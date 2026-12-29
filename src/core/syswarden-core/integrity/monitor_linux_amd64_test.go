@@ -130,7 +130,7 @@ func TestMonitorLiveChanges(t *testing.T) {
 		t.Fatal("notification queue unavailable")
 	}
 	f.now = f.now.Add(time.Second)
-	if err := f.files.Chmod(path, 0640); err != nil {
+	if err := f.files.Chmod(path, 0400); err != nil {
 		t.Fatal(err)
 	}
 	meta := f.scan(t, nil)

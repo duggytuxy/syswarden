@@ -380,7 +380,8 @@ respective orders. The reader aligns them by exact identity and epoch.
 | Recorded source | What to check |
 | --- | --- |
 | Supplied | Inspect the independently pinned layer results and their deadline. |
-| No receipt | The slot has no selected firewall sample. Check acquisition and field access. |
+| No receipt | The selected collector report is current. Check acquisition and access to the missing firewall sample. |
+| Unverified report | Check the selected collector document and its observation clock before requesting a firewall sample. |
 | No report | Check the collector and its last successful contact. |
 | Cached only | Request a fresh report. A previous report supplies no current finding. |
 | Stale report | Check the acquisition window and the source clock. |
@@ -390,6 +391,39 @@ These labels describe the recorded refresh. They cannot determine the
 cause of an outage or whether the node blocked traffic. Verify the same
 batch and disclosure again before delivery. On a replacement or custody
 failure, discard every position and restart with a new selection.
+
+### Distinguish the two gaps
+
+When a firewall sample is absent, a current collector report must still
+match the selected inventory entry. Its synchronized observation must
+fall inside the collector challenge and reach the collector by the
+assessment. The **No receipt** label expires with that report, even
+when the selection has no firewall samples at all. An unverified report
+supplies no private timing details. Counts alone reveal neither the
+report origin nor its individual deadline.
+
+The [synthetic checks](../../src/core/syswarden-core/peerread/structure_gap_linux_amd64_test.go)
+cover a mismatched selection, clock skew, a stalled clock and changed
+inputs during authorization. They exercise an offline reader. Enrollment,
+transport and live revocation still require deployed verification.
+
+### Identify the next collector check
+
+Use `Reader.StructureFollowUps` only with separate permission for
+collector checks across the recorded selection. A mismatch between
+the selected inventory entry and the collector report calls for checking
+the selection first. A selection that changed during refresh also calls
+for rechecking the inventory and the report together. A missing report
+without a selection change calls for checking availability and last contact.
+For the same entry, check reachability, then clock
+synchronization and the observation window. A current report with no
+firewall receipt calls for checking access and collection of that sample.
+
+These checks suggest what to verify. They cannot establish the cause
+of a gap. The read expires at the earliest applicable deadline, including
+the limit of a present report used for advice. Timing details still
+require independent permission. The [synthetic regression](../../src/core/syswarden-core/peerread/structure_followup_linux_amd64_test.go)
+covers skew, changed selections, expired observations and loss of replay custody.
 
 ## Check the age of an affected peer's evidence
 

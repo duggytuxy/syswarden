@@ -255,7 +255,7 @@ func TestEndpointRecoveryRefusesMalformedAndUnboundReceipts(t *testing.T) {
 			case "socket-mode":
 				err = os.Chmod(socket, 0600)
 			case "directory-mode":
-				err = c.Directory.Chmod(0770)
+				err = c.Directory.Chmod(0770) // #nosec G302 -- [0770] This mode makes the endpoint directory group writable so recovery planning must refuse it and preserve existing entries.
 			case "record-acl":
 				authorityTestACL(t, name, "system.posix_acl_access")
 			case "directory-acl":
@@ -419,7 +419,7 @@ func TestEndpointRecoveryUncertainRemoval(t *testing.T) {
 						clock = clock.Add(time.Minute)
 					}
 					if phase == "changed-during-sync" {
-						if err := dir.Chmod(0770); err != nil {
+						if err := dir.Chmod(0770); err != nil { // #nosec G302 -- [0770] This mode changes the endpoint directory during sync so removal must report an uncertain commit.
 							return err
 						}
 					}

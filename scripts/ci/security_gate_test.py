@@ -23,7 +23,7 @@ class GosecGateTests(unittest.TestCase):
         self.report = self.root / "report.json"
         self.baseline = self.root / "baseline.json"
         self.scan_name = "linux-example"
-        self.tool_version = "v2.30.0"
+        self.tool_version = "v2.31.0"
         self.tool_binary = self.root / "gosec"
         self.base_ref = ""
         self.log = self.root / "gosec.log"
@@ -403,20 +403,27 @@ class GosecGateTests(unittest.TestCase):
             security_gate.validate_gosec_evolution(current, previous)
 
     def test_scanner_upgrade_preserves_the_entire_empty_baseline(self) -> None:
+        for old, new in (("v2.28.0", "v2.30.0"), ("v2.30.0", "v2.31.0")):
+            with self.subTest(old=old, new=new):
+                self.check_scanner_upgrade(old, new)
+
+    def check_scanner_upgrade(self, source: str, target: str) -> None:
         self.write_baseline([])
         current = json.loads(self.baseline.read_text(encoding="utf-8"))
-        previous = {**current, "gosec_version": "v2.28.0"}
+        current["gosec_version"] = target
+        previous = {**current, "gosec_version": source}
         security_gate.validate_gosec_evolution(current, previous)
         security_gate.validate_gosec_evolution(current, current)
 
         self.write_baseline([self.issue()])
         with_findings = json.loads(self.baseline.read_text(encoding="utf-8"))
-        previous_with_findings = {**with_findings, "gosec_version": "v2.28.0"}
+        with_findings["gosec_version"] = target
+        previous_with_findings = {**with_findings, "gosec_version": source}
         changed_scan = {**current["scans"][self.scan_name], "goarch": "386"}
         mutations = (
             ("downgrade", current, previous),
             ("unreviewed source", {**previous, "gosec_version": "v2.29.0"}, current),
-            ("unreviewed target", previous, {**current, "gosec_version": "v2.31.0"}),
+            ("unreviewed target", previous, {**current, "gosec_version": "v2.32.0"}),
             ("changed anchor", previous, {**current, "baseline_commit": "f" * 40}),
             ("changed policy", previous, {**current, "policy": "changed"}),
             ("removed scan", previous, {**current, "scans": {}}),
@@ -428,6 +435,13 @@ class GosecGateTests(unittest.TestCase):
         for name, old, candidate in mutations:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 security_gate.validate_gosec_evolution(candidate, old)
+
+    def test_scanner_upgrade_cannot_skip_a_reviewed_transition(self) -> None:
+        self.write_baseline([])
+        current = json.loads(self.baseline.read_text(encoding="utf-8"))
+        previous = {**current, "gosec_version": "v2.28.0"}
+        with self.assertRaisesRegex(ValueError, "unreviewed gosec version transition"):
+            security_gate.validate_gosec_evolution(current, previous)
 
     def retirement_baselines(self) -> tuple[dict[str, object], dict[str, object]]:
         retained_issue = security_gate.issue_record(self.issue(), self.root)
@@ -511,6 +525,55 @@ class NosecGateTests(unittest.TestCase):
         return security_gate.nosec_inventory(
             [("src/core/example/example.go", content)]
         )
+
+    def test_permission_review_matches_call_and_special_bits(self) -> None:
+        for code, rule, mode in (
+            ('r.Mkdir("fixture", 0755)', "G301", "0755"),
+            ('r.OpenFile("file", flags, 0700)', "G302", "0700"),
+            ('r.WriteFile("editor", data, 0700)', "G306", "0700"),
+            ('r.Chmod("fixture", os.ModePerm)', "G302", "0777"),
+            ('f.Chmod(0750 | os.ModeSetgid)', "G302", "0750|os.ModeSetgid"),
+        ):
+            with self.subTest(code=code):
+                line = f"{code} // #nosec {rule} -- [{mode}] Expected fixture mode."
+                self.assertEqual(self.inventory(line)[1:], (1, 1))
+
+    def test_permission_review_rejects_drift(self) -> None:
+        for line in (
+            "f.Chmod(0777) // #nosec G302 -- [0700] Owner only.",
+            "f.Chmod(0700 | os.ModeSetuid) // #nosec G302 -- [0700] Owner only.",
+            "f.Chmod(path(n, 0700), mode) // #nosec G302 -- [0700] Owner only.",
+            "f.Chmod(mode) // #nosec G302 -- [0700] Owner only.",
+            "f.Chmod(0700) // #nosec G301 -- [0700] Owner only.",
+            "f.Chmod(0700) // #nosec G302 -- [0700]",
+            "// #nosec G302 -- [0700] Owner only.",
+            "f.Chmod(0777); g.Chmod(0700) // #nosec G302 -- [0700] Owner only.",
+        ):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "permission review"):
+                self.inventory(line)
+
+    def test_reviewed_permission_sites(self) -> None:
+        # Keep duplicate calls. Line numbers and indentation may change, but a
+        # different path, statement, rule or reason requires another review.
+        repository = Path(__file__).resolve().parents[2]
+        reviewed = {"production": [], "tests": []}
+        for path, content in security_gate.current_go_files(repository):
+            if " -- [0" not in content:
+                continue
+            for comment, source, kind in security_gate.go_comments(content):
+                if kind != "line" or not security_gate.MODE_REVIEW.fullmatch(comment.strip()):
+                    continue
+                security_gate.validate_mode_review(path, source, comment)
+                group = "tests" if path.endswith("_test.go") else "production"
+                reviewed[group].append((path, source.strip()))
+        expected = {
+            "production": (15, "873227340273a42069e8c8a5f43eff0e229712f3ddac5911e3f76aa53118dce4"),
+            "tests": (218, "f9cee1e4b51b5a91b684911cd9996ff54e80e0b399c1cbf6c753a92aaa50e88a"),
+        }
+        for group, records in reviewed.items():
+            with self.subTest(group=group):
+                data = json.dumps(sorted(records), separators=(",", ":")).encode()
+                self.assertEqual((len(records), hashlib.sha256(data).hexdigest()), expected[group])
 
     def test_repository_policy_count_matches_legacy_inventory(self) -> None:
         baseline_path = (

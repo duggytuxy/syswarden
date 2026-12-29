@@ -248,7 +248,7 @@ func TestLegacyFail2banUnusedRetirementRejectsLostBanAcrossInvocations(t *testin
 			case "changed-evidence":
 				err = fixture.host.root.WriteFile(path, []byte("{}"), 0600)
 			case "readable-evidence":
-				err = fixture.host.root.Chmod(path, 0644)
+				err = fixture.host.root.Chmod(path, 0644) // #nosec G302 -- [0644] Make retirement evidence publicly readable to test rejection on a later invocation.
 			case "symlink-evidence":
 				if err = fixture.host.root.Remove(path); err == nil {
 					err = fixture.host.root.Symlink("plan.json", path)

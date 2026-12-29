@@ -46,6 +46,10 @@ func healthTime(at, now time.Time) string {
 // neither starts another probe nor infers a heartbeat from a quiet stream.
 func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	page, _ := v.pages.GetFrontPage()
+	if page == "step" {
+		v.renderStep()
+		return
+	}
 	if page == "kinds" {
 		v.renderKindChoices()
 		return
@@ -142,7 +146,7 @@ func (v *alertReview) renderGaps() {
 		"IPs in both sources %d/%d (retained/pending)\n"+
 		"Session losses across all filters\n"+
 		"%-10s %20s %20s\n%-10s %20d %20d\n%-10s %20d %20d\n"+
-		"Missed rows left the pending buffer before resume.\n"+
+		"Missed rows overflowed the pending buffer.\n"+
 		"Evicted rows aged out of the retained window.\n"+
 		"Counts include JSON errors. Upstream loss is unknown.",
 		"", "KERNEL", "WAF",

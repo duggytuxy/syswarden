@@ -91,7 +91,7 @@ func TestLegacyUnusedResumeRejectsChangedReviewAndMissingOriginal(t *testing.T) 
 			case "missing-original":
 				err = fixture.host.root.Remove(original)
 			case "public-original":
-				err = fixture.host.root.Chmod(original, 0644)
+				err = fixture.host.root.Chmod(original, 0644) // #nosec G302 -- [0644] Expose the saved original to exercise refusal of a public recovery copy.
 			case "modified-original":
 				wire, readErr := fixture.host.root.ReadFile(original)
 				if readErr != nil {
@@ -174,7 +174,7 @@ func TestLegacyUnusedResumeRejectsTamperedPublishedAuthority(t *testing.T) {
 			case "modified-intent":
 				err = fixture.host.root.WriteFile(path, []byte("{}"), 0600)
 			case "public-intent":
-				err = fixture.host.root.Chmod(path, 0644)
+				err = fixture.host.root.Chmod(path, 0644) // #nosec G302 -- [0644] Expose the published intent to test rejection of public authority during resume.
 			case "symlink-intent":
 				if err = fixture.host.root.Remove(path); err == nil {
 					err = fixture.host.root.Symlink("unused-runtime.json", path)

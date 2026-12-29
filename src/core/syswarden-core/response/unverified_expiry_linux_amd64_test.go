@@ -47,6 +47,23 @@ func unverifiedExpiryFixture(t *testing.T, kind string, applied, original bool) 
 
 func signedInspectionAppend(t *testing.T, c *outcomeCase, o Observation, data []byte) *unverifiedAppendCase {
 	t.Helper()
+	prepared := signedInspectionProposal(t, c, o, data)
+	if got, err := Record(c.view.Directory, prepared.prior, o); err != nil || got != prepared.signed.next {
+		t.Fatal("wrong inspection append", err)
+	}
+	prepared.reopenAfterAppend(t)
+	return prepared
+}
+
+func (c *unverifiedAppendCase) reopenAfterAppend(t *testing.T) {
+	t.Helper()
+	c.view.Directory = privateDir(t, c.view.Directory.Name())
+	c.view.Selection, c.view.Reader = Selection{}, nil
+}
+
+// Keep both signed expectations independent of the actual write result.
+func signedInspectionProposal(t *testing.T, c *outcomeCase, o Observation, data []byte) *unverifiedAppendCase {
+	t.Helper()
 	r := c.view.Selection.History
 	next, _, err := advance(r, o)
 	if err != nil {
@@ -69,11 +86,6 @@ func signedInspectionAppend(t *testing.T, c *outcomeCase, o Observation, data []
 	c.verifier.HeadSHA256, c.verifier.CapsuleSHA256 = next.head, fingerprint(after)
 	c.pins.HeadSHA256, c.pins.CapsuleSHA256 = next.head, fingerprint(after)
 	c.capsule = receivedFixture(t, after)
-	if got, err := Record(c.view.Directory, r, o); err != nil || got != next {
-		t.Fatal("wrong inspection append", err)
-	}
-	c.view.Directory = privateDir(t, c.view.Directory.Name())
-	c.view.Selection, c.view.Reader = Selection{}, nil
 	return &unverifiedAppendCase{senderFixture(t, c), r, receivedFixture(t, before), v, signed}
 }
 
@@ -346,7 +358,7 @@ func TestUnverifiedExpiryRechecksPrivateFilesAtCustodyClosure(t *testing.T) {
 						if err := os.Link(f.Name(), alias); err != nil {
 							t.Fatal(err)
 						}
-					} else if err := f.Chmod(0640); err != nil {
+					} else if err := f.Chmod(0640); err != nil { // #nosec G302 -- [0640] This mode adds group read during the final custody check so the expiry comparison must withhold its report.
 						t.Fatal(err)
 					}
 				}}

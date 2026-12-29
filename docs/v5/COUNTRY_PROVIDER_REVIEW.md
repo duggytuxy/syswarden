@@ -103,10 +103,20 @@ determines the allow or block decision.
 The supported test format uses direct maps up to 128 bytes containing
 only `country`, `registered_country` or `represented_country`, each with
 one `iso_code`. Fields may be absent. Multiple prefixes can point to
-one record. Unreachable nodes, cycles, shared subtrees, invalid offsets
-and data outside referenced records stop review. Internal aliases,
-compressed pointers and additional vendor fields remain unsupported.
+one record. Unreachable nodes, cycles, invalid offsets and data outside
+referenced records stop review. Compressed pointers and additional
+vendor fields remain unsupported.
 Do not convert or trim a vendor file to bypass these restrictions.
+
+The only supported shared subtree is the exact IPv4 root reached after
+96 zero bits. A reference to that same node at `::ffff:0:0/96`,
+`2001::/32` or `2002::/16` contributes no extra prefixes. These
+special-use ranges stay outside both policy directions. A reference
+at a different depth or to another internal node stops review. The
+file digest still covers every reference. Verify each file against
+its own independently approved generation.
+`TestMaxMindCountryTreeChecksIPv4Aliases` uses synthetic files for
+both editions and all three supported record widths.
 
 `TestMaxMindCountryChecksPinnedFileMetadata` exercises the three record
 widths. `TestMaxMindCountryTreeBindsEveryRecord` compares synthetic

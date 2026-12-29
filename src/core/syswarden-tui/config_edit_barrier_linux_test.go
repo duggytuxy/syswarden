@@ -108,7 +108,7 @@ func TestTUIHARefusesIntentOrRootChangeAfterReading(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					err = directory.Chmod(0777)
+					err = directory.Chmod(0777) // #nosec G302 -- [0777] This mode makes the configuration root writable by others after the read so the TUI must withhold HA settings.
 					_ = directory.Close()
 					_ = handle.Close()
 					if err != nil {

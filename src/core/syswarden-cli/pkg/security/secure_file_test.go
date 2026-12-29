@@ -51,7 +51,7 @@ func TestRewriteSecurityFileRejectsSymlinkAndPreservesOwner(t *testing.T) {
 	if err := root.Remove("config"); err != nil {
 		t.Fatal(err)
 	}
-	file, err := root.OpenFile("config", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
+	file, err := root.OpenFile("config", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640) // #nosec G302 -- [0640] Give the original security file group read access to exercise rewriting it as 0600.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,10 +98,10 @@ func TestRewriteSecurityFileFailurePreservesOldContentAndRemovesStagingFile(t *t
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile("config", []byte("old-content\n"), 0640); err != nil {
+	if err := root.WriteFile("config", []byte("old-content\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod("config", 0640); err != nil {
+	if err := root.Chmod("config", 0640); err != nil { // #nosec G302 -- [0640] Force 0640 despite umask to check the original security file mode after failure.
 		t.Fatal(err)
 	}
 	target := securityFileTarget{directory: directory, name: "config"}

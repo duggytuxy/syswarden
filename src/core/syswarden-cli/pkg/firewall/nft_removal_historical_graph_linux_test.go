@@ -122,7 +122,7 @@ func TestNFTHistoricalGraphRefusesLostOrChangedAuthority(t *testing.T) {
 			case "changed-binding":
 				write(journal, "{}")
 			case "public-binding":
-				if err := host.root.Chmod(journal[1:], 0640); err != nil {
+				if err := host.root.Chmod(journal[1:], 0640); err != nil { // #nosec G302 -- [0640] Make the historical graph binding group-readable to test the private journal requirement.
 					t.Fatal(err)
 				}
 			case "modified-backup":

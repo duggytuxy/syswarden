@@ -81,7 +81,7 @@ func TestNFTPersistenceRemovalRejectsAmbiguousEntryMetadataAndRaces(t *testing.T
 					t.Fatal(err)
 				}
 			case "writable file":
-				if err := host.root.Chmod("etc/nftables.conf", 0660); err != nil {
+				if err := host.root.Chmod("etc/nftables.conf", 0660); err != nil { // #nosec G302 -- [0660] Grant group write access to the nftables entry to test rejection of writable files.
 					t.Fatal(err)
 				}
 			default:

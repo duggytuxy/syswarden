@@ -169,7 +169,7 @@ func TestNativeRepairResourceRetirementRequiresExactOwnedObject(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "changed-mode":
-				if err := directory.root.Chmod(name, 0755); err != nil {
+				if err := directory.root.Chmod(name, 0755); err != nil { // #nosec G302 -- [0755] Change the repair resource mode to test refusal of an altered owned object.
 					t.Fatal(err)
 				}
 			}

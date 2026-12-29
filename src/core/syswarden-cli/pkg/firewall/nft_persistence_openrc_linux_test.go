@@ -30,7 +30,7 @@ func fixtureNFTOpenRCLoader(t *testing.T) (nftPersistenceFilesystem, []map[strin
 		writeNFTOpenRCFixture(t, host, path, content)
 	}
 	for _, path := range []string{"/sbin/openrc-run", "/etc/init.d/nftables", "/usr/sbin/nft"} {
-		if err := host.root.Chmod(strings.TrimPrefix(path, "/"), 0700); err != nil {
+		if err := host.root.Chmod(strings.TrimPrefix(path, "/"), 0700); err != nil { // #nosec G302 -- [0700] Provide executable OpenRC and nftables fixtures with owner-only access.
 			t.Fatal(err)
 		}
 	}
@@ -147,7 +147,7 @@ func TestNFTOpenRCRejectsUnsafeDefinitionsAndState(t *testing.T) {
 			}
 		},
 		"unsafe runtime": func(t *testing.T, h nftPersistenceFilesystem) {
-			if err := h.root.Chmod("run/openrc", os.ModePerm); err != nil {
+			if err := h.root.Chmod("run/openrc", os.ModePerm); err != nil { // #nosec G302 -- [0777] Use os.ModePerm on the OpenRC runtime directory for the unsafe runtime case.
 				t.Fatal(err)
 			}
 		},

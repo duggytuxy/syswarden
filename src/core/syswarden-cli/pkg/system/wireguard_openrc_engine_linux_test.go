@@ -48,7 +48,7 @@ func TestOpenRCPolicyEngineRefusesChangedNativeInputs(t *testing.T) {
 			case "library":
 				nativeOpenRCWrite(t, host, "usr/lib/librc.so.1", "replacement library\n", 0755)
 			case "mode":
-				if err := files.Chmod("sbin/openrc-run", 0644); err != nil {
+				if err := files.Chmod("sbin/openrc-run", 0644); err != nil { // #nosec G302 -- [0644] Remove execution from the OpenRC engine to test changed native metadata.
 					t.Fatal(err)
 				}
 			case "missing":
@@ -72,7 +72,7 @@ func TestOpenRCPolicyEngineRefusesChangedNativeInputs(t *testing.T) {
 				default:
 					raw = []byte(strings.Replace(string(raw), "Z:Q1", "Z:Q2", 1))
 				}
-				if err := files.WriteFile("lib/apk/db/installed", raw, 0644); err != nil {
+				if err := files.WriteFile("lib/apk/db/installed", raw, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}

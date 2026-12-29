@@ -143,7 +143,7 @@ func dashboardSelection(read *os.File) (string, error) {
 	if err := read.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		return "", err
 	}
-	// The longest choice is 41 bytes. Read beyond it to reject extra
+	// The longest choice with NEXT+ is 46 bytes. Read beyond it to reject extra
 	// bytes even when another choice or a long suffix follows.
 	body, err := io.ReadAll(io.LimitReader(read, 48))
 	if err == nil {

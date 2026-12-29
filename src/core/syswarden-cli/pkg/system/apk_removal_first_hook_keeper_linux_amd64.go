@@ -254,7 +254,7 @@ func (f *apkRemovalFirstHookKeeper) publish(ctx context.Context) (result error) 
 	if _, err := file.Write(f.intent.GateContent); err != nil {
 		return err
 	}
-	if err := errors.Join(file.Chmod(0755), file.Sync(), f.gateDirectory.file.Sync()); err != nil {
+	if err := errors.Join(file.Chmod(0755), file.Sync(), f.gateDirectory.file.Sync()); err != nil { // #nosec G302 -- [0755] Finalize the APK removal hook as a readable, executable script with owner-only writes.
 		return err
 	}
 	if err := file.Close(); err != nil {

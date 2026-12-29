@@ -24,10 +24,10 @@ func executableFixture(t *testing.T) (string, string) {
 			t.Error(err)
 		}
 	}()
-	if err := root.MkdirAll("opt/syswarden/bin", 0755); err != nil {
+	if err := root.MkdirAll("opt/syswarden/bin", 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.WriteFile("opt/syswarden/bin/core", []byte("inert executable bytes\n"), 0750); err != nil {
+	if err := root.WriteFile("opt/syswarden/bin/core", []byte("inert executable bytes\n"), 0700); err != nil { // #nosec G306 -- [0700] The executable identity check needs owner execution on the original image.
 		t.Fatal(err)
 	}
 	return base, "opt/syswarden/bin/core"
@@ -61,18 +61,18 @@ func TestExecutableReviewPinsImageAndAncestorsUntilClosed(t *testing.T) {
 			ctx := t.Context()
 			switch change {
 			case "bytes":
-				err = root.WriteFile(relative, []byte("different inert image\n"), 0750)
+				err = root.WriteFile(relative, []byte("different inert image\n"), 0600)
 			case "inode":
 				err = root.Rename(relative, relative+".retained")
 				if err == nil {
-					err = root.WriteFile(relative, []byte("inert executable bytes\n"), 0750)
+					err = root.WriteFile(relative, []byte("inert executable bytes\n"), 0700) // #nosec G306 -- [0700] Match the original owner-executable mode when substituting a new inode.
 				}
 			case "permissions":
-				err = root.Chmod(relative, 0770)
+				err = root.Chmod(relative, 0770) // #nosec G302 -- [0770] Grant group write access to the pinned image to test permission drift.
 			case "parent":
 				err = root.Rename("opt/syswarden/bin", "opt/syswarden/retained-bin")
 				if err == nil {
-					err = root.Mkdir("opt/syswarden/bin", 0755)
+					err = root.Mkdir("opt/syswarden/bin", 0700)
 				}
 			case "symlink":
 				err = root.Rename(relative, relative+".retained")
@@ -111,9 +111,9 @@ func TestExecutableCaptureRefusesUnsafeInputBeforeFollowingIt(t *testing.T) {
 			}()
 			switch change {
 			case "parent-write":
-				err = root.Chmod("opt/syswarden", 0777)
+				err = root.Chmod("opt/syswarden", 0777) // #nosec G302 -- [0777] Make an ancestor world-writable to test refusal before executable capture.
 			case "file-write":
-				err = root.Chmod(relative, 0777)
+				err = root.Chmod(relative, 0777) // #nosec G302 -- [0777] Make the executable world-writable to test refusal before capture.
 			case "hardlink":
 				err = root.Link(relative, relative+".alias")
 			case "symlink":

@@ -71,7 +71,7 @@ func TestCleanCIDRListAtRoutesFamiliesAtomicallyWithOwnerOnlyModes(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.Chmod(0644); err != nil {
+	if err := fixture.Chmod(0644); err != nil { // #nosec G302 -- [0644] Expose the existing IPv4 feed so cleaning must restore owner-only permissions.
 		_ = fixture.Close()
 		t.Fatal(err)
 	}
@@ -268,10 +268,10 @@ func TestFeedFileAtomicRewriteFailurePreservesOldContentAndRemovesStagingFile(t 
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(target.name, []byte("old-content\n"), 0640); err != nil {
+	if err := root.WriteFile(target.name, []byte("old-content\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := root.Chmod(target.name, 0640); err != nil {
+	if err := root.Chmod(target.name, 0640); err != nil { // #nosec G302 -- [0640] Set 0640 despite umask to check the original feed mode survives a failed rewrite.
 		t.Fatal(err)
 	}
 	before, err := root.Lstat(target.name)
@@ -488,7 +488,7 @@ func TestFeedFileAtomicRewritePreservesOwnerAndHardensMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(target.name, []byte("old\n"), 0640); err != nil {
+	if err := root.WriteFile(target.name, []byte("old\n"), 0640); err != nil { // #nosec G306 -- [0640] Start with group access to exercise hardening the rewritten feed to 0600.
 		t.Fatal(err)
 	}
 	before, err := os.Lstat(path)

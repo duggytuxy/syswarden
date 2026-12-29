@@ -111,13 +111,13 @@ func TestHistoricalHostRemovalMetadataInspectionPreservesFilesAndRefusesUnsafePa
 	if found, err := inspect(); err != nil || !found {
 		t.Fatal("dangling final symlink lost", found, err)
 	}
-	if err := root.Chmod("etc/aide", 0777); err != nil {
+	if err := root.Chmod("etc/aide", 0777); err != nil { // #nosec G302 -- [0777] Make the AIDE parent world-writable to test refusal during metadata inspection.
 		t.Fatal(err)
 	}
 	if _, err := inspect(); err == nil {
 		t.Fatal("writable ancestry accepted")
 	}
-	if err := root.Chmod("etc/aide", 0700); err != nil {
+	if err := root.Chmod("etc/aide", 0700); err != nil { // #nosec G302 -- [0700] Restore private traversal before testing a symlinked AIDE parent.
 		t.Fatal(err)
 	}
 	if err := root.Rename("etc/aide", "etc/moved"); err != nil {
@@ -162,7 +162,7 @@ func TestHistoricalHostRemovalAbsenceCannotComeFromDetachedAncestry(t *testing.T
 						t.Fatal(err)
 					}
 				case "change mode":
-					if err := root.Chmod("etc", 0777); err != nil {
+					if err := root.Chmod("etc", 0777); err != nil { // #nosec G302 -- [0777] Make an ancestor world-writable during inspection to invalidate an absence result.
 						t.Fatal(err)
 					}
 				}

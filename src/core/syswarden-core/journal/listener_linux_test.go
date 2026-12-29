@@ -15,7 +15,7 @@ import (
 func endpointFixture(t *testing.T) (*os.File, string, uint32) {
 	t.Helper()
 	dir, path := testDirectory(t)
-	if err := dir.Chmod(0750); err != nil {
+	if err := dir.Chmod(0750); err != nil { // #nosec G302 -- [0750] This mode is the exact endpoint directory mode needed for successful socket and client setup.
 		t.Fatal(err)
 	}
 	var st unix.Stat_t
@@ -109,19 +109,19 @@ func TestAuthorityEndpointStartupRefusals(t *testing.T) {
 				defer func() { _ = file.Close() }()
 				dir = file
 			case "private":
-				if err := dir.Chmod(0700); err != nil {
+				if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] This mode removes endpoint group access to exercise the listener's private directory refusal.
 					t.Fatal(err)
 				}
 			case "writable":
-				if err := dir.Chmod(0770); err != nil {
+				if err := dir.Chmod(0770); err != nil { // #nosec G302 -- [0770] This mode adds group write to the valid 0750 endpoint to exercise the writable directory refusal.
 					t.Fatal(err)
 				}
 			case "others":
-				if err := dir.Chmod(0755); err != nil {
+				if err := dir.Chmod(0755); err != nil { // #nosec G302 -- [0755] This mode gives other users read and traversal on the endpoint to exercise the listener's other access refusal.
 					t.Fatal(err)
 				}
 			case "setgid":
-				if err := dir.Chmod(0750 | os.ModeSetgid); err != nil {
+				if err := dir.Chmod(0750 | os.ModeSetgid); err != nil { // #nosec G302 -- [0750|os.ModeSetgid] Adding setgid to 0750 isolates the special bit check on an otherwise valid listener directory.
 					t.Fatal(err)
 				}
 			case "group":
@@ -196,7 +196,7 @@ func TestAuthorityEndpointRetainsChangedArtifacts(t *testing.T) {
 			case "mode":
 				err = chmodFixture(name, 0600)
 			case "directory-mode":
-				err = dir.Chmod(0770)
+				err = dir.Chmod(0770) // #nosec G302 -- [0770] This mode adds group write after socket creation so attestation and close must report the change and preserve the entry.
 			case "replacement", "symlink":
 				err = os.Rename(name, name+".saved")
 				if err == nil {

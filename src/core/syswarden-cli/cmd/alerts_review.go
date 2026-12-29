@@ -186,7 +186,7 @@ h            Times and firewall changes  ( ) Same service in ban review
 u/U Allowed  d/D Detected   Same service in ban review. Shift for previous.
 g Gaps by source   o Source totals and field coverage
 m Ages  x Reports  [ ] Pick  Enter Inspect  Left/Right Receipt  v Firewall
-p            Pause or follow the newest matching row
+p Pause/resume   P Pause once on next match/cancel   N Preview pending step
 f            Filter feed by source: ALL / KERNEL / WAF
 s            Toggle exact service or kernel context (+CTX)
 i            Toggle selected IP (+IP)      c Clear filters
@@ -214,6 +214,9 @@ type alertReview struct {
 	statusWidth                   int
 	pages                         *tview.Pages
 	beforeHelp                    string
+	step                          *tview.TextView
+	beforeStep                    string
+	stepTarget, stepMissed        uint64
 	beforeHealth                  string
 	showGaps, showStats, showAges bool
 	showReports, showChecks       bool
@@ -229,7 +232,7 @@ type alertReview struct {
 	contextKey                    string
 	history                       [alertReviewLimit]terminalAlert
 	oldest, retained              int
-	paused                        bool
+	paused, pauseNext             bool
 	pending                       [alertReviewLimit]terminalAlert
 	first, count                  int
 	seen, evicted, missed         uint64
@@ -256,6 +259,7 @@ func newAlertReview() *alertReview {
 		detail:  tview.NewTextView(),
 		health:  tview.NewTextView().SetWrap(false),
 		choices: tview.NewTextView().SetWrap(false),
+		step:    tview.NewTextView().SetWrap(false),
 	}
 	// Keep a text marker for monochrome terminals. A common focus style
 	// avoids inverting each observation color into a different background.
@@ -298,6 +302,7 @@ func newAlertReview() *alertReview {
 	v.pages = tview.NewPages().
 		AddPage("feed", v.table, true, true).
 		AddPage("kinds", v.choices, true, false).
+		AddPage("step", v.step, true, false).
 		AddPage("detail", v.detail, true, false).
 		AddPage("health", v.health, true, false).
 		AddPage("help", tview.NewTextView().SetText(alertReviewHelp), true, false)
@@ -339,6 +344,8 @@ func (v *alertReview) setFilterKind(source, address, contextKey string, kind int
 		return
 	}
 	v.clearPicks()
+	// The one-shot pause belongs to this exact set of filters.
+	v.pauseNext = false
 	v.filter, v.address, v.contextKey, v.kind = source, address, contextKey, kind
 	// Keep one session number while a filter hides a paused receipt.
 	// An explicit move, inspection or resume replaces that preference.
@@ -368,6 +375,8 @@ func (v *alertReview) updateStatus() {
 	state := "FOLLOWING"
 	if v.paused {
 		state = "PAUSED"
+	} else if v.pauseNext {
+		state = "PAUSE NEXT"
 	}
 	source := v.filter
 	if source == "" {
@@ -418,9 +427,13 @@ func (v *alertReview) selectRow(row, _ int) {
 	}
 	v.selected = item.number
 	if row != v.table.GetRowCount()-1 && !v.paused {
-		v.paused = true
+		v.pause()
 		v.updateStatus()
 	}
+}
+
+func (v *alertReview) pause() {
+	v.paused, v.pauseNext = true, false
 }
 
 func (v *alertReview) receive(item terminalAlert) {
@@ -448,6 +461,13 @@ func (v *alertReview) receive(item terminalAlert) {
 		return
 	}
 	v.appendRow(item)
+	// Stop on the first new match in delivery order. Later items in
+	// this same draw batch must already enter the pending ring.
+	if v.pauseNext && v.matches(item) {
+		v.pause()
+		v.focusRow(0)
+		return
+	}
 	v.follow()
 }
 
@@ -482,7 +502,12 @@ func (v *alertReview) follow() {
 	v.hiddenSelection = 0
 	v.paused = false
 	v.showAddress, v.showAddressTimes, v.showBanReview = false, false, false
-	for v.count > 0 {
+	v.advancePending(v.count)
+}
+
+func (v *alertReview) advancePending(n int) {
+	v.clearPicks()
+	for range n {
 		v.appendRow(v.pending[v.first])
 		v.pending[v.first] = terminalAlert{}
 		v.first = (v.first + 1) % alertReviewLimit
@@ -507,7 +532,7 @@ func (v *alertReview) focusRow(selected int) {
 }
 
 // Only navigate the frozen, filtered table. Pending arrivals stay separate
-// until the operator explicitly resumes following the stream.
+// until the operator advances the window or resumes following.
 func (v *alertReview) showDetail(step int, address bool) {
 	if v.marker == nil {
 		return
@@ -522,7 +547,7 @@ func (v *alertReview) showDetail(step int, address bool) {
 	if !ok || !v.matches(item) {
 		return
 	}
-	v.paused = true
+	v.pause()
 	v.hiddenSelection = 0
 	v.table.Select(target, 0)
 	v.updateStatus()
@@ -553,6 +578,18 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
+	if page == "step" {
+		v.stepKey(event)
+		return nil
+	}
+	if (page == "feed" || page == "detail") && event.Key() == tcell.KeyRune && event.Rune() == 'N' {
+		if v.paused {
+			v.beforeStep = page
+			v.previewStep()
+			v.pages.SwitchToPage("step")
+		}
+		return nil
+	}
 	if page == "kinds" {
 		v.chooseKind(event)
 		return nil
@@ -578,7 +615,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			v.showReports == reports && v.showChecks == checks {
 			v.pages.SwitchToPage(v.beforeHealth)
 		} else {
-			v.paused = true
+			v.pause()
 			if page != "health" {
 				v.beforeHealth = page
 			}
@@ -625,7 +662,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			v.pages.SwitchToPage("feed")
 			v.follow()
 		} else {
-			v.paused = true
+			v.pause()
 			v.updateStatus()
 		}
 		return nil
@@ -667,6 +704,12 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	if page == "feed" {
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
+			case 'P':
+				if !v.paused {
+					v.pauseNext = !v.pauseNext
+					v.updateStatus()
+				}
+				return nil
 			case '/':
 				v.kindChoice = v.kind
 				if !v.offersKind(v.kindChoice) {

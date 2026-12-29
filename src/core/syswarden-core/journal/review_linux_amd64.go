@@ -173,6 +173,7 @@ func reviewHistorical(directory, grant, output, candidate *os.File, now func() t
 			return false
 		}
 	}
+	finish := time.Now()
 	end := now().UTC()
 	if end.Before(start) || end.Unix() >= g.Until {
 		return false
@@ -189,7 +190,8 @@ func reviewHistorical(directory, grant, output, candidate *os.File, now func() t
 	// Finish both closes before releasing any bytes. An output stall must
 	// never hold the cooperating writer lock.
 	if !identity.Matches(directory, g.Segment) || reader.Close() != nil ||
-		time.Since(sample) >= time.Unix(g.Until, 0).Sub(start) {
+		time.Since(sample) >= time.Unix(g.Until, 0).Sub(start) ||
+		time.Since(finish) >= time.Unix(g.Until, 0).Sub(end) {
 		return false
 	}
 	if candidate != nil {

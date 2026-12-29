@@ -14,7 +14,7 @@ func TestAPKPreparationDebtRefusesEveryCreatedNamespace(t *testing.T) {
 	for _, kind := range []string{"absent", "empty", "terminal", "partial", "symlink", "unsafe-parent", "cancelled"} {
 		t.Run(kind, func(t *testing.T) {
 			host := t.TempDir()
-			if err := configFixtureRoot(t, host).Chmod(".", 0700); err != nil {
+			if err := configFixtureRoot(t, host).Chmod(".", 0700); err != nil { // #nosec G302 -- [0700] Give the temporary host private traversal and write access for preparation debt fixtures.
 				t.Fatal(err)
 			}
 			path := filepath.Join(host, APKRemovalPreparationRoot)
@@ -37,7 +37,7 @@ func TestAPKPreparationDebtRefusesEveryCreatedNamespace(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "unsafe-parent":
-				if err := configFixtureRoot(t, host).Chmod(filepath.Dir(strings.TrimPrefix(APKRemovalPreparationRoot, "/")), 0777); err != nil {
+				if err := configFixtureRoot(t, host).Chmod(filepath.Dir(strings.TrimPrefix(APKRemovalPreparationRoot, "/")), 0777); err != nil { // #nosec G302 -- [0777] Make the preparation parent world-writable to test refusal of unsafe ancestry.
 					t.Fatal(err)
 				}
 			case "cancelled":

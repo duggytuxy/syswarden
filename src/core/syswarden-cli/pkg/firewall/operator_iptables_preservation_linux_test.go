@@ -147,11 +147,11 @@ func TestOperatorIPTablesPreservationRejectsUnsafeDecision(t *testing.T) {
 				wire = append([]byte(`{"unexpected":true,`), wire[1:]...)
 				checked(inspection.host.root.WriteFile(name, wire, 0600))
 			case "mode":
-				checked(inspection.host.root.Chmod(name, 0644))
+				checked(inspection.host.root.Chmod(name, 0644)) // #nosec G302 -- [0644] Expose the iptables decision file to test refusal of public review data.
 			case "directory mode":
-				checked(inspection.host.root.Chmod(strings.TrimSuffix(name, "/kernel.json"), 0755))
+				checked(inspection.host.root.Chmod(strings.TrimSuffix(name, "/kernel.json"), 0755)) // #nosec G302 -- [0755] Expose the iptables decision directory to test refusal of public review storage.
 			case "parent mode":
-				checked(inspection.host.root.Chmod(strings.TrimPrefix(operatorIPTablesRoot, "/"), 0755))
+				checked(inspection.host.root.Chmod(strings.TrimPrefix(operatorIPTablesRoot, "/"), 0755)) // #nosec G302 -- [0755] Expose the root of iptables decisions to test parent privacy checks.
 			case "symlink":
 				checked(inspection.host.root.Rename(name, name+".original"))
 				checked(inspection.host.root.Symlink("kernel.json.original", name))

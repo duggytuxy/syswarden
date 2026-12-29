@@ -188,7 +188,7 @@ func TestAPKHistoricalManagedHookPublishesAndWithdrawsOnlyTheOriginalLeaf(t *tes
 	if err := check(false); err != nil {
 		t.Fatal(err)
 	}
-	if err := dir.root.WriteFile("administrator", []byte("independent protection\n"), 0755); err != nil {
+	if err := dir.root.WriteFile("administrator", []byte("independent protection\n"), 0700); err != nil { // #nosec G306 -- [0700] The independent administrator hook must still be executable by its owner.
 		t.Fatal(err)
 	}
 	fault := func(at string) error {

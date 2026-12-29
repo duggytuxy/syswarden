@@ -129,7 +129,7 @@ func TestReceivedCapsuleRejectsAmbiguousHandlesAndAlteredFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuseReceived(t, v, dir, writable, r.at)
-	if err := incoming.Chmod(0640); err != nil {
+	if err := incoming.Chmod(0640); err != nil { // #nosec G302 -- [0640] This mode adds group read to a received capsule to verify rejection before restoring 0600 for the hard link case.
 		t.Fatal(err)
 	}
 	refuseReceived(t, v, dir, incoming, r.at)

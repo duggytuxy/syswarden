@@ -108,7 +108,7 @@ func testAuthoritySupervisorBundle(t *testing.T, launchBytes []byte) {
 				if err := root.WriteFile(name, data, 0600); err != nil {
 					t.Fatal(err)
 				}
-				if err := root.Chmod(name, 0555); err != nil {
+				if err := root.Chmod(name, 0555); err != nil { // #nosec G302 -- [0555] This mode sets valid executable modes on both images before the supervisor bundle cases change one condition.
 					t.Fatal(err)
 				}
 			}
@@ -143,7 +143,7 @@ func testAuthoritySupervisorBundle(t *testing.T, launchBytes []byte) {
 			case "malformed-launcher-digest":
 				xd = "bad"
 			case "parent-mode":
-				err = root.Chmod("inputs", 0755)
+				err = root.Chmod("inputs", 0755) // #nosec G302 -- [0755] This mode makes the normally private 0700 input directory public before supervisor acquisition to test refusal.
 			case "launcher-missing":
 				err = root.Remove(name)
 			case "launcher-symlink":
@@ -161,10 +161,10 @@ func testAuthoritySupervisorBundle(t *testing.T, launchBytes []byte) {
 			case "launcher-group":
 				err = root.Chown(name, 0, 1)
 			case "launcher-mode":
-				err = root.Chmod(name, 0755)
+				err = root.Chmod(name, 0755) // #nosec G302 -- [0755] This mode adds owner write to the 0555 launcher so supervisor acquisition must reject it.
 			case "launcher-acl":
 				authorityTestACL(t, filepath.Join(base, name), "system.posix_acl_access")
-				err = root.Chmod(name, 0555)
+				err = root.Chmod(name, 0555) // #nosec G302 -- [0555] This mode restores the valid launcher permissions after adding an ACL so the ACL is tested independently.
 			case "launcher-file-capability":
 				capability := make([]byte, 20)
 				binary.LittleEndian.PutUint32(capability, 0x02000001)
@@ -200,7 +200,7 @@ func testAuthoritySupervisorBundle(t *testing.T, launchBytes []byte) {
 						case "modification-during-acquisition":
 							err = root.WriteFile(name, []byte("unapproved replacement"), 0600)
 						case "parent-change-during-acquisition":
-							err = root.Chmod("inputs", 0755)
+							err = root.Chmod("inputs", 0755) // #nosec G302 -- [0755] This mode makes the inputs parent public during acquisition to test refusal after a valid launch bundle has been opened.
 						case "partial-acquisition-failure":
 							return acquired, os.ErrPermission
 						}
@@ -323,7 +323,7 @@ func prepareActualAuthoritySupervisorBundle(t, owner *testing.T, images *executa
 		if err := root.WriteFile(name, data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := root.Chmod(name, 0555); err != nil {
+		if err := root.Chmod(name, 0555); err != nil { // #nosec G302 -- [0555] This mode supplies the required source mode for both actual executable images used by the supervisor bundle.
 			t.Fatal(err)
 		}
 	}

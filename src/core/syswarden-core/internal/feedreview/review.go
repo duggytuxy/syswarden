@@ -4,6 +4,7 @@
 package feedreview
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -224,8 +225,12 @@ func Read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (
 }
 
 func read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (Grant, error), history []SignedManifest, p Packet) (View, error) {
+	p, history, retained := p.freezeHeaders(history)
+	if retained == nil {
+		return View{}, ErrUnavailable
+	}
 	first, err := authorize(r, publisher, consumer, current)
-	if err != nil {
+	if err != nil || !retained() {
 		return View{}, ErrUnavailable
 	}
 	s := first.grant.Selection
@@ -239,8 +244,15 @@ func read(r *peerread.Reader, publisher, consumer peerread.Row, current func() (
 		verifyApproval(a, preview, s.Revision, first.at, s.ApprovalKey) != nil || !p.verify(s, m, first.grant.Protected) {
 		return View{}, ErrUnavailable
 	}
+	// Copy only the final, authenticated and validated payloads. Compare
+	// bytes after the last callback without a second payload hashing pass.
+	verified := make([][]byte, len(p.Parts))
+	for i, data := range p.Parts {
+		verified[i] = bytes.Clone(data)
+	}
 	last, err := authorize(r, publisher, consumer, current)
-	if err != nil || last.at.Before(first.at) || last.grant.Viewer != first.grant.Viewer || last.grant.Selection != s || !last.until.Equal(first.until) ||
+	if err != nil || !retained() || !slices.EqualFunc(verified, p.Parts, bytes.Equal) ||
+		last.at.Before(first.at) || last.grant.Viewer != first.grant.Viewer || last.grant.Selection != s || !last.until.Equal(first.until) ||
 		!sameApproval(a, last.grant.Approval) || verifyApproval(last.grant.Approval, preview, s.Revision, last.at, s.ApprovalKey) != nil {
 		return View{}, ErrUnavailable
 	}

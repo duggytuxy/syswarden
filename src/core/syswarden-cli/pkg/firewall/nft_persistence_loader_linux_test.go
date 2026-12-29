@@ -144,7 +144,7 @@ func TestNFTPersistenceLoaderBindsCommandsAndEveryUnitFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else if change == "permissions" {
-				if err := host.root.Chmod(paths["drop-in"], 0640); err != nil {
+				if err := host.root.Chmod(paths["drop-in"], 0640); err != nil { // #nosec G302 -- [0640] Change the systemd drop-in mode to test that loader review binds file metadata.
 					t.Fatal(err)
 				}
 			}

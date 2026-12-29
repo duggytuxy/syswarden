@@ -37,7 +37,7 @@ func reviewDirectory(t *testing.T) *os.File {
 			t.Error(err)
 		}
 	})
-	if err := dir.Chmod(0700); err != nil {
+	if err := dir.Chmod(0700); err != nil { // #nosec G302 -- [0700] This mode allows private fixture creation and matches the exact journal directory mode used during incident review.
 		t.Fatal(err)
 	}
 	return dir

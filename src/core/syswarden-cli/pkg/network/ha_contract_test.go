@@ -733,7 +733,7 @@ func TestPersistHASyncStatusRejectsUnsafePathsAndPublishes0600_SW_HA_003(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := unsafeHandle.Chmod(0777); err != nil {
+	if err := unsafeHandle.Chmod(0777); err != nil { // #nosec G302 -- [0777] Create a world-writable status parent to test rejection before HA publication.
 		_ = unsafeHandle.Close()
 		t.Fatal(err)
 	}
@@ -803,7 +803,7 @@ func TestReadAndRenderActiveHABansStrictReadOnlyContract_SW_HA_004(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledgerHandle.Chmod(0644); err != nil {
+	if err := ledgerHandle.Chmod(0644); err != nil { // #nosec G302 -- [0644] Set the ledger to 0644 for the explicit read-only reader refusal case.
 		_ = ledgerHandle.Close()
 		t.Fatal(err)
 	}

@@ -28,7 +28,7 @@ const auditSegmentName = "segment-0123456789abcdef0123456789abcdef.swj"
 func auditDirectory(t *testing.T) (*os.Root, *os.File) {
 	t.Helper()
 	root, dir := captureFixture(t)
-	if err := root.Chmod(".", 0700); err != nil {
+	if err := root.Chmod(".", 0700); err != nil { // #nosec G302 -- [0700] This mode matches the private directory mode required for audit journal segment creation.
 		t.Fatal(err)
 	}
 	return root, dir

@@ -5,9 +5,28 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func syntheticCountryDirectory(t *testing.T) (*os.Root, *os.File) {
+	t.Helper()
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	parent, err := dir.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = parent.Close() })
+	if err := parent.Chmod(0700); err != nil { // #nosec G302 -- [0700] Create a private writable and traversable directory for synthetic country trees.
+		t.Fatal(err)
+	}
+	return dir, parent
+}
 
 func TestMaxMindCountryTreeBindsEveryRecord(t *testing.T) {
 	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
@@ -22,19 +41,7 @@ func TestMaxMindCountryTreeBindsEveryRecord(t *testing.T) {
 				edit(rows)
 				return syntheticMMDB(edition, g.BuildEpoch, rows, 24)
 			}
-			dir, err := os.OpenRoot(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = dir.Close() }()
-			parent, err := dir.Open(".")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = parent.Close() }()
-			if err := parent.Chmod(0700); err != nil {
-				t.Fatal(err)
-			}
+			dir, parent := syntheticCountryDirectory(t)
 			for name, data := range map[string]string{
 				"reordered":           alter(slices.Reverse[[]MaxMindCountryNetwork]),
 				"located":             alter(func(rows []MaxMindCountryNetwork) { rows[0].Country = "DE" }),
@@ -80,6 +87,55 @@ func TestMaxMindCountryTreeBindsEveryRecord(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestMaxMindCountryTreeChecksIPv4Aliases(t *testing.T) {
+	mapped := syntheticCountryAlias{"::ffff:0:0/96", 96}
+	teredo := syntheticCountryAlias{"2001::/32", 96}
+	sixToFour := syntheticCountryAlias{"2002::/16", 96}
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		g, policy := syntheticMaxMind(t, edition)
+		dir, parent := syntheticCountryDirectory(t)
+		for _, bits := range []byte{24, 28, 32} {
+			for _, tc := range []struct {
+				name    string
+				aliases []syntheticCountryAlias
+				valid   bool
+			}{
+				{"mapped", []syntheticCountryAlias{mapped}, true},
+				{"combined", []syntheticCountryAlias{mapped, teredo, sixToFour}, true},
+				{"different subtree", []syntheticCountryAlias{mapped, {"2001::/32", 97}}, false},
+				{"parent", []syntheticCountryAlias{{"2002::/16", 95}}, false},
+				{"shifted", []syntheticCountryAlias{{"2002::/17", 96}}, false},
+				{"different prefix", []syntheticCountryAlias{{"::fffe:0:0/96", 96}}, false},
+				{"ordinary IPv6", []syntheticCountryAlias{{"2401::/16", 96}}, false},
+				{"changed IPv4", []syntheticCountryAlias{mapped, teredo, sixToFour}, false},
+			} {
+				t.Run(edition+"/"+strconv.Itoa(int(bits))+"/"+tc.name, func(t *testing.T) {
+					rows := slices.Clone(g.Networks)
+					if tc.name == "changed IPv4" {
+						rows[7].Country = "FR"
+					}
+					raw := syntheticMMDB(edition, g.BuildEpoch, rows, bits, tc.aliases...)
+					candidate := g
+					candidate.DatabaseSHA256 = sha256.Sum256([]byte(raw))
+					review := syntheticMaxMindReview(t, candidate, policy)
+					limit := MaxMindRetentionLimit{review.Policy.GenerationSHA256, review.ReviewedAt + 10}
+					if err := dir.WriteFile(edition+".mmdb", []byte(raw), 0600); err != nil {
+						t.Fatal(err)
+					}
+					got, err := CheckLocalMaxMindSource(parent, review, limit, func() int64 { return review.ReviewedAt })
+					if tc.valid {
+						if err != nil || got.PolicySHA256 != review.Preview.PolicySHA256 || got.DatabaseSHA256 != candidate.DatabaseSHA256 {
+							t.Fatal("IPv4 alias changed the reviewed policy", err)
+						}
+					} else if err != errMaxMindSource || got != (MaxMindLocalSource{}) {
+						t.Fatal("unrecognized alias or changed IPv4 network returned a result")
+					}
+				})
+			}
+		}
 	}
 }
 

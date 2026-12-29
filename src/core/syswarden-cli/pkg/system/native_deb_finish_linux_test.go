@@ -136,7 +136,7 @@ func TestDEBFinishStatusPredecessorRejectsABARotation(t *testing.T) {
 	// The status files reproduce dpkg's public mode inside a private test root.
 	b := openTestDEBFinishBackend(t, dir)
 	root := b.parent.root
-	if err := root.WriteFile("status", []byte(selected+"\n"+foreign), 0644); err != nil {
+	if err := root.WriteFile("status", []byte(selected+"\n"+foreign), 0644); err != nil { // #nosec G306 -- [0644] Reproduce the exact 0644 dpkg status mode required for the initial checkpoint.
 		t.Fatal(err)
 	}
 	original, err := observeDEBFinishCheckpoint(b, "syswarden")
@@ -145,7 +145,7 @@ func TestDEBFinishStatusPredecessorRejectsABARotation(t *testing.T) {
 	}
 	rotate := func(next string) {
 		t.Helper()
-		if err := root.WriteFile("status-new", []byte(next), 0644); err != nil {
+		if err := root.WriteFile("status-new", []byte(next), 0644); err != nil { // #nosec G306 -- [0644] Keep each new status generation at the exact 0644 mode checked during rotation.
 			t.Fatal(err)
 		}
 		if err := root.Remove("status-old"); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -183,7 +183,7 @@ func TestDEBFinishStatusPredecessorRejectsABARotation(t *testing.T) {
 		t.Fatal("accepted ABA despite distinct physical predecessor")
 	}
 	originalBytes := selected + "\n" + foreign
-	if err := root.WriteFile("status-old", []byte(originalBytes), 0644); err != nil {
+	if err := root.WriteFile("status-old", []byte(originalBytes), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := check(); err == nil {

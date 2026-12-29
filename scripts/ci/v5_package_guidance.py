@@ -168,8 +168,61 @@ _MAX_LINES = 1_000_000
 _MAX_DISPOSITION_BYTES = 16 << 20
 
 
+def _expanded_downloads(text):
+    """Resolve a small copyable curl example using only constants declared in the block."""
+    constants = {}
+    used = set()
+    targets = []
+    length = 0
+
+    def replace(match):
+        name = match[1] or match[2]
+        used.add(name)
+        return constants[name]
+
+    def expand(word):
+        if len(word) > 4096 or word.count("$") > 32:
+            raise ValueError("excessive download expression")
+        if word.startswith('"') and word.endswith('"'):
+            word = re.sub(r"\$\{([a-z][a-zA-Z0-9_]*)\}|\$([a-z][a-zA-Z0-9_]*)", replace, word[1:-1])
+        elif word.startswith("'") and word.endswith("'"):
+            word = word[1:-1]
+        if not re.fullmatch(r"[a-zA-Z0-9._:/+-]{1,4096}", word):
+            raise ValueError("unsupported download expression")
+        return word
+
+    for line in text.split("\n"):
+        line = line.strip(" \t")
+        if not line:
+            continue
+        assignment = re.fullmatch(r"([a-z][a-z0-9_]{0,62})=(.+)", line)
+        if assignment:
+            name, word = assignment.groups()
+            if targets or name in constants or len(constants) >= 16:
+                raise ValueError("ambiguous download constant")
+            constants[name] = expand(word)
+            continue
+        command = re.fullmatch(r'curl -fsS -O ("[^"]+") \|\| exit 1', line)
+        if not command:
+            raise ValueError("unsupported download command")
+        target = expand(command[1])
+        length += len(target) + 1
+        if (length > MAX_BYTES or not URL.fullmatch(target)
+                or "/prod/linux/releases/" not in target or target.endswith("/")):
+            raise ValueError("unexpected download target")
+        targets.append(target)
+    if not targets or used != constants.keys():
+        raise ValueError("incomplete download example")
+    return "\n".join(targets)
+
+
 def _package_urls_need_review(text):
     """Screen literal proposed-origin URLs without interpreting the shell or fetching anything."""
+    if "$" in text and "/prod/linux/" in text.lower():
+        try:
+            text = _expanded_downloads(text)
+        except (KeyError, ValueError):
+            return True
     references = text.lower().count("/prod/linux/releases")
     if not references:
         return False

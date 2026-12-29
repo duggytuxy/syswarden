@@ -142,7 +142,11 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return errors.New("configuration migration requires an absolute canonical directory")
 	}
-	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+	// Automatic cleanup can run before the modular root exists. An explicit
+	// migration or review must still find the complete installed policy,
+	// including on a retry after the last exchange.
+	automatic := publish && preflight == nil
+	if _, err := os.Lstat(root); automatic && errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
@@ -188,7 +192,7 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 	if err := refuseRetainedReportingStages(root); err != nil {
 		return err
 	}
-	if len(plan) == 0 {
+	if automatic && len(plan) == 0 {
 		return snapshot.revalidate(root, false, nil)
 	}
 	guard := func() error {
@@ -255,11 +259,14 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 	if err != nil || validateConfig(merged) != nil {
 		return errors.New("retired reporting migration requires a valid merged policy, review the active configuration privately")
 	}
+	if !publish || len(plan) == 0 {
+		if err := verify(); err != nil {
+			return err
+		}
+		return refuseRetainedReportingStages(root)
+	}
 	if err := snapshot.revalidate(root, false, nil); err != nil {
 		return err
-	}
-	if !publish {
-		return nil
 	}
 	lease, err := holdConfigurationPublication(root, snapshot.configRootInfo)
 	if err != nil {

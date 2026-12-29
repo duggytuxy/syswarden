@@ -102,7 +102,7 @@ func TestPrivateCronWriterResistsActualUnprivilegedDirectoryLocker(t *testing.T)
 		t.Fatal(err)
 	}
 	_, copyErr := io.Copy(output, input)
-	if err = errors.Join(copyErr, output.Chmod(0755), output.Close(), input.Close()); err != nil {
+	if err = errors.Join(copyErr, output.Chmod(0755), output.Close(), input.Close()); err != nil { // #nosec G302 -- [0755] Let the separate unprivileged user execute the copied cron lock helper.
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

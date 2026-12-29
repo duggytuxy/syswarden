@@ -123,11 +123,11 @@ func TestLocationRejectsChangedEntry(t *testing.T) {
 			var err error
 			switch kind {
 			case "parent-mode":
-				err = r.Chmod(".", 0500)
-				t.Cleanup(func() { _ = r.Chmod(".", 0700) })
+				err = r.Chmod(".", 0500)                     // #nosec G302 -- [0500] This mode changes the bound parent mode without replacing the approved child or losing traversal.
+				t.Cleanup(func() { _ = r.Chmod(".", 0700) }) // #nosec G302 -- [0700] This mode restores owner write and traversal on the parent for temporary directory cleanup.
 			case "child-mode":
-				err = r.Chmod("approved", 0500)
-				t.Cleanup(func() { _ = r.Chmod("approved", 0700) })
+				err = r.Chmod("approved", 0500)                     // #nosec G302 -- [0500] This mode changes only the approved child directory permissions while preserving its identity and traversal.
+				t.Cleanup(func() { _ = r.Chmod("approved", 0700) }) // #nosec G302 -- [0700] This mode restores owner write and traversal for removal of the approved child and its contents.
 			case "replacement":
 				err = r.Mkdir("approved", 0700)
 			case "symlink":

@@ -21,7 +21,7 @@ func fixtureLegacyFail2banScopedPersistence(t *testing.T) (nftPersistenceFilesys
 		"etc/site-more.nft":   "ip6 saddr 2001:db8::9 drop\n",
 		"etc/independent.nft": "table inet independent { chain input { type filter hook input priority 0; policy accept; ip saddr 198.51.100.9 accept; }; }\n",
 	} {
-		if err := host.root.WriteFile(path, []byte(content), 0640); err != nil {
+		if err := host.root.WriteFile(path, []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,7 +134,7 @@ func TestLegacyFail2banPersistenceRefusesUnprovenIncludeContexts(t *testing.T) {
 			case "receiver-used-as-fragment":
 				path, content = "etc/site-more.nft", "include \"/etc/independent.nft\"\n"
 			}
-			if err := host.root.WriteFile(path, []byte(content), 0640); err != nil {
+			if err := host.root.WriteFile(path, []byte(content), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, err := prepareLegacyFail2banPersistence(host, loader, kernel.Quiescence.FilePlan, kernel); err == nil {
@@ -158,7 +158,7 @@ func TestLegacyFail2banPersistenceRechecksAdministratorFragment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := host.root.WriteFile("etc/site-more.nft", []byte("ip6 saddr 2001:db8::10 drop\n"), 0640); err != nil {
+	if err := host.root.WriteFile("etc/site-more.nft", []byte("ip6 saddr 2001:db8::10 drop\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	guard := func() error { _, err := inspectLegacyFail2banPersistenceState(host, record, review); return err }

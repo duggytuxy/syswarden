@@ -31,7 +31,7 @@ func TestNFTRuntimeRetirementRejectsIntentChangesAfterDurability(t *testing.T) {
 					case "bytes":
 						return host.root.WriteFile(path, bytes.Replace(before, []byte("syswarden-nft"), []byte("different-nft"), 1), 0600)
 					case "mode":
-						return host.root.Chmod(path, 0644)
+						return host.root.Chmod(path, 0644) // #nosec G302 -- [0644] Expose the durable intent before retirement to test rejection of changed metadata.
 					default:
 						if err := host.root.Rename(path, path+".old"); err != nil {
 							return err

@@ -55,7 +55,7 @@ func apkInactiveTestSource(t *testing.T, s *apkTransitionServices) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := root.WriteFile(nativeActivationDescriptorPath, raw, 0644); err != nil {
+	if err := root.WriteFile(nativeActivationDescriptorPath, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Chmod(nativeActivationDescriptorPath, 0644); err != nil { // #nosec G302 -- establish exact private fixture metadata independently of umask

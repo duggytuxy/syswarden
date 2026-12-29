@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"syswarden-cli/pkg/firewall"
@@ -132,8 +133,8 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 		AddItem(review.status, 1, 0, false).
 		AddItem(review.pages, 0, 1, true)
 
-	title := "SYSwarden | Local alerts | READ ONLY | No replay"
-	keys := "Enter p Pause f Source i IP c All b Bans ?Help Ctrl+C Exit r Kind / Choose"
+	title := "SYSwarden | Local alerts | READ ONLY | No replay | Enter Info"
+	keys := "p Pause P Next f Source i IP c All ?Help Ctrl+C Exit b Bans r Kind /Set N Step"
 	if review.dashboard {
 		title += " | Esc Dashboard"
 	}
@@ -156,9 +157,12 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 	return err
 }
 
+const dashboardPauseNext = "NEXT+"
+
 // A dashboard choice carries no address, service label or receipt number.
 // Match complete literals using the same closed kinds as the live viewer.
 func dashboardFilter(choice string) (source string, kind int, ok bool) {
+	choice = strings.TrimPrefix(choice, dashboardPauseNext)
 	switch choice {
 	case "ALL":
 		return "", 0, true
@@ -173,6 +177,19 @@ func dashboardFilter(choice string) (source string, kind int, ok bool) {
 	return "", 0, false
 }
 
+// Apply the complete selection before either collector can deliver a row.
+func (v *alertReview) startDashboardFeed(choice string) bool {
+	filter, kind, ok := dashboardFilter(choice)
+	if !ok {
+		return false
+	}
+	v.dashboard = true
+	v.setFilterKind(filter, "", "", kind)
+	v.pauseNext = strings.HasPrefix(choice, dashboardPauseNext)
+	v.updateStatus()
+	return true
+}
+
 // Both entry points use the same event loop, probes and source callbacks.
 // An empty source denotes standalone operation with no dashboard return.
 func runAlertsViewer(parent context.Context, app *tview.Application, kernelSource, wafSource alertTUISource, probe topologyProbe, source string) (bool, error) {
@@ -184,13 +201,8 @@ func runAlertsViewer(parent context.Context, app *tview.Application, kernelSourc
 
 	back := false
 	review := newAlertReview()
-	review.dashboard = source != ""
-	if review.dashboard {
-		filter, kind, ok := dashboardFilter(source)
-		if !ok {
-			return false, errors.New("unsupported local alert selection")
-		}
-		review.setFilterKind(filter, "", "", kind)
+	if source != "" && !review.startDashboardFeed(source) {
+		return false, errors.New("unsupported local alert selection")
 	}
 	panel := newTopologyPanel()
 	app.SetBeforeDrawFunc(func(tcell.Screen) bool {

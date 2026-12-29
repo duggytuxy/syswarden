@@ -159,10 +159,15 @@ func newMonitor(root *os.File, chain *LocationChain, record BaselineRecord, log 
 	// A first comparison after a restart must be eligible for historical
 	// verification. Approval expiry limits signing, not later observation.
 	issued, _, _ := s.times()
+	return monitorFromApproval(dir, binding, record, s, log, cursor, issued), nil
+}
+
+func monitorFromApproval(dir *os.File, binding *rootBinding, record BaselineRecord, s Statement, log *journal.Segment, cursor contracts.JournalCursor, floor time.Time) Monitor {
+	a := record.Authority
 	scope := a.Scope
 	scope.Paths = slices.Clone(scope.Paths)
 	return Monitor{&monitorState{binding: binding, root: dir, scope: scope, operator: bytes.Clone(a.PublicKey), head: record.Expected,
-		files: s.Files, log: log, cursor: cursor, now: time.Now, last: scanInstant(issued)}}, nil
+		files: s.Files, log: log, cursor: cursor, now: time.Now, last: scanInstant(floor)}}
 }
 
 func (st *monitorState) dropWatch() error {

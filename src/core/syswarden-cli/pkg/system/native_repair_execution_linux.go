@@ -190,7 +190,7 @@ func ApplyNativeRepair(ctx context.Context, digest string, nft func(context.Cont
 	if err := writeAPKTransitionBytes(directory, "execution-approval.json", approvalRaw); err != nil {
 		return nil, err
 	}
-	helper, err := directory.root.OpenFile(nativeRepairHelper, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
+	helper, err := directory.root.OpenFile(nativeRepairHelper, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +198,7 @@ func ApplyNativeRepair(ctx context.Context, digest string, nft func(context.Cont
 	if err == nil {
 		_, err = readNativeUpdateRetained(ctx, archive.directory.file.Name(), execution.Source.Origin.Artifact, target, helper)
 	}
-	err = errors.Join(err, helper.Chmod(0700), helper.Sync(), helper.Close(), directory.sync())
+	err = errors.Join(finishPrivateNativeExecutable(helper, err), directory.sync())
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +210,7 @@ func ApplyNativeRepair(ctx context.Context, digest string, nft func(context.Cont
 	if err != nil {
 		return nil, err
 	}
-	dispatcher, err := updateRoot.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0700)
+	dispatcher, err := updateRoot.root.OpenFile("active-hook", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +218,7 @@ func ApplyNativeRepair(ctx context.Context, digest string, nft func(context.Cont
 	if n != len(gate) {
 		writeErr = errors.Join(writeErr, errors.New("native repair dispatcher publication was incomplete"))
 	}
-	err = errors.Join(writeErr, dispatcher.Chmod(0700), dispatcher.Sync(), dispatcher.Close(), updateRoot.sync())
+	err = errors.Join(finishPrivateNativeExecutable(dispatcher, writeErr), updateRoot.sync())
 	if err != nil {
 		return nil, err
 	}

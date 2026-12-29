@@ -8,6 +8,7 @@ import (
 	"os"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -354,5 +355,35 @@ func TestJournalComparisonRechecksSealedDescriptor(t *testing.T) {
 		return reviewTime()
 	}) || calls != 2 {
 		t.Fatal("accepted comparison at the exclusive deadline")
+	}
+}
+
+func TestReviewPublicationIncludesFinalClockDelay(t *testing.T) {
+	dir, g, raw := prepareReview(t)
+	for _, role := range []string{ReviewSchema, CompareSchema} {
+		t.Run(role, func(t *testing.T) {
+			g.Schema = role
+			grant := comparisonInputs(t, reviewBytes(t, g))
+			sealed := comparisonInputs(t, raw)
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				now := func() time.Time {
+					calls++
+					if calls == 1 {
+						return reviewTime()
+					}
+					time.Sleep(time.Second)
+					return time.Unix(g.Until-1, 0)
+				}
+				if role == ReviewSchema {
+					captureReview(t, dir, grant, now, nil)
+				} else if ComparePublication(dir, grant, sealed, now) {
+					t.Fatal("comparison outlived its final time budget")
+				}
+				if calls != 2 {
+					t.Fatal("did not reach the final sample")
+				}
+			})
+		})
 	}
 }

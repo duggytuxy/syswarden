@@ -65,7 +65,7 @@ func TestProducerBridgeTransfersAllInputsWithoutGenericImfileBypass(t *testing.T
 			t.Fatal("bridge loop guard changed")
 		}
 	}
-	if err := root.Chmod("audit.log", 0666); err != nil {
+	if err := root.Chmod("audit.log", 0666); err != nil { // #nosec G302 -- [0666] Make the simulated audit log world-writable to test refusal of an unsafe producer.
 		t.Fatal(err)
 	}
 	if _, _, err := renderDirectProducerBridge(path, false, map[string]uint32{path: stat.Uid}, nil); err == nil {

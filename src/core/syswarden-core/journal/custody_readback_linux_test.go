@@ -145,9 +145,9 @@ func TestCustodyReadbackRequiresPrivateAnchor(t *testing.T) {
 				var err error
 				switch change {
 				case "file mode":
-					err = root.Chmod(anchorName, 0640)
+					err = root.Chmod(anchorName, 0640) // #nosec G302 -- [0640] This mode adds group read to the private anchor during readback so resumption must return no custody result.
 				case "directory mode":
-					err = root.Chmod(".", 0750)
+					err = root.Chmod(".", 0750) // #nosec G302 -- [0750] This mode grants group access to the private anchor directory during readback to test rejection of changed access.
 				case "link":
 					err = root.Link(anchorName, "alias")
 				case "replacement", "altered":

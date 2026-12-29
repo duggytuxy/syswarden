@@ -25,7 +25,7 @@ func TestAPKRemovalDebtRetainsEveryAttempt(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			host := t.TempDir()
 			path := filepath.Join(host, APKRemovalRecoveryRoot)
-			if err := configFixtureRoot(t, host).Chmod(".", 0700); err != nil {
+			if err := configFixtureRoot(t, host).Chmod(".", 0700); err != nil { // #nosec G302 -- [0700] Give the temporary host private traversal and write access for recovery debt fixtures.
 				t.Fatal(err)
 			}
 			if kind != "absent" {
@@ -48,11 +48,11 @@ func TestAPKRemovalDebtRetainsEveryAttempt(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "unsafe-parent":
-				if err := configFixtureRoot(t, host).Chmod(filepath.Dir(strings.TrimPrefix(APKRemovalRecoveryRoot, "/")), 0777); err != nil {
+				if err := configFixtureRoot(t, host).Chmod(filepath.Dir(strings.TrimPrefix(APKRemovalRecoveryRoot, "/")), 0777); err != nil { // #nosec G302 -- [0777] Use a world-writable recovery parent to test rejection of unsafe ancestry.
 					t.Fatal(err)
 				}
 			case "unsafe-store":
-				if err := configFixtureRoot(t, host).Chmod(strings.TrimPrefix(APKRemovalRecoveryRoot, "/"), 0755); err != nil {
+				if err := configFixtureRoot(t, host).Chmod(strings.TrimPrefix(APKRemovalRecoveryRoot, "/"), 0755); err != nil { // #nosec G302 -- [0755] Expose the recovery directory to other users to test the private store requirement.
 					t.Fatal(err)
 				}
 			case "cancelled":

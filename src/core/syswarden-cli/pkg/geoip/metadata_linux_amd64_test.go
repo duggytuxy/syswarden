@@ -3,6 +3,7 @@ package geoip
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -12,9 +13,14 @@ func syntheticCountryFile(edition string, epoch int64) string {
 	return syntheticMMDB(edition, epoch, syntheticCountryRows(epoch), 24)
 }
 
+type syntheticCountryAlias struct {
+	prefix      string
+	targetDepth int
+}
+
 // Construct the search tree from disjoint synthetic prefixes. Unused
 // edges are zero, data offsets are negative until the node count is known.
-func syntheticMMDB(edition string, epoch int64, rows []MaxMindCountryNetwork, bits byte) string {
+func syntheticMMDB(edition string, epoch int64, rows []MaxMindCountryNetwork, bits byte, aliases ...syntheticCountryAlias) string {
 	text := func(s string) string {
 		size := len(s)
 		if size > 28 {
@@ -29,17 +35,12 @@ func syntheticMMDB(edition string, epoch int64, rows []MaxMindCountryNetwork, bi
 	binary.BigEndian.PutUint64(build[:], uint64(epoch))
 	nodes := make([][2]int, 1)
 	var data, tree []byte
-	for _, row := range rows {
-		address, depth := row.Network.Addr().As16(), row.Network.Bits()
-		if row.Network.Addr().Is4() {
-			address[10], address[11] = 0, 0
-			depth += 96
-		}
+	insert := func(address [16]byte, depth, ref int) {
 		index := 0
 		for i := range depth {
 			side := (address[i/8] >> (7 - i%8)) & 1
 			if i == depth-1 {
-				nodes[index][side] = -1 - len(data)
+				nodes[index][side] = ref
 				break
 			}
 			if nodes[index][side] == 0 {
@@ -48,6 +49,14 @@ func syntheticMMDB(edition string, epoch int64, rows []MaxMindCountryNetwork, bi
 			}
 			index = nodes[index][side]
 		}
+	}
+	for _, row := range rows {
+		address, depth := row.Network.Addr().As16(), row.Network.Bits()
+		if row.Network.Addr().Is4() {
+			address[10], address[11] = 0, 0
+			depth += 96
+		}
+		insert(address, depth, -1-len(data))
 		first := len(data)
 		data = append(data, 0xe0)
 		fields := []string{"country", "registered_country", "represented_country"}
@@ -57,6 +66,17 @@ func syntheticMMDB(edition string, epoch int64, rows []MaxMindCountryNetwork, bi
 				data = append(data, text(fields[i])+"\xe1"+text("iso_code")+text(code)...)
 			}
 		}
+	}
+	for _, alias := range aliases {
+		prefix := netip.MustParsePrefix(alias.prefix)
+		ref := 0
+		for range alias.targetDepth {
+			ref = nodes[ref][0]
+			if ref <= 0 {
+				panic("missing synthetic alias target")
+			}
+		}
+		insert(prefix.Addr().As16(), prefix.Bits(), ref)
 	}
 	for _, node := range nodes {
 		var pair [2][4]byte
@@ -123,7 +143,7 @@ func TestMaxMindCountryChecksPinnedFileMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = parent.Close() }()
-			if err := parent.Chmod(0700); err != nil {
+			if err := parent.Chmod(0700); err != nil { // #nosec G302 -- [0700] Set up a private, traversable parent for pinned MaxMind file metadata checks.
 				t.Fatal(err)
 			}
 			change := func(from, to string) string {

@@ -270,9 +270,9 @@ func TestAPKRemovalKeeperRecoveryPreservesChangedState(t *testing.T) {
 				case "database-drift":
 					err = root.WriteFile("lib/apk/db/installed", append(bytes.Clone(database), '\n'), 0600)
 				case "gate-drift":
-					err = root.WriteFile(gatePath, []byte("administrator replacement\n"), 0755)
+					err = root.WriteFile(gatePath, []byte("administrator replacement\n"), 0600)
 				case "additional-hook":
-					err = root.WriteFile(apkTransitionGateDirectory+"/administrator-hook", []byte("#!/bin/sh\nexit 1\n"), 0755)
+					err = root.WriteFile(apkTransitionGateDirectory+"/administrator-hook", []byte("#!/bin/sh\nexit 1\n"), 0755) // #nosec G306 -- [0755] Create a second hook with the native 0755 mode to isolate an inventory change.
 				case "lock-replaced":
 					err = root.Rename("lib/apk/db/lock", "lib/apk/db/lock-retained")
 					if err == nil {

@@ -57,13 +57,59 @@ var dashboardWAFKinds = [...]struct{ code, label string }{
 }
 
 type dashboardAlerts struct {
-	open, confirmed bool
-	source, kind    int
+	open, confirmed, reviewing bool
+	source, kind               int
+	pauseNext                  bool
+}
+
+// Global exit shortcuts also discard any pending dashboard handoff.
+func (d *dashboardAlerts) quit(event *tcell.EventKey) bool {
+	if event.Rune() != 'q' && event.Rune() != 'Q' && event.Key() != tcell.KeyCtrlC {
+		return false
+	}
+	*d = dashboardAlerts{}
+	return true
 }
 
 func (d dashboardAlerts) panel() *tview.TextView {
 	var text strings.Builder
 	text.WriteString("\n  SYSwarden | Local alerts | READ ONLY\n\n")
+	if d.reviewing {
+		d.describeSelection(&text)
+	} else {
+		d.describeChoices(&text)
+	}
+	panel := tview.NewTextView().SetText(text.String()).SetWrap(false)
+	panel.SetBorder(true).SetBorderColor(tcell.ColorSteelBlue)
+	return panel
+}
+
+func (d dashboardAlerts) describeSelection(text *strings.Builder) {
+	source := dashboardAlertSources[d.source]
+	text.WriteString("  Review selection | No collection yet\n\n")
+	fmt.Fprintf(text, "  Source       %s\n  %s\n", source.key, source.description)
+	if source.key == "WAF" {
+		kind := dashboardWAFKinds[d.kind]
+		fmt.Fprintf(text, "  Report       %s\n", kind.label)
+		if kind.code != "" {
+			fmt.Fprintf(text, "  Exact code   %s\n", kind.code)
+		}
+	}
+	if d.pauseNext {
+		text.WriteString("\n  Pause once on the first new match.\n")
+	} else {
+		text.WriteString("\n  Follow new matches. Press p to pause.\n")
+	}
+	text.WriteString("  Both sources keep collecting while paused.\n")
+	text.WriteString("  No replay. A report cannot verify enforcement.\n\n")
+	text.WriteString("  While paused in the viewer\n")
+	text.WriteString("  Enter Inspect     g Check for losses\n")
+	text.WriteString("  N Preview next pending match, then Enter to step\n")
+	text.WriteString("  p Resume and show the latest match\n\n")
+	text.WriteString("  ? or Esc Back to selection    q Exit")
+}
+
+func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	text.WriteString("  Start a live feed on this host. No replay.\n")
 	text.WriteString("  Choose the first filter. Both sources keep collecting.\n\n")
 	for i, source := range dashboardAlertSources {
@@ -71,26 +117,28 @@ func (d dashboardAlerts) panel() *tview.TextView {
 		if d.source == i {
 			mark = ">"
 		}
-		fmt.Fprintf(&text, "  %s %-9s %s\n", mark, source.key, source.description)
+		fmt.Fprintf(text, "  %s %-9s %s\n", mark, source.key, source.description)
 	}
 	if d.source >= 0 && d.source < len(dashboardAlertSources) && dashboardAlertSources[d.source].key == "WAF" &&
 		d.kind >= 0 && d.kind < len(dashboardWAFKinds) {
 		kind := dashboardWAFKinds[d.kind]
-		fmt.Fprintf(&text, "\n  Left/Right Report kind    %d of %d\n", d.kind+1, len(dashboardWAFKinds))
-		fmt.Fprintf(&text, "  > %-22s %s\n", kind.label, kind.code)
+		fmt.Fprintf(text, "\n  Left/Right Report kind    %d of %d\n", d.kind+1, len(dashboardWAFKinds))
+		fmt.Fprintf(text, "  > %-22s %s\n", kind.label, kind.code)
 	} else {
 		text.WriteString("\n  Select WAF to choose a report kind with Left/Right.\n\n")
 	}
-	text.WriteString("\n  No snapshot rows or peer data enter the feed.\n")
+	if d.pauseNext {
+		text.WriteString("  P  Pause on first match       ON     ? Review selection\n")
+	} else {
+		text.WriteString("  P  Pause on first match       OFF    ? Review selection\n")
+	}
+	text.WriteString("  No snapshot rows or peer data enter the feed.\n")
 	text.WriteString("  Silence cannot verify health or blocking.\n\n")
 	text.WriteString("  In the feed\n")
 	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
 	text.WriteString("  h Health   g Gaps   v Firewall   ? Help\n")
 	text.WriteString("  Esc from the feed starts a fresh local dashboard.\n\n")
 	text.WriteString("  Up/Down or f Choose   Enter Start   Esc Cancel   q Exit")
-	panel := tview.NewTextView().SetText(text.String()).SetWrap(false)
-	panel.SetBorder(true).SetBorderColor(tcell.ColorSteelBlue)
-	return panel
 }
 
 // Consume every key in the picker. In particular no legacy registry
@@ -101,6 +149,12 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 			return false
 		}
 		*d = dashboardAlerts{open: true}
+		return true
+	}
+	if local && d.reviewing {
+		if event.Key() == tcell.KeyEscape || event.Key() == tcell.KeyRune && event.Rune() == '?' {
+			d.reviewing = false
+		}
 		return true
 	}
 	if !local || event.Key() == tcell.KeyEscape {
@@ -119,8 +173,13 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	case tcell.KeyDown:
 		d.source = min(len(dashboardAlertSources)-1, d.source+1)
 	case tcell.KeyRune:
-		if event.Rune() == 'f' {
+		switch event.Rune() {
+		case 'f':
 			d.source = (d.source + 1) % len(dashboardAlertSources)
+		case '?':
+			d.reviewing = true
+		case 'P':
+			d.pauseNext = !d.pauseNext
 		}
 	}
 	if dashboardAlertSources[d.source].key != "WAF" {
@@ -133,7 +192,7 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 	if !d.confirmed {
 		return true
 	}
-	if !d.open || pipe == nil || !local || d.source < 0 || d.source >= len(dashboardAlertSources) {
+	if !d.open || d.reviewing || pipe == nil || !local || d.source < 0 || d.source >= len(dashboardAlertSources) {
 		return false
 	}
 	choice := dashboardAlertSources[d.source].key
@@ -142,6 +201,9 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 			return false
 		}
 		choice += "+" + dashboardWAFKinds[d.kind].code
+	}
+	if d.pauseNext {
+		choice = "NEXT+" + choice
 	}
 	msg := "syswarden.alerts.v1 " + choice + "\n"
 	n, err := pipe.WriteString(msg)

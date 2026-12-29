@@ -262,7 +262,7 @@ func TestLocationChainMonitorRefusal(t *testing.T) {
 				case "idle drain":
 					m.state.watch = locationDrain{run: move}
 				case "changed mode":
-					if err := files.Chmod("group/settings", 0750); err != nil {
+					if err := files.Chmod("group/settings", 0710); err != nil { // #nosec G302 -- [0710] Change group traversal to invalidate the monitored directory chain.
 						t.Fatal(err)
 					}
 				default:

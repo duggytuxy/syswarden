@@ -116,18 +116,18 @@ func TestAPKRemovalStoppedOriginalPreservesAdministratorChanges(t *testing.T) {
 			changed := append(bytes.Clone(world), []byte("administrator-package\n")...)
 			switch kind {
 			case "world-bytes":
-				if err := root.WriteFile(name, changed, 0644); err != nil {
+				if err := root.WriteFile(name, changed, 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "database-bytes":
 				name = "lib/apk/db/installed"
 				changed = append(bytes.Clone(database), []byte("P:administrator-package\nV:1\nA:x86_64\n\n")...)
-				if err := root.WriteFile(name, changed, 0644); err != nil {
+				if err := root.WriteFile(name, changed, 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "world-replacement":
 				changed = world
-				if err := root.WriteFile("etc/apk/replacement", world, 0644); err != nil {
+				if err := root.WriteFile("etc/apk/replacement", world, 0644); err != nil { // #nosec G306 -- [0644] Match the original APK world mode and bytes to isolate file replacement.
 					t.Fatal(err)
 				}
 				if err := root.Rename("etc/apk/replacement", name); err != nil {
@@ -140,7 +140,7 @@ func TestAPKRemovalStoppedOriginalPreservesAdministratorChanges(t *testing.T) {
 				}
 			case "world-alias":
 				changed = world
-				if err := root.WriteFile("etc/apk/administrator-world", world, 0644); err != nil {
+				if err := root.WriteFile("etc/apk/administrator-world", world, 0644); err != nil { // #nosec G306 -- [0644] Match the original world file mode and bytes behind the substituted symlink.
 					t.Fatal(err)
 				}
 				if err := root.Remove(name); err != nil {
@@ -171,7 +171,7 @@ func TestAPKRemovalStoppedOriginalUsesStrictExistingV1Contract(t *testing.T) {
 		t.Fatal("retained snapshot lost actual kernel seals", err)
 	}
 	plain := []byte(o.binding.Selected.PackageName + "\n")
-	if err := root.WriteFile("etc/apk/world", plain, 0644); err != nil {
+	if err := root.WriteFile("etc/apk/world", plain, 0600); err != nil {
 		t.Fatal(err)
 	}
 	_, actual, _, db, err := readAPKRemovalStoppedOriginalState(ctx, root)

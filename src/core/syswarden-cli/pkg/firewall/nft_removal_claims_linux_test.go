@@ -209,7 +209,7 @@ func TestNFTRuntimeHistoryLeaseBindsFilesAndExcludesWriters(t *testing.T) {
 					err = host.root.WriteFile(path, files["state.json"], 0600)
 				}
 			case "mode":
-				err = host.root.Chmod(path, 0644)
+				err = host.root.Chmod(path, 0644) // #nosec G302 -- [0644] Make runtime history public to test lease invalidation on a permission change.
 			case "hardlink":
 				err = host.root.Link(path, "operator-history")
 			}

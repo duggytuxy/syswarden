@@ -101,7 +101,7 @@ func TestRuntimeConfigRefusesIntentOrRootChangeAfterReading(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					err = handle.Chmod(0777)
+					err = handle.Chmod(0777) // #nosec G302 -- [0777] This mode makes the configuration root writable by others after the read so the loader must preserve its prior settings.
 					_ = handle.Close()
 					if err != nil {
 						t.Fatal(err)

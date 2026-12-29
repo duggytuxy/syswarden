@@ -181,7 +181,7 @@ func TestPendingFirewallInspectionRefusesLateStateDrift(t *testing.T) {
 				case "state_removed":
 					err = host.root.Remove("etc/syswarden")
 				case "mode_changed":
-					err = host.root.Chmod("etc/syswarden", 0700)
+					err = host.root.Chmod("etc/syswarden", 0700) // #nosec G302 -- [0700] Apply a late directory chmod to test whether a pending transaction inspection detects drift.
 				case "parent_replaced", "missing_state_parent_replaced":
 					err = host.root.Rename("etc", "saved-etc")
 					if err == nil {

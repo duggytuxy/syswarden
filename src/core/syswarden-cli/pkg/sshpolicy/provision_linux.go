@@ -384,7 +384,7 @@ func createSSHState(root, parent *os.File, uid int, parentIdentity sshDirectoryI
 	if err := directory.Chown(uid, uid); err != nil {
 		return sshStateOwner{}, err
 	}
-	if err := directory.Chmod(0700); err != nil {
+	if err := directory.Chmod(0700); err != nil { // #nosec G302 -- [0700] Restrict traversal and management of the new SSH state directory to its owner.
 		return sshStateOwner{}, err
 	}
 	attrs, err := readSSHAttributes(fd)

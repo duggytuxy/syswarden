@@ -1686,7 +1686,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Rune() == 'q' || event.Rune() == 'Q' || event.Key() == tcell.KeyCtrlC {
+		if alerts.quit(event) {
 			cancel()
 			app.EnableMouse(false)
 			time.Sleep(50 * time.Millisecond)

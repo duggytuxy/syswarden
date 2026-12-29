@@ -225,7 +225,7 @@ func testAuthorityELFImage(t *testing.T, data []byte) *os.File {
 	if _, err := image.Write(data); err != nil {
 		t.Fatal(err)
 	}
-	if err := image.Chmod(0555); err != nil {
+	if err := image.Chmod(0555); err != nil { // #nosec G302 -- [0555] This mode gives the sealed synthetic ELF image valid executable permissions so malformed ELF cases reach image validation.
 		t.Fatal(err)
 	}
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, authorityImageSeals); err != nil {

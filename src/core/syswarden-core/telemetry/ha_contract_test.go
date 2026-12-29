@@ -135,7 +135,7 @@ func TestHATelemetryStatusReaderRejectsSymlinkAndWrongMode_SW_HA_003(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := targetHandle.Chmod(0644); err != nil {
+	if err := targetHandle.Chmod(0644); err != nil { // #nosec G302 -- [0644] This mode makes an existing HA status file publicly readable to exercise the wrong mode error separately from a missing file.
 		_ = targetHandle.Close()
 		t.Fatal(err)
 	}

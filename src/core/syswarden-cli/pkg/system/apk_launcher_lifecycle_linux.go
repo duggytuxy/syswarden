@@ -801,7 +801,7 @@ func (s *apkLauncherLifecycleStore) createFreshParents(parents *[4]apkFreshLaunc
 		if statErr != nil || namedErr != nil || !os.SameFile(opened, named) || opened.Mode() != os.ModeDir|0700 || !serviceFileOwnedByCurrentUser(opened) {
 			return errors.Join(errors.New("fresh APK launcher exclusive directory changed before metadata publication"), statErr, namedErr, createdFile.Close())
 		}
-		modeErr := errors.Join(createdFile.Chmod(0755), createdFile.Sync())
+		modeErr := errors.Join(createdFile.Chmod(0755), createdFile.Sync()) // #nosec G302 -- [0755] Allow users to list and traverse new launcher parents while reserving writes to the owner.
 		published, statErr := createdFile.Stat()
 		createdIdentity, identityErr := apkLauncherIdentity(published)
 		closeErr := createdFile.Close()

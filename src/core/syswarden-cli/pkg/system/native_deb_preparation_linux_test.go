@@ -201,7 +201,7 @@ func TestDEBPreparedMissingOrDowngradedPolicyPreservesOriginalRegistration(t *te
 		if _, err := file.WriteString("fixture control member\n"); err != nil {
 			t.Fatal(err)
 		}
-		if err := errors.Join(file.Chmod(0755), file.Close()); err != nil {
+		if err := errors.Join(file.Chmod(0755), file.Close()); err != nil { // #nosec G302 -- [0755] Set the registered Debian script to the exact 0755 expected during file observation.
 			t.Fatal(err)
 		}
 	}

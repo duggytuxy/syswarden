@@ -148,18 +148,18 @@ func TestUnregisteredLauncherObservationRefusesAmbiguousOriginAndDrift(t *testin
 					if err == nil && mutation == "other-link" {
 						err = root.Symlink("/usr/local/bin/administrator", apkLauncherPaths[0])
 					} else if err == nil {
-						err = root.WriteFile(apkLauncherPaths[0], []byte("administrator command\n"), 0700)
+						err = root.WriteFile(apkLauncherPaths[0], []byte("administrator command\n"), 0700) // #nosec G306 -- [0700] Substitute an owner-executable administrator command for the expected launcher link.
 					}
 				case "hardlink-alias":
 					err = root.Link(apkLauncherPaths[0], "usr/local/bin/administrator")
 				case "payload-change":
-					err = root.WriteFile("opt/syswarden/bin/syswarden-core", []byte("operator replacement\n"), 0750)
+					err = root.WriteFile("opt/syswarden/bin/syswarden-core", []byte("operator replacement\n"), 0600)
 				case "payload-hardlink":
 					err = root.Link("opt/syswarden/bin/syswarden-core", "operator-copy")
 				case "payload-extra":
 					err = root.WriteFile("opt/syswarden/operator.conf", []byte("keep\n"), 0600)
 				case "writable-parent":
-					err = root.Chmod("usr/local/bin", 0770)
+					err = root.Chmod("usr/local/bin", 0770) // #nosec G302 -- [0770] Grant group writes to the launcher parent to test refusal of unsafe ancestry.
 				case "parent-swap":
 					err = root.Rename("usr/local/bin", "usr/local/original-bin")
 					if err == nil {
@@ -168,7 +168,7 @@ func TestUnregisteredLauncherObservationRefusesAmbiguousOriginAndDrift(t *testin
 				case "database-change":
 					err = root.WriteFile("lib/apk/db/installed", []byte("malformed database\n"), 0600)
 				case "unsafe-marker":
-					err = root.Chmod("etc/alpine-release", 0666)
+					err = root.Chmod("etc/alpine-release", 0666) // #nosec G302 -- [0666] Make the Alpine marker world-writable to test rejection during launcher observation.
 				case "cancel":
 					cancel()
 				}
@@ -375,13 +375,13 @@ func TestUnregisteredLauncherTerminalRequiresAllOriginalEvidence(t *testing.T) {
 			case "extra-file":
 				err = root.WriteFile(path+"/operator-file", []byte("preserve\n"), 0600)
 			case "private-mode":
-				err = root.Chmod(path, 0755)
+				err = root.Chmod(path, 0755) // #nosec G302 -- [0755] Expose the private launcher evidence directory to test terminal verification refusal.
 			case "native-history":
 				err = root.Mkdir("var/backups/syswarden-apk-launchers-v1", 0700)
 			case "transition-history":
 				err = root.Mkdir("var/backups/syswarden-apk-transitions-v1", 0700)
 			case "payload-change":
-				err = root.WriteFile("opt/syswarden/bin/syswarden-core", []byte("changed\n"), 0750)
+				err = root.WriteFile("opt/syswarden/bin/syswarden-core", []byte("changed\n"), 0600)
 			case "cancel":
 				cancel()
 			}
@@ -476,7 +476,7 @@ func TestUnregisteredLauncherRetirementFollowsOnlyOriginalRetainedPayload(t *tes
 			}
 			switch mutation {
 			case "leaf-change":
-				err = root.WriteFile(relative+"/bin/syswarden-core", []byte("changed\n"), 0750)
+				err = root.WriteFile(relative+"/bin/syswarden-core", []byte("changed\n"), 0600)
 			case "original-root-reappears":
 				err = root.Mkdir("opt/syswarden", 0750)
 			case "copied-leaf":
@@ -486,7 +486,7 @@ func TestUnregisteredLauncherRetirementFollowsOnlyOriginalRetainedPayload(t *tes
 					err = root.Rename(relative+"/bin/syswarden-core", "original-core")
 				}
 				if err == nil {
-					err = root.WriteFile(relative+"/bin/syswarden-core", raw, 0750)
+					err = root.WriteFile(relative+"/bin/syswarden-core", raw, 0750) // #nosec G306 -- [0750] Recreate the retained core with matching bytes and 0750 mode to isolate a copied inode.
 				}
 			}
 			if err != nil {

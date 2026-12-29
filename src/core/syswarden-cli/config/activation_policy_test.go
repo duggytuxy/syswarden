@@ -212,7 +212,7 @@ func TestActivationPolicyRefusesSourceAndBarrierDrift(t *testing.T) {
 				fixtureRoot, err = os.OpenRoot(root)
 				if err == nil {
 					defer fixtureRoot.Close()
-					err = fixtureRoot.Chmod("modules/99-user.toml", 0640)
+					err = fixtureRoot.Chmod("modules/99-user.toml", 0640) // #nosec G302 -- [0640] Change only the reviewed module permissions so activation must reject stale metadata.
 				}
 			case "new-module":
 				err = writeModuleFixture(filepath.Join(root, "modules", "zz-local.toml"), []byte("# new policy input\n"), 0600)

@@ -117,7 +117,7 @@ func checkPersistenceFailure(t *testing.T, q Request, event Event, fault string)
 				return unix.EIO
 			}
 			if fault == "directory mode" && syncs == 2 {
-				if err := d.Chmod(0500); err != nil {
+				if err := d.Chmod(0500); err != nil { // #nosec G302 -- [0500] This mode removes directory write during the second sync to verify that persistence reports an uncertain commit.
 					t.Fatal(err)
 				}
 			}
@@ -140,7 +140,7 @@ func checkPersistenceFailure(t *testing.T, q Request, event Event, fault string)
 		wantSyncs = 2
 	case "directory mode":
 		wantSyncs, cause = 2, ErrHistory
-		if err := d.Chmod(0700); err != nil {
+		if err := d.Chmod(0700); err != nil { // #nosec G302 -- [0700] This mode restores the private directory mode for reopening the history and checking the retained write.
 			t.Fatal(err)
 		}
 	}

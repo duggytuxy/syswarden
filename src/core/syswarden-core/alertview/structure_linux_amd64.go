@@ -61,18 +61,28 @@ type LayerFinding struct {
 // LayerReview separates structural differences from incomplete evidence.
 // A gap needs a new measurement before it can support a policy comparison.
 type LayerReview struct {
-	Label, Compare       string         `json:"-"`
-	Differences, Refresh int            `json:"-"`
-	Positions            []LayerFinding `json:"-"`
+	Label, Compare       string `json:"-"`
+	Differences, Refresh int    `json:"-"`
+	// A missing component is an assessed difference. An absent sample
+	// supplies no evidence about the presence of that component.
+	Assessed, Inconclusive, Expired, Absent int            `json:"-"`
+	Positions                               []LayerFinding `json:"-"`
+}
+
+// LayerSteps preserves both kinds of work on a mixed observation.
+// Labels come from the closed layer list, never the supplied report.
+type LayerSteps struct {
+	Compare, Refresh []string `json:"-"`
 }
 
 // StructureInspection is private. Positions start at one and refer only to
 // this exact selection. Refresh counts nodes with any incomplete check.
 type StructureInspection struct {
 	StructureSummary
-	Affected []StructureCheck
-	ByLayer  [4]LayerReview `json:"-"`
-	Refresh  int
+	Affected   []StructureCheck
+	ByLayer    [4]LayerReview `json:"-"`
+	Refresh    int
+	ByPosition map[int]LayerSteps `json:"-"`
 }
 
 // InspectStructure requires independent permission for counts, positions
@@ -94,7 +104,9 @@ func InspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []Topology
 	}
 	// Use only the same authorized, freshness-checked rows as the node
 	// view. Keep fleet order and every affected layer of a mixed result.
+	inspection.ByPosition = make(map[int]LayerSteps, len(inspection.Affected))
 	for _, row := range inspection.Affected {
+		var steps LayerSteps
 		for i, finding := range [...]string{row.Input, row.Ingress, row.Forward, row.Declared} {
 			layer := &inspection.ByLayer[i]
 			switch finding {
@@ -102,13 +114,30 @@ func InspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []Topology
 				continue
 			case "missing", "mismatch":
 				layer.Differences++
-			case Unknown, v5.Stale:
+				steps.Compare = append(steps.Compare, layer.Label)
+			case Unknown:
+				if len(inputs[row.Position-1].Wire) == 0 {
+					layer.Absent++
+				} else {
+					layer.Inconclusive++
+				}
+				layer.Refresh++
+			case v5.Stale:
+				layer.Expired++
 				layer.Refresh++
 			default:
 				return StructureInspection{}, ErrInvalidView
 			}
+			if finding == Unknown || finding == v5.Stale {
+				steps.Refresh = append(steps.Refresh, layer.Label)
+			}
 			layer.Positions = append(layer.Positions, LayerFinding{Position: row.Position, Finding: finding})
 		}
+		inspection.ByPosition[row.Position] = steps
+	}
+	for i := range inspection.ByLayer {
+		layer := &inspection.ByLayer[i]
+		layer.Assessed = inspection.Total - layer.Refresh
 	}
 	return inspection, nil
 }
