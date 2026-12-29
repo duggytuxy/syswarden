@@ -412,7 +412,7 @@ Use `-benchmem`, the approved `-count` and an exact benchmark filter.
 Keep failures and diagnostics separately and stop on any failed command.
 This reader expects Linux AMD64 output with the package and CPU lines,
 one row per sample in the three units above, `PASS` and the timed `ok`
-line. Extra metrics and subbenchmarks need separate review.
+line. The investigation benchmarks below use an additional metric.
 
 Add `--go-benchmarks "${BENCHMARKS:?}" "${CONTROL_SHA256:?}" "${TRIAL_SHA256:?}"`
 to the size comparison. Use independently approved digests and another
@@ -427,6 +427,21 @@ Require `benchmark_samples_compared` equal to twice `samples` and
 budgets still apply to the existing paired builds. This comparison
 does not authenticate the collectors, change compiler pins, measure
 the full workload or establish acceptance of trial-built packages.
+
+For `syswarden-tui/pkg/investigation`, add a separate `us/p95` growth
+limit when selecting `BenchmarkIntegrityNavigation`, `BenchmarkTriageNavigation`,
+`BenchmarkTriageCoverageNavigation` or `BenchmarkTriageCoverageFilters`.
+Use the parent label in the plan with the optional `-2` worker suffix.
+Run the whole selected benchmark, including all subcases. The reader
+expects that suffix at the end of each printed subcase name.
+
+Require four metrics and `benchmark_cases_compared` equal to 3 for
+integrity or 6 for triage. The latter measures separate and grouped
+events at each of 80x24, 120x40 and 180x60. Each case must have the
+approved sample count under both compilers. Multiply twice `samples`
+by the case count for `benchmark_samples_compared`. A faster layout
+cannot compensate for a slower one. These local render timings leave
+end-to-end performance unverified.
 
 ## Check the files captured during a patch and return
 
@@ -638,6 +653,20 @@ Require `reader_dates_compared` equal to `reader_headers_compared`.
 Investigate clock skew, long transfers and cache reuse separately on a
 difference. Keep all original attempts. This conservative comparison
 does not reconstruct network delays or verify the deployed cache.
+
+### Match response digests to the captured bodies
+
+When the origin supplies a SHA-256 `Content-Digest` on every response,
+use `syswarden-reader-responses/v4` with the same exports and all v3
+checks. Require one value in the form `sha-256=:BASE64:` using padded
+standard Base64 of the raw digest. Preserve the headers as received.
+Never generate missing headers from the captured files.
+
+Require `reader_content_digests_compared` equal to `reader_responses_compared`.
+Each discovery response and immutable download must match the bytes
+for its own reader and URL. Missing, duplicate or mismatched values
+stop selection. This comparison cannot authenticate a server or replace
+signed metadata and package verification.
 
 ## Compare configuration and data after returning to the baseline
 

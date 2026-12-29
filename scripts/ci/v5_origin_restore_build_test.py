@@ -4,6 +4,7 @@ The local Git objects and updater signatures are real. Native signature reports,
 Go metadata, executables and installation records are synthetic.
 """
 
+import base64
 import contextlib
 from dataclasses import replace
 from email.utils import formatdate
@@ -804,13 +805,15 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         private = (str(directory), extra[-1])
         return before, args, directory, switch, plan, option, extra, private
 
-    def response_fixture(self, *, headers=False, dates=False):
+    def response_fixture(self, *, headers=False, dates=False, digests=False):
         _, args, readers, _, plan, _, extra, private = self.promotion_fixture()
         directory = self.origin.parent / "responses"
         directory.mkdir(mode=0o700)
         schema = "syswarden-reader-responses/v2" if headers else "syswarden-reader-responses/v1"
         if dates:
             schema = "syswarden-reader-responses/v3"
+        if digests:
+            schema = "syswarden-reader-responses/v4"
         responses = dict(schema=schema, readers_sha256=extra[-1])
         data = {}
 
@@ -826,6 +829,10 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     stamp = (plan[role]["resolved_unix_ms"] // 1000 if name == "channel.json"
                              else plan[role]["completed_unix_ms"] // 1000 - 59)
                     fields["date"] = [formatdate(stamp, usegmt=True)]
+                if digests:
+                    body = (readers / role / name).read_bytes()
+                    value = base64.b64encode(bytes.fromhex(digest(body))).decode()
+                    fields["content-digest"] = [f"sha-256=:{value}:"]
                 summary += "\t0\t0\t" + json.dumps(fields, indent=1)
             return (summary + "\n").encode()
 
@@ -894,6 +901,34 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     changed = wire.replace(before, after, 1)
                     self.assertNotEqual(changed, wire)
                     with self.subTest(role=role, value=after):
+                        self.run_documented(args + extra + option(**{role: changed}), private, 1)
+            candidate.assert_not_called()
+
+    def test_reader_content_digests_bind_discovery_and_each_object_to_its_own_transfer(self):
+        args, extra, private, _, data, option = self.response_fixture(headers=True, dates=True, digests=True)
+        selected = option()
+        private += tuple(selected[1:])
+        report = self.run_documented(args + extra + selected, private, 0)
+        for field in ("responses", "headers", "dates", "content_digests"):
+            self.assertEqual(report[f"reader_{field}_compared"], 12)
+        self.assertFalse(report["live_cache_verified"] or report["live_routing_verified"])
+
+        def hashes(wire):
+            return [line.strip().strip(b'"') for line in wire.splitlines() if b"sha-256=:" in line]
+
+        with patch.object(origin, "_candidate") as candidate:
+            for role, wire in data.items():
+                values = hashes(wire)
+                self.assertEqual(len(values), 6)
+                other = hashes(data["before" if role == "after" else "after"])
+                for source, replacement in (
+                        (values[0], other[0]), (values[1], other[1]), (values[2], values[3]),
+                        (values[-1], values[0]), (b"content-digest", b"unrelated"),
+                        (values[0], values[0] + b'", "' + values[0]),
+                        (b"sha-256=:", b"sha-512=:"), (b"sha-256=:", b"sha-256=")):
+                    changed = wire.replace(source, replacement, 1)
+                    self.assertNotEqual(changed, wire)
+                    with self.subTest(role=role):
                         self.run_documented(args + extra + option(**{role: changed}), private, 1)
             candidate.assert_not_called()
 
@@ -1312,6 +1347,57 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         records = exports(trial)
         for change in (dict(samples=True), dict(samples=2), dict(samples=5), dict(max_growth_bps={"ns/op": 0})):
             self.run_documented(args + option(plan | dict(benchmark=budget | change)) + records, private, 1)
+
+    def test_go_trial_checks_tui_tail_latency_for_each_grouping_and_terminal_size(self):
+        args, plan, option, _ = self.binary_size_fixture()
+        limits = {"ns/op": 0, "us/p95": 1000, "B/op": 0, "allocs/op": 0}
+        package = "syswarden-tui/pkg/investigation"
+        budget = dict(trial="1.27.1", package=package, name="BenchmarkTriageCoverageFilters-2",
+                      samples=3, max_growth_bps=limits)
+        plan.update(schema="syswarden-archive-size-plan/v3", benchmark=budget)
+        directory = self.origin.parent / "benchmarks"
+        directory.mkdir(mode=0o700)
+
+        def transcript(version, trial):
+            header = (f"{self.commit}\ngo version go{version} linux/amd64\ngoos: linux\ngoarch: amd64\n"
+                      f"pkg: {package}\ncpu: Synthetic processor\n")
+            rows = []
+            base = budget["name"].removesuffix("-2")
+            for shape in (("separate/", "grouped/") if "Triage" in base else ("",)):
+                for size in ("80x24", "120x40", "180x60"):
+                    fast = shape == "grouped/" and size == "80x24"
+                    p95 = (11 if trial else 10) if fast else 100
+                    label = f"{base}/{shape}{size}-2"
+                    rows.append(f"{label} \t 500 \t 9999 ns/op\t {p95}.00 us/p95\t 16 B/op\t 1 allocs/op\n" * 3)
+            return (header + "".join(rows) + f"PASS\nok  \t{package}\t1.200s\n").encode()
+
+        def exports(source, trial):
+            pins = []
+            for name, raw in (("control", source), ("trial", trial)):
+                path = directory / (name + ".bench")
+                pins.append(write(path, raw))
+                path.chmod(0o600)
+            return ["--go-benchmarks", str(directory), *pins]
+
+        before, after = transcript(plan["go_version"], False), transcript(budget["trial"], True)
+        selected, records = option(plan), exports(before, after)
+        private = (*selected[1:], *records[1:], package, "Synthetic processor", "BenchmarkTriage")
+        report = self.run_documented(args + selected + records, private, 0)
+        self.assertEqual(report["benchmark_cases_compared"], 6)
+        self.assertEqual(report["benchmark_samples_compared"], 36)
+        self.assertEqual(report["benchmark_metrics_compared"], 4)
+        self.assertFalse(report["rebuilds"]["toolchain_accepted"])
+        for old, new in ((b"11.00", b"11.00001"), (b"11.00", b"0"), (b"us/p95", b"ms/p95"),
+                         (b"80x24", b"120x40"), (b"grouped", b"separate"), (b"180x60-2", b"180x60")):
+            with self.subTest(field=old):
+                self.run_documented(args + selected + exports(before, after.replace(old, new, 1)), private, 1)
+        budget["name"] = "BenchmarkIntegrityNavigation-2"
+        both = exports(transcript(plan["go_version"], False), transcript(budget["trial"], True))
+        report = self.run_documented(args + option(plan) + both, private, 0)
+        self.assertEqual(report["benchmark_cases_compared"], 3)
+        self.assertEqual(report["benchmark_samples_compared"], 18)
+        del limits["us/p95"]
+        self.run_documented(args + option(plan) + both, private, 1)
 
     def test_archive_size_plan_covers_all_paired_package_variants_before_selection(self):
         args, row, plan, items, option = self.size_fixture()

@@ -67,7 +67,7 @@ func TestAlertReportsInspectFilteredReceipt(t *testing.T) {
 		screen := drawAlertGuide(t, v, p, now, size[0], size[1])
 		flat := strings.Join(strings.Fields(screen), " ")
 		for _, expected := range []string{"Kernel observation 0 0", "> WAF detection 2 0", "WAF ban report 1 0",
-			"WAF simulation 1 0", "WAF shadow alert 1 0", "WAF allowance 0 128", "WAF JSON error 1 0",
+			"WAF simulation 1 0", "WAF shadow alert 1 0", "WAF allow report 0 128", "WAF JSON error 1 0",
 			"Unknown report 1 0", "Missed 1"} {
 			if !strings.Contains(flat, expected) {
 				t.Fatalf("missing %q\n%s", expected, screen)

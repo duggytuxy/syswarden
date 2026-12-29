@@ -7,6 +7,7 @@ Only a protected reviewer can authorize the input pins, clock and continuity sta
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import ExitStack
 from email.utils import format_datetime, parsedate_to_datetime
 from fractions import Fraction
@@ -651,9 +652,9 @@ def _read_benchmarks(stack, selection, seen):
     return raw
 
 
-def _go_samples(raw, commit, version, package, name, count):
+def _go_samples(raw, commit, version, package, names, count, metrics):
     """Read one complete Linux AMD64 go test -benchmem run with a commit and compiler prefix."""
-    if not raw.endswith(b"\n") or raw.count(b"\n") != count + 8:
+    if not raw.endswith(b"\n") or raw.count(b"\n") != count * len(names) + 8:
         raise ValueError("incomplete benchmark transcript")
     lines = raw[:-1].decode("ascii").split("\n")
     if (lines[:5] != [commit, "go version go" + version + " linux/amd64",
@@ -662,18 +663,19 @@ def _go_samples(raw, commit, version, package, name, count):
             or lines[-2] != "PASS"
             or not re.fullmatch(r"ok[ \t]+" + re.escape(package) + r"[ \t]+[0-9]{1,8}\.[0-9]{3}s", lines[-1])):
         raise ValueError("unexpected benchmark scope or outcome")
-    samples = []
+    samples = {name: [] for name in names}
     for line in lines[6:-2]:
         fields = re.split(r"[ \t]+", line)
-        if (len(fields) != 8 or fields[0] != name or fields[3::2] != ["ns/op", "B/op", "allocs/op"]
+        if (fields[0] not in samples or len(samples[fields[0]]) >= count
+                or len(fields) != 2 * len(metrics) + 2 or fields[3::2] != metrics
                 or not re.fullmatch(r"[1-9][0-9]{0,17}", fields[1])
-                or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,9})?", fields[2])
-                or any(not re.fullmatch(r"[0-9]{1,18}", value) for value in fields[4::2])):
+                or any(not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,9})?", value) for value in fields[2:-4:2])
+                or any(not re.fullmatch(r"[0-9]{1,18}", value) for value in fields[-4::2])):
             raise ValueError("unexpected benchmark sample")
-        elapsed = Fraction(fields[2])
-        if elapsed <= 0:
+        timings = tuple(map(Fraction, fields[2:-4:2]))
+        if min(timings) <= 0:
             raise ValueError("invalid benchmark duration")
-        samples.append((elapsed, int(fields[4]), int(fields[6])))
+        samples[fields[0]].append((*timings, int(fields[-4]), int(fields[-2])))
     return lines[5], samples
 
 
@@ -681,24 +683,38 @@ def _compare_benchmarks(plan, raw, commit, control):
     """Apply the prior growth limit for each metric to every trial against the control median."""
     delivery.gate.exact_keys(plan, {"trial", "package", "name", "samples", "max_growth_bps"}, "benchmark")
     trial, package, name, count = (plan[key] for key in ("trial", "package", "name", "samples"))
-    metrics = ("ns/op", "B/op", "allocs/op")
-    limits = delivery.gate.exact_keys(plan["max_growth_bps"], set(metrics), "benchmark limits")
     if (any(type(field) is not str for field in (trial, package, name))
             or not re.fullmatch(r"1\.27\.(?:0|[1-9][0-9]{0,3})", trial) or trial == control
             or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,255}", package)
             or not re.fullmatch(r"Benchmark[a-zA-Z0-9_]{1,128}(?:-2)?", name)
-            or type(count) is not int or not 3 <= count <= 99 or count % 2 == 0
-            or any(type(limit) is not int or not 0 <= limit <= 10000 for limit in limits.values())):
+            or type(count) is not int or not 3 <= count <= 99 or count % 2 == 0):
         raise ValueError("invalid Go trial plan")
-    control_cpu, before = _go_samples(raw[0], commit, control, package, name, count)
-    trial_cpu, after = _go_samples(raw[1], commit, trial, package, name, count)
+    names = [name]
+    metrics = ["ns/op", "B/op", "allocs/op"]
+    # The investigation benchmarks report a separate tail latency for
+    # every terminal size and grouping. Never pool those measurements.
+    base = name.removesuffix("-2")
+    if package == "syswarden-tui/pkg/investigation" and base in (
+            "BenchmarkIntegrityNavigation", "BenchmarkTriageNavigation",
+            "BenchmarkTriageCoverageNavigation", "BenchmarkTriageCoverageFilters"):
+        shapes = ("",) if base == "BenchmarkIntegrityNavigation" else ("separate/", "grouped/")
+        names = [f"{base}/{shape}{size}{name[len(base):]}"
+                 for shape in shapes for size in ("80x24", "120x40", "180x60")]
+        metrics.insert(1, "us/p95")
+    limits = delivery.gate.exact_keys(plan["max_growth_bps"], set(metrics), "benchmark limits")
+    if any(type(limit) is not int or not 0 <= limit <= 10000 for limit in limits.values()):
+        raise ValueError("invalid Go growth limit")
+    control_cpu, before = _go_samples(raw[0], commit, control, package, names, count, metrics)
+    trial_cpu, after = _go_samples(raw[1], commit, trial, package, names, count, metrics)
     if control_cpu != trial_cpu:
         raise ValueError("different benchmark CPUs")
-    for index, metric in enumerate(metrics):
-        baseline = sorted(row[index] for row in before)[count // 2]
-        if any(row[index] * 10000 > baseline * (10000 + limits[metric]) for row in after):
-            raise ValueError("Go trial exceeded the declared growth limit")
-    return dict(benchmark_samples_compared=count * 2, benchmark_metrics_compared=len(metrics))
+    for label in names:
+        for index, metric in enumerate(metrics):
+            baseline = sorted(row[index] for row in before[label])[count // 2]
+            if any(row[index] * 10000 > baseline * (10000 + limits[metric]) for row in after[label]):
+                raise ValueError("Go trial exceeded the declared growth limit")
+    return dict(benchmark_samples_compared=count * len(names) * 2, benchmark_metrics_compared=len(metrics),
+                benchmark_cases_compared=len(names))
 
 
 def _archive_sizes(plan, baseline, patch, benchmarks=None):
@@ -876,16 +892,16 @@ def _reader_responses(stack, selection, readers_pin, seen):
     records = private.Records(root)
     plan = ivv.strict_json(records.read("responses.json", 1024, delivery._require_pin(selection[1])))
     delivery.gate.exact_keys(plan, {"schema", "readers_sha256", "before", "after"}, "response pins")
-    dates = plan["schema"] == "syswarden-reader-responses/v3"
-    headers = dates or plan["schema"] == "syswarden-reader-responses/v2"
-    if (not headers and plan["schema"] != "syswarden-reader-responses/v1") or plan["readers_sha256"] != readers_pin:
+    versions = {f"syswarden-reader-responses/v{i}": i for i in range(1, 5)}
+    if type(plan["schema"]) is not str or plan["schema"] not in versions or plan["readers_sha256"] != readers_pin:
         raise ValueError("wrong response scope")
-    limit = 128 << 10 if headers else 4096
+    version = versions[plan["schema"]]
+    limit = 128 << 10 if version >= 2 else 4096
     summaries = {role: records.read(role + ".tsv", limit, delivery._require_pin(plan[role]))
                  for role in ("before", "after")}
     records.claim_files(seen)
     stack.callback(records.recheck)
-    return summaries, headers, dates
+    return summaries, version
 
 
 def _cache_headers(fields, size, discovery, observed_ms=None):
@@ -926,7 +942,7 @@ def _cache_headers(fields, size, discovery, observed_ms=None):
         raise ValueError("invalid or stale response")
 
 
-def _compare_responses(raw, urls, captured, *, headers=False, interval=None):
+def _compare_responses(raw, urls, captured, *, version, interval):
     """Require one direct HTTP 200 response per captured file, beginning with discovery."""
     discovery = BASE + "latest/channel.json"
     pending = {discovery: "channel.json", **{url: name for name, url in urls.items()}}
@@ -934,7 +950,7 @@ def _compare_responses(raw, urls, captured, *, headers=False, interval=None):
     decoder = json.JSONDecoder(object_pairs_hook=delivery.v5_acceptance.unique_object)
     count = len(pending)
     for index in range(count):
-        if headers:
+        if version >= 2:
             url, status, redirects, size, exit_code, tls, body = data.split("\t", 6)
             if exit_code != "0" or tls != "0":
                 raise ValueError("failed transfer or TLS verification")
@@ -944,7 +960,7 @@ def _compare_responses(raw, urls, captured, *, headers=False, interval=None):
             data = body[end + 1:]
             # For this profile discovery must be current at resolution, and
             # every immutable object must remain fresh through completion.
-            observed = None if interval is None else interval[0 if index == 0 else 1]
+            observed = interval[0 if index == 0 else 1] if version >= 3 else None
             _cache_headers(fields, size, index == 0, observed)
         else:
             line, separator, data = data.partition("\n")
@@ -955,6 +971,12 @@ def _compare_responses(raw, urls, captured, *, headers=False, interval=None):
         if (name is None or (index == 0 and url != discovery) or status != "200"
                 or redirects != "0" or size != str(captured[name][0])):
             raise ValueError("missing, redirected or incomplete reader response")
+        if version >= 4:
+            # The header profile excludes encoding and partial responses.
+            # Bind each response to the bytes from its own reader and URL.
+            digest = base64.b64encode(bytes.fromhex(captured[name][1])).decode("ascii")
+            if fields.get("content-digest") != [f"sha-256=:{digest}:"]:
+                raise ValueError("reader content digest differs from the captured body")
     if data:
         raise ValueError("unexpected reader response")
     return count
@@ -967,7 +989,7 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
     if plan["schema"] != "syswarden-promotion-readers/v1":
         raise ValueError("wrong reader profile")
     if responses is not None:
-        summaries, headers, dates = _reader_responses(stack, responses, selection[1], seen)
+        summaries, version = _reader_responses(stack, responses, selection[1], seen)
     compared = 0
     family = options["family"]
     package = "syswarden-base" if options["installation"] == "fresh" else options["installation"]
@@ -997,15 +1019,17 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         if captured != expected:
             raise ValueError("reader received a mixed or incomplete release")
         if responses is not None:
-            compared += _compare_responses(summaries[role], row["urls"], captured, headers=headers,
-                                           interval=(start, end) if dates else None)
+            compared += _compare_responses(summaries[role], row["urls"], captured, version=version,
+                                           interval=(start, end))
     if responses is None:
         return {}
     result = dict(reader_responses_compared=compared, live_routing_verified=False)
-    if headers:
+    if version >= 2:
         result["reader_headers_compared"] = compared
-    if dates:
+    if version >= 3:
         result["reader_dates_compared"] = compared
+    if version >= 4:
+        result["reader_content_digests_compared"] = compared
     return result
 
 

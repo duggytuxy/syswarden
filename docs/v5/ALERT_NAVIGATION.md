@@ -63,7 +63,7 @@ after 30 seconds even if a reader stalls. Both states hide the previous
 layers. A clock rollback clears the observation and shows `--:--:--Z`
 until a new check. These changes do not move the selection, advance stream
 counters or establish the outcome of an individual alert. The text stream
-keeps its existing format.
+does not run this structural check.
 
 The `>` marker selects a row. `RCVD UTC` is the local receipt time in UTC.
 Details show the full date and the separate WAF event time when available.
@@ -121,8 +121,10 @@ review. This session provides no durable replay.
 
 Press Shift+N from the paused feed or details in either local viewer.
 The preview shows matching and total rows in both windows. It identifies
-the first pending match by session number and shows how many retained
-rows would leave the window. Esc returns without advancing.
+the first pending match by session number, shows the report kind and
+explains what can be inferred. Its address and context stay hidden until
+inspection. Check how many retained rows would leave the window. Esc
+returns without advancing.
 
 For example, after a pause on a WAF ban report, two unrelated arrivals
 precede another ban report. Enter moves all three arrivals into the
@@ -206,8 +208,8 @@ Malformed WAF input counts under **WAF JSON error**. Ambiguous or
 unsupported actions count under **Unknown report**. Neither can supply
 a ban report. Check `g` for missed or evicted rows outside both windows.
 The [keyboard regression](../../src/core/syswarden-cli/cmd/alerts_guidance_linux_amd64_test.go)
-uses synthetic receipts. The redirected text stream keeps its existing
-format.
+uses synthetic receipts. See [text output](#read-redirected-alerts) for
+the corresponding noninteractive labels.
 
 ## Compare receipt ages while paused
 
@@ -378,18 +380,48 @@ required.
 
 ## Interpret the evidence
 
-Kernel entries show `OBSERVATION`. The WAF column displays reported codes,
-including `SIMULATED-BAN` and `SHADOW-ALERT`. A missing or unfamiliar code
-shows `UNKNOWN`. A decoding failure shows `JSON ERROR` without advancing
-the source receipt indicator. These labels do not establish severity, policy
-intent, enforcement success or current protection.
+The table, the pending preview and redirected output use the same
+report labels. Enter opens the source code and a short explanation.
+The code remains available for exact filtering. The address history
+keeps compact codes to leave room for nearby receipts.
 
-The interactive feed and details omit raw WAF payloads, SSH usernames and
-diagnostic text. They restrict IPs to valid unscoped addresses and labels to
-short ASCII identifiers. A kernel record needs exactly one complete `SRC`
-field for the view to show its address. A narrow table can shorten a field. Open details
-to inspect it. Redirected output and the incomplete-removal fallback keep
-the existing text format and its disclosure behavior.
+| Feed label | Code | Evidence to check |
+| --- | --- | --- |
+| Kernel observation | `OBSERVATION` | Check packet outcomes separately, even for a log marker named DROP. |
+| WAF detection | `DETECTED` | Look for a separate response. |
+| WAF ban report | `BANNED` | Verify the selected owner, control and expiry independently. |
+| WAF simulation or WAF shadow alert | `SIMULATED-BAN` or `SHADOW-ALERT` | Neither establishes a live block. |
+| WAF allow report | `ALLOWED` | Check policy intent separately. An allow report cannot confirm block removal. |
+| Compliance OK or Compliance drift | `COMPLIANCE-OK` or `COMPLIANCE-DRIFT` | Compare the finding with the approved policy. |
+| Unknown report | `UNKNOWN` | The report lacks a recognized, unambiguous action or required ban address. |
+| WAF JSON error | `JSON ERROR` | Decoding failed. Check collection gaps. This row leaves the last accepted receipt unchanged. |
+
+Live receipt labels do not establish severity, policy intent, enforcement
+success or current protection. The [synthetic regression](../../src/core/syswarden-cli/cmd/alerts_evidence_linux_amd64_test.go)
+checks each label and its explanation during inspection and a pending step.
+
+### Read redirected alerts
+
+This candidate changes the human-readable text lines for redirected output
+and interrupted-removal fallback. Check local consumers before upgrading.
+For example, the following synthetic detection omits address and service
+information that the follower could not validate.
+
+```text
+[2026-01-01T12:00:00Z] [LIVE] [WAF] [WAF detection] [code=DETECTED] unavailable -> unavailable | Reported unavailable | Enforcement unverified
+```
+
+The first timestamp is the UTC receipt time. **Reported** gives the
+separate WAF event time when present. The kernel follower supplies no
+event time. A quiet follower can remain connected without proving health.
+Check **NOTICE** and **ERROR** locally if collection appears incomplete.
+
+Both displays omit raw WAF payloads, malformed input, SSH usernames and
+follower diagnostic text. They restrict IPs to valid unscoped addresses and
+labels to short ASCII identifiers. A kernel record needs exactly one
+complete `SRC` field for the view to show its address. A narrow table can
+shorten a field. Open details to inspect it. Treat text output as private
+because it can still contain addresses and service labels.
 
 The [historical alert reader](ALERT_INVESTIGATION.md) requires a separately
 authorized journal and policy decision. This live window has no journal

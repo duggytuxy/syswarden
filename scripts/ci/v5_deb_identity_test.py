@@ -129,6 +129,20 @@ class DebIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             identity.check_target(_package([*_controls(False), ("postrm", tar.HOOK, b"extra")], _payload(False)))
 
+    def test_checksums_cover_all_regular_data_including_empty_files_and_exclude_links(self):
+        extra = [("opt/syswarden/state", tar.DIR, b""),
+                 ("usr/local/bin/syswarden", tar.LINK, b"/opt/syswarden/bin/syswarden-cli"),
+                 ("opt/syswarden/state/empty", tar.FILE, b""),
+                 ("etc/syswarden/example.toml", tar.FILE, b"enabled = false\n")]
+        data = _package(_controls(False), [*_payload(False), *extra])
+        members = identity.migration_members(data, source=False)
+        for path, _, content in extra:
+            self.assertIn(b"/" + path.encode(), members.paths)
+            line = f"{hashlib.sha256(content).hexdigest()}  /{path}\n".encode()
+            self.assertEqual(line in members.checksums, path.endswith(("empty", ".toml")))
+        self.assertEqual(members.checksums.count(b"\n"), 6)
+        self.assertNotIn(b"/control/", members.checksums)
+
     def test_truncation_trailing_bytes_and_expansion_limits(self):
         for source in (False, True):
             control = tar._gzip(tar._tar(_controls(source)) + tar.END)

@@ -151,7 +151,7 @@ func TestAlertHealthNoticeOrderAtSameReceipt(t *testing.T) {
 		(<-q.updates).apply()
 	}
 	if !strings.Contains(view.GetText(false), "NOTICE") || strings.Contains(view.GetText(false), "synthetic") ||
-		strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "synthetic notice") {
+		strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "NOTICE") || strings.Contains(out.String(), "synthetic") {
 		t.Fatal("an older status hid the source notice or changed its disclosure")
 	}
 }

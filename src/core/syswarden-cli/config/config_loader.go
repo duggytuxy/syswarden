@@ -285,6 +285,9 @@ func setDefaults(v *viper.Viper, configDir string) {
 	v.SetDefault("integrations.ha.heartbeat_timeout_seconds", 10)
 	v.SetDefault("integrations.ha.request_timeout_seconds", 5)
 	v.SetDefault("integrations.bunkerweb.enabled", false)
+	v.SetDefault("integrations.barracuda.enabled", false)
+	v.SetDefault("integrations.barracuda.mode", barracudaObserve)
+	v.SetDefault("integrations.barracuda.max_ttl_seconds", barracudaMaxTTL)
 }
 
 func resolveModularSaaSAlias(v *viper.Viper, observed map[string]struct{}) {
@@ -405,6 +408,7 @@ func mapModularToLegacy(m *ModularConfig) *Config {
 	candidate.WebhookURLSlack = m.Integrations.Webhooks.SlackURL
 	candidate.WebhookURLTeams = m.Integrations.Webhooks.TeamsURL
 	candidate.BunkerWebEnabled = m.Integrations.BunkerWeb.Enabled
+	candidate.Barracuda = m.Integrations.Barracuda
 
 	candidate.EnableWazuh = m.Integrations.Wazuh.Enabled
 	candidate.WazuhInstallAgent = m.Integrations.Wazuh.InstallAgent

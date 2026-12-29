@@ -488,3 +488,25 @@ func TestFirewalldReplayRechecksZoneAfterMembership(t *testing.T) {
 		}
 	}
 }
+
+func TestFirewalldRejectsConflictingDefaultZones(t *testing.T) {
+	const stable = "work (default)\n  interfaces: sw0\npublic\n  interfaces: bridge0"
+	const changed = "work (default)\n  interfaces: sw0\npublic (default)\n  interfaces: bridge0"
+	f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+	t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", stable)
+	t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "zone-probes"))
+	t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", changed)
+	t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", "2")
+	initial := string(readRootedTestFile(t, f.receipt))
+	plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileLinuxFirewallWrapperPlan(plan); err == nil || !strings.Contains(err.Error(), "multiple default annotations") {
+		t.Fatal("inconsistent zone inventory accepted", err)
+	}
+	f.assertNoMutation(t)
+	if got := string(readRootedTestFile(t, f.receipt)); got != initial {
+		t.Fatal("ownership changed on ambiguous replay")
+	}
+}

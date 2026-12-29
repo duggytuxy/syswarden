@@ -219,39 +219,38 @@ class IsolationTests(unittest.TestCase):
         verify.assert_called_once_with(stream, *pins, native=True, archives=True)
         self.assertEqual(json.loads(out.getvalue())["coverage"]["open_by_operation"], dict.fromkeys(isolation.STAGES, 48))
 
-    def test_require_native_progress_rejects_replaced_failure_at_full_coverage(self):
+    def coverage_fixture(self):
         files = [builds.elf(name, static_apk=True) for name in isolation.TOOLS]
         tools = dict(zip(isolation.TOOLS, map(pin, files), strict=True))
         prefix, plan, denied = self.pair_inputs(list(tools.values()))
         self.doc = isolation.template(io.BytesIO(prefix), *self.pins, native=True)
-        first = self.receipt(0, 0, b"private install")
-        initial = json.dumps(self.doc).encode()
-        failed = self.receipt(15, 23, b"private failure", "failed")
-        prior = json.dumps(self.doc).encode()
-        others = b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
-                          for i in range(16) for j in range(24) if (i, j) not in ((0, 0), (15, 23)))
 
-        def combined(previous, records, status, *, check_inputs=False):
+        def combined(previous, records, status, *, first_record=None, writes=True):
             current = json.dumps(self.doc).encode()
             build = json.dumps(dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(current),
                                     executables=tools)).encode()
             pair = json.dumps(plan | dict(builds_sha256=pin(build))).encode()
             expiry, reports = self.expiry_streams(plan, pin(pair))
-            reports = self.write_reports(*reports)
-            expiry.update(schema="syswarden.expiry-files.v2", permitted_sha256=pin(reports[0]),
-                          denied_sha256=pin(reports[1]))
+            if writes:
+                reports = self.write_reports(*reports)
+                expiry.update(schema="syswarden.expiry-files.v2")
+            expiry.update(permitted_sha256=pin(reports[0]), denied_sha256=pin(reports[1]))
             controls = json.dumps(expiry).encode()
-            pins = list(map(pin, (current, build, pair, controls, previous)))
+            pins = list(map(pin, (current, build, pair, controls)))
             guest = (frame(build) + b"".join(map(frame, files)) + frame(pair) + denied
                      + frame(controls) + b"".join(map(frame, reports)))
             archives = b"".join(map(frame, self.files.values()))
-            head = prefix + frame(current) + frame(previous)
+            head = prefix + frame(current)
+            mode = "require-native-coverage"
+            if previous is not None:
+                pins.append(pin(previous))
+                head += frame(previous)
+                mode = "require-native-progress"
             data = head + guest + archives + records
-            mode = "require-native-progress"
             # The fixture has synthetic ELF headers and no Go metadata.
             with mock.patch.object(isolation.build, "_check_metadata"):
                 result = self.command(mode, pins, data, status)
-                if check_inputs:
+                if first_record is not None:
                     self.command(mode, pins[:-1], data, 2)
                     for i in range(len(pins)):
                         wrong = pins.copy()
@@ -259,11 +258,36 @@ class IsolationTests(unittest.TestCase):
                         self.command(mode, wrong, data, 1)
                     self.command(mode, pins, prefix + frame(current) + guest + frame(previous) + archives + records, 1)
                     self.command(mode, pins, head + guest + records, 1)
-                    self.command(mode, pins, head + guest + archives + records[len(first):], 1)
+                    self.command(mode, pins, head + guest + archives + records[len(first_record):], 1)
                     self.command(mode, pins, data + b"x", 1)
             if result:
                 self.assertNotIn("private", result)
                 return json.loads(result)
+        return combined
+
+    def test_required_coverage_keeps_archived_read_controls_incomplete_despite_all_native_passes(self):
+        combined = self.coverage_fixture()
+        empty = json.dumps(self.doc).encode()
+        records = b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
+                           for i in range(16) for j in range(24))
+        for previous in (None, empty):
+            with self.subTest(progress=previous is not None):
+                archived = combined(previous, records, 3, writes=False)
+                current = combined(previous, records, 0)
+                self.assertEqual(archived["native"], current["native"])
+                self.assertTrue(archived["coverage"]["all_rows_reported_pass"])
+                self.assertFalse(archived["coverage"]["expiry_writes_compared"])
+                self.assertTrue(current["coverage"]["expiry_writes_compared"])
+                self.assertFalse(current["release_acceptance"])
+
+    def test_require_native_progress_rejects_replaced_failure_at_full_coverage(self):
+        combined = self.coverage_fixture()
+        first = self.receipt(0, 0, b"private install")
+        initial = json.dumps(self.doc).encode()
+        failed = self.receipt(15, 23, b"private failure", "failed")
+        prior = json.dumps(self.doc).encode()
+        others = b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
+                          for i in range(16) for j in range(24) if (i, j) not in ((0, 0), (15, 23)))
 
         incomplete = combined(prior, first + others + failed, 3)
         self.assertEqual(incomplete["progress"]["retained"], 2)
@@ -276,7 +300,7 @@ class IsolationTests(unittest.TestCase):
         combined(prior, complete, 1)
         combined(json.dumps(self.doc).encode() + b"\n", complete, 1)
         # The same 384 passes extend only the checkpoint before the failure.
-        result = combined(initial, complete, 0, check_inputs=True)
+        result = combined(initial, complete, 0, first_record=first)
         self.assertTrue(result["coverage"]["all_rows_reported_pass"])
         self.assertEqual(result["progress"]["previous_sha256"], pin(initial))
         self.assertEqual(sum(result["progress"]["added_by_operation"].values()), 383)

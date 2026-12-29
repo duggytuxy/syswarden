@@ -255,8 +255,7 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 	for _, edit := range plan {
 		projected[edit.target.relative] = edit.content
 	}
-	merged, err := readMergedPolicy(root, snapshot, projected)
-	if err != nil || validateConfig(merged) != nil {
+	if err := validateReportingRestart(root, snapshot, projected); err != nil {
 		return errors.New("retired reporting migration requires a valid merged policy, review the active configuration privately")
 	}
 	if !publish || len(plan) == 0 {
@@ -300,6 +299,32 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 		return err
 	}
 	return refuseRetainedReportingStages(root)
+}
+
+// The v4.02.8 integration template also carried a historical HA default.
+// Check the same source eligibility as an inspection on the cleaned bytes.
+// Only an ordinary load can perform the separate HA compatibility edit.
+func validateReportingRestart(root string, snapshot *mergedConfigSnapshot, projected map[string][]byte) error {
+	merged, err := readMergedPolicy(root, snapshot, projected)
+	if err != nil {
+		return err
+	}
+	if historicalDefaultHAState(merged) {
+		var sources []modularConfigSource
+		if err := snapshot.visitSources(root, func(relative string, raw []byte) error {
+			if replacement, changed := projected[relative]; changed {
+				raw = replacement
+			}
+			sources = append(sources, modularConfigSource{relative: relative, content: raw})
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := normalizeHistoricalModularHA(merged, sources, false); err != nil {
+			return err
+		}
+	}
+	return validateConfig(merged)
 }
 
 // An interrupted exchange can leave the original, potentially sensitive

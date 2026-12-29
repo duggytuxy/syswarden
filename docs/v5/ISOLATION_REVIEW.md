@@ -502,7 +502,7 @@ cannot substitute for the original stream.
 
 | Exit | Meaning | Operator action |
 | --- | --- | --- |
-| 0 | All 384 rows report a pass | Independently assess the underlying observations and the candidate |
+| 0 | All 384 rows report a pass and both guest write controls match | Independently assess the underlying observations and the candidate |
 | 3 | The stream is valid and coverage is incomplete | Read the private JSON report and retain failures |
 | 1 | Review failed | Recheck the approved pins, framing and original bytes |
 | 2 | Invalid invocation | Check the mode and arguments |
@@ -516,6 +516,12 @@ A null entry means the target has no outstanding row.
 For example, one unresolved purge for the last account still returns 3
 even if all 383 other rows report a pass. Preserve the earlier observation
 and its original receipt when arranging a new collection.
+
+For both required coverage commands, also check
+`coverage.expiry_writes_compared`. An archived v1 expiry plan can still
+be reviewed, but returns 3 here even with 384 reported passes. Supply
+fresh [v2 controls](#check-write-access-with-an-independent-control)
+for both guests. Preserve the original reports and their pins.
 
 Success describes reporting coverage for 48 account campaigns across
 16 targets. Component captures and byte comparisons cannot prove
@@ -547,5 +553,6 @@ Read both `progress` and `coverage` in the same report. At least one empty
 row must gain an observation. Replacing or dropping a prior result, even
 to report 384 passes, stops the review with exit 1 and no report. Retaining
 a failed purge and filling every other row yields exit 3 with the failure
-still visible. Exit 0 requires progress and 384 reported passes. It leaves
-native execution unverified, IVV unassessed and release acceptance false.
+still visible. Exit 0 requires progress, both guest write controls and
+384 reported passes. It leaves native execution unverified, IVV unassessed
+and release acceptance false.

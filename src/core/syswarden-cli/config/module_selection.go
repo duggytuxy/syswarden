@@ -85,6 +85,9 @@ func resolveWazuhAgentRequest(v *viper.Viper) error {
 // installations preserve their old behavior; missing switches in this profile
 // remain disabled. Environment variables cannot grant module consent.
 func resolveOptionalModules(v *viper.Viper) error {
+	if err := rejectBarracudaEnvironment(); err != nil {
+		return err
+	}
 	keys := append([]string{"core.install_profile", "network.policy_mode", wazuhInstallKey, wazuhVersionKey}, optionalModuleKeys...)
 	for _, key := range keys {
 		env := "SYSWARDEN_" + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
@@ -145,6 +148,9 @@ func resolveOptionalModules(v *viper.Viper) error {
 }
 
 func validateOptionalModuleDocument(relative string, document map[string]any) error {
+	if err := validateBarracudaDocument(relative, document); err != nil {
+		return err
+	}
 	if err := validateThreatListDocument(relative, document); err != nil {
 		return err
 	}

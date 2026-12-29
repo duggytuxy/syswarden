@@ -75,6 +75,13 @@ type LayerSteps struct {
 	Compare, Refresh []string `json:"-"`
 }
 
+// StructureWork partitions affected positions once across all layers.
+// A matched node requires no structural work. This classification has
+// no control or packet evidence and cannot authorize a change.
+type StructureWork struct {
+	CompareOnly, Both, RefreshOnly []int `json:"-"`
+}
+
 // StructureInspection is private. Positions start at one and refer only to
 // this exact selection. Refresh counts nodes with any incomplete check.
 type StructureInspection struct {
@@ -83,6 +90,7 @@ type StructureInspection struct {
 	ByLayer    [4]LayerReview `json:"-"`
 	Refresh    int
 	ByPosition map[int]LayerSteps `json:"-"`
+	Work       StructureWork      `json:"-"`
 }
 
 // InspectStructure requires independent permission for counts, positions
@@ -132,6 +140,18 @@ func InspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []Topology
 				steps.Refresh = append(steps.Refresh, layer.Label)
 			}
 			layer.Positions = append(layer.Positions, LayerFinding{Position: row.Position, Finding: finding})
+		}
+		// Count by position, never by summing the independent layer totals.
+		work := &inspection.Work
+		switch {
+		case len(steps.Compare) > 0 && len(steps.Refresh) > 0:
+			work.Both = append(work.Both, row.Position)
+		case len(steps.Compare) > 0:
+			work.CompareOnly = append(work.CompareOnly, row.Position)
+		case len(steps.Refresh) > 0:
+			work.RefreshOnly = append(work.RefreshOnly, row.Position)
+		default:
+			return StructureInspection{}, ErrInvalidView
 		}
 		inspection.ByPosition[row.Position] = steps
 	}

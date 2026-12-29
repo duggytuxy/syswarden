@@ -386,9 +386,10 @@ class ExternalGuidanceTests(unittest.TestCase):
         release = root + "v5.00.0/"
         manifest = release + "syswarden-update-manifest-v1.json"
         package = release + "syswarden-base_5.00.0_amd64.deb"
+        verification = [manifest, manifest + ".sig", release + "SHA256SUMS.txt", release + "syswarden-sbom.spdx.json"]
 
         def compare(urls, rejected):
-            body = "".join(f'curl "{url}" || exit 1\n' for url in urls)
+            body = "".join(f'curl -fsS -O "{url}" || exit 1\n' for url in urls)
             commands = []
             guidance._shell_blocks(("```sh\n" + body + "```\n").encode(), "wiki", 1, commands)
             self.assertEqual(commands[0]["package_urls_need_review"], rejected)
@@ -400,9 +401,9 @@ class ExternalGuidanceTests(unittest.TestCase):
             records.read.return_value = json.dumps(data).encode()
             guidance._compare_copies(records, "c" * 64, commands, "a" * 64, "b" * 64)
 
-        compare([discovery, manifest, manifest + ".sig", package, package + ".asc"], False)
-        compare([release + "syswarden-5.00.0-1.x86_64.rpm"], False)
-        compare([release + "syswarden_5.00.0_x86_64.apk"], False)
+        compare([discovery, *verification, package, package + ".asc"], False)
+        compare([*verification, release + "syswarden-5.00.0-1.x86_64.rpm"], False)
+        compare([*verification, release + "syswarden_5.00.0_x86_64.apk"], False)
         compare(["https://example.invalid/releases/download/v4.10.4/private-name.deb"], False)
         for invalid in (discovery, root + "latest/", package.replace("v5.00.0", "latest"),
                         manifest.replace("v5.00.0", "v5.00.1"), package.replace("_5.00.0", "_5.00.1"),
@@ -411,9 +412,36 @@ class ExternalGuidanceTests(unittest.TestCase):
                         package + "?download=1", "/prod/linux/releases/v5.00.0/",
                         "https://example.invalid/releases/download/v5.00.0/private-name.deb"):
             with self.subTest(target=invalid), self.assertRaises(ValueError):
-                compare([discovery, manifest, invalid], True)
+                compare([discovery, *verification, invalid, package + ".asc"], True)
         with self.assertRaises(ValueError):
-            compare([package, discovery], True)
+            compare([*verification, package, package + ".asc", discovery], True)
+
+    def test_literal_transfers_require_one_package_and_its_complete_verification_set(self):
+        root = "https://syswarden.io/prod/linux/releases/v5.00.0/"
+        common = ["syswarden-update-manifest-v1.json", "syswarden-update-manifest-v1.json.sig",
+                  "SHA256SUMS.txt", "syswarden-sbom.spdx.json"]
+
+        def commands(names):
+            return "".join(f'curl -fsS -O "{root}{name}" || exit 1\n' for name in names)
+
+        for identity in ("syswarden", "syswarden-base"):
+            for suffix in ("_5.00.0_amd64.deb", "-5.00.0-1.x86_64.rpm", "_5.00.0_x86_64.apk"):
+                package = identity + suffix
+                files = [*common, package]
+                if suffix.endswith(".deb"):
+                    files.append(package + ".asc")
+                body = commands(files)
+                with self.subTest(package=package):
+                    self.assertFalse(guidance._package_urls_need_review(body))
+                    for name in files:
+                        self.assertTrue(guidance._package_urls_need_review(body.replace(commands([name]), "")))
+                    for invalid in (body + commands([package]), body + commands(["syswarden_5.00.0_amd64.deb"]),
+                                    body.replace("-fsS", "-fsSk"), body.replace("-fsS", "-sS"),
+                                    body.replace("|| exit 1", "|| true"), body.replace("|| exit 1", "")):
+                        self.assertTrue(guidance._package_urls_need_review(invalid))
+        full = "syswarden_5.00.0_amd64.deb"
+        base = "syswarden-base_5.00.0_amd64.deb"
+        self.assertTrue(guidance._package_urls_need_review(commands([*common, full, base + ".asc"])))
 
     def test_rendered_download_constants_resolve_once_and_keep_one_immutable_package_version(self):
         declarations = ("root='https://syswarden.io/prod/linux/releases'\n"
@@ -423,7 +451,11 @@ class ExternalGuidanceTests(unittest.TestCase):
         discovery = 'curl -fsS -O "$root/latest/channel.json" || exit 1\n'
         manifest = 'curl -fsS -O "$release/syswarden-update-manifest-v1.json" || exit 1\n'
         download = 'curl -fsS -O "${release}/$package" || exit 1\n'
-        body = declarations + discovery + manifest + download
+        extras = ('curl -fsS -O "$release/syswarden-update-manifest-v1.json.sig" || exit 1\n'
+                  'curl -fsS -O "$release/SHA256SUMS.txt" || exit 1\n'
+                  'curl -fsS -O "$release/syswarden-sbom.spdx.json" || exit 1\n'
+                  'curl -fsS -O "$release/$package.asc" || exit 1\n')
+        body = declarations + discovery + manifest + extras + download
 
         def compare(script, flagged):
             commands = []
@@ -441,7 +473,7 @@ class ExternalGuidanceTests(unittest.TestCase):
         compare(body, False)
         compare(body.replace(discovery, ""), False)
         for invalid in (
-                body + discovery, body.replace(discovery, discovery * 2),
+                body + discovery, body.replace(discovery, discovery * 2), body.replace(extras, ""),
                 body.replace("syswarden.io", "example.invalid"),
                 body.replace("$release/", "$root/v5.00.1/"),
                 body.replace("${version}", "5.00.1"), body.replace("5.00.0", "$(version)"),

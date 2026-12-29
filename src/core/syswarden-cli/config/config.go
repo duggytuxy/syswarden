@@ -77,6 +77,7 @@ type Config struct {
 	WebhookURLTeams            string
 	WebhookURLSlack            string
 	BunkerWebEnabled           bool
+	Barracuda                  BarracudaConfig `json:",omitzero"`
 	EnableWazuh                bool
 	WazuhInstallAgent          bool   `json:",omitempty"`
 	WazuhAgentVersion          string `json:",omitempty"`
@@ -131,6 +132,7 @@ func NewFailSafeConfig() *Config {
 		HARequestTimeoutSeconds:    5,
 		SiemPort:                   "6514",
 		SiemProto:                  "tls",
+		Barracuda:                  BarracudaConfig{Mode: barracudaObserve, MaxTTLSeconds: barracudaMaxTTL},
 	}
 }
 

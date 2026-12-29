@@ -44,16 +44,16 @@ var dashboardAlertSources = [...]struct{ key, description string }{
 
 // These are display choices only. The CLI independently resolves the
 // exact message against its closed parser codes before starting readers.
-var dashboardWAFKinds = [...]struct{ code, label string }{
-	{"", "All WAF reports"},
-	{"DETECTED", "WAF detection"},
-	{"BANNED", "WAF ban report"},
-	{"SIMULATED-BAN", "WAF simulation"},
-	{"SHADOW-ALERT", "WAF shadow alert"},
-	{"ALLOWED", "WAF allowance"},
-	{"COMPLIANCE-OK", "Compliance OK"},
-	{"COMPLIANCE-DRIFT", "Compliance drift"},
-	{"JSON ERROR", "WAF JSON error"},
+var dashboardWAFKinds = [...]struct{ code, label, check string }{
+	{"", "All WAF reports", "Press x to separate detections, bans and errors."},
+	{"DETECTED", "WAF detection", "Check for a separate response to the detection."},
+	{"BANNED", "WAF ban report", "Check the owner, current control and expiry."},
+	{"SIMULATED-BAN", "WAF simulation", "Keep simulations separate from live ban reports."},
+	{"SHADOW-ALERT", "WAF shadow alert", "Check the shadow policy before inferring action."},
+	{"ALLOWED", "WAF allow report", "Check policy intent and any existing controls."},
+	{"COMPLIANCE-OK", "Compliance OK", "Verify packet delivery separately."},
+	{"COMPLIANCE-DRIFT", "Compliance drift", "Compare drift with the approved policy."},
+	{"JSON ERROR", "WAF JSON error", "Press g to check gaps. Raw input stays hidden."},
 }
 
 type dashboardAlerts struct {
@@ -88,13 +88,19 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	source := dashboardAlertSources[d.source]
 	text.WriteString("  Review selection | No collection yet\n\n")
 	fmt.Fprintf(text, "  Source       %s\n  %s\n", source.key, source.description)
-	if source.key == "WAF" {
+	check := "Press x to compare reports from both sources."
+	switch source.key {
+	case "KERNEL":
+		check = "Press v to inspect structure. Verify drops separately."
+	case "WAF":
 		kind := dashboardWAFKinds[d.kind]
+		check = kind.check
 		fmt.Fprintf(text, "  Report       %s\n", kind.label)
 		if kind.code != "" {
 			fmt.Fprintf(text, "  Exact code   %s\n", kind.code)
 		}
 	}
+	fmt.Fprintf(text, "  %s\n", check)
 	if d.pauseNext {
 		text.WriteString("\n  Pause once on the first new match.\n")
 	} else {

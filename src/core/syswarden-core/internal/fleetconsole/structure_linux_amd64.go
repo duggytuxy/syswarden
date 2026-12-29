@@ -69,6 +69,11 @@ type affectedNode struct {
 	CollectorCheck string
 }
 
+type structureTask struct {
+	Label     string
+	Positions []int
+}
+
 type structurePanel struct {
 	alertview.StructureSummary
 	Layers                     [4]structureLayer
@@ -76,6 +81,7 @@ type structurePanel struct {
 	Differences, Gaps          int
 	NodeChecks, EvidenceTiming bool
 	Affected                   []affectedNode
+	Tasks                      []structureTask
 	ByLayer                    [4]alertview.LayerReview
 	Origins                    map[int]string
 }
@@ -229,6 +235,13 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 	if g.ReadNodeChecks {
 		panel.NodeChecks, panel.Gaps, panel.EvidenceTiming = true, inspection.Refresh, g.ReadEvidenceTiming
 		panel.ByLayer = inspection.ByLayer
+		if g.ReadFollowUps {
+			panel.Tasks = []structureTask{
+				{"Compare and refresh", inspection.Work.Both},
+				{"Compare only", inspection.Work.CompareOnly},
+				{"Refresh only", inspection.Work.RefreshOnly},
+			}
+		}
 		panel.Origins = make(map[int]string, len(inspection.Affected))
 		for _, row := range inspection.Affected {
 			i := row.Position - 1

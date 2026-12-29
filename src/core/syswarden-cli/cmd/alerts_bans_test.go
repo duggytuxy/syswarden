@@ -18,11 +18,10 @@ func TestReportedBansRequireExplicitWAFAction(t *testing.T) {
 		`{"action":"BANNED","ip":"192.0.2.8","jail":"one","ja\u0069l":"two"}`,
 		`{"action":"BANNED","ip":"192.0.2.8","timestamp":null,"timestamp":"2026-01-01T00:00:00Z"}`,
 	} {
-		row, err := parseWAFAlertRow(line, alertPhaseLive, now)
-		if err != nil || strings.Contains(formatAlertTextRow(row), "[BANNED]") {
-			t.Fatal("incorrect text status", err)
+		r, ok := wafTerminalRow(line, alertPhaseLive, now)
+		if !ok || strings.Contains(formatAlertTextRow(r, alertPhaseLive), "WAF ban report") {
+			t.Fatal("incorrect text status")
 		}
-		r, _ := wafTerminalRow(line, alertPhaseLive, now)
 		if r.code == "BANNED" {
 			t.Fatal("ambiguous or simulated ban")
 		}

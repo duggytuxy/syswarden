@@ -134,7 +134,8 @@ func TestAlertRowsAreExplicitlyLive(t *testing.T) {
 	if wafRow.Phase != alertPhaseLive || wafRow.Action != "SHADOW-ALERT" || wafRow.Module != "INSIDER THREAT" {
 		t.Fatalf("WAF row = %#v", wafRow)
 	}
-	if got := formatAlertTextRow(wafRow); !strings.Contains(got, "[LIVE] [INSIDER THREAT] [SHADOW-ALERT]") {
+	item, accepted := wafTerminalRow(wafLine, alertPhaseLive, now)
+	if got := formatAlertTextRow(item, alertPhaseLive); !accepted || !strings.Contains(got, "[LIVE] [WAF] [WAF shadow alert] [code=SHADOW-ALERT]") {
 		t.Fatalf("WAF text row does not expose live origin: %s", got)
 	}
 
@@ -220,15 +221,15 @@ func TestWAFAlertRowsPreserveSupportedActions(t *testing.T) {
 	}
 }
 
-func TestAlertSourceStatusTreatsQuietAsHealthy(t *testing.T) {
+func TestAlertSourceStatusDoesNotInferHealthFromSilence(t *testing.T) {
 	status := alertSourceStatus{
 		Following:     true,
 		LastLiveEvent: time.Date(2026, time.September, 8, 8, 0, 0, 0, time.UTC),
 	}
 	got := formatAlertSourceStatus("WAF", status)
-	for _, want := range []string{"LIVE FOLLOWING", "last live event: 2026-09-08 08:00:00", "quiet periods are healthy"} {
+	for _, want := range []string{"LIVE FOLLOWING", "last live event: 2026-09-08T08:00:00Z", "Silence cannot verify health"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("healthy status %q omits %q", got, want)
+			t.Fatalf("following status %q omits %q", got, want)
 		}
 	}
 	if strings.Contains(strings.ToLower(got), "stale") || strings.Contains(got, "ERROR") {
@@ -236,7 +237,7 @@ func TestAlertSourceStatusTreatsQuietAsHealthy(t *testing.T) {
 	}
 
 	failed := formatAlertSourceStatus("KERNEL", alertSourceStatus{TerminalError: "journal unavailable"})
-	if failed != "KERNEL SOURCE: ERROR | journal unavailable" {
+	if failed != "KERNEL SOURCE: ERROR | Check the local follower" {
 		t.Fatalf("failed source status = %q", failed)
 	}
 }

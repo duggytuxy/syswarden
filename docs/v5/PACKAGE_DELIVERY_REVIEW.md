@@ -281,7 +281,7 @@ The reader never runs the examples. Verify rendering, placeholder
 instructions, failure handling and execution on the intended native
 systems independently. `commands_verified` remains false.
 
-For blocks mentioning `/prod/linux/releases`, inspect
+For blocks mentioning `/prod/linux/`, inspect
 `package_urls_need_review`. A true value stops the rendered copy check,
 even for a byte-for-byte match. The reader permits at most one literal
 discovery URL ending in `latest/channel.json` before any immutable
@@ -293,8 +293,14 @@ Treat a root-relative path, template or mixed-version example as a
 separate review item. Preserve historical instructions in their original
 scope.
 
-For blocks containing `/prod/linux/` and a dollar sign, the reader
-also checks a narrow form of download example. Put up to 16 constant
+Use one standalone discovery transfer or one complete download set,
+optionally preceded by discovery. For each set include exactly one
+package, the manifest and its signature, checksums, SBOM and, for DEB,
+the matching detached signature. The reader uses the same inventory
+as the [promotion comparison](PACKAGE_ARCHIVE_RESTORE.md#compare-overlapping-readers).
+Missing, repeated or mixed transfers need separate review.
+
+Use the same curl form for literal and variable URLs. Put up to 16 constant
 assignments before the first transfer. Use lowercase names starting
 with a letter, followed by letters, digits or underscores. Assign each
 name exactly once and use it in the block. Values may contain ASCII
@@ -311,7 +317,7 @@ value within 4096 characters and each expression within 32 references.
 The expanded block has the same 256 KiB limit as the original.
 
 This text check cannot link discovery output to a version, verify
-that every required file is fetched or confirm that a script stops
+that a transfer succeeded or confirm that a script stops
 after a failed verification. Review examples that construct the origin
 without a literal `/prod/linux/` separately.
 

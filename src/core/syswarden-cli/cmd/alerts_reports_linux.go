@@ -9,17 +9,17 @@ import (
 
 // Use the parser's closed codes. An unrecognized action, a malformed
 // record and an observation without an IP all retain their own row.
-var reportKinds = [...]struct{ source, code, label string }{
-	{"KERNEL", "OBSERVATION", "Kernel observation"},
-	{"WAF", "DETECTED", "WAF detection"},
-	{"WAF", "BANNED", "WAF ban report"},
-	{"WAF", "SIMULATED-BAN", "WAF simulation"},
-	{"WAF", "SHADOW-ALERT", "WAF shadow alert"},
-	{"WAF", "ALLOWED", "WAF allowance"},
-	{"WAF", "COMPLIANCE-OK", "Compliance OK"},
-	{"WAF", "COMPLIANCE-DRIFT", "Compliance drift"},
-	{"WAF", "JSON ERROR", "WAF JSON error"},
-	{"", "", "Unknown report"},
+var reportKinds = [...]struct{ source, code, label, meaning string }{
+	{"KERNEL", "OBSERVATION", "Kernel observation", "A log entry alone cannot prove a packet was dropped."},
+	{"WAF", "DETECTED", "WAF detection", "The sensor detected activity. Check the response."},
+	{"WAF", "BANNED", "WAF ban report", "WAF reported a ban. Verify its owner and expiry."},
+	{"WAF", "SIMULATED-BAN", "WAF simulation", "A simulated ban cannot establish a live block."},
+	{"WAF", "SHADOW-ALERT", "WAF shadow alert", "Shadow reporting cannot establish a live block."},
+	{"WAF", "ALLOWED", "WAF allow report", "This report cannot prove policy intent or removal."},
+	{"WAF", "COMPLIANCE-OK", "Compliance OK", "A compliance result cannot establish packet delivery."},
+	{"WAF", "COMPLIANCE-DRIFT", "Compliance drift", "Compare the reported drift with the approved policy."},
+	{"WAF", "JSON ERROR", "WAF JSON error", "Decoding failed. Check the source and collection gaps."},
+	{"", "", "Unknown report", "Missing or ambiguous evidence. Check the source."},
 }
 
 func (item terminalAlert) reportKind() int {

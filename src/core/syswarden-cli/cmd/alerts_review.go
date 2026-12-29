@@ -116,9 +116,8 @@ func kernelTerminalRow(line string, phase alertStreamPhase, now time.Time) (term
 	if alertKernelTarget.MatchString(row.Target) {
 		label += " " + row.Target
 	}
-	// The kernel parser's historical BLOCKED label is not an enforcement receipt.
-	return terminalAlert{received: now, source: "KERNEL", code: "OBSERVATION",
-		ip: kernelTerminalIP(line), context: strings.Clone(label), contextKey: kernelContextKey(line, label), color: tcell.ColorGray}, true
+	return terminalAlert{received: now, source: "KERNEL", code: row.Action,
+		ip: row.Source, context: strings.Clone(label), contextKey: kernelContextKey(line, label), color: tcell.ColorGray}, true
 }
 
 func wafTerminalRow(line string, phase alertStreamPhase, now time.Time) (terminalAlert, bool) {
@@ -159,21 +158,13 @@ func (item terminalAlert) details() string {
 	if !item.reported.IsZero() {
 		reported = item.reported.UTC().Format(time.RFC3339)
 	}
-	notice := ""
-	if item.source == "WAF" {
-		switch item.code {
-		case "BANNED":
-			notice = "WAF reported a ban. Expiry is unavailable in this stream.\n"
-		case "SIMULATED-BAN", "SHADOW-ALERT":
-			notice = "Simulation or shadow report. No block can be inferred.\n"
-		}
-	}
+	kind := reportKinds[item.reportKind()]
 	return fmt.Sprintf("Session row %d | %s | READ ONLY\n"+
 		"Received: %s\nReported event time: %s\n"+
-		"Observation: %s\nSource IP: %s\nContext: %s\nFilter key: %s\n"+
-		"%sSeverity and policy: unavailable\nEnforcement and current state: unverified",
+		"%s | Code %s\nSource IP: %s\nContext: %s\nFilter key: %s\n"+
+		"%s\nSeverity and policy: unavailable\nEnforcement and current state: unverified",
 		item.number, item.source, item.received.UTC().Format(time.RFC3339),
-		reported, item.code, item.ip, item.context, cmp.Or(item.contextKey, "unavailable"), notice)
+		reported, kind.label, item.code, item.ip, item.context, cmp.Or(item.contextKey, "unavailable"), kind.meaning)
 }
 
 const alertReviewHelp = `Local alerts | Keyboard help   ? Toggle help   Ctrl+C Exit
@@ -493,7 +484,7 @@ func (v *alertReview) showRow(item terminalAlert) {
 	v.table.SetCell(n, 0, tview.NewTableCell(" ").SetReference(item))
 	v.table.SetCellSimple(n, 1, item.received.UTC().Format("15:04:05"))
 	v.table.SetCellSimple(n, 2, item.source)
-	v.table.SetCell(n, 3, tview.NewTableCell(item.code).SetTextColor(item.color))
+	v.table.SetCell(n, 3, tview.NewTableCell(reportKinds[item.reportKind()].label).SetTextColor(item.color))
 	v.table.SetCell(n, 4, tview.NewTableCell(item.ip).SetMaxWidth(18))
 	v.table.SetCell(n, 5, tview.NewTableCell(item.context).SetExpansion(1))
 }

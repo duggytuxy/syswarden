@@ -414,7 +414,15 @@ collector checks across the recorded selection. A mismatch between
 the selected inventory entry and the collector report calls for checking
 the selection first. A selection that changed during refresh also calls
 for rechecking the inventory and the report together. A missing report
-without a selection change calls for checking availability and last contact.
+without a more specific result calls for checking availability and last contact.
+
+For a timeout, check the collection deadline and queue. A deadline can
+pass before the adapter starts. For a busy reader, check outstanding
+reads before retrying. For repeated reports, inspect sequence history
+and request a new observation. These [collector checks](../../src/core/syswarden-core/peerread/structure_acquisition_linux_amd64_test.go)
+also apply when the only available report is cached. Its old clock and
+firewall findings stay hidden. No acquisition result proves a host outage.
+
 For the same entry, check reachability, then clock
 synchronization and the observation window. A current report with no
 firewall receipt calls for checking access and collection of that sample.

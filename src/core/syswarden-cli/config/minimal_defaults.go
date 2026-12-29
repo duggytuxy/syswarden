@@ -65,6 +65,15 @@ func preflightMissingDefaults(outputDir, master string, modules []renderedModule
 		known[module.name] = true
 		content, err := readSecureRegularFile(moduleRoot, module.name, filepath.Join(outputDir, "modules", module.name))
 		expected := module.content
+		if !masterPresent && module.name == "40-integrations.toml" && err == nil && !bytes.Equal(content, []byte(expected)) {
+			// The previous fresh template shared the standard integration
+			// bytes. Preserve that exact file during a staging retry.
+			previous, modelErr := defaultModularFileModels(outputDir, true)
+			if modelErr != nil {
+				return modelErr
+			}
+			expected = previous["modules/40-integrations.toml"]
+		}
 		if prior, ok := strings.CutPrefix(expected, freshUserTemplateHeader); module.name == userModuleName && ok && bytes.Equal(content, []byte(prior)) {
 			// An interrupted earlier installation can finish a missing master.
 			// The existing override stays in place and acquires no creation mark.
