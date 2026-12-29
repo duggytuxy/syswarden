@@ -391,6 +391,20 @@ the assessed count nor the match establishes packet delivery. The
 [coverage tests](../../src/core/syswarden-core/alertview/structure_coverage_linux_amd64_test.go)
 keep these outcomes separate without extending the review deadline.
 
+### Review all checks for one position
+
+In **Next checks**, read **Compare with approved policy** and **Obtain
+fresh evidence** together. A forwarding mismatch can require comparison
+while an unknown declaration requires a new measurement. A missing input
+table can put input, forwarding and declared rules on the comparison
+list at one position. Verify the shared dependency before considering
+a change. These lists authorize no repair.
+
+An absent or expired receipt puts all four layers on the refresh list.
+A matching layer needs neither step in this review. Check actual packet
+outcomes separately. The [position checks](../../src/core/syswarden-core/alertview/structure_steps_linux_amd64_test.go)
+use the same selected observations and deadline as the layer totals.
+
 ## Read the firewall capture age
 
 For an affected node in an authorized [recorded review](FLEET_CONSOLE.md#compare-firewall-and-node-ages),

@@ -368,6 +368,48 @@ comparison cannot establish who produced the evidence, whether the host
 ran the approved package or whether the reported outcomes were truthful.
 Those checks require independent custody and installed verification.
 
+## Add one observation to a private inventory
+
+Use `extend-native` to fill one empty v2 row. Obtain independent approvals
+for the base index and the exact new receipt. For the first observation,
+use the approved output of `template-native` as the base. Keep the original
+files and send the following frames in order.
+
+1. Supply the qualification, cross-UID report, executable report and
+   approved base index.
+2. Replay every original receipt and observation pair in base inventory
+   order. Include failed and incomplete results. Omit empty rows.
+3. Append one new receipt and its observation, even if its position comes
+   before the existing rows. The same receipt, observation and combined
+   byte limits apply to the entire collection.
+
+Write the result to a fresh file in a private directory. The subshell
+below refuses to overwrite an existing regular file.
+
+```bash
+(
+  umask 077
+  set -C
+  python3 -B scripts/ci/v5_isolation_review.py extend-native \
+    "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" \
+    "${INDEX_SHA256:?}" "${RECEIPT_SHA256:?}" \
+    < "${PRIVATE_EXTENSION_STREAM:?}" > "${NEXT_INDEX:?}"
+)
+```
+
+Only use the output after exit 0. A failed command can leave an empty
+file. Standard output contains just the updated private index. The new
+row takes its seven outcomes from the receipt and records the receipt
+digest. Failure, timeout, skip and unsupported results occupy their
+positions just like passes. A second attempt at an occupied position
+requires a separate inventory. Preserve the earlier evidence for review.
+
+Have the reviewer approve the new index bytes, including the final newline.
+For the next extension or review, supply all pairs in the **updated**
+inventory order. For example, when adding uninstall after remove, send
+the new uninstall pair last during extension and before remove during
+replay for that account. The command checks byte consistency only.
+
 ## Find incomplete campaigns
 
 Both native review modes report `native_campaigns` alongside the individual
@@ -479,3 +521,31 @@ Success describes reporting coverage for 48 account campaigns across
 16 targets. Component captures and byte comparisons cannot prove
 installation, signature validity or actual execution of an operation.
 The command leaves IVV unassessed and release acceptance false.
+
+## Require coverage and preserve a previous checkpoint
+
+Use `require-native-progress` when the complete collection must extend
+an earlier one. Obtain the previous digest from the protected record
+for the latest approved checkpoint. An older or omitted checkpoint can
+hide a later failure. The checker can compare only the supplied pair.
+
+Keep the argument order of `require-native-coverage` and add the previous
+digest **last**. In the input stream, insert the previous index frame
+**immediately after the current index**, before the build plan. Bind
+the build plan to the current index. Keep all component, expiry, package
+and signature frames in the same order. Supply one receipt and observation
+pair per populated row in current inventory order, including retained rows.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py require-native-progress \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" "${PAIR_SHA256:?}" "${EXPIRY_SHA256:?}" \
+  "${PREVIOUS_SHA256:?}" < "${PRIVATE_COVERAGE_PROGRESS_STREAM:?}"
+```
+
+Read both `progress` and `coverage` in the same report. At least one empty
+row must gain an observation. Replacing or dropping a prior result, even
+to report 384 passes, stops the review with exit 1 and no report. Retaining
+a failed purge and filling every other row yields exit 3 with the failure
+still visible. Exit 0 requires progress and 384 reported passes. It leaves
+native execution unverified, IVV unassessed and release acceptance false.

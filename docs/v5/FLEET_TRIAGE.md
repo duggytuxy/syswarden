@@ -243,9 +243,18 @@ visible at confirmation. Use Shift+P again to turn it off. Esc cancels
 the selection and `q` exits without starting a feed. Reopening the
 picker starts with **ALL** and automatic pause off.
 
+Before starting the feed, press `?` for **Review selection**. Check
+the source, exact WAF code when selected and behavior on the first
+match. Enter and filter keys have no effect here. Press `?` or Esc to
+return to the same selection, then Enter to start or Esc to cancel.
+The [keyboard checks](../../src/core/syswarden-tui/alerts_step_linux_amd64_test.go)
+verify that previewing a choice sends no request.
+
 When the [first match arrives](ALERT_NAVIGATION.md#pause-on-the-next-match),
 press Enter for details or `v` for current firewall checks. A WAF report
-alone cannot confirm enforcement. The
+alone cannot confirm enforcement. While paused, use Shift+N to
+[preview the next pending match](ALERT_NAVIGATION.md#advance-one-pending-match)
+and Enter to inspect it without resuming the whole stream. The
 [confirmation checks](../../src/core/syswarden-tui/alerts_pause_linux_amd64_test.go)
 use a simulated terminal and an anonymous pipe.
 

@@ -743,6 +743,88 @@ func TestRetiredReportingValidatesProjectedRestart(t *testing.T) {
 	}
 }
 
+func TestRetiredReportingRevalidatesCleanRetry(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	root, user := initializedUserModule(t)
+	if err := ParseConfig(root); err != nil {
+		t.Fatal(err)
+	}
+	active := GlobalConfig
+	const keep = "[network]\ninterfaces='sw0'\n"
+	original := keep + "[integrations." + retiredReporter + "]\napi_key='" + reportingSentinel + "'\n"
+	if err := writeV4ReportingFixture(user, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initial := intentFixtureFiles(t, root)
+	blocked := errors.New("unresolved lifecycle work")
+	err := RemoveRetiredReportingConfigurationWithPreflight(t.Context(), root, func() error {
+		files := intentFixtureFiles(t, root)
+		if len(files) == len(initial) && files[user] == keep {
+			return blocked
+		}
+		return nil
+	})
+	if !errors.Is(err, blocked) {
+		t.Fatal("late preflight did not interrupt completion")
+	}
+	initial[user] = keep
+	identity, err := os.Lstat(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveRetiredReportingConfigurationWithPreflight(t.Context(), root, func() error { return blocked }); !errors.Is(err, blocked) {
+		t.Fatal("clean retry ignored unresolved lifecycle work")
+	}
+	checks := 0
+	err = RemoveRetiredReportingConfigurationWithPreflight(t.Context(), root, func() error {
+		checks++
+		if checks == 2 {
+			return blocked
+		}
+		return nil
+	})
+	if !errors.Is(err, blocked) {
+		t.Fatal("clean retry ignored a change during merged validation")
+	}
+	retry := func(path string) error {
+		return RemoveRetiredReportingConfigurationWithPreflight(t.Context(), path, func() error { return nil })
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if err := RemoveRetiredReportingConfiguration(missing); err != nil {
+		t.Fatal("initial setup requires no installed root", err)
+	}
+	invalidRoot, invalidUser := initializedUserModule(t)
+	const invalid = "[core]\nssh_port='70000'\n"
+	if err := writeV4ReportingFixture(invalidUser, []byte(invalid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []func(string) error{ReviewRetiredReportingConfiguration, retry} {
+		if err := run(missing); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("explicit retry accepted a vanished root")
+		}
+		if err := run(invalidRoot); err == nil || !strings.Contains(err.Error(), "valid merged policy") || strings.Contains(err.Error(), "70000") {
+			t.Fatal("clean retry ignored or disclosed an invalid setting")
+		}
+		assertFileContent(t, invalidUser, invalid)
+		t.Run("override", func(t *testing.T) {
+			t.Setenv("SYSWARDEN_NETWORK_INTERFACES", reportingSentinel)
+			if err := run(root); err == nil || strings.Contains(err.Error(), reportingSentinel) {
+				t.Fatal("clean retry ignored or disclosed an override")
+			}
+		})
+		if err := run(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := os.Lstat(user)
+	if err != nil || !os.SameFile(identity, after) || !reflect.DeepEqual(initial, intentFixtureFiles(t, root)) || active != GlobalConfig {
+		t.Fatal("clean retry changed files or the active snapshot")
+	}
+	if err := ParseConfig(root); err != nil || GlobalConfig.Interfaces != "sw0" {
+		t.Fatal("clean policy did not reload", err)
+	}
+}
+
 func TestRetiredReportingRechecksRestartInputs(t *testing.T) {
 	preserveOperatorPolicyGlobals(t)
 	for _, phase := range []string{"before exchange", "after exchange"} {

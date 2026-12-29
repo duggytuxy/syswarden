@@ -61,10 +61,23 @@ func decodeCountryRecord(data []byte) (MaxMindCountryNetwork, int) {
 	return row, start - len(m)
 }
 
+// Only these exact special-use prefixes can reference the already
+// traversed IPv4 root. Never expand them into an IPv6 policy.
+func countryIPv4Alias(depth int, address [16]byte) bool {
+	switch depth {
+	case 96:
+		return address == [16]byte{10: 0xff, 11: 0xff} // ::ffff:0:0/96
+	case 32:
+		return address == [16]byte{0x20, 0x01} // 2001::/32
+	case 16:
+		return address == [16]byte{0x20, 0x02} // 2002::/16
+	}
+	return false
+}
+
 // Walk left before right, with IPv4 below 96 zero bits. This is the
-// projection's address order. Reject shared internal nodes, including
-// aliases, until their semantics are independently qualified. A valid
-// projection already binds public ranges, country codes and both families.
+// projection's address order. A valid projection already binds public
+// ranges, country codes and both families.
 func matchCountryTree(tree []byte, width int, data []byte, review MaxMindCountryPreview) bool {
 	if width < 6 || width > 8 || len(tree) == 0 || len(tree)%width != 0 || len(data) == 0 {
 		return false
@@ -74,14 +87,21 @@ func matchCountryTree(tree []byte, width int, data []byte, review MaxMindCountry
 	used := make([]byte, (len(data)+7)/8)
 	h := countryGenerationHash(review.Edition, review.BuildEpoch, review.DatabaseSHA256)
 	var visited, records, ipv4, ipv6 int
+	ipv4Root := -1
 	var walk func(int, int, [16]byte) bool
 	walk = func(ref, depth int, address [16]byte) bool {
 		switch {
 		case ref == nodes:
 			return true
 		case ref < nodes:
-			if depth >= 128 || seen[ref] {
+			if seen[ref] {
+				return ref == ipv4Root && countryIPv4Alias(depth, address)
+			}
+			if depth >= 128 {
 				return false
+			}
+			if depth == 96 && address == [16]byte{} {
+				ipv4Root = ref
 			}
 			seen[ref] = true
 			visited++

@@ -63,6 +63,8 @@ type hostProbe struct {
 const releaseLimit = 64 << 10
 
 const (
+	debQuery    = "/usr/bin/dpkg-query"
+	rpmQuery    = "/usr/bin/rpm"
 	debDatabase = "/var/lib/dpkg/status"
 	debUpdates  = "/var/lib/dpkg/updates"
 	rpmDatabase = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
@@ -291,7 +293,11 @@ func (p hostProbe) inspect(ctx context.Context, release string) (Host, error) {
 	if err != nil {
 		return Host{}, err
 	}
-	host.Version, err = p.agentVersion(ctx, host.Family)
+	inventory, ok := p.dispatchInventory(host.Family)
+	if !ok {
+		return Host{}, errors.New("untrusted native package tool or database")
+	}
+	host.Version, err = p.agentVersion(ctx, inventory)
 	if err != nil {
 		return Host{}, err
 	}
@@ -313,6 +319,11 @@ func (p hostProbe) inspect(ctx context.Context, release string) (Host, error) {
 		}
 		host.ConfigPresent = true
 		host.config = config
+	}
+	// The package inventory and the tree must describe the same
+	// installation, including an observation of complete absence.
+	if !inventory.current(p) {
+		return Host{}, errors.New("native package inventory changed during Wazuh host inspection")
 	}
 	if err := ctx.Err(); err != nil {
 		return Host{}, err
@@ -338,6 +349,7 @@ func (out *queryOutput) Write(data []byte) (int, error) {
 // guard's authorization exchange. A native lock cannot exclude a restore.
 type dispatchInventory struct {
 	family            string
+	query             fileIdentity
 	database, updates fileIdentity
 	wal, journal, shm fileIdentity
 }
@@ -393,11 +405,17 @@ func (p hostProbe) dispatchInventory(family string) (dispatchInventory, bool) {
 	var ok bool
 	switch family {
 	case "deb":
+		if result.query, ok = p.trustedIdentity(debQuery, unix.S_IFREG); !ok {
+			return dispatchInventory{}, false
+		}
 		if result.database, ok = p.trustedIdentity(debDatabase, unix.S_IFREG); !ok {
 			return dispatchInventory{}, false
 		}
 		result.updates, ok = p.checkedUpdates()
 	case "rpm":
+		if result.query, ok = p.trustedIdentity(rpmQuery, unix.S_IFREG); !ok {
+			return dispatchInventory{}, false
+		}
 		// The sidecar names share the previously checked database directory.
 		if result.database, ok = p.trustedIdentity(rpmDatabase, unix.S_IFREG); !ok {
 			return dispatchInventory{}, false
@@ -423,24 +441,19 @@ func (before dispatchInventory) current(p hostProbe) bool {
 
 // Require a successful inventory with the native manager itself registered.
 // No error code or localized diagnostic can establish absence.
-func (p hostProbe) agentVersion(ctx context.Context, family string) (string, error) {
+func (p hostProbe) agentVersion(ctx context.Context, inventory dispatchInventory) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
-	switch family {
+	switch inventory.family {
 	case "deb":
-		cmd = exec.CommandContext(ctx, "/usr/bin/dpkg-query", "--no-pager", "--show",
+		cmd = exec.CommandContext(ctx, debQuery, "--no-pager", "--show",
 			"--showformat=${Package}\t${Architecture}\t${Status}\t${Version}\n")
 	case "rpm":
-		cmd = exec.CommandContext(ctx, "/usr/bin/rpm", "--noplugins", "--dbpath", "/usr/lib/sysimage/rpm",
+		cmd = exec.CommandContext(ctx, rpmQuery, "--noplugins", "--dbpath", "/usr/lib/sysimage/rpm",
 			"--query", "--all", "--queryformat", "%{NAME}\t%{ARCH}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\n")
 	default:
 		return "", errors.New("unsupported package family")
-	}
-	tool, toolOK := p.trustedIdentity(cmd.Path, unix.S_IFREG)
-	inventory, dbOK := p.dispatchInventory(family)
-	if !toolOK || !dbOK {
-		return "", errors.New("untrusted native package tool or database")
 	}
 	cmd.Dir = "/"
 	cmd.Env = []string{"HOME=/nonexistent", "XDG_CONFIG_HOME=/nonexistent", "LC_ALL=C", "LANG=C", "PATH=/usr/bin"}
@@ -451,11 +464,10 @@ func (p hostProbe) agentVersion(ctx context.Context, family string) (string, err
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if err != nil || stdout.overflow || stderr.overflow ||
-		!p.unchangedFile(cmd.Path, tool) || !inventory.current(p) {
+	if err != nil || stdout.overflow || stderr.overflow || !inventory.current(p) {
 		return "", errors.New("native package inventory failed or emitted unexpected output")
 	}
-	return inventoryVersion(family, stdout.data.String())
+	return inventoryVersion(inventory.family, stdout.data.String())
 }
 
 var packageVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[1-9][0-9]*)?$`)

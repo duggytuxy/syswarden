@@ -31,6 +31,9 @@ type StructureGrant struct {
 	// ReadEvidenceTiming adds private intervals only for affected
 	// positions under a separate grant on this recorded selection.
 	ReadEvidenceTiming bool
+	// ReadFollowUps adds specific collector checks and affected layer
+	// lists for every position. It confers no timing or change access.
+	ReadFollowUps bool
 }
 
 // StructureAccess comes from the authenticated server, never the browser.
@@ -44,7 +47,7 @@ type StructureAccess struct {
 func (a StructureAccess) authorize(fleet v5.FleetStateView, now time.Time) (string, bool) {
 	g := a.Grant
 	if !g.Enabled || g.Revoked || !g.ReadCounts || !g.IncludeForward || !g.IncludeDeclared ||
-		g.ReadEvidenceTiming && (!g.ReadNodeChecks || g.PeerRevision == 0) ||
+		(g.ReadEvidenceTiming || g.ReadFollowUps) && (!g.ReadNodeChecks || g.PeerRevision == 0) ||
 		len(a.Pins) > v5.MaxNodeStateInventoryMembers || !fleet.InScope(g.Scope) || !fleet.UnderPolicy(g.Policy) ||
 		a.Session.Policy != g.Policy || !g.ReadAt.Equal(fleet.AssessedAt()) || now.Before(g.ReadAt) ||
 		!now.Before(g.ExpiresAt) || g.ExpiresAt.Sub(g.ReadAt) > v5.NativeTopologyLifetime {
@@ -60,8 +63,10 @@ type structureLayer struct {
 
 type affectedNode struct {
 	alertview.StructureCheck
-	Source string
-	Timing *alertview.StructureTiming
+	Source         string
+	Timing         *alertview.StructureTiming
+	Steps          *alertview.LayerSteps
+	CollectorCheck string
 }
 
 type structurePanel struct {
@@ -105,9 +110,9 @@ func RenderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 
 type structureDecision struct {
 	StructureAccess
-	at, until time.Time
-	sources   []string
-	times     []peerread.StructureTimeline
+	at, until       time.Time
+	sources, checks []string
+	times           []peerread.StructureTimeline
 }
 
 // RenderPeerStructure binds an offline counts grant to the complete latest
@@ -141,9 +146,20 @@ func RenderPeerStructure(ctx context.Context, reader *peerread.Reader, rows []pe
 		}
 		deadline := a.Session.readUntil(a.Grant.ExpiresAt.UTC())
 		var at, until time.Time
-		var sources []string
+		var sources, checks []string
 		var times []peerread.StructureTimeline
 		switch {
+		case a.Grant.ReadFollowUps:
+			var advice []peerread.StructureFollowUp
+			at, until, advice, err = reader.StructureFollowUps(batch, fleet, a.Grant.PeerRevision, samples, deadline,
+				a.Grant.ReadFollowUps, a.Grant.ReadEvidenceTiming)
+			for _, row := range advice {
+				sources = append(sources, row.Source)
+				checks = append(checks, row.Check)
+				if a.Grant.ReadEvidenceTiming {
+					times = append(times, row.StructureTimeline)
+				}
+			}
 		case a.Grant.ReadEvidenceTiming:
 			at, until, times, err = reader.StructureTimelines(batch, fleet, a.Grant.PeerRevision, samples, deadline, a.Grant.ReadEvidenceTiming)
 			for _, timeline := range times {
@@ -163,7 +179,7 @@ func RenderPeerStructure(ctx context.Context, reader *peerread.Reader, rows []pe
 				return structureDecision{}, alertview.ErrUnavailable
 			}
 		}
-		return structureDecision{StructureAccess: a, at: at, until: until, sources: sources, times: times}, nil
+		return structureDecision{StructureAccess: a, at: at, until: until, sources: sources, checks: checks, times: times}, nil
 	}
 	page, err := renderStructure(fleet, inputs, resolve)
 	if err != nil || ctx.Err() != nil {
@@ -186,7 +202,8 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 		Pins: a.Pins, IncludeForward: g.IncludeForward, IncludeDeclared: g.IncludeDeclared}
 	var inspection alertview.StructureInspection
 	if g.ReadNodeChecks {
-		if g.PeerRevision == 0 || len(a.sources) != len(inputs) || g.ReadEvidenceTiming && len(a.times) != len(inputs) {
+		if g.PeerRevision == 0 || len(a.sources) != len(inputs) || g.ReadEvidenceTiming && len(a.times) != len(inputs) ||
+			g.ReadFollowUps && len(a.checks) != len(inputs) {
 			return nil, alertview.ErrUnavailable
 		}
 		inspection, err = alertview.InspectStructure(read, fleet, inputs, g.ReadNodeChecks)
@@ -217,6 +234,13 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 			i := row.Position - 1
 			node := affectedNode{StructureCheck: row, Source: a.sources[i]}
 			panel.Origins[row.Position] = node.Source
+			if g.ReadFollowUps {
+				steps, found := inspection.ByPosition[row.Position]
+				if !found {
+					return nil, alertview.ErrUnavailable
+				}
+				node.Steps, node.CollectorCheck = &steps, a.checks[i]
+			}
 			if g.ReadEvidenceTiming && a.Pins[i].Digest != ([sha256.Size]byte{}) && row.Input != v5.Stale {
 				t := a.times[i]
 				timing, err := alertview.ProjectStructureTiming(t.Challenge, t.Capture, t.Observation, t.Collection, g.ReadAt, counts.RecheckAt)
@@ -237,7 +261,7 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 	end := last.at
 	if err != nil || end.Before(at) || !end.Before(counts.RecheckAt) || !last.until.Equal(a.until) ||
 		last.Session != a.Session || last.Grant != g || !slices.Equal(last.Pins, a.Pins) || !slices.Equal(last.sources, a.sources) ||
-		!slices.Equal(last.times, a.times) {
+		!slices.Equal(last.checks, a.checks) || !slices.Equal(last.times, a.times) {
 		return nil, alertview.ErrUnavailable
 	}
 	// Do not return time spent rendering if the authority clock stalls.

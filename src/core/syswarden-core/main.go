@@ -141,6 +141,9 @@ func main() {
 			case "--v5-journal-receipt":
 				accepted = journal.ReviewPublication(os.NewFile(3, "journal-directory"),
 					os.NewFile(4, "review-grant"), os.Stdout, time.Now)
+			case "--v5-journal-pair-receipt":
+				accepted = journal.ExportPublicationPair(os.NewFile(3, "journal-directory"),
+					os.NewFile(4, "pair-grant"), os.Stdout, time.Now)
 			case "--v5-compare-journal-pair":
 				accepted = journal.ComparePublicationPair(os.NewFile(3, "journal-directory"),
 					os.NewFile(4, "pair-grant"), os.NewFile(5, "earlier-receipt"),

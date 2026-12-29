@@ -589,6 +589,69 @@ func TestWazuhReleaseIdentityAcrossInventory(t *testing.T) {
 	}
 }
 
+func TestWazuhInventoryCoversAgentTreeInspection(t *testing.T) {
+	for _, sample := range []struct{ family, release, inventory, agent, tool, database string }{
+		{"deb", debianOS, dpkgRow, debAgent, debQuery, debDatabase},
+		{"rpm", "ID=rhel\nVERSION_ID=10\n", rpmRow, rpmAgent, rpmQuery, rpmDatabase},
+	} {
+		for _, state := range []string{"absent", "installed"} {
+			for _, change := range []string{"query tool", "database", "read only"} {
+				t.Run(sample.family+"/"+state+"/"+change, func(t *testing.T) {
+					installed := state == "installed"
+					rows := sample.inventory
+					if installed {
+						rows += sample.agent
+					}
+					p := fakeHostProbe(t, rows, installed)
+					stat, config := p.lstat, p.configStat
+					checked := false
+					p.lstat = func(path string, st *unix.Stat_t) error {
+						err := stat(path, st)
+						if !installed && path == "/var/ossec" {
+							checked = true
+						}
+						if checked {
+							switch path {
+							case sample.tool:
+								st.Atim.Nsec++
+								if change == "query tool" {
+									st.Ino++
+								}
+							case sample.database:
+								st.Atim.Nsec++
+								if change == "database" {
+									st.Mtim.Nsec++
+								}
+							}
+						}
+						return err
+					}
+					p.configStat = func(path string) (configIdentity, error) {
+						checked = true
+						return config(path)
+					}
+					before, ok := p.dispatchInventory(sample.family)
+					if !ok {
+						t.Fatal("initial inventory refused")
+					}
+					got, err := p.inspect(t.Context(), sample.release)
+					stable := change == "read only"
+					if !checked || before.current(p) != stable {
+						t.Fatal("dispatch and inspection disagree about package inventory")
+					}
+					if stable {
+						if err != nil || got.ConfigPresent != installed || got.Family != sample.family {
+							t.Fatal("ordinary reads prevented inspection")
+						}
+					} else if err == nil || got != (Host{}) || strings.Contains(err.Error(), sample.tool) || strings.Contains(err.Error(), sample.database) {
+						t.Fatal("changed inventory returned a host or exposed private paths")
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestWazuhReleaseContinuityAcrossInstallation(t *testing.T) {
 	for _, family := range []string{"deb", "rpm"} {
 		for _, change := range []string{"stable", "package test", "authorization", "postflight", "service", "existing"} {

@@ -58,18 +58,20 @@ def _check_control(data: bytes, release: str) -> None:
         raise ValueError("unexpected DEB identity")
 
 
-def status_inventory(raw: bytes, installed: bytes | None) -> bytes:
-    """Project a complete dpkg status copy into the signed inventory's four columns."""
+def status_snapshot(raw: bytes, installed: bytes | None) -> tuple[bytes, dict[str, bytes]]:
+    """Recover the signed columns and the complete unrelated paragraphs from the same copy."""
     if type(raw) is not bytes or not raw.endswith(b"\n") or len(raw) > MAX_DATABASE_BYTES:
         raise ValueError("invalid Debian status database size or termination")
     columns = ("package", "version", "architecture", "status")
     packages = {}
+    metadata = {}
     offset = 0
     while offset < len(raw):
         end = raw.find(b"\n\n", offset)
         if end == -1:
             end = len(raw) - 1
-        fields = _control_fields(raw[offset:end + 1], columns)
+        paragraph = raw[offset:end + 1]
+        fields = _control_fields(paragraph, columns)
         offset = end + 2
         name = fields.get("package")
         if (not name or name in packages or name == "syswarden-base" or len(packages) >= 32768
@@ -83,9 +85,16 @@ def status_inventory(raw: bytes, installed: bytes | None) -> bytes:
         if not all(fields.get(key) for key in columns):
             raise ValueError("incomplete Debian status fields")
         packages[name] = ("\t".join(fields[key] for key in columns) + "\n").encode("ascii")
+        if name != "syswarden":
+            metadata[name] = hashlib.sha256(paragraph).digest()
     if packages.pop("syswarden", None) != installed:
         raise ValueError("status database differs from the observed installation")
-    return b"".join(packages[name] for name in sorted(packages))
+    return b"".join(packages[name] for name in sorted(packages)), metadata
+
+
+def status_inventory(raw: bytes, installed: bytes | None) -> bytes:
+    """Project a complete dpkg status copy into the signed inventory's four columns."""
+    return status_snapshot(raw, installed)[0]
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,14 @@ class MigrationMembers:
     programs: dict[str, str]
     hooks: dict[str, str]
     catalog: str
+    paths: frozenset[bytes]
+
+    def check_installed_paths(self, raw: bytes) -> None:
+        """Match dpkg's path list without following any installed or archived path."""
+        # The archive reader omits a root marker. Accept it only as a leading row.
+        rows = raw.removeprefix(b"/.\n").split(b"\n", len(self.paths) + 1)
+        if len(rows) != len(self.paths) + 1 or rows[-1] or set(rows[:-1]) != self.paths:
+            raise ValueError("installed path inventory differs from the Debian archive")
 
 
 def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
@@ -103,6 +120,7 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
     catalog = None
     inventory = ArchiveInventory("deb")
     executables = {}
+    paths = set()
     required = {"opt/syswarden/signatures.json"}
     if source:
         required.add("control/postrm")
@@ -118,6 +136,8 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
             required.remove(name)
             return
         inventory.add(name, mode, content)
+        if not name.startswith("control/"):
+            paths.add(b"/" + name.encode("ascii"))
         if name in ("control/preinst", "control/postinst", "control/prerm"):
             hooks[name.split("/")[1]] = hashlib.sha256(content).hexdigest()
         if name in payload._BINARIES:
@@ -137,7 +157,7 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
     inventory.summary()
     if required or catalog is None or len(hooks) != (4 if source else 3):
         raise ValueError("incomplete DEB payload")
-    return MigrationMembers(executables, hooks, catalog)
+    return MigrationMembers(executables, hooks, catalog, frozenset(paths))
 
 
 def check_source(data: bytes) -> dict[str, str]:

@@ -646,6 +646,42 @@ func TestHybridReceiptChecksAuthorizedKeyRestrictions(t *testing.T) {
 	}
 }
 
+func TestHybridReceiptChecksBastionKeyDestinations(t *testing.T) {
+	const target = `permitopen="192.0.2.12:22"`
+	const extra = `permitopen="[2001:db8::1]:2222"`
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		plain := bindHybridAuthorizedKeys(t, exchange)
+		jump := &exchange.Hops[1]
+		entry := func(options string) {
+			jump.AuthorizedKey.Entry = []byte(options + " " + plain[1] + "\n")
+		}
+		for _, bad := range []string{
+			extra + `,permitopen="192.0.2.12:2222"`, target + "," + target,
+			target + "," + extra + "," + extra, target + ",no-port-forwarding," + extra,
+			target + `,permitopen="*:22"`, target + `,permitopen="other:22"`,
+			target + `,permitopen="[2001:0db8::1]:2222"`, target + `,permitopen="192.0.2.13:0"`,
+			target + `,permitopen=192.0.2.13:22`, extra + ",no-pty," + target + ",no-pty",
+		} {
+			entry(bad)
+			refuseHybridReceipt(t, pins, exchange, now)
+		}
+		for _, options := range []string{target + ",no-pty," + extra, extra + ",no-pty," + target} {
+			entry(options)
+			got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+			if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback {
+				t.Fatal("compatible bastion destinations lost the jump fallback", err)
+			}
+			got, err = AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+			if !errors.Is(err, ErrHybridKEXPolicy) || len(got) != 3 || got[1].KEX != KEXClassical {
+				t.Fatal("bastion key bypassed the required policy", err)
+			}
+		}
+		jump.ServerConfig = append(jump.ServerConfig, "permitopen [2001:db8::1]:2222\n"...)
+		refuseHybridReceipt(t, pins, exchange, now)
+	}
+}
+
 func TestHybridReceiptRequiresKeyLifetime(t *testing.T) {
 	for _, restored := range []bool{false, true} {
 		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)

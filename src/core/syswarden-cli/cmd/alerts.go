@@ -134,7 +134,7 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 		AddItem(review.pages, 0, 1, true)
 
 	title := "SYSwarden | Local alerts | READ ONLY | No replay | Enter Info"
-	keys := "p Pause P Next f Source i IP c All ?Help Ctrl+C Exit b Bans r Kind / Choose"
+	keys := "p Pause P Next f Source i IP c All ?Help Ctrl+C Exit b Bans r Kind /Set N Step"
 	if review.dashboard {
 		title += " | Esc Dashboard"
 	}

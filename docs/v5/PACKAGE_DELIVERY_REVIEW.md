@@ -291,9 +291,29 @@ names against the [delivery inventory](PACKAGE_ORIGIN_REHEARSAL.md),
 including both package identities and the detached Debian signatures.
 Treat a root-relative path, template or mixed-version example as a
 separate review item. Preserve historical instructions in their original
-scope. This text check cannot follow shell variables, link discovery
-output to a version, verify that every required file is fetched or confirm
-that a script stops after a failed verification.
+scope.
+
+For blocks containing `/prod/linux/` and a dollar sign, the reader
+also checks a narrow form of download example. Put up to 16 constant
+assignments before the first transfer. Use lowercase names starting
+with a letter, followed by letters, digits or underscores. Assign each
+name exactly once and use it in the block. Values may contain ASCII
+letters, digits and `._:/+-`. Inside double quotes, `$name` or `${name}`
+may refer to an earlier assignment. The reader never consults the
+environment. Use one transfer per line in the form
+`curl -fsS -O "$release/$package" || exit 1`.
+
+The same discovery and inventory checks apply to the resulting URLs.
+The SHA-256 comparison still covers the original unexpanded text.
+Other commands, runtime substitutions, unresolved names and ambiguous
+quoting require separate review. Keep each expression and expanded
+value within 4096 characters and each expression within 32 references.
+The expanded block has the same 256 KiB limit as the original.
+
+This text check cannot link discovery output to a version, verify
+that every required file is fetched or confirm that a script stops
+after a failed verification. Review examples that construct the origin
+without a literal `/prod/linux/` separately.
 
 ### Compare rendered release links
 

@@ -199,6 +199,68 @@ func TestStalePendingFirewalldPortUnknownFrontendPreservesEvidence_SW_FW_001(t *
 	}
 }
 
+func TestFirewalldPendingRetirementRechecksAPIIngress(t *testing.T) {
+	const hook = `if [ "$1" = "--zone=work" ] && [ "$2" = "--query-port=64123/tcp" ]; then
+    reads=0
+    if [ -f "$state.reads" ]; then read -r reads < "$state.reads"; fi
+    reads=$((reads + 1))
+    printf '%s\n' "$reads" > "$state.reads"
+    if [ "$reads" = "$SYSWARDEN_MOVE_AT" ]; then : > "$state.changed"; fi
+fi
+if [ -f "$state.changed" ]; then SYSWARDEN_ACTIVE_ZONES_OUTPUT="$SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER"; fi
+`
+	script := strings.Replace(statefulFirewalldWrapperTestScript, `if [ "$1" = "--state" ]`, hook+`if [ "$1" = "--state" ]`, 1)
+	const zones = "public\n  interfaces: sw0\ntrusted\n  interfaces: br0"
+	const rules = "trusted|port=8443/tcp\npublic|port=64123/tcp\n"
+	for _, tc := range []struct {
+		name, move, after string
+		apply, rollback   int
+	}{
+		{"stable", "0", zones, 1, 0},
+		{"bridge before apply", "2", "public\n  interfaces: sw0 br0", 0, 0},
+		{"source before persistence", "3", strings.Replace(zones, "sw0", "sw0\n  sources: ipset:extra", 1), 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPendingFirewalldFixture(t, script)
+			for _, path := range []string{f.rules, f.rules + ".runtime"} {
+				f.write(t, path, rules)
+			}
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", zones)
+			t.Setenv("SYSWARDEN_MOVE_AT", tc.move)
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", tc.after)
+			verification := minimalVerificationPlan(0)
+			runner := newFakeNFTRunner(verification)
+			var plan *linuxWrapperReconciliationPlan
+			_, err := applyNftablesPolicyWithWrappers(t.Context(), runner, f.directory, minimalNftRules(), nil, verification,
+				func() error {
+					var e error
+					plan, e = prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+					return e
+				},
+				func() error { return reattestLinuxWrapperPlan(plan) },
+				func() error { return reconcileLinuxFirewallWrapperPlan(plan) })
+			receipt := linuxWrapperStateVersion + "\n"
+			if tc.move != "0" {
+				receipt += pendingTestReceipt
+				if err == nil || !strings.Contains(err.Error(), "bindings in firewalld port zone") || strings.Contains(err.Error(), "ipset:extra") {
+					t.Fatal("late scope change was missed or disclosed")
+				}
+			} else if err != nil {
+				t.Fatal("safe retirement failed", err)
+			}
+			if runner.mainApplyCalls != tc.apply || runner.rollbackApplyCalls != tc.rollback {
+				t.Fatal("scope change detected at the wrong transaction boundary")
+			}
+			f.assertNoMutation(t)
+			for path, want := range map[string]string{f.receipt: receipt, f.rules: rules, f.rules + ".runtime": rules} {
+				if got := string(readRootedTestFile(t, path)); got != want {
+					t.Fatal("unexpected ownership or administrator permission change")
+				}
+			}
+		})
+	}
+}
+
 func TestStalePendingFirewalldPortNftTransactionBoundaries_SW_FW_001(t *testing.T) {
 	for _, mode := range []string{"success", "precommit appearance", "postapply appearance", "postcommit appearance", "nft failure"} {
 		t.Run(mode, func(t *testing.T) {

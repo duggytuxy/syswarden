@@ -69,8 +69,8 @@ def _reserved(value):
         yield value
 
 
-def _inventory(stream: BinaryIO, release: str, source: str,
-               qualification_sha256: str) -> tuple[dict, set[str], dict, list[bytes]]:
+def _inventory(stream: BinaryIO, release: str, source: str, qualification_sha256: str, *,
+               native: bool) -> tuple[dict, set[str], dict, list[bytes]]:
     raw = _frame(stream, packages.gate.MAX_JSON_BYTES)
     files = packages.review_records(raw, qualification_sha256, release, source)
     artifacts = {}
@@ -96,19 +96,21 @@ def _inventory(stream: BinaryIO, release: str, source: str,
                 for identity in IDENTITIES for stage in STAGES]
         cells.append({**cell, "artifact_sha256": artifacts[key], "rows": rows})
     _check(len(cells) == 16 and {c["artifact_sha256"] for c in cells} == set(artifacts.values()))
-    index = {"schema": "syswarden.isolation.v1", "release": release, "source": source,
+    schema = "syswarden.isolation.v2" if native else "syswarden.isolation.v1"
+    index = {"schema": schema, "release": release, "source": source,
              "qualification_sha256": qualification_sha256, "components": components, "cells": cells}
     summary = packages.gate.decode_json(raw, "signed header qualification")
-    return index, set(_reserved(summary)), summary, reports
+    seen = set(_reserved(summary))
+    seen.add(qualification_sha256)
+    seen.update(item["sha256"] for item in components.values())
+    return index, seen, summary, reports
 
 
 def template(stream: BinaryIO, release: str, source: str, qualification_sha256: str, *,
              native: bool = False) -> dict:
     """Create an empty native inventory from a pinned summary and two reports."""
-    inventory, _, _, _ = _inventory(stream, release, source, qualification_sha256)
+    inventory, _, _, _ = _inventory(stream, release, source, qualification_sha256, native=native)
     _check(stream.read(1) == b"")
-    if native:
-        inventory["schema"] = "syswarden.isolation.v2"
     return inventory
 
 
@@ -122,33 +124,46 @@ def _receipt_binding(index: dict, cell: dict, slot: dict) -> dict:
     }
 
 
+def _record(stream: BinaryIO, limit: int, digest: str, seen: set[str]) -> bytes:
+    _check(isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None)
+    _check(digest not in seen)
+    data = _frame(stream, limit)
+    _check(_digest(data) == digest)
+    seen.add(digest)
+    return data
+
+
+def _validate_checks(checks: dict) -> None:
+    _check(isinstance(checks, dict) and checks.keys() == set(CHECKS))
+    _check(all(result in RESULTS for result in checks.values()))
+
+
+def _receipt(stream: BinaryIO, digest: str, seen: set[str], remaining: int) -> tuple[dict, dict, int]:
+    """Read one pair and return every binding field for exact comparison."""
+    raw = _record(stream, min(MAX_RECEIPT, remaining), digest, seen)
+    receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=acceptance.unique_object,
+                         parse_float=_reject_number, parse_constant=_reject_number)
+    _check(isinstance(receipt, dict))
+    checks = receipt.pop("checks", None)
+    _validate_checks(checks)
+    # A second receipt for the same bytes cannot add another observation.
+    evidence = receipt.pop("evidence_sha256", None)
+    data = _record(stream, min(MAX_RECORD, remaining - len(raw)), evidence, seen)
+    return receipt, checks, len(raw) + len(data)
+
+
 def _row(stream: BinaryIO, row: dict, seen: set[str], remaining: int,
          binding: dict | None = None) -> tuple[str, int]:
     checks = row["checks"]
     if checks is None:
         _check(row["record_sha256"] is None)
         return "missing", 0
-    _check(isinstance(checks, dict) and checks.keys() == set(CHECKS))
-    _check(all(result in RESULTS for result in checks.values()))
-    raw = _frame(stream, min(MAX_RECORD if binding is None else MAX_RECEIPT, remaining))
-    digest = _digest(raw)
-    _check(digest == row["record_sha256"] and digest not in seen)
-    seen.add(digest)
-    size = len(raw)
-    if binding is not None:
-        # Keep the original payload separate. A second receipt for the
-        # same bytes cannot turn one observation into multiple campaigns.
-        receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=acceptance.unique_object,
-                             parse_float=_reject_number, parse_constant=_reject_number)
-        _check(isinstance(receipt, dict))
-        evidence = receipt.get("evidence_sha256")
-        _check(isinstance(evidence, str) and re.fullmatch(r"[a-f0-9]{64}", evidence) is not None)
-        _check(receipt == {**binding, "checks": checks, "evidence_sha256": evidence})
-        _check(evidence not in seen)
-        data = _frame(stream, min(MAX_RECORD, remaining - size))
-        _check(_digest(data) == evidence)
-        seen.add(evidence)
-        size += len(data)
+    if binding is None:
+        _validate_checks(checks)
+        size = len(_record(stream, min(MAX_RECORD, remaining), row["record_sha256"], seen))
+    else:
+        actual, outcomes, size = _receipt(stream, row["record_sha256"], seen, remaining)
+        _check(actual == binding and outcomes == checks)
     if "failed" in checks.values():
         return "failed", size
     if all(value == "passed" for value in checks.values()):
@@ -392,9 +407,8 @@ def _campaign(states: list[str]) -> str:
     return "incomplete"
 
 
-def _read_index(stream: BinaryIO, index_sha256: str, expected: dict) -> dict:
-    raw = _frame(stream, MAX_INDEX)
-    _check(_digest(raw) == index_sha256)
+def _read_index(stream: BinaryIO, index_sha256: str, expected: dict, seen: set[str]) -> dict:
+    raw = _record(stream, MAX_INDEX, index_sha256, seen)
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=acceptance.unique_object,
                      parse_float=_reject_number, parse_constant=_reject_number)
     _check(isinstance(doc, dict) and doc.keys() == expected.keys())
@@ -409,6 +423,26 @@ def _read_index(stream: BinaryIO, index_sha256: str, expected: dict) -> dict:
         for row, slot in zip(cell["rows"], target["rows"], strict=True):
             _check(isinstance(row, dict) and row.keys() == slot.keys())
             _check(row["identity"] == slot["identity"] and row["stage"] == slot["stage"])
+    return doc
+
+
+def extend_native(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
+                  index_sha256: str, receipt_sha256: str) -> dict:
+    """Replay the approved inventory before filling one vacant position."""
+    expected, seen, _, _ = _inventory(stream, release, source, qualification_sha256, native=True)
+    doc = _read_index(stream, index_sha256, expected, seen)
+    remaining = MAX_TOTAL
+    for cell in doc["cells"]:
+        for row in cell["rows"]:
+            _, size = _row(stream, row, seen, remaining, _receipt_binding(doc, cell, row))
+            remaining -= size
+
+    binding, checks, _ = _receipt(stream, receipt_sha256, seen, remaining)
+    _check(stream.read(1) == b"")
+    slots = [row for cell in doc["cells"] for row in cell["rows"]
+             if _receipt_binding(doc, cell, row) == binding]
+    _check(len(slots) == 1 and slots[0]["checks"] is None)
+    slots[0].update(checks=checks, record_sha256=receipt_sha256)
     return doc
 
 
@@ -437,19 +471,14 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
            native: bool = False, archives: bool = False,
            previous_sha256: str | None = None) -> dict:
     """Require the independently approved index before processing private records."""
-    expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256)
-    if native:
-        expected["schema"] = "syswarden.isolation.v2"
-    doc = _read_index(stream, index_sha256, expected)
+    expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256, native=native)
+    doc = _read_index(stream, index_sha256, expected, seen)
     progress = {}
     if previous_sha256 is not None:
-        _check(native and previous_sha256 != index_sha256)
-        previous = _read_index(stream, previous_sha256, expected)
+        _check(native)
+        previous = _read_index(stream, previous_sha256, expected, seen)
         progress = _progress(previous, doc)
         progress["previous_sha256"] = previous_sha256
-        seen.add(previous_sha256)
-    seen.update((qualification_sha256, index_sha256))
-    seen.update(item["sha256"] for item in expected["components"].values())
     if builds_sha256 is not None:
         try:
             tools = _compare_builds(stream, builds_sha256, index_sha256, summary, seen)
@@ -539,28 +568,37 @@ def _coverage(report: dict) -> dict:
 def main() -> int:
     args = sys.argv[1:]
     modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8,
-             "template-native": 4, "review-native": 5, "review-native-progress": 6, "review-native-expiry": 8,
-             "review-native-archives": 5, "review-native-expiry-archives": 8, "require-native-coverage": 8}
+             "template-native": 4, "extend-native": 6, "review-native": 5, "review-native-progress": 6,
+             "review-native-expiry": 8, "review-native-archives": 5, "review-native-expiry-archives": 8,
+             "require-native-coverage": 8, "require-native-progress": 9}
     if not args or len(args) != modes.get(args[0]):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
+              "extend-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 RECEIPT_SHA256 or "
               "review or review-native or review-native-archives RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
               "review-native-progress RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 PREVIOUS_SHA256 or "
               "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
               "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 or "
               "review-expiry or review-native-expiry or review-native-expiry-archives or require-native-coverage "
               "RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
-              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256",
+              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 or "
+              "require-native-progress RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
+              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256",
               file=sys.stderr)
         return 2
     try:
-        operation = template if args[0] in ("template", "template-native") else review
-        options = {"native": "native" in args[0]}
-        if args[0] == "review-native-progress":
-            options["previous_sha256"] = args.pop()
-        require = args[0] == "require-native-coverage"
-        if require or args[0].endswith("-archives"):
-            options["archives"] = True
-        result = operation(sys.stdin.buffer, *args[1:], **options)
+        mode = args[0]
+        require = mode in ("require-native-coverage", "require-native-progress")
+        if mode == "extend-native":
+            result = extend_native(sys.stdin.buffer, *args[1:])
+        elif mode in ("template", "template-native"):
+            result = template(sys.stdin.buffer, *args[1:], native=mode == "template-native")
+        else:
+            options = {"native": "native" in mode}
+            if mode in ("review-native-progress", "require-native-progress"):
+                options["previous_sha256"] = args.pop()
+            if require or mode.endswith("-archives"):
+                options["archives"] = True
+            result = review(sys.stdin.buffer, *args[1:], **options)
         if require:
             result["coverage"] = _coverage(result)
     except (ValueError, TypeError, RecursionError, RuntimeError, OSError):
