@@ -1,12 +1,13 @@
 package config
 
 type IntegrationsConfig struct {
-	HA        HAConfig        `mapstructure:"ha"`
-	SIEM      SIEMConfig      `mapstructure:"siem"`
-	Webhooks  WebhooksConfig  `mapstructure:"webhooks"`
-	BunkerWeb BunkerWebConfig `mapstructure:"bunkerweb"`
-	Barracuda BarracudaConfig `mapstructure:"barracuda" json:",omitzero"`
-	Wazuh     WazuhConfig     `mapstructure:"wazuh"`
+	HA         HAConfig         `mapstructure:"ha"`
+	SIEM       SIEMConfig       `mapstructure:"siem"`
+	Webhooks   WebhooksConfig   `mapstructure:"webhooks"`
+	BunkerWeb  BunkerWebConfig  `mapstructure:"bunkerweb"`
+	Barracuda  BarracudaConfig  `mapstructure:"barracuda" json:",omitzero"`
+	Cloudflare CloudflareConfig `mapstructure:"cloudflare" json:",omitzero"`
+	Wazuh      WazuhConfig      `mapstructure:"wazuh"`
 }
 
 type HAConfig struct {

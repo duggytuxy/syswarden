@@ -313,20 +313,20 @@ class ExternalGuidanceTests(unittest.TestCase):
             with patch.dict(entries[0], change):
                 self.inventory(*args, *selected, *option(document), reject=True)
 
-    def test_rendered_copies_require_every_exact_shell_block_on_the_pinned_revisions(self):
-        body = 'verify "private-name" \\\n  --manifest pinned.json || exit 1\n'
+    def command_copies(self, body, site_body):
         page = "~~~~text\n```sh\nignore\n```\n~~~~\n```bash\n" + body + "```\n"
         self.write("Home.md", page.encode())
         wiki = self.commit(self.site)
-        self.write("Home.md", ("~~~sh\n" + body + "~~~\n```shell\n" + body + "```\n").encode())
+        self.write("Home.md", ("~~~sh\n" + site_body + "~~~\n```shell\n" + site_body + "```\n").encode())
         website = self.commit(wiki)
         args = ("--wiki", str(self.repo), wiki, "--site", str(self.repo), website)
         report = self.inventory(*args, "--command-inventory")
         self.assertEqual(self.inventory(*args)["inventory_sha256"], report["inventory_sha256"])
         commands = report["command_blocks"]
         self.assertEqual([(item["surface"], item["line"]) for item in commands],
-                         [("wiki", 6), ("site", 1), ("site", 5)])
-        self.assertTrue(all(item["sha256"] == hashlib.sha256(body.encode()).hexdigest() for item in commands))
+                         [("wiki", 6), ("site", 1), ("site", 3 + site_body.count("\n"))])
+        for item, text in zip(commands, (body, site_body, site_body), strict=True):
+            self.assertEqual(item["sha256"], hashlib.sha256(text.encode()).hexdigest())
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
         root = Path(private.name)
@@ -345,7 +345,8 @@ class ExternalGuidanceTests(unittest.TestCase):
             scope = current["inventory_sha256"]
             selection = pin("dispositions.json", dict(schema="syswarden.external-guidance-dispositions.v1",
                                                        inventory_sha256=scope, decisions=decisions))
-            copies = [dict(surface=item["surface"], entry=item["entry"], line=item["line"], text=body)
+            copies = [dict(surface=item["surface"], entry=item["entry"], line=item["line"],
+                           text=body if item["surface"] == "wiki" else site_body)
                       for item in current["command_blocks"]]
             document = dict(schema="syswarden.guidance-copies.v1", inventory_sha256=scope,
                             dispositions_sha256=selection, copies=copies)
@@ -354,6 +355,50 @@ class ExternalGuidanceTests(unittest.TestCase):
         def options(data):
             return ("--rendered-commands", pin("copies.json", data))
 
+        return args, website, report, prepare, options
+
+    def test_rendered_transfers_match_one_channel_and_the_ordered_promotion_requests(self):
+        root = "https://syswarden.io/prod/linux/releases/"
+        discovery = root + "latest/channel.json"
+        release = root + "v5.00.0/"
+        common = ["syswarden-update-manifest-v1.json", "syswarden-update-manifest-v1.json.sig",
+                  "SHA256SUMS.txt", "syswarden-sbom.spdx.json"]
+        package = "syswarden-base_5.00.0_amd64.deb"
+        deb = [discovery, *(release + name for name in [package, *common, package + ".asc"])]
+        rpm = [discovery, *(release + name for name in [*common, "syswarden-5.00.0-1.x86_64.rpm"])]
+
+        def commands(urls):
+            return "".join(f'curl -fsS -O "{url}" || exit 1\n' for url in urls)
+
+        channel = "b" * 64
+
+        def pin(urls):
+            ordered = "".join(url + "\n" for url in urls).encode()
+            return hashlib.sha256(b"syswarden.promotion-requests.v1\0" + bytes.fromhex(channel) + ordered).hexdigest()
+
+        body = f'root="{root}"\n' + commands(deb).replace(root, "${root}")
+        args, _, report, prepare, options = self.command_copies(body, commands(rpm))
+        selected, plan = prepare(report)
+        copies = options(plan)
+        mode = "--promotion-transfers"
+        match = (mode, channel, pin(deb), pin(rpm))
+        checked = self.inventory(*args, *selected, *copies, *match)
+        self.assertEqual(checked["rendered_transfers_compared"], 3)
+        self.assertFalse(checked["commands_verified"] or checked["release_acceptance"])
+        self.inventory(*args, *selected, *match, reject=True)
+        self.inventory(*args, *selected, *copies, *match, *match, reject=True)
+        for bad in ((channel,), (channel, pin(deb)), (channel, pin(deb), pin(rpm), pin(rpm)),
+                    (channel, pin(deb), pin(rpm), "a" * 64), ("c" * 64, pin(deb), pin(rpm)),
+                    (channel, pin(deb), pin(rpm[:1] + rpm[:0:-1])), (channel, pin(deb[1:]), pin(rpm))):
+            self.inventory(*args, *selected, *copies, mode, *bad, reject=True)
+        for urls in (deb[:1], deb[1:], [url.replace("5.00.0", "5.00.1") for url in deb]):
+            with self.assertRaises(ValueError):
+                guidance._compare_transfers([channel, pin(urls), pin(rpm)],
+                                            [{"text": commands(urls)}, {"text": commands(rpm)}])
+
+    def test_rendered_copies_require_every_exact_shell_block_on_the_pinned_revisions(self):
+        body = 'verify "private-name" \\\n  --manifest pinned.json || exit 1\n'
+        args, website, report, prepare, options = self.command_copies(body, body)
         selected, plan = prepare(report)
         extra = options(plan)
         checked = self.inventory(*args, *selected, *extra)

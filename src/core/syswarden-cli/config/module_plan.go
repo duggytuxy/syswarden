@@ -40,6 +40,7 @@ func ModulePlan(c *Config) []string {
 		{"Layer 2 detection", c.EnableL2}, {"ARP protection", c.ArpProtect}, {"WireGuard", c.EnableWG},
 		{"HA", c.HAEnabled}, {"BunkerWeb integration", c.BunkerWebEnabled}, {"SaaS allowlists", c.AllowSaaSMonitors},
 		{"Barracuda observation", c.Barracuda.Enabled},
+		{"Cloudflare observation", c.Cloudflare.Enabled},
 		{"SIEM", c.SiemEnabled}, {"Wazuh", c.EnableWazuh}, {"Webhooks", c.EnableWebhook},
 	} {
 		lines = append(lines, fmt.Sprintf("%s selected: %t", entry.name, entry.enabled))

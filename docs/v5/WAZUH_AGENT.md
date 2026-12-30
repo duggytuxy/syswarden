@@ -200,6 +200,17 @@ cannot establish uninterrupted custody. The
 [regression tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
 use synthetic inventories for both package families.
 
+With an existing configured agent, the first-install command distinguishes
+a pre-5 release, a different 5.x revision and an unsupported release.
+An ambiguous registration also stops review. On Debian, keep a reported
+package hold intact. None of these cases permits a package test or a
+replacement, even with an approval from an earlier absence check.
+Resolve the version and ownership with the package administrator. Use
+the independent integration path when appropriate. The
+[registration tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
+check the refusal before archive staging and omit raw package values
+from diagnostics.
+
 The CLI checks the same inventory again after inspecting the agent
 directory and any installed configuration. A package change during
 that inspection can invalidate either a finding of absence or an

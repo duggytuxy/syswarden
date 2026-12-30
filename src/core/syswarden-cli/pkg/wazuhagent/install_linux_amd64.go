@@ -197,6 +197,26 @@ func (i installer) recheckHost(ctx context.Context, before Host, dir *os.File) e
 	return ctx.Err()
 }
 
+// Describe an existing registration without copying package metadata into
+// diagnostics or treating any release family as authority to replace it.
+func reviewExistingAgent(host Host) error {
+	if !host.ConfigPresent {
+		return errors.New("preserve the existing agent and review its configuration independently")
+	}
+	if host.Version == nativeVersion {
+		return nil
+	}
+	if version := packageVersion.FindStringSubmatch(host.Version); version != nil {
+		switch version[1] {
+		case "1", "2", "3", "4":
+			return errors.New("preserve the existing pre-5 Wazuh agent, first installation cannot upgrade it")
+		case "5":
+			return errors.New("preserve the existing Wazuh 5.x agent, its revision differs from the reviewed package")
+		}
+	}
+	return errors.New("preserve the existing Wazuh agent, its release is outside the supported installation scope")
+}
+
 func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approval string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -212,8 +232,8 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		return err
 	}
 	if before.Version != "" {
-		if before.Version != nativeVersion || !before.ConfigPresent {
-			return errors.New("preserve the existing agent and review its version and configuration independently")
+		if err := reviewExistingAgent(before); err != nil {
+			return err
 		}
 		if approval != "" {
 			return errStale

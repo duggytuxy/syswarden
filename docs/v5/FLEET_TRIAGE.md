@@ -252,6 +252,15 @@ turns off repeat detection because a decoding error has no usable key.
 The [picker regression](../../src/core/syswarden-tui/alerts_repeat_linux_amd64_test.go)
 checks review, cancellation and the local handoff on a synthetic pipe.
 
+For direct access to the matching receipts, choose Shift+W. Check
+**Open group on repeat ON**, then press Enter. The same two new
+receipts trigger the pause and open the group. In the group, press
+Shift+F to [filter the paused feed](ALERT_NAVIGATION.md#inspect-repeated-reports).
+The three automatic pause choices replace one another. Press the
+active key again to cancel. A decoding error cannot open a group.
+The [group handoff test](../../src/core/syswarden-tui/alerts_group_linux_amd64_test.go)
+checks the review screen and the exact message after confirmation.
+
 Before starting the feed, press `?` for **Review selection**. Check
 the source, exact WAF code when selected and behavior on the first
 match. Enter and filter keys have no effect here. Press `?` or Esc to
@@ -290,7 +299,8 @@ The launcher accepts one versioned source choice over a dedicated
 anonymous pipe only after the dashboard exits successfully. A WAF
 choice can include one exact report code. The optional `NEXT+` prefix
 requests a single pause on the first match. The alternative `PAIR+`
-requests a pause on a repeat. Combining prefixes is invalid.
+requests a pause on a repeat. `VIEW+` also opens the group on that
+pause. Combining prefixes is invalid.
 A malformed choice or extra
 input stops the handoff. No address, service label or row number crosses
 the pipe. Use matching dashboard and CLI builds. The launcher rechecks

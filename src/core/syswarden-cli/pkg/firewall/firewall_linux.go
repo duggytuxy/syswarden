@@ -2420,6 +2420,11 @@ func (plan *linuxWrapperReconciliationPlan) verifyPortZone() error {
 		if !slices.Equal(currentZone.interfaces, plan.firewalldPortZone.interfaces) {
 			return fmt.Errorf("interface bindings in firewalld port zone %q changed after preflight", currentZone.name)
 		}
+		// A change of default can affect unbound traffic even when
+		// the named interfaces and sources have stayed in place.
+		if currentZone.defaultMarked != plan.firewalldPortZone.defaultMarked {
+			return fmt.Errorf("default annotation in firewalld port zone %q changed after preflight", currentZone.name)
+		}
 	}
 	return nil
 }

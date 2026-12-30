@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-WdR1Hcib1dsSeanhPQD5YzAaVd/R46SJQaey2s88y6k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-aEBEWyhbVOAgySJCeQKsVIe/T9S4ckXLo9f/v5cd01E='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Structure}}Firewall structure{{else if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -168,8 +168,8 @@ tr:hover { background: var(--tint) }
 .history li + li { border-top: 1px solid var(--line) }
 .history time { word-break: break-word; font-size: .92rem }
 .history .quality { justify-self: start }
-#layer-review a,#deadline-review a { color: var(--blue); font-size: .875rem; text-underline-offset: .15em }
-#layer-review a:focus-visible,#deadline-review a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
+#layer-review a,#deadline-review a,#measurement-review a { color: var(--blue); font-size: .875rem; text-underline-offset: .15em }
+#layer-review a:focus-visible,#deadline-review a:focus-visible,#measurement-review a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
 #layer-review li small { display: block }
 @media (max-width: 48rem) {
   .history summary span { display: block; margin: .2rem 0 0 1rem }
@@ -336,6 +336,26 @@ tr:hover { background: var(--tint) }
 {{if not (or .Viewer .Report .Firewall)}}<p>Another limit ends this review. Request a fresh assessment of the whole selection.</p>{{end}}
 </section>
 {{end}}{{end}}
+{{if gt (len .Timed) 1}}
+<section class="records" id="measurement-review" aria-labelledby="measurement-title">
+<h2 id="measurement-title">Compare measurement ages</h2>
+<p class="hint">Only affected positions with current timing appear here. Oldest marks every tie in each column before rounding. Age alone cannot verify a block.</p>
+<table aria-label="Measurement ages at assessment">
+<thead><tr><th scope="col">Position</th><th scope="col">Firewall age</th><th scope="col">Node age</th><th scope="col">First timestamp</th><th scope="col">Time apart</th></tr></thead>
+<tbody>
+{{range .Timed}}
+<tr>
+<th scope="row"><a href="#timing-{{.Position}}">Position {{.Position}}</a></th>
+<td><small aria-hidden="true">Firewall age</small>{{.CaptureAge}}{{if .OldestCapture}} <strong>Oldest</strong>{{end}}</td>
+<td><small aria-hidden="true">Node age</small>{{.ObservationAge}}{{if .OldestObservation}} <strong>Oldest</strong>{{end}}</td>
+<td><small aria-hidden="true">First timestamp</small>{{.FirstMeasurement}}</td>
+<td><small aria-hidden="true">Time apart</small>{{.MeasurementGap}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</section>
+{{end}}
 {{if .Tasks}}
 <section class="records history" aria-labelledby="task-title">
 <h2 id="task-title">Review by task</h2>
@@ -408,6 +428,9 @@ tr:hover { background: var(--tint) }
 <div><dt>Firewall capture age</dt><dd>{{.CaptureAge}}</dd></div>
 <div><dt>Time used in the 30s firewall window</dt><dd>{{.WindowUsed}}</dd></div>
 <div><dt>Node observation age</dt><dd>{{.ObservationAge}}</dd></div>
+<div><dt>Node observation to collection</dt><dd>{{.ObservationToCollection}}</dd></div>
+<div><dt>First timestamp</dt><dd>{{.FirstMeasurement}}</dd></div>
+<div><dt>Time apart</dt><dd>{{.MeasurementGap}}</dd></div>
 <div><dt>Review time left at assessment</dt><dd>{{.ReviewLeft}}</dd></div>
 </dl>
 <p class="hint">The node and firewall were measured separately. Collection cannot refresh either measurement. These intervals describe the snapshot.</p>

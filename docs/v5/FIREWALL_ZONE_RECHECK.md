@@ -13,6 +13,17 @@ If two active zones both claim to be the default in the same response,
 the CLI rejects that snapshot even with explicit interface selection.
 Resolve the inconsistent zone information and repeat the review.
 
+The CLI also remembers whether the selected API zone carried a default
+annotation. If that marker appears or disappears during reconciliation,
+the CLI stops even when all named bindings still match. Check the
+intended scope for unbound traffic and confirm both copies of the port
+before retrying. The marker cannot select the API zone. A change between
+other zones leaves the selected zone's status unchanged. Versions that
+omit the marker throughout provide no evidence of a default change.
+The [zone tests](../../src/core/syswarden-cli/pkg/firewall/firewalld_zone_linux_test.go)
+simulate a change before any write and after the permanent write,
+preserving a separate bridge permission and pending ownership.
+
 If the CLI reports changed bindings, review `firewall-cmd --get-active-zones`
 and the NetworkManager connection assignments. Preserve administrator and
 container bindings. Check the transaction outcome before retrying.

@@ -36,9 +36,10 @@ func parseFirewalldPortInterfaces(value string) ([]string, error) {
 // zone and to sources bound to it. Pin both lists for this transaction, even when only
 // one interface was needed to select the zone.
 type firewalldZoneBinding struct {
-	name       string
-	interfaces []string
-	sources    []string
+	name          string
+	interfaces    []string
+	sources       []string
+	defaultMarked bool
 }
 
 // Equivalent address spellings must not hide duplicate bindings. Keep the
@@ -71,7 +72,7 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 	sourceZones := make(map[string][]string)
 	headers := make(map[string]bool)
 	currentZone := ""
-	defaultObserved := false
+	defaultZone := ""
 	for lineNumber, line := range strings.Split(string(output), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -111,10 +112,10 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 		if len(fields) == 2 && fields[1] == "(default)" {
 			// A second default in one response is an inconsistent snapshot.
 			// Never infer a preferred zone from the order of its headers.
-			if defaultObserved {
+			if defaultZone != "" {
 				return firewalldZoneBinding{}, fmt.Errorf("multiple default annotations in active firewalld zones")
 			}
-			defaultObserved = true
+			defaultZone = fields[0]
 			fields = fields[:1]
 		}
 		if len(fields) != 1 {
@@ -156,7 +157,7 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 				}
 			}
 		}
-		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources}, nil
+		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources, defaultMarked: zone == defaultZone}, nil
 	}
 	if len(selectedInterfaces) > 0 {
 		selectedZones := make(map[string]struct{})

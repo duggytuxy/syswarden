@@ -496,9 +496,9 @@ def _progress(previous: dict, current: dict) -> dict:
     return {"retained": retained, "added_by_operation": added}
 
 
-def _authenticate_checkpoint(stream: BinaryIO, authority: str, revoked: tuple[str, ...],
-                             pins: tuple[str, ...], seen: set[str]) -> None:
-    """Verify custody of this progress comparison, independently of native outcomes."""
+def _authenticate(stream: BinaryIO, authority: str, revoked: tuple[str, ...],
+                  domain: bytes, pins: tuple[str, ...], seen: set[str]) -> None:
+    """Verify one detached signature without granting authority over other roles."""
     _check(seal._pin(authority) and all(map(seal._pin, revoked)) and authority not in revoked)
     _check(all(map(seal._pin, pins)))
     key = _record(stream, seal.KEY_BYTES, authority, seen)
@@ -506,11 +506,37 @@ def _authenticate_checkpoint(stream: BinaryIO, authority: str, revoked: tuple[st
     _check(len(key) == seal.KEY_BYTES and key.startswith(seal._ED25519)
            and len(signature) == seal.SIGNATURE_BYTES and _digest(signature) not in seen)
     seen.add(_digest(signature))
-    message = b"syswarden.isolation-checkpoint.v1\0" + bytes.fromhex("".join(pins))
+    message = domain + b"\0" + bytes.fromhex("".join(pins))
     try:
         seal._verify_signature(message, signature, key)
     except (OSError, subprocess.SubprocessError):
-        raise ValueError("isolation checkpoint verification failed") from None
+        raise ValueError("isolation signature verification failed") from None
+
+
+def _collectors(stream: BinaryIO, roster_sha256: str, revoked: tuple[str, ...],
+                doc: dict, seen: set[str]) -> int:
+    """Verify each active profile's observations under its independently enrolled collector."""
+    raw = _record(stream, 4096, roster_sha256, seen)
+    roster = json.loads(raw.decode("ascii"), object_pairs_hook=acceptance.unique_object,
+                        parse_float=_reject_number, parse_constant=_reject_number)
+    _check(isinstance(roster, dict) and roster.keys() == {"schema", "qualification_sha256", "collectors"})
+    qualification = doc["qualification_sha256"]
+    _check(roster["schema"] == "syswarden.isolation-roster.v1" and roster["qualification_sha256"] == qualification)
+    assignments = roster["collectors"]
+    active = {cell["profile"] for cell in doc["cells"] if any(row["checks"] is not None for row in cell["rows"])}
+    _check(active and isinstance(assignments, dict) and assignments.keys() == active)
+    _check(all(map(seal._pin, assignments.values())))
+    groups = {}
+    for cell in doc["cells"]:
+        if cell["profile"] in active:
+            # Include both package identities and all empty positions. Changes
+            # by another collector need no new signature from this collector.
+            groups.setdefault(assignments[cell["profile"]], []).append(cell)
+    for key, cells in groups.items():
+        encoded = json.dumps(cells, sort_keys=True, separators=(",", ":")).encode("ascii")
+        _authenticate(stream, key, revoked, b"syswarden.isolation-collector.v1",
+                      (qualification, _digest(encoded)), seen)
+    return len(groups)
 
 
 def review(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
@@ -518,7 +544,7 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
            pair_sha256: str | None = None, expiry_sha256: str | None = None, *,
            native: bool = False, archives: bool = False,
            previous_sha256: str | None = None, authority_sha256: str | None = None,
-           revoked: tuple[str, ...] = ()) -> dict:
+           revoked: tuple[str, ...] = (), roster_sha256: str | None = None) -> dict:
     """Require the independently approved index before processing private records."""
     expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256, native=native)
     doc = _read_index(stream, index_sha256, expected, seen)
@@ -528,14 +554,16 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
         previous = _read_index(stream, previous_sha256, expected, seen)
         progress = _progress(previous, doc)
         progress["previous_sha256"] = previous_sha256
-    _check(not revoked or authority_sha256 is not None)
+    _check(type(revoked) is tuple and (authority_sha256 is not None or not revoked and roster_sha256 is None))
     if authority_sha256 is not None:
         _check(native and archives and previous_sha256 is not None and builds_sha256 is not None
                and pair_sha256 is not None and expiry_sha256 is not None)
-        _authenticate_checkpoint(stream, authority_sha256, revoked,
-                                 (qualification_sha256, previous_sha256, index_sha256,
-                                  builds_sha256, pair_sha256, expiry_sha256), seen)
+        _authenticate(stream, authority_sha256, revoked, b"syswarden.isolation-checkpoint.v1",
+                      (qualification_sha256, previous_sha256, index_sha256,
+                       builds_sha256, pair_sha256, expiry_sha256), seen)
         progress["checkpoint_signature_verified"] = True
+        if roster_sha256 is not None:
+            progress["collector_signatures_verified"] = _collectors(stream, roster_sha256, revoked, doc, seen)
     if builds_sha256 is not None:
         try:
             tools = _compare_builds(stream, builds_sha256, index_sha256, summary, seen)
@@ -633,10 +661,12 @@ def main() -> int:
              "template-native": 4, "extend-native": 6, "merge-native": 6,
              "review-native": 5, "review-native-progress": 6,
              "review-native-expiry": 8, "review-native-archives": 5, "review-native-expiry-archives": 8,
-             "require-native-coverage": 8, "require-native-progress": 9, "require-native-checkpoint": 10}
+             "require-native-coverage": 8, "require-native-progress": 9,
+             "require-native-checkpoint": 10, "require-native-collectors": 11}
     mode = args[0] if args else ""
     count = modes.get(mode)
-    if count is None or len(args) < count or (len(args) > count and mode != "require-native-checkpoint"):
+    signed = mode in ("require-native-checkpoint", "require-native-collectors")
+    if count is None or len(args) < count or (len(args) > count and not signed):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
               "extend-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 RECEIPT_SHA256 or "
               "merge-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 INCOMING_SHA256 or "
@@ -650,7 +680,8 @@ def main() -> int:
               "require-native-progress RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 or "
               "require-native-checkpoint RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
-              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 AUTHORITY_SHA256 [REVOKED_SHA256 ...]",
+              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 AUTHORITY_SHA256 [REVOKED_SHA256 ...] or "
+              "require-native-collectors with ROSTER_SHA256 between AUTHORITY_SHA256 and the revocations",
               file=sys.stderr)
         return 2
     try:
@@ -663,10 +694,12 @@ def main() -> int:
             result = template(sys.stdin.buffer, *args[1:], native=mode == "template-native")
         else:
             options = {"native": "native" in mode}
-            if mode == "require-native-checkpoint":
-                options.update(authority_sha256=args[9], revoked=tuple(args[10:]))
+            if signed:
+                options.update(authority_sha256=args[9], revoked=tuple(args[count:]))
+                if mode == "require-native-collectors":
+                    options["roster_sha256"] = args[10]
                 args = args[:9]
-            if mode in ("review-native-progress", "require-native-progress", "require-native-checkpoint"):
+            if signed or mode in ("review-native-progress", "require-native-progress"):
                 options["previous_sha256"] = args.pop()
             if require or mode.endswith("-archives"):
                 options["archives"] = True

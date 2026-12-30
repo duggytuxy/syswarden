@@ -142,6 +142,11 @@ class DebIdentityTests(unittest.TestCase):
             self.assertEqual(line in members.checksums, path.endswith(("empty", ".toml")))
         self.assertEqual(members.checksums.count(b"\n"), 6)
         self.assertNotIn(b"/control/", members.checksums)
+        self.assertIn(b"link\t0777\t0\t0\t/opt/syswarden/bin/syswarden-cli\t/usr/local/bin/syswarden\n",
+                      members.metadata)
+        self.assertIn(b"file\t0644\t0\t0\t-\t/opt/syswarden/state/empty\n", members.metadata)
+        self.assertEqual(members.metadata.count(b"\n"), 7)
+        self.assertNotIn(b"/control/", members.metadata)
 
     def test_truncation_trailing_bytes_and_expansion_limits(self):
         for source in (False, True):

@@ -64,10 +64,11 @@ def configuration_export(mutate=None):
     contents["modules/00-core.toml"] += b'core.install_profile="unconfigured-v1"\ncore.firewall_backend="keep"\n'
     contents["modules/10-network.toml"] += b'network.policy_mode="lists"\nnetwork.blocklists.selector_version=2\nnetwork.blocklists.list_choice="3"\n'
     contents["modules/40-integrations.toml"] += (
+        b'integrations.cloudflare.enabled=false\nintegrations.cloudflare.mode="observe"\n'
         b'integrations.barracuda.enabled=false\nintegrations.barracuda.mode="observe"\nintegrations.barracuda.max_ttl_seconds=2592000\n'
     )
     contents["modules/99-user.toml"] += "".join(
-        key + "=false\n" for key in probe.INACTIVE_KEYS if key != "integrations.barracuda.enabled"
+        key + "=false\n" for key in probe.INACTIVE_KEYS if key not in ("integrations.barracuda.enabled", "integrations.cloudflare.enabled")
     ).encode()
     contents["modules/99-user.toml"] += "".join(key + '=""\n' for key in probe.EMPTY_CONFIG_KEYS).encode()
     contents["modules/99-user.toml"] += b"security.honeyports=[]\n"
@@ -230,6 +231,20 @@ class FreshHookDispatchTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "^fresh configuration contains a retired integration$"):
                 probe.parse_configuration_export(configuration_export(reintroduce))
+
+    def test_cloudflare_default_requires_exact_inactive_table(self):
+        for before, after in ((b"enabled=false", b"enabled=true"), (b"enabled=false", b"enabled=0"),
+                              (b'mode="observe"', b'mode="enforce"'), (b'enabled=false', b'other=false')):
+            def change(members):
+                entry = next(item for item in members if item[0].name == "config/modules/40-integrations.toml")
+                entry[1] = entry[1].replace(b"cloudflare." + before, b"cloudflare." + after)
+            with self.subTest(setting=after), self.assertRaisesRegex(ValueError, "Cloudflare"):
+                probe.parse_configuration_export(configuration_export(change))
+
+        def override(members):
+            members[-1][1] += b'"integrations.cloudflare.enabled"=false\n'
+        with self.assertRaisesRegex(ValueError, "Cloudflare"):
+            probe.parse_configuration_export(configuration_export(override))
 
     def test_barracuda_observation_is_explicit_and_inactive_on_fresh_install(self):
         for before, after in ((b"enabled=false", b"enabled=true"), (b"integrations.barracuda.enabled=false", b""),
@@ -535,7 +550,7 @@ class FreshHookDispatchTests(unittest.TestCase):
                     + 'exit 0\nfi\ntest "$1" = config-get\ncase "$2" in\n'
                     + 'core.install_profile) echo unconfigured-v1 ;;\ncore.firewall_backend) echo keep ;;\n'
                     + 'network.policy_mode) echo lists ;;\nnetwork.blocklists.selector_version) echo 2 ;;\nnetwork.blocklists.list_choice) echo 3 ;;\n'
-                    + 'integrations.barracuda.mode) echo observe ;;\nintegrations.barracuda.max_ttl_seconds) echo 2592000 ;;\n'
+                    + 'integrations.barracuda.mode|integrations.cloudflare.mode) echo observe ;;\nintegrations.barracuda.max_ttl_seconds) echo 2592000 ;;\n'
                     + 'core.ssh_port|waap.bruteforce_logs|waap.modsec_logs) ' + ('exit 1' if behavior == "empty-query-fail" else 'echo') + ' ;;\n'
                     + "security.honeyports) echo '[]' ;;\n*) echo false ;;\nesac\n")
                 cli.chmod(0o700)

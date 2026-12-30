@@ -29,6 +29,9 @@ func Begin(directory *os.File, request Request, now int64) (Receipt, error) {
 	if err != nil {
 		return Receipt{}, err
 	}
+	if !base.plan.separateSafeguards() {
+		return Receipt{}, ErrApproval
+	}
 	first := base.intent(now)
 	return accessLog(directory, base, &first, nil)
 }
@@ -102,11 +105,21 @@ func watchHistory(directory *os.File, p Plan) func() bool {
 	}
 }
 
+// A read may update access time. A successful sync may also settle
+// delayed allocation without changing the file's logical contents.
+func persistenceStamp(st unix.Stat_t) unix.Stat_t {
+	st.Atim, st.Blocks = unix.Timespec{}, 0
+	return st
+}
+
 func currentFile(dir int, fd int, name string) (unix.Stat_t, error) {
 	var st, named unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || !trusted(st, unix.S_IFREG|0600) || st.Nlink != 1 ||
-		st.Size < 0 || st.Size > maxHistory || unix.Fstatat(dir, name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil ||
-		st.Ino != named.Ino || st.Dev != named.Dev {
+		st.Size < 0 || st.Size > maxHistory || unix.Fstatat(dir, name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return unix.Stat_t{}, ErrHistory
+	}
+	st = persistenceStamp(st)
+	if st != persistenceStamp(named) {
 		return unix.Stat_t{}, ErrHistory
 	}
 	return st, nil
@@ -188,6 +201,20 @@ func (p logPersistence) access(directory *os.File, expected Receipt, add *Observ
 	if err != nil {
 		return Receipt{}, err
 	}
+	// Creating the slot changes the directory. From here on only the
+	// append itself may change the file and no names should change.
+	if unix.Fstat(d, &ds) != nil || !trusted(ds, unix.S_IFDIR|0700) || ds.Nlink == 0 {
+		return Receipt{}, ErrHistory
+	}
+	ds = persistenceStamp(ds)
+	stable := func() bool {
+		last, err := currentFile(d, fd, name)
+		var dir unix.Stat_t
+		if err != nil || last != st || unix.Fstat(d, &dir) != nil {
+			return false
+		}
+		return persistenceStamp(dir) == ds
+	}
 	data := make([]byte, st.Size)
 	if n, e := unix.Pread(fd, data, 0); e != nil || n != len(data) {
 		return Receipt{}, ErrHistory
@@ -201,7 +228,7 @@ func (p logPersistence) access(directory *os.File, expected Receipt, add *Observ
 		if e != nil {
 			return Receipt{}, e
 		}
-		if len(data)+len(frame) > maxHistory {
+		if len(data)+len(frame) > maxHistory || !stable() {
 			return Receipt{}, ErrHistory
 		}
 		attempted = true
@@ -210,6 +237,12 @@ func (p logPersistence) access(directory *os.File, expected Receipt, add *Observ
 				e = errors.Join(io.ErrShortWrite, e)
 			}
 			return Receipt{}, e
+		}
+		// A later rewrite of identical bytes need not have reached disk.
+		// Bind the acknowledgement to the version presented to fsync.
+		st, err = currentFile(d, fd, name)
+		if err != nil || st.Size != int64(len(data)+len(frame)) {
+			return Receipt{}, ErrHistory
 		}
 		if e := p.sync(fd); e != nil {
 			return Receipt{}, e
@@ -222,9 +255,7 @@ func (p logPersistence) access(directory *os.File, expected Receipt, add *Observ
 	}
 	check := make([]byte, len(data)+1)
 	n, e := unix.Pread(fd, check, 0)
-	last, err := currentFile(d, fd, name)
-	if e != nil || n != len(data) || !bytes.Equal(check[:n], data) || err != nil || last.Size != int64(len(data)) ||
-		unix.Fstat(d, &ds) != nil || !trusted(ds, unix.S_IFDIR|0700) || ds.Nlink == 0 {
+	if e != nil || n != len(data) || !bytes.Equal(check[:n], data) || !stable() {
 		return Receipt{}, errors.Join(ErrHistory, e)
 	}
 	return r, nil

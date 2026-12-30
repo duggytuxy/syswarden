@@ -489,11 +489,22 @@ Discard the page at the first access or evidence deadline.
 
 Under **Nodes to review**, open an affected position with Enter or Space.
 Press Tab to reach **Evidence timing** and open it to compare the firewall
-capture age with the node observation age. Use the three elapsed intervals
+capture age with the node observation age. Use the elapsed intervals
 to check where time passed between challenge, capture, collection and
 assessment. A new node observation can accompany an older firewall sample.
 The [timing example](ENFORCEMENT_HEALTH.md#read-the-firewall-capture-age)
 shows how to interpret the difference.
+
+When at least two affected positions have current timing, use **Compare
+measurement ages**. **Oldest** marks each exact tie in the firewall
+column and, independently, in the node column. Follow a position link
+to its timing details. For example, position 1 can have the oldest
+firewall capture at 720 milliseconds while position 3 has the oldest
+node observation at 880 milliseconds. Read **First timestamp** and
+**Time apart** within each row to see which measurement came first.
+The [comparison tests](../../src/core/syswarden-core/peerread/structure_ages_delivery_linux_amd64_test.go)
+check narrow labels, unavailable positions, changed access and the
+offline stylesheet policy.
 
 **Review time left at assessment** is fixed in this offline page. Follow
 the absolute deadline above the list and discard the page earlier on

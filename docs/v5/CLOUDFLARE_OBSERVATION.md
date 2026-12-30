@@ -1,0 +1,82 @@
+# Review Cloudflare firewall events offline
+
+Use this v5 candidate to answer two questions about one private export. How
+many distinct client addresses had a final blocked request? How many of those
+addresses appeared again in a separate blocked request? Neither count proves
+that Cloudflare issued a ban on the address.
+
+## Select the site
+
+Follow [configuration review](CONFIGURATION_LIFECYCLE.md#cloudflare-observation)
+to enable observation for one zone and one exact hostname. Use the approved
+executable and configuration together. A disabled or incomplete selection
+refuses the export. This command starts no listener, fetches no credentials
+and makes no network or firewall changes.
+
+## Prepare a private projection
+
+Start with the [Firewall Events dataset](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/zone/firewall_events/)
+and review the [output options](https://developers.cloudflare.com/logs/logpush/logpush-job/log-output-options/).
+Keep original exports private and unchanged. Verify the source account,
+delivery, zone and site separately. JSON content cannot authenticate them.
+
+The candidate accepts a strict subset. Supply one uncompressed sequence of
+JSON objects, one per line, each terminated by LF. Limit the batch to 64 KiB
+and 256 lines, with at most 2,048 bytes per object. Include exactly these
+case-sensitive fields once per object.
+
+| Field | Accepted value |
+| --- | --- |
+| `ZoneName`, `ClientRequestHost` | Exact lower-case zone and hostname selected in TOML |
+| `ClientIP` | Canonical IPv4 or IPv6 string without a scope or mapped IPv4 address |
+| `Datetime` | UTC RFC 3339 string at whole seconds with a final `Z`, from 1970 onward |
+| `RayID` | 16 lower-case hexadecimal digits |
+| `RuleID` | 1 to 128 ASCII letters, digits, dots, underscores, colons or hyphens |
+| `Source` | `waf`, `firewallmanaged`, `firewallcustom` or `ratelimit` |
+| `Action` | `block`, `allow`, `log`, `challenge`, `jschallenge` or `managedchallenge` |
+| `MatchIndex` | Integer from 0 to 65535, with zero identifying the final action |
+
+A missing field, unsupported value, inconsistent action, mismatched site or
+truncated last line rejects the batch. Keep the failed export for private
+review. Never silently substitute missing fields or round timestamps.
+
+## Replay a synthetic delivery
+
+With the example scope approved, send the same record twice.
+
+```sh
+syswarden-core --v5-cloudflare-observe <<'SAMPLE'
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+SAMPLE
+```
+
+Expected summary for this invocation:
+
+```json
+{"schema":"syswarden.cloudflare-observation.v1","unique_records":1,"duplicate_deliveries":1,"nonfinal_matches":0,"final_block_records":1,"blocked_client_addresses":1,"addresses_with_repeat_blocks":0,"ray_ids_with_multiple_records":0}
+```
+
+Within the selected site the reader compares address, time, Ray ID, source,
+rule and match index. A repeated delivery counts once even if fields change
+order. Different matches stay separate. Conflicting actions for the same key
+reject the batch. Only a final `block` contributes a blocked address. A repeat
+requires different Ray IDs at different seconds for the same address.
+[Ray IDs may repeat](https://developers.cloudflare.com/fundamentals/reference/cloudflare-ray-id/).
+Collisions and same-second events can hide repeats. Summaries cannot establish
+a complete history across batches or identify an individual behind a shared IP.
+
+## Recover evidence separately
+
+The internal journal review rebuilds first deliveries in arrival order. It
+binds each first line to its original digest and checks the complete export,
+including retries, against an independent digest. Supply the original account,
+receipt time, node, initial cursor and expected final checkpoint through the
+trusted review context. Verify the signed segment and compare reconstructed
+bytes before using its summary. The command above does not persist a journal.
+
+An authenticated delivery system, cross-batch continuity, independent IP
+decision authority, withdrawal handling and live qualification remain open.
+Keep `mode = "enforce"` unavailable until a scoped, active address decision
+with an original deadline and early withdrawal can be independently verified.
+Do not translate blocked requests into nftables entries.

@@ -86,7 +86,7 @@ func (v OfflineReview) ReviewQuarantineRestore(directory, incoming *os.File, bas
 	source journal.CustodiedWindow, a RestoreApproval, signature []byte, current func() (RestoreInspection, time.Time, error)) (RestoreReview, error) {
 	p := v.Request.Trust.Expected
 	message, err := a.Message()
-	if err != nil || current == nil || len(signature) != ed25519.SignatureSize || p.Kind != Quarantine ||
+	if err != nil || current == nil || len(signature) != ed25519.SignatureSize || p.Kind != Quarantine || !p.separateSafeguards() ||
 		a.PlanSHA256 != v.Request.Trust.PlanSHA256 || a.HeadSHA256 != v.HeadSHA256 || a.CapsuleSHA256 != v.CapsuleSHA256 ||
 		a.ProcedureSHA256 != p.RollbackSHA256 || a.ApproverID == p.InitiatorID {
 		return RestoreReview{}, ErrApproval

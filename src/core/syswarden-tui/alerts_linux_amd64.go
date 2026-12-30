@@ -60,6 +60,7 @@ type dashboardAlerts struct {
 	open, confirmed, reviewing bool
 	source, kind               int
 	pauseNext, pauseRepeat     bool
+	openGroup                  bool
 }
 
 func (d dashboardAlerts) allowsRepeat() bool {
@@ -105,9 +106,12 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 		}
 	}
 	fmt.Fprintf(text, "  %s\n", check)
-	if d.pauseRepeat {
+	if d.pauseRepeat || d.openGroup {
 		text.WriteString("\n  Pause on two new receipts retained together.\n")
 		text.WriteString("  Both need the same kind, IP and exact context.\n")
+		if d.openGroup {
+			text.WriteString("  Open the group. Press F there to filter the feed.\n")
+		}
 	} else if d.pauseNext {
 		text.WriteString("\n  Pause once on the first new match.\n")
 	} else {
@@ -118,7 +122,7 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	text.WriteString("  While paused in the viewer\n")
 	text.WriteString("  Enter Inspect     g Check for losses     G Group\n")
 	text.WriteString("  N Preview next pending match, then Enter to step\n")
-	text.WriteString("  p Resume and show the latest match\n\n")
+	text.WriteString("  p Resume and show the latest match\n")
 	text.WriteString("  ? or Esc Back to selection    q Exit")
 }
 
@@ -140,25 +144,26 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	} else {
 		text.WriteString("\n  Select WAF to choose a report kind with Left/Right.\n\n")
 	}
-	if d.pauseNext {
-		text.WriteString("  P  Pause on first match       ON     ? Review selection\n")
-	} else {
-		text.WriteString("  P  Pause on first match       OFF    ? Review selection\n")
+	state := func(enabled bool) string {
+		if enabled {
+			return "ON"
+		}
+		return "OFF"
 	}
-	switch {
-	case !d.allowsRepeat():
+	fmt.Fprintf(text, "  P  Pause on first match       %-3s   ? Review selection\n", state(d.pauseNext))
+	if !d.allowsRepeat() {
 		text.WriteString("  R  Unavailable for decoding errors\n")
-	case d.pauseRepeat:
-		text.WriteString("  R  Pause on repeat            ON    Same IP and context\n")
-	default:
-		text.WriteString("  R  Pause on repeat            OFF   Same IP and context\n")
+		text.WriteString("  W  Unavailable for decoding errors\n")
+	} else {
+		fmt.Fprintf(text, "  R  Pause on repeat            %-3s   Same IP and context\n", state(d.pauseRepeat))
+		fmt.Fprintf(text, "  W  Open group on repeat       %-3s   Pauses the feed\n", state(d.openGroup))
 	}
 	text.WriteString("  No snapshot rows or peer data enter the feed.\n")
 	text.WriteString("  Silence cannot verify health or blocking.\n")
 	text.WriteString("  In the feed\n")
 	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
 	text.WriteString("  h Health   g Gaps   G Group   v Firewall   ? Help\n")
-	text.WriteString("  Esc from the feed starts a fresh local dashboard.\n\n")
+	text.WriteString("  Esc from the feed starts a fresh local dashboard.\n")
 	text.WriteString("  Up/Down or f Choose   Enter Start   Esc Cancel   q Exit")
 }
 
@@ -200,10 +205,12 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		case '?':
 			d.reviewing = true
 		case 'P':
-			d.pauseNext, d.pauseRepeat = !d.pauseNext, false
-		case 'R':
+			d.pauseNext, d.pauseRepeat, d.openGroup = !d.pauseNext, false, false
+		case 'R', 'W':
 			if d.allowsRepeat() {
-				d.pauseRepeat, d.pauseNext = !d.pauseRepeat, false
+				d.pauseNext = false
+				d.pauseRepeat = event.Rune() == 'R' && !d.pauseRepeat
+				d.openGroup = event.Rune() == 'W' && !d.openGroup
 			}
 		}
 	}
@@ -211,7 +218,7 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		d.kind = 0
 	}
 	if !d.allowsRepeat() {
-		d.pauseRepeat = false
+		d.pauseRepeat, d.openGroup = false, false
 	}
 	return true
 }
@@ -230,11 +237,15 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		}
 		choice += "+" + dashboardWAFKinds[d.kind].code
 	}
-	if d.pauseRepeat {
-		if d.pauseNext || !d.allowsRepeat() {
+	if d.pauseRepeat || d.openGroup {
+		if d.pauseNext || d.pauseRepeat && d.openGroup || !d.allowsRepeat() {
 			return false
 		}
-		choice = "PAIR+" + choice
+		if d.openGroup {
+			choice = "VIEW+" + choice
+		} else {
+			choice = "PAIR+" + choice
+		}
 	} else if d.pauseNext {
 		choice = "NEXT+" + choice
 	}

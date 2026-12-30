@@ -109,9 +109,17 @@ def _export_character(match: re.Match) -> str:
 
 
 def _check_escaped(text: str) -> None:
-    # Inspect one additional view only. This is a bounded lexical check,
-    # not a parser for arbitrary encodings or a substitute for traffic tests.
-    if _EXPORT_MARKERS.search(_EXPORT_ESCAPE.sub(_export_character, text)):
+    # A quoted configuration export can itself contain a URL or escaped
+    # setting name. Check each layer before the next pass can alter a
+    # token boundary. Never normalize the caller's evidence or its digest.
+    for _ in range(2):
+        if _EXPORT_MARKERS.search(text):
+            raise ValueError("retired reporting marker")
+        decoded = _EXPORT_ESCAPE.sub(_export_character, text)
+        if decoded == text:
+            return
+        text = decoded
+    if _EXPORT_MARKERS.search(text):
         raise ValueError("retired reporting marker")
 
 

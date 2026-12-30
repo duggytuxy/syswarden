@@ -93,7 +93,7 @@ func TestHistoricalConfigurationIsPreservedAndRetirable(t *testing.T) {
 }
 
 func TestModuleSelectionContractsMatchCore(t *testing.T) {
-	for _, name := range []string{"module_selection.go", "barracuda.go"} {
+	for _, name := range []string{"module_selection.go", "barracuda.go", "cloudflare.go"} {
 		cli, err := readModuleFixture(name)
 		if err != nil {
 			t.Fatal(err)

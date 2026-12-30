@@ -24,12 +24,16 @@ func TestBarracudaFreshAndPreviousDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	current, previous := models[path][0], models[path][1]
+	older, err := freshIntegrations(previous, false)
+	if err != nil || !slices.Contains(models[path], older) || strings.Replace(current, "[integrations.cloudflare]\nenabled = false\nmode = 'observe'\n\n", "", 1) != older {
+		t.Fatal("lost the exact Barracuda-only template")
+	}
 	if !strings.Contains(current, barracudaTable+"enabled = false\nmax_ttl_seconds = 2592000\nmode = 'observe'\n") ||
-		strings.Replace(current, barracudaTable+"enabled = false\nmax_ttl_seconds = 2592000\nmode = 'observe'\n\n", "", 1) != previous {
+		strings.Replace(older, barracudaTable+"enabled = false\nmax_ttl_seconds = 2592000\nmode = 'observe'\n\n", "", 1) != previous {
 		t.Fatal("fresh integration template changed unrelated defaults or lost the prior template")
 	}
 	assertFileContent(t, filepath.Join(root, path), current)
-	for _, template := range []string{current, previous} {
+	for _, template := range []string{current, older, previous} {
 		if err := writeModuleFixture(filepath.Join(root, path), []byte(template), 0600); err != nil {
 			t.Fatal(err)
 		}

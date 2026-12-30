@@ -85,6 +85,9 @@ func resolveWazuhAgentRequest(v *viper.Viper) error {
 // installations preserve their old behavior; missing switches in this profile
 // remain disabled. Environment variables cannot grant module consent.
 func resolveOptionalModules(v *viper.Viper) error {
+	if err := rejectCloudflareEnvironment(); err != nil {
+		return err
+	}
 	if err := rejectBarracudaEnvironment(); err != nil {
 		return err
 	}
@@ -148,6 +151,9 @@ func resolveOptionalModules(v *viper.Viper) error {
 }
 
 func validateOptionalModuleDocument(relative string, document map[string]any) error {
+	if err := validateCloudflareDocument(relative, document); err != nil {
+		return err
+	}
 	if err := validateBarracudaDocument(relative, document); err != nil {
 		return err
 	}

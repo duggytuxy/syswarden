@@ -92,9 +92,14 @@ func (v *alertReview) selectedGroup() receiptGroup {
 	return g
 }
 
-func (v *alertReview) groupKey(key tcell.Key) bool {
+func (v *alertReview) groupKey(event *tcell.EventKey) bool {
+	key := event.Key()
 	switch key {
 	case tcell.KeyLeft, tcell.KeyRight, tcell.KeyHome, tcell.KeyEnd, tcell.KeyEnter:
+	case tcell.KeyRune:
+		if event.Rune() != 'F' {
+			return false
+		}
 	default:
 		return false
 	}
@@ -115,6 +120,20 @@ func (v *alertReview) groupKey(key tcell.Key) bool {
 		v.focusRow(g.rows[g.cursor])
 		v.showDetail(0, false)
 		return true
+	case tcell.KeyRune:
+		// Commit the highlighted receipt even if the table already has
+		// these filters. Do not revive a previously hidden selection.
+		row := g.rows[g.cursor]
+		item, ok := v.table.GetCell(row, 0).GetReference().(terminalAlert)
+		if !ok || !item.groupable() {
+			return true
+		}
+		v.hiddenSelection = 0
+		v.showAddress, v.showAddressTimes, v.showBanReview = false, false, false
+		v.focusRow(row)
+		v.setFilterKind(v.filter, item.ip, item.contextKey, g.kind+1)
+		v.pages.SwitchToPage("feed")
+		return true
 	}
 	v.groupRow = g.rows[g.cursor]
 	return true
@@ -131,6 +150,7 @@ func (v *alertReview) renderGroup() {
 	fmt.Fprintf(&text, "Same IP and context | Retained %d | Pending %d\n", len(g.rows), g.pending)
 	fmt.Fprintf(&text, "Earliest UTC %s\nLatest UTC   %s\n", addressTimestamp(g.earliest), addressTimestamp(g.latest))
 	fmt.Fprintf(&text, "Receipt %d/%d | Left/Right Move   Enter Inspect\n", g.cursor+1, len(g.rows))
+	text.WriteString("F Filter group and stay paused   c Clear on feed\n")
 	text.WriteString("  Filtered row   Received UTC          Session row\n")
 	const limit = 5
 	first := max(0, min(g.cursor-limit/2, len(g.rows)-limit))

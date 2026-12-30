@@ -175,12 +175,13 @@ type waapConfig struct {
 }
 
 type integrationsConfig struct {
-	HA        haConfig        `mapstructure:"ha"`
-	SIEM      siemConfig      `mapstructure:"siem"`
-	Webhooks  webhooksConfig  `mapstructure:"webhooks"`
-	BunkerWeb bunkerWebConfig `mapstructure:"bunkerweb"`
-	Barracuda BarracudaConfig `mapstructure:"barracuda" json:",omitzero"`
-	Wazuh     wazuhConfig     `mapstructure:"wazuh"`
+	HA         haConfig         `mapstructure:"ha"`
+	SIEM       siemConfig       `mapstructure:"siem"`
+	Webhooks   webhooksConfig   `mapstructure:"webhooks"`
+	BunkerWeb  bunkerWebConfig  `mapstructure:"bunkerweb"`
+	Barracuda  BarracudaConfig  `mapstructure:"barracuda" json:",omitzero"`
+	Cloudflare CloudflareConfig `mapstructure:"cloudflare" json:",omitzero"`
+	Wazuh      wazuhConfig      `mapstructure:"wazuh"`
 }
 
 type haConfig struct {
@@ -439,6 +440,9 @@ func loadCandidateWithEnvironment(configPath string, readFile func(*os.Root, str
 	if err := candidate.Unmarshal(&typed); err != nil {
 		return nil, diagnostics, fmt.Errorf("decode runtime configuration: %w", err)
 	}
+	if err := typed.Integrations.Cloudflare.validate(); err != nil {
+		return nil, diagnostics, err
+	}
 	if err := typed.Integrations.Barracuda.validate(); err != nil {
 		return nil, diagnostics, err
 	}
@@ -482,7 +486,7 @@ func configureEnvironment(v *viper.Viper) {
 	known := make(map[string]struct{})
 	collectKnownKeys(reflect.TypeOf(runtimeConfig{}), "", known)
 	for key := range known {
-		if strings.HasPrefix(key, "integrations.barracuda.") || key == wazuhInstallKey || key == wazuhVersionKey || key == "operator_policy" || strings.HasPrefix(key, "operator_policy.") {
+		if strings.HasPrefix(key, "integrations.cloudflare.") || strings.HasPrefix(key, "integrations.barracuda.") || key == wazuhInstallKey || key == wazuhVersionKey || key == "operator_policy" || strings.HasPrefix(key, "operator_policy.") {
 			continue
 		}
 		_ = v.BindEnv(key)
@@ -515,6 +519,10 @@ func setDefaults(v *viper.Viper, configPath string) {
 	v.SetDefault("integrations.barracuda.enabled", false)
 	v.SetDefault("integrations.barracuda.mode", barracudaObserve)
 	v.SetDefault("integrations.barracuda.max_ttl_seconds", barracudaMaxTTL)
+	v.SetDefault("integrations.cloudflare.enabled", false)
+	v.SetDefault("integrations.cloudflare.mode", cloudflareObserve)
+	v.SetDefault("integrations.cloudflare.zone", "")
+	v.SetDefault("integrations.cloudflare.hostname", "")
 }
 
 func resolveSaaSAlias(v *viper.Viper, observed map[string]struct{}) {

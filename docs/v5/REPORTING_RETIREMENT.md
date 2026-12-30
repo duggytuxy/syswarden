@@ -171,8 +171,14 @@ The [archive restore check](PACKAGE_ARCHIVE_RESTORE.md) repeats this
 comparison for every retained version. The archive and export readers
 both screen DEB and APK controls, the binary RPM header and data files,
 including defaults, install helpers and assets. They check known markers
-after one pass over slash, hexadecimal, Unicode and percent escapes and
-keep the exact bytes for hashing. The three pinned product executables
+in the original input and after each of at most two passes over slash,
+hexadecimal, Unicode and percent escapes. This includes a URL nested
+in a quoted setting. The same check applies to private configuration
+exports and logs from restart and recovery. A match at any step stops
+review without printing the input. Preserve the exact bytes for hashing.
+The [inventory tests](../../scripts/ci/retired_reporting_inventory_test.py)
+cover synthetic nested settings, logs, defaults and installation hooks.
+The three pinned product executables
 retain their separate binary checks. A retired telemetry path at the
 package root or below a directory stops review even when the file is
 empty. The readers cannot interpret shell code, decode arbitrary

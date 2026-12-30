@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 
 	v5 "syswarden-core/contracts/v5"
 )
@@ -204,11 +205,33 @@ type Preview struct {
 	Rollback        string
 }
 
+// Current admission needs a separate record for each safeguard. Leave
+// canonical encoding and historical replay unchanged so that an earlier
+// decision can still be investigated under the original signed bytes.
+func (p Plan) separateSafeguards() bool {
+	a := p.Access
+	pins := []string{a.SSHSHA256, a.ConsoleRecoverySHA256, a.HASHA256, a.ExclusionsSHA256, a.LocalExpirySHA256}
+	if p.Kind == Quarantine {
+		// The recovery copy intentionally matches the modified content.
+		f := p.Artifact
+		pins = []string{f.BaselineSHA256, f.ContentSHA256, f.MetadataSHA256, f.EvidenceSHA256}
+	}
+	for i, pin := range pins {
+		if slices.Contains(pins[:i], pin) {
+			return false
+		}
+	}
+	return true
+}
+
 // PreviewPlan validates a draft and describes the review requirements.
 func PreviewPlan(p Plan) (Preview, error) {
 	data, err := EncodePlan(p)
 	if err != nil {
 		return Preview{}, err
+	}
+	if !p.separateSafeguards() {
+		return Preview{}, ErrInvalidPlan
 	}
 	review := Preview{
 		Plan: p, PlanSHA256: fingerprint(data),

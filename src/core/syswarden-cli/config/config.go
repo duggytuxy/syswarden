@@ -77,7 +77,8 @@ type Config struct {
 	WebhookURLTeams            string
 	WebhookURLSlack            string
 	BunkerWebEnabled           bool
-	Barracuda                  BarracudaConfig `json:",omitzero"`
+	Barracuda                  BarracudaConfig  `json:",omitzero"`
+	Cloudflare                 CloudflareConfig `json:",omitzero"`
 	EnableWazuh                bool
 	WazuhInstallAgent          bool   `json:",omitempty"`
 	WazuhAgentVersion          string `json:",omitempty"`
@@ -133,6 +134,7 @@ func NewFailSafeConfig() *Config {
 		SiemPort:                   "6514",
 		SiemProto:                  "tls",
 		Barracuda:                  BarracudaConfig{Mode: barracudaObserve, MaxTTLSeconds: barracudaMaxTTL},
+		Cloudflare:                 CloudflareConfig{Mode: cloudflareObserve},
 	}
 }
 

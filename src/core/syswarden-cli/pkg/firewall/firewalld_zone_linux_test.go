@@ -138,7 +138,7 @@ func TestFirewalldUnrelatedZoneAppearingDuringTransaction_SW_FW_001(t *testing.T
 			t.Setenv("SYSWARDEN_WRAPPER_LOG", logPath)
 			t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(directory, "probes"))
 			t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", strconv.Itoa(probe))
-			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "public\n  interfaces: eth0 eth1\n  sources: ipset:clients 2001:db8::/64")
+			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "public (default)\n  interfaces: eth0 eth1\n  sources: ipset:clients 2001:db8::/64")
 			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", "docker\n  interfaces: docker0 br-test\npublic (default)\n  interfaces: eth1 eth0\n  sources: 2001:db8::/64 ipset:clients\ntrusted\n  sources: 192.0.2.0/24")
 			verification := minimalVerificationPlan(0)
 			runner := newFakeNFTRunner(verification)
@@ -508,5 +508,51 @@ func TestFirewalldRejectsConflictingDefaultZones(t *testing.T) {
 	f.assertNoMutation(t)
 	if got := string(readRootedTestFile(t, f.receipt)); got != initial {
 		t.Fatal("ownership changed on ambiguous replay")
+	}
+}
+
+func TestFirewalldRechecksSelectedDefaultAnnotation(t *testing.T) {
+	const selected = "work (default)\n  interfaces: sw0\npublic\n  interfaces: bridge0"
+	const other = "work\n  interfaces: sw0\npublic (default)\n  interfaces: bridge0"
+	const unmarked = "work\n  interfaces: sw0\npublic\n  interfaces: bridge0"
+	const preserved = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	const added = "work|port=64123/tcp\n"
+	for _, tc := range []struct{ name, before, after string }{
+		{"gained", other, selected}, {"lost", selected, other},
+		{"appeared", unmarked, selected}, {"disappeared", selected, unmarked},
+	} {
+		for _, probe := range []string{"2", "5"} {
+			t.Run(tc.name+"/"+probe, func(t *testing.T) {
+				f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+				f.write(t, f.rules, preserved)
+				f.write(t, f.rules+".runtime", preserved)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", tc.before)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "zone-probes"))
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", tc.after)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", probe)
+				plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := reconcileLinuxFirewallWrapperPlan(plan); err == nil || !strings.Contains(err.Error(), "default annotation") {
+					t.Fatal("changed default role accepted", err)
+				}
+				// The fifth observation follows the permanent write.
+				permanent := preserved
+				if probe == "5" {
+					permanent += added
+				} else {
+					f.assertNoMutation(t)
+				}
+				for name, want := range map[string]string{
+					f.receipt: linuxWrapperStateVersion + "\n" + pendingTestReceipt,
+					f.rules:   permanent, f.rules + ".runtime": preserved,
+				} {
+					if got := string(readRootedTestFile(t, name)); got != want {
+						t.Fatal("unexpected permission or receipt change")
+					}
+				}
+			})
+		}
 	}
 }

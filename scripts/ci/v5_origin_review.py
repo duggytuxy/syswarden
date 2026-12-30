@@ -892,7 +892,7 @@ def _reader_responses(stack, selection, readers_pin, seen):
     records = private.Records(root)
     plan = ivv.strict_json(records.read("responses.json", 1024, delivery._require_pin(selection[1])))
     delivery.gate.exact_keys(plan, {"schema", "readers_sha256", "before", "after"}, "response pins")
-    versions = {f"syswarden-reader-responses/v{i}": i for i in range(1, 5)}
+    versions = {f"syswarden-reader-responses/v{i}": i for i in range(1, 6)}
     if type(plan["schema"]) is not str or plan["schema"] not in versions or plan["readers_sha256"] != readers_pin:
         raise ValueError("wrong response scope")
     version = versions[plan["schema"]]
@@ -942,6 +942,13 @@ def _cache_headers(fields, size, discovery, observed_ms=None):
         raise ValueError("invalid or stale response")
 
 
+def request_sequence_sha256(channel_sha256: str, targets: list[str]) -> str:
+    """Bind the ordered GET destinations to one independently verified discovery response."""
+    scope = bytes.fromhex(delivery._require_pin(channel_sha256))
+    ordered = "".join(url + "\n" for url in targets).encode("ascii")
+    return ivv.digest(b"syswarden.promotion-requests.v1\0" + scope + ordered)
+
+
 def _compare_responses(raw, urls, captured, *, version, interval):
     """Require one direct HTTP 200 response per captured file, beginning with discovery."""
     discovery = BASE + "latest/channel.json"
@@ -949,11 +956,26 @@ def _compare_responses(raw, urls, captured, *, version, interval):
     data = raw.decode("utf-8")
     decoder = json.JSONDecoder(object_pairs_hook=delivery.v5_acceptance.unique_object)
     count = len(pending)
+    elapsed_us = 0
+    targets = []
     for index in range(count):
         if version >= 2:
             url, status, redirects, size, exit_code, tls, body = data.split("\t", 6)
             if exit_code != "0" or tls != "0":
                 raise ValueError("failed transfer or TLS verification")
+            if version >= 5:
+                method, seconds, body = body.split("\t", 2)
+                if method != "GET" or not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})\.[0-9]{6}", seconds):
+                    raise ValueError("unexpected method or transfer duration")
+                duration = int(seconds.replace(".", ""))
+                if not duration:
+                    raise ValueError("missing elapsed time")
+                # Resolution marks the end of discovery. The other transfers
+                # must fit sequentially before the recorded completion.
+                if index:
+                    elapsed_us += duration
+                    if elapsed_us > (interval[1] - interval[0]) * 1000:
+                        raise ValueError("transfers exceed the sequential download interval")
             fields, end = decoder.raw_decode(body)
             if not body.startswith("\n", end):
                 raise ValueError("incomplete response headers")
@@ -977,9 +999,10 @@ def _compare_responses(raw, urls, captured, *, version, interval):
             digest = base64.b64encode(bytes.fromhex(captured[name][1])).decode("ascii")
             if fields.get("content-digest") != [f"sha-256=:{digest}:"]:
                 raise ValueError("reader content digest differs from the captured body")
+        targets.append(url)
     if data:
         raise ValueError("unexpected reader response")
-    return count
+    return targets
 
 
 def _promotion_readers(stack, selection, previous, current, objects, options, seen, now_ms, responses=None):
@@ -991,6 +1014,7 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
     if responses is not None:
         summaries, version = _reader_responses(stack, responses, selection[1], seen)
     compared = 0
+    sequences = {}
     family = options["family"]
     package = "syswarden-base" if options["installation"] == "fresh" else options["installation"]
     switch = current.issued_at * 1000
@@ -1019,8 +1043,11 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         if captured != expected:
             raise ValueError("reader received a mixed or incomplete release")
         if responses is not None:
-            compared += _compare_responses(summaries[role], row["urls"], captured, version=version,
-                                           interval=(start, end))
+            targets = _compare_responses(summaries[role], row["urls"], captured, version=version,
+                                         interval=(start, end))
+            compared += len(targets)
+            if version >= 5:
+                sequences[role] = request_sequence_sha256(captured["channel.json"][1], targets)
     if responses is None:
         return {}
     result = dict(reader_responses_compared=compared, live_routing_verified=False)
@@ -1030,6 +1057,8 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         result["reader_dates_compared"] = compared
     if version >= 4:
         result["reader_content_digests_compared"] = compared
+    if version >= 5:
+        result.update(reader_sequential_gets_compared=compared, reader_request_sha256=sequences)
     return result
 
 

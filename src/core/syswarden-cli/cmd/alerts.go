@@ -179,12 +179,17 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 const (
 	dashboardPauseNext   = "NEXT+"
 	dashboardPauseRepeat = "PAIR+"
+	dashboardOpenGroup   = "VIEW+"
 )
 
 // A dashboard choice carries no address, service label or receipt number.
 // Match complete literals using the same closed kinds as the live viewer.
 func dashboardFilter(choice string) (source string, kind int, ok bool) {
-	if repeated, ok := strings.CutPrefix(choice, dashboardPauseRepeat); ok {
+	repeated, ok := strings.CutPrefix(choice, dashboardPauseRepeat)
+	if !ok {
+		repeated, ok = strings.CutPrefix(choice, dashboardOpenGroup)
+	}
+	if ok {
 		if repeated == "WAF+JSON ERROR" {
 			return "", 0, false
 		}
@@ -215,7 +220,8 @@ func (v *alertReview) startDashboardFeed(choice string) bool {
 	v.dashboard = true
 	v.setFilterKind(filter, "", "", kind)
 	v.pauseNext = strings.HasPrefix(choice, dashboardPauseNext)
-	if strings.HasPrefix(choice, dashboardPauseRepeat) {
+	v.openOnRepeat = strings.HasPrefix(choice, dashboardOpenGroup)
+	if v.openOnRepeat || strings.HasPrefix(choice, dashboardPauseRepeat) {
 		v.repeatFrom = v.seen + 1
 	}
 	v.updateStatus()

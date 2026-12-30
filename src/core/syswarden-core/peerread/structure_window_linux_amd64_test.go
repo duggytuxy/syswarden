@@ -55,6 +55,17 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 		if i == 0 && change == "skew" {
 			snap.ObservedAt.Value = f.now.Add(-2 * time.Second).Format(time.RFC3339)
 		}
+		// Registry index zero becomes the final position after sorting.
+		if i == 0 && (change == "different ages" || change == "older match") {
+			snap.ObservedAt.Value = f.now.Add(-880 * time.Millisecond).Format(time.RFC3339Nano)
+		}
+		if change == "close ages" {
+			observed := f.now.Add(-400 * time.Millisecond)
+			if i == 0 {
+				observed = observed.Add(-time.Nanosecond)
+			}
+			snap.ObservedAt.Value = observed.Format(time.RFC3339Nano)
+		}
 		f.signSnapshot(t, i, snap)
 		nm = append(nm, f.auth.Peers[i].Member)
 		if i == 1 {
@@ -114,6 +125,17 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 				CapturedUnixMS: f.now.UnixMilli(), Input: "matched", Ingress: "matched", Forward: "matched", Declared: "matched"}
 			if i == 0 {
 				r.Forward = "mismatch"
+			}
+			if change == "different ages" || change == "same ages" || change == "close ages" {
+				if i == 2 {
+					r.Ingress = "missing"
+				}
+				if change == "different ages" && i == 0 {
+					r.CapturedUnixMS -= 720
+				}
+				if change == "close ages" {
+					r.CapturedUnixMS -= 400
+				}
 			}
 			if change == "early" {
 				r.CapturedUnixMS -= 1001

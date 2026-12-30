@@ -137,6 +137,11 @@ func validateConfig(config *ModularConfig) error {
 	if err := validateBlocklistSources(config.Network.Blocklists); err != nil {
 		return err
 	}
+	if c := config.Integrations.Cloudflare; c != (CloudflareConfig{}) {
+		if err := c.validate(); err != nil {
+			return err
+		}
+	}
 	if c := config.Integrations.Barracuda; c != (BarracudaConfig{}) {
 		if err := c.validate(); err != nil {
 			return err

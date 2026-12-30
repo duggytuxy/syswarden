@@ -616,3 +616,47 @@ pin or changed signature stops the comparison. Exit 3 still indicates
 incomplete coverage. A matching signature authenticates the supplied
 comparison. It cannot identify a newer withheld checkpoint, establish
 key separation, authenticate the individual collectors or grant IVV.
+
+## Authenticate the native collectors
+
+For #236 use `require-native-collectors` to check profile assignments in
+addition to the custody signature. Independently approve the roster for
+the current evidence and obtain current revocations for both roles.
+Append any revoked key digests after the roster pin.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py require-native-collectors \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" "${PAIR_SHA256:?}" "${EXPIRY_SHA256:?}" \
+  "${PREVIOUS_SHA256:?}" "${AUTHORITY_SHA256:?}" "${ROSTER_SHA256:?}" \
+  < "${PRIVATE_COLLECTOR_STREAM:?}"
+```
+
+In the checkpoint stream, immediately after the custody signature and
+before the build plan, insert a roster frame and one public key and
+signature frame pair per distinct collector. Use the same DER and
+signature formats as above. The roster pin covers the original ASCII
+JSON bytes, up to 4096 bytes. Include exactly these three fields.
+
+- Set `schema` to `syswarden.isolation-roster.v1`.
+- Set `qualification_sha256` to the approved signed-header summary pin.
+- Map each profile with at least one populated row to its collector's
+  DER SHA-256 in `collectors`. Omit wholly empty profiles.
+
+Read the current index in cell order. Group both package cells for each
+active profile under its assigned key. Preserve the order of cells,
+empty slots, failed observations and previous results. Supply each key
+once, in order of first appearance. The custody key cannot be a collector.
+
+Each signed message starts with ASCII `syswarden.isolation-collector.v1`
+and one zero byte. Append the 32-byte qualification digest, then the
+32-byte SHA-256 of that collector's JSON array of cells. Encode the
+array as ASCII using Python `json.dumps(cells, sort_keys=True,
+separators=(",", ":"))`. The reader still replays every receipt and its
+original observation against the signed cells.
+
+Require `progress.collector_signatures_verified` to equal the number of
+distinct assigned keys. A fresh custody signature cannot replace a missing
+or stale collector signature. Exit 3 still reports coverage gaps. Verify
+key enrollment, current checkpoint selection and native execution
+independently. Signatures alone cannot establish IVV acceptance.

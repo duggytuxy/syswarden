@@ -87,7 +87,9 @@ not establish chronological order across sources or a durable event ID.
 | Shift+N | From the paused feed or details, preview the first pending receipt matching every filter. |
 | Shift+P | While following the feed, pause once on the next match or cancel that request. |
 | Shift+R | While following the feed, wait for a repeat or cancel that request. |
+| Shift+W | Wait for a repeat and open its group, or cancel that request. |
 | Shift+G | Pause and inspect the selected group by report kind, IP and exact context. |
+| Shift+F | In a group, filter the paused feed to its exact matches and select the highlighted receipt. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
 | `s` | Toggle the selected WAF service or kernel context. Open details to inspect the exact filter key. |
@@ -132,9 +134,15 @@ distinguishes protocols even when the displayed ports match.
 Only arrivals after the request qualify. Both must fit in the 128-row
 window shared by all sources, including rows hidden by filters. Missing
 addresses, incomplete context keys, unknown kinds and decoding errors
-cannot form a pair. Shift+R is unavailable with the JSON error filter.
-Press Shift+R again to cancel. Shift+P replaces this request. A manual
-pause or any filter change cancels it.
+cannot form a pair. The JSON error filter disables both repeat choices.
+
+Press Shift+W for **WAIT GROUP** to open the group when the pause
+triggers. If you have help open over the feed, close help to see the
+group. An open kind chooser keeps focus and leaves the feed paused.
+Finish choosing a kind, then use Shift+G on the desired row.
+Shift+P, Shift+R and Shift+W each start a new request and replace
+any previous one. Press the active key again to cancel. A manual pause
+or any filter change also cancels it.
 
 Press Shift+G from the feed or details to inspect the group containing
 the selection. This view counts **all retained matches**, including
@@ -143,6 +151,15 @@ times cover those retained matches. Rows stay in delivery order even if
 the clock moves back. Pending matches have a separate count. They cannot
 change your selection. Use Left and Right or Home and End, then Enter
 to open one receipt. Esc cancels the choice. Press `p` to resume.
+
+To keep investigating one group, highlight a receipt and press Shift+F.
+The paused feed selects that receipt and applies the exact IP, context
+and report kind together. It keeps the current source choice. For example,
+a TCP observation on port 443 excludes a UDP observation on the same
+port even when their table labels match. Press Shift+N to preview the
+next pending match in the group. Press `c` on the feed to clear all
+filters. The [group filter tests](../../src/core/syswarden-cli/cmd/alerts_group_filter_linux_amd64_test.go)
+cover selection, pending rows and help at narrow widths.
 
 Use `g` to check for losses. Matching fields cannot establish a common
 incident, a unique source or an active control. The
@@ -328,7 +345,7 @@ by a WAF service shows no matches. Press `s` again to remove just the
 context, including from an empty view. The [filter tests](../../src/core/syswarden-cli/cmd/alerts_filter_test.go)
 cover paused selection, pending counts and independent removal.
 
-Filters apply only on the feed. Escape returns from details or help.
+Change individual filters on the feed. Escape returns from details or help.
 Filtering preserves a paused selection by its session row number when
 it still matches. If it disappears, the newest match receives focus.
 Restoring the filters brings the original paused receipt back into
