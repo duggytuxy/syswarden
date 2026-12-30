@@ -236,10 +236,9 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         capture("recovered.postrm", b"after removal")
         self.reject(**options)
 
-    def test_dpkg_file_lists_match_original_and_candidate_members_across_both_returns(self):
+    def list_exports(self):
         options, capture = self.control_exports()
         options["package_lists"] = True
-        directory = options["package_controls"]
         rows = [b"/opt/syswarden/signatures.json", *(b"/" + name.encode() for name in sorted(BINARIES))]
         current = b"\n".join(rows[::-1]) + b"\n"
         previous = b"/.\n/opt\n" + current
@@ -247,6 +246,11 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             if stage != "interrupted":
                 original = stage in ("initial", "restored", "final_restore")
                 capture(stage + ".list", previous if original else current)
+        return options, capture, rows, current, previous
+
+    def test_dpkg_file_lists_match_original_and_candidate_members_across_both_returns(self):
+        options, capture, rows, current, previous = self.list_exports()
+        directory = options["package_controls"]
         report = self.compare(**options)
         self.assertEqual(report["package_lists_compared"], 7)
         self.assertNotIn("/opt/", json.dumps(report))
@@ -264,6 +268,40 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 self.reject(**options)
             capture(name, original)
         capture("interrupted.list", current)
+        self.reject(**options)
+
+    def test_regular_file_checksums_follow_each_deb_through_upgrade_and_restoration(self):
+        options, capture, _, _, _ = self.list_exports()
+        options["package_checksums"] = True
+        directory = options["package_controls"]
+
+        def sums(original):
+            files = {path: data if original else self.executable_bytes(Path(path).name, "deb")
+                     for path, (_, data) in BINARIES.items()}
+            files["opt/syswarden/signatures.json"] = b"{}\n" if original else b'{"fixture":true}\n'
+            return b"".join(f"{signed.digest(files[path])}  /{path}\n".encode() for path in sorted(files))
+
+        source, target = sums(True), sums(False)
+        for stage in self.rows:
+            if stage != "interrupted":
+                capture(stage + ".sha256", source if stage in migration.history.V4_STAGES else target)
+        result = self.compare(**options)
+        self.assertEqual(result["package_file_checksums_compared"], 28)
+        self.assertFalse(result["native_installation_acceptance"])
+        self.assertNotIn(source[:64].decode(), json.dumps(result))
+        self.reject(**(options | dict(package_lists=False)))
+        self.reject(**(options | dict(package_checksums=1)))
+        for stage, replacement in (("initial", target), ("restored", source[:-1]), ("final_restore", target),
+                                   ("recovered", source), ("reloaded", target.replace(b"/bin/", b"/etc/")),
+                                   ("rebooted", target.replace(target[:64], b"0" * 64)),
+                                   ("repeated", target + target)):
+            name = stage + ".sha256"
+            original = (directory / name).read_bytes()
+            capture(name, replacement)
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            capture(name, original)
+        capture("interrupted.sha256", source)
         self.reject(**options)
 
     def test_catalog_exports_require_exact_deb_and_signed_stage(self):
@@ -415,6 +453,48 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             with self.subTest(stage=stage):
                 self.reject(**options)
             path.write_bytes(original)
+
+    def test_active_unrelated_conffiles_match_the_pinned_installed_inventory_at_every_stage(self):
+        options, other = self.database_exports()
+        directory = options["package_status"]
+        default = b"a" * 32
+        active = b" /etc/fixture.conf " + default + b"\n"
+        fields = (b"Conffiles:\n" + active + b" /etc/former.conf " + default + b" obsolete\n"
+                  + b" /etc/another.conf " + default + b"\n")
+        database = other.replace(b"Description:", fields + b"Description:", 1)
+        first = signed.digest(b"custom administrator settings").encode() + b"  /etc/another.conf\n"
+        second = signed.digest(b"actual local settings").encode() + b"  /etc/fixture.conf\n"
+        checksums = first + second
+        for stage in ("preflight", *self.rows):
+            path = directory / (stage + ".database")
+            package = path.read_bytes().removesuffix(other)
+            if package:
+                package = package.replace(b"\n\n", b"\nConffiles:\n /etc/product.conf " + default + b"\n\n")
+            path.write_bytes(package + database)
+            path = directory / (stage + ".conffiles")
+            path.write_bytes(checksums)
+            path.chmod(0o600)
+        options.update(dpkg_baseline=signed.digest(database), dpkg_conffiles=signed.digest(checksums))
+        report = self.compare(**options)
+        self.assertEqual(report["conffile_snapshots_compared"], 9)
+        self.assertNotIn("fixture.conf", json.dumps(report))
+        self.assertFalse(report["live_protection_verified"])
+        self.reject(**(options | dict(dpkg_baseline=None)))
+        self.reject(**(options | dict(dpkg_conffiles=options["dpkg_baseline"])))
+        for stage in ("preflight", *self.rows):
+            path = directory / (stage + ".conffiles")
+            path.write_bytes(checksums.replace(second[:64], first[:64]))
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            path.write_bytes(checksums)
+        for mismatch in (first, second + first, first + first, checksums[:-1], checksums + second,
+                         checksums.replace(b"fixture", b"former"), checksums.replace(first[:64], b"0" * 64)):
+            with self.assertRaises(ValueError):
+                migration.deb.status_snapshot(database, None, conffiles=mismatch)
+        for bad in (active * 2, active.replace(default, b"missing"), active.replace(b"/etc/", b"/../"),
+                    active.replace(default, default + b" unknown"), active.lstrip(), b""):
+            with self.assertRaises(ValueError):
+                migration.deb.status_snapshot(database.replace(active, bad), None, conffiles=checksums)
 
     def test_dpkg_status_follows_recovery_repeat_and_both_signed_returns(self):
         directory = self.package_status()
@@ -898,6 +978,8 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                             (image + configs + rollback + restores + upgrades + baseline + status, 0),
                             (["--dpkg-database"] * 2, 2), (["--dpkg-database"], 1),
                             (["--dpkg-baseline", "a" * 64] * 2, 2), (["--dpkg-baseline", "a" * 64], 1),
+                            (["--dpkg-conffiles", "b" * 64] * 2, 2), (["--dpkg-conffiles", "b" * 64], 1),
+                            (["--package-checksums"] * 2, 2), (["--package-checksums"], 1),
                             (["--package-lists"] * 2, 2), (["--package-lists"], 1),
                             (baseline * 2, 2), (status * 2, 2), (status, 1), (baseline, 1),
                             (image + configs + rollback + upgrades, 1), (upgrades * 2, 2),

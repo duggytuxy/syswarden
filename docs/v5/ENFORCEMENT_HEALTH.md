@@ -373,6 +373,20 @@ exercise mixed, expired and absent observations under a fixed clock.
 These read-only lists authorize no changes. Native reconciliation,
 packet tests and persistence across reload and reboot remain open.
 
+### Count distinct affected positions
+
+Use [Review by task](FLEET_CONSOLE.md#review-by-task) to avoid counting
+a position twice. For example, a forwarding mismatch and an unknown
+declaration on the same node need both checks. A second node with an
+expired receipt needs a refresh only. This selection has two affected
+positions even though the layer lists contain more entries.
+
+The [synthetic checks](../../src/core/syswarden-core/alertview/structure_steps_linux_amd64_test.go)
+also verify that an expired mismatch cannot enter a policy comparison
+and that a missing receipt cannot establish a missing rule. Matching
+positions stay out of these lists. Use a separate, fresh control
+observation for a particular address and owner.
+
 ### Read layer coverage
 
 For each layer, **assessed** counts matches, missing components and

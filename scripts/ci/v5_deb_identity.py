@@ -58,13 +58,32 @@ def _check_control(data: bytes, release: str) -> None:
         raise ValueError("unexpected DEB identity")
 
 
-def status_snapshot(raw: bytes, installed: bytes | None) -> tuple[bytes, dict[str, bytes]]:
+def _conffile_paths(paragraph: bytes):
+    """Read active dpkg conffile names only. The package defaults are not the installed bytes."""
+    inside = False
+    for line in paragraph.split(b"\n"):
+        if not line.startswith((b" ", b"\t")):
+            field, _, value = line.partition(b":")
+            inside = field.lower() == b"conffiles"
+            if inside and value.strip():
+                raise ValueError("unexpected inline conffile")
+        elif inside:
+            entry = re.fullmatch(rb" (/[^\s\\]{1,4095}) [0-9a-f]{32}( obsolete)?", line)
+            if not entry or any(part in (b"", b".", b"..") for part in entry[1][1:].split(b"/")):
+                raise ValueError("invalid or unsupported conffile")
+            if entry[2] is None:
+                yield entry[1]
+
+
+def status_snapshot(raw: bytes, installed: bytes | None, *,
+                    conffiles: bytes | None = None) -> tuple[bytes, dict[str, bytes]]:
     """Recover the signed columns and the complete unrelated paragraphs from the same copy."""
     if type(raw) is not bytes or not raw.endswith(b"\n") or len(raw) > MAX_DATABASE_BYTES:
         raise ValueError("invalid Debian status database size or termination")
     columns = ("package", "version", "architecture", "status")
     packages = {}
     metadata = {}
+    paths = set()
     offset = 0
     while offset < len(raw):
         end = raw.find(b"\n\n", offset)
@@ -87,8 +106,21 @@ def status_snapshot(raw: bytes, installed: bytes | None) -> tuple[bytes, dict[st
         packages[name] = ("\t".join(fields[key] for key in columns) + "\n").encode("ascii")
         if name != "syswarden":
             metadata[name] = hashlib.sha256(paragraph).digest()
+            if conffiles is not None:
+                for path in _conffile_paths(paragraph):
+                    if path in paths or len(paths) >= 32768:
+                        raise ValueError("ambiguous conffile inventory")
+                    paths.add(path)
     if packages.pop("syswarden", None) != installed:
         raise ValueError("status database differs from the observed installation")
+    if conffiles is not None:
+        if not paths or not conffiles.endswith(b"\n"):
+            raise ValueError("incomplete installed conffile inventory")
+        rows = conffiles[:-1].split(b"\n", len(paths))
+        for path, row in zip(sorted(paths), rows, strict=True):
+            if (not re.fullmatch(rb"[0-9a-f]{64}", row[:64]) or row[:64] == b"0" * 64
+                    or row[64:] != b"  " + path):
+                raise ValueError("installed conffile inventory differs from the dpkg database")
     return b"".join(packages[name] for name in sorted(packages)), metadata
 
 
@@ -103,6 +135,7 @@ class MigrationMembers:
     hooks: dict[str, str]
     catalog: str
     paths: frozenset[bytes]
+    checksums: bytes
 
     def check_installed_paths(self, raw: bytes) -> None:
         """Match dpkg's path list without following any installed or archived path."""
@@ -121,6 +154,7 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
     inventory = ArchiveInventory("deb")
     executables = {}
     paths = set()
+    files = {}
     required = {"opt/syswarden/signatures.json"}
     if source:
         required.add("control/postrm")
@@ -136,18 +170,22 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
             required.remove(name)
             return
         inventory.add(name, mode, content)
-        if not name.startswith("control/"):
-            paths.add(b"/" + name.encode("ascii"))
-        if name in ("control/preinst", "control/postinst", "control/prerm"):
-            hooks[name.split("/")[1]] = hashlib.sha256(content).hexdigest()
-        if name in payload._BINARIES:
-            executables[payload._BINARIES[name]] = hashlib.sha256(content).hexdigest()
-        if name == "control/control":
-            _check_control(content, history.SOURCE if source else history.TARGET)
-        elif name == "opt/syswarden/signatures.json":
+        if name.startswith("control/"):
+            if name in ("control/preinst", "control/postinst", "control/prerm"):
+                hooks[name.split("/")[1]] = hashlib.sha256(content).hexdigest()
+            elif name == "control/control":
+                _check_control(content, history.SOURCE if source else history.TARGET)
+            return
+        path = b"/" + name.encode("ascii")
+        paths.add(path)
+        if stat.S_ISREG(mode):
+            files[path] = hashlib.sha256(content).hexdigest()
+            if name in payload._BINARIES:
+                executables[payload._BINARIES[name]] = files[path]
+        if name == "opt/syswarden/signatures.json":
             if not stat.S_ISREG(mode) or not content:
                 raise ValueError("invalid DEB catalog")
-            catalog = hashlib.sha256(content).hexdigest()
+            catalog = files[path]
             required.remove(name)
 
     read = archive.read_deb_source if source else archive.read_deb
@@ -157,7 +195,8 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
     inventory.summary()
     if required or catalog is None or len(hooks) != (4 if source else 3):
         raise ValueError("incomplete DEB payload")
-    return MigrationMembers(executables, hooks, catalog, frozenset(paths))
+    checksums = b"".join(files[path].encode("ascii") + b"  " + path + b"\n" for path in sorted(files))
+    return MigrationMembers(executables, hooks, catalog, frozenset(paths), checksums)
 
 
 def check_source(data: bytes) -> dict[str, str]:

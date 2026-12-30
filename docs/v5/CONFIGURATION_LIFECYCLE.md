@@ -33,7 +33,7 @@ requires explicit replacement. See [managed feed sources](FEED_SOURCES.md).
 | `modules/10-network.toml` | Lists, address policies, WireGuard and network choices. |
 | `modules/20-security.toml` | Detection, Layer 2 and compliance settings. |
 | `modules/30-waap.toml` | WAAP and its optional log bridge. |
-| `modules/40-integrations.toml` | HA, SIEM, Wazuh, webhooks and BunkerWeb integration. |
+| `modules/40-integrations.toml` | HA, SIEM, Wazuh, webhooks, BunkerWeb and optional Barracuda observation. |
 | `modules/99-user.toml` | Deliberate administrator overrides permitted by each setting's contract. |
 
 The loader reads the master first, then all `.toml` modules in lexical filename
@@ -65,6 +65,32 @@ the missing family on refusal. An incomplete selection cannot publish a new
 policy; existing live and persistent policy stays unchanged by that refused
 application. Recovery of an earlier transaction is a separate operation. This
 check does not change rule ordering or the existing country/ASN union semantics.
+
+### Barracuda observation
+
+Fresh templates include this disabled table in
+`/etc/syswarden/config/modules/40-integrations.toml`, alongside BunkerWeb.
+Earlier installations and flat migrations leave observation disabled when
+the table is absent. Existing integration files need no rewrite.
+
+```toml
+[integrations.barracuda]
+enabled = false
+mode = "observe"
+max_ttl_seconds = 2592000
+```
+
+For #587, set `enabled = true` and `mode = "observe"` in the same file.
+Use lowercase keys and a TOML boolean. The optional duration limit is an
+integer from 1 through 2592000 seconds, with a default of 2592000. It
+cannot establish a missing deadline. Validation rejects unknown fields,
+environment overrides and `mode = "enforce"`, even when disabled. Keep
+credentials out of this table.
+
+Run `syswarden config validate` and `syswarden config preview` to review
+the merged selection. To withdraw it, set `enabled = false` in the effective
+override and check the plan again. Observation grants no firewall access
+and starts no collector. It leaves BunkerWeb, HA and shared logging alone.
 
 ### Migrating a flat configuration
 
@@ -236,7 +262,8 @@ nor runs a native package command, service action, firewall command or request
 to an external endpoint.
 
 After editing, run validation and review every reported selection and warning.
-Unknown keys are reported but do not by themselves make validation fail. A
+Ordinary unknown keys produce warnings. Strict tables such as
+`integrations.barracuda` reject unsupported fields. A
 successful validation is neither approval to mutate the host nor proof of
 effective kernel, service or access behavior. `config activate` and explicit
 `install` now bind a command-specific plan to the complete captured TOML, local

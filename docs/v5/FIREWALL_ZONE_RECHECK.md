@@ -9,6 +9,10 @@ interfaces in one active zone. With this setting empty, firewalld must have
 exactly one interface-bound zone. The CLI selects API ingress independently
 of `network.interfaces`.
 
+If two active zones both claim to be the default in the same response,
+the CLI rejects that snapshot even with explicit interface selection.
+Resolve the inconsistent zone information and repeat the review.
+
 If the CLI reports changed bindings, review `firewall-cmd --get-active-zones`
 and the NetworkManager connection assignments. Preserve administrator and
 container bindings. Check the transaction outcome before retrying.

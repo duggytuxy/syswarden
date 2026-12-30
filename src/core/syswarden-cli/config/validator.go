@@ -137,6 +137,11 @@ func validateConfig(config *ModularConfig) error {
 	if err := validateBlocklistSources(config.Network.Blocklists); err != nil {
 		return err
 	}
+	if c := config.Integrations.Barracuda; c != (BarracudaConfig{}) {
+		if err := c.validate(); err != nil {
+			return err
+		}
+	}
 	if config.Integrations.BunkerWeb.Enabled {
 		if !config.Integrations.HA.Enabled {
 			return fmt.Errorf("integrations.bunkerweb.enabled requires integrations.ha.enabled=true")

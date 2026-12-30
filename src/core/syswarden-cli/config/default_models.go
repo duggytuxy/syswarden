@@ -27,6 +27,23 @@ func DefaultModularFileModels(outputDir string) (map[string]string, error) {
 	return defaultModularFileModels(outputDir, false)
 }
 
+// A flat migration can explicitly select unconfigured-v1. Only actual fresh
+// staging and its ownership model receive the new disabled defaults.
+func (m *Migrator) renderFreshModules(data map[string]string) ([]renderedModule, error) {
+	modules, err := m.renderModules(data)
+	if err != nil {
+		return nil, err
+	}
+	for i := range modules {
+		if modules[i].name == "40-integrations.toml" {
+			section := fmt.Sprintf("\n[integrations.barracuda]\nenabled = false\nmode = %q\nmax_ttl_seconds = %d\n", barracudaObserve, barracudaMaxTTL)
+			modules[i].content, err = canonicalizeGeneratedTOML(modules[i].content + section)
+			return modules, err
+		}
+	}
+	return nil, fmt.Errorf("fresh integration template is missing")
+}
+
 // Retain the previous generated standard profile as an exact ownership model;
 // changing fresh defaults must not make its unchanged files unrecognizable.
 func defaultModularFileModels(outputDir string, standard bool) (map[string]string, error) {
@@ -35,11 +52,13 @@ func defaultModularFileModels(outputDir string, standard bool) (map[string]strin
 	if err != nil {
 		return nil, err
 	}
+	render := m.renderFreshModules
 	if standard {
+		render = m.renderModules
 		data["SYSWARDEN_INSTALL_PROFILE"] = StandardInstallProfile
 		data["SYSWARDEN_LIST_CHOICE"] = "1"
 	}
-	modules, err := m.renderModules(data)
+	modules, err := render(data)
 	if err != nil {
 		return nil, err
 	}

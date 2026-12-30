@@ -43,7 +43,9 @@ func (v *alertReview) renderStep() {
 	case number == 0:
 		b.WriteString("No pending match. Selection stays paused.")
 	default:
-		fmt.Fprintf(&b, "Target session row %d\n", number)
+		target := v.pending[(v.first+advance-1)%alertReviewLimit]
+		kind := reportKinds[target.reportKind()]
+		fmt.Fprintf(&b, "Target session row %d | %s\n%s\n", number, kind.label, kind.meaning)
 		fmt.Fprintf(&b, "Rows to move %d | Retained rows to evict %d\n", advance, max(0, v.retained+advance-alertReviewLimit))
 		fmt.Fprintf(&b, "Still pending %d | Matching %d\n\n", v.count-advance, matches-1)
 		b.WriteString("Enter Advance and inspect. Stay paused.\nEarlier arrivals move too, even if filtered out.")

@@ -41,7 +41,6 @@ type alertRow struct {
 	Phase       alertStreamPhase
 	Date        string
 	Module      string
-	TextModule  string
 	Action      string
 	Source      string
 	Target      string
@@ -303,7 +302,6 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 		Phase:       phase,
 		Date:        now.Format("2006-01-02 15:04:05"),
 		Module:      "SYSwarden WAF",
-		TextModule:  "SYSwarden L7",
 		Action:      "BANNED",
 		Source:      event.IP,
 		Target:      "JAIL: " + event.Jail,
@@ -349,7 +347,6 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 		row.ActionColor = tcell.ColorOrange
 	case "SHADOW-ALERT":
 		row.Module = "INSIDER THREAT"
-		row.TextModule = "INSIDER THREAT"
 		row.Action = "SHADOW-ALERT"
 		row.ModuleColor = tcell.ColorOrange
 		row.ActionColor = tcell.ColorOrange
@@ -373,27 +370,35 @@ func parseWAFAlertRow(line string, phase alertStreamPhase, now time.Time) (alert
 	return row, nil
 }
 
-func formatAlertTextRow(row alertRow) string {
-	return fmt.Sprintf("[%s] [%s] [%s] [%s] %s -> %s", row.Date, row.Phase, row.TextModule, row.Action, row.Source, row.Target)
+// The fallback uses the same bounded fields and evidence labels as the
+// live table. A source code never establishes a policy or control state.
+func formatAlertTextRow(item terminalAlert, phase alertStreamPhase) string {
+	kind := reportKinds[item.reportKind()]
+	reported := "unavailable"
+	if !item.reported.IsZero() {
+		reported = item.reported.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("[%s] [%s] [%s] [%s] [code=%s] %s -> %s | Reported %s | Enforcement unverified",
+		item.received.UTC().Format(time.RFC3339Nano), phase, item.source, kind.label, item.code, item.ip, item.context, reported)
 }
 
 func formatAlertSourceStatus(source string, status alertSourceStatus) string {
 	if status.TerminalError != "" {
-		return source + " SOURCE: ERROR | " + status.TerminalError
+		return source + " SOURCE: ERROR | Check the local follower"
 	}
 
 	var message string
 	if status.Following {
 		lastEvent := "none in this session"
 		if !status.LastLiveEvent.IsZero() {
-			lastEvent = status.LastLiveEvent.Format("2006-01-02 15:04:05")
+			lastEvent = status.LastLiveEvent.UTC().Format(time.RFC3339Nano)
 		}
-		message = source + " SOURCE: LIVE FOLLOWING | last live event: " + lastEvent + " | quiet periods are healthy"
+		message = source + " SOURCE: LIVE FOLLOWING | last live event: " + lastEvent + " | Silence cannot verify health or blocking"
 	} else {
 		message = source + " SOURCE: LIVE CONNECTING"
 	}
 	if status.Notice != "" {
-		message += " | source notice: " + status.Notice
+		message += " | NOTICE"
 	}
 	return message
 }

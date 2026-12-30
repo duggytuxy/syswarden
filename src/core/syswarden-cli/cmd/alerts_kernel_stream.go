@@ -10,7 +10,6 @@ import (
 )
 
 var (
-	kernelSourceIPPattern        = regexp.MustCompile(`SRC=([0-9a-fA-F:.]+)`)
 	kernelDestinationPortPattern = regexp.MustCompile(`DPT=([0-9]+)`)
 	kernelProtocolPattern        = regexp.MustCompile(`PROTO=([A-Za-z0-9]+)`)
 	kernelModulePattern          = regexp.MustCompile(`\[(SYSWARDEN-[A-Za-z-]+|CATCH-ALL)\]`)
@@ -34,11 +33,6 @@ func parseKernelAlertRow(line string, phase alertStreamPhase, now time.Time) (al
 		module = match[1]
 	}
 
-	source := "N/A"
-	if match := kernelSourceIPPattern.FindStringSubmatch(line); len(match) > 1 {
-		source = match[1]
-	}
-
 	target := "PORT: N/A"
 	if match := kernelDestinationPortPattern.FindStringSubmatch(line); len(match) > 1 {
 		target = "PORT: " + match[1]
@@ -50,11 +44,10 @@ func parseKernelAlertRow(line string, phase alertStreamPhase, now time.Time) (al
 		Phase:       phase,
 		Date:        now.Format("2006-01-02 15:04:05"),
 		Module:      module,
-		TextModule:  module,
-		Action:      "BLOCKED",
-		Source:      source,
+		Action:      "OBSERVATION",
+		Source:      kernelTerminalIP(line),
 		Target:      target,
 		ModuleColor: moduleColor,
-		ActionColor: tcell.ColorRed,
+		ActionColor: tcell.ColorGray,
 	}, true
 }

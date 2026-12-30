@@ -5,6 +5,7 @@ type IntegrationsConfig struct {
 	SIEM      SIEMConfig      `mapstructure:"siem"`
 	Webhooks  WebhooksConfig  `mapstructure:"webhooks"`
 	BunkerWeb BunkerWebConfig `mapstructure:"bunkerweb"`
+	Barracuda BarracudaConfig `mapstructure:"barracuda" json:",omitzero"`
 	Wazuh     WazuhConfig     `mapstructure:"wazuh"`
 }
 

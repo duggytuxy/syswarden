@@ -164,9 +164,9 @@ func TestAlertReviewKernelSourceRequiresOneCompleteToken(t *testing.T) {
 	if !ok || item.ip != "192.0.2.1" || !item.received.Equal(now) {
 		t.Fatal("complete field or receipt timestamp lost")
 	}
-	legacy, ok := parseKernelAlertRow(prefix+"SRC=fe80::a%zone", alertPhaseLive, now)
-	if !ok || legacy.Source != "fe80::a" {
-		t.Fatal("text fallback parser changed")
+	row, ok := parseKernelAlertRow(prefix+"SRC=fe80::a%zone", alertPhaseLive, now)
+	if !ok || row.Source != "unavailable" {
+		t.Fatal("parser accepted a partial source")
 	}
 }
 
@@ -178,7 +178,7 @@ func TestAlertReviewResizePreservesFocus(t *testing.T) {
 	defer screen.Fini()
 	v := newAlertReview()
 	for range 40 {
-		v.receive(terminalAlert{code: "COMPLIANCE-DRIFT", ip: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", context: "NIS2-AUDIT"})
+		v.receive(terminalAlert{source: "WAF", code: "COMPLIANCE-DRIFT", ip: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", context: "NIS2-AUDIT"})
 	}
 	for _, size := range [][2]int{{120, 40}, {80, 24}, {150, 45}} {
 		width, height := size[0], size[1]
@@ -192,7 +192,7 @@ func TestAlertReviewResizePreservesFocus(t *testing.T) {
 		}
 		v.pages.Draw(screen)
 		rendered := alertScreenText(screen)
-		if strings.Count(rendered, ">") != 1 || !strings.Contains(rendered, "COMPLIANCE-DRIFT") || v.marker.GetReference().(terminalAlert).number != 37 {
+		if strings.Count(rendered, ">") != 1 || !strings.Contains(rendered, "Compliance drift") || v.marker.GetReference().(terminalAlert).number != 37 {
 			t.Fatalf("%dx%d lost selection or code\n%s", width, height, rendered)
 		}
 	}

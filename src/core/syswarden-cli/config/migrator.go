@@ -322,7 +322,7 @@ func InitializeDefaults(outputDir string) error {
 		return err
 	}
 
-	if err := m.generateAllModules(configData); err != nil {
+	if err := m.generateFreshModules(configData); err != nil {
 		return err
 	}
 
@@ -357,7 +357,7 @@ func EnsureDefaults(outputDir string) error {
 		return err
 	}
 
-	modules, err := m.renderModules(configData)
+	modules, err := m.renderFreshModules(configData)
 	if err != nil {
 		return fmt.Errorf("generate default modules: %w", err)
 	}
@@ -645,8 +645,8 @@ func (m *Migrator) validateRenderedMigration(master string, modules []renderedMo
 	return validateConfig(&candidate)
 }
 
-func (m *Migrator) generateAllModules(oldConfig map[string]string) error {
-	modules, err := m.renderModules(oldConfig)
+func (m *Migrator) generateFreshModules(data map[string]string) error {
+	modules, err := m.renderFreshModules(data)
 	if err != nil {
 		return err
 	}

@@ -133,16 +133,35 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 		AddItem(review.status, 1, 0, false).
 		AddItem(review.pages, 0, 1, true)
 
-	title := "SYSwarden | Local alerts | READ ONLY | No replay | Enter Info"
-	keys := "p Pause P Next f Source i IP c All ?Help Ctrl+C Exit b Bans r Kind /Set N Step"
-	if review.dashboard {
-		title += " | Esc Dashboard"
-	}
-	frame := tview.NewFrame(content).
-		SetBorders(0, 0, 0, 0, 0, 0).
-		AddText(title, true, tview.AlignLeft, tcell.ColorLightSkyBlue).
-		AddText(keys, false, tview.AlignLeft, tcell.ColorYellow).
-		AddText("h Health g Gaps o Stats s Context Enforcement unverified. x Reports v Firewall", false, tview.AlignLeft, tcell.ColorSilver)
+	frame := tview.NewFrame(content).SetBorders(0, 0, 0, 0, 0, 0)
+	// tview clips frame text without marking the cut. Switch complete
+	// shortcuts together on resize and leave room for the review itself.
+	lastWidth := -1
+	frame.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
+		// The draw callback receives the outer rectangle including the border.
+		if width != lastWidth {
+			lastWidth = width
+			title := "SYSwarden | Local alerts | READ ONLY | No replay | Enter Info"
+			keys := "p Pause P Next f Source i IP c All ?Help Ctrl+C Exit b Bans r Kind /Set N Step"
+			checks := "h Health g Gaps o Stats s Context Enforcement unverified. x Reports v Firewall"
+			if width-2 < len(keys) {
+				title = "SYSwarden | Local alerts | READ ONLY | No replay"
+				if review.dashboard {
+					title = "Local alerts | READ ONLY | No replay"
+				}
+				keys = "p Pause f Source i IP c All Enter Info ?Help Ctrl+C Exit"
+				checks = "g Gaps s Context v Firewall N Step Enforcement unverified."
+			}
+			if review.dashboard {
+				title += " | Esc Dashboard"
+			}
+			frame.Clear().
+				AddText(title, true, tview.AlignLeft, tcell.ColorLightSkyBlue).
+				AddText(keys, false, tview.AlignLeft, tcell.ColorYellow).
+				AddText(checks, false, tview.AlignLeft, tcell.ColorSilver)
+		}
+		return x + 1, y + 1, max(0, width-2), max(0, height-2)
+	})
 
 	frame.SetBorder(true).
 		SetBorderColor(tcell.ColorSteelBlue).
@@ -371,9 +390,9 @@ func StreamKernelLogsText(ctx context.Context) {
 	runKernelSource(
 		ctx,
 		func(phase alertStreamPhase, line string, received time.Time) bool {
-			row, ok := parseKernelAlertRow(line, phase, received)
+			row, ok := kernelTerminalRow(line, phase, received)
 			if ok {
-				fmt.Println(formatAlertTextRow(row))
+				fmt.Println(formatAlertTextRow(row, phase))
 			}
 			return ok
 		},
@@ -386,13 +405,9 @@ func streamWAFText(ctx context.Context) {
 	runWAFSource(
 		ctx,
 		func(phase alertStreamPhase, line string, received time.Time) bool {
-			row, err := parseWAFAlertRow(line, phase, received)
-			if err != nil {
-				fmt.Printf("[%s] [%s] [SYSwarden ERR] [JSON ERROR] %s -> %s\n", time.Now().Format("2006-01-02 15:04:05"), phase, err.Error(), boundedSingleLine(line))
-				return false
-			}
-			fmt.Println(formatAlertTextRow(row))
-			return true
+			row, ok := wafTerminalRow(line, phase, received)
+			fmt.Println(formatAlertTextRow(row, phase))
+			return ok
 		},
 		reportStatus,
 	)

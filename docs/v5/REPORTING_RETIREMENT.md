@@ -61,6 +61,18 @@ and repeat the dry run after correction. The regression
 in edited and unchanged modules and a reload after correction. This
 check neither activates the policy nor verifies live enforcement.
 
+The v4.02.8 integration template also selected HA with empty authentication
+inputs. For this historical state the restart check runs the same
+read-only compatibility checks as CLI inspection on the proposed clean
+files. Retirement changes only the retired entries. A separate ordinary
+load can then persist the eligible HA correction. An operator-owned HA
+selection in `99-user.toml`, partial authentication or an incomplete
+BunkerWeb table can block this correction. Preserve those inputs and
+resolve the ambiguity before retrying. The
+[`TestRetiredReportingWithHistoricalHADefault` regression](../../src/core/syswarden-cli/config/reporting_retirement_test.go)
+checks synthetic credentials, repeated cleanup, inspection and CLI reload.
+It does not establish a successful boot or service restart.
+
 The migration checks again for modular environment overrides after each
 lifecycle check. An override appearing before or just after exchange can
 invalidate the reviewed TOML settings. Cancellation also stops the current

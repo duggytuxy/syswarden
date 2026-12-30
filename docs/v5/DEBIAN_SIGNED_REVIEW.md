@@ -673,6 +673,23 @@ the database or substitute a new baseline. This compares recorded
 metadata only. Independently verify installed configuration bytes,
 effective access and the restored service behavior.
 
+### Compare active conffiles with the installed baseline
+
+With the pinned database add `--dpkg-conffiles "${CHECKSUMS_SHA256:?}"`.
+Independently approve a preflight SHA-256 inventory of the **installed**
+regular files registered as active conffiles of unrelated packages.
+Keep local edits intact. The hashes in dpkg's `Conffiles` field describe
+package defaults and cannot supply these observations.
+
+Capture a fresh `<stage>.conffiles` in the status directory at all nine
+observations. Use the checksum format below, limited to 16 MiB and
+32,768 unique paths. Include only active unrelated entries. The reader
+recognizes the `obsolete` marker and requires separate review for other
+flags, ambiguous paths, whitespace in names or an empty inventory.
+Require `conffile_snapshots_compared` equal to 9. Missing files, links
+or collection errors warrant investigation. Keep the broader signed
+configuration exports and verify effective services separately.
+
 ### Compare installed maintainer scripts and detection catalogs
 
 After the program ownership comparison, add
@@ -732,3 +749,19 @@ diversion diagnostics stop this comparison. Keep the originals and
 review ownership independently before taking any action. This check
 reads recorded names only. It cannot prove file contents, identify
 untracked remnants or establish removal and reinstall behavior.
+
+### Compare installed checksums
+
+With `--package-lists` add `--package-checksums`. Retain `<stage>.sha256`
+in the controls directory at the seven known installations. Include
+every regular data member of the corresponding DEB. Exclude directories,
+links and control files. Require `package_file_checksums_compared` to
+equal the total across three original and four candidate inventories.
+Investigate differences without overwriting local changes.
+
+For both checksum comparisons use one lowercase SHA-256, two spaces,
+the absolute path and LF per line, in ascending byte order of path.
+Use a trusted collector on a consistent snapshot. Never follow links
+or run commands built from a submitted list. Keep the original exports
+private. Matching digests cannot establish collector integrity, modes,
+link targets, running code or successful removal.

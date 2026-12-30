@@ -179,6 +179,7 @@ type integrationsConfig struct {
 	SIEM      siemConfig      `mapstructure:"siem"`
 	Webhooks  webhooksConfig  `mapstructure:"webhooks"`
 	BunkerWeb bunkerWebConfig `mapstructure:"bunkerweb"`
+	Barracuda BarracudaConfig `mapstructure:"barracuda" json:",omitzero"`
 	Wazuh     wazuhConfig     `mapstructure:"wazuh"`
 }
 
@@ -438,6 +439,9 @@ func loadCandidateWithEnvironment(configPath string, readFile func(*os.Root, str
 	if err := candidate.Unmarshal(&typed); err != nil {
 		return nil, diagnostics, fmt.Errorf("decode runtime configuration: %w", err)
 	}
+	if err := typed.Integrations.Barracuda.validate(); err != nil {
+		return nil, diagnostics, err
+	}
 	diagnostics.SchemaVersion = typed.SchemaVersion
 	diagnostics.Historical = typed.SchemaVersion == 0
 	if historicalHAState(&typed) {
@@ -478,7 +482,7 @@ func configureEnvironment(v *viper.Viper) {
 	known := make(map[string]struct{})
 	collectKnownKeys(reflect.TypeOf(runtimeConfig{}), "", known)
 	for key := range known {
-		if key == wazuhInstallKey || key == wazuhVersionKey || key == "operator_policy" || strings.HasPrefix(key, "operator_policy.") {
+		if strings.HasPrefix(key, "integrations.barracuda.") || key == wazuhInstallKey || key == wazuhVersionKey || key == "operator_policy" || strings.HasPrefix(key, "operator_policy.") {
 			continue
 		}
 		_ = v.BindEnv(key)
@@ -508,6 +512,9 @@ func setDefaults(v *viper.Viper, configPath string) {
 	v.SetDefault("integrations.ha.heartbeat_timeout_seconds", 10)
 	v.SetDefault("integrations.ha.request_timeout_seconds", 5)
 	v.SetDefault("integrations.bunkerweb.enabled", false)
+	v.SetDefault("integrations.barracuda.enabled", false)
+	v.SetDefault("integrations.barracuda.mode", barracudaObserve)
+	v.SetDefault("integrations.barracuda.max_ttl_seconds", barracudaMaxTTL)
 }
 
 func resolveSaaSAlias(v *viper.Viper, observed map[string]struct{}) {

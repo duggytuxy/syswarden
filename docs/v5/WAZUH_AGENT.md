@@ -40,6 +40,16 @@ keys, real TOML booleans and exactly the quoted version above. A version
 without consent, consent without the version, or a disabled integration with
 an installation request fails validation.
 
+Before publication, the editor describes the requested native revision,
+the Wazuh 5.x production channel, the DEB and RPM architectures and
+possible service, account and policy changes. Compare this with
+`syswarden config preview`, which still reads the installed files.
+The same package details appear there once the request is published.
+Neither view probes the host, downloads a file or verifies a local archive.
+The separate installation command checks platform eligibility and the
+exact staged package. See
+[`TestWazuhAgentPackageReviewBeforePublication`](../../src/core/syswarden-cli/config/wazuh_agent_test.go).
+
 When restoring a private v4 backup, follow the
 [reporting retirement procedure](REPORTING_RETIREMENT.md) before requesting
 package approval. A restored active setting or credential blocks preview

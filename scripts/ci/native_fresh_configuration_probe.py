@@ -48,6 +48,7 @@ INACTIVE_KEYS = (
     "security.compliance.enable_watchdog", "security.detection_enabled", "waap.enabled", "waap.log_bridge_enabled",
     "integrations.ha.enabled", "integrations.ha.v2_enabled", "integrations.siem.enabled",
     "integrations.webhooks.enabled", "integrations.bunkerweb.enabled", "integrations.wazuh.enabled",
+    "integrations.barracuda.enabled",
 )
 EMPTY_CONFIG_KEYS = ("core.ssh_port", "waap.bruteforce_logs", "waap.modsec_logs")
 REAL_STAGING_DISPOSITION = ("[INFO] Package installed without activating lists, modules, hardening, services or firewall rules. "
@@ -261,6 +262,12 @@ def parse_configuration_export(data: bytes) -> dict:
     for name in ("config.toml", "modules/00-core.toml"):
         if lookup(documents[name], "core.install_profile") != "unconfigured-v1":
             raise ValueError("configuration export lacks both unconfigured markers")
+    # A missing switch or a later override must not mask a changed factory template.
+    wanted = {"enabled": False, "mode": "observe", "max_ttl_seconds": 2592000}
+    integrations = documents["modules/40-integrations.toml"].get("integrations")
+    defaults = integrations.get("barracuda") if isinstance(integrations, dict) else None
+    if defaults != wanted or defaults["enabled"] is not False or type(defaults["max_ttl_seconds"]) is not int:
+        raise ValueError("unexpected Barracuda observation defaults")
     # Inspect every explicit selector, including earlier modules. A later false
     # override cannot hide an unexpectedly active generated default.
     selections = {}
@@ -269,6 +276,11 @@ def parse_configuration_export(data: bytes) -> dict:
         # empty, in an earlier module or written as a quoted dotted key.
         if prefix.casefold().split(".")[:2] == ["integrations", "abuseipdb"]:
             raise ValueError("fresh configuration contains a retired integration")
+        if prefix.casefold().split(".")[:2] == ["integrations", "barracuda"]:
+            if name != "modules/40-integrations.toml" or prefix != "integrations.barracuda" or value is not defaults:
+                raise ValueError("unexpected Barracuda configuration override")
+            selections["integrations.barracuda.enabled"] = False
+            return
         if isinstance(value, dict):
             for key, child in value.items():
                 flatten(prefix + "." + key if prefix else key, child)
@@ -524,6 +536,8 @@ require_value core.firewall_backend keep
 require_value network.policy_mode lists
 require_value network.blocklists.selector_version 2
 require_value network.blocklists.list_choice 3
+require_value integrations.barracuda.mode observe
+require_value integrations.barracuda.max_ttl_seconds 2592000
 for key in @INACTIVE_KEYS@; do
     require_value "$key" false
 done

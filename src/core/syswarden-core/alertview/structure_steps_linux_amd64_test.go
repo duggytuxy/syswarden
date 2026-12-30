@@ -38,6 +38,14 @@ func TestLayerStepsKeepMixedChecksAtOneSelectedPosition(t *testing.T) {
 	if err != nil || len(out.ByPosition) != 4 || !out.RecheckAt.Equal(c.ValidUntil) {
 		t.Fatal("steps changed the selected window", err)
 	}
+	if !slices.Equal(out.Work.Both, []int{1}) || !slices.Equal(out.Work.CompareOnly, []int{2}) ||
+		!slices.Equal(out.Work.RefreshOnly, []int{3, 5}) ||
+		len(out.Work.Both)+len(out.Work.CompareOnly)+len(out.Work.RefreshOnly)+out.Nodes.Matched != out.Total {
+		t.Fatal("mixed findings counted twice or expired findings used for comparison")
+	}
+	if data, err := json.Marshal(out.Work); err != nil || string(data) != "{}" {
+		t.Fatal("private task positions serialized")
+	}
 	all := []string{"Input", "Ingress", "Forwarding", "Declared rules"}
 	for pos, want := range map[int]LayerSteps{
 		1: {Compare: []string{"Forwarding"}, Refresh: []string{"Declared rules"}},
@@ -57,7 +65,8 @@ func TestLayerStepsKeepMixedChecksAtOneSelectedPosition(t *testing.T) {
 			inputs[3].Wire[0] ^= 1
 		}
 		got, err := InspectStructure(c, fleet, inputs, allow)
-		if err == nil || got.ByPosition != nil || got.Affected != nil || got.Total != 0 {
+		if err == nil || got.ByPosition != nil || got.Affected != nil || got.Total != 0 ||
+			got.Work.Both != nil || got.Work.CompareOnly != nil || got.Work.RefreshOnly != nil {
 			t.Fatal("unapproved selection released partial steps")
 		}
 	}

@@ -282,20 +282,36 @@ func (r *Reader) StructureFollowUps(rows []Row, fleet v5.FleetStateView, revisio
 	return at, until, out, nil
 }
 
+// A timeout may cover a queued read. A busy slot may belong to another
+// operation. Neither is evidence about the remote firewall or its host.
+// Never display backend errors or the raw reason supplied by the adapter.
+func (row Row) acquisitionCheck(fallback string) string {
+	switch row.entry.Reason {
+	case "timeout":
+		return "Check the collection deadline and queue before requesting a new report."
+	case "busy":
+		return "Check outstanding collector reads before retrying."
+	case "replay":
+		return "Check report sequence and replay history. Request a new observation."
+	default:
+		return fallback
+	}
+}
+
 // A selected collector report can be available even when no firewall
 // sample was selected. Never extend that distinction past report expiry.
 func (row Row) structureGap(entry v5.NodeStateInventoryEntry, assessed time.Time) (string, string, time.Time) {
 	switch {
 	case row.cached:
-		return "Cached only", "Request a new collector report before inspecting the firewall.", time.Time{}
+		return "Cached only", row.acquisitionCheck("Request a new collector report before inspecting the firewall."), time.Time{}
 	case row.entry.ReportState == v5.Stale:
 		return "Stale report", "Check the collection window and source clock.", time.Time{}
 	case row.entry.ReportState == v5.Rejected:
-		return "Rejected report", "Verify membership, report selection and replay history.", time.Time{}
+		return "Rejected report", row.acquisitionCheck("Verify membership, report selection and replay history."), time.Time{}
 	case row.entry.ReportState == v5.Unavailable && row.entry.Reason == "selection_changed":
 		return "No report", "Recheck the selected inventory and collector report together.", time.Time{}
 	case row.entry.ReportState == v5.Unavailable:
-		return "No report", "Check collector availability and last contact.", time.Time{}
+		return "No report", row.acquisitionCheck("Check collector availability and last contact."), time.Time{}
 	case entry != row.entry:
 		return "Unverified report", "Recheck the selected inventory and collector report together.", time.Time{}
 	case row.entry.CurrentReachability != "reachable":

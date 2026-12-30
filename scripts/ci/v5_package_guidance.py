@@ -213,53 +213,42 @@ def _expanded_downloads(text):
         targets.append(target)
     if not targets or used != constants.keys():
         raise ValueError("incomplete download example")
-    return "\n".join(targets)
+    return targets
 
 
 def _package_urls_need_review(text):
-    """Screen literal proposed-origin URLs without interpreting the shell or fetching anything."""
-    if "$" in text and "/prod/linux/" in text.lower():
-        try:
-            text = _expanded_downloads(text)
-        except (KeyError, ValueError):
-            return True
-    references = text.lower().count("/prod/linux/releases")
-    if not references:
+    """Require the same immutable transfer set as the two-reader promotion rehearsal."""
+    if "/prod/linux/" not in text.lower():
         return False
+    try:
+        targets = _expanded_downloads(text)
+    except (KeyError, ValueError):
+        return True
     if __package__:
         from . import v5_origin_review as origin
     else:
         import v5_origin_review as origin
 
-    discovery = False
+    if targets[0] == origin.BASE + "latest/channel.json":
+        targets = targets[1:]
+    if not targets:
+        return False  # A standalone discovery example selects no package.
     version = None
-    for match in URL.finditer(text):
-        target = match.group()
-        if "/prod/linux/releases" not in target.lower():
-            if DOWNLOAD.search(target):
-                return True
-            continue
-        references -= 1
-        if target == origin.BASE + "latest/channel.json":
-            if discovery or version is not None:
-                return True
-            discovery = True
-            continue
+    files = set()
+    for target in targets:
         if not target.startswith(origin.BASE):
             return True
         release, separator, name = target[len(origin.BASE):].partition("/")
-        if not separator or version is not None and release != version:
+        if not separator or name in files or version is not None and release != version:
             return True
-        if version is None:
-            try:
-                objects = origin._object_names(release)
-            except origin.delivery.identity.IdentityEvidenceError:
-                return True
-            version = release
-        if name and name not in objects:
-            return True
-    # A relative or unrecognized URL requires a separate manual review.
-    return references != 0
+        files.add(name)
+        version = release
+    try:
+        packages = origin.delivery.identity.identity_coordinates(version)
+    except origin.delivery.identity.IdentityEvidenceError:
+        return True
+    return not any(files == {item.filename, *origin._verification_names(item.filename, item.family)}
+                   for item in packages)
 
 
 def _shell_blocks(raw, surface, entry, blocks):

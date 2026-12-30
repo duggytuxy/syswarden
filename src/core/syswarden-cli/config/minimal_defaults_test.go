@@ -93,16 +93,18 @@ func TestHistoricalConfigurationIsPreservedAndRetirable(t *testing.T) {
 }
 
 func TestModuleSelectionContractsMatchCore(t *testing.T) {
-	cli, err := os.ReadFile("module_selection.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	core, err := os.ReadFile("../../syswarden-core/config/module_selection.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(cli, core) {
-		t.Fatal("CLI and runtime selection policy differ")
+	for _, name := range []string{"module_selection.go", "barracuda.go"} {
+		cli, err := readModuleFixture(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		core, err := readModuleFixture(filepath.Join("../../syswarden-core/config", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(cli, core) {
+			t.Fatal("CLI and runtime selection policy differ", name)
+		}
 	}
 }
 

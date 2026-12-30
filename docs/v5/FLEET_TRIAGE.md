@@ -250,6 +250,13 @@ return to the same selection, then Enter to start or Esc to cancel.
 The [keyboard checks](../../src/core/syswarden-tui/alerts_step_linux_amd64_test.go)
 verify that previewing a choice sends no request.
 
+The [review guide](../../src/core/syswarden-tui/alerts_evidence_linux_amd64_test.go)
+changes with the source and report kind. A kernel selection points to
+the structural checks in the viewer. A WAF ban report calls for checking
+the owner, current control and expiry separately. A WAF allow report
+cannot establish that another control was removed. Decoding errors
+point to collection gaps. No live or peer evidence enters this guide.
+
 When the [first match arrives](ALERT_NAVIGATION.md#pause-on-the-next-match),
 press Enter for details or `v` for current firewall checks. A WAF report
 alone cannot confirm enforcement. While paused, use Shift+N to

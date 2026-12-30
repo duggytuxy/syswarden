@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -10,6 +11,55 @@ import (
 const wazuhModule = "[integrations.wazuh]\n"
 const wazuhIntegration = wazuhModule + "enabled=true\nip='192.0.2.20'\ncomm_port='1514'\nenroll_port='1515'\nname='PRIVATE-NAME'\ngroup='PRIVATE-GROUP'\n"
 const wazuhPackage = "install_agent=true\nagent_version='5.0.0'\n"
+
+func TestWazuhAgentPackageReviewBeforePublication(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	root, user := initializedUserModule(t)
+	if err := writeModuleFixture(user, []byte(wazuhIntegration), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ParseConfigForInspection(root); err != nil {
+		t.Fatal(err)
+	}
+	active := GlobalConfig
+	before := directoryDigest(t, root)
+	edit, err := BeginUserModuleEdit(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := edit.Prepare(t.Context(), []byte(wazuhIntegration+wazuhPackage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := PreviewConfiguration(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposed := effectText(proposal.Review().Effects)
+	for _, required := range []string{"wazuh-agent 5.0.0-1", "Wazuh 5.x production channel", "DEB amd64 or RPM x86_64", "service files, accounts and system policy", "downloads nothing"} {
+		if !strings.Contains(proposed, required) || strings.Contains(effectText(current.Effects), required) {
+			t.Fatal("package effects must appear only in the proposed installation", required)
+		}
+	}
+	if strings.Contains(proposed, "PRIVATE") || strings.Contains(proposed, "192.0.2.20") ||
+		active != GlobalConfig || active.WazuhInstallAgent || !reflect.DeepEqual(before, directoryDigest(t, root)) {
+		t.Fatal("package review disclosed or published private configuration")
+	}
+	if err := writeModuleFixture(user, []byte(wazuhIntegration+wazuhPackage), 0600); err != nil {
+		t.Fatal(err)
+	}
+	published, err := PreviewConfiguration(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := CaptureActivationPolicy(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proposed != effectText(published.Effects) || proposed != effectText(policy.Review().Effects) || active != GlobalConfig {
+		t.Fatal("preview and activation disagree with the reviewed installation effects")
+	}
+}
 
 func invalidWazuhRequests() []string {
 	return []string{

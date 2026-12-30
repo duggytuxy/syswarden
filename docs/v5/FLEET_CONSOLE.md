@@ -423,6 +423,21 @@ or stale layer. A node needing both appears once with both instructions.
 The two follow-up counts can overlap. The summary above the list still
 counts each node under one finding. All checks are read only.
 
+### Review by task
+
+With `ReadNodeChecks` and `ReadFollowUps` on a recorded selection, open
+**Review by task** to find each affected position once. **Compare and
+refresh** means that some layers show differences while others lack
+current evidence. **Compare only** and **Refresh only** cover the
+remaining affected positions. The denominator includes matching nodes.
+Only groups with work appear.
+
+Open a group, follow a position link and press Space to inspect its
+layer checks. These links stay on the page. A timing grant alone cannot
+open this list. The [delivery tests](../../src/core/syswarden-core/peerread/structure_tasks_linux_amd64_test.go)
+also check revocation and replacement of a matching receipt. Actual
+control evidence requires a separate [private block review](#deliver-a-private-block-view).
+
 ### Review a layer across nodes
 
 With `ReadNodeChecks` on a recorded selection, **Review by layer**
@@ -538,6 +553,13 @@ body logging. Set a finite request read deadline before checking that
 the request body is empty. Do not retry a partial write. A prior verified outcome
 can appear alongside a [current verification gap](ENFORCEMENT_HEALTH.md).
 This component has no production identity provider or installed endpoint.
+
+The [control summary](../../src/core/syswarden-core/internal/fleetconsole/block_summary_linux_amd64_test.go)
+uses the verifier observation independently of the recorded attempt.
+A failed attempt can accompany **Active control observed**. A previous
+verified outcome can accompany **Selected control absent** or **Current
+control unverified**. Absence applies only to the selected owner.
+A gap withholds the verifier time. No summary establishes packet delivery.
 
 ## Interpret the end of a block review
 

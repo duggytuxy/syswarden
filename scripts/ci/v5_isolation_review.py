@@ -539,7 +539,7 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
 
 
 def _coverage(report: dict) -> dict:
-    """Summarize only the native records just checked by this process."""
+    """Keep installed outcomes and both guests' required write controls separate."""
     priority = ("failed", "incomplete", "missing")
     accounts = len(IDENTITIES)
     expected = 16 * accounts
@@ -562,7 +562,12 @@ def _coverage(report: dict) -> dict:
         _check(report["receipts_compared"] == report["native"]["reported_pass"] == expected * len(STAGES))
         for group in ("all_stages", "removal"):
             _check(report["native_campaigns"][group]["reported_pass"] == expected)
-    return {"all_rows_reported_pass": complete, "open_by_operation": remaining, "targets": targets}
+    checks = report.get("expiry_file_controls", {})
+    writes = all(checks.get(profile, {}).get(field) == 4 * accounts
+                 for profile in _LINKS
+                 for field in ("positive_writes", "write_opens_denied", "parent_writes_denied"))
+    return {"all_rows_reported_pass": complete, "expiry_writes_compared": writes,
+            "open_by_operation": remaining, "targets": targets}
 
 
 def main() -> int:
@@ -605,7 +610,8 @@ def main() -> int:
         print("Private isolation review failed.", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
-    if require and not result["coverage"]["all_rows_reported_pass"]:
+    if require and not (result["coverage"]["all_rows_reported_pass"]
+                        and result["coverage"]["expiry_writes_compared"]):
         return 3
     return 0
 

@@ -153,7 +153,10 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 		add("SIEM", "SIEM forwarding is not selected. Activation can retire verified owned forwarding configuration and reconcile rsyslog; unrelated forwarding must remain.")
 	}
 	if c.Integrations.Wazuh.InstallAgent {
-		add("Wazuh", "The explicit wazuh-agent "+ApprovedWazuhAgentVersion+" request requires the separate syswarden config install-wazuh-agent command. It accepts only a verified local package and does not enroll the agent or change log inputs. Clear install_agent and agent_version afterwards before ordinary activation.")
+		add("Wazuh", "First installation of wazuh-agent "+ApprovedWazuhAgentVersion+"-1 requires the separate syswarden config install-wazuh-agent command. "+
+			"Only a verified local package from the Wazuh 5.x production channel is eligible (DEB amd64 or RPM x86_64). "+
+			"Vendor scripts can add service files, accounts and system policy. Preview checks no host or package and downloads nothing. "+
+			"Installation does not enroll the agent or change log inputs. Clear install_agent and agent_version afterwards before ordinary activation.")
 	} else if c.Integrations.Wazuh.Enabled {
 		add("Wazuh", "Install can add product log inputs to an independently installed Wazuh agent and change its configuration/service state. Reload alone does not run this integration step. The agent must already be installed; preview does not install or enroll it.")
 	}
@@ -167,6 +170,9 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 	}
 	if c.Integrations.BunkerWeb.Enabled {
 		add("BunkerWeb", "The selected integration remains independent from native HA. Its settings, source ownership, expiry and synchronization need separate verification; selection does not transfer ownership of BunkerWeb policy to SYSwarden.")
+	}
+	if c.Integrations.Barracuda.Enabled {
+		add("Barracuda", fmt.Sprintf("Observation only. The local duration limit is %d seconds. This selection starts no collector, changes no logging service and authorizes no firewall writes.", c.Integrations.Barracuda.MaxTTLSeconds))
 	}
 	switch c.SSH.Hardening {
 	case "forwarding":

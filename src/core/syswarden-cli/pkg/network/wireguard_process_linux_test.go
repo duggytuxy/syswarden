@@ -273,9 +273,91 @@ func wireGuardCaptureExited(fd, timeout int) (bool, error) {
 	if fd < 0 || fd > 1<<31-1 {
 		return false, errors.New("invalid fixture pidfd")
 	}
-	descriptors := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(descriptors, timeout)
-	return n == 1 && descriptors[0].Revents&unix.POLLIN != 0, err
+	return pollWireGuardFixture(int32(fd), timeout, time.Now, unix.Poll)
+}
+
+// A signal can interrupt the fixture while the kernel is reporting child
+// exit. Keep the original deadline and require a fresh readiness result.
+func pollWireGuardFixture(fd int32, timeout int, now func() time.Time, poll func([]unix.PollFd, int) (int, error)) (bool, error) {
+	deadline := now().Add(time.Duration(timeout) * time.Millisecond)
+	for {
+		descriptors := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+		n, err := poll(descriptors, timeout)
+		if errors.Is(err, unix.EINTR) {
+			left := deadline.Sub(now())
+			if left <= 0 {
+				return false, err
+			}
+			timeout = int(left.Milliseconds())
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			return false, nil
+		}
+		if n != 1 || descriptors[0].Revents&unix.POLLIN == 0 || descriptors[0].Revents&(unix.POLLERR|unix.POLLNVAL) != 0 {
+			return false, errors.New("unexpected fixture pidfd readiness")
+		}
+		return true, nil
+	}
+}
+
+func TestWireGuardFixtureInterruptedPoll(t *testing.T) {
+	now := time.Unix(1, 0)
+	clock := func() time.Time { return now }
+	calls := 0
+	ready, err := pollWireGuardFixture(9, 2000, clock, func(fds []unix.PollFd, ms int) (int, error) {
+		calls++
+		if calls > 3 || ms != 2000-(calls-1)*750 || len(fds) != 1 || fds[0] != (unix.PollFd{Fd: 9, Events: unix.POLLIN}) {
+			t.Fatalf("unexpected poll %d with %d ms and %v", calls, ms, fds)
+		}
+		if calls < 3 {
+			fds[0].Revents = unix.POLLNVAL
+			now = now.Add(750 * time.Millisecond)
+			return -1, unix.EINTR
+		}
+		fds[0].Revents = unix.POLLIN
+		return 1, nil
+	})
+	if err != nil || !ready || calls != 3 {
+		t.Fatal("missing exit observation", err)
+	}
+
+	for _, limit := range []int{0, 2000} {
+		calls = 0
+		ready, err = pollWireGuardFixture(9, limit, clock, func(fds []unix.PollFd, ms int) (int, error) {
+			calls++
+			if calls > 1 || ms != limit {
+				t.Fatal("poll continued past the original deadline")
+			}
+			now = now.Add(time.Duration(limit) * time.Millisecond)
+			fds[0].Revents = unix.POLLIN
+			return -1, unix.EINTR
+		})
+		if ready || !errors.Is(err, unix.EINTR) || calls != 1 {
+			t.Fatal("interruption was mistaken for a completed observation")
+		}
+	}
+}
+
+func TestWireGuardFixturePollRequiresReliableObservation(t *testing.T) {
+	for _, test := range []struct {
+		n      int
+		events int16
+		err    error
+	}{
+		{0, 0, nil}, {-1, 0, unix.EBADF}, {1, unix.POLLNVAL, nil}, {1, unix.POLLIN | unix.POLLERR, nil},
+	} {
+		ready, err := pollWireGuardFixture(9, 0, time.Now, func(fds []unix.PollFd, _ int) (int, error) {
+			fds[0].Revents = test.events
+			return test.n, test.err
+		})
+		if ready || (test.n == 0) != (err == nil) || test.err != nil && !errors.Is(err, test.err) {
+			t.Fatal("unexpected observation", test, ready, err)
+		}
+	}
 }
 
 func TestWireGuardCommandFailureDoesNotEchoPrivateOutput(t *testing.T) {

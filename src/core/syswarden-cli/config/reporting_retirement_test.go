@@ -878,3 +878,79 @@ func TestRetiredReportingRechecksRestartInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestRetiredReportingWithHistoricalHADefault(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	root, user := initializedUserModule(t)
+	if err := ParseConfig(root); err != nil {
+		t.Fatal(err)
+	}
+	last := GlobalConfig
+	var historical map[string]string
+	if err := json.Unmarshal(historicalDefaultModelsV4028, &historical); err != nil {
+		t.Fatal(err)
+	}
+	const relative = "modules/40-integrations.toml"
+	path := filepath.Join(root, relative)
+	const heading = "[integrations." + retiredReporter + "]\n"
+	const retired = heading + "enabled = false\napi_key = \"\"\n"
+	const synthetic = heading + "enabled = true\napi_key = \"" + reportingSentinel + "\"\n"
+	if strings.Count(historical[relative], retired) != 1 {
+		t.Fatal("historical template unavailable")
+	}
+	clean := strings.Replace(historical[relative], retired, "", 1)
+	original := strings.Replace(historical[relative], retired, synthetic, 1)
+	if err := writeV4ReportingFixture(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const settings = "[network]\ninterfaces='sw0'\n[integrations.webhooks]\nenabled=true\nslack_url='https://fixture.invalid/notify'\n"
+	for _, extra := range []string{
+		"[integrations.ha]\nenabled=true\n",
+		"[integrations.ha]\ntoken='PRIVATE'\n",
+		"[integrations.bunkerweb]\nenabled=true\n",
+		"[integrations.bunkerweb]\nscheduler_ips=[]\n",
+	} {
+		if err := writeV4ReportingFixture(user, []byte(settings+extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+		before := directoryDigest(t, root)
+		for _, run := range []func(string) error{ReviewRetiredReportingConfiguration, RemoveRetiredReportingConfiguration} {
+			err := run(root)
+			if err == nil || !strings.Contains(err.Error(), "valid merged policy") || strings.Contains(err.Error(), reportingSentinel) ||
+				strings.Contains(err.Error(), "PRIVATE") || GlobalConfig != last || !reflect.DeepEqual(before, directoryDigest(t, root)) {
+				t.Fatal("ambiguous HA or BunkerWeb selection was accepted, changed or disclosed")
+			}
+		}
+	}
+	if err := writeV4ReportingFixture(user, []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReviewRetiredReportingConfiguration(root); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContent(t, path, original)
+	for range 2 {
+		if err := RemoveRetiredReportingConfigurationWithPreflight(t.Context(), root, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		assertFileContent(t, path, clean)
+		assertFileContent(t, user, settings)
+		if GlobalConfig != last {
+			t.Fatal("retirement published a new runtime snapshot")
+		}
+	}
+	if err := ParseConfigForInspection(root); err != nil || GlobalConfig.HAEnabled || GlobalConfig.BunkerWebEnabled {
+		t.Fatal("historical inspection enabled unsupported protection", err)
+	}
+	assertFileContent(t, path, clean)
+	if err := ParseConfig(root); err != nil || GlobalConfig.HAEnabled || GlobalConfig.BunkerWebEnabled ||
+		!GlobalConfig.EnableWebhook || GlobalConfig.Interfaces != "sw0" {
+		t.Fatal("reload changed independent choices", err)
+	}
+	normalized := strings.Replace(clean, "enabled = true", "enabled = false", 1) + "\n[integrations.bunkerweb]\nenabled = false\n"
+	assertFileContent(t, path, normalized)
+	assertFileContent(t, user, settings)
+	if _, err := CaptureActivationPolicy(t.Context(), root); err != nil {
+		t.Fatal("clean policy did not reopen", err)
+	}
+}

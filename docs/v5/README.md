@@ -9,6 +9,9 @@ and prepares [WP02 shared schemas](https://github.com/duggytuxy/syswarden/issues
 It includes the explicitly requested BunkerWeb compatibility boundary. No new
 server campaign, paid resource or public v5 release is authorized by this text.
 
+Use the [Barracuda export review](BARRACUDA_OBSERVATION.md) to distinguish
+request denials, reported locks and duplicate deliveries without changing L3.
+
 Review the [offline fleet panel and proposed AlmaLinux installation](FLEET_CONSOLE.md).
 The [alert page](FLEET_CONSOLE.md#read-a-historical-alert-page) requires
 its own viewer grant. Review [stale receipts](FLEET_RECEIPT_TIMELINE.md#move-between-stale-receipts)

@@ -71,6 +71,7 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 	sourceZones := make(map[string][]string)
 	headers := make(map[string]bool)
 	currentZone := ""
+	defaultObserved := false
 	for lineNumber, line := range strings.Split(string(output), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -108,6 +109,12 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 		// This is display metadata, not authority to select a zone: an
 		// interface binding and an unambiguous zone are still required.
 		if len(fields) == 2 && fields[1] == "(default)" {
+			// A second default in one response is an inconsistent snapshot.
+			// Never infer a preferred zone from the order of its headers.
+			if defaultObserved {
+				return firewalldZoneBinding{}, fmt.Errorf("multiple default annotations in active firewalld zones")
+			}
+			defaultObserved = true
 			fields = fields[:1]
 		}
 		if len(fields) != 1 {
