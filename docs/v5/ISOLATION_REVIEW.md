@@ -435,6 +435,29 @@ earlier failed remove. The removal campaign still fails. The output is
 a proposed private index. Obtain independent approval before using it
 as a new checkpoint. The merge does not verify who made an observation.
 
+## Count outstanding checks by operation
+
+For #222, reuse the exact `review-native` stream and pins. After merging
+collections, obtain independent approval for the combined index first.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py summarize-native \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  < "${PRIVATE_NATIVE_STREAM:?}"
+```
+
+Read `checks_by_operation` alongside `native_by_operation`. Each of the
+seven checks has 48 positions per operation. An absent row contributes
+one missing result to each check. A failed integrity check and a skipped
+recovery check in the same purge count separately, even though the row
+has just one overall failure. Never add those counts to estimate the
+number of affected installations.
+
+The summary omits individual rows and receipt digests. Keep the report
+private with the approved index. Exit zero indicates successful replay.
+Use `review-native` for the individual gaps. Neither command establishes
+native execution or roadmap acceptance.
+
 ## Find incomplete campaigns
 
 Both native review modes report `native_campaigns` alongside the individual
@@ -660,3 +683,35 @@ distinct assigned keys. A fresh custody signature cannot replace a missing
 or stale collector signature. Exit 3 still reports coverage gaps. Verify
 key enrollment, current checkpoint selection and native execution
 independently. Signatures alone cannot establish IVV acceptance.
+
+## Check an independent witness response
+
+For #236, use `require-native-witness` when independent custody can
+confirm its current checkpoint and collector roster for a fresh challenge.
+Enroll a separate witness key. Have the protected caller generate a new
+32-byte random challenge, retain it for this request only and retire it
+after the attempt. Do not read the expected challenge from the evidence.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py require-native-witness \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" "${PAIR_SHA256:?}" "${EXPIRY_SHA256:?}" \
+  "${PREVIOUS_SHA256:?}" "${AUTHORITY_SHA256:?}" "${ROSTER_SHA256:?}" \
+  "${WITNESS_SHA256:?}" "${CHALLENGE_HEX:?}" < "${PRIVATE_WITNESS_STREAM:?}"
+```
+
+Use lowercase hexadecimal for the challenge. Append any revoked key
+digests after it. In the collector stream insert the witness DER key
+and detached signature frames after the final collector signature and
+before the build plan. Keep all existing frames unchanged.
+
+The message starts with ASCII `syswarden.isolation-witness.v1` and one
+zero byte. Append the raw challenge, the binary SHA-256 digests of the
+custody key and roster, then the six binary checkpoint digests in their
+original order. Require `progress.witness_signature_verified` alongside
+the custody and collector results. A different challenge invalidates an
+earlier response. Missing coverage still returns exit 3.
+
+The offline reader cannot track challenge reuse across runs or prove
+the witness consulted the latest protected state. Verify these controls,
+key enrollment and installed observations independently before IVV.

@@ -945,8 +945,16 @@ class IdentityEvidenceRealCryptoTests(unittest.TestCase):
             keys.mkdir(mode=0o700)
             gpg, gpgv, gpgconf = (shutil.which(name) for name in ("gpg", "gpgv", "gpgconf"))
             environment = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
-            timestamp = int(dt.datetime(2026, 10, 25, tzinfo=dt.timezone.utc).timestamp())
-            command = [gpg, "--batch", "--no-options", "--homedir", str(home), "--pinentry-mode", "loopback", "--passphrase", "", "--faked-system-time", str(timestamp)]
+            # A bare epoch advances during each GnuPG invocation. Freeze only
+            # this synthetic clock so key generation and both detached
+            # signatures use the same second even across scheduler delays.
+            timestamp = int(dt.datetime.fromisoformat(CREATED_AT.replace("Z", "+00:00")).timestamp())
+            command = [
+                gpg, "--batch", "--no-options", "--homedir", str(home),
+                "--pinentry-mode", "loopback", "--passphrase", "",
+                "--faked-system-time", f"{timestamp}!",
+            ]
+
             def run(arguments: list[str]) -> bytes:
                 try:
                     return subprocess.run(arguments, check=True, capture_output=True, timeout=60, env=environment).stdout
@@ -957,6 +965,8 @@ class IdentityEvidenceRealCryptoTests(unittest.TestCase):
             try:
                 run(command + ["--quick-generate-key", "SysWarden synthetic test <fixture@example.invalid>", "rsa3072", "sign", "0"])
                 listing = run(command + ["--with-colons", "--list-keys"]).decode("ascii")
+                creation_times = [line.split(":")[5] for line in listing.splitlines() if line.startswith("pub:")]
+                self.assertEqual(creation_times, [str(timestamp)])
                 fingerprint = next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
                 public = keys / "deb-fixture.asc"
                 public.write_bytes(run(command + ["--armor", "--export", fingerprint]))

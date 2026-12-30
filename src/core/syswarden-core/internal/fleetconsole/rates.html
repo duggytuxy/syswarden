@@ -354,6 +354,12 @@ tr:hover { background: var(--tint) }
 {{end}}
 </tbody>
 </table>
+{{if or .ToCollection.Positions .AfterCollection.Positions}}
+<h2 id="wait-title">Longest waits for firewall evidence</h2>
+<p class="hint">Each interval lists all exact ties above zero. Check acquisition first for a long wait before collection. For a long wait after collection, check the assessment schedule.</p>
+{{template "firewall-wait" .ToCollection}}
+{{template "firewall-wait" .AfterCollection}}
+{{end}}
 </section>
 {{end}}
 {{if .Tasks}}
@@ -425,6 +431,8 @@ tr:hover { background: var(--tint) }
 <div><dt>Challenge to capture</dt><dd>{{.ChallengeToCapture}}</dd></div>
 <div><dt>Capture to collection</dt><dd>{{.CaptureToCollection}}</dd></div>
 <div><dt>Collection to assessment</dt><dd>{{.CollectionToAssessment}}</dd></div>
+<div><dt>Longer part of capture age</dt><dd>{{.LongerWait}}</dd></div>
+<div><dt>Difference between waits</dt><dd>{{.WaitDifference}}</dd></div>
 <div><dt>Firewall capture age</dt><dd>{{.CaptureAge}}</dd></div>
 <div><dt>Time used in the 30s firewall window</dt><dd>{{.WindowUsed}}</dd></div>
 <div><dt>Node observation age</dt><dd>{{.ObservationAge}}</dd></div>
@@ -835,6 +843,9 @@ tr:hover { background: var(--tint) }
 </div>
 </body>
 </html>
+{{define "firewall-wait"}}{{if .Positions}}
+<p><strong>{{.Label}} &middot; {{.Duration}}</strong> &middot; {{range $i, $position := .Positions}}{{if $i}} &middot; {{end}}<a href="#timing-{{$position}}">Position {{$position}}</a>{{end}}</p>
+{{end}}{{end -}}
 {{define "receipt-filters"}}{{if .}}<div class="receipt-filters">
 <strong>Receipt filters</strong>{{range .}}<span class="scope">{{.}}</span>{{end}}
 <p class="hint">Only matching receipts contribute to this view. Peer and source coverage apply to the full page.</p>

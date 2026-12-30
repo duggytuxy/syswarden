@@ -127,6 +127,36 @@ history review and simultaneous sessions. Check the installed service's
 actual open file limits and consumption. A later resource failure can
 still interrupt capture or reduce watch coverage.
 
+### Enroll the directories beneath a monitored root
+
+If an approval depends on specific intermediate directories, set
+[LocationPolicy.Descendants](../../src/core/syswarden-core/integrity/capture_policy_linux_amd64.go)
+before opening the session. For each distinct directory beneath the root,
+use a trusted descriptor and independently confirm its relative path,
+`InspectRoot` identity and `InspectDirectoryAttributes` digest. Protect
+the resulting `DirectoryPin` list alongside the location policy and
+supply it again on restart. The signed file statement stays unchanged.
+
+List directories in order of first use, from the root down each approved
+path. For `example.conf`, `shared/a`, `shared/deep/b` and `shared/deep/c`,
+supply `shared` then `shared/deep` once each. A nil list keeps the previous
+capture behavior. A non-nil list requires full coverage. The component
+resolves only the approved paths and checks the held directory identities
+and visible attributes before and after the content reads. Each pass has
+a separate 256 KiB aggregate directory attribute limit. The directory
+checks reuse the capture descriptor allowance.
+
+A missing or disputed enrolled directory blocks approval and leaves a
+monitor scan incomplete. Preserve the refusal or interruption. Confirm
+the approved directory independently before obtaining a fresh proposal
+or requesting reconciliation. An absent file in an intact directory can
+still produce a missing-file comparison. The
+[selection tests](../../src/core/syswarden-core/integrity/selection_policy_linux_amd64_test.go)
+replace a directory while retaining the original file inodes, change a
+directory attribute and restore the enrolled selection. These checks cover
+capture instants only. They cannot establish continuous custody, hidden
+attribute visibility or historical enrollment from the signed files.
+
 ### Keep directory pins through the first scan
 
 When a single protected operation covers approval and monitoring in one

@@ -177,9 +177,10 @@ func runAlertsScreen(parent context.Context, app *tview.Application, kernelSourc
 }
 
 const (
-	dashboardPauseNext   = "NEXT+"
-	dashboardPauseRepeat = "PAIR+"
-	dashboardOpenGroup   = "VIEW+"
+	dashboardPauseNext    = "NEXT+"
+	dashboardOpenFirewall = "FIRE+"
+	dashboardPauseRepeat  = "PAIR+"
+	dashboardOpenGroup    = "VIEW+"
 )
 
 // A dashboard choice carries no address, service label or receipt number.
@@ -194,6 +195,8 @@ func dashboardFilter(choice string) (source string, kind int, ok bool) {
 			return "", 0, false
 		}
 		choice = repeated
+	} else if next, fire := strings.CutPrefix(choice, dashboardOpenFirewall); fire {
+		choice = next
 	} else {
 		choice = strings.TrimPrefix(choice, dashboardPauseNext)
 	}
@@ -219,7 +222,9 @@ func (v *alertReview) startDashboardFeed(choice string) bool {
 	}
 	v.dashboard = true
 	v.setFilterKind(filter, "", "", kind)
-	v.pauseNext = strings.HasPrefix(choice, dashboardPauseNext)
+	v.openOnNext = strings.HasPrefix(choice, dashboardOpenFirewall)
+	v.pauseNext = v.openOnNext || strings.HasPrefix(choice, dashboardPauseNext)
+	v.repeatFrom = 0
 	v.openOnRepeat = strings.HasPrefix(choice, dashboardOpenGroup)
 	if v.openOnRepeat || strings.HasPrefix(choice, dashboardPauseRepeat) {
 		v.repeatFrom = v.seen + 1

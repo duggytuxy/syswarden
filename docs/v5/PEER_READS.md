@@ -467,6 +467,22 @@ matching node. That node stays outside the comparison. It can still
 shorten the read window. Neither flag changes the deadline or proves
 that a measurement is stale.
 
+### Locate the longest waits for firewall evidence
+
+With the same timing permission, `LongestToCollection` marks the longest
+positive interval between firewall capture and collection.
+`LongestAfterCollection` marks the longest positive interval from
+collection to assessment. A position can have both flags or neither.
+Zero waits stay unmarked. Every exact tie is retained before display
+rounding. The two comparisons can point to different positions even
+when their captures are the same age.
+
+The [signed synthetic checks](../../src/core/syswarden-core/peerread/structure_waits_linux_amd64_test.go)
+exclude missing, matching and expired evidence. A collector report
+can remain current after its firewall receipt expires. Obtain a fresh
+observation before comparing that position again. These comparisons
+leave the original review deadline unchanged.
+
 ### Identify reports due at the shared deadline
 
 With timing permission, `ReportAtCutoff` marks a current affected

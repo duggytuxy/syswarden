@@ -3,6 +3,7 @@ package integrity
 import (
 	"context"
 	"os"
+	"slices"
 	"strconv"
 )
 
@@ -21,7 +22,7 @@ func (p LocationPolicy) CaptureDescriptors(scope Scope) (int, error) {
 }
 
 func (p LocationPolicy) admit(scope Scope) error {
-	if p.DescriptorLimit == 0 && p.OwnerUID == "" {
+	if p.DescriptorLimit == 0 && p.OwnerUID == "" && !p.PrivateReadOnly && p.Descendants == nil {
 		return nil
 	}
 	required, err := p.CaptureDescriptors(scope)
@@ -30,6 +31,23 @@ func (p LocationPolicy) admit(scope Scope) error {
 	}
 	if p.DescriptorLimit != 0 && p.DescriptorLimit < required {
 		return ErrCaptureLimit
+	}
+	if p.PrivateReadOnly && p.OwnerUID == "" {
+		return ErrCaptureScope
+	}
+	if p.Descendants != nil {
+		names := captureParentNames(scope.Paths)
+		if len(names) != len(p.Descendants) {
+			return ErrCaptureScope
+		}
+		seen := map[string]bool{scope.Root.Inode: true}
+		for i, pin := range p.Descendants {
+			id := pin.Directory
+			if pin.Path != names[i] || !validRoot(id) || id.Device != scope.Root.Device || seen[id.Inode] || !validHash(pin.XAttrsSHA256) {
+				return ErrCaptureScope
+			}
+			seen[id.Inode] = true
+		}
 	}
 	if p.OwnerUID != "" {
 		protected := func(r Root) bool {
@@ -42,6 +60,11 @@ func (p LocationPolicy) admit(scope Scope) error {
 		}
 		for _, entry := range p.Chain {
 			if !protected(entry.Parent) {
+				return ErrCaptureScope
+			}
+		}
+		for _, pin := range p.Descendants {
+			if !protected(pin.Directory) {
 				return ErrCaptureScope
 			}
 		}
@@ -60,10 +83,71 @@ func protectedPins(pins []capturePin, owner string) bool {
 	return true
 }
 
-func (b *rootBinding) capture(ctx context.Context, root *os.File, scope Scope, allowMissing bool) (Root, []File, error) {
-	var owner string
-	if b != nil {
-		owner = b.ownerUID
+// DirectoryPin binds one directory beneath the approved root to independent
+// enrollment. Never derive these values from a pending approval.
+type DirectoryPin struct {
+	Path         string `json:"-"`
+	Directory    Root   `json:"-"`
+	XAttrsSHA256 string `json:"-"`
+}
+
+type capturePolicy struct {
+	ownerUID        string
+	privateReadOnly bool
+	descendants     []DirectoryPin
+}
+
+func (p LocationPolicy) selectionPolicy() capturePolicy {
+	return capturePolicy{ownerUID: p.OwnerUID, privateReadOnly: p.PrivateReadOnly, descendants: slices.Clone(p.Descendants)}
+}
+
+func (p capturePolicy) permits(parents, files []capturePin) bool {
+	if p.ownerUID != "" && (!protectedPins(parents, p.ownerUID) || !protectedPins(files, p.ownerUID)) {
+		return false
 	}
-	return captureOwnedSelection(ctx, root, scope.Paths, scope.Root, b.readCapture, allowMissing, owner)
+	if p.privateReadOnly {
+		for _, file := range files {
+			if file.fd >= 0 && file.st.Mode&07777 != 0400 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Read only through the held descriptors. A missing enrolled directory is
+// a policy failure, even when reconciliation permits absent file leaves.
+func (p capturePolicy) verifyDirectories(ctx context.Context, parents []capturePin) error {
+	if p.descendants == nil {
+		return nil
+	}
+	if len(p.descendants) != len(parents) {
+		return ErrCaptureScope
+	}
+	budget := maxTotalAttrs
+	for i, pin := range p.descendants {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		dir := parents[i]
+		if dir.fd < 0 || dir.name != pin.Path || captureIdentity(dir.st) != pin.Directory {
+			return ErrCaptureChanged
+		}
+		digest, err := directoryAttrs(dir.fd, dir.st, &budget)
+		if err != nil {
+			return err
+		}
+		if digest != pin.XAttrsSHA256 {
+			return ErrCaptureChanged
+		}
+	}
+	return nil
+}
+
+func (b *rootBinding) capture(ctx context.Context, root *os.File, scope Scope, allowMissing bool) (Root, []File, error) {
+	var policy capturePolicy
+	if b != nil {
+		policy = b.selection
+	}
+	return captureWithPolicy(ctx, root, scope.Paths, scope.Root, b.readCapture, allowMissing, policy)
 }

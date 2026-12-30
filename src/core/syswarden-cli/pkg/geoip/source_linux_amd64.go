@@ -151,6 +151,7 @@ type MaxMindReturnPlan struct {
 // MaxMindReturn compares address membership from the local generation to
 // the embedded snapshot. The remaining lifetime applies to the source only.
 type MaxMindReturn struct {
+	Transitions                                CountryTransitions `json:"-"`
 	Previous                                   MaxMindLocalAccess
 	EmbeddedSnapshot                           string
 	AllowIPv4, AllowIPv6, BlockIPv4, BlockIPv6 AddressChanges
@@ -189,7 +190,8 @@ func (plan MaxMindReturnPlan) CheckLocal(dir *os.File, review MaxMindReview, lim
 	reverse := func(c AddressChanges) AddressChanges { return AddressChanges{Added: c.Removed, Removed: c.Added} }
 	return MaxMindReturn{
 		Previous: MaxMindLocalAccess{Source: source, RequiredSHA256: digest}, EmbeddedSnapshot: forward.EmbeddedSnapshot,
-		AllowIPv4: reverse(forward.AllowIPv4), AllowIPv6: reverse(forward.AllowIPv6),
+		Transitions: forward.Transitions.reverse(),
+		AllowIPv4:   reverse(forward.AllowIPv4), AllowIPv6: reverse(forward.AllowIPv6),
 		BlockIPv4: reverse(forward.BlockIPv4), BlockIPv6: reverse(forward.BlockIPv6),
 	}, nil
 }

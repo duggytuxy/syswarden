@@ -81,10 +81,10 @@ func (h ScanHistory) VerifyAudit(record BaselineRecord, start, end v5.JournalCur
 	if err != nil {
 		return nil, err
 	}
-	return h.verifyScans(record, position, entries[2:], end)
+	return h.verifyScans(record, &position, entries[2:], end)
 }
 
-func (h ScanHistory) verifyScans(record BaselineRecord, position AuditPosition, entries []auditEntry, end v5.JournalCursor) ([]ScanReport, error) {
+func (h ScanHistory) verifyScans(record BaselineRecord, position *AuditPosition, entries []auditEntry, end v5.JournalCursor) ([]ScanReport, error) {
 	start := position.cursor
 	if len(h.scans) == 0 || h.scans[0].receipt.start != start || h.scans[0].receipt.head != record.Expected ||
 		h.scans[len(h.scans)-1].receipt.end != end {
@@ -106,7 +106,7 @@ func (h ScanHistory) verifyScans(record BaselineRecord, position AuditPosition, 
 		}
 	}
 	var window auditWindow
-	reports, err := window.replayScans(record, position, entries, end, comparisons)
+	reports, err := window.replayScans(record, *position, entries, end, comparisons)
 	if err != nil || len(reports) != len(h.scans) {
 		return nil, ErrAudit
 	}
@@ -118,5 +118,7 @@ func (h ScanHistory) verifyScans(record BaselineRecord, position AuditPosition, 
 			return nil, ErrAudit
 		}
 	}
+	// Advance the private clock floor only after every receipt agrees.
+	*position = window.last
 	return reports, nil
 }

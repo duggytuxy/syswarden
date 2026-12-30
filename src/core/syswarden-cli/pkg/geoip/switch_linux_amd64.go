@@ -12,9 +12,24 @@ import (
 // Counts refer to set membership, including network and broadcast addresses.
 type AddressChanges struct{ Added, Removed string }
 
+// CountryTransitions counts only direct changes of policy for the same
+// addresses. New allocations and addresses leaving both lists do not count.
+type CountryTransitions struct {
+	AllowToBlockIPv4, AllowToBlockIPv6 string
+	BlockToAllowIPv4, BlockToAllowIPv6 string
+}
+
+func (c CountryTransitions) reverse() CountryTransitions {
+	return CountryTransitions{
+		AllowToBlockIPv4: c.BlockToAllowIPv4, AllowToBlockIPv6: c.BlockToAllowIPv6,
+		BlockToAllowIPv4: c.AllowToBlockIPv4, BlockToAllowIPv6: c.AllowToBlockIPv6,
+	}
+}
+
 // MaxMindSwitch compares the embedded allocation snapshot with a reviewed
 // location policy. It carries no installable data or activation authority.
 type MaxMindSwitch struct {
+	Transitions                                CountryTransitions `json:"-"`
 	EmbeddedSnapshot                           string
 	TargetPolicy                               [sha256.Size]byte
 	TargetRemainingSeconds                     int64
@@ -55,6 +70,12 @@ func compareEmbeddedSelections(allow, block Selection, p MaxMindCountryPolicy, f
 		return MaxMindSwitch{}, errors.New("embedded country block selection changed")
 	}
 	return MaxMindSwitch{
+		Transitions: CountryTransitions{
+			AllowToBlockIPv4: sharedAddresses(a.IPv4, fresh.Block.IPv4),
+			AllowToBlockIPv6: sharedAddresses(a.IPv6, fresh.Block.IPv6),
+			BlockToAllowIPv4: sharedAddresses(b.IPv4, fresh.Allow.IPv4),
+			BlockToAllowIPv6: sharedAddresses(b.IPv6, fresh.Allow.IPv6),
+		},
 		EmbeddedSnapshot:       a.SnapshotID,
 		TargetPolicy:           fresh.PolicySHA256,
 		TargetRemainingSeconds: left,
@@ -70,11 +91,21 @@ func addressChanges(before, after []string) AddressChanges {
 	return changes
 }
 
+func sharedAddresses(before, after []string) string {
+	_, shared := measureAddressCoverage(before, after)
+	return shared.String()
+}
+
+func compareAddressCoverage(before, after []string) (AddressChanges, bool) {
+	changes, shared := measureAddressCoverage(before, after)
+	return changes, shared.Sign() != 0
+}
+
 // Both private selections are canonical and disjoint within each family.
 // Intersect them in one pass. For overlapping CIDRs advance only the more
 // specific prefix so a split or merge cannot inflate the change count.
-// The second result reports whether any address belongs to both lists.
-func compareAddressCoverage(before, after []string) (AddressChanges, bool) {
+// The second result counts addresses belonging to both lists.
+func measureAddressCoverage(before, after []string) (AddressChanges, *big.Int) {
 	var old, next, shared, size, zero big.Int
 	count := func(total *big.Int, p netip.Prefix) {
 		size.SetBit(&zero, p.Addr().BitLen()-p.Bits(), 1)
@@ -108,5 +139,5 @@ func compareAddressCoverage(before, after []string) (AddressChanges, bool) {
 			b = pop(&after, &next)
 		}
 	}
-	return AddressChanges{Added: next.Sub(&next, &shared).String(), Removed: old.Sub(&old, &shared).String()}, shared.Sign() != 0
+	return AddressChanges{Added: next.Sub(&next, &shared).String(), Removed: old.Sub(&old, &shared).String()}, &shared
 }

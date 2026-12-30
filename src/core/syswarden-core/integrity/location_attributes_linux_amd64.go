@@ -22,6 +22,11 @@ type LocationPolicy struct {
 	// the built-in selection bounds. An empty UID permits mixed owners.
 	DescriptorLimit int    `json:"-"`
 	OwnerUID        string `json:"-"`
+	// PrivateReadOnly requires OwnerUID and exact mode 0400 for
+	// present files. Descendants, when non-nil, covers every selected
+	// subdirectory in order of first appearance in the approved paths.
+	PrivateReadOnly bool           `json:"-"`
+	Descendants     []DirectoryPin `json:"-"`
 }
 
 // InspectDirectoryAttributes describes a trusted directory during enrollment.
@@ -58,7 +63,7 @@ func (p LocationPolicy) NewSession(parent *os.File, authority Authority, before 
 		_ = s.Close()
 		return BoundSession{}, ErrCaptureScope
 	}
-	s.session.state.binding.ownerUID = p.OwnerUID
+	s.session.state.binding.selection = p.selectionPolicy()
 	return s, nil
 }
 
@@ -77,7 +82,7 @@ func (p LocationPolicy) NewMonitor(parent *os.File, record BaselineRecord, log *
 		_ = m.Close()
 		return Monitor{}, ErrCaptureScope
 	}
-	m.state.binding.ownerUID = p.OwnerUID
+	m.state.binding.selection = p.selectionPolicy()
 	return m, nil
 }
 

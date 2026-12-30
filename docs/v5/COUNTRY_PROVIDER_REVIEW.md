@@ -155,6 +155,15 @@ Inspect the number of addresses added to and removed from each set and
 family. Counts are exact decimal strings, including for large IPv6 ranges.
 Splitting a /24 into two /25s leaves coverage unchanged. Moving a /24 from
 allow to block removes 256 addresses from one set and adds 256 to the other.
+The local `Transitions` field counts addresses moving directly from allow
+to block and from block to allow, separately for IPv4 and IPv6. These
+counts are subsets of the totals above. If a /24 leaves allow and a
+different /24 enters block, both totals still change by 256 but the direct
+transition count is zero. Partial intersections count only the shared
+addresses, even when the new database splits a range. A reviewed return
+to the embedded provider reverses the direction of each transition.
+The comparison leaves stored policy and signed evidence unchanged.
+
 An empty or single-family embedded allocation can also gain coverage.
 These counts say nothing about actual traffic, exceptions or active rules.
 The shorter of the freshness and retention windows limits the reported

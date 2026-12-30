@@ -736,3 +736,69 @@ func TestFeedAcquireRefusesOlderSameBodyProof(t *testing.T) {
 		})
 	}
 }
+
+func TestPublisherLimitsAdditionsAndWithdrawalsSeparately(t *testing.T) {
+	const whole = "8.8.8.0/24\n"
+	const half = "8.8.8.0/25\n"
+	const split = half + "8.8.8.128/25\n"
+	const mixed = half + "8.8.9.0/26\n"
+	const v6 = "2400:1::/64\n"
+	for _, tc := range []struct{ name, prior, next, added, removed, total, want string }{
+		{"approved", whole, mixed, "64", "128", "192", "changed"},
+		{"too many additions", whole, mixed, "63", "128", "192", "review_required"},
+		{"too many withdrawals", whole, mixed, "64", "127", "192", "review_required"},
+		{"total still applies", whole, mixed, "64", "128", "191", "review_required"},
+		{"split", whole, split, "0", "0", "", "changed"},
+		{"allow growth", half, whole, "", "0", "", "changed"},
+		{"forbid withdrawal", whole, half, "", "0", "", "review_required"},
+		{"allow shrinkage", whole, half, "0", "", "", "changed"},
+		{"first body", "", whole, "255", "0", "", "review_required"},
+		{"no baseline", "", whole, "256", "0", "", "changed"},
+		{"large IPv6 move", v6, "2400:2::/64\n", "18446744073709551616", "18446744073709551615", "", "review_required"},
+		{"noncanonical", whole, mixed, "01", "", "", ""},
+		{"negative", whole, mixed, "", "-1", "", ""},
+		{"damaged baseline", whole, half, "", "128", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, lease := leaseFixture()
+			source := lease.Source
+			policy := NetworkAcquisitionPolicy{Source: source, Family: "ipv4", Entries: FeedEntryRange{1, 3}, MaxAddresses: "256", MaxAddedAddresses: tc.added, MaxRemovedAddresses: tc.removed, MaxAddressChanges: tc.total}
+			if tc.prior == v6 {
+				policy.Family, policy.MaxAddresses = "ipv6", "18446744073709551616"
+			}
+			before := l.caches[source].clone()
+			before.Bytes = []byte(tc.prior)
+			before.Proof.SHA256 = fingerprint(before.Bytes)
+			if tc.prior == "" {
+				before = FeedCache{}
+			}
+			if tc.name == "damaged baseline" {
+				before.Bytes[0] ^= 1
+			}
+			l.caches[source] = before.clone()
+			requests := 0
+			fetch := func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
+				requests++
+				body := []byte(tc.next)
+				return FetchResponse{Source: s, Status: http.StatusOK, Bytes: body}, VerifiedFeed{s, fingerprint(body), acquisitionNow, acquisitionNow + 900}
+			}
+			got, err := policy.AcquireOnce(t.Context(), l, lease, fixedClock, fetch)
+			if tc.want == "" {
+				if err != ErrUnavailable || got != "" || l.writes != 0 || requests != 0 {
+					t.Fatal("invalid limit or baseline released a request")
+				}
+				return
+			}
+			if err != nil || got != tc.want || requests != 1 || !l.checkpoint.quiescent() {
+				t.Fatal("wrong review decision", got, err)
+			}
+			if got == "changed" {
+				if string(l.caches[source].Bytes) != tc.next {
+					t.Fatal("approved snapshot missing")
+				}
+			} else if !before.same(l.caches[source]) || l.checkpoint.Gate.RetryAt <= acquisitionNow {
+				t.Fatal("review hold lost previous snapshot or backoff")
+			}
+		})
+	}
+}

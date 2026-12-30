@@ -506,6 +506,19 @@ The [comparison tests](../../src/core/syswarden-core/peerread/structure_ages_del
 check narrow labels, unavailable positions, changed access and the
 offline stylesheet policy.
 
+Under **Longest waits for firewall evidence**, follow a position link
+to compare the two [parts of capture age](ENFORCEMENT_HEALTH.md#locate-the-longer-part-of-capture-age).
+For example, two captures can both be 800 milliseconds old. One spent
+700 milliseconds awaiting collection. The other spent 700 milliseconds
+between collection and assessment. Check acquisition for the first
+position and the assessment schedule for the second.
+
+This list requires at least two affected positions with current timing.
+Each interval includes all exact ties for the longest positive wait.
+An interval with no elapsed time has no list. The [delivery tests](../../src/core/syswarden-core/peerread/structure_waits_delivery_linux_amd64_test.go)
+cover a receipt that expired before its collector report, revoked
+timing permission and a replaced selection pin.
+
 **Review time left at assessment** is fixed in this offline page. Follow
 the absolute deadline above the list and discard the page earlier on
 revocation. A gap requires new evidence and supplies no timing estimate.

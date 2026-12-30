@@ -16,10 +16,10 @@ type ScanAssessment struct {
 // in order. Other native states remain specific to that assessment. Resolve
 // the reports, their cursor bindings and read authority independently.
 func (h ScanHistory) FileCoverage(inputs []ScanAssessment) ([]observation.LocalCoverage, bool) {
-	return h.fileCoverage(inputs, observation.FileGaps{})
+	return h.fileCoverage(inputs, observation.FileGaps{}, nil)
 }
 
-func (h ScanHistory) fileCoverage(inputs []ScanAssessment, gaps observation.FileGaps) ([]observation.LocalCoverage, bool) {
+func (h ScanHistory) fileCoverage(inputs []ScanAssessment, gaps observation.FileGaps, interruptions map[v5.JournalCursor]observation.FileGaps) ([]observation.LocalCoverage, bool) {
 	if len(h.scans) == 0 || len(inputs) != len(h.scans) {
 		return nil, false
 	}
@@ -29,7 +29,7 @@ func (h ScanHistory) fileCoverage(inputs []ScanAssessment, gaps observation.File
 		if input.Start != r.start || input.End != r.end {
 			return nil, false
 		}
-		gaps = gaps.Merge(r.gaps)
+		gaps = gaps.Merge(interruptions[r.start]).Merge(r.gaps)
 		coverage, ok := input.Local.AtScan(r.end.Identity, r.at, gaps)
 		if !ok {
 			return nil, false

@@ -67,6 +67,9 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 	if err := p.admit(plan.Replacement.Approval.Authority.Scope); err != nil {
 		return Monitor{}, nil, err
 	}
+	// Authority and custody callbacks can reuse the caller's policy
+	// buffer. Never install a different set of descendant pins.
+	descendants := slices.Clone(p.Descendants)
 	history, err := journal.CopyRetainedHistory(plan.History)
 	if err != nil || len(history) < 2 || len(plan.Successors) > len(history)-2 {
 		return Monitor{}, nil, errors.Join(ErrHistory, err)
@@ -113,7 +116,7 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		if err := checkGrant(); err != nil {
 			return err
 		}
-		if !anchor() || !reflect.DeepEqual(history, plan.History) {
+		if !anchor() || !reflect.DeepEqual(history, plan.History) || !slices.Equal(descendants, p.Descendants) {
 			return ErrHistory
 		}
 		for i, entry := range history {
@@ -147,7 +150,7 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		if err != nil {
 			return err
 		}
-		if !anchor() || !reflect.DeepEqual(history, plan.History) {
+		if !anchor() || !reflect.DeepEqual(history, plan.History) || !slices.Equal(descendants, p.Descendants) {
 			return ErrHistory
 		}
 		if !reflect.DeepEqual(grant, current) {

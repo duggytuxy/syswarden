@@ -33,13 +33,18 @@ func (h topologyHistory) lines(label string, total int) string {
 }
 
 func healthTime(at, now time.Time) string {
+	stamp, _ := healthTimestamp(at, now, time.DateTime)
+	return stamp
+}
+
+func healthTimestamp(at, now time.Time, layout string) (string, bool) {
 	if at.IsZero() {
-		return "none"
+		return "none", false
 	}
 	if at.UTC().Year() < 1970 || at.UTC().Year() > 9999 || at.UTC().After(now.UTC()) {
-		return "clock conflict"
+		return "clock conflict", false
 	}
-	return at.UTC().Format(time.DateTime)
+	return at.UTC().Format(layout), true
 }
 
 // Evaluate the source and topology clocks on the same draw. This page

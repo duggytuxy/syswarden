@@ -175,6 +175,24 @@ remain degraded. Omitting the publication with the warning or supplying
 a stale assessment yields no coverage. This check exercises native
 fallback without loading a sensor or measuring kernel queue capacity.
 
+### Account for interruptions between monitor runs
+
+After [checking all restart receipts](INTEGRITY_RECONCILIATION.md#compare-after-a-replacement-restart),
+use [RestartScans.CoverageAcrossRestarts](../../src/core/syswarden-core/integrity/scan_restart_linux_amd64.go)
+to include independently observed file interruptions between runs.
+Supply one `RestartInterval` per signed restart, in order. Resolve both
+checkpoint anchors independently. Put any known interruption before
+that run's first attempt in `Before`. Retain each attempt's separate
+`ScanAssessment`, including both cursors for an absent local report.
+
+A later loss cannot change earlier rows. A missing first report remains
+unknown and subsequent observed sources still reflect the interruption.
+A disputed checkpoint or stale assessment withholds all rows. The
+[continuity test](../../src/core/syswarden-core/integrity/scan_series_linux_amd64_test.go)
+uses three signed restarts with a missing middle report. The resulting
+native coverage remains reduced. No sensor is loaded and absence of an
+independent warning cannot prove uninterrupted observation.
+
 ### Compare coverage by baseline generation
 
 If the native assessment changed across a replacement, use

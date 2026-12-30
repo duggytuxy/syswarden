@@ -60,7 +60,7 @@ type dashboardAlerts struct {
 	open, confirmed, reviewing bool
 	source, kind               int
 	pauseNext, pauseRepeat     bool
-	openGroup                  bool
+	openGroup, openFirewall    bool
 }
 
 func (d dashboardAlerts) allowsRepeat() bool {
@@ -112,6 +112,10 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 		if d.openGroup {
 			text.WriteString("  Open the group. Press F there to filter the feed.\n")
 		}
+	} else if d.openFirewall {
+		text.WriteString("\n  Pause once and open the latest firewall check.\n")
+		text.WriteString("  Compare its start with the local receipt time.\n")
+		text.WriteString("  Esc returns to the matching row. No extra probe.\n")
 	} else if d.pauseNext {
 		text.WriteString("\n  Pause once on the first new match.\n")
 	} else {
@@ -128,7 +132,7 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 
 func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	text.WriteString("  Start a live feed on this host. No replay.\n")
-	text.WriteString("  Choose the first filter. Both sources keep collecting.\n\n")
+	text.WriteString("  Choose the first filter. Both sources keep collecting.\n")
 	for i, source := range dashboardAlertSources {
 		mark := " "
 		if d.source == i {
@@ -151,6 +155,7 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 		return "OFF"
 	}
 	fmt.Fprintf(text, "  P  Pause on first match       %-3s   ? Review selection\n", state(d.pauseNext))
+	fmt.Fprintf(text, "  V  Firewall on first match    %-3s   Pauses the feed\n", state(d.openFirewall))
 	if !d.allowsRepeat() {
 		text.WriteString("  R  Unavailable for decoding errors\n")
 		text.WriteString("  W  Unavailable for decoding errors\n")
@@ -204,11 +209,13 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 			d.source = (d.source + 1) % len(dashboardAlertSources)
 		case '?':
 			d.reviewing = true
-		case 'P':
-			d.pauseNext, d.pauseRepeat, d.openGroup = !d.pauseNext, false, false
+		case 'P', 'V':
+			d.pauseRepeat, d.openGroup = false, false
+			d.pauseNext = event.Rune() == 'P' && !d.pauseNext
+			d.openFirewall = event.Rune() == 'V' && !d.openFirewall
 		case 'R', 'W':
 			if d.allowsRepeat() {
-				d.pauseNext = false
+				d.pauseNext, d.openFirewall = false, false
 				d.pauseRepeat = event.Rune() == 'R' && !d.pauseRepeat
 				d.openGroup = event.Rune() == 'W' && !d.openGroup
 			}
@@ -237,7 +244,12 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		}
 		choice += "+" + dashboardWAFKinds[d.kind].code
 	}
-	if d.pauseRepeat || d.openGroup {
+	if d.openFirewall {
+		if d.pauseNext || d.pauseRepeat || d.openGroup {
+			return false
+		}
+		choice = "FIRE+" + choice
+	} else if d.pauseRepeat || d.openGroup {
 		if d.pauseNext || d.pauseRepeat && d.openGroup || !d.allowsRepeat() {
 			return false
 		}

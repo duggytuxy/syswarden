@@ -443,6 +443,28 @@ by the case count for `benchmark_samples_compared`. A faster layout
 cannot compensate for a slower one. These local render timings leave
 end-to-end performance unverified.
 
+### Compare operation rates for the Go trial
+
+For #264, freeze a minimum operation rate and maximum relative loss
+alongside the v3 benchmark plan before collecting either transcript.
+Record both limits independently. Add
+`--go-throughput "${MIN_OPS_PER_SECOND:?}" "${MAX_LOSS_BPS:?}"`
+to the paired benchmark comparison. Use positive whole operations per
+second up to 10^18 and an integer loss from 0 to 9999 basis points.
+
+For every case, the reader derives operations per second from the
+reported nanoseconds per operation. Each trial sample must reach the
+absolute minimum and retain the required fraction of the control
+median rate for that case. For example, a 9 ns control median and a
+10 ns trial sample give exactly 90 percent retention and 100 million
+operations per second. A 1000 basis point loss limit permits equality.
+The comparison uses the reported decimals without rounding the rates.
+
+Require `benchmark_throughput_samples_compared` equal to `samples`
+times the case count. The other metric limits still apply. Verify the
+prior approval separately. An operation rate derived from one benchmark
+does not establish service throughput or approve a compiler change.
+
 ## Check the files captured during a patch and return
 
 Use this offline comparison after an independently authorized native
@@ -694,6 +716,26 @@ order, each followed by LF, starting with discovery. These comparisons
 cannot establish live timing, routing, outage behavior or actual field
 collection.
 
+### Require cache lifetime after the last download
+
+For #266, add `--reader-freshness-ms "${MIN_REMAINING_MS:?}"` to the
+v5 sequential transfer check. Choose a positive whole number of
+milliseconds before the rehearsal. Require an explicit `Age` on each
+immutable response. Discovery retains its separate no-store check.
+
+For each immutable object, compare the completion time with its recorded
+`Date`. Also add to `Age` the whole reader interval less the durations of
+preceding immutable downloads. This includes the current transfer and
+all unassigned time, since its actual start might be as early as the
+preceding transfer allows. The greater age must leave at least the
+requested reserve under `max-age`. For example, with 59 seconds of
+reported age, 11 ms remaining and a 60-second lifetime, the age bound
+leaves 989 ms. The date may reduce that margin further.
+
+Require `reader_freshness_compared` equal to 10 for RPM or APK and 12
+for DEB. Preserve any discrepancy. These are bounds on recorded values.
+Independently verify clock accuracy, header precision and deployed caches.
+
 ## Compare configuration and data after returning to the baseline
 
 Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)
@@ -893,6 +935,27 @@ Require `issuer_appointment_authenticated` alongside the policy and
 review checks. A different discovery record or renewed appointment
 needs a fresh signature. The comparison cannot verify the external
 clock, establish current key custody or authorize a rollback.
+
+### Compare both releases with the support calendar
+
+For #221, retain the authenticated appointment and add the following
+arguments in order. Obtain the two release tags and their support periods
+independently from the approved calendar for the reviewed platform.
+
+```text
+--support-calendar BASELINE FROM_MS UNTIL_MS PATCH FROM_MS UNTIL_MS
+```
+
+Use the installed release first and the direct patch second. Supply
+positive decimal Unix milliseconds without leading zeroes, with inclusive
+starts and exclusive ends. Both periods must cover the entire signed
+policy interval, including time beyond this review or the current
+issuer appointment. A shorter interval stops comparison even if the
+rehearsal finished inside it.
+
+Require `support_periods_compared` equal to 2. A match cannot authenticate
+the external calendar, activate a public support commitment, authorize
+the updater or prove that rollback preserves configuration and data.
 
 ## Remaining acceptance
 

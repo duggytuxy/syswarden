@@ -135,6 +135,30 @@ recipient decisions. Installed authentication, protected distribution,
 revocation availability and disclosure auditing still require validation.
 No result establishes completeness of observation.
 
+### Require a private audit before returning a report
+
+For a recipient workflow requiring a committed review, call
+[capsule.VerifyAuditedIntegrityDelivery](../../src/core/syswarden-core/capsule/delivery.go)
+with the same inputs and resolver plus a protected recorder. The recorder
+receives a fresh attempt identifier, the recipient and two transfer
+digests, and the trusted UTC check time. Store these fields privately.
+Default JSON encoding deliberately emits an empty object. Grant access
+to this record independently of access to the redacted report.
+
+The recorder must reject duplicate attempts, commit the exact record and
+return its acknowledgement only after confirmed storage. Return an error
+on uncertainty. The verifier checks the acknowledgement and refreshes the
+grant, both buffers and the time once more before releasing the report.
+A late refusal can leave a committed record. It records a successful
+verification before release and cannot prove delivery. Reconcile uncertain
+records privately before retrying. Do not bypass the recorder on failure.
+
+The [audit tests](../../src/core/syswarden-core/capsule/delivery_audit_test.go)
+use an in-memory recorder. They check a stale acknowledgement for the
+same transfers, changed records, storage refusal and withdrawn authority
+after recording. Installed durable storage, recipient authentication
+and recovery still require independent validation.
+
 ## Issue a proof from the protected originals
 
 1. Recover the [approved baseline](INTEGRITY_BASELINES.md), complete private

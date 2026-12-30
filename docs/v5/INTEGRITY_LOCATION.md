@@ -121,9 +121,11 @@ Each location check opens one directory at a time for reading through its
 held descriptor. It reads visible attribute names and values, including
 visible ACLs and security labels. Allow up to 64 names, 8 KiB of names
 and 64 KiB of values per directory, with 256 KiB combined per check across
-the chain. Budget for repeated checks during a scan. The policy covers
-the enrolled directories up to and including the approved root. Hidden
-attributes and other directories below that root remain outside this check.
+the chain. Budget for repeated checks during a scan. These checks cover
+the enrolled directories up to and including the approved root.
+[Descendant enrollment](INTEGRITY_BASELINES.md#enroll-the-directories-beneath-a-monitored-root)
+can additionally cover selected subdirectories at capture time. Hidden
+attributes remain outside both checks.
 The caller still controls enrollment, reader privileges and policy changes.
 
 ## Require one trusted owner for live capture
@@ -153,6 +155,24 @@ component test uses one local identity. Verify the deployed account,
 filesystem access rules, privileged attributes, service confinement and
 separate unprivileged identities independently. The policy does not attest
 to the owner at the time of a historical signature.
+
+### Require private read-only files
+
+For static files intended to have exactly mode `0400`, also set
+`LocationPolicy.PrivateReadOnly`. A trusted `OwnerUID` is mandatory.
+The directory rules above still apply. The mode check covers every
+present selected file, including special permission bits, before the
+first content read. Do not select this option for files requiring
+owner writes, execution or shared reads.
+
+The [read-only test](../../src/core/syswarden-core/integrity/selection_policy_linux_amd64_test.go)
+uses a live open notification to confirm that one mode `0600` file
+blocks the whole proposal. It then verifies approval at mode `0400`
+and an incomplete scan after write access returns. Verify the expected
+permissions independently before reconciling again. The component
+never changes modes. This check cannot prevent an owner from changing
+permissions, revoke open descriptors or establish service isolation.
+Installed tests with distinct kernel identities remain necessary.
 
 ## Handle loss of coverage
 
