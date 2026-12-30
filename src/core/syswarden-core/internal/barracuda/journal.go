@@ -28,13 +28,17 @@ func (r observation) envelope(node, source string, received time.Time) v5.Event 
 	}
 }
 
+func (b Batch) sourceID() string {
+	return "barracuda." + digest([]byte(b.scope.Account+"\x00"+b.scope.Application+"\x00"+b.scope.Endpoint))
+}
+
 // Segment builds private frames for a single independently scoped receiver.
 // It never writes a journal or promotes a reported lock to an action.
 func (b Batch) Segment(start v5.JournalCursor, received time.Time) ([]byte, v5.JournalCursor, error) {
 	if len(b.rows) == 0 || b.scope == (Scope{}) || received.IsZero() {
 		return nil, v5.JournalCursor{}, errInput
 	}
-	source := "barracuda." + digest([]byte(b.scope.Account+"\x00"+b.scope.Application+"\x00"+b.scope.Endpoint))
+	source := b.sourceID()
 	var data bytes.Buffer
 	cursor := start
 	for _, row := range b.rows {

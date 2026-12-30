@@ -8,9 +8,11 @@ from unittest import mock
 
 if __package__:
     from . import v5_migration_build_test as builds
+    from .v5_migration_seal_test import make_seal
     from . import v5_isolation_review as isolation, v5_package_records_test as packages
 else:
     import v5_migration_build_test as builds
+    from v5_migration_seal_test import make_seal
     import v5_isolation_review as isolation
     import v5_package_records_test as packages
 
@@ -100,6 +102,52 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         if status == 1:
             self.assertEqual(err.getvalue(), "Private isolation review failed.\n")
+
+    def test_merge_native_replays_parallel_collections_without_replacing_failures(self):
+        self.native_inventory()
+        common = self.receipt(0, 6, b"private remove", "failed")
+        shared = json.dumps(self.doc).encode()
+        early = self.receipt(0, 5, b"private uninstall")
+        late = self.receipt(15, 23, b"private purge", "timed_out")
+        original = json.dumps(self.doc).encode()
+        self.doc = json.loads(shared)
+        first = self.receipt(0, 0, b"private install")
+        last = self.receipt(15, 22, b"private remove elsewhere", "skipped")
+        incoming = json.dumps(self.doc).encode()
+        records = first + early + common + last + late
+
+        def merge(status, left=original, right=incoming, suffix=records):
+            return self.command("merge-native", [pin(left), pin(right)],
+                                self.prefix + frame(left) + frame(right) + suffix, status)
+
+        merged = merge(0)
+        self.assertNotIn("private", merged)
+        self.assertEqual(merge(0, incoming, original), merged)
+        self.doc = json.loads(merged)
+        report = self.progress(original, records)
+        self.assertEqual(report["native"], dict(reported_pass=2, failed=1, incomplete=2, missing=379))
+        self.assertEqual(report["progress"]["retained"], 3)
+        merge(1, right=shared, suffix=early + common + late)
+        merge(1, right=original)
+        for invalid in (records[1:], records[:-1], records + common, first + early + common * 2 + last + late):
+            merge(1, suffix=invalid)
+        with mock.patch.object(isolation, "MAX_TOTAL", len(records) - 40):
+            self.assertEqual(merge(0), merged)
+        with mock.patch.object(isolation, "MAX_TOTAL", len(records) - 41):
+            merge(1)
+        for field in ("source", "schema", "qualification_sha256"):
+            merge(1, right=json.dumps(json.loads(incoming) | {field: "other"}).encode())
+        self.doc = json.loads(incoming)
+        for status in ("passed", "failed"):
+            self.receipt(0, 6, b"new receipt", status)
+            merge(1, right=json.dumps(self.doc).encode())
+        self.doc = json.loads(incoming)
+        reused = self.receipt(0, 0, b"private uninstall")
+        merge(1, right=json.dumps(self.doc).encode(), suffix=reused + early + common + last + late)
+        for left, right, position in ((original, incoming, 0), (incoming, original, 5)):
+            doc = json.loads(left)
+            doc["cells"][0]["rows"][position]["record_sha256"] = pin(b"lost")
+            merge(1, left=json.dumps(doc).encode(), right=right)
 
     def test_extend_native_replays_mixed_receipts_and_fills_only_one_slot(self):
         self.native_inventory()
@@ -225,7 +273,7 @@ class IsolationTests(unittest.TestCase):
         prefix, plan, denied = self.pair_inputs(list(tools.values()))
         self.doc = isolation.template(io.BytesIO(prefix), *self.pins, native=True)
 
-        def combined(previous, records, status, *, first_record=None, writes=True):
+        def combined(previous, records, status, *, first_record=None, writes=True, checkpoint=None):
             current = json.dumps(self.doc).encode()
             build = json.dumps(dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(current),
                                     executables=tools)).encode()
@@ -246,6 +294,11 @@ class IsolationTests(unittest.TestCase):
                 pins.append(pin(previous))
                 head += frame(previous)
                 mode = "require-native-progress"
+            if checkpoint is not None:
+                mode = "require-native-checkpoint"
+                extra, signed = checkpoint(pins)
+                pins.extend(extra)
+                head += signed
             data = head + guest + archives + records
             # The fixture has synthetic ELF headers and no Go metadata.
             with mock.patch.object(isolation.build, "_check_metadata"):
@@ -264,6 +317,48 @@ class IsolationTests(unittest.TestCase):
                 self.assertNotIn("private", result)
                 return json.loads(result)
         return combined
+
+    def test_signed_native_checkpoint_binds_both_indices_and_all_collection_plans(self):
+        combined = self.coverage_fixture()
+        first = self.receipt(0, 0, b"private install")
+        prior = json.dumps(self.doc).encode()
+        records = first + b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
+                                   for i in range(16) for j in range(24) if (i, j) != (0, 0))
+
+        def signer(*, change=None, revoked=False, corrupt=False):
+            def checkpoint(pins):
+                current, build, pair, expiry, previous = pins
+                scope = [self.pins[-1], previous, current, build, pair, expiry]
+                if change is not None:
+                    scope[change] = pin(b"different scope")
+                _, signature, key, authority = make_seal(
+                    evidence_sha256=current, binding_sha256=previous, channel_sha256=self.pins[-1],
+                    commit=self.pins[1], latest_ms=1, _domain=b"syswarden.isolation-checkpoint.v1\0",
+                    _transform=lambda _: bytes.fromhex("".join(scope)),
+                )
+                if corrupt:
+                    signature = bytes(64)
+                return [authority, authority if revoked else pin(b"old key")], frame(key) + frame(signature)
+            return checkpoint
+
+        signed = combined(prior, records, 0, checkpoint=signer())
+        self.assertTrue(signed["progress"]["checkpoint_signature_verified"])
+        self.assertEqual(signed["receipts_compared"], 384)
+        self.assertFalse(signed["release_acceptance"] or signed["execution_verified"])
+        self.assertEqual(signed["ivv"], "not_assessed")
+        for index in range(6):
+            combined(prior, records, 1, checkpoint=signer(change=index))
+        combined(prior, records, 1, checkpoint=signer(revoked=True))
+        combined(prior, records, 1, checkpoint=signer(corrupt=True))
+        combined(prior, records, 1, checkpoint=lambda _: ([pin(b"absent")], b""))
+        combined(prior, records, 3, writes=False, checkpoint=signer())
+        failed = self.receipt(15, 23, b"private failure", "failed")
+        # Replay the first 383 complete results alongside the failed purge.
+        partial = first + b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
+                                  for i in range(16) for j in range(24) if (i, j) not in ((0, 0), (15, 23)))
+        incomplete = combined(prior, partial + failed, 3, checkpoint=signer())
+        self.assertTrue(incomplete["progress"]["checkpoint_signature_verified"])
+        self.assertEqual(incomplete["native"]["failed"], 1)
 
     def test_required_coverage_keeps_archived_read_controls_incomplete_despite_all_native_passes(self):
         combined = self.coverage_fixture()

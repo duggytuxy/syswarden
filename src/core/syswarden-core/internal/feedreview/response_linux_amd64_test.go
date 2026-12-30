@@ -385,6 +385,106 @@ func TestFeedAcquireBoundsCanonicalEntryChanges(t *testing.T) {
 	}
 }
 
+func TestFeedAcquireBoundsChangedAddressesAcrossSplitsAndReplacements(t *testing.T) {
+	const (
+		whole = "8.8.8.0/24\n"
+		split = "8.8.8.0/25\n8.8.8.128/25\n"
+		gap   = "8.8.8.0/25\n8.8.8.128/26\n8.8.8.255\n"
+		old6  = "2400:1::/64\n"
+		new6  = "2400:2::/64\n"
+	)
+	for _, tc := range []struct {
+		name, prior, body, limit, want string
+	}{
+		{"initial", "", whole, "255", "review_required"},
+		{"initial at limit", "", whole, "256", "changed"},
+		{"split", whole, split, "0", "changed"},
+		{"join", split, whole, "0", "changed"},
+		{"entry ceiling still applies", whole, split, "0", "review_required"},
+		{"small removal", whole, gap, "62", "review_required"},
+		{"small addition", gap, whole, "63", "changed"},
+		{"moved host", "8.8.8.8\n", "8.8.8.9\n", "1", "review_required"},
+		{"disjoint IPv6", old6, new6, "36893488147419103231", "review_required"},
+		{"IPv6 at limit", old6, new6, "36893488147419103232", "changed"},
+		{"IPv6 narrower", old6, "2400:1::/65\n", "9223372036854775808", "changed"},
+		{"same bytes", whole, whole, "0", "unchanged"},
+		{"conditional", whole, "", "0", "reused"},
+		{"invalid proof", whole, gap, "0", "retry"},
+		{"corrupt baseline", whole, split, "0", ""},
+		{"lost baseline", whole, split, "0", ""},
+		{"invalid decimal", whole, split, "00", ""},
+		{"negative", whole, split, "-1", ""},
+		{"outside IPv4", whole, split, "4294967297", ""},
+		{"outside IPv6", old6, new6, "340282366920938463463374607431768211457", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger, lease := leaseFixture()
+			source := lease.Source
+			policy := NetworkAcquisitionPolicy{Source: source, Family: "ipv4", Entries: FeedEntryRange{1, 3},
+				MaxAddresses: "256", MaxAddressChanges: tc.limit}
+			if tc.prior == old6 {
+				policy.Family, policy.MaxAddresses = "ipv6", "18446744073709551616"
+			}
+			if tc.name == "entry ceiling still applies" {
+				policy.MaxEntryChanges = 2
+			}
+			before := ledger.caches[source].clone()
+			before.Bytes = []byte(tc.prior)
+			before.Proof.SHA256 = fingerprint(before.Bytes)
+			switch tc.name {
+			case "corrupt baseline":
+				before.Bytes[0] ^= 1
+			case "lost baseline":
+				before.Bytes = nil
+			}
+			if tc.prior == "" {
+				before = FeedCache{}
+			}
+			ledger.caches[source] = before.clone()
+			requests := 0
+			fetch := func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
+				requests++
+				if tc.body == "" {
+					return FetchResponse{Source: s, Status: http.StatusNotModified}, VerifiedFeed{}
+				}
+				body := []byte(tc.body)
+				proof := VerifiedFeed{s, fingerprint(body), acquisitionNow, acquisitionNow + 900}
+				if tc.name == "invalid proof" {
+					proof.SHA256 = before.Proof.SHA256
+				}
+				return FetchResponse{Source: s, Status: http.StatusOK, Bytes: body}, proof
+			}
+			got, err := policy.AcquireOnce(t.Context(), ledger, lease, fixedClock, fetch)
+			after := ledger.caches[source]
+			if tc.want == "" {
+				if err != ErrUnavailable || got != "" || ledger.writes != 0 || requests != 0 {
+					t.Fatal("invalid review inputs released a request")
+				}
+				return
+			}
+			if err != nil || got != tc.want || requests != 1 || !ledger.checkpoint.quiescent() {
+				t.Fatal("unexpected address coverage outcome", got, err)
+			}
+			if got == "changed" {
+				if string(after.Bytes) != tc.body || after.Proof.ObservedAt != acquisitionNow {
+					t.Fatal("lost verified changes")
+				}
+			} else if got == "unchanged" {
+				if after.Proof != before.Proof || string(after.Bytes) != tc.prior {
+					t.Fatal("renewed unchanged bytes")
+				}
+			} else if !before.same(after) {
+				t.Fatal("changed the original cache without an accepted replacement")
+			}
+			if got == "review_required" {
+				if _, err := policy.AcquireOnce(t.Context(), ledger, lease, fixedClock, fetch); err != ErrCoolingDown || requests != 1 {
+					t.Fatal("excess changes failed to preserve backoff")
+				}
+			}
+		})
+	}
+}
+
 func TestFeedAcquireRejectsConflictingStrongETag(t *testing.T) {
 	for _, tc := range []struct {
 		name, previous, tag, body, outcome string

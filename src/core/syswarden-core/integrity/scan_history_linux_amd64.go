@@ -77,6 +77,19 @@ func (h ScanHistory) VerifyAudit(record BaselineRecord, start, end v5.JournalCur
 	if err != nil || len(entries) < 3 || entries[2].cursor != h.scans[0].receipt.start {
 		return nil, ErrAudit
 	}
+	position, err := verifyDecisions(record, statement, entries[:2], entries[2].cursor)
+	if err != nil {
+		return nil, err
+	}
+	return h.verifyScans(record, position, entries[2:], end)
+}
+
+func (h ScanHistory) verifyScans(record BaselineRecord, position AuditPosition, entries []auditEntry, end v5.JournalCursor) ([]ScanReport, error) {
+	start := position.cursor
+	if len(h.scans) == 0 || h.scans[0].receipt.start != start || h.scans[0].receipt.head != record.Expected ||
+		h.scans[len(h.scans)-1].receipt.end != end {
+		return nil, ErrAudit
+	}
 	var comparisons []AuditComparison
 	for _, scan := range h.scans {
 		r := scan.receipt
@@ -85,7 +98,7 @@ func (h ScanHistory) VerifyAudit(record BaselineRecord, start, end v5.JournalCur
 		// group boundary. The last cursor was checked against end above.
 		if r.start.NextSequence < start.NextSequence || r.start.NextSequence > seq || seq >= end.NextSequence ||
 			entries[r.start.NextSequence-start.NextSequence].cursor != r.start ||
-			!bytes.Equal(entries[seq-start.NextSequence].payload, r.terminal) {
+			entries[seq-start.NextSequence].at.Unix() != r.at || !bytes.Equal(entries[seq-start.NextSequence].payload, r.terminal) {
 			return nil, ErrAudit
 		}
 		if !r.gaps.Incomplete {
@@ -93,7 +106,7 @@ func (h ScanHistory) VerifyAudit(record BaselineRecord, start, end v5.JournalCur
 		}
 	}
 	var window auditWindow
-	reports, err := window.replay(record, statement, entries, end, comparisons)
+	reports, err := window.replayScans(record, position, entries, end, comparisons)
 	if err != nil || len(reports) != len(h.scans) {
 		return nil, ErrAudit
 	}

@@ -108,6 +108,26 @@ also check cooldown retention on publisher replacement. This comparison
 does not limit cumulative changes across acquisitions, authenticate a
 provider or authorize distribution.
 
+### Limit changed addresses
+
+For #455, bind `NetworkAcquisitionPolicy.MaxAddressChanges` in the same
+source catalog to limit the number of addresses added plus the number
+removed in one replacement. Supply a canonical decimal string from
+`"0"` through the size of the selected address family. Omit the field
+to leave this check disabled. Entry and address ceilings still apply
+independently. The first accepted body counts entirely as additions.
+
+Splitting a /24 into its two /25 halves changes three entries and zero
+addresses. Replacing an IPv6 /64 with a disjoint /64 changes two entries
+and 36,893,488,147,419,103,232 addresses. The comparison walks both
+ordered lists without expanding ranges. Even an expired baseline must
+match its historical proof before reservation. Missing or damaged bytes
+stop the attempt before a request. An excess on a verified replacement
+retains the prior cache and enters the same review and backoff process.
+The [synthetic cases](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64_test.go)
+also exercise a zero ceiling, unchanged responses and partial overlap.
+This comparison cannot measure traffic impact or cumulative changes.
+
 ## Interpret one result
 
 `Finish` models one completed attempt. Independent validation supplies the

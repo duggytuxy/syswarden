@@ -106,6 +106,9 @@ func (r *Reader) StructureWindow(rows []Row, fleet v5.FleetStateView, revision u
 type StructureTimeline struct {
 	Source                                      string    `json:"-"`
 	Challenge, Capture, Observation, Collection time.Time `json:"-"`
+	// ReportAtCutoff marks a report that reaches its own exclusive
+	// boundary at the end of the entire review. Keep later limits private.
+	ReportAtCutoff bool `json:"-"`
 }
 
 // StructureTimelines requires a separate disclosure for report origins and
@@ -223,6 +226,13 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		}
 		if row.until.Before(until) {
 			until = row.until
+		}
+	}
+	// A later position, including an otherwise matching node, can shorten
+	// the review. Compare exact instants only after checking every slot.
+	for i, timeline := range times {
+		if !timeline.Capture.IsZero() {
+			times[i].ReportAtCutoff = byID[samples[i].Identity].until.Equal(until)
 		}
 	}
 	stamp := rows[0].assessment

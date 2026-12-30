@@ -14,7 +14,7 @@ func TestStructureTimingSeparatesObservationAndCapture(t *testing.T) {
 	until := at.Add(250 * time.Microsecond)
 	got, err := ProjectStructureTiming(start, capture, observed, collection, at, until)
 	want := StructureTiming{ChallengeToCapture: "1.5s", CaptureToCollection: "2.5s", CollectionToAssessment: "1s",
-		CaptureAge: "3.5s", ObservationAge: "2s", ReviewLeft: "under 1ms"}
+		CaptureAge: "3.5s", ObservationAge: "2s", ReviewLeft: "under 1ms", WindowUsed: "5s"}
 	if err != nil || got != want {
 		t.Fatal("wrong evidence clocks", got, err)
 	}

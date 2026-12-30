@@ -31,28 +31,38 @@ type rootBinding struct {
 	base      Root
 	ancestors []capturePin
 	attrs     []string
+	ownerUID  string
 	name      string
 	root      Root
 }
 
-// Resolve each prefix from the trusted descriptor, never from a parent
-// that may already have moved. Do not follow an unverified directory.
-func openLocation(parent *os.File, chain LocationChain, scope Scope) (*rootBinding, *os.File, error) {
+func locationNames(chain LocationChain, scope Scope) ([]string, error) {
 	if _, err := scopeDigest(scope); err != nil || len(chain) == 0 || len(chain) > maxDepth {
-		return nil, nil, ErrCaptureScope
+		return nil, ErrCaptureScope
 	}
 	names := make([]string, len(chain))
 	for i, entry := range chain {
 		if entry.RootID != scope.RootID || !validRoot(entry.Parent) || entry.Parent.Device != scope.Root.Device ||
 			!validatePaths([]string{entry.Name}) || strings.Contains(entry.Name, "/") {
-			return nil, nil, ErrCaptureScope
+			return nil, ErrCaptureScope
 		}
 		names[i] = entry.Name
 	}
 	name := strings.Join(names, "/")
 	if len(name) > maxPathBytes {
-		return nil, nil, ErrCaptureScope
+		return nil, ErrCaptureScope
 	}
+	return names, nil
+}
+
+// Resolve each prefix from the trusted descriptor, never from a parent
+// that may already have moved. Do not follow an unverified directory.
+func openLocation(parent *os.File, chain LocationChain, scope Scope) (*rootBinding, *os.File, error) {
+	names, err := locationNames(chain, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	name := strings.Join(names, "/")
 	dir, base, err := duplicateRoot(parent)
 	if err != nil {
 		return nil, nil, ErrCaptureScope

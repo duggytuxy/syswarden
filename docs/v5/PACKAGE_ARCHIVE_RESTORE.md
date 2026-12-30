@@ -843,6 +843,31 @@ earliest of the appointment, reviewer or support deadlines. Require
 Preserve discrepancies privately for independent review. A match does
 not authenticate the external clock or the appointment record itself.
 
+### Authenticate the appointment and receipt
+
+For #221, retain all three `--issuer-window` values and add
+`--appointment-authority "${AUTHORITY_DIRECTORY:?}" "${AUTHORITY_SHA256:?}"`.
+Obtain this dedicated authority's key digest independently. Repeat
+`--revoked-authority "${REVOKED_AUTHORITY_SHA256:?}"` for every revoked
+authority key. The authority must differ from the reviewer, the issuer
+and every updater key in the retained history.
+
+Use the issuer directory permissions on a separate private directory.
+Keep only `authority.der` and `appointment.sig` there, using the same
+public key and detached signature formats as the issuer. The authority
+signs the following concatenation in order.
+
+1. The ASCII string `syswarden-patch-appointment/v1` and one zero byte.
+2. The SHA-256 digests of the discovery record, `support.json` and
+   `issuer.der` as 32 binary bytes each.
+3. The appointment start, approval receipt and exclusive appointment
+   end as three unsigned big-endian eight-byte Unix millisecond values.
+
+Require `issuer_appointment_authenticated` alongside the policy and
+review checks. A different discovery record or renewed appointment
+needs a fresh signature. The comparison cannot verify the external
+clock, establish current key custody or authorize a rollback.
+
 ## Remaining acceptance
 
 | Issue | Rehearsed here | Remaining acceptance |

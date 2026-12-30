@@ -35,6 +35,7 @@ type ReplacementAudit struct {
 	boundaries            [3]contracts.JournalCheckpointAnchor
 	publications          []publicationCoverage
 	restart               AuditPosition
+	journalKeySHA256      string
 }
 
 // Preserve each publication's warnings separately from the generation
@@ -63,8 +64,9 @@ func VerifyReplacementAudit(previous, replacement AuditPublication) (Replacement
 	}
 	return ReplacementAudit{
 		previous: before, replacement: after,
-		restart:    AuditPosition{head: replacement.Approval.Expected, cursor: replacement.Trust.ExpectedNext.Cursor, notBefore: latest, first: true},
-		boundaries: [3]contracts.JournalCheckpointAnchor{previous.Trust.Source.Anchor, previous.Trust.ExpectedNext, replacement.Trust.ExpectedNext},
+		journalKeySHA256: fingerprint(replacement.Trust.Source.Authority.PublicKey),
+		restart:          AuditPosition{head: replacement.Approval.Expected, cursor: replacement.Trust.ExpectedNext.Cursor, notBefore: latest, first: true},
+		boundaries:       [3]contracts.JournalCheckpointAnchor{previous.Trust.Source.Anchor, previous.Trust.ExpectedNext, replacement.Trust.ExpectedNext},
 		publications: []publicationCoverage{
 			{previous.Trust.ExpectedNext, before.gaps()},
 			{replacement.Trust.ExpectedNext, after.gaps()},

@@ -302,6 +302,26 @@ change a file while monitoring is stopped, suppress a later rename hint
 and advance a synthetic clock to the deadline. They verify the signed
 successor after commit. They do not measure installed scheduling delays.
 
+To compare **all receipts from one restart** with its signed publication,
+retain the preceding `ReplacementAudit` and call `CollectScans` on every
+acknowledged attempt in the new writer. Include any final incomplete
+attempt. Under a private grant for both histories, call
+[ScanHistory.VerifyRestart](../../src/core/syswarden-core/integrity/scan_restart_linux_amd64.go)
+with the prior review and the new `AuditPublication`. Resolve its approval,
+checkpoint anchors, key authority and limits independently. Leave
+`Comparisons` nil. The local receipts supply the private rows.
+
+The review checks the signed continuation, the preceding time floor,
+the first stale warning and the remaining generation allowance.
+`RestartScans.Reports` returns the new warnings and completion states.
+A missing receipt, truncated publication or disputed signature withholds
+every row. This check requires the same journal signing key as the last
+reviewed publication. Use full retained history review for key rotation,
+package attribution or recovery after losing the in-process receipts.
+The [signed continuation test](../../src/core/syswarden-core/integrity/scan_restart_linux_amd64_test.go)
+covers a scheduled change after a missed hint and a canceled final scan.
+Publication custody and restart authorization remain separate.
+
 For repeated restarts, retain each signed publication and use
 `ReadReplacementHistory` with the [original approvals](INTEGRITY_BASELINES.md#restart-monitoring-after-an-approved-replacement).
 Each later publication must start with a stale warning and contain at

@@ -301,7 +301,7 @@ func (m Monitor) poll(ctx context.Context, current Head, proof *PackageEvidence,
 	out.ScanOnly = st.watch == nil
 	out.Scanned = true
 	out.Started = start.wall
-	_, files, err := captureSelection(ctx, st.root, st.scope.Paths, st.scope.Root, st.binding.readCapture, true)
+	_, files, err := st.binding.capture(ctx, st.root, st.scope, true)
 	// A selected change or loss can arrive while a different file is
 	// being read. Charge the final drain to the same scan deadline.
 	if late := st.afterCapture(&out); late != nil {

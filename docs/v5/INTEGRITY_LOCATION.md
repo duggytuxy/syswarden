@@ -126,6 +126,34 @@ the enrolled directories up to and including the approved root. Hidden
 attributes and other directories below that root remain outside this check.
 The caller still controls enrollment, reader privileges and policy changes.
 
+## Require one trusted owner for live capture
+
+For an installation that assigns the entire monitored selection to one
+trusted account, supply its independently verified canonical decimal UID
+in [LocationPolicy.OwnerUID](../../src/core/syswarden-core/integrity/capture_policy_linux_amd64.go).
+Use `"0"` for root. The empty string retains the existing mixed-owner
+policy. Keep the UID with the protected location and attribute pins.
+Apply the policy to both approval and monitoring, including restart.
+
+The trusted starting directory, enrolled chain and approved root must
+match that owner and deny group and other writes. Each capture checks
+those conditions on every present intermediate directory and selected
+file beneath the root before reading any selected content. Approval
+refuses an unsafe selection. A monitor records an incomplete comparison
+when a descendant fails this check. Preserve that interruption, verify
+ownership independently and reconcile again after authorized recovery.
+A missing entry still follows the ordinary repeated absence checks.
+The component changes no permissions and grants no exception for a
+package update.
+
+The [private fixture](../../src/core/syswarden-core/integrity/capture_policy_linux_amd64_test.go)
+uses a live open notification to check that an unsafe second path blocks
+the first read. It also checks approval transfer and recovery. This
+component test uses one local identity. Verify the deployed account,
+filesystem access rules, privileged attributes, service confinement and
+separate unprivileged identities independently. The policy does not attest
+to the owner at the time of a historical signature.
+
 ## Handle loss of coverage
 
 | Point | Result | Operator response |

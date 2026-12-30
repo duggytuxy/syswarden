@@ -20,18 +20,94 @@ func countryNode(node []byte) (int, int) {
 	}
 }
 
-// Direct maps only. Do not follow data pointers or skip unknown fields.
-// Bound the work even when many leaves refer to a single data record.
-func decodeCountryRecord(data []byte) (MaxMindCountryNetwork, int) {
+// During the final sequential pass, direct marks every direct field
+// boundary. A backward pointer must refer to one of these exact offsets.
+// The earlier tree walk visits records in address order, not file order.
+type countryRecords struct {
+	data   []byte
+	direct []byte
+}
+
+// Resolve at most one MMDB data pointer. Offsets start after the zero
+// separator. Two- and three-byte encodings omit the lower offset ranges.
+func (r countryRecords) resolve(cursor *int) (offset int, indirect bool, ok bool) {
+	start := *cursor
+	if start < 0 || start >= len(r.data) {
+		return 0, false, false
+	}
+	control := r.data[start]
+	if control>>5 != 1 {
+		if r.direct != nil {
+			r.direct[start/8] |= 1 << (start % 8)
+		}
+		return start, false, true
+	}
+	width := 1 + int(control>>3&3)
+	offset = int(control & 7)
+	end := start + width + 1
+	if end > len(r.data) || (width == 4 && offset != 0) {
+		return 0, false, false
+	}
+	for _, b := range r.data[start+1 : end] {
+		offset = offset<<8 | int(b)
+	}
+	switch width {
+	case 2:
+		offset += 2048
+	case 3:
+		offset += 526336
+	}
+	if offset >= start || r.data[offset]>>5 == 1 ||
+		(r.direct != nil && r.direct[offset/8]&(1<<(offset%8)) == 0) {
+		return 0, false, false
+	}
+	*cursor = end
+	return offset, true, true
+}
+
+func (r countryRecords) text(cursor *int) (string, bool) {
+	offset, indirect, ok := r.resolve(cursor)
+	if !ok {
+		return "", false
+	}
+	end := min(len(r.data), offset+128)
+	m := countryMetadata(r.data[offset:end])
+	value, ok := m.text()
+	if !indirect {
+		*cursor = end - len(m)
+	}
+	return value, ok
+}
+
+func (r countryRecords) location(cursor *int) (string, bool) {
+	offset, indirect, ok := r.resolve(cursor)
+	if !ok || r.data[offset] != 0xe1 {
+		return "", false
+	}
+	pos := offset + 1
+	if key, ok := r.text(&pos); !ok || key != "iso_code" {
+		return "", false
+	}
+	code, ok := r.text(&pos)
+	if !ok || len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		return "", false
+	}
+	if !indirect {
+		*cursor = pos
+	}
+	return code, true
+}
+
+// Only direct top-level maps with up to three known fields. The nested
+// maps have a single known member. No recursive pointer traversal.
+func (r countryRecords) decode(offset int) (MaxMindCountryNetwork, int) {
 	var row MaxMindCountryNetwork
-	m := countryMetadata(data[:min(len(data), 128)])
-	start := len(m)
-	n, ok := m.size(7)
-	if !ok || n > 3 {
+	if offset < 0 || offset >= len(r.data) || r.data[offset] < 0xe0 || r.data[offset] > 0xe3 {
 		return row, 0
 	}
-	for range n {
-		key, ok := m.text()
+	cursor := offset + 1
+	for range r.data[offset] - 0xe0 {
+		key, ok := r.text(&cursor)
 		if !ok {
 			return row, 0
 		}
@@ -46,19 +122,13 @@ func decodeCountryRecord(data []byte) (MaxMindCountryNetwork, int) {
 		default:
 			return row, 0
 		}
-		if count, ok := m.size(7); !ok || count != 1 || *field != "" {
-			return row, 0
-		}
-		if name, ok := m.text(); !ok || name != "iso_code" {
-			return row, 0
-		}
-		code, ok := m.text()
-		if !ok || len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		code, ok := r.location(&cursor)
+		if !ok || *field != "" || cursor-offset > 128 {
 			return row, 0
 		}
 		*field = code
 	}
-	return row, start - len(m)
+	return row, cursor - offset
 }
 
 // Only these exact special-use prefixes can reference the already
@@ -85,6 +155,7 @@ func matchCountryTree(tree []byte, width int, data []byte, review MaxMindCountry
 	nodes := len(tree) / width
 	seen := make([]bool, nodes)
 	used := make([]byte, (len(data)+7)/8)
+	reader := countryRecords{data: data}
 	h := countryGenerationHash(review.Edition, review.BuildEpoch, review.DatabaseSHA256)
 	var visited, records, ipv4, ipv6 int
 	ipv4Root := -1
@@ -116,7 +187,7 @@ func matchCountryTree(tree []byte, width int, data []byte, review MaxMindCountry
 		if offset < 0 || offset >= len(data) {
 			return false
 		}
-		row, n := decodeCountryRecord(data[offset:])
+		row, n := reader.decode(offset)
 		if n == 0 {
 			return false
 		}
@@ -145,12 +216,14 @@ func matchCountryTree(tree []byte, width int, data []byte, review MaxMindCountry
 		return false
 	}
 	// Every byte must belong to a referenced record, and no leaf may
-	// point into the middle of another record. Allow reused records.
+	// point into the middle of another record. Recheck all pointer
+	// targets against the direct fields in physical record order.
+	reader.direct = make([]byte, len(used))
 	for offset := 0; offset < len(data); {
 		if used[offset/8]&(1<<(offset%8)) == 0 {
 			return false
 		}
-		_, n := decodeCountryRecord(data[offset:])
+		_, n := reader.decode(offset)
 		if n == 0 {
 			return false
 		}

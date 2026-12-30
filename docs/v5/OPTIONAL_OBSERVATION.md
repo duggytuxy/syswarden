@@ -157,6 +157,24 @@ exhausts the local notification processing budget before a canceled
 comparison. A complete retry retains both warnings. This review runs no
 probe and eBPF remains deferred.
 
+### Carry warnings into a restarted monitor
+
+After [verifying a signed continuation](INTEGRITY_RECONCILIATION.md#compare-after-a-replacement-restart),
+use `RestartScans.FileCoverage` with one independently authenticated
+`ScanAssessment` per new attempt. This view starts with the file warnings
+from all prior signed publications under the replacement approval. The
+first baseline and independent assessments from older intervals remain
+separate. Each new assessment still requires its own cursor pair and
+inspection second. Supply zero `Local` for a missing report and retain
+that row as unknown.
+
+The [restart test](../../src/core/syswarden-core/integrity/scan_restart_linux_amd64_test.go)
+exhausts the local notification drain, commits that publication and starts
+a new monitor. The new comparison succeeds while observed notifications
+remain degraded. Omitting the publication with the warning or supplying
+a stale assessment yields no coverage. This check exercises native
+fallback without loading a sensor or measuring kernel queue capacity.
+
 ### Compare coverage by baseline generation
 
 If the native assessment changed across a replacement, use

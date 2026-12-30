@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-A/XuT5E0GbkpP3ZB3uJGdyWpydNJ75qferceqFMVP5Q='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-WdR1Hcib1dsSeanhPQD5YzAaVd/R46SJQaey2s88y6k='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Structure}}Firewall structure{{else if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -168,8 +168,8 @@ tr:hover { background: var(--tint) }
 .history li + li { border-top: 1px solid var(--line) }
 .history time { word-break: break-word; font-size: .92rem }
 .history .quality { justify-self: start }
-#layer-review a { color: var(--blue); font-size: .875rem; text-underline-offset: .15em }
-#layer-review a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
+#layer-review a,#deadline-review a { color: var(--blue); font-size: .875rem; text-underline-offset: .15em }
+#layer-review a:focus-visible,#deadline-review a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
 #layer-review li small { display: block }
 @media (max-width: 48rem) {
   .history summary span { display: block; margin: .2rem 0 0 1rem }
@@ -326,6 +326,16 @@ tr:hover { background: var(--tint) }
 <p class="hint">Each node counts once. A missing component takes priority over a mismatch, then an unknown result. Stale receipts supply no current findings.</p>
 {{if .NodeChecks}}
 {{if .Affected}}
+{{with .Cutoff}}{{if .Left}}
+<section class="records" id="deadline-review" aria-labelledby="cutoff-title">
+<h2 id="cutoff-title">Review deadline &middot; {{.Left}} left at assessment</h2>
+<p class="hint">Only affected positions with current timing evidence appear here. Several limits can apply at once.</p>
+{{if .Viewer}}<p><strong>Viewer access</strong> &middot; Request a new access check before continuing.</p>{{end}}
+{{with .Report}}<p><strong>Collector report due</strong> &middot; {{range $i, $position := .}}{{if $i}} &middot; {{end}}<a href="#timing-{{$position}}">Position {{$position}}</a>{{end}}</p>{{end}}
+{{with .Firewall}}<p><strong>Firewall observation due</strong> &middot; {{range $i, $position := .}}{{if $i}} &middot; {{end}}<a href="#timing-{{$position}}">Position {{$position}}</a>{{end}}</p>{{end}}
+{{if not (or .Viewer .Report .Firewall)}}<p>Another limit ends this review. Request a fresh assessment of the whole selection.</p>{{end}}
+</section>
+{{end}}{{end}}
 {{if .Tasks}}
 <section class="records history" aria-labelledby="task-title">
 <h2 id="task-title">Review by task</h2>
@@ -388,7 +398,7 @@ tr:hover { background: var(--tint) }
 <p class="hint">Verify ownership and dependencies before any repair. Check packet delivery separately.</p>
 </div>{{end}}{{if $.Structure.EvidenceTiming}}
 {{if .Timing}}
-<details>
+<details id="timing-{{.Position}}">
 <summary>Evidence timing for position {{.Position}}<span>Capture age {{.Timing.CaptureAge}} at assessment</span></summary>
 <div class="block-state">{{with .Timing}}
 <dl class="block-facts" aria-label="Elapsed time at assessment">
@@ -396,6 +406,7 @@ tr:hover { background: var(--tint) }
 <div><dt>Capture to collection</dt><dd>{{.CaptureToCollection}}</dd></div>
 <div><dt>Collection to assessment</dt><dd>{{.CollectionToAssessment}}</dd></div>
 <div><dt>Firewall capture age</dt><dd>{{.CaptureAge}}</dd></div>
+<div><dt>Time used in the 30s firewall window</dt><dd>{{.WindowUsed}}</dd></div>
 <div><dt>Node observation age</dt><dd>{{.ObservationAge}}</dd></div>
 <div><dt>Review time left at assessment</dt><dd>{{.ReviewLeft}}</dd></div>
 </dl>

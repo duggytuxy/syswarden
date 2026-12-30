@@ -410,6 +410,31 @@ inventory order. For example, when adding uninstall after remove, send
 the new uninstall pair last during extension and before remove during
 replay for that account. The command checks byte consistency only.
 
+## Combine parallel collections
+
+For #222, use `merge-native` when separate collectors fill different
+positions for the same source, packages and component reports. Obtain
+both v2 index digests independently. Keep the approved inventory first,
+then the incoming inventory. Retain the original bytes of both.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py merge-native \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" \
+  "${INDEX_SHA256:?}" "${INCOMING_SHA256:?}" < "${PRIVATE_MERGE_STREAM:?}"
+```
+
+After the three template frames supply the two index frames. Follow
+with the receipt and observation pairs in combined inventory order.
+Send an identical shared row's pair only once. The combined collection
+uses the original 64 MiB limit. At least one vacant position must gain
+an observation. Two different receipts for one position stop the merge
+even if both report success. Preserve separate attempts for review.
+
+For example, an incoming install and purge can fill gaps around an
+earlier failed remove. The removal campaign still fails. The output is
+a proposed private index. Obtain independent approval before using it
+as a new checkpoint. The merge does not verify who made an observation.
+
 ## Find incomplete campaigns
 
 Both native review modes report `native_campaigns` alongside the individual
@@ -517,7 +542,7 @@ For example, one unresolved purge for the last account still returns 3
 even if all 383 other rows report a pass. Preserve the earlier observation
 and its original receipt when arranging a new collection.
 
-For both required coverage commands, also check
+For every required coverage command, also check
 `coverage.expiry_writes_compared`. An archived v1 expiry plan can still
 be reviewed, but returns 3 here even with 384 reported passes. Supply
 fresh [v2 controls](#check-write-access-with-an-independent-control)
@@ -556,3 +581,38 @@ a failed purge and filling every other row yields exit 3 with the failure
 still visible. Exit 0 requires progress, both guest write controls and
 384 reported passes. It leaves native execution unverified, IVV unassessed
 and release acceptance false.
+
+## Authenticate the checkpoint comparison
+
+For #236, use `require-native-checkpoint` with a dedicated, independently
+enrolled custody key. Obtain the latest approved index digests, key pin
+and revocation list from protected custody. Keep this key separate from
+updater and release keys. Append each revoked key digest as another
+argument after the authority pin.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py require-native-checkpoint \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" "${PAIR_SHA256:?}" "${EXPIRY_SHA256:?}" \
+  "${PREVIOUS_SHA256:?}" "${AUTHORITY_SHA256:?}" < "${PRIVATE_CHECKPOINT_STREAM:?}"
+```
+
+Use the `require-native-progress` stream. Immediately after the previous
+index and before the build plan, insert two frames. Supply the 44-byte
+Ed25519 public key in DER SubjectPublicKeyInfo format and its 64-byte
+detached signature. The authority pin covers the complete DER bytes.
+The signed message starts with ASCII `syswarden.isolation-checkpoint.v1`
+and one zero byte. Append six 32-byte binary SHA-256 digests in order.
+
+1. The signed-header qualification summary.
+2. The previous index.
+3. The current index.
+4. The component build plan.
+5. The paired guest plan.
+6. The expiry control plan.
+
+Require `progress.checkpoint_signature_verified`. A listed revocation, wrong
+pin or changed signature stops the comparison. Exit 3 still indicates
+incomplete coverage. A matching signature authenticates the supplied
+comparison. It cannot identify a newer withheld checkpoint, establish
+key separation, authenticate the individual collectors or grant IVV.

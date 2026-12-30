@@ -437,3 +437,17 @@ the capture excludes the interval before it began. The review deadline
 still accounts for that interval. Out-of-order or expired evidence cannot
 supply a current timing estimate. Obtain a fresh observation before
 drawing conclusions about present enforcement or planning recovery.
+
+### Check how much of the firewall window was used
+
+**Time used in the 30s firewall window** includes the wait from the
+trusted challenge to capture. In the example above, assessment consumes
+one second even though the capture age is 720 milliseconds. The clock
+starts at the challenge rounded down to the millisecond.
+
+**Firewall observation due** marks an affected position when that
+30-second window ends exactly at the [review deadline](FLEET_CONSOLE.md#identify-the-first-review-deadline).
+Obtain a new measurement before relying on the structure again.
+Another limit can end the review sooner. A short review by itself
+cannot establish a firewall failure. The [boundary tests](../../src/core/syswarden-core/alertview/structure_cutoff_linux_amd64_test.go)
+distinguish exact ties from submillisecond differences.

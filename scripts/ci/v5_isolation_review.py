@@ -17,12 +17,14 @@ if __package__:
     from . import unprivileged_controls as cross
     from . import v5_acceptance as acceptance
     from . import v5_migration_build as build
+    from . import v5_migration_seal as seal
     from . import v5_package_records as packages
 else:
     import authority_executable_controls as executable
     import unprivileged_controls as cross
     import v5_acceptance as acceptance
     import v5_migration_build as build
+    import v5_migration_seal as seal
     import v5_package_records as packages
 
 IDENTITIES = ("ordinary_user", "unrelated_service", "unintended_group")
@@ -426,16 +428,45 @@ def _read_index(stream: BinaryIO, index_sha256: str, expected: dict, seen: set[s
     return doc
 
 
-def extend_native(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
-                  index_sha256: str, receipt_sha256: str) -> dict:
-    """Replay the approved inventory before filling one vacant position."""
-    expected, seen, _, _ = _inventory(stream, release, source, qualification_sha256, native=True)
-    doc = _read_index(stream, index_sha256, expected, seen)
+def _replay(stream: BinaryIO, doc: dict, seen: set[str]) -> int:
     remaining = MAX_TOTAL
     for cell in doc["cells"]:
         for row in cell["rows"]:
             _, size = _row(stream, row, seen, remaining, _receipt_binding(doc, cell, row))
             remaining -= size
+    return remaining
+
+
+def merge_native(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
+                 index_sha256: str, incoming_sha256: str) -> dict:
+    """Combine two independently pinned collections for the same candidate."""
+    expected, seen, _, _ = _inventory(stream, release, source, qualification_sha256, native=True)
+    doc = _read_index(stream, index_sha256, expected, seen)
+    incoming = _read_index(stream, incoming_sha256, expected, seen)
+    added = False
+    for cell, batch in zip(doc["cells"], incoming["cells"], strict=True):
+        for current, other in zip(cell["rows"], batch["rows"], strict=True):
+            if other["checks"] is None:
+                _check(other["record_sha256"] is None)
+            elif current["checks"] is None:
+                _check(current["record_sha256"] is None)
+                current.update(other)
+                added = True
+            else:
+                # Identical shared history consumes exactly one receipt.
+                _check(current == other)
+    _check(added)
+    _replay(stream, doc, seen)
+    _check(stream.read(1) == b"")
+    return doc
+
+
+def extend_native(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
+                  index_sha256: str, receipt_sha256: str) -> dict:
+    """Replay the approved inventory before filling one vacant position."""
+    expected, seen, _, _ = _inventory(stream, release, source, qualification_sha256, native=True)
+    doc = _read_index(stream, index_sha256, expected, seen)
+    remaining = _replay(stream, doc, seen)
 
     binding, checks, _ = _receipt(stream, receipt_sha256, seen, remaining)
     _check(stream.read(1) == b"")
@@ -465,11 +496,29 @@ def _progress(previous: dict, current: dict) -> dict:
     return {"retained": retained, "added_by_operation": added}
 
 
+def _authenticate_checkpoint(stream: BinaryIO, authority: str, revoked: tuple[str, ...],
+                             pins: tuple[str, ...], seen: set[str]) -> None:
+    """Verify custody of this progress comparison, independently of native outcomes."""
+    _check(seal._pin(authority) and all(map(seal._pin, revoked)) and authority not in revoked)
+    _check(all(map(seal._pin, pins)))
+    key = _record(stream, seal.KEY_BYTES, authority, seen)
+    signature = _frame(stream, seal.SIGNATURE_BYTES)
+    _check(len(key) == seal.KEY_BYTES and key.startswith(seal._ED25519)
+           and len(signature) == seal.SIGNATURE_BYTES and _digest(signature) not in seen)
+    seen.add(_digest(signature))
+    message = b"syswarden.isolation-checkpoint.v1\0" + bytes.fromhex("".join(pins))
+    try:
+        seal._verify_signature(message, signature, key)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("isolation checkpoint verification failed") from None
+
+
 def review(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
            index_sha256: str, builds_sha256: str | None = None,
            pair_sha256: str | None = None, expiry_sha256: str | None = None, *,
            native: bool = False, archives: bool = False,
-           previous_sha256: str | None = None) -> dict:
+           previous_sha256: str | None = None, authority_sha256: str | None = None,
+           revoked: tuple[str, ...] = ()) -> dict:
     """Require the independently approved index before processing private records."""
     expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256, native=native)
     doc = _read_index(stream, index_sha256, expected, seen)
@@ -479,6 +528,14 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
         previous = _read_index(stream, previous_sha256, expected, seen)
         progress = _progress(previous, doc)
         progress["previous_sha256"] = previous_sha256
+    _check(not revoked or authority_sha256 is not None)
+    if authority_sha256 is not None:
+        _check(native and archives and previous_sha256 is not None and builds_sha256 is not None
+               and pair_sha256 is not None and expiry_sha256 is not None)
+        _authenticate_checkpoint(stream, authority_sha256, revoked,
+                                 (qualification_sha256, previous_sha256, index_sha256,
+                                  builds_sha256, pair_sha256, expiry_sha256), seen)
+        progress["checkpoint_signature_verified"] = True
     if builds_sha256 is not None:
         try:
             tools = _compare_builds(stream, builds_sha256, index_sha256, summary, seen)
@@ -573,12 +630,16 @@ def _coverage(report: dict) -> dict:
 def main() -> int:
     args = sys.argv[1:]
     modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8,
-             "template-native": 4, "extend-native": 6, "review-native": 5, "review-native-progress": 6,
+             "template-native": 4, "extend-native": 6, "merge-native": 6,
+             "review-native": 5, "review-native-progress": 6,
              "review-native-expiry": 8, "review-native-archives": 5, "review-native-expiry-archives": 8,
-             "require-native-coverage": 8, "require-native-progress": 9}
-    if not args or len(args) != modes.get(args[0]):
+             "require-native-coverage": 8, "require-native-progress": 9, "require-native-checkpoint": 10}
+    mode = args[0] if args else ""
+    count = modes.get(mode)
+    if count is None or len(args) < count or (len(args) > count and mode != "require-native-checkpoint"):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
               "extend-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 RECEIPT_SHA256 or "
+              "merge-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 INCOMING_SHA256 or "
               "review or review-native or review-native-archives RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
               "review-native-progress RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 PREVIOUS_SHA256 or "
               "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
@@ -587,19 +648,25 @@ def main() -> int:
               "RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 or "
               "require-native-progress RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
-              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256",
+              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 or "
+              "require-native-checkpoint RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
+              "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 AUTHORITY_SHA256 [REVOKED_SHA256 ...]",
               file=sys.stderr)
         return 2
     try:
-        mode = args[0]
-        require = mode in ("require-native-coverage", "require-native-progress")
+        require = mode.startswith("require-native-")
         if mode == "extend-native":
             result = extend_native(sys.stdin.buffer, *args[1:])
+        elif mode == "merge-native":
+            result = merge_native(sys.stdin.buffer, *args[1:])
         elif mode in ("template", "template-native"):
             result = template(sys.stdin.buffer, *args[1:], native=mode == "template-native")
         else:
             options = {"native": "native" in mode}
-            if mode in ("review-native-progress", "require-native-progress"):
+            if mode == "require-native-checkpoint":
+                options.update(authority_sha256=args[9], revoked=tuple(args[10:]))
+                args = args[:9]
+            if mode in ("review-native-progress", "require-native-progress", "require-native-checkpoint"):
                 options["previous_sha256"] = args.pop()
             if require or mode.endswith("-archives"):
                 options["archives"] = True

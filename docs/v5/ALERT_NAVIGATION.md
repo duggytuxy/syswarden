@@ -86,6 +86,8 @@ not establish chronological order across sources or a durable event ID.
 | `p` | Pause the display or resume following the newest matching row. |
 | Shift+N | From the paused feed or details, preview the first pending receipt matching every filter. |
 | Shift+P | While following the feed, pause once on the next match or cancel that request. |
+| Shift+R | While following the feed, wait for a repeat or cancel that request. |
+| Shift+G | Pause and inspect the selected group by report kind, IP and exact context. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
 | `i` | Toggle the selected address filter. A missing or invalid address cannot start a filter. |
 | `s` | Toggle the selected WAF service or kernel context. Open details to inspect the exact filter key. |
@@ -116,6 +118,36 @@ preserves it. Shift+P leaves a paused selection in place. The
 [synthetic feed checks](../../src/core/syswarden-cli/cmd/alerts_pause_linux_amd64_test.go)
 cover pending overflow and a firewall observation that expires during
 review. This session provides no durable replay.
+
+## Inspect repeated reports
+
+Press Shift+R in the feed. **WAIT REPEAT** stops once when two new
+matching receipts with the same source, report kind, normalized IP
+and exact context are retained together. For example, two WAF detections
+for the same address and service can trigger a pause even with an allow
+report between them. A different service, a simulation or a ban report
+cannot complete that pair. For kernel reports, the full context key
+distinguishes protocols even when the displayed ports match.
+
+Only arrivals after the request qualify. Both must fit in the 128-row
+window shared by all sources, including rows hidden by filters. Missing
+addresses, incomplete context keys, unknown kinds and decoding errors
+cannot form a pair. Shift+R is unavailable with the JSON error filter.
+Press Shift+R again to cancel. Shift+P replaces this request. A manual
+pause or any filter change cancels it.
+
+Press Shift+G from the feed or details to inspect the group containing
+the selection. This view counts **all retained matches**, including
+earlier receipts from before the request. The earliest and latest UTC
+times cover those retained matches. Rows stay in delivery order even if
+the clock moves back. Pending matches have a separate count. They cannot
+change your selection. Use Left and Right or Home and End, then Enter
+to open one receipt. Esc cancels the choice. Press `p` to resume.
+
+Use `g` to check for losses. Matching fields cannot establish a common
+incident, a unique source or an active control. The
+[synthetic tests](../../src/core/syswarden-cli/cmd/alerts_group_linux_amd64_test.go)
+cover eviction, pending overflow, exact keys and changing terminal sizes.
 
 ## Advance one pending match
 

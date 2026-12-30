@@ -59,7 +59,11 @@ var dashboardWAFKinds = [...]struct{ code, label, check string }{
 type dashboardAlerts struct {
 	open, confirmed, reviewing bool
 	source, kind               int
-	pauseNext                  bool
+	pauseNext, pauseRepeat     bool
+}
+
+func (d dashboardAlerts) allowsRepeat() bool {
+	return d.kind >= 0 && d.kind < len(dashboardWAFKinds) && dashboardWAFKinds[d.kind].code != "JSON ERROR"
 }
 
 // Global exit shortcuts also discard any pending dashboard handoff.
@@ -101,7 +105,10 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 		}
 	}
 	fmt.Fprintf(text, "  %s\n", check)
-	if d.pauseNext {
+	if d.pauseRepeat {
+		text.WriteString("\n  Pause on two new receipts retained together.\n")
+		text.WriteString("  Both need the same kind, IP and exact context.\n")
+	} else if d.pauseNext {
 		text.WriteString("\n  Pause once on the first new match.\n")
 	} else {
 		text.WriteString("\n  Follow new matches. Press p to pause.\n")
@@ -109,7 +116,7 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	text.WriteString("  Both sources keep collecting while paused.\n")
 	text.WriteString("  No replay. A report cannot verify enforcement.\n\n")
 	text.WriteString("  While paused in the viewer\n")
-	text.WriteString("  Enter Inspect     g Check for losses\n")
+	text.WriteString("  Enter Inspect     g Check for losses     G Group\n")
 	text.WriteString("  N Preview next pending match, then Enter to step\n")
 	text.WriteString("  p Resume and show the latest match\n\n")
 	text.WriteString("  ? or Esc Back to selection    q Exit")
@@ -138,11 +145,19 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	} else {
 		text.WriteString("  P  Pause on first match       OFF    ? Review selection\n")
 	}
+	switch {
+	case !d.allowsRepeat():
+		text.WriteString("  R  Unavailable for decoding errors\n")
+	case d.pauseRepeat:
+		text.WriteString("  R  Pause on repeat            ON    Same IP and context\n")
+	default:
+		text.WriteString("  R  Pause on repeat            OFF   Same IP and context\n")
+	}
 	text.WriteString("  No snapshot rows or peer data enter the feed.\n")
-	text.WriteString("  Silence cannot verify health or blocking.\n\n")
+	text.WriteString("  Silence cannot verify health or blocking.\n")
 	text.WriteString("  In the feed\n")
 	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
-	text.WriteString("  h Health   g Gaps   v Firewall   ? Help\n")
+	text.WriteString("  h Health   g Gaps   G Group   v Firewall   ? Help\n")
 	text.WriteString("  Esc from the feed starts a fresh local dashboard.\n\n")
 	text.WriteString("  Up/Down or f Choose   Enter Start   Esc Cancel   q Exit")
 }
@@ -185,11 +200,18 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		case '?':
 			d.reviewing = true
 		case 'P':
-			d.pauseNext = !d.pauseNext
+			d.pauseNext, d.pauseRepeat = !d.pauseNext, false
+		case 'R':
+			if d.allowsRepeat() {
+				d.pauseRepeat, d.pauseNext = !d.pauseRepeat, false
+			}
 		}
 	}
 	if dashboardAlertSources[d.source].key != "WAF" {
 		d.kind = 0
+	}
+	if !d.allowsRepeat() {
+		d.pauseRepeat = false
 	}
 	return true
 }
@@ -208,7 +230,12 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		}
 		choice += "+" + dashboardWAFKinds[d.kind].code
 	}
-	if d.pauseNext {
+	if d.pauseRepeat {
+		if d.pauseNext || !d.allowsRepeat() {
+			return false
+		}
+		choice = "PAIR+" + choice
+	} else if d.pauseNext {
 		choice = "NEXT+" + choice
 	}
 	msg := "syswarden.alerts.v1 " + choice + "\n"

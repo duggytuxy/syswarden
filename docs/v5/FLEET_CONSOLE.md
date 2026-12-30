@@ -506,6 +506,26 @@ cover changed receipts, a shortened session and revoked timing access.
 A refusal withholds the page. A grant for node checks alone omits the
 timing panel and its contents.
 
+### Identify the first review deadline
+
+**Review deadline** shows how much time remained at assessment when
+the viewer has permission to inspect at least one current affected
+measurement. Follow a position link to its evidence timing. More than
+one limit can apply at the same instant.
+
+| Label | What to do |
+| --- | --- |
+| Viewer access | Recheck the session and obtain a new authorized read. |
+| Collector report due | Request a fresh [collector report](PEER_READS.md#identify-reports-due-at-the-shared-deadline) for each listed position. |
+| Firewall observation due | Obtain a fresh firewall measurement under the new challenge. |
+| Another limit | Request a new assessment of the whole selection. No affected position explains the cutoff. |
+
+For example, the collector and firewall limits may both arrive in
+29 seconds. If the viewer session has only two seconds left, the
+page shows that earlier limit. Do not retain or reuse the page after
+the deadline. The [synthetic delivery tests](../../src/core/syswarden-core/peerread/structure_cutoff_delivery_linux_amd64_test.go)
+also check revocation and replacement of a matching receipt.
+
 ## Private block details
 
 The internal [block page](../../src/core/syswarden-core/internal/fleetconsole/block_linux_amd64.go)

@@ -135,8 +135,8 @@ func main() {
 	// The service has no arguments. A review, including a refused one, must
 	// never fall through to service activation or firewall initialization.
 	if len(os.Args) > 1 {
-		if len(os.Args) == 2 && os.Args[1] == "--v5-barracuda-observe" {
-			if err := reviewBarracuda(os.Stdin, os.Stdout, config.LoadConfig, config.RequireExecutableBoundActivation); err != nil {
+		if len(os.Args) == 2 && (os.Args[1] == "--v5-barracuda-observe" || os.Args[1] == "--v5-barracuda-compare") {
+			if err := reviewBarracuda(os.Stdin, os.Stdout, config.LoadConfig, config.RequireExecutableBoundActivation, os.Args[1] == "--v5-barracuda-compare"); err != nil {
 				log.Fatal("[SYSWARDEN-Core] Barracuda observation refused")
 			}
 			return

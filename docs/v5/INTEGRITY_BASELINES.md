@@ -101,6 +101,32 @@ obtain a fresh proposal and approval before retrying. The
 [review input tests](../../src/core/syswarden-core/integrity/review_inputs_linux_amd64_test.go)
 exercise both decision points.
 
+### Budget descriptors for the approved selection
+
+For a location-bound session, call
+[LocationPolicy.CaptureDescriptors](../../src/core/syswarden-core/integrity/capture_policy_linux_amd64.go)
+on the independently approved scope before starting work. Set
+`DescriptorLimit` to the positive allowance available for one capture
+and its monitor. A zero value retains the built-in selection limits.
+A negative or insufficient allowance refuses a new session, monitor or
+restart before opening the next writer. Keep the same policy for transfer
+and supply it again on restart.
+
+Count the trusted directory duplicate and each enrolled directory through
+the root. Add one descriptor per distinct watch target, including the root,
+each selected file and each shared parent once. Allow four more for
+inotify, a root duplicate, procfs and a binding check. For example, two
+enrolled names and the three paths `example.conf`, `nested/a` and
+`nested/b` need an allowance of twelve. Capture can reuse this budget
+because it omits the root watch target while checking directory attributes.
+
+The [budget checks](../../src/core/syswarden-core/integrity/capture_policy_linux_amd64_test.go)
+cover this selection and a refusal before restart rotation. No descriptors
+are reserved. Budget separately for the caller, runtime, journal, retained
+history review and simultaneous sessions. Check the installed service's
+actual open file limits and consumption. A later resource failure can
+still interrupt capture or reduce watch coverage.
+
 ### Keep directory pins through the first scan
 
 When a single protected operation covers approval and monitoring in one
