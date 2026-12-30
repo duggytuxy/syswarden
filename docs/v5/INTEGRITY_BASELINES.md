@@ -157,6 +157,30 @@ directory attribute and restore the enrolled selection. These checks cover
 capture instants only. They cannot establish continuous custody, hidden
 attribute visibility or historical enrollment from the signed files.
 
+### Restrict which files an operator may approve
+
+For a fixed selection with an independently reviewed reference, set
+`LocationPolicy.ApprovalFiles` to the complete ordered list of private
+`File` records. Include each exact path, device, inode, owner, group, mode,
+size, content digest and visible attribute digest. Protect the reference
+with the scope and directory enrollment. Never copy a pending proposal
+or a monitor observation into this policy to make a refusal disappear.
+
+An omitted list keeps the ordinary approval procedure. An explicitly
+empty, incomplete or misordered list fails admission. The session copies
+the list, compares it with both captures and records a refusal on mismatch.
+A match still requires the operator signature and the existing journal
+commit. Independently authorize a new reference before approving a planned
+replacement, including one with identical content on a different inode.
+
+`NewMonitor` and `RestartMonitor` compare the reference with the signed
+selection. A conflict at restart blocks the new writer before rotation.
+Later monitoring compares the live files with that approval as usual.
+For example, the [file enrollment tests](../../src/core/syswarden-core/integrity/approval_files_linux_amd64_test.go)
+refuse a different reference and still detect new content after downtime.
+Historical review uses the original signed selection. It cannot establish
+which private enrollment applied at the time.
+
 ### Keep directory pins through the first scan
 
 When a single protected operation covers approval and monitoring in one

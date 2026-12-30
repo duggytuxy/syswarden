@@ -32,7 +32,7 @@ type MonitorRestart struct {
 // the journal or use evidence supplied by the monitor as its trust source.
 type RestartAuthority func(context.Context) (Head, Authority, error)
 
-func (plan MonitorRestart) verifyAuthority(ctx context.Context) (Authority, error) {
+func (plan MonitorRestart) verifyAuthority(ctx context.Context, expected []File) (Authority, error) {
 	if err := ctx.Err(); err != nil {
 		return Authority{}, err
 	}
@@ -47,8 +47,12 @@ func (plan MonitorRestart) verifyAuthority(ctx context.Context) (Authority, erro
 		return Authority{}, ErrHistory
 	}
 	a := plan.Replacement.Approval
-	if _, err := VerifyBaseline(a.Document, a.Signature, authority, a.Before, head); err != nil {
+	statement, err := VerifyBaseline(a.Document, a.Signature, authority, a.Before, head)
+	if err != nil {
 		return Authority{}, errors.Join(ErrApproval, err)
+	}
+	if expected != nil && !slices.Equal(expected, statement.Files) {
+		return Authority{}, ErrApproval
 	}
 	return authority, nil
 }
@@ -68,8 +72,9 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		return Monitor{}, nil, err
 	}
 	// Authority and custody callbacks can reuse the caller's policy
-	// buffer. Never install a different set of descendant pins.
+	// buffer. Keep the same directory and file enrollment through rotation.
 	descendants := slices.Clone(p.Descendants)
+	expected := slices.Clone(p.ApprovalFiles)
 	history, err := journal.CopyRetainedHistory(plan.History)
 	if err != nil || len(history) < 2 || len(plan.Successors) > len(history)-2 {
 		return Monitor{}, nil, errors.Join(ErrHistory, err)
@@ -98,9 +103,12 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 	}
 	var grant, current Authority
 	checkGrant := func() error {
-		resolved, err := plan.verifyAuthority(ctx)
+		resolved, err := plan.verifyAuthority(ctx, expected)
 		if err != nil {
 			return err
+		}
+		if !slices.Equal(expected, p.ApprovalFiles) {
+			return ErrApproval
 		}
 		if grant.PublicKey == nil {
 			grant = resolved

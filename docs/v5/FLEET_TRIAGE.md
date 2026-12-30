@@ -229,6 +229,15 @@ Enter to start the [live alert viewer](ALERT_NAVIGATION.md). For example,
 press `a`, `f`, `f`, Enter to follow WAF reports. Both local collectors
 run regardless of the initial filter.
 
+For a [comparison across sources](ALERT_NAVIGATION.md#compare-the-same-ip-across-sources),
+leave **ALL** selected and press Shift+B. Check **Same IP in both
+sources ON**. Press `?` to review the choice, Esc to return and Enter
+to start. The viewer waits for a new kernel observation and a new WAF
+report with the same IP, then opens the two receipts for comparison.
+Selecting **KERNEL** or **WAF** turns off this watch. The [picker tests](../../src/core/syswarden-tui/alerts_overlap_linux_amd64_test.go)
+check the confirmed local choice and cancellation. The handoff sends
+no address or previous receipt.
+
 For a specific **WAF** kind, use Left and Right before pressing Enter.
 For example, press `a`, `f`, `f`, Right, Enter to follow detections
 from the first live receipt. A ban report, simulation and shadow alert
@@ -273,7 +282,7 @@ For direct access to the matching receipts, choose Shift+W. Check
 **Open group on repeat ON**, then press Enter. The same two new
 receipts trigger the pause and open the group. In the group, press
 Shift+F to [filter the paused feed](ALERT_NAVIGATION.md#inspect-repeated-reports).
-The four automatic pause choices replace one another. Press the
+The automatic pause choices replace one another. Press the
 active key again to cancel. A decoding error cannot open a group.
 The [group handoff test](../../src/core/syswarden-tui/alerts_group_linux_amd64_test.go)
 checks the review screen and the exact message after confirmation.

@@ -22,7 +22,7 @@ func (p LocationPolicy) CaptureDescriptors(scope Scope) (int, error) {
 }
 
 func (p LocationPolicy) admit(scope Scope) error {
-	if p.DescriptorLimit == 0 && p.OwnerUID == "" && !p.PrivateReadOnly && p.Descendants == nil {
+	if p.DescriptorLimit == 0 && p.OwnerUID == "" && !p.PrivateReadOnly && p.Descendants == nil && p.ApprovalFiles == nil {
 		return nil
 	}
 	required, err := p.CaptureDescriptors(scope)
@@ -34,6 +34,16 @@ func (p LocationPolicy) admit(scope Scope) error {
 	}
 	if p.PrivateReadOnly && p.OwnerUID == "" {
 		return ErrCaptureScope
+	}
+	if p.ApprovalFiles != nil {
+		if len(p.ApprovalFiles) != len(scope.Paths) || !validSelection(p.ApprovalFiles, scope.Root, false) {
+			return ErrCaptureScope
+		}
+		for i, file := range p.ApprovalFiles {
+			if file.Path != scope.Paths[i] {
+				return ErrCaptureScope
+			}
+		}
 	}
 	if p.Descendants != nil {
 		names := captureParentNames(scope.Paths)

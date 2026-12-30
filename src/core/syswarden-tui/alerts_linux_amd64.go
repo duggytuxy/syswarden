@@ -61,6 +61,7 @@ type dashboardAlerts struct {
 	source, kind               int
 	pauseNext, pauseRepeat     bool
 	openGroup, openFirewall    bool
+	openOverlap                bool
 }
 
 func (d dashboardAlerts) allowsRepeat() bool {
@@ -106,7 +107,11 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 		}
 	}
 	fmt.Fprintf(text, "  %s\n", check)
-	if d.pauseRepeat || d.openGroup {
+	if d.openOverlap {
+		text.WriteString("\n  Pause for the same IP in both sources.\n")
+		text.WriteString("  Wait for a new kernel observation and WAF report.\n")
+		text.WriteString("  The same IP cannot prove a common incident.\n")
+	} else if d.pauseRepeat || d.openGroup {
 		text.WriteString("\n  Pause on two new receipts retained together.\n")
 		text.WriteString("  Both need the same kind, IP and exact context.\n")
 		if d.openGroup {
@@ -124,11 +129,16 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	text.WriteString("  Both sources keep collecting while paused.\n")
 	text.WriteString("  No replay. A report cannot verify enforcement.\n\n")
 	text.WriteString("  While paused in the viewer\n")
-	text.WriteString("  Enter Inspect     g Check for losses     G Group\n")
-	if d.openFirewall {
-		text.WriteString("  N Preview next match   Enter Return to checks\n")
+	if d.openOverlap {
+		text.WriteString("  Left/Right Choose a receipt   Enter Inspect\n")
+		text.WriteString("  Esc Back to feed   g Check for losses\n")
 	} else {
-		text.WriteString("  N Preview next pending match, then Enter to step\n")
+		text.WriteString("  Enter Inspect     g Check for losses     G Group\n")
+		if d.openFirewall {
+			text.WriteString("  N Preview next match   Enter Return to checks\n")
+		} else {
+			text.WriteString("  N Preview next pending match, then Enter to step\n")
+		}
 	}
 	text.WriteString("  p Resume and show the latest match\n")
 	text.WriteString("  ? or Esc Back to selection    q Exit")
@@ -175,7 +185,11 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 		fmt.Fprintf(text, "  R  Pause on repeat            %-3s   Same IP and context\n", state(d.pauseRepeat))
 		fmt.Fprintf(text, "  W  Open group on repeat       %-3s   Pauses the feed\n", state(d.openGroup))
 	}
-	text.WriteString("  No snapshot rows or peer data enter the feed.\n")
+	if d.source == 0 {
+		fmt.Fprintf(text, "  B  Same IP in both sources    %-3s   Opens comparison\n", state(d.openOverlap))
+	} else {
+		text.WriteString("  B  Select ALL to compare IPs across sources\n")
+	}
 	text.WriteString("  Silence cannot verify health or blocking.\n")
 	text.WriteString("  In the feed\n")
 	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
@@ -225,13 +239,18 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 			d.source = (d.source + 1) % len(dashboardAlertSources)
 		case '?':
 			d.reviewing = true
+		case 'B':
+			if d.source == 0 {
+				d.openOverlap = !d.openOverlap
+				d.pauseNext, d.openFirewall, d.pauseRepeat, d.openGroup = false, false, false, false
+			}
 		case 'P', 'V':
-			d.pauseRepeat, d.openGroup = false, false
+			d.pauseRepeat, d.openGroup, d.openOverlap = false, false, false
 			d.pauseNext = event.Rune() == 'P' && !d.pauseNext
 			d.openFirewall = event.Rune() == 'V' && !d.openFirewall
 		case 'R', 'W':
 			if d.allowsRepeat() {
-				d.pauseNext, d.openFirewall = false, false
+				d.pauseNext, d.openFirewall, d.openOverlap = false, false, false
 				d.pauseRepeat = event.Rune() == 'R' && !d.pauseRepeat
 				d.openGroup = event.Rune() == 'W' && !d.openGroup
 			}
@@ -239,6 +258,9 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	}
 	if dashboardAlertSources[d.source].key != "WAF" {
 		d.kind = 0
+	}
+	if d.source != 0 {
+		d.openOverlap = false
 	}
 	if !d.allowsRepeat() {
 		d.pauseRepeat, d.openGroup = false, false
@@ -260,7 +282,12 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		}
 		choice += "+" + dashboardWAFKinds[d.kind].code
 	}
-	if d.openFirewall {
+	if d.openOverlap {
+		if choice != "ALL" || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup {
+			return false
+		}
+		choice = "BOTH+ALL"
+	} else if d.openFirewall {
 		if d.pauseNext || d.pauseRepeat || d.openGroup {
 			return false
 		}

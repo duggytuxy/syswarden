@@ -193,6 +193,27 @@ uses three signed restarts with a missing middle report. The resulting
 native coverage remains reduced. No sensor is loaded and absence of an
 independent warning cannot prove uninterrupted observation.
 
+### Trace the source of a coverage warning
+
+For a private [restart timeline](INTEGRITY_RECONCILIATION.md#distinguish-recurring-drift-from-a-new-change),
+read three fields together. `RecordedGaps` collects signed file warnings
+from the replacement generation through this attempt. `IndependentGaps`
+collects the separately verified interruptions supplied for these restart
+boundaries and local assessments. A warning can appear in both. These
+are flags, so they cannot establish a count of lost events.
+
+`Coverage` applies both sets of warnings to the current native report.
+For example, an independently observed overflow can precede a signed
+interruption during restart. If the local assessment is missing, its
+source states stay unknown. Both warnings still affect a later observation.
+Logs, audit and filtering retain their own reported states. A later
+successful comparison clears neither warning.
+
+The [synthetic timeline](../../src/core/syswarden-core/integrity/scan_timeline_linux_amd64_test.go)
+checks this case across three restarts. The review runs offline, never
+loads a sensor and confers no enforcement authority. Optional coverage
+remains reduced even if no warning appears.
+
 ### Compare coverage by baseline generation
 
 If the native assessment changed across a replacement, use

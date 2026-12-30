@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"slices"
+	"strings"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -272,10 +273,21 @@ func receiptCheck(review v5.NativeStructureReview) string {
 	if review.Input == "" {
 		return "Check collector access to the firewall and request a new observation of all four layers."
 	}
-	if review.Input == "unknown" || review.Ingress == "unknown" || review.Forward == "unknown" || review.Declared == "unknown" {
-		return "Check access to the inconclusive layers and repeat those measurements."
+	// One absent input table accounts for three missing checks. Ingress
+	// uses a separate table, even when both were missing in this sample.
+	var advice []string
+	if review.Input == "missing" {
+		advice = append(advice, "Check the shared input table first. Forwarding and declared rules depend on it.")
+	} else if review.Forward == "missing" {
+		advice = append(advice, "Check the forwarding chain in the observed input table.")
 	}
-	return ""
+	if review.Ingress == "missing" {
+		advice = append(advice, "Check the separate ingress table and expected devices.")
+	}
+	if review.Input == "unknown" || review.Ingress == "unknown" || review.Forward == "unknown" || review.Declared == "unknown" {
+		advice = append(advice, "Check access to the inconclusive layers and repeat those measurements.")
+	}
+	return strings.Join(advice, " ")
 }
 
 // StructureSources adds the recorded origin of each slot in fleet order.

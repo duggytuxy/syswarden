@@ -35,6 +35,7 @@ type sessionState struct {
 	stopped        bool
 	mu             sync.Mutex
 	authority      Authority
+	approvalFiles  []File
 	head           Head
 	log            *journal.Segment
 	cursor         contracts.JournalCursor
@@ -138,6 +139,9 @@ func (st *sessionState) observe(ctx context.Context, root *os.File) ([]File, err
 	}
 	if actual != st.authority.Scope.Root {
 		return nil, st.refuse("baseline_ambiguous", ErrCaptureScope)
+	}
+	if st.approvalFiles != nil && !slices.Equal(files, st.approvalFiles) {
+		return nil, st.refuse("baseline_changed", ErrChanged)
 	}
 	return files, nil
 }

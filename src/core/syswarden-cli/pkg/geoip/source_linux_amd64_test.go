@@ -568,6 +568,26 @@ func TestMaxMindLocalReturnProtectsEmbeddedIngress(t *testing.T) {
 					t.Fatal("unsafe return yielded a partial comparison")
 				}
 			}
+			// Use a reviewed limit in each direction. This fixture has a
+			// direct transfer from blocked to allowed only on the way out.
+			returning := CountryTransitionLimits(change.Transitions)
+			forward := CountryTransitionLimits(change.Transitions.reverse())
+			if returning.AllowToBlockIPv4 == "0" || returning.BlockToAllowIPv4 != "0" {
+				t.Fatal("expected a direct return transition")
+			}
+			if got, err := plan.CheckLocalWithLimits(dir, review, limit, required, returning, clock); err != nil || got != change {
+				t.Fatal("approved return", err)
+			}
+			if got, err := plan.CheckLocalWithLimits(dir, review, limit, required, forward, clock); err != errTransitionLimit || got != (MaxMindReturn{}) {
+				t.Fatal("forward limits permitted a return")
+			}
+			switchPlan := MaxMindSwitchPlan{Allow: allow, Block: block, TargetPolicy: plan.SourcePolicy, RequiredSHA256: plan.RequiredSHA256, TargetReviewedAt: start, TargetDeleteBy: limit.DeleteBy}
+			if access, got, err := switchPlan.CheckLocalWithLimits(dir, review, limit, required, forward, clock); err != nil || access.RequiredSHA256 != plan.RequiredSHA256 || got.Transitions != CountryTransitions(forward) {
+				t.Fatal("approved switch", err)
+			}
+			if access, got, err := switchPlan.CheckLocalWithLimits(dir, review, limit, required, returning, clock); err != errTransitionLimit || got != (MaxMindSwitch{}) || access != (MaxMindLocalAccess{}) {
+				t.Fatal("return limits permitted a switch")
+			}
 			// This range was allowed by location but blocked by allocation.
 			lost := []netip.Prefix{g.Networks[2].Network}
 			bad := plan

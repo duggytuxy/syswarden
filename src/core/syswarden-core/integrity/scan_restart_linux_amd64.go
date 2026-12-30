@@ -93,6 +93,10 @@ type RestartInterval struct {
 // restart boundaries. Keep a cursor pair even for a missing assessment.
 // Later outages cannot change earlier reports or imply sensor coverage.
 func (r RestartScans) CoverageAcrossRestarts(inputs []ScanAssessment, intervals []RestartInterval) ([]observation.LocalCoverage, bool) {
+	return coverageRows(r.restartCoverage(inputs, intervals))
+}
+
+func (r RestartScans) restartCoverage(inputs []ScanAssessment, intervals []RestartInterval) ([]scanCoverage, bool) {
 	if len(r.anchors) < 2 || len(intervals) != len(r.anchors)-1 {
 		return nil, false
 	}
@@ -103,5 +107,5 @@ func (r RestartScans) CoverageAcrossRestarts(inputs []ScanAssessment, intervals 
 		}
 		gaps[interval.Start.Cursor] = interval.Before
 	}
-	return r.history.fileCoverage(inputs, r.prior, gaps)
+	return r.history.coverageHistory(inputs, r.prior, gaps)
 }

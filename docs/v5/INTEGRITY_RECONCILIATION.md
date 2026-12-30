@@ -391,6 +391,37 @@ of drift, one synthetic package association, a canceled scan after a
 simulated overflow and a backward clock step. A later comparison still
 reports drift without inheriting the earlier package association.
 
+### Distinguish recurring drift from a new change
+
+After `VerifyRestartSeries`, obtain permission to compare the private
+selections across the entire series. Call
+[`RestartScans.Timeline`](../../src/core/syswarden-core/integrity/scan_timeline_linux_amd64.go)
+with the independently resolved replacement approval, one `ScanAssessment`
+per attempt and one `RestartInterval` per publication. Verify all boundaries
+and [native reports](OPTIONAL_OBSERVATION.md#trace-the-source-of-a-coverage-warning)
+independently. A disputed input withholds the entire timeline.
+
+Read `Report.Complete` first. Only complete rows compare files.
+`Drift` compares the current selection with the signed approval.
+`PreviousSequence` points to the preceding complete comparison within
+this series. Zero means no earlier comparison is available for this row.
+`ChangedIndexes` lists the selection indexes whose exact file records
+differ between those two observations. Keep the restart markers and
+intervening incomplete attempts with each result.
+
+| Observed state | Drift against approval | Change since previous comparison |
+| --- | --- | --- |
+| First match | None | No earlier comparison |
+| Missing file | Missing | File changed |
+| Interrupted scan | Unknown | Unknown |
+| Still missing | Missing | No difference between observations |
+| Original file restored | None | File changed |
+
+The [synthetic test](../../src/core/syswarden-core/integrity/scan_timeline_linux_amd64_test.go)
+recovers these five rows from a signed publication. Matching endpoints
+cannot establish continuous coverage, identify a package transaction
+or determine what happened between comparisons.
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

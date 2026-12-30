@@ -27,6 +27,10 @@ type LocationPolicy struct {
 	// subdirectory in order of first appearance in the approved paths.
 	PrivateReadOnly bool           `json:"-"`
 	Descendants     []DirectoryPin `json:"-"`
+	// ApprovalFiles optionally requires the exact independently enrolled
+	// file selection at approval and monitor startup. Live comparisons
+	// must still report changes relative to the signed approval.
+	ApprovalFiles []File `json:"-"`
 }
 
 // InspectDirectoryAttributes describes a trusted directory during enrollment.
@@ -64,6 +68,7 @@ func (p LocationPolicy) NewSession(parent *os.File, authority Authority, before 
 		return BoundSession{}, ErrCaptureScope
 	}
 	s.session.state.binding.selection = p.selectionPolicy()
+	s.session.state.approvalFiles = slices.Clone(p.ApprovalFiles)
 	return s, nil
 }
 
@@ -77,6 +82,10 @@ func (p LocationPolicy) NewMonitor(parent *os.File, record BaselineRecord, log *
 	m, err := NewChainedMonitor(parent, p.Chain, record, log, cursor)
 	if err != nil {
 		return Monitor{}, err
+	}
+	if p.ApprovalFiles != nil && !slices.Equal(p.ApprovalFiles, m.state.files) {
+		_ = m.Close()
+		return Monitor{}, ErrApproval
 	}
 	if !m.state.binding.bindAttributes(p.XAttrsSHA256) {
 		_ = m.Close()

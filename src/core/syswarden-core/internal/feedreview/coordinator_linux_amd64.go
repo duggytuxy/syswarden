@@ -124,6 +124,9 @@ type NetworkAcquisitionPolicy struct {
 	// unrestricted, while an explicit zero forbids any change in it.
 	MaxAddedAddresses   string `json:",omitempty"`
 	MaxRemovedAddresses string `json:",omitempty"`
+	// Minimum share of the previous coverage that must survive a
+	// replacement, in basis points. Zero keeps the original behavior.
+	MinRetainedBasisPoints int `json:",omitempty"`
 	// Optional publisher exclusions must be independently approved and
 	// included in the catalog binding. Never send local networks upstream.
 	ProtectedSHA256 string         `json:",omitempty"`
@@ -140,7 +143,8 @@ func (p NetworkAcquisitionPolicy) AcquireOnce(ctx context.Context, ledger Acquis
 func (p NetworkAcquisitionPolicy) acquire(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne,
 	changed func(VerifiedFeed, int, int64)) (string, error) {
 	if p.Source != lease.Source || p.Entries == (FeedEntryRange{}) || p.MaxAddresses == "" ||
-		p.MaxEntryChanges < 0 || p.MaxEntryChanges > 2*maxFeedNetworks {
+		p.MaxEntryChanges < 0 || p.MaxEntryChanges > 2*maxFeedNetworks ||
+		p.MinRetainedBasisPoints < 0 || p.MinRetainedBasisPoints > 10000 {
 		return "", ErrUnavailable
 	}
 	var selected Selection
@@ -152,7 +156,7 @@ func (p NetworkAcquisitionPolicy) acquire(ctx context.Context, ledger Acquisitio
 	default:
 		return "", ErrUnavailable
 	}
-	limits := addressBudget{total: p.MaxAddressChanges, added: p.MaxAddedAddresses, removed: p.MaxRemovedAddresses}
+	limits := addressBudget{total: p.MaxAddressChanges, added: p.MaxAddedAddresses, removed: p.MaxRemovedAddresses, retained: p.MinRetainedBasisPoints}
 	if !validAddressChanges(limits.total, p.Family) || !validAddressChanges(limits.added, p.Family) || !validAddressChanges(limits.removed, p.Family) || !selected.EntryLimits.valid(selected.IPv4, selected.IPv6) ||
 		!selected.AddressLimits.valid(selected.IPv4, selected.IPv6, selected.EntryLimits) {
 		return "", ErrUnavailable
@@ -203,7 +207,10 @@ func withinEntryChanges(old, next []byte, remaining int) bool {
 	return bytes.Count(old, []byte{'\n'})+bytes.Count(next, []byte{'\n'}) <= remaining
 }
 
-type addressBudget struct{ total, added, removed string }
+type addressBudget struct {
+	total, added, removed string
+	retained              int
+}
 
 // Compare validated disjoint prefixes without expanding ranges. For an
 // overlap, record the intersection once and advance only the smaller
@@ -242,6 +249,16 @@ func (limits addressBudget) accepts(old, next []byte) bool {
 			commonSize.Add(&commonSize, &size)
 		}
 		*advance = netip.Prefix{}
+	}
+	// Compare the intersection to the old coverage before either count
+	// is reused. New addresses cannot make up for lost ones. With no
+	// prior addresses the floor is zero. Absolute limits still apply.
+	if limits.retained != 0 {
+		kept := new(big.Int).Mul(&commonSize, big.NewInt(10000))
+		required := new(big.Int).Mul(&before, big.NewInt(int64(limits.retained)))
+		if kept.Cmp(required) < 0 {
+			return false
+		}
 	}
 	removed := before.Sub(&before, &commonSize)
 	added := after.Sub(&after, &commonSize)

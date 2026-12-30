@@ -102,6 +102,32 @@ partial output. Preserve the originals privately, recover the approved
 inputs independently, then rerun the entire command. Never recalculate
 trusted pins from suspect bytes or skip a failed historical review.
 
+### Compare the candidate with the native isolation campaign
+
+For #222, add the following option and input redirection to the
+`audit-restore` command, before `|| exit 1`. Supply an independently
+approved index digest and the private
+[native receipt stream](ISOLATION_REVIEW.md#bind-each-installed-observation-to-its-original-receipt).
+
+```sh
+--native-roadmap "${INDEX_SHA256:?}" < "${PRIVATE_NATIVE_STREAM:?}"
+```
+
+The first frame must match the candidate's exact `headers.json` in the
+reviewed archive snapshot. The comparison uses the same release, source,
+six package digests and qualification record as the delivery review.
+Inspect `native_roadmap.native_by_operation` and `checks_by_operation`
+for all 48 positions per operation. Keep uninstall, remove and purge
+separate. An invalid stream yields no report.
+
+Exit status 3 returns only a `syswarden-native-roadmap-gaps/v1` summary
+with the candidate bindings and no package selection. Inspect `open_rows`
+and use `review-native` privately to locate failed, incomplete or missing
+observations. Preserve all earlier outcomes. A complete report requires
+384 receipts and zero open rows. Even then `ivv` remains `not_assessed`.
+Verify the collectors, execution, installed behavior, applicable exclusions
+and protected release decision independently.
+
 ## Check the copy transferred to one machine
 
 A complete restored mirror can coexist with a stale or interrupted transfer.
@@ -465,6 +491,27 @@ times the case count. The other metric limits still apply. Verify the
 prior approval separately. An operation rate derived from one benchmark
 does not establish service throughput or approve a compiler change.
 
+### Repeat the control after the Go trial
+
+For #264, approve a new `syswarden-archive-size-plan/v4` before the patch
+commit. Keep the v3 fields and add `benchmark.max_return_drift_bps` with
+an integer from 0 to 9999 for each metric in `max_growth_bps`. Restore
+the control compiler after the trial. Rerun the same cases on the same
+source, CPU and inputs. Keep the third original transcript in
+`restored.bench` beside the first two under the same file restrictions.
+Add `--go-return-sha256 "${RESTORED_SHA256:?}"` to the benchmark command.
+
+All three pins must be independently approved and distinct. Compare
+`benchmark_return_samples_compared` with the sample count times the case
+count. Each returned measurement must stay within the approved distance
+of its original control median in either direction. A median of 10 with
+a 1000 basis point allowance permits 9 through 11 inclusive. Even an
+unexpected improvement needs investigation because the workload may have
+changed. A zero median permits only zero. The trial growth and optional
+operation rate checks still apply separately. Verify run order, compiler
+installation, protocol compatibility and actual package rollback outside
+the reader. `compiler_rollback_verified` remains false.
+
 ## Check the files captured during a patch and return
 
 Use this offline comparison after an independently authorized native
@@ -568,6 +615,33 @@ and the new issue time, or any missing object stops this comparison.
 Keep the failed captures and investigate before proceeding.
 `atomic_promotion_verified` remains false. Independently confirm
 capture times, live availability and what concurrent readers received.
+
+### Check an interruption before the upload finished
+
+For #266, retain both complete cache snapshots. Add
+`--interrupted-upload "${INTERRUPTED_DIRECTORY:?}" "${UPLOAD_SHA256:?}"`.
+Use an independent 0700 directory containing only `mirror/` and a private
+0600 `upload.json` file of at most 8192 bytes. Preserve the interrupted
+copy before resuming the upload. Obtain separate approval for the SHA-256
+of the exact UTF-8 plan with these four fields.
+
+| Field | Required contents |
+| --- | --- |
+| `schema` | `syswarden-interrupted-upload/v1` |
+| `previous_sha256` | Digest of the previous discovery record |
+| `inventory_sha256` | New release's complete immutable inventory digest |
+| `uploaded` | Distinct basenames of the completed objects present at interruption |
+
+Use the cache layout under `mirror/`. Keep the old `latest/channel.json`
+and all earlier releases intact. The new directory must contain exactly
+the listed objects, at least one and fewer than the full set. Every byte
+must match the completed release. Preserve partial files or unexpected
+entries for investigation. Never edit a snapshot to make it pass.
+
+Check that `uploaded_objects_compared` and `outstanding_uploads` account
+for all twelve objects. A premature discovery switch stops the comparison.
+Confirm the collection order, recovery procedure and real client behavior
+separately. `upload_recovery_verified` remains false.
 
 ### Compare overlapping readers
 
@@ -735,6 +809,37 @@ leaves 989 ms. The date may reduce that margin further.
 Require `reader_freshness_compared` equal to 10 for RPM or APK and 12
 for DEB. Preserve any discrepancy. These are bounds on recorded values.
 Independently verify clock accuracy, header precision and deployed caches.
+
+### Review the data disclosed by both downloaders
+
+For #223, approve the destination and the need for online downloads
+locally before collection. For a minimal HTTP/1.1 client, add
+`--reader-requests "${REQUESTS:?}" "${BEFORE_SHA256:?}" "${AFTER_SHA256:?}"`
+to the v5 sequential comparison. The reviewer works offline. Use
+independently pinned, original outbound application bytes before TLS,
+in two private files named `before.http` and `after.http`. Keep only these
+two files in a separate 0700 directory. Each must be at most 16 KiB and
+mode 0400 or 0600. Keep rejected captures private.
+
+For each GET in response order, expect exactly the following ASCII
+lines. Replace the first path with the corresponding immutable path
+for later requests. End every line with CRLF and include a final empty
+line per request. Supply no delimiters between requests.
+
+```text
+GET /prod/linux/releases/latest/channel.json HTTP/1.1
+Host: syswarden.io
+Accept: */*
+
+```
+
+The host learns the requested paths, source network address and timing.
+This profile permits no additional headers, query fields or request
+bodies. Stop on any difference. Never reconstruct requests from response
+URLs or strip extra headers to obtain a match. Require
+`minimal_requests_compared` to equal the sequential GET count. Verify
+consent, capture completeness, DNS, transport and proxy behavior
+independently. `capture_completeness_verified` remains false.
 
 ## Compare configuration and data after returning to the baseline
 
@@ -956,6 +1061,33 @@ rehearsal finished inside it.
 Require `support_periods_compared` equal to 2. A match cannot authenticate
 the external calendar, activate a public support commitment, authorize
 the updater or prove that rollback preserves configuration and data.
+
+### Authenticate both support periods
+
+For #221, retain the calendar and appointment options above. Add
+`--calendar-authority "${CALENDAR_DIRECTORY:?}" "${CALENDAR_KEY_SHA256:?}"`
+and repeat `--revoked-calendar SHA256` for every revoked calendar key.
+Obtain the current key pin and revocations independently. The calendar
+key must differ from the reviewer, issuer, appointment authority and
+all retained updater keys. Use a separate private 0700 directory with
+only `calendar.der` and `calendar.sig`, mode 0400 or 0600. Pin the full
+44-byte Ed25519 SubjectPublicKeyInfo and check the detached 64-byte
+signature.
+
+The signed message begins with ASCII `syswarden-patch-calendar/v1` and
+one zero byte. Append the following fields for the installed release,
+then repeat them for the patch in the same order.
+
+1. The ASCII release tag and one zero byte.
+2. The 20 binary commit bytes and 32 binary inventory digest bytes.
+3. The start and exclusive end in Unix milliseconds, each encoded as
+   an unsigned eight-byte big-endian integer.
+
+Require `support_calendar_authenticated` equal to true and two periods
+compared. Discovery renewal leaves the immutable calendar inputs unchanged.
+Recheck the policy, appointment, reviewer seal, clock and key custody
+at each review. No calendar signature establishes public availability,
+rollback compatibility or updater authorization.
 
 ## Remaining acceptance
 

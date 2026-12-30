@@ -19,23 +19,48 @@ func (h ScanHistory) FileCoverage(inputs []ScanAssessment) ([]observation.LocalC
 	return h.fileCoverage(inputs, observation.FileGaps{}, nil)
 }
 
-func (h ScanHistory) fileCoverage(inputs []ScanAssessment, gaps observation.FileGaps, interruptions map[v5.JournalCursor]observation.FileGaps) ([]observation.LocalCoverage, bool) {
+func (h ScanHistory) fileCoverage(inputs []ScanAssessment, prior observation.FileGaps, interruptions map[v5.JournalCursor]observation.FileGaps) ([]observation.LocalCoverage, bool) {
+	return coverageRows(h.coverageHistory(inputs, prior, interruptions))
+}
+
+// Keep the origins separate even when both sources report the same gap.
+// Only their union determines the native assessment at this attempt.
+type scanCoverage struct {
+	local                 observation.LocalCoverage
+	recorded, independent observation.FileGaps
+	restart               bool
+}
+
+func coverageRows(history []scanCoverage, ok bool) ([]observation.LocalCoverage, bool) {
+	if !ok {
+		return nil, false
+	}
+	rows := make([]observation.LocalCoverage, len(history))
+	for i, entry := range history {
+		rows[i] = entry.local
+	}
+	return rows, true
+}
+
+func (h ScanHistory) coverageHistory(inputs []ScanAssessment, recorded observation.FileGaps, interruptions map[v5.JournalCursor]observation.FileGaps) ([]scanCoverage, bool) {
 	if len(h.scans) == 0 || len(inputs) != len(h.scans) {
 		return nil, false
 	}
-	out := make([]observation.LocalCoverage, len(inputs))
+	var independent observation.FileGaps
+	out := make([]scanCoverage, len(inputs))
 	for i, input := range inputs {
 		r := h.scans[i].receipt
 		if input.Start != r.start || input.End != r.end {
 			return nil, false
 		}
-		gaps = gaps.Merge(interruptions[r.start]).Merge(r.gaps)
-		coverage, ok := input.Local.AtScan(r.end.Identity, r.at, gaps)
+		before, restart := interruptions[r.start]
+		recorded = recorded.Merge(r.gaps)
+		independent = independent.Merge(before).Merge(input.Local.Gaps)
+		coverage, ok := input.Local.AtScan(r.end.Identity, r.at, recorded.Merge(independent))
 		if !ok {
 			return nil, false
 		}
-		out[i] = coverage
-		gaps = gaps.Merge(input.Local.Gaps)
+		out[i] = scanCoverage{local: coverage, recorded: recorded, independent: independent, restart: restart}
 	}
 	return out, true
 }
