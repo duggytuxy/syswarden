@@ -109,6 +109,9 @@ type StructureTimeline struct {
 	// ReportAtCutoff marks a report that reaches its own exclusive
 	// boundary at the end of the entire review. Keep later limits private.
 	ReportAtCutoff bool `json:"-"`
+	// Each comparison covers only affected positions with current
+	// timing. Preserve every exact tie, even in a different fleet order.
+	OldestObservation, OldestCapture bool `json:"-"`
 }
 
 // StructureTimelines requires a separate disclosure for report origins and
@@ -159,6 +162,7 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 	for _, row := range rows {
 		byID[row.entry.Identity] = row
 	}
+	var oldestObservation, oldestCapture time.Time
 	for i, sample := range samples {
 		row, ok := byID[sample.Identity]
 		current := suppliedSamples[i]
@@ -220,6 +224,12 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 			}
 			times[i].Challenge, times[i].Capture = row.issuedAt.UTC(), capture.UTC()
 			times[i].Observation, times[i].Collection = observed.UTC(), collected.UTC()
+			if oldestObservation.IsZero() || observed.Before(oldestObservation) {
+				oldestObservation = observed
+			}
+			if oldestCapture.IsZero() || capture.Before(oldestCapture) {
+				oldestCapture = capture
+			}
 		}
 		if review.Finding != v5.Stale && review.RecheckAt.Before(until) {
 			until = review.RecheckAt
@@ -233,6 +243,8 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 	for i, timeline := range times {
 		if !timeline.Capture.IsZero() {
 			times[i].ReportAtCutoff = byID[samples[i].Identity].until.Equal(until)
+			times[i].OldestObservation = timeline.Observation.Equal(oldestObservation)
+			times[i].OldestCapture = timeline.Capture.Equal(oldestCapture)
 		}
 	}
 	stamp := rows[0].assessment

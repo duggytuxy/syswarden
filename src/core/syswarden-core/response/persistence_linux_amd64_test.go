@@ -30,6 +30,46 @@ func TestResponsePersistenceFailures(t *testing.T) {
 	}
 }
 
+func TestResponseAcknowledgementRequiresStableSync(t *testing.T) {
+	for _, event := range []Event{started, Applied, RollbackStarted, RolledBack} {
+		for _, change := range []string{"file", "directory"} {
+			t.Run(string(event)+"/"+change, func(t *testing.T) {
+				d := privateDir(t, "")
+				q := attempt(t, Isolate)
+				previous, proposal := prepareAppend(t, d, q, event)
+				next, _, err := advance(previous, proposal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				syncs := 0
+				ops := logPersistence{write: unix.Write, sync: func(fd int) error {
+					syncs++
+					if err := unix.Fsync(fd); err != nil {
+						return err
+					}
+					if change == "file" && syncs == 1 || change == "directory" && syncs == 2 {
+						// Simulate a restore that leaves the same bytes and
+						// ownership but a different modification timestamp.
+						if err := unix.Futimes(fd, []unix.Timeval{{Sec: 1}, {Sec: 1}}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return nil
+				}}
+				got, err := ops.access(d, previous, &proposal, nil)
+				if syncs != 2 || got != (Receipt{}) || !errors.Is(err, ErrCommitUncertain) || !errors.Is(err, ErrHistory) {
+					t.Fatal("changed persistence inputs yielded an acknowledgement", err)
+				}
+				review, err := RecoverReviewed(privateDir(t, d.Name()), q, next.ApprovalDigest(), next.Head(), proposal.At)
+				next.reviewOnly = true
+				if err != nil || review != next {
+					t.Fatal("separate historical comparison lost the complete record", err)
+				}
+			})
+		}
+	}
+}
+
 func prepareAppend(t *testing.T, d *os.File, q Request, event Event) (Receipt, Observation) {
 	t.Helper()
 	now := q.Inspection.ObservedAt

@@ -138,6 +138,55 @@ func TestInventoryRejectsAmbiguousRegistrations(t *testing.T) {
 	}
 }
 
+func TestFirstInstallDistinguishesExistingRegistrations(t *testing.T) {
+	held := strings.Replace(debAgent, "install ok installed", "hold ok installed", 1)
+	for _, invalid := range []string{held, dpkgRow + held + debAgent, dpkgRow + held + "malformed\n"} {
+		if version, err := inventoryVersion("deb", invalid); err == nil || version != "" || !strings.Contains(err.Error(), "ambiguous") {
+			t.Fatal("package hold hid an ambiguous registration", err)
+		}
+	}
+	for _, family := range []string{"deb", "rpm"} {
+		for _, tc := range []struct{ version, reason string }{
+			{"4.14.2-1", "pre-5"},
+			{"5.0.0-2", "revision differs"},
+			{"5.1.0-1", "revision differs"},
+			{"15.0.0-1", "outside the supported"},
+			{"5.0.0-private", "ambiguous native package inventory"},
+			{"held", "package hold"},
+		} {
+			if tc.version == "held" && family != "deb" {
+				continue
+			}
+			t.Run(family+"/"+tc.version, func(t *testing.T) {
+				f := newFirstInstall(t, family)
+				inventory, release := dpkgRow+debAgent, debianOS
+				if family == "rpm" {
+					inventory, release = rpmRow+rpmAgent, "ID=rhel\nVERSION_ID=10\n"
+				}
+				if tc.version == "held" {
+					inventory = dpkgRow + held
+				} else {
+					inventory = strings.Replace(inventory, nativeVersion, tc.version, 1)
+				}
+				probe := fakeHostProbe(t, inventory, true)
+				f.engine.inspect = func(ctx context.Context) (Host, error) { return probe.inspect(ctx, release) }
+				f.engine.stage = func() (*os.File, error) {
+					t.Fatal("existing registration reached archive staging")
+					return nil, nil
+				}
+				for _, token := range []string{"", f.token} {
+					text, err := f.attempt(t.Context(), token)
+					if err == nil || !strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), tc.version) ||
+						text != "" || f.file != nil || len(f.calls) != 0 {
+						t.Fatal("registration misclassified, exposed or changed", err)
+					}
+					f.assertFiles()
+				}
+			})
+		}
+	}
+}
+
 func TestProbeRejectsQueryFailures(t *testing.T) {
 	for _, run := range []func(*exec.Cmd) error{
 		func(*exec.Cmd) error { return errors.New("private diagnostic") },

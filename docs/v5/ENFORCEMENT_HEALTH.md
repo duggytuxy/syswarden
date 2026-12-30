@@ -438,6 +438,18 @@ still accounts for that interval. Out-of-order or expired evidence cannot
 supply a current timing estimate. Obtain a fresh observation before
 drawing conclusions about present enforcement or planning recovery.
 
+**First timestamp** identifies the earlier recorded measurement. **Time
+apart** gives the interval between them. The viewer compares the original
+times before rounding, so two ages displayed as one second can still
+be less than a millisecond apart. **Same timestamp** means the recorded
+times coincide. It cannot establish a single atomic check.
+
+Read **Node observation to collection** alongside **Capture to
+collection**. A long wait after one measurement can explain why it
+looks older even though the same collector received both. The
+[interval tests](../../src/core/syswarden-core/alertview/structure_ages_linux_amd64_test.go)
+check both orders and reject measurements outside the challenge.
+
 ### Check how much of the firewall window was used
 
 **Time used in the 30s firewall window** includes the wait from the

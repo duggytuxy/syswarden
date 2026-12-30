@@ -288,6 +288,10 @@ func setDefaults(v *viper.Viper, configDir string) {
 	v.SetDefault("integrations.barracuda.enabled", false)
 	v.SetDefault("integrations.barracuda.mode", barracudaObserve)
 	v.SetDefault("integrations.barracuda.max_ttl_seconds", barracudaMaxTTL)
+	v.SetDefault("integrations.cloudflare.enabled", false)
+	v.SetDefault("integrations.cloudflare.mode", cloudflareObserve)
+	v.SetDefault("integrations.cloudflare.zone", "")
+	v.SetDefault("integrations.cloudflare.hostname", "")
 }
 
 func resolveModularSaaSAlias(v *viper.Viper, observed map[string]struct{}) {
@@ -409,6 +413,7 @@ func mapModularToLegacy(m *ModularConfig) *Config {
 	candidate.WebhookURLTeams = m.Integrations.Webhooks.TeamsURL
 	candidate.BunkerWebEnabled = m.Integrations.BunkerWeb.Enabled
 	candidate.Barracuda = m.Integrations.Barracuda
+	candidate.Cloudflare = m.Integrations.Cloudflare
 
 	candidate.EnableWazuh = m.Integrations.Wazuh.Enabled
 	candidate.WazuhInstallAgent = m.Integrations.Wazuh.InstallAgent

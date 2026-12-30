@@ -321,6 +321,32 @@ that a transfer succeeded or confirm that a script stops
 after a failed verification. Review examples that construct the origin
 without a literal `/prod/linux/` separately.
 
+### Compare rendered downloads with a promotion rehearsal
+
+For #267 use the [sequential reader comparison](PACKAGE_ARCHIVE_RESTORE.md#compare-sequential-downloads-with-the-recorded-interval)
+for each documented selection. Independently verify the candidate
+revision, discovery digest and request sequences from those reviews.
+Keep the same pinned wiki, site, dispositions and rendered command
+inputs. For two distinct sequences, append the following single option.
+
+```sh
+--promotion-transfers "${CHANNEL_SHA256:?}" "${FIRST_REQUEST_SHA256:?}" "${SECOND_REQUEST_SHA256:?}"
+```
+
+Use the reviewed `channel_sha256` followed by one
+`reader_request_sha256.after` per distinct sequence from that discovery.
+Supply at least one sequence. Every recognized block mentioning
+`/prod/linux/` must include discovery first and the full immutable
+download set. All blocks must select one version. A different order,
+an unexpected selection or a supplied sequence with no matching block
+stops comparison. Require `rendered_transfers_compared` equal to the
+number of matching blocks, including repeated examples.
+
+Keep historical examples and other command forms under separate review.
+The comparison matches expanded URLs to the independently pinned request
+order. It cannot prove the commands ran, parsed discovery, authenticated
+packages or stopped installation after a verification error.
+
 ### Compare rendered release links
 
 With both pinned revisions and `--dispositions`, add

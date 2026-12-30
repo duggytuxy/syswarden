@@ -36,12 +36,20 @@ func (m *Migrator) renderFreshModules(data map[string]string) ([]renderedModule,
 	}
 	for i := range modules {
 		if modules[i].name == "40-integrations.toml" {
-			section := fmt.Sprintf("\n[integrations.barracuda]\nenabled = false\nmode = %q\nmax_ttl_seconds = %d\n", barracudaObserve, barracudaMaxTTL)
-			modules[i].content, err = canonicalizeGeneratedTOML(modules[i].content + section)
+			modules[i].content, err = freshIntegrations(modules[i].content, true)
 			return modules, err
 		}
 	}
 	return nil, fmt.Errorf("fresh integration template is missing")
+}
+
+// Only materialize the prior template from trusted generated defaults.
+func freshIntegrations(content string, includeCloudflare bool) (string, error) {
+	section := fmt.Sprintf("\n[integrations.barracuda]\nenabled = false\nmode = %q\nmax_ttl_seconds = %d\n", barracudaObserve, barracudaMaxTTL)
+	if includeCloudflare {
+		section += "\n[integrations.cloudflare]\nenabled = false\nmode = 'observe'\n"
+	}
+	return canonicalizeGeneratedTOML(content + section)
 }
 
 // Retain the previous generated standard profile as an exact ownership model;
@@ -127,6 +135,11 @@ func DefaultModularFileVariants(outputDir string) (map[string][]string, error) {
 	// Normalize only the immutable historical literal with the same bounded
 	// rewrite used by the supported HA compatibility migration.
 	integrationPath := filepath.Join("modules", "40-integrations.toml")
+	earlier, err := freshIntegrations(standard[integrationPath], false)
+	if err != nil {
+		return nil, err
+	}
+	variants[integrationPath] = append(variants[integrationPath], earlier)
 	integration, found, enabled, err := rewriteTOMLBoolAssignment([]byte(historical["modules/40-integrations.toml"]), "integrations.ha", "enabled", false)
 	if err != nil || !found || !enabled {
 		return nil, fmt.Errorf("historical integration default cannot be normalized exactly")

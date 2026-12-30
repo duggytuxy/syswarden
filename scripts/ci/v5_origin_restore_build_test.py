@@ -856,7 +856,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         private = (str(directory), extra[-1])
         return before, args, directory, switch, plan, option, extra, private
 
-    def response_fixture(self, *, headers=False, dates=False, digests=False):
+    def response_fixture(self, *, headers=False, dates=False, digests=False, sequential=False):
         _, args, readers, _, plan, _, extra, private = self.promotion_fixture()
         directory = self.origin.parent / "responses"
         directory.mkdir(mode=0o700)
@@ -865,6 +865,8 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             schema = "syswarden-reader-responses/v3"
         if digests:
             schema = "syswarden-reader-responses/v4"
+        if sequential:
+            schema = "syswarden-reader-responses/v5"
         responses = dict(schema=schema, readers_sha256=extra[-1])
         data = {}
 
@@ -884,7 +886,8 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     body = (readers / role / name).read_bytes()
                     value = base64.b64encode(bytes.fromhex(digest(body))).decode()
                     fields["content-digest"] = [f"sha-256=:{value}:"]
-                summary += "\t0\t0\t" + json.dumps(fields, indent=1)
+                transfer = "GET\t0.002000\t" if sequential else ""
+                summary += "\t0\t0\t" + transfer + json.dumps(fields, indent=1)
             return (summary + "\n").encode()
 
         for role in ("before", "after"):
@@ -982,6 +985,31 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     with self.subTest(role=role):
                         self.run_documented(args + extra + option(**{role: changed}), private, 1)
             candidate.assert_not_called()
+
+    def test_sequential_gets_fit_the_reader_interval_and_bind_request_order_to_discovery(self):
+        args, extra, private, _, data, option = self.response_fixture(
+            headers=True, dates=True, digests=True, sequential=True)
+        report = self.run_documented(args + extra + option(), private, 0)
+        self.assertEqual(report["reader_sequential_gets_compared"], 12)
+        self.assertFalse(report["live_routing_verified"] or report["concurrent_downloads_verified"])
+        sequences = report["reader_request_sha256"]
+        for role, wire in data.items():
+            lines = [line.split(b"\t", 1)[0] + b"\n" for line in wire.splitlines() if line.startswith(b"https:")]
+            channel = self.state["previous_sha256" if role == "before" else "channel_sha256"]
+            expected = digest(b"syswarden.promotion-requests.v1\0" + bytes.fromhex(channel) + b"".join(lines))
+            self.assertEqual(sequences[role], expected)
+            for bad in (b"HEAD\t0.002000", b"GET\t0.000000", b"GET\t0.0020", b"GET\t2e-3",
+                        b"GET\t0.002001", b"GET\t0.003001", b"GET\t-0.000001", b"GET\t00.002000"):
+                if role == "before" and bad == b"GET\t0.002001":
+                    continue  # This reader has an extra millisecond.
+                changed = wire.replace(b"GET\t0.002000", bad)
+                with self.subTest(role=role, value=bad):
+                    self.run_documented(args + extra + option(**{role: changed}), private, 1)
+        entries = data["after"].split(b"\n}\n")
+        entries[1], entries[2] = entries[2], entries[1]
+        changed = self.run_documented(args + extra + option(after=b"\n}\n".join(entries)), private, 0)
+        self.assertEqual(changed["reader_request_sha256"]["before"], sequences["before"])
+        self.assertNotEqual(changed["reader_request_sha256"]["after"], sequences["after"])
 
     def test_reader_response_summaries_bind_direct_complete_transfers_on_both_sides(self):
         args, extra, private, responses, data, option = self.response_fixture()

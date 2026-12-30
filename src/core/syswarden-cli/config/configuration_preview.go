@@ -171,6 +171,9 @@ func configurationEffects(c *ModularConfig) []ConfigurationEffect {
 	if c.Integrations.BunkerWeb.Enabled {
 		add("BunkerWeb", "The selected integration remains independent from native HA. Its settings, source ownership, expiry and synchronization need separate verification; selection does not transfer ownership of BunkerWeb policy to SYSwarden.")
 	}
+	if c.Integrations.Cloudflare.Enabled {
+		add("Cloudflare", "Observation only. Read a finite Firewall Events export for one approved zone and hostname. No listener or firewall write is authorized.")
+	}
 	if c.Integrations.Barracuda.Enabled {
 		add("Barracuda", fmt.Sprintf("Observation only. The local duration limit is %d seconds. This selection starts no collector, changes no logging service and authorizes no firewall writes.", c.Integrations.Barracuda.MaxTTLSeconds))
 	}

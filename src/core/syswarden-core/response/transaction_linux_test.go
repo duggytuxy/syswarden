@@ -82,6 +82,63 @@ func beginFixture(t *testing.T, d *os.File, kind string) Receipt {
 	return r
 }
 
+func TestPlaybookAdmissionSeparatesSafeguards(t *testing.T) {
+	for _, kind := range []string{Block, Isolate, Quarantine} {
+		t.Run(kind, func(t *testing.T) {
+			p := playbookFixture(kind, testStart)
+			a, f := &p.Access, &p.Artifact
+			pins := []*string{&a.SSHSHA256, &a.ConsoleRecoverySHA256, &a.HASHA256, &a.ExclusionsSHA256, &a.LocalExpirySHA256}
+			if kind == Quarantine {
+				pins = []*string{&f.BaselineSHA256, &f.ContentSHA256, &f.MetadataSHA256, &f.EvidenceSHA256}
+			}
+			for i, pin := range pins {
+				for _, earlier := range pins[:i] {
+					// Matching baseline and modified bytes already fail target validation.
+					if kind == Quarantine && i == 1 {
+						continue
+					}
+					original := *pin
+					*pin = *earlier
+					target, err := p.TargetDigest()
+					if err != nil {
+						t.Fatal(err)
+					}
+					p.Scope.TargetSHA256 = target
+					q := signedAttempt(t, p)
+					d := privateDir(t, "")
+					at := q.Inspection.ObservedAt
+					if preview, err := PreviewPlan(p); preview != (Preview{}) || !errors.Is(err, ErrInvalidPlan) {
+						t.Fatal("reused safeguard received a preview", err)
+					}
+					if got, err := Begin(d, q, at); got != (Receipt{}) || !errors.Is(err, ErrApproval) {
+						t.Fatal("signed reuse received an intent", err)
+					}
+					if entries, err := d.ReadDir(-1); err != nil || len(entries) != 0 {
+						t.Fatal("refusal created a record", err)
+					}
+					// Independently retained v1 records still support historical review.
+					base, err := q.authorize(at)
+					if err != nil {
+						t.Fatal(err)
+					}
+					first := base.intent(at)
+					historical, err := accessLog(d, base, &first, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := RecoverReviewed(d, q, historical.ApprovalDigest(), historical.Head(), at)
+					historical.reviewOnly = true
+					if err != nil || got != historical {
+						t.Fatal("historical comparison failed", err)
+					}
+					*pin = original
+				}
+			}
+			beginFixture(t, privateDir(t, ""), kind)
+		})
+	}
+}
+
 func TestApprovedRecoveryAtEachBoundary(t *testing.T) {
 	for _, kind := range []string{Block, Isolate, Quarantine} {
 		t.Run(kind, func(t *testing.T) {

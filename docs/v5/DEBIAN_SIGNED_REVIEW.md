@@ -765,3 +765,37 @@ Use a trusted collector on a consistent snapshot. Never follow links
 or run commands built from a submitted list. Keep the original exports
 private. Matching digests cannot establish collector integrity, modes,
 link targets, running code or successful removal.
+
+### Compare file ownership, permissions and launcher targets
+
+For #235 add `--package-metadata` to the `--package-checksums` review.
+Collect `<stage>.metadata` in the controls directory at the seven known
+installations. Include every regular data file and symbolic link in the
+corresponding DEB. Exclude directories, control members and any invented
+installation at interruption. The reviewer compares each record with the
+archive type, permissions, numeric root ownership and exact link target.
+Require `package_metadata_entries_compared` to equal the combined number
+of files and links across all seven inventories.
+
+For #265 add `--dpkg-conffile-metadata "${METADATA_SHA256:?}"` to the
+`--dpkg-conffiles` review. Pin the preflight metadata independently of
+the database and checksum pins. Keep `<stage>.conffile-metadata` in the
+status directory at all nine stages, including the interruption. Cover
+exactly the active unrelated regular conffiles, with their separately
+approved local modes and numeric owners. Keep each file within 16 MiB.
+Require `conffile_metadata_snapshots_compared` equal to 9.
+
+Both exports use one LF-terminated row per path in ascending path byte
+order. Use six tab-separated fields. The following rows are synthetic.
+
+```text
+file	0750	0	0	-	/opt/syswarden/bin/syswarden-cli
+link	0777	0	0	/opt/syswarden/bin/syswarden-cli	/usr/local/bin/syswarden
+```
+
+Record `file` or `link`, four octal permission digits, decimal UID and
+GID without padding, literal link target or `-` for a file, and the
+absolute path. Use a trusted collector on a consistent snapshot. Inspect
+links without following them. Preserve discrepancies and local overrides
+for review. These auxiliary exports do not extend the signed campaign or
+prove ACLs, effective access, package ownership of shared paths or removal.

@@ -171,16 +171,15 @@ const alertReviewHelp = `Local alerts | Keyboard help   ? Toggle help   Ctrl+C E
 j/Down Next   k/Up Previous   Enter Inspect   Esc Back
 Home/End First/last row       PgUp/PgDn Move one page
 p Pause/resume   P Next match/cancel   N Preview pending
-R Wait for repeat   G Group by kind, IP and exact context
-f Filter feed by source: ALL / KERNEL / WAF
+R Wait for repeat  W Open group on repeat  F Filter group
+f Filter feed by source   G Group by kind, IP and context
 i Selected IP (+IP)  s Service or kernel context (+CTX)
 r Toggle report kind   / Choose a kind   c Clear filters
 b WAF bans   b/n Previous/next detail   a IP history
 [ ] Same IP   { } Same IP and context   < > WAF bans
 t Times   r Ban review   ( ) Same service in ban review
 u/U Allowed  d/D Detected  Shift for previous in service
-h Times and firewall changes   v Firewall   m Ages
-g Gaps by source   o Source totals and field coverage
+h Health   v Firewall   m Ages   g Gaps   o Source totals
 x Reports  [ ] Pick  Enter Inspect  Left/Right Receipt
 
 Review pauses the display. Collection and source status continue.
@@ -213,6 +212,7 @@ type alertReview struct {
 	showReports, showChecks       bool
 	showGroup                     bool
 	repeatFrom                    uint64
+	openOnRepeat                  bool
 	groupRow                      int
 	reportRows                    [len(reportKinds)]int
 	reportPick, reportOffset      int
@@ -339,7 +339,7 @@ func (v *alertReview) setFilterKind(source, address, contextKey string, kind int
 	}
 	v.clearPicks()
 	// The one-shot pause belongs to this exact set of filters.
-	v.pauseNext, v.repeatFrom = false, 0
+	v.pauseNext, v.repeatFrom, v.openOnRepeat = false, 0, false
 	v.filter, v.address, v.contextKey, v.kind = source, address, contextKey, kind
 	// Keep one session number while a filter hides a paused receipt.
 	// An explicit move, inspection or resume replaces that preference.
@@ -371,6 +371,8 @@ func (v *alertReview) updateStatus() {
 		state = "PAUSED"
 	} else if v.pauseNext {
 		state = "PAUSE NEXT"
+	} else if v.openOnRepeat {
+		state = "WAIT GROUP"
 	} else if v.repeatFrom != 0 {
 		state = "WAIT REPEAT"
 	}
@@ -429,7 +431,7 @@ func (v *alertReview) selectRow(row, _ int) {
 }
 
 func (v *alertReview) pause() {
-	v.paused, v.pauseNext, v.repeatFrom = true, false, 0
+	v.paused, v.pauseNext, v.repeatFrom, v.openOnRepeat = true, false, 0, false
 }
 
 func (v *alertReview) receive(item terminalAlert) {
@@ -460,8 +462,12 @@ func (v *alertReview) receive(item terminalAlert) {
 	// Stop on the first new match in delivery order. Later items in
 	// this same draw batch must already enter the pending ring.
 	if (v.pauseNext || v.repeatFrom != 0) && v.matches(item) && (v.pauseNext || v.repeated(item)) {
+		open := v.openOnRepeat
 		v.pause()
 		v.focusRow(0)
+		if page, _ := v.pages.GetFrontPage(); open && (page == "feed" || page == "help" && v.beforeHelp == "feed") {
+			v.inspect(page, 'G')
+		}
 		return
 	}
 	v.follow()
@@ -563,6 +569,32 @@ func (v *alertReview) showDetail(step int, address bool) {
 	v.pages.SwitchToPage("detail")
 }
 
+// A repeat may open a group behind help. A kind chooser keeps its focus
+// and the paused feed, since a new filter can hide the triggering row.
+func (v *alertReview) inspect(page string, key rune) {
+	v.clearPicks()
+	gaps, stats, ages := key == 'g', key == 'o', key == 'm'
+	reports, checks, group := key == 'x', key == 'v', key == 'G'
+	if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages &&
+		v.showReports == reports && v.showChecks == checks && v.showGroup == group {
+		v.pages.SwitchToPage(v.beforeHealth)
+		return
+	}
+	v.pause()
+	v.showGaps, v.showStats, v.showAges = gaps, stats, ages
+	v.showReports, v.showChecks, v.showGroup = reports, checks, group
+	v.updateStatus()
+	v.health.ScrollToBeginning()
+	if page == "help" {
+		v.beforeHealth, v.beforeHelp = v.beforeHelp, "health"
+		return
+	}
+	if page != "health" {
+		v.beforeHealth = page
+	}
+	v.pages.SwitchToPage("health")
+}
+
 func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	page, _ := v.pages.GetFrontPage()
 	if event.Key() == tcell.KeyRune && event.Rune() == '?' {
@@ -603,27 +635,10 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 	if page != "help" && event.Key() == tcell.KeyRune && strings.ContainsRune("hgomxvG", event.Rune()) {
-		v.clearPicks()
-		key := event.Rune()
-		gaps, stats, ages := key == 'g', key == 'o', key == 'm'
-		reports, checks, group := key == 'x', key == 'v', key == 'G'
-		if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages &&
-			v.showReports == reports && v.showChecks == checks && v.showGroup == group {
-			v.pages.SwitchToPage(v.beforeHealth)
-		} else {
-			v.pause()
-			if page != "health" {
-				v.beforeHealth = page
-			}
-			v.showGaps, v.showStats, v.showAges = gaps, stats, ages
-			v.showReports, v.showChecks, v.showGroup = reports, checks, group
-			v.updateStatus()
-			v.health.ScrollToBeginning()
-			v.pages.SwitchToPage("health")
-		}
+		v.inspect(page, event.Rune())
 		return nil
 	}
-	if page == "health" && v.showGroup && v.groupKey(event.Key()) {
+	if page == "health" && v.showGroup && v.groupKey(event) {
 		return nil
 	}
 	if page == "health" && (v.showAges || v.showReports) && v.paused {
@@ -705,17 +720,18 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			switch event.Rune() {
 			case 'P':
 				if !v.paused {
-					v.pauseNext, v.repeatFrom = !v.pauseNext, 0
+					v.pauseNext, v.repeatFrom, v.openOnRepeat = !v.pauseNext, 0, false
 					v.updateStatus()
 				}
 				return nil
-			case 'R':
+			case 'R', 'W':
 				if !v.paused && (v.kind == 0 || reportKinds[v.kind-1].code != "JSON ERROR") {
 					v.pauseNext = false
-					if v.repeatFrom == 0 {
-						v.repeatFrom = v.seen + 1
+					open := event.Rune() == 'W'
+					if v.repeatFrom == 0 || open != v.openOnRepeat {
+						v.repeatFrom, v.openOnRepeat = v.seen+1, open
 					} else {
-						v.repeatFrom = 0
+						v.repeatFrom, v.openOnRepeat = 0, false
 					}
 					v.updateStatus()
 				}

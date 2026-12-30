@@ -75,8 +75,20 @@ def _conffile_paths(paragraph: bytes):
                 yield entry[1]
 
 
-def status_snapshot(raw: bytes, installed: bytes | None, *,
-                    conffiles: bytes | None = None) -> tuple[bytes, dict[str, bytes]]:
+def _conffile_metadata(raw: bytes, paths: set[bytes]) -> None:
+    """Keep local permissions and numeric owners from the independent administrator inventory."""
+    if not raw.endswith(b"\n") or len(raw) > MAX_DATABASE_BYTES:
+        raise ValueError("invalid conffile metadata inventory")
+    for path, row in zip(sorted(paths), raw[:-1].split(b"\n", len(paths)), strict=True):
+        kind, mode, owner, group, target, recorded = row.split(b"\t", 5)
+        if (kind != b"file" or target != b"-" or recorded != path or not re.fullmatch(rb"[0-7]{4}", mode)
+                or any(not re.fullmatch(rb"0|[1-9][0-9]{0,9}", value) or int(value) >= 0xffffffff
+                       for value in (owner, group))):
+            raise ValueError("unexpected installed conffile metadata")
+
+
+def status_snapshot(raw: bytes, installed: bytes | None, *, conffiles: bytes | None = None,
+                    conffile_metadata: bytes | None = None) -> tuple[bytes, dict[str, bytes]]:
     """Recover the signed columns and the complete unrelated paragraphs from the same copy."""
     if type(raw) is not bytes or not raw.endswith(b"\n") or len(raw) > MAX_DATABASE_BYTES:
         raise ValueError("invalid Debian status database size or termination")
@@ -121,6 +133,10 @@ def status_snapshot(raw: bytes, installed: bytes | None, *,
             if (not re.fullmatch(rb"[0-9a-f]{64}", row[:64]) or row[:64] == b"0" * 64
                     or row[64:] != b"  " + path):
                 raise ValueError("installed conffile inventory differs from the dpkg database")
+    if conffile_metadata is not None:
+        if conffiles is None:
+            raise ValueError("conffile metadata requires installed checksums")
+        _conffile_metadata(conffile_metadata, paths)
     return b"".join(packages[name] for name in sorted(packages)), metadata
 
 
@@ -136,6 +152,7 @@ class MigrationMembers:
     catalog: str
     paths: frozenset[bytes]
     checksums: bytes
+    metadata: bytes
 
     def check_installed_paths(self, raw: bytes) -> None:
         """Match dpkg's path list without following any installed or archived path."""
@@ -146,7 +163,7 @@ class MigrationMembers:
 
 
 def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
-    """Return file digests only after validating the complete original or candidate DEB."""
+    """Return file observations only after validating the complete original or candidate DEB."""
     if type(source) is not bool:
         raise ValueError("invalid DEB role")
     hooks = {}
@@ -155,6 +172,7 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
     executables = {}
     paths = set()
     files = {}
+    metadata = {}
     required = {"opt/syswarden/signatures.json"}
     if source:
         required.add("control/postrm")
@@ -178,6 +196,12 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
             return
         path = b"/" + name.encode("ascii")
         paths.add(path)
+        # Tar validation already checked root ownership. Never use a shared
+        # directory entry as evidence of product ownership or follow a link.
+        if not stat.S_ISDIR(mode):
+            kind, target = (b"link", content) if stat.S_ISLNK(mode) else (b"file", b"-")
+            permissions = f"{stat.S_IMODE(mode):04o}".encode("ascii")
+            metadata[path] = b"\t".join((kind, permissions, b"0", b"0", target, path)) + b"\n"
         if stat.S_ISREG(mode):
             files[path] = hashlib.sha256(content).hexdigest()
             if name in payload._BINARIES:
@@ -196,7 +220,8 @@ def migration_members(data: bytes, *, source: bool) -> MigrationMembers:
     if required or catalog is None or len(hooks) != (4 if source else 3):
         raise ValueError("incomplete DEB payload")
     checksums = b"".join(files[path].encode("ascii") + b"  " + path + b"\n" for path in sorted(files))
-    return MigrationMembers(executables, hooks, catalog, frozenset(paths), checksums)
+    return MigrationMembers(executables, hooks, catalog, frozenset(paths), checksums,
+                            b"".join(metadata[path] for path in sorted(metadata)))
 
 
 def check_source(data: bytes) -> dict[str, str]:

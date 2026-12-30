@@ -481,7 +481,7 @@ func inventoryVersion(family, raw string) (string, error) {
 	if family == "rpm" {
 		manager, arch, state = "rpm", "x86_64", "0"
 	}
-	foundManager := false
+	foundManager, agentHeld := false, false
 	version := ""
 	for line := range strings.SplitSeq(strings.TrimSuffix(raw, "\n"), "\n") {
 		fields := strings.SplitN(line, "\t", 5)
@@ -492,7 +492,8 @@ func inventoryVersion(family, raw string) (string, error) {
 		case "wazuh-manager":
 			return "", errors.New("existing Wazuh manager registration requires administrator review")
 		case manager, "wazuh-agent":
-			if fields[1] != arch || fields[2] != state || fields[3] == "" {
+			held := family == "deb" && fields[0] == "wazuh-agent" && fields[2] == "hold ok installed"
+			if fields[1] != arch || (fields[2] != state && !held) || fields[3] == "" {
 				return "", invalid
 			}
 			if fields[0] == manager {
@@ -506,11 +507,14 @@ func inventoryVersion(family, raw string) (string, error) {
 				(family == "rpm" && !strings.Contains(fields[3], "-")) {
 				return "", invalid
 			}
-			version = fields[3]
+			version, agentHeld = fields[3], held
 		}
 	}
 	if !foundManager {
 		return "", invalid
+	}
+	if agentHeld {
+		return "", errors.New("preserve the administrator's Wazuh agent package hold and review the installation independently")
 	}
 	return version, nil
 }

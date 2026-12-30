@@ -11,6 +11,7 @@ import (
 type StructureTiming struct {
 	ChallengeToCapture, CaptureToCollection, CollectionToAssessment string `json:"-"`
 	CaptureAge, ObservationAge, ReviewLeft                          string `json:"-"`
+	FirstMeasurement, MeasurementGap, ObservationToCollection       string `json:"-"`
 	// WindowUsed starts at the trusted challenge rounded down to the
 	// millisecond. Capture age alone can understate the consumed lifetime.
 	WindowUsed       string `json:"-"`
@@ -39,14 +40,25 @@ func ProjectStructureTiming(challenge, capture, observed, collected, assessed, u
 		}
 		return d.Truncate(time.Millisecond).String()
 	}
+	// Compare the recorded instants before rounding. Equal display ages
+	// can conceal an earlier node observation or firewall capture.
+	first := "Same timestamp"
+	if capture.Before(observed) {
+		first = "Firewall capture"
+	} else if observed.Before(capture) {
+		first = "Node observation"
+	}
 	return StructureTiming{
-		ChallengeToCapture:     interval(capture.Sub(challenge)),
-		CaptureToCollection:    interval(collected.Sub(capture)),
-		CollectionToAssessment: interval(assessed.Sub(collected)),
-		CaptureAge:             interval(assessed.Sub(capture)),
-		ObservationAge:         interval(assessed.Sub(observed)),
-		ReviewLeft:             interval(until.Sub(assessed)),
-		WindowUsed:             interval(assessed.Sub(start)),
-		FirewallAtCutoff:       firewallEnd.Equal(until),
+		ChallengeToCapture:      interval(capture.Sub(challenge)),
+		CaptureToCollection:     interval(collected.Sub(capture)),
+		CollectionToAssessment:  interval(assessed.Sub(collected)),
+		CaptureAge:              interval(assessed.Sub(capture)),
+		ObservationAge:          interval(assessed.Sub(observed)),
+		ObservationToCollection: interval(collected.Sub(observed)),
+		FirstMeasurement:        first,
+		MeasurementGap:          interval(capture.Sub(observed).Abs()),
+		ReviewLeft:              interval(until.Sub(assessed)),
+		WindowUsed:              interval(assessed.Sub(start)),
+		FirewallAtCutoff:        firewallEnd.Equal(until),
 	}, nil
 }

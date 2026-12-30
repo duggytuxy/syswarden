@@ -453,6 +453,20 @@ uses different capture and observation times and a disconnected peer.
 These private values support the [offline review](FLEET_CONSOLE.md#compare-firewall-and-node-ages).
 They establish no live transport or independent packet verdict.
 
+### Compare ages within the affected positions
+
+With timing permission, `OldestObservation` marks the earliest signed
+node observation among current affected positions. `OldestCapture`
+independently marks the earliest firewall capture in the same set. A
+different position can lead each comparison. Exact ties mark every
+tied position. A single eligible position has both flags.
+
+The [synthetic comparison](../../src/core/syswarden-core/peerread/structure_ages_linux_amd64_test.go)
+checks observations one nanosecond apart and an older report from a
+matching node. That node stays outside the comparison. It can still
+shorten the read window. Neither flag changes the deadline or proves
+that a measurement is stale.
+
 ### Identify reports due at the shared deadline
 
 With timing permission, `ReportAtCutoff` marks a current affected

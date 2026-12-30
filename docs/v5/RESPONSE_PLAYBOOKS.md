@@ -36,6 +36,16 @@ evidence of an armed local deadline that survives restart and loss of the
 console. The fixed effect deadline runs from issuance. The plan must expire
 by that deadline. A retry cannot extend it. Quarantine has no timed restore.
 
+Preview and intent admission reject a digest reused across those five
+checks. For quarantine, keep the baseline, modified content, metadata
+and evidence digests distinct. The independent recovery copy must still
+match the modified bytes. This check also applies to a new restore review.
+If a proposal repeats a digest, collect the missing record and obtain
+a fresh review. Keep earlier signed records unchanged for historical
+comparison. [Admission tests](../../src/core/syswarden-core/response/transaction_linux_test.go)
+exercise all three playbooks with matching signatures and approvals.
+Distinct digests alone cannot establish that the checks succeeded.
+
 Require fresh MFA at approval and execution. A principal distinct from the
 initiator and executor must approve the exact digest. The transaction must
 start within five minutes of approval and before plan expiry. A playbook

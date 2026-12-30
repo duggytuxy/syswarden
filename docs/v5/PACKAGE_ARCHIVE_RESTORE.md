@@ -668,6 +668,32 @@ for its own reader and URL. Missing, duplicate or mismatched values
 stop selection. This comparison cannot authenticate a server or replace
 signed metadata and package verification.
 
+### Compare sequential downloads with the recorded interval
+
+For #266 use `syswarden-reader-responses/v5` when each reader downloads
+its files sequentially. The two readers still overlap. Preserve the v4
+inputs and checks and use this write-out format for each transfer.
+
+```text
+%{url_effective}\t%{response_code}\t%{num_redirects}\t%{size_download}\t%{exitcode}\t%{ssl_verify_result}\t%{method}\t%{time_total}\t%{header_json}\n
+```
+
+Require GET and positive elapsed seconds with six fractional digits.
+Record resolution after completing discovery. The sum of the remaining
+durations must fit between resolution and completion for each reader.
+Keep the original measurements on a discrepancy. Review rounding,
+clock errors or parallel transfers separately.
+
+Require `reader_sequential_gets_compared` equal to the response count.
+Retain `reader_request_sha256.before` and `reader_request_sha256.after`
+with their corresponding discovery pins for the
+[rendered command comparison](PACKAGE_DELIVERY_REVIEW.md#compare-rendered-downloads-with-a-promotion-rehearsal).
+Each digest covers ASCII `syswarden.promotion-requests.v1`, one zero byte,
+the 32-byte discovery SHA-256 and the effective ASCII URLs in transfer
+order, each followed by LF, starting with discovery. These comparisons
+cannot establish live timing, routing, outage behavior or actual field
+collection.
+
 ## Compare configuration and data after returning to the baseline
 
 Use the [installed captures](#check-the-files-captured-during-a-patch-and-return)

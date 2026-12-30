@@ -377,6 +377,36 @@ def _compare_copies(records, pin, commands, inventory_pin, decisions_pin):
         if (any(row[key] != expected[key] for key in ("surface", "entry", "line"))
                 or hashlib.sha256(row["text"].encode("utf-8")).hexdigest() != expected["sha256"]):
             raise ValueError("rendered command differs from its source")
+    return copies
+
+
+def _compare_transfers(selection, copies):
+    """Compare exact rendered download blocks against one discovery and the audited GET sequences."""
+    if __package__:
+        from . import v5_origin_review as origin
+    else:
+        import v5_origin_review as origin
+    channel, *requests = selection
+    approved = {origin.delivery._require_pin(pin) for pin in requests}
+    if not approved or len(approved) != len(requests):
+        raise ValueError("missing or duplicate promotion transfer")
+    observed = set()
+    versions = set()
+    count = 0
+    for row in copies:
+        if "/prod/linux/" not in row["text"].lower():
+            continue
+        # _compare_copies has already rejected incomplete verification
+        # sets, ambiguous assignments and malformed package selections.
+        targets = _expanded_downloads(row["text"])
+        if len(targets) < 2 or targets[0] != origin.BASE + "latest/channel.json":
+            raise ValueError("expected discovery and immutable downloads together")
+        versions.add(targets[1].removeprefix(origin.BASE).partition("/")[0])
+        observed.add(origin.request_sequence_sha256(channel, targets))
+        count += 1
+    if len(versions) != 1 or observed != approved:
+        raise ValueError("rendered downloads differ from the promotion rehearsal")
+    return count
 
 
 def _compare_links(records, pin, anchors, inventory_pin, decisions_pin):
@@ -408,7 +438,8 @@ def _compare_links(records, pin, anchors, inventory_pin, decisions_pin):
             raise ValueError("unexpected rendered destination")
 
 
-def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, anchors=None, links_pin=None):
+def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, anchors=None, links_pin=None,
+                  promotion=None):
     """Compare complete reviewer coverage without disclosing any private text."""
     if __package__:
         from . import v5_migration_records as private
@@ -442,13 +473,16 @@ def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, a
             if action == "historical" and tag_pin and hashlib.sha256(version.encode()).hexdigest() != tag_pin:
                 raise ValueError("historical version differs from the literal release target")
             counts[action] += 1
+        transfers = None
         if copies_pin is not None:
-            _compare_copies(records, copies_pin, commands, inventory_pin, pin)
+            copies = _compare_copies(records, copies_pin, commands, inventory_pin, pin)
+            if promotion is not None:
+                transfers = _compare_transfers(promotion, copies)
         if links_pin is not None:
             _compare_links(records, links_pin, anchors, inventory_pin, pin)
         records.claim_files(set())
         records.recheck()
-    return counts
+    return counts, transfers
 
 
 class _Parser(argparse.ArgumentParser):
@@ -466,17 +500,22 @@ def main(argv=None):
                         help="include positions and digests for Markdown shell examples")
     parser.add_argument("--rendered-commands", action="append", metavar="SHA256",
                         help="compare private copies from rendered pages with the pinned shell examples")
+    parser.add_argument("--promotion-transfers", action="append", nargs="+", metavar="SHA256",
+                        help="compare rendered downloads against a channel pin and its ordered GET sequence pins")
     parser.add_argument("--rendered-links", action="append", metavar="SHA256",
                         help="compare private rendered release links and resolved destinations")
     options = vars(parser.parse_args(argv))
     dispositions = options.pop("dispositions")
     inventory = options.pop("command_inventory")
     copies = options.pop("rendered_commands")
+    promotions = options.pop("promotion_transfers")
     links = options.pop("rendered_links")
     anchors = [] if links else None
     commands = [] if inventory or copies else None
     inventories = []
     try:
+        if promotions is not None and (len(promotions) != 1 or copies is None):
+            raise ValueError("promotion transfers require rendered commands")
         if inventory > 1 or any(option is not None and (len(option) != 1 or dispositions is None)
                                 for option in (copies, links)):
             raise ValueError("ambiguous or incomplete command selections")
@@ -493,9 +532,12 @@ def main(argv=None):
                       release_acceptance=False)
         if dispositions is not None:
             selection, = dispositions
-            counts = _dispositions(selection, inventories, pin, commands, copies[0] if copies else None,
-                                   anchors, links[0] if links else None)
+            counts, transfers = _dispositions(selection, inventories, pin, commands, copies[0] if copies else None,
+                                              anchors, links[0] if links else None,
+                                              promotions[0] if promotions else None)
             report.update(dispositions=counts, commands_verified=False)
+            if transfers is not None:
+                report.update(rendered_transfers_compared=transfers)
             if links:
                 report.update(rendered_links_compared=len(anchors), remote_targets_verified=False)
         if commands is not None:

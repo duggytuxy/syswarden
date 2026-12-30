@@ -273,7 +273,7 @@ class IsolationTests(unittest.TestCase):
         prefix, plan, denied = self.pair_inputs(list(tools.values()))
         self.doc = isolation.template(io.BytesIO(prefix), *self.pins, native=True)
 
-        def combined(previous, records, status, *, first_record=None, writes=True, checkpoint=None):
+        def combined(previous, records, status, *, first_record=None, writes=True, checkpoint=None, collectors=False):
             current = json.dumps(self.doc).encode()
             build = json.dumps(dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(current),
                                     executables=tools)).encode()
@@ -295,7 +295,7 @@ class IsolationTests(unittest.TestCase):
                 head += frame(previous)
                 mode = "require-native-progress"
             if checkpoint is not None:
-                mode = "require-native-checkpoint"
+                mode = "require-native-collectors" if collectors else "require-native-checkpoint"
                 extra, signed = checkpoint(pins)
                 pins.extend(extra)
                 head += signed
@@ -359,6 +359,81 @@ class IsolationTests(unittest.TestCase):
         incomplete = combined(prior, partial + failed, 3, checkpoint=signer())
         self.assertTrue(incomplete["progress"]["checkpoint_signature_verified"])
         self.assertEqual(incomplete["native"]["failed"], 1)
+
+    def test_collector_roster_authenticates_all_assigned_profiles_and_preserves_failed_results(self):
+        combined = self.coverage_fixture()
+        prior = json.dumps(self.doc).encode()
+        records = b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
+                           for i in range(16) for j in range(24) if (i, j) != (15, 23))
+        final = self.receipt(15, 23, b"private final")
+        qualification = self.pins[-1]
+
+        def sign(domain, *pins):
+            _, signature, key, authority = make_seal(
+                evidence_sha256=pins[0], binding_sha256=pins[1], channel_sha256=qualification,
+                commit=self.pins[1], latest_ms=1, _domain=domain + b"\0",
+                _transform=lambda _: bytes.fromhex("".join(pins)),
+            )
+            return authority, frame(key) + frame(signature)
+
+        def signed_collections(only=None):
+            groups = {}
+            for cell in self.doc["cells"]:
+                if only is not None and cell["profile"] != only:
+                    continue
+                groups.setdefault(cell["profile"] == self.doc["cells"][0]["profile"], []).append(cell)
+            assignments, proofs = {}, []
+            for cells in groups.values():
+                body = json.dumps(cells, sort_keys=True, separators=(",", ":")).encode()
+                key, signature = sign(b"syswarden.isolation-collector.v1", qualification, pin(body))
+                assignments.update({cell["profile"]: key for cell in cells})
+                proofs.append(signature)
+            return assignments, proofs
+
+        def verify(expected, *, assignment=None, signatures=None, denied=None, altered=False, reuse=False):
+            def checkpoint(pins):
+                current, build, pair, expiry, previous = pins
+                authority, custody = sign(b"syswarden.isolation-checkpoint.v1",
+                                          qualification, previous, current, build, pair, expiry)
+                collectors = assignment if assignment is not None else approved
+                if reuse:
+                    collectors = dict.fromkeys(approved, authority)
+                roster = json.dumps(dict(schema="syswarden.isolation-roster.v1", qualification_sha256=qualification,
+                                         collectors=collectors)).encode()
+                extra = [authority, pin(b"wrong roster") if altered else pin(roster)]
+                if denied:
+                    extra.append(denied)
+                evidence = custody if reuse else b"".join(signatures if signatures is not None else proofs)
+                return extra, custody + frame(roster) + evidence
+            return combined(prior, records + final, expected, checkpoint=checkpoint, collectors=True)
+
+        approved, proofs = signed_collections()
+        result = verify(0)
+        self.assertEqual(result["progress"]["collector_signatures_verified"], 2)
+        self.assertEqual(result["receipts_compared"], 384)
+        self.assertFalse(result["execution_verified"] or result["release_acceptance"])
+        first = next(iter(approved))
+        self.assertNotIn(approved[first], json.dumps(result))
+        verify(1, denied=approved[first])
+        verify(1, altered=True)
+        verify(1, reuse=True)
+        verify(1, assignment={name: key for name, key in approved.items() if name != first})
+        verify(1, assignment=approved | {first: pin(b"another collector")})
+        verify(1, signatures=proofs[::-1])
+        verify(1, signatures=proofs[:-1])
+        # A fresh custody signature cannot speak for either collector.
+        final = self.receipt(15, 23, b"private failure", "failed")
+        verify(1)
+        approved, proofs = signed_collections()
+        failed = verify(3)
+        self.assertEqual(failed["native"]["failed"], 1)
+        self.assertEqual(failed["coverage"]["open_by_operation"]["purge"], 1)
+        self.doc = json.loads(prior)
+        records, final = self.receipt(0, 0, b"one installation"), b""
+        approved, proofs = signed_collections(only=first)
+        partial = verify(3)
+        self.assertEqual(partial["progress"]["collector_signatures_verified"], 1)
+        self.assertEqual(partial["native"]["missing"], 383)
 
     def test_required_coverage_keeps_archived_read_controls_incomplete_despite_all_native_passes(self):
         combined = self.coverage_fixture()

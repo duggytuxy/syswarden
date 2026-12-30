@@ -75,35 +75,83 @@ type Coverage struct {
 	Complete  bool
 	Prefixes  []netip.Prefix
 	Intervals []Interval
+	Timed     []TimedEntry
 }
 
 type Interval struct{ First, Last netip.Addr }
 
-func (c Coverage) covers(ip netip.Addr) (bool, error) {
-	if !c.Complete {
+// TimedEntry is one independently observed expiry and exactly one range.
+// A single address is a full-length prefix or a one-address interval.
+type TimedEntry struct {
+	Prefix   netip.Prefix
+	Interval Interval
+	Until    time.Time
+}
+
+func contains(ip netip.Addr, p netip.Prefix, r Interval) (bool, error) {
+	if p != (netip.Prefix{}) {
+		if r != (Interval{}) || !p.IsValid() || p != p.Masked() || p.Addr().Is4In6() {
+			return false, errInput
+		}
+		return p.Contains(ip), nil
+	}
+	if !r.First.IsValid() || !r.Last.IsValid() || r.First.Zone() != "" || r.Last.Zone() != "" ||
+		r.First.Is4In6() || r.Last.Is4In6() || r.First.BitLen() != r.Last.BitLen() || r.First.Compare(r.Last) > 0 {
 		return false, errInput
 	}
-	found := false
+	return r.First.Compare(ip) <= 0 && ip.Compare(r.Last) <= 0, nil
+}
+
+// Find the end of continuous coverage by entries which are active now.
+// Require a fresh inventory after an expiry, even for an unrelated row.
+// Never turn an expired snapshot into a claim that the address is absent.
+func (c Coverage) covers(ip netip.Addr, now, limit time.Time) (bool, time.Time, error) {
+	if !c.Complete {
+		return false, time.Time{}, errInput
+	}
+	var until time.Time
 	for _, p := range c.Prefixes {
-		if !p.IsValid() || p != p.Masked() || p.Addr().Is4In6() {
-			return false, errInput
+		match, err := contains(ip, p, Interval{})
+		if err != nil {
+			return false, time.Time{}, err
 		}
-		found = found || p.Contains(ip)
+		if match {
+			until = limit
+		}
 	}
 	for _, r := range c.Intervals {
-		if !r.First.IsValid() || !r.Last.IsValid() || r.First.Zone() != "" || r.Last.Zone() != "" ||
-			r.First.Is4In6() || r.Last.Is4In6() || r.First.BitLen() != r.Last.BitLen() || r.First.Compare(r.Last) > 0 {
-			return false, errInput
+		match, err := contains(ip, netip.Prefix{}, r)
+		if err != nil {
+			return false, time.Time{}, err
 		}
-		found = found || (r.First.Compare(ip) <= 0 && ip.Compare(r.Last) <= 0)
+		if match {
+			until = limit
+		}
 	}
-	return found, nil
+	for _, e := range c.Timed {
+		match, err := contains(ip, e.Prefix, e.Interval)
+		if err != nil || !e.Until.After(now) {
+			return false, time.Time{}, errInput
+		}
+		if match && e.Until.After(until) {
+			until = e.Until.UTC()
+		}
+	}
+	if until.IsZero() {
+		return false, time.Time{}, nil
+	}
+	if until.Before(limit) {
+		return true, until, nil
+	}
+	return true, limit, nil
 }
 
 // Preview describes the remaining window only. It cannot be submitted
 // to the writer. Existing entries and their owners must stay intact.
 type Preview struct {
-	AlreadyCovered   bool
+	AlreadyCovered bool
+	// RecheckAt is zero for a missing address. It never extends the lock.
+	RecheckAt        time.Time
 	Deadline         time.Time
 	RemainingSeconds int64
 }
@@ -125,9 +173,9 @@ func (m Match) Review(now time.Time, limitSeconds int, targets utils.FirewallTar
 	if _, err := utils.CanonicalFirewallMutationTarget(m.client.String(), targets); err != nil {
 		return Preview{}, errors.New("client address is protected or policy is unavailable")
 	}
-	covered, err := coverage.covers(m.client)
+	covered, recheck, err := coverage.covers(m.client, now, end)
 	if err != nil {
 		return Preview{}, errors.New("firewall coverage is incomplete")
 	}
-	return Preview{AlreadyCovered: covered, Deadline: end, RemainingSeconds: int64(remaining / time.Second)}, nil
+	return Preview{AlreadyCovered: covered, RecheckAt: recheck, Deadline: end, RemainingSeconds: int64(remaining / time.Second)}, nil
 }

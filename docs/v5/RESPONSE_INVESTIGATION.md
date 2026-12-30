@@ -421,6 +421,18 @@ missing observation. It no longer qualifies for an inspected display.
 
 ## Storage and recovery boundary
 
+The local writer compares the private directory and transaction file
+metadata around replay and before an append. It takes a fresh file
+observation after writing and checks both objects again after syncing
+and reading the record back. A changed modification time can invalidate
+an acknowledgement even if the bytes still match. The writer ignores
+access time and allocated block counts. Preserve the log and independent pins
+and follow the interrupted write procedure below. A later successful
+comparison cannot establish that the earlier sync covered these bytes.
+The [persistence tests](../../src/core/syswarden-core/response/persistence_linux_amd64_test.go)
+simulate changes during sync. Keep the exclusive lease, since changes
+between samples can go undetected.
+
 Use a private local directory with mode `0700`, owned by the effective user
 and group, with trusted ancestors and stable custody. Each action file is a
 regular single-link file with mode `0600` and the same owner. The implementation

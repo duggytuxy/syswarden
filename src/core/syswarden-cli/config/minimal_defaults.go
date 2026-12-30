@@ -66,13 +66,19 @@ func preflightMissingDefaults(outputDir, master string, modules []renderedModule
 		content, err := readSecureRegularFile(moduleRoot, module.name, filepath.Join(outputDir, "modules", module.name))
 		expected := module.content
 		if !masterPresent && module.name == "40-integrations.toml" && err == nil && !bytes.Equal(content, []byte(expected)) {
-			// The previous fresh template shared the standard integration
-			// bytes. Preserve that exact file during a staging retry.
+			// Recognize both prior fresh templates without normalizing
+			// or overwriting any bytes from the interrupted installation.
 			previous, modelErr := defaultModularFileModels(outputDir, true)
 			if modelErr != nil {
 				return modelErr
 			}
 			expected = previous["modules/40-integrations.toml"]
+			if string(content) != expected {
+				expected, modelErr = freshIntegrations(expected, false)
+				if modelErr != nil {
+					return modelErr
+				}
+			}
 		}
 		if prior, ok := strings.CutPrefix(expected, freshUserTemplateHeader); module.name == userModuleName && ok && bytes.Equal(content, []byte(prior)) {
 			// An interrupted earlier installation can finish a missing master.

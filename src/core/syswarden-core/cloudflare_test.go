@@ -1,0 +1,42 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/spf13/viper"
+)
+
+func TestCloudflareReviewRequiresApprovalAndReportsOnlyCounts(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	const line = `{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}` + "\n"
+	const report = `{"schema":"syswarden.cloudflare-observation.v1","unique_records":1,"duplicate_deliveries":1,"nonfinal_matches":0,"final_block_records":1,"blocked_client_addresses":1,"addresses_with_repeat_blocks":0,"ray_ids_with_multiple_records":0}`
+	ok := func() error { return nil }
+	reject := func() error { return errors.New("unapproved") }
+	viper.Set("integrations.cloudflare.hostname", "shop.example.org")
+	viper.Set("integrations.cloudflare.zone", "example.org")
+	for _, test := range []struct {
+		load, verify func() error
+		enabled      bool
+		mode         string
+	}{{reject, ok, true, "observe"}, {ok, reject, true, "observe"}, {ok, ok, false, "observe"}, {ok, ok, true, "enforce"}} {
+		viper.Set("integrations.cloudflare.enabled", test.enabled)
+		viper.Set("integrations.cloudflare.mode", test.mode)
+		input := strings.NewReader(line)
+		var out bytes.Buffer
+		if e := reviewCloudflare(input, &out, test.load, test.verify); e == nil || out.Len() != 0 || input.Len() != len(line) {
+			t.Fatal("unapproved input consumed")
+		}
+	}
+	viper.Set("integrations.cloudflare.mode", "observe")
+	var out bytes.Buffer
+	if e := reviewCloudflare(strings.NewReader(line+line), &out, ok, ok); e != nil || out.String() != report+"\n" {
+		t.Fatal("redacted review unavailable", e)
+	}
+	if e := reviewCloudflare(strings.NewReader(line), refusedOutput{}, ok, ok); !errors.Is(e, io.ErrClosedPipe) {
+		t.Fatal("writer failure ignored")
+	}
+}

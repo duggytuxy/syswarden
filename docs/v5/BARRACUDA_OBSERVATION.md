@@ -144,3 +144,16 @@ The caller supplies current independent trust, a fresh lock observation,
 policy limits and effective coverage. Neither the review revision nor the
 preview replaces the policy evaluation, operator approval or the transaction
 engine. No durable receiver, live lock lookup or kernel writer is enabled.
+
+## Recheck overlapping temporary coverage
+
+The offline review can compare temporary prefixes and inclusive intervals
+with permanent coverage. Supply a complete snapshot at review time. An
+expired or malformed entry invalidates the snapshot even when another
+entry covers the client. Never interpret a failed read as an uncovered IP.
+
+For overlapping matches, `RecheckAt` uses the last matching expiry, capped
+at the original decision deadline and local limit. Permanent coverage
+keeps the original bounded deadline. Refresh the snapshot before rechecking.
+A shorter remaining window stays shorter. The preview schedules no job,
+renews no timer and adds no firewall entry.

@@ -50,6 +50,28 @@ class ReportingInventoryTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNone(inventory.check_text_export(name, value))
 
+    def test_nested_reporting_exports_and_package_inputs(self):
+        for value in (
+            rb'{"url":"api.abuse\u002569pdb.com"}',
+            rb'["integrations"."abuse\u005cu0069pdb"]',
+            rb'{"entry":"SYSWARDEN_ABUSE%255fAPI_KEY"}',
+            rb'{"path":"%252fapi%252fv2%252freport"}',
+            # A second pass must not erase a marker with a word boundary.
+            rb'%2Fapi%2Fv2%2Freport%2561',
+        ):
+            data = b"private-sentinel " + value
+            for name in ("restored.config", "restarted.log", "opt/share/defaults", "DEBIAN/postinst"):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError) as error:
+                    if name.endswith((".config", ".log")):
+                        inventory.check_text_export(name, data)
+                    else:
+                        inventory.inventory_entry(name, b"\x00\xff" + data, payload=True)
+                self.assertNotIn("private-sentinel", str(error.exception))
+        for value in (rb'{"path":"%252fapi%252fv2%252freporting"}',
+                      rb'{"input":"webhook%255fapi_key"}', rb'{"event":"local%2520abuse"}'):
+            self.assertIsNone(inventory.check_text_export("restarted.log", value))
+            self.assertIsNone(inventory.inventory_entry("etc/settings", value, payload=True))
+
     def test_refuse_nontext_and_hidden_export_characters(self):
         for value in (None, bytearray(b"log"), b"", b" \t\r\n", b"event\xff", b"event\rstatus",
                       b"x" * ((1 << 20) + 1), b"\xef\xbb\xbfevent", b"event\x1b[2K"):

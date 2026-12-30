@@ -33,7 +33,7 @@ requires explicit replacement. See [managed feed sources](FEED_SOURCES.md).
 | `modules/10-network.toml` | Lists, address policies, WireGuard and network choices. |
 | `modules/20-security.toml` | Detection, Layer 2 and compliance settings. |
 | `modules/30-waap.toml` | WAAP and its optional log bridge. |
-| `modules/40-integrations.toml` | HA, SIEM, Wazuh, webhooks, BunkerWeb and optional Barracuda observation. |
+| `modules/40-integrations.toml` | HA, SIEM, Wazuh, webhooks, BunkerWeb and optional Barracuda and Cloudflare observation. |
 | `modules/99-user.toml` | Deliberate administrator overrides permitted by each setting's contract. |
 
 The loader reads the master first, then all `.toml` modules in lexical filename
@@ -91,6 +91,33 @@ Run `syswarden config validate` and `syswarden config preview` to review
 the merged selection. To withdraw it, set `enabled = false` in the effective
 override and check the plan again. Observation grants no firewall access
 and starts no collector. It leaves BunkerWeb, HA and shared logging alone.
+
+### Cloudflare observation
+
+Fresh configurations include a disabled `[integrations.cloudflare]` table
+with `mode = "observe"` in `modules/40-integrations.toml`. A missing table
+keeps earlier installations inactive. Recovery recognizes the exact earlier
+template and preserves administrator changes for review.
+
+For #589, edit the existing table or add it once. Keep the whole selection
+in one file. Replace both example names with the approved scope.
+
+```toml
+[integrations.cloudflare]
+enabled = true
+mode = "observe"
+zone = "example.org"
+hostname = "shop.example.org"
+```
+
+The hostname must equal the zone or be a specific host below it. Use lower-case
+names without a trailing dot. Validation rejects environment overrides,
+unknown fields, split opt-ins and `mode = "enforce"`. Keep secrets out of the
+file. Run `syswarden config validate` and `syswarden config preview` before
+reviewing activation for this executable. Verify the approved site before
+[reviewing a private export](CLOUDFLARE_OBSERVATION.md). To withdraw consent,
+set `enabled = false` in the effective table and repeat review and activation.
+This selection never changes existing BunkerWeb or Barracuda policy.
 
 ### Migrating a flat configuration
 
