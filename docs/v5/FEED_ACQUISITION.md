@@ -128,6 +128,21 @@ The [synthetic cases](../../src/core/syswarden-core/internal/feedreview/response
 also exercise a zero ceiling, unchanged responses and partial overlap.
 This comparison cannot measure traffic impact or cumulative changes.
 
+### Set independent limits on gains and losses
+
+The source catalog may also bind `MaxAddedAddresses` and
+`MaxRemovedAddresses` in the same network acquisition policy. Use the same
+inclusive decimal format as the total limit. Omission leaves that direction
+unrestricted. An explicit `"0"` forbids any change in that direction.
+Every configured limit must pass. These are publisher review fields, not new
+operator TOML keys.
+
+For example, a replacement can retain 128 addresses, add 64 and withdraw
+128. A total ceiling of 192 accepts that change. A removal ceiling of 127
+holds the same response for review even if the total passes. The previous
+verified snapshot and retry delay remain in force. Repartitioning unchanged
+coverage costs zero in both directions. The entry limit is separate.
+
 ## Interpret one result
 
 `Finish` models one completed attempt. Independent validation supplies the

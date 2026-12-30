@@ -12,6 +12,7 @@ type StructureTiming struct {
 	ChallengeToCapture, CaptureToCollection, CollectionToAssessment string `json:"-"`
 	CaptureAge, ObservationAge, ReviewLeft                          string `json:"-"`
 	FirstMeasurement, MeasurementGap, ObservationToCollection       string `json:"-"`
+	LongerWait, WaitDifference                                      string `json:"-"`
 	// WindowUsed starts at the trusted challenge rounded down to the
 	// millisecond. Capture age alone can understate the consumed lifetime.
 	WindowUsed       string `json:"-"`
@@ -48,10 +49,24 @@ func ProjectStructureTiming(challenge, capture, observed, collected, assessed, u
 	} else if observed.Before(capture) {
 		first = "Node observation"
 	}
+	// Split only the age of the firewall capture. The wait before
+	// capture still counts against the independent challenge window.
+	before, after := collected.Sub(capture), assessed.Sub(collected)
+	longer := "Equal intervals"
+	switch {
+	case before > after:
+		longer = "Capture to collection"
+	case after > before:
+		longer = "Collection to assessment"
+	case before == 0:
+		longer = "No elapsed time"
+	}
 	return StructureTiming{
 		ChallengeToCapture:      interval(capture.Sub(challenge)),
-		CaptureToCollection:     interval(collected.Sub(capture)),
-		CollectionToAssessment:  interval(assessed.Sub(collected)),
+		CaptureToCollection:     interval(before),
+		CollectionToAssessment:  interval(after),
+		LongerWait:              longer,
+		WaitDifference:          interval((before - after).Abs()),
 		CaptureAge:              interval(assessed.Sub(capture)),
 		ObservationAge:          interval(assessed.Sub(observed)),
 		ObservationToCollection: interval(collected.Sub(observed)),

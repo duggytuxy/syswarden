@@ -544,7 +544,8 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
            pair_sha256: str | None = None, expiry_sha256: str | None = None, *,
            native: bool = False, archives: bool = False,
            previous_sha256: str | None = None, authority_sha256: str | None = None,
-           revoked: tuple[str, ...] = (), roster_sha256: str | None = None) -> dict:
+           revoked: tuple[str, ...] = (), roster_sha256: str | None = None,
+           witness: tuple[str, str] | None = None) -> dict:
     """Require the independently approved index before processing private records."""
     expected, seen, summary, reports = _inventory(stream, release, source, qualification_sha256, native=native)
     doc = _read_index(stream, index_sha256, expected, seen)
@@ -555,15 +556,24 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
         progress = _progress(previous, doc)
         progress["previous_sha256"] = previous_sha256
     _check(type(revoked) is tuple and (authority_sha256 is not None or not revoked and roster_sha256 is None))
+    _check(witness is None or (roster_sha256 is not None and type(witness) is tuple and len(witness) == 2))
     if authority_sha256 is not None:
         _check(native and archives and previous_sha256 is not None and builds_sha256 is not None
                and pair_sha256 is not None and expiry_sha256 is not None)
-        _authenticate(stream, authority_sha256, revoked, b"syswarden.isolation-checkpoint.v1",
-                      (qualification_sha256, previous_sha256, index_sha256,
-                       builds_sha256, pair_sha256, expiry_sha256), seen)
+        checkpoint = (qualification_sha256, previous_sha256, index_sha256,
+                      builds_sha256, pair_sha256, expiry_sha256)
+        _authenticate(stream, authority_sha256, revoked, b"syswarden.isolation-checkpoint.v1", checkpoint, seen)
         progress["checkpoint_signature_verified"] = True
         if roster_sha256 is not None:
             progress["collector_signatures_verified"] = _collectors(stream, roster_sha256, revoked, doc, seen)
+            if witness is not None:
+                # The caller supplies and retires the challenge outside the evidence stream.
+                key, challenge = witness
+                _check(seal._pin(challenge) and challenge not in seen and challenge not in checkpoint)
+                seen.add(challenge)
+                _authenticate(stream, key, revoked, b"syswarden.isolation-witness.v1",
+                              (challenge, authority_sha256, roster_sha256, *checkpoint), seen)
+                progress["witness_signature_verified"] = True
     if builds_sha256 is not None:
         try:
             tools = _compare_builds(stream, builds_sha256, index_sha256, summary, seen)
@@ -623,6 +633,25 @@ def review(stream: BinaryIO, release: str, source: str, qualification_sha256: st
             "components": {name: item["cases"] for name, item in expected["components"].items()}}
 
 
+def _roadmap(report: dict) -> dict:
+    """Count each postcondition separately after replaying every occupied row."""
+    counts = {stage: {check: dict.fromkeys((*RESULTS, "missing"), 0) for check in CHECKS}
+              for stage in STAGES}
+    for cell in report["cells"]:
+        for stage, checks in counts.items():
+            for tally in checks.values():
+                tally["passed"] += cell["stages"][stage]["reported_pass"]
+        for gap in cell["gaps"]:
+            for check, tally in counts[gap["stage"]].items():
+                outcome = "missing" if gap["status"] == "missing" else gap["checks"].get(check, "passed")
+                tally[outcome] += 1
+    expected = len(report["cells"]) * len(IDENTITIES)
+    _check(all(sum(tally.values()) == expected for checks in counts.values() for tally in checks.values()))
+    fields = ("source", "release", "index_sha256", "native_by_operation", "receipts_compared",
+              "execution_verified", "ivv", "release_acceptance")
+    return {**{field: report[field] for field in fields}, "checks_by_operation": counts}
+
+
 def _coverage(report: dict) -> dict:
     """Keep installed outcomes and both guests' required write controls separate."""
     priority = ("failed", "incomplete", "missing")
@@ -659,18 +688,19 @@ def main() -> int:
     args = sys.argv[1:]
     modes = {"template": 4, "review": 5, "review-builds": 6, "review-pair": 7, "review-expiry": 8,
              "template-native": 4, "extend-native": 6, "merge-native": 6,
-             "review-native": 5, "review-native-progress": 6,
+             "review-native": 5, "summarize-native": 5, "review-native-progress": 6,
              "review-native-expiry": 8, "review-native-archives": 5, "review-native-expiry-archives": 8,
              "require-native-coverage": 8, "require-native-progress": 9,
-             "require-native-checkpoint": 10, "require-native-collectors": 11}
+             "require-native-checkpoint": 10, "require-native-collectors": 11, "require-native-witness": 13}
     mode = args[0] if args else ""
     count = modes.get(mode)
-    signed = mode in ("require-native-checkpoint", "require-native-collectors")
+    signed = mode in ("require-native-checkpoint", "require-native-collectors", "require-native-witness")
     if count is None or len(args) < count or (len(args) > count and not signed):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
               "extend-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 RECEIPT_SHA256 or "
               "merge-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 INCOMING_SHA256 or "
-              "review or review-native or review-native-archives RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
+              "review or review-native or summarize-native or review-native-archives "
+              "RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 or "
               "review-native-progress RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 PREVIOUS_SHA256 or "
               "review-builds RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 or "
               "review-pair RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 BUILDS_SHA256 PAIR_SHA256 or "
@@ -681,7 +711,8 @@ def main() -> int:
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 or "
               "require-native-checkpoint RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 AUTHORITY_SHA256 [REVOKED_SHA256 ...] or "
-              "require-native-collectors with ROSTER_SHA256 between AUTHORITY_SHA256 and the revocations",
+              "require-native-collectors with ROSTER_SHA256 between AUTHORITY_SHA256 and the revocations or "
+              "require-native-witness with WITNESS_SHA256 CHALLENGE after ROSTER_SHA256",
               file=sys.stderr)
         return 2
     try:
@@ -696,14 +727,18 @@ def main() -> int:
             options = {"native": "native" in mode}
             if signed:
                 options.update(authority_sha256=args[9], revoked=tuple(args[count:]))
-                if mode == "require-native-collectors":
+                if mode in ("require-native-collectors", "require-native-witness"):
                     options["roster_sha256"] = args[10]
+                if mode == "require-native-witness":
+                    options["witness"] = (args[11], args[12])
                 args = args[:9]
             if signed or mode in ("review-native-progress", "require-native-progress"):
                 options["previous_sha256"] = args.pop()
             if require or mode.endswith("-archives"):
                 options["archives"] = True
             result = review(sys.stdin.buffer, *args[1:], **options)
+            if mode == "summarize-native":
+                result = _roadmap(result)
         if require:
             result["coverage"] = _coverage(result)
     except (ValueError, TypeError, RecursionError, RuntimeError, OSError):

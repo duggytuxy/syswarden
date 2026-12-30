@@ -322,6 +322,23 @@ The [signed continuation test](../../src/core/syswarden-core/integrity/scan_rest
 covers a scheduled change after a missed hint and a canceled final scan.
 Publication custody and restart authorization remain separate.
 
+When the reviewing process still holds **all receipts across several
+restarts**, pair each `ScanHistory` with its corresponding signed
+`AuditPublication` in a `RestartPublication`. Keep `Comparisons` nil.
+Call [VerifyRestartSeries](../../src/core/syswarden-core/integrity/scan_restart_linux_amd64.go)
+with the preceding verified history, the ordered series and the latest
+independently protected end anchor. Authorize the entire read. The check
+preserves the clock floor through interruptions, requires a fresh stale
+warning at every restart and counts all groups against the same limit.
+A valid prefix cannot satisfy a later end anchor. Reject the entire
+result on any error and preserve the original records.
+
+The [three-restart test](../../src/core/syswarden-core/integrity/scan_series_linux_amd64_test.go)
+reopens private custody after each publication, keeps a canceled middle
+attempt and detects drift after the last restart. It also checks missing,
+reordered and repeated publications. The series cannot recover receipts
+after process loss or establish installed service timing.
+
 For repeated restarts, retain each signed publication and use
 `ReadReplacementHistory` with the [original approvals](INTEGRITY_BASELINES.md#restart-monitoring-after-an-approved-replacement).
 Each later publication must start with a stale warning and contain at

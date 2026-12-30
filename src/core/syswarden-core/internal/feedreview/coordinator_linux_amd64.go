@@ -100,10 +100,10 @@ func AcquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 }
 
 type acquisitionChecks struct {
-	validate          func([]byte) bool
-	maxEntryChanges   int
-	maxAddressChanges string
-	changed           func(VerifiedFeed, int, int64)
+	validate        func([]byte) bool
+	maxEntryChanges int
+	addresses       addressBudget
+	changed         func(VerifiedFeed, int, int64)
 }
 
 // NetworkAcquisitionPolicy selects one already canonical feed representation.
@@ -120,6 +120,10 @@ type NetworkAcquisitionPolicy struct {
 	// Optional inclusive ceiling on added plus removed addresses.
 	// Empty disables the check. Zero allows only unchanged coverage.
 	MaxAddressChanges string `json:",omitempty"`
+	// Independent replacement limits. An empty field leaves that direction
+	// unrestricted, while an explicit zero forbids any change in it.
+	MaxAddedAddresses   string `json:",omitempty"`
+	MaxRemovedAddresses string `json:",omitempty"`
 	// Optional publisher exclusions must be independently approved and
 	// included in the catalog binding. Never send local networks upstream.
 	ProtectedSHA256 string         `json:",omitempty"`
@@ -148,7 +152,8 @@ func (p NetworkAcquisitionPolicy) acquire(ctx context.Context, ledger Acquisitio
 	default:
 		return "", ErrUnavailable
 	}
-	if !validAddressChanges(p.MaxAddressChanges, p.Family) || !selected.EntryLimits.valid(selected.IPv4, selected.IPv6) ||
+	limits := addressBudget{total: p.MaxAddressChanges, added: p.MaxAddedAddresses, removed: p.MaxRemovedAddresses}
+	if !validAddressChanges(limits.total, p.Family) || !validAddressChanges(limits.added, p.Family) || !validAddressChanges(limits.removed, p.Family) || !selected.EntryLimits.valid(selected.IPv4, selected.IPv6) ||
 		!selected.AddressLimits.valid(selected.IPv4, selected.IPv6, selected.EntryLimits) {
 		return "", ErrUnavailable
 	}
@@ -160,7 +165,7 @@ func (p NetworkAcquisitionPolicy) acquire(ctx context.Context, ledger Acquisitio
 		return selected.validFeedNetworks([]v5.FeedPart{{Family: p.Family}}, [][]byte{body}, maxFeedNetworks, protected)
 	}
 	return acquireOnce(ctx, ledger, lease, clock, fetch, acquisitionChecks{
-		validate: validate, maxEntryChanges: p.MaxEntryChanges, maxAddressChanges: p.MaxAddressChanges, changed: changed,
+		validate: validate, maxEntryChanges: p.MaxEntryChanges, addresses: limits, changed: changed,
 	})
 }
 
@@ -198,16 +203,13 @@ func withinEntryChanges(old, next []byte, remaining int) bool {
 	return bytes.Count(old, []byte{'\n'})+bytes.Count(next, []byte{'\n'}) <= remaining
 }
 
-// Compare already validated disjoint, ordered prefixes in linear time.
-// Charge each prefix once. For an overlap, advance the smaller prefix
-// and subtract its size instead. The larger one will be charged later,
-// so the running total can be negative until all intersections are seen.
-func withinAddressChanges(old, next []byte, ceiling string) bool {
-	limit, ok := new(big.Int).SetString(ceiling, 10)
-	if !ok {
-		return false
-	}
-	var delta, size, zero big.Int
+type addressBudget struct{ total, added, removed string }
+
+// Compare validated disjoint prefixes without expanding ranges. For an
+// overlap, record the intersection once and advance only the smaller
+// range. Each input prefix is consumed exactly once.
+func (limits addressBudget) accepts(old, next []byte) bool {
+	var before, after, commonSize, size, zero big.Int
 	var a, b netip.Prefix
 	read := func(body *[]byte, prefix *netip.Prefix) bool {
 		if prefix.IsValid() || len(*body) == 0 {
@@ -231,14 +233,29 @@ func withinAddressChanges(old, next []byte, ceiling string) bool {
 			advance = &b
 		}
 		size.SetBit(&zero, advance.Addr().BitLen()-advance.Bits(), 1)
-		if common {
-			delta.Sub(&delta, &size)
+		if advance == &a {
+			before.Add(&before, &size)
 		} else {
-			delta.Add(&delta, &size)
+			after.Add(&after, &size)
+		}
+		if common {
+			commonSize.Add(&commonSize, &size)
 		}
 		*advance = netip.Prefix{}
 	}
-	return delta.Sign() >= 0 && delta.Cmp(limit) <= 0
+	removed := before.Sub(&before, &commonSize)
+	added := after.Sub(&after, &commonSize)
+	within := func(count *big.Int, ceiling string) bool {
+		if count.Sign() < 0 {
+			return false
+		}
+		if ceiling == "" {
+			return true
+		}
+		limit, ok := new(big.Int).SetString(ceiling, 10)
+		return ok && count.Cmp(limit) <= 0
+	}
+	return within(removed, limits.removed) && within(added, limits.added) && within(new(big.Int).Add(added, removed), limits.total)
 }
 
 func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherLease, clock func() int64, fetch FetchOne, checks acquisitionChecks) (string, error) {
@@ -265,7 +282,7 @@ func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 	}
 	// An expired object can still establish the historical baseline for
 	// a full request. A lost or damaged object cannot become an empty list.
-	if (checks.maxEntryChanges != 0 || checks.maxAddressChanges != "") && state.Cache.Proof != (VerifiedFeed{}) &&
+	if (checks.maxEntryChanges != 0 || checks.addresses != (addressBudget{})) && state.Cache.Proof != (VerifiedFeed{}) &&
 		(fingerprint(state.Cache.Bytes) != state.Cache.Proof.SHA256 || !checks.validate(state.Cache.Bytes)) {
 		return "", ErrUnavailable
 	}
@@ -311,8 +328,8 @@ func acquireOnce(ctx context.Context, ledger AcquisitionLedger, lease PublisherL
 			if !response.Failed {
 				excessive = checks.maxEntryChanges != 0 &&
 					!withinEntryChanges(state.Cache.Bytes, response.Bytes, checks.maxEntryChanges) ||
-					checks.maxAddressChanges != "" &&
-						!withinAddressChanges(state.Cache.Bytes, response.Bytes, checks.maxAddressChanges)
+					checks.addresses != (addressBudget{}) &&
+						!checks.addresses.accepts(state.Cache.Bytes, response.Bytes)
 			}
 		case http.StatusNotModified:
 			response.Failed = !checks.validate(state.Cache.Bytes)

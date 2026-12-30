@@ -243,6 +243,14 @@ visible at confirmation. Use Shift+P again to turn it off. Esc cancels
 the selection and `q` exits without starting a feed. Reopening the
 picker starts with **ALL** and automatic pause off.
 
+To compare that first ban report with the current firewall sample,
+choose Shift+V. Check **Firewall on first match ON** and press Enter.
+The [shared viewer](ALERT_NAVIGATION.md#compare-the-next-receipt-with-the-firewall-check)
+pauses on the matching row and shows the latest check without
+requesting another probe. Press Esc to return to the row. The
+[picker tests](../../src/core/syswarden-tui/alerts_firewall_linux_amd64_test.go)
+cover cancellation, review and delivery of a single confirmed choice.
+
 To inspect repeats, choose **WAF detection** and press Shift+R.
 Check **Pause on repeat ON**, then press Enter. The viewer waits for
 two new detections with the same IP and exact service retained together.
@@ -256,7 +264,7 @@ For direct access to the matching receipts, choose Shift+W. Check
 **Open group on repeat ON**, then press Enter. The same two new
 receipts trigger the pause and open the group. In the group, press
 Shift+F to [filter the paused feed](ALERT_NAVIGATION.md#inspect-repeated-reports).
-The three automatic pause choices replace one another. Press the
+The four automatic pause choices replace one another. Press the
 active key again to cancel. A decoding error cannot open a group.
 The [group handoff test](../../src/core/syswarden-tui/alerts_group_linux_amd64_test.go)
 checks the review screen and the exact message after confirmation.
@@ -298,7 +306,8 @@ session cannot replay events that arrived while the feed was closed.
 The launcher accepts one versioned source choice over a dedicated
 anonymous pipe only after the dashboard exits successfully. A WAF
 choice can include one exact report code. The optional `NEXT+` prefix
-requests a single pause on the first match. The alternative `PAIR+`
+requests a single pause on the first match. `FIRE+` opens the firewall
+panel on that first match. The alternative `PAIR+`
 requests a pause on a repeat. `VIEW+` also opens the group on that
 pause. Combining prefixes is invalid.
 A malformed choice or extra

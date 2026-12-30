@@ -112,6 +112,9 @@ type StructureTimeline struct {
 	// Each comparison covers only affected positions with current
 	// timing. Preserve every exact tie, even in a different fleet order.
 	OldestObservation, OldestCapture bool `json:"-"`
+	// Compare positive waits on either side of collection separately.
+	// Zero elapsed time carries no follow-up priority.
+	LongestToCollection, LongestAfterCollection bool `json:"-"`
 }
 
 // StructureTimelines requires a separate disclosure for report origins and
@@ -163,6 +166,7 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		byID[row.entry.Identity] = row
 	}
 	var oldestObservation, oldestCapture time.Time
+	var longestToCollection, longestAfterCollection time.Duration
 	for i, sample := range samples {
 		row, ok := byID[sample.Identity]
 		current := suppliedSamples[i]
@@ -230,6 +234,8 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 			if oldestCapture.IsZero() || capture.Before(oldestCapture) {
 				oldestCapture = capture
 			}
+			longestToCollection = max(longestToCollection, collected.Sub(capture))
+			longestAfterCollection = max(longestAfterCollection, fleet.AssessedAt().Sub(collected))
 		}
 		if review.Finding != v5.Stale && review.RecheckAt.Before(until) {
 			until = review.RecheckAt
@@ -245,6 +251,8 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 			times[i].ReportAtCutoff = byID[samples[i].Identity].until.Equal(until)
 			times[i].OldestObservation = timeline.Observation.Equal(oldestObservation)
 			times[i].OldestCapture = timeline.Capture.Equal(oldestCapture)
+			times[i].LongestToCollection = longestToCollection > 0 && timeline.Collection.Sub(timeline.Capture) == longestToCollection
+			times[i].LongestAfterCollection = longestAfterCollection > 0 && fleet.AssessedAt().Sub(timeline.Collection) == longestAfterCollection
 		}
 	}
 	stamp := rows[0].assessment

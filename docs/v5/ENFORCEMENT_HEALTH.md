@@ -133,6 +133,14 @@ the previous generation and layer results. Wait for a new observation
 and use `h` to check for intervening gaps. Press Esc to return to the
 paused selection or `p` to resume.
 
+With a receipt selected, compare **Received (UTC)** with **Check
+started (UTC)**. The viewer compares local times to the millisecond.
+Two times in the same millisecond have no finer ordering here. The
+receipt time is independent of the source event time. An expired or
+failed check, a missing receipt time or a clock conflict leaves the
+order unavailable. [Shift+V](ALERT_NAVIGATION.md#compare-the-next-receipt-with-the-firewall-check)
+opens this panel automatically on the next matching row.
+
 Check input, ingress and forwarding separately. Declared rules appear
 only for the declared profile. A missing forwarding chain can coexist
 with a local match. Compare that chain with the approved profile before
@@ -449,6 +457,20 @@ collection**. A long wait after one measurement can explain why it
 looks older even though the same collector received both. The
 [interval tests](../../src/core/syswarden-core/alertview/structure_ages_linux_amd64_test.go)
 check both orders and reject measurements outside the challenge.
+
+### Locate the longer part of capture age
+
+Compare **Capture to collection** with **Collection to assessment**.
+For example, a capture that spent 700 milliseconds awaiting collection
+and another 100 milliseconds awaiting assessment has aged 800 milliseconds.
+The first interval was 600 milliseconds longer. Check collection timing
+before looking at the assessment schedule. This comparison alone cannot
+identify the cause of the delay.
+
+The [interval tests](../../src/core/syswarden-core/alertview/structure_waits_linux_amd64_test.go)
+distinguish equal positive intervals from zero elapsed time and a
+difference of one nanosecond. Time before capture stays outside both
+intervals. It still consumes the original firewall window.
 
 ### Check how much of the firewall window was used
 

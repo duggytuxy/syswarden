@@ -86,6 +86,7 @@ not establish chronological order across sources or a durable event ID.
 | `p` | Pause the display or resume following the newest matching row. |
 | Shift+N | From the paused feed or details, preview the first pending receipt matching every filter. |
 | Shift+P | While following the feed, pause once on the next match or cancel that request. |
+| Shift+V | While following the feed, open the latest firewall check on the next match or cancel that request. |
 | Shift+R | While following the feed, wait for a repeat or cancel that request. |
 | Shift+W | Wait for a repeat and open its group, or cancel that request. |
 | Shift+G | Pause and inspect the selected group by report kind, IP and exact context. |
@@ -121,6 +122,25 @@ preserves it. Shift+P leaves a paused selection in place. The
 cover pending overflow and a firewall observation that expires during
 review. This session provides no durable replay.
 
+### Compare the next receipt with the firewall check
+
+Select the desired source and report kind, then press Shift+V.
+**WAIT CHECK** pauses once on the next row that also matches any IP
+and context filters. For example, with **WAF BANS** selected, a
+simulation cannot trigger this review. Press Shift+V again to cancel.
+
+The [firewall panel](ENFORCEMENT_HEALTH.md#inspect-a-local-sample)
+identifies the session row and compares its local receipt with the
+latest check start. The check can predate the receipt. A refresh
+updates the comparison while the receipt stays selected. No extra
+probe runs. Esc returns to the paused feed. Press Enter for receipt
+details or Shift+N to preview the next pending match.
+
+Help stays in front of an automatic review. If the kind chooser was
+open, the feed pauses and the chooser keeps focus. Finish or cancel
+the choice, then press `v` on the desired row. The [watch tests](../../src/core/syswarden-cli/cmd/alerts_firewall_linux_amd64_test.go)
+cover a changing check, expiry and pending overflow.
+
 ## Inspect repeated reports
 
 Press Shift+R in the feed. **WAIT REPEAT** stops once when two new
@@ -140,7 +160,7 @@ Press Shift+W for **WAIT GROUP** to open the group when the pause
 triggers. If you have help open over the feed, close help to see the
 group. An open kind chooser keeps focus and leaves the feed paused.
 Finish choosing a kind, then use Shift+G on the desired row.
-Shift+P, Shift+R and Shift+W each start a new request and replace
+Shift+P, Shift+V, Shift+R and Shift+W each start a new request and replace
 any previous one. Press the active key again to cancel. A manual pause
 or any filter change also cancels it.
 

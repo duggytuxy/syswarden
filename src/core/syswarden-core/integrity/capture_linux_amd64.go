@@ -196,37 +196,45 @@ func capture(ctx context.Context, root *os.File, paths []string, expected Root) 
 
 type captureReader func(context.Context, int, capturePin, *int) (File, error)
 
+// A shared parent appears once, before its children, in the order
+// imposed by the validated selection. No untrusted policy names are opened.
+func captureParentNames(paths []string) []string {
+	var names []string
+	seen := make(map[string]bool)
+	for _, path := range paths {
+		for i := range path {
+			if path[i] == '/' && !seen[path[:i]] {
+				seen[path[:i]] = true
+				names = append(names, path[:i])
+			}
+		}
+	}
+	return names
+}
+
 // A moved subtree can retain every selected file, even at the original
 // relative paths. Hold each distinct intermediate directory for this
 // capture only. The caller releases all descriptors, including on error.
 func pinCaptureParents(ctx context.Context, dir int, paths []string, allowMissing bool, held *[]int) ([]capturePin, error) {
 	var parents []capturePin
-	seen := make(map[string]bool)
-	for _, path := range paths {
-		for i := range path {
-			if path[i] != '/' || seen[path[:i]] {
-				continue
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			name := path[:i]
-			seen[name] = true
-			fd, err := openCapturePath(dir, name)
-			if allowMissing && err == unix.ENOENT {
-				parents = append(parents, capturePin{name: name, fd: -1})
-				continue
-			}
-			if err != nil {
-				return nil, ErrCaptureUnavailable
-			}
-			*held = append(*held, fd)
-			p := capturePin{name: name, fd: fd}
-			if unix.Fstat(fd, &p.st) != nil || p.st.Mode&unix.S_IFMT != unix.S_IFDIR || p.st.Nlink == 0 || p.st.Ino == 0 {
-				return nil, ErrCaptureUnavailable
-			}
-			parents = append(parents, p)
+	for _, name := range captureParentNames(paths) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		fd, err := openCapturePath(dir, name)
+		if allowMissing && err == unix.ENOENT {
+			parents = append(parents, capturePin{name: name, fd: -1})
+			continue
+		}
+		if err != nil {
+			return nil, ErrCaptureUnavailable
+		}
+		*held = append(*held, fd)
+		p := capturePin{name: name, fd: fd}
+		if unix.Fstat(fd, &p.st) != nil || p.st.Mode&unix.S_IFMT != unix.S_IFDIR || p.st.Nlink == 0 || p.st.Ino == 0 {
+			return nil, ErrCaptureUnavailable
+		}
+		parents = append(parents, p)
 	}
 	return parents, nil
 }
@@ -239,10 +247,10 @@ func captureFiles(ctx context.Context, root *os.File, paths []string, expected R
 // File. Repeated ENOENT is required at every binding check. All other
 // resolution errors invalidate the observation, including symlinks.
 func captureSelection(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader, allowMissing bool) (Root, []File, error) {
-	return captureOwnedSelection(ctx, root, paths, expected, read, allowMissing, "")
+	return captureWithPolicy(ctx, root, paths, expected, read, allowMissing, capturePolicy{})
 }
 
-func captureOwnedSelection(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader, allowMissing bool, owner string) (identity Root, files []File, err error) {
+func captureWithPolicy(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader, allowMissing bool, policy capturePolicy) (identity Root, files []File, err error) {
 	if ctx == nil || !validatePaths(paths) {
 		return Root{}, nil, ErrCaptureScope
 	}
@@ -313,8 +321,11 @@ func captureOwnedSelection(ctx context.Context, root *os.File, paths []string, e
 	}
 	// Inspect the whole pinned selection before the first readable open.
 	// The existing per-path and final checks retain these exact modes and owners.
-	if owner != "" && (!protectedPins(parents, owner) || !protectedPins(pins, owner)) {
+	if !policy.permits(parents, pins) {
 		return Root{}, nil, ErrCaptureScope
+	}
+	if err := policy.verifyDirectories(ctx, parents); err != nil {
+		return Root{}, nil, err
 	}
 	files = make([]File, len(pins))
 	for pass := range 2 {
@@ -339,6 +350,9 @@ func captureOwnedSelection(ctx context.Context, root *os.File, paths []string, e
 			}
 			files[i] = got
 		}
+	}
+	if err := policy.verifyDirectories(ctx, parents); err != nil {
+		return Root{}, nil, err
 	}
 	for _, p := range pins {
 		if !p.bound(dir) {

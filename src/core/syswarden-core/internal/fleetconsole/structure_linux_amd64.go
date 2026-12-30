@@ -80,6 +80,18 @@ type timedPosition struct {
 	OldestObservation, OldestCapture bool
 }
 
+// Exact comparisons come from the peer reader. Keep the formatted
+// duration only for display and link every tied position in fleet order.
+type structureWait struct {
+	Label, Duration string
+	Positions       []int
+}
+
+func (w *structureWait) add(position int, duration string) {
+	w.Duration = duration
+	w.Positions = append(w.Positions, position)
+}
+
 // Include only affected positions with permitted, current measurements.
 // The shared deadline may also be limited by another part of the read.
 type structureCutoff struct {
@@ -90,16 +102,17 @@ type structureCutoff struct {
 
 type structurePanel struct {
 	alertview.StructureSummary
-	Layers                     [4]structureLayer
-	Recorded                   bool
-	Differences, Gaps          int
-	NodeChecks, EvidenceTiming bool
-	Affected                   []affectedNode
-	Timed                      []timedPosition
-	Tasks                      []structureTask
-	Cutoff                     structureCutoff
-	ByLayer                    [4]alertview.LayerReview
-	Origins                    map[int]string
+	Layers                        [4]structureLayer
+	Recorded                      bool
+	Differences, Gaps             int
+	NodeChecks, EvidenceTiming    bool
+	Affected                      []affectedNode
+	Timed                         []timedPosition
+	ToCollection, AfterCollection structureWait
+	Tasks                         []structureTask
+	Cutoff                        structureCutoff
+	ByLayer                       [4]alertview.LayerReview
+	Origins                       map[int]string
 }
 
 // LayerOrigin explains the selected sample without looking up a peer.
@@ -259,6 +272,8 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 			}
 		}
 		panel.Origins = make(map[int]string, len(inspection.Affected))
+		panel.ToCollection.Label = "Capture to collection"
+		panel.AfterCollection.Label = "Collection to assessment"
 		for _, row := range inspection.Affected {
 			i := row.Position - 1
 			node := affectedNode{StructureCheck: row, Source: a.sources[i]}
@@ -279,6 +294,12 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 				node.Timing = &timing
 				panel.Timed = append(panel.Timed, timedPosition{Position: row.Position, StructureTiming: &timing,
 					OldestObservation: t.OldestObservation, OldestCapture: t.OldestCapture})
+				if t.LongestToCollection {
+					panel.ToCollection.add(row.Position, timing.CaptureToCollection)
+				}
+				if t.LongestAfterCollection {
+					panel.AfterCollection.add(row.Position, timing.CollectionToAssessment)
+				}
 				cutoff := &panel.Cutoff
 				cutoff.Left = timing.ReviewLeft
 				cutoff.Viewer = a.Session.readUntil(g.ExpiresAt.UTC()).Equal(counts.RecheckAt)

@@ -26,9 +26,10 @@ type SyntheticStructureBatch struct {
 func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureBatch {
 	t.Helper()
 	f := setup(t, 3)
+	waits := syntheticStructureWaits(change)
 	f.auth.Trust.MaxReportAge = 11 * time.Second
 	switch change {
-	case "firewall first":
+	case "firewall first", "expired wait":
 		f.auth.Trust.MaxReportAge = 35 * time.Second
 	case "same cutoff":
 		f.auth.Trust.MaxReportAge = v5.NativeTopologyLifetime
@@ -48,6 +49,14 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 			t.Fatal(err)
 		}
 		snap.ClockQuality.Value = "synchronized"
+		// Registry order is the reverse of the selected fleet order.
+		if wait := waits[len(waits)-1-i]; wait.capture > 0 {
+			snap.CollectedAt = f.now.Add(-wait.collection).Format(time.RFC3339Nano)
+			snap.LastSuccessfulContact.Value = snap.CollectedAt
+			if wait.expired {
+				f.auth.Peers[i].IssuedAt = f.now.Add(-31 * time.Second)
+			}
+		}
 		snap.ObservedAt.Value = snap.CollectedAt
 		if i == 0 && change == "earlier match" {
 			snap.ValidUntil = f.now.Add(9 * time.Second).Format(time.RFC3339)
@@ -126,6 +135,12 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 			if i == 0 {
 				r.Forward = "mismatch"
 			}
+			if wait := waits[i]; wait.capture > 0 {
+				r.CapturedUnixMS = f.now.Add(-wait.capture).UnixMilli()
+				if i == 2 && !wait.matched {
+					r.Ingress = "missing"
+				}
+			}
 			if change == "different ages" || change == "same ages" || change == "close ages" {
 				if i == 2 {
 					r.Ingress = "missing"
@@ -148,7 +163,7 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 				t.Fatal(err)
 			}
 			s.Digest = sha256.Sum256(s.Wire)
-			s.EarliestUnixMS = f.now.Add(-time.Second).UnixMilli()
+			s.EarliestUnixMS = f.auth.Peers[len(waits)-1-i].IssuedAt.UnixMilli()
 		}
 		batch.Samples = append(batch.Samples, s)
 	}

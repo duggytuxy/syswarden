@@ -41,6 +41,23 @@ Keep published v4 evidence, tags and assets unchanged. Never silently convert
 an existing optional profile to a standard package or abandon its recovery
 checks. Retain the standard RPM for both supported package identities.
 
+## Bound offline observation to current consent
+
+Both [Cloudflare review commands](CLOUDFLARE_OBSERVATION.md) check the
+approved configuration and the running executable before reading a private
+stream. A stream may remain open while the administrator changes the policy.
+Before writing a summary, reload approval and require the same host, policy,
+approval bytes, settings, executable and enabled site selection. Reject a
+different approval even if it selects the same host. Discard all counts on
+failure and require a new review. This does not lock the configuration,
+detect an intermediate change restored before the second read or recall
+a result after delivery.
+
+Local approval covers reading and reporting only. Neither request evidence
+nor a comparison of repeated events delegates firewall authority. Review
+the original account and export provenance independently. Keep raw records
+and review receipts private.
+
 ## Native support matrix
 
 Proposed WP01 targets for the standard standalone product. Use Linux AMD64,

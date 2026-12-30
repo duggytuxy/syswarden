@@ -15,7 +15,7 @@ import (
 
 // Publish the restarted monitor's journal, then close and reopen the
 // independent custody backend. No cached review supplies the next head.
-func (f *retainedFixture) commitRestart(t *testing.T, plan *MonitorRestart, run *monitorFixture, end contracts.JournalCursor, inputs ...AuditComparison) {
+func (f *retainedFixture) commitRestart(t *testing.T, plan *MonitorRestart, run *monitorFixture, end contracts.JournalCursor, inputs ...AuditComparison) AuditPublication {
 	t.Helper()
 	source := plan.History[len(plan.History)-1].Trust
 	trust := contracts.JournalCheckpointContext{Authority: source.Source.Authority, Anchor: source.ExpectedNext}
@@ -35,6 +35,7 @@ func (f *retainedFixture) commitRestart(t *testing.T, plan *MonitorRestart, run 
 	plan.History = append(plan.History, entry)
 	plan.Successors = append(plan.Successors, RetainedAudit{Segment: entry, Approval: run.record, Comparisons: inputs})
 	plan.Name = fmt.Sprintf("segment-%032x.swj", len(plan.History))
+	return pub
 }
 
 func (f retainedFixture) readHistory(t *testing.T, p MonitorRestart) ReplacementAudit {

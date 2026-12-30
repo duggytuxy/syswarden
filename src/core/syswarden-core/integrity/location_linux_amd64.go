@@ -31,7 +31,7 @@ type rootBinding struct {
 	base      Root
 	ancestors []capturePin
 	attrs     []string
-	ownerUID  string
+	selection capturePolicy
 	name      string
 	root      Root
 }

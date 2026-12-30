@@ -60,11 +60,12 @@ class IsolationTests(unittest.TestCase):
     def native_inventory(self):
         self.doc = isolation.template(io.BytesIO(self.prefix), *self.pins, native=True)
 
-    def receipt(self, cell, position, data, status="passed", *, edits=None, rewrite=None):
+    def receipt(self, cell, position, data, status="passed", *, edits=None, rewrite=None, checks=None):
         target = self.doc["cells"][cell]
         row = target["rows"][position]
         row["checks"] = dict.fromkeys(isolation.CHECKS, "passed")
         row["checks"]["integrity"] = status
+        row["checks"].update(checks or {})
         observed = {
             "schema": "syswarden.isolation-receipt.v1",
             "release": self.doc["release"], "source": self.doc["source"],
@@ -215,6 +216,40 @@ class IsolationTests(unittest.TestCase):
         refuse(rewrite=lambda raw: raw.ljust(isolation.MAX_RECEIPT + 1))
         refuse(payload=b"x" * (isolation.MAX_RECORD + 1))
 
+    def test_roadmap_separates_postconditions_for_all_native_operations(self):
+        self.native_inventory()
+        records = (self.receipt(0, 5, b"private uninstall")
+                   + self.receipt(0, 6, b"private remove", "timed_out")
+                   + self.receipt(0, 7, b"private purge", "failed",
+                                  checks={"unrelated_protection": "skipped", "recovery": "unsupported"})
+                   + self.receipt(15, 23, b"private second purge", checks={"recovery": "failed"}))
+        index = json.dumps(self.doc).encode()
+        data = self.prefix + frame(index) + records
+        out = self.command("summarize-native", [pin(index)], data)
+        report = json.loads(out)
+        self.assertEqual(report["index_sha256"], pin(index))
+        self.assertEqual(report["receipts_compared"], 4)
+        self.assertFalse(report["execution_verified"] or report["release_acceptance"])
+        self.assertEqual(report["ivv"], "not_assessed")
+        self.assertEqual(report["native_by_operation"]["purge"]["failed"], 2)
+        counts = report["checks_by_operation"]
+        self.assertEqual(set(counts), set(isolation.STAGES))
+        for stage, checks in counts.items():
+            self.assertEqual(set(checks), set(isolation.CHECKS))
+            for tally in checks.values():
+                self.assertEqual(sum(tally.values()), 48)
+                self.assertEqual(tally["missing"], {"uninstall": 47, "remove": 47, "purge": 46}.get(stage, 48))
+        self.assertEqual(counts["uninstall"]["integrity"]["passed"], 1)
+        self.assertEqual(counts["remove"]["integrity"]["timed_out"], 1)
+        self.assertEqual(counts["purge"]["integrity"]["passed"], 1)
+        self.assertEqual(counts["purge"]["unrelated_protection"]["skipped"], 1)
+        self.assertEqual(counts["purge"]["recovery"], dict(passed=0, failed=1, skipped=0, timed_out=0,
+                                                            unsupported=1, missing=46))
+        for value in ("private", "cells", pin(b"private remove"), self.doc["cells"][0]["rows"][5]["record_sha256"]):
+            self.assertNotIn(value, out)
+        for invalid in (data[:-1], data + b"x", data.replace(b"private purge", b"changed purge")):
+            self.command("summarize-native", [pin(index)], invalid, 1)
+
     def test_native_coverage_prioritizes_failed_operations_on_each_target(self):
         self.native_inventory()
         records = (self.receipt(0, 5, b"private pending", "timed_out")
@@ -273,7 +308,8 @@ class IsolationTests(unittest.TestCase):
         prefix, plan, denied = self.pair_inputs(list(tools.values()))
         self.doc = isolation.template(io.BytesIO(prefix), *self.pins, native=True)
 
-        def combined(previous, records, status, *, first_record=None, writes=True, checkpoint=None, collectors=False):
+        def combined(previous, records, status, *, first_record=None, writes=True, checkpoint=None,
+                     collectors=False, witness=False):
             current = json.dumps(self.doc).encode()
             build = json.dumps(dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(current),
                                     executables=tools)).encode()
@@ -296,6 +332,8 @@ class IsolationTests(unittest.TestCase):
                 mode = "require-native-progress"
             if checkpoint is not None:
                 mode = "require-native-collectors" if collectors else "require-native-checkpoint"
+                if witness:
+                    mode = "require-native-witness"
                 extra, signed = checkpoint(pins)
                 pins.extend(extra)
                 head += signed
@@ -360,6 +398,60 @@ class IsolationTests(unittest.TestCase):
         self.assertTrue(incomplete["progress"]["checkpoint_signature_verified"])
         self.assertEqual(incomplete["native"]["failed"], 1)
 
+    def sign_pins(self, domain, *pins):
+        _, signature, key, authority = make_seal(
+            evidence_sha256=pins[0], binding_sha256=pins[1], channel_sha256=self.pins[-1],
+            commit=self.pins[1], latest_ms=1, _domain=domain + b"\0",
+            _transform=lambda _: bytes.fromhex("".join(pins)),
+        )
+        return authority, frame(key) + frame(signature)
+
+    def test_witness_requires_fresh_challenge_and_exact_collector_checkpoint(self):
+        combined = self.coverage_fixture()
+        prior = json.dumps(self.doc).encode()
+        records = b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
+                           for i in range(16) for j in range(24) if (i, j) != (15, 23))
+        final = self.receipt(15, 23, b"private final")
+        challenge = pin(b"synthetic challenge")
+        qualification = self.pins[-1]
+
+        def verify(status, *, change=None, revoked=False, nonce=challenge, missing=False, reuse=False):
+            def checkpoint(pins):
+                current, build, pair, expiry, previous = pins
+                scope = (qualification, previous, current, build, pair, expiry)
+                authority, custody = self.sign_pins(b"syswarden.isolation-checkpoint.v1", *scope)
+                cells = self.doc["cells"]
+                body = json.dumps(cells, sort_keys=True, separators=(",", ":")).encode()
+                collector, proof = self.sign_pins(b"syswarden.isolation-collector.v1", qualification, pin(body))
+                roster = json.dumps(dict(schema="syswarden.isolation-roster.v1", qualification_sha256=qualification,
+                                         collectors={cell["profile"]: collector for cell in cells})).encode()
+                signed = [challenge, authority, pin(roster), *scope]
+                if change is not None:
+                    signed[change] = pin(b"other context")
+                key, signature = self.sign_pins(b"syswarden.isolation-witness.v1", *signed)
+                extra = [authority, pin(roster), collector if reuse else key, nonce]
+                if revoked:
+                    extra.append(key)
+                return extra, custody + frame(roster) + proof + (b"" if missing else signature)
+            return combined(prior, records + final, status, checkpoint=checkpoint, witness=True)
+
+        result = verify(0)
+        self.assertTrue(result["progress"]["witness_signature_verified"])
+        self.assertTrue(result["progress"]["checkpoint_signature_verified"])
+        self.assertEqual(result["progress"]["collector_signatures_verified"], 1)
+        self.assertNotIn(challenge, json.dumps(result))
+        self.assertFalse(result["release_acceptance"] or result["execution_verified"])
+        for i in range(9):
+            verify(1, change=i)
+        for nonce in (pin(b"new challenge"), qualification, "0" * 64, "invalid"):
+            verify(1, nonce=nonce)
+        verify(1, missing=True)
+        verify(1, revoked=True)
+        verify(1, reuse=True)
+        final = self.receipt(15, 23, b"private failure", "failed")
+        incomplete = verify(3)
+        self.assertEqual(incomplete["coverage"]["open_by_operation"]["purge"], 1)
+
     def test_collector_roster_authenticates_all_assigned_profiles_and_preserves_failed_results(self):
         combined = self.coverage_fixture()
         prior = json.dumps(self.doc).encode()
@@ -367,14 +459,6 @@ class IsolationTests(unittest.TestCase):
                            for i in range(16) for j in range(24) if (i, j) != (15, 23))
         final = self.receipt(15, 23, b"private final")
         qualification = self.pins[-1]
-
-        def sign(domain, *pins):
-            _, signature, key, authority = make_seal(
-                evidence_sha256=pins[0], binding_sha256=pins[1], channel_sha256=qualification,
-                commit=self.pins[1], latest_ms=1, _domain=domain + b"\0",
-                _transform=lambda _: bytes.fromhex("".join(pins)),
-            )
-            return authority, frame(key) + frame(signature)
 
         def signed_collections(only=None):
             groups = {}
@@ -385,7 +469,7 @@ class IsolationTests(unittest.TestCase):
             assignments, proofs = {}, []
             for cells in groups.values():
                 body = json.dumps(cells, sort_keys=True, separators=(",", ":")).encode()
-                key, signature = sign(b"syswarden.isolation-collector.v1", qualification, pin(body))
+                key, signature = self.sign_pins(b"syswarden.isolation-collector.v1", qualification, pin(body))
                 assignments.update({cell["profile"]: key for cell in cells})
                 proofs.append(signature)
             return assignments, proofs
@@ -393,8 +477,8 @@ class IsolationTests(unittest.TestCase):
         def verify(expected, *, assignment=None, signatures=None, denied=None, altered=False, reuse=False):
             def checkpoint(pins):
                 current, build, pair, expiry, previous = pins
-                authority, custody = sign(b"syswarden.isolation-checkpoint.v1",
-                                          qualification, previous, current, build, pair, expiry)
+                authority, custody = self.sign_pins(b"syswarden.isolation-checkpoint.v1",
+                                                   qualification, previous, current, build, pair, expiry)
                 collectors = assignment if assignment is not None else approved
                 if reuse:
                     collectors = dict.fromkeys(approved, authority)

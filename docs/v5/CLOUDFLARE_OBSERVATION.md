@@ -66,6 +66,54 @@ requires different Ray IDs at different seconds for the same address.
 Collisions and same-second events can hide repeats. Summaries cannot establish
 a complete history across batches or identify an individual behind a shared IP.
 
+## Compare two deliveries
+
+Use `syswarden-core --v5-cloudflare-compare` with the same approved zone and
+hostname as the single-export command. Supply the older delivery first and
+the newer delivery second. Each must end in LF. Add exactly one empty line
+between them. Keep the two original files unchanged and confirm their
+delivery order and account independently. Each export retains the limits
+above. The combined maximum is 131,073 bytes including the separator.
+
+This synthetic example repeats the first record and adds a later final
+block for the same address.
+
+```sh
+syswarden-core --v5-cloudflare-compare <<'SAMPLE'
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:02Z","MatchIndex":0,"RayID":"1123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+SAMPLE
+```
+
+Expected counts:
+
+```json
+{"schema":"syswarden.cloudflare-comparison.v1","first_unique":1,"new_records":1,"duplicate_deliveries":1,"records_in_both":1,"new_final_blocks":1,"new_blocked_addresses":0,"returning_blocked_addresses":1,"unconfirmed_returns":0}
+```
+
+- `first_unique` counts distinct events in the first export. `new_records`
+  counts distinct events found only in the second, regardless of timestamp.
+- `records_in_both` counts distinct shared events. `duplicate_deliveries`
+  includes one delivery for each shared event plus retries within either
+  export. Never add those two counters together. An action conflict for the
+  same event key rejects the complete comparison.
+- `new_final_blocks` counts new records with index zero and action `block`.
+  Only those records contribute to the three address counts. Each address
+  enters one group at most once.
+- `new_blocked_addresses` had no final block in the first export.
+  `returning_blocked_addresses` had a final block in both and at least one
+  new block strictly after the last original block, with a Ray ID unseen
+  for that address in the first export. `unconfirmed_returns` covers the
+  other previously blocked addresses with new final blocks. Late events,
+  equal seconds and repeated Ray IDs alone cannot confirm recurrence.
+
+Both commands check effective approval again before releasing counts. If
+approval changes during input, review the new selection before retrying.
+The comparison retains no history after exit. It cannot authenticate the
+transport, recover missing events or establish an active ban.
+
 ## Recover evidence separately
 
 The internal journal review rebuilds first deliveries in arrival order. It
