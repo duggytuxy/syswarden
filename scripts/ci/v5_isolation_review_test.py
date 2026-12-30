@@ -3,6 +3,8 @@
 import hashlib
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -309,7 +311,7 @@ class IsolationTests(unittest.TestCase):
         self.doc = isolation.template(io.BytesIO(prefix), *self.pins, native=True)
 
         def combined(previous, records, status, *, first_record=None, writes=True, checkpoint=None,
-                     collectors=False, witness=False):
+                     collectors=False, witness=False, ledger=None):
             current = json.dumps(self.doc).encode()
             build = json.dumps(dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(current),
                                     executables=tools)).encode()
@@ -335,6 +337,9 @@ class IsolationTests(unittest.TestCase):
                 if witness:
                     mode = "require-native-witness"
                 extra, signed = checkpoint(pins)
+                if ledger is not None:
+                    mode = "require-native-witness-once"
+                    extra.insert(4, ledger)
                 pins.extend(extra)
                 head += signed
             data = head + guest + archives + records
@@ -406,16 +411,18 @@ class IsolationTests(unittest.TestCase):
         )
         return authority, frame(key) + frame(signature)
 
-    def test_witness_requires_fresh_challenge_and_exact_collector_checkpoint(self):
+    def witness_fixture(self, challenge):
         combined = self.coverage_fixture()
         prior = json.dumps(self.doc).encode()
         records = b"".join(self.receipt(i, j, f"sample {i} {j}".encode())
                            for i in range(16) for j in range(24) if (i, j) != (15, 23))
-        final = self.receipt(15, 23, b"private final")
-        challenge = pin(b"synthetic challenge")
         qualification = self.pins[-1]
 
-        def verify(status, *, change=None, revoked=False, nonce=challenge, missing=False, reuse=False):
+        def verify(status, *, change=None, revoked=False, nonce=challenge, missing=False, reuse=False,
+                   ledger=None, fail=False):
+            final = self.receipt(15, 23, b"private failure" if fail else b"private final",
+                                 "failed" if fail else "passed")
+
             def checkpoint(pins):
                 current, build, pair, expiry, previous = pins
                 scope = (qualification, previous, current, build, pair, expiry)
@@ -433,8 +440,14 @@ class IsolationTests(unittest.TestCase):
                 if revoked:
                     extra.append(key)
                 return extra, custody + frame(roster) + proof + (b"" if missing else signature)
-            return combined(prior, records + final, status, checkpoint=checkpoint, witness=True)
+            return combined(prior, records + final, status, checkpoint=checkpoint, witness=True, ledger=ledger)
 
+        return verify
+
+    def test_witness_requires_fresh_challenge_and_exact_collector_checkpoint(self):
+        challenge = pin(b"synthetic challenge")
+        qualification = self.pins[-1]
+        verify = self.witness_fixture(challenge)
         result = verify(0)
         self.assertTrue(result["progress"]["witness_signature_verified"])
         self.assertTrue(result["progress"]["checkpoint_signature_verified"])
@@ -448,9 +461,64 @@ class IsolationTests(unittest.TestCase):
         verify(1, missing=True)
         verify(1, revoked=True)
         verify(1, reuse=True)
-        final = self.receipt(15, 23, b"private failure", "failed")
-        incomplete = verify(3)
+        incomplete = verify(3, fail=True)
         self.assertEqual(incomplete["coverage"]["open_by_operation"]["purge"], 1)
+
+    def test_witness_challenges_are_spent_before_replay_even_on_failed_or_incomplete_reviews(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / isolation._LEDGER
+            expected = isolation._HEADER
+            path.write_bytes(expected)
+            path.chmod(0o600)
+            for attempt, status in enumerate((0, 1, 3)):
+                challenge = pin(f"test challenge {attempt}".encode())
+                verify = self.witness_fixture(challenge)
+                result = verify(status, ledger=directory, revoked=status == 1, fail=status == 3)
+                expected += pin(bytes.fromhex(challenge)).encode() + b"\n"
+                self.assertEqual(path.read_bytes(), expected)
+                if status != 1:
+                    self.assertTrue(result["progress"]["witness_challenge_retired"])
+                    self.assertTrue(result["progress"]["witness_signature_verified"])
+                    self.assertEqual(result["receipts_compared"], 384)
+                    self.assertEqual(result["coverage"]["open_by_operation"]["purge"], int(status == 3))
+                    self.assertNotIn(challenge, json.dumps(result))
+                    self.assertNotIn(directory, json.dumps(result))
+                verify(1, ledger=directory)
+                self.assertEqual(path.read_bytes(), expected)
+
+    def test_witness_ledger_requires_complete_private_uncontended_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / isolation._LEDGER
+            challenge = pin(b"private test")
+            retire = isolation._retire_challenge
+            with self.assertRaises(FileNotFoundError):
+                retire(root, challenge)
+            old = b"f" * 64 + b"\n"
+            for content in (b"", old, isolation._HEADER + old[:-1], isolation._HEADER + old * 2,
+                            isolation._HEADER + old.upper()):
+                path.write_bytes(content)
+                path.chmod(0o600)
+                with self.assertRaises(ValueError):
+                    retire(root, challenge)
+                self.assertEqual(path.read_bytes(), content)
+            path.write_bytes(isolation._HEADER)
+            with path.open("rb") as held:
+                isolation.fcntl.flock(held, isolation.fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    retire(root, challenge)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                retire(root, challenge)
+            path.chmod(0o600)
+            with mock.patch.object(isolation.os, "fsync", side_effect=OSError), self.assertRaises(OSError):
+                retire(root, challenge)
+            with self.assertRaises(ValueError):
+                retire(root, challenge)
+            original = path.rename(root / "retained")
+            path.symlink_to(original)
+            with self.assertRaises(ValueError):
+                retire(root, pin(b"another"))
 
     def test_collector_roster_authenticates_all_assigned_profiles_and_preserves_failed_results(self):
         combined = self.coverage_fixture()

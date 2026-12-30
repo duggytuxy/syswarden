@@ -57,7 +57,7 @@ func (v *alertReview) renderChecks(p *topologyPanel, now time.Time) {
 		age = elapsed.Truncate(time.Second).String()
 	}
 	var b strings.Builder
-	b.WriteString("Firewall structure | v/Esc Back | h Changes\n")
+	b.WriteString("Firewall structure | v/Esc Back | h Changes | N Pending\n")
 	b.WriteString(v.receiptCheck(now, r.CapturedUnixMS, local))
 	fmt.Fprintf(&b, "Check started (UTC) %s\nAge %s | Limit %s | Generation %s\n", capture, age, topologyAge, generation)
 	b.WriteString("Layer          State       Next check\n")

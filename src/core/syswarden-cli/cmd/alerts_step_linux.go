@@ -34,7 +34,11 @@ func (v *alertReview) previewStep() {
 func (v *alertReview) renderStep() {
 	number, advance, matches := v.pendingStep()
 	var b strings.Builder
-	b.WriteString("Next pending match | N Check again   Esc Back\n\n")
+	b.WriteString("Next pending match | N Check again   Esc Back\n")
+	if v.beforeStep == "health" && v.selected != 0 {
+		fmt.Fprintf(&b, "Firewall review | Current session row %d", v.selected)
+	}
+	b.WriteByte('\n')
 	fmt.Fprintf(&b, "Current filters     Matches     All rows\nRetained            %7d     %8d\nPending             %7d     %8d\n\n",
 		v.table.GetRowCount()-1, v.retained, matches, v.count)
 	switch {
@@ -48,7 +52,12 @@ func (v *alertReview) renderStep() {
 		fmt.Fprintf(&b, "Target session row %d | %s\n%s\n", number, kind.label, kind.meaning)
 		fmt.Fprintf(&b, "Rows to move %d | Retained rows to evict %d\n", advance, max(0, v.retained+advance-alertReviewLimit))
 		fmt.Fprintf(&b, "Still pending %d | Matching %d\n\n", v.count-advance, matches-1)
-		b.WriteString("Enter Advance and inspect. Stay paused.\nEarlier arrivals move too, even if filtered out.")
+		if v.beforeStep == "health" {
+			b.WriteString("Enter Compare with the latest check. Stay paused.\n")
+		} else {
+			b.WriteString("Enter Advance and inspect. Stay paused.\n")
+		}
+		b.WriteString("Earlier arrivals move too, even if filtered out.")
 	}
 	v.step.SetText(b.String())
 }
@@ -68,6 +77,16 @@ func (v *alertReview) stepKey(event *tcell.EventKey) {
 			return
 		}
 		v.advancePending(advance)
-		v.showDetail(0, false)
+		if v.beforeStep != "health" {
+			v.showDetail(0, false)
+			return
+		}
+		// Keep the firewall panel open. A detail underneath it belongs
+		// to the old receipt, which may have left the retained window.
+		if v.beforeHealth == "detail" {
+			v.showDetail(0, false)
+		}
+		v.health.ScrollToBeginning()
+		v.pages.SwitchToPage("health")
 	}
 }

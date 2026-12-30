@@ -157,3 +157,41 @@ at the original decision deadline and local limit. Permanent coverage
 keeps the original bounded deadline. Refresh the snapshot before rechecking.
 A shorter remaining window stays shorter. The preview schedules no job,
 renews no timer and adds no firewall entry.
+
+## Compare the order of denials
+
+Run the consecutive exports example again with
+`syswarden-core --v5-barracuda-timeline` at the end of the pipe. Expect
+one initial denial, one later denial and one client with a later denial.
+
+```json
+{"schema":"syswarden.barracuda-timeline.v1","first_denials":1,"new_denials":1,"no_prior_denial":0,"earlier":0,"same_time":0,"later":1,"clock_conflict":0,"clients_with_later_denials":1}
+```
+
+The baseline for each client is its latest distinct denial in the first
+export. Each new denial in the second export enters exactly one group.
+
+| Group | Meaning |
+| --- | --- |
+| `no_prior_denial` | No baseline exists for this client, even if other actions were observed. |
+| `clock_conflict` | A baseline exists but either compared timestamp exceeds its own receipt time. |
+| `earlier` | An older event arrived in the second export. |
+| `same_time` | The two event times agree after UTC conversion. |
+| `later` | The second event time is strictly later. |
+
+All comparisons use that fixed baseline. Changing the row order cannot
+change the counts. Two later denials for one address count as two events
+and one client. Source clocks remain unverified. These counts establish
+neither causality nor an IP lock.
+
+The observation, comparison and timeline commands reload and verify the
+approval again before writing their reports. A missing or changed approval
+at that check withholds the entire report. The two checks do not monitor
+every intermediate configuration change.
+
+For a private replay, retain the original export pair separately. Recover
+the journal using the independent scope, exact input digest, authority and
+both journal anchors. Pass the original report with its final LF to
+`History.VerifyTimeline`. It checks canonical encoding and recomputes the
+counts from the recovered pair. Equal counts alone cannot identify the
+source export or authenticate a sender.

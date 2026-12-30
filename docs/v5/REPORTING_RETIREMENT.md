@@ -184,6 +184,29 @@ package root or below a directory stops review even when the file is
 empty. The readers cannot interpret shell code, decode arbitrary
 encodings or establish that a hook ran.
 
+## Trace a synthetic value through both cold restores
+
+For #252 add `--reporting-fixture` to a [signed Debian baseline or paired
+review](DEBIAN_SIGNED_REVIEW.md). Use this only in an isolated laboratory
+with synthetic v4 settings. Before collecting evidence, set the historical
+test credential to the literal prefix `syswarden-retired-fixture-` followed
+by the candidate's full 40-character lowercase commit ID. Never supply
+a real credential. Independently confirm the historical setting was
+enabled and actually received this value. Preserve existing evidence.
+
+The original configuration and both cold restore copies must each
+contain the value exactly once. The reader checks the eight stage logs,
+four v5 configuration exports and 24 packet records for the bare value
+even without a setting name. It checks the original input and up to two
+layers of escapes. Require `reporting_fixture_exports_screened` equal
+to 36. A missing control or a match stops review without quoting the
+record. Keep any failed evidence private.
+
+This comparison cannot detect arbitrary transformations, observe every
+output or prove that a service read the historical setting. Verify the
+installed service, actual rollback, effective local protection and
+outbound traffic independently.
+
 ## Outbound traffic and acceptance
 
 Use an isolated network namespace with synthetic v4 credentials. Prove

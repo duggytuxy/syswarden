@@ -259,6 +259,15 @@ selection in `DestinationSHA256` and the approved recovery procedure in
 Treat any occupancy, replacement, ownership ambiguity or lookup failure as
 a reason to stop. A matching name alone cannot identify a destination.
 
+Keep a separate record of the destination and its owner. The review
+rejects a destination digest reused from the signed plan, approval,
+capsule, transaction heads, private inspections or unrelated policy.
+Even a newly signed decision and matching observations cannot turn
+a quarantine record into a destination record. Preserve the originals
+and obtain an independent destination assessment before another review.
+The [destination tests](../../src/core/syswarden-core/response/restore_linux_amd64_test.go)
+check these cases without changing the historical evidence.
+
 Supply a fresh `RestoreInspection` before and after the signed history
 check. Each inspection must match its own current Unix second. Both
 lookups must agree on every other field. Reject clock rollback, stale

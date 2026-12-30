@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -2417,6 +2418,9 @@ func (plan *linuxWrapperReconciliationPlan) verifyPortZone() error {
 		if !slices.Equal(currentZone.sources, plan.firewalldPortZone.sources) {
 			return fmt.Errorf("source bindings in firewalld port zone %q changed after preflight", currentZone.name)
 		}
+		if plan.firewalldPortZone.changedOverlap(currentZone) {
+			return fmt.Errorf("overlapping source bindings in other firewalld zones changed after preflight")
+		}
 		if !slices.Equal(currentZone.interfaces, plan.firewalldPortZone.interfaces) {
 			return fmt.Errorf("interface bindings in firewalld port zone %q changed after preflight", currentZone.name)
 		}
@@ -2695,6 +2699,7 @@ func reconcileLinuxFirewallWrapperPlan(plan *linuxWrapperReconciliationPlan) err
 	// transaction may change the source list for the final inspection.
 	finalPlan := *plan
 	finalPlan.firewalldPortZone.sources = slices.Clone(plan.firewalldPortZone.sources)
+	finalPlan.firewalldPortZone.otherSources = maps.Clone(plan.firewalldPortZone.otherSources)
 	var errs []error
 	for key, rule := range previous {
 		if _, deferred := deferredOwned[key]; deferred {

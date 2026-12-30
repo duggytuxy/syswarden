@@ -556,3 +556,79 @@ func TestFirewalldRechecksSelectedDefaultAnnotation(t *testing.T) {
 		}
 	}
 }
+
+func TestFirewalldRechecksOverlappingPeerSources(t *testing.T) {
+	const selected = "work\n  interfaces: sw0\n  sources: 192.0.2.0/25 192.0.2.0/28 2001:db8:1::/64\n"
+	const bridge = "public\n  interfaces: bridge0\n  sources: "
+	const preserved = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	for _, tc := range []struct{ name, before, after string }{
+		{"narrower", "192.0.2.192/26", "192.0.2.64/26"},
+		{"wider", "192.0.2.0/24", "192.0.2.192/26"},
+		{"host", "ipset:other", "ipset:other 2001:db8:1::1"},
+		{"moved", "2001:db8::/32", "ipset:other\nother\n  sources: 2001:db8::/32"},
+	} {
+		for _, probe := range []string{"2", "5"} {
+			t.Run(tc.name+"/"+probe, func(t *testing.T) {
+				f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+				f.write(t, f.rules, preserved)
+				f.write(t, f.rules+".runtime", preserved)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", selected+bridge+tc.before)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "zone-probes"))
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", selected+bridge+tc.after)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_SWITCH_AT", probe)
+				plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+				if err != nil {
+					t.Fatal("stable overlap prevented preflight", err)
+				}
+				err = reconcileLinuxFirewallWrapperPlan(plan)
+				if err == nil || !strings.Contains(err.Error(), "overlapping source") ||
+					strings.Contains(err.Error(), "192.0.") || strings.Contains(err.Error(), "2001:") {
+					t.Fatal("changed overlap ignored or source exposed")
+				}
+				permanent := preserved
+				if probe == "5" {
+					permanent += "work|port=64123/tcp\n"
+				} else {
+					f.assertNoMutation(t)
+				}
+				for name, want := range map[string]string{
+					f.receipt: linuxWrapperStateVersion + "\n" + pendingTestReceipt,
+					f.rules:   permanent, f.rules + ".runtime": preserved,
+				} {
+					if got := string(readRootedTestFile(t, name)); got != want {
+						t.Fatal("changed overlap altered permissions or pending ownership")
+					}
+				}
+			})
+		}
+	}
+	f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+	t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", selected+bridge+"192.0.2.1 2001:db8:2::/64")
+	t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "zone-probes"))
+	t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", selected+bridge+"2001:db8:3::/64 192.0.2.1")
+	plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", nil, []string{pendingTestPort}, []string{"sw0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileLinuxFirewallWrapperPlan(plan); err != nil {
+		t.Fatal("unrelated change interrupted stable overlapping scopes", err)
+	}
+}
+
+func TestFirewalldOverlapTracksVerifiedPeerSourceChanges(t *testing.T) {
+	binding := firewalldZoneBinding{name: "work", sources: []string{"192.0.2.0/24"}, otherSources: make(map[firewalldPeerSource]int)}
+	rule := linuxWrapperRule{backend: "firewalld", kind: "source", zone: "trusted", value: "192.0.2.1"}
+	peer := firewalldPeerSource{rule.zone, rule.value}
+	observed := firewalldZoneBinding{otherSources: map[firewalldPeerSource]int{peer: 1}}
+	if !binding.changedOverlap(observed) {
+		t.Fatal("unverified peer change accepted")
+	}
+	binding.observeSourceChange(rule, true)
+	if binding.changedOverlap(observed) {
+		t.Fatal("verified source addition ignored")
+	}
+	binding.observeSourceChange(rule, false)
+	if !binding.changedOverlap(observed) || binding.changedOverlap(firewalldZoneBinding{}) {
+		t.Fatal("verified source removal ignored")
+	}
+}

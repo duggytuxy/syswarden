@@ -93,7 +93,7 @@ func (r IncidentReview) readInspections(source journal.CustodiedWindow, files []
 	}
 	checks := reviewChecks{sameInputs: same, status: func(receipt Receipt, _ int64) bool {
 		v := OfflineReview{Request: snapshot.Request, ApprovalSHA256: first.ApprovalSHA256, HeadSHA256: first.HeadSHA256}
-		outcome, err := v.reconstructOutcome(first, raw, purpose)
+		outcome, err := v.reconstructOutcome(first, raw, purpose, "")
 		return err == nil && len(outcome.Timeline) == len(raw)+1 && outcome.Timeline[len(raw)].Event == receipt.phase
 	}}
 	proof, alert, err := snapshot.verify(a, checks, func() bool {

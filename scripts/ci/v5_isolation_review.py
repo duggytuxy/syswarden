@@ -7,7 +7,9 @@ import fcntl
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from typing import BinaryIO
@@ -17,6 +19,7 @@ if __package__:
     from . import unprivileged_controls as cross
     from . import v5_acceptance as acceptance
     from . import v5_migration_build as build
+    from . import v5_migration_records as private
     from . import v5_migration_seal as seal
     from . import v5_package_records as packages
 else:
@@ -24,6 +27,7 @@ else:
     import unprivileged_controls as cross
     import v5_acceptance as acceptance
     import v5_migration_build as build
+    import v5_migration_records as private
     import v5_migration_seal as seal
     import v5_package_records as packages
 
@@ -539,6 +543,43 @@ def _collectors(stream: BinaryIO, roster_sha256: str, revoked: tuple[str, ...],
     return len(groups)
 
 
+_LEDGER = "witness-challenges.v1"
+_HEADER = b"syswarden.isolation-challenges.v1\n"
+_MAX_CHALLENGES = 65536
+
+
+def _retire_challenge(directory: Path, challenge: str) -> None:
+    """Spend the caller's challenge once, even if the following evidence review fails."""
+    _check(directory.is_absolute() and seal._pin(challenge))
+    entry = _digest(bytes.fromhex(challenge)).encode("ascii")
+    with private.files._private_root(directory) as (parent, root):
+        # Never initialize a missing ledger or repair an interrupted write.
+        info = private._private_file(parent, root.st_dev, _LEDGER)
+        _check(stat.S_IMODE(info.st_mode) == 0o600)
+        flags = os.O_RDWR | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+        fd = os.open(_LEDGER, flags, dir_fd=parent)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = os.fstat(fd)
+            _check(private.files._stamp(before) == private.files._stamp(info))
+            length = before.st_size - len(_HEADER)
+            _check(0 <= length < 65 * _MAX_CHALLENGES and length % 65 == 0)
+            raw = os.pread(fd, before.st_size + 1, 0)
+            _check(len(raw) == before.st_size and raw.startswith(_HEADER))
+            rows = raw[len(_HEADER):].split(b"\n")
+            _check(rows.pop() == b"" and len(set(rows)) == len(rows) and entry not in rows)
+            _check(all(re.fullmatch(rb"[0-9a-f]{64}", row) for row in rows))
+            _check(os.write(fd, entry + b"\n") == 65)
+            os.fsync(fd)
+            os.fsync(parent)
+            after = private._private_file(parent, root.st_dev, _LEDGER)
+            _check(os.path.samestat(before, after) and stat.S_IMODE(after.st_mode) == 0o600
+                   and after.st_size == before.st_size + 65
+                   and os.pread(fd, after.st_size + 1, 0) == raw + entry + b"\n")
+        finally:
+            os.close(fd)
+
+
 def review(stream: BinaryIO, release: str, source: str, qualification_sha256: str,
            index_sha256: str, builds_sha256: str | None = None,
            pair_sha256: str | None = None, expiry_sha256: str | None = None, *,
@@ -691,10 +732,12 @@ def main() -> int:
              "review-native": 5, "summarize-native": 5, "review-native-progress": 6,
              "review-native-expiry": 8, "review-native-archives": 5, "review-native-expiry-archives": 8,
              "require-native-coverage": 8, "require-native-progress": 9,
-             "require-native-checkpoint": 10, "require-native-collectors": 11, "require-native-witness": 13}
+             "require-native-checkpoint": 10, "require-native-collectors": 11, "require-native-witness": 13,
+             "require-native-witness-once": 14}
     mode = args[0] if args else ""
     count = modes.get(mode)
-    signed = mode in ("require-native-checkpoint", "require-native-collectors", "require-native-witness")
+    witnessed = mode in ("require-native-witness", "require-native-witness-once")
+    signed = witnessed or mode in ("require-native-checkpoint", "require-native-collectors")
     if count is None or len(args) < count or (len(args) > count and not signed):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
               "extend-native RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 RECEIPT_SHA256 or "
@@ -712,7 +755,8 @@ def main() -> int:
               "require-native-checkpoint RELEASE COMMIT QUALIFICATION_SHA256 INDEX_SHA256 "
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 AUTHORITY_SHA256 [REVOKED_SHA256 ...] or "
               "require-native-collectors with ROSTER_SHA256 between AUTHORITY_SHA256 and the revocations or "
-              "require-native-witness with WITNESS_SHA256 CHALLENGE after ROSTER_SHA256",
+              "require-native-witness with WITNESS_SHA256 CHALLENGE after ROSTER_SHA256 or "
+              "require-native-witness-once with PRIVATE_LEDGER_DIRECTORY after CHALLENGE",
               file=sys.stderr)
         return 2
     try:
@@ -727,16 +771,20 @@ def main() -> int:
             options = {"native": "native" in mode}
             if signed:
                 options.update(authority_sha256=args[9], revoked=tuple(args[count:]))
-                if mode in ("require-native-collectors", "require-native-witness"):
+                if mode == "require-native-collectors" or witnessed:
                     options["roster_sha256"] = args[10]
-                if mode == "require-native-witness":
+                if witnessed:
                     options["witness"] = (args[11], args[12])
+                if mode == "require-native-witness-once":
+                    _retire_challenge(Path(args[13]), args[12])
                 args = args[:9]
             if signed or mode in ("review-native-progress", "require-native-progress"):
                 options["previous_sha256"] = args.pop()
             if require or mode.endswith("-archives"):
                 options["archives"] = True
             result = review(sys.stdin.buffer, *args[1:], **options)
+            if mode == "require-native-witness-once":
+                result["progress"]["witness_challenge_retired"] = True
             if mode == "summarize-native":
                 result = _roadmap(result)
         if require:

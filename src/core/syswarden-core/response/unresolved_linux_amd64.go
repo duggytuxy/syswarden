@@ -108,6 +108,19 @@ func (v OfflineReview) ReviewDisputedExpiry(directory, prefix, successor *os.Fil
 	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, disputedVerifiedExpiry, current)
 }
 
+// ReviewDisputedRollbackIntent compares a signed verification or a
+// subsequent expiry with one disputed network rollback intent. Require
+// the owned effect at both steps. A new measurement cannot establish a
+// rollback result. Authorize the private reads under one exclusive lease.
+func (v OfflineReview) ReviewDisputedRollbackIntent(directory, prefix, successor *os.File, basis incident.ResponseBasis, files []*os.File,
+	source journal.CustodiedWindow, current func() (EffectInspection, time.Time, error)) (EffectReview, error) {
+	kind := v.Request.Trust.Expected.Kind
+	if kind != Block && kind != Isolate {
+		return EffectReview{}, ErrProjection
+	}
+	return v.reviewEffect(directory, prefix, successor, basis.WithCustody(source), files, disputedVerifiedRollbackIntent, current)
+}
+
 // ReviewUnverifiedExpiry checks one signed expiry following a pending or
 // applied network attempt. OfflineReview pins the prefix. Each fresh
 // inspection must independently pin the successor and the private history.

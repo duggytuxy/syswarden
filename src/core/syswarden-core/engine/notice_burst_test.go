@@ -1,0 +1,80 @@
+package engine
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Each pair of producers delivers the same benign notices in opposite
+// orders. Keep the receiver clock fixed within a burst so CPU speed cannot
+// turn a delivery into an expired pair.
+func noticeBurst(t testing.TB, count int) func() {
+	t.Helper()
+	e := newNoticeEngineWithWindow(t, count/2, 60)
+	now := time.Unix(1_800_000_000, 0)
+	e.ingressNow = func() time.Time { return now }
+	addresses := [2]string{"192.0.2.31", "2001:db8::31"}
+	records := make([]string, count)
+	direct, uds := make([]string, count), make([]string, count)
+	for i := range records {
+		records[i] = fmt.Sprintf("%s notice from 192.0.2.99 sequence %d", addresses[i%2], i)
+		direct[i] = records[i] + "\r\n"
+		uds[i] = records[i] + "\n"
+	}
+	return func() {
+		now = now.Add(ingressDedupWindow + time.Nanosecond)
+		first, second := make([]*Match, count), make([]*Match, count)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for i, line := range direct {
+				first[i] = e.ScanIngress(IngressSourceDirect, line)
+			}
+		})
+		wg.Go(func() {
+			for i := count - 1; i >= 0; i-- {
+				second[i] = e.ScanIngress(IngressSourceUDS, uds[i])
+			}
+		})
+		wg.Wait()
+		for i, m := range first {
+			if (m == nil) == (second[i] == nil) {
+				t.Fatalf("expected one match for record %d", i)
+			}
+			if m == nil {
+				m = second[i]
+			}
+			if m.Action != "track" || m.Host.String() != addresses[i%2] || m.Payload != records[i] ||
+				m.ObservationModel != IngressCorrelationModel || !m.ObservedAt.Equal(now) {
+				t.Fatalf("unexpected match for record %d", i)
+			}
+		}
+		if e.ingressCount != 0 || len(e.ingressPending) != 0 || e.ingressOrder.Len() != 0 || !e.ingressDegradedUntil.IsZero() {
+			t.Fatal("pairing state after complete burst")
+		}
+	}
+}
+
+func TestNoticeBurstPairsEachRecordOnce(t *testing.T) {
+	for _, size := range []int{32, 256, 2048} {
+		run := noticeBurst(t, size)
+		for range 4 {
+			run()
+		}
+	}
+}
+
+func BenchmarkNoticeBurst(b *testing.B) {
+	for _, size := range []int{32, 256, 2048} {
+		b.Run(fmt.Sprintf("%d", size), func(b *testing.B) {
+			run := noticeBurst(b, size)
+			b.ReportAllocs()
+			for b.Loop() {
+				run()
+			}
+			b.ReportMetric(float64(size*2), "deliveries/op")
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*size*2), "ns/delivery")
+		})
+	}
+}

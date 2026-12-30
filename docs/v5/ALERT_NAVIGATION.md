@@ -84,7 +84,7 @@ not establish chronological order across sources or a durable event ID.
 | `v` | Inspect the current [firewall check](ENFORCEMENT_HEALTH.md#inspect-a-local-sample) without starting another probe. |
 | Escape | Return from a summary or help to the previous view, or from details to the selected row. |
 | `p` | Pause the display or resume following the newest matching row. |
-| Shift+N | From the paused feed or details, preview the first pending receipt matching every filter. |
+| Shift+N | From the paused feed, details or firewall panel, preview the first pending receipt matching every filter. |
 | Shift+P | While following the feed, pause once on the next match or cancel that request. |
 | Shift+V | While following the feed, open the latest firewall check on the next match or cancel that request. |
 | Shift+R | While following the feed, wait for a repeat or cancel that request. |
@@ -133,8 +133,8 @@ The [firewall panel](ENFORCEMENT_HEALTH.md#inspect-a-local-sample)
 identifies the session row and compares its local receipt with the
 latest check start. The check can predate the receipt. A refresh
 updates the comparison while the receipt stays selected. No extra
-probe runs. Esc returns to the paused feed. Press Enter for receipt
-details or Shift+N to preview the next pending match.
+probe runs. Esc returns to the paused feed. Press Enter there for receipt
+details. To stay in the firewall panel, press Shift+N before leaving it.
 
 Help stays in front of an automatic review. If the kind chooser was
 open, the feed pauses and the chooser keeps focus. Finish or cancel
@@ -188,7 +188,8 @@ cover eviction, pending overflow, exact keys and changing terminal sizes.
 
 ## Advance one pending match
 
-Press Shift+N from the paused feed or details in either local viewer.
+Press Shift+N from the paused feed, details or firewall panel in either
+local viewer.
 The preview shows matching and total rows in both windows. It identifies
 the first pending match by session number, shows the report kind and
 explains what can be inferred. Its address and context stay hidden until
@@ -201,6 +202,14 @@ retained window and opens the new match. Clear the filters on the feed
 to see the intervening rows. Later arrivals stay pending. The display
 stays paused. Press Shift+N again to review the next match or return
 to the feed and press `p` to resume.
+
+From the firewall panel, compare **Current session row** and **Target
+session row**. Enter returns to the firewall panel on the target row.
+The latest probe may have changed during the preview. If it expired,
+the comparison reads **Check order unavailable**. Press Esc to return
+to the new row in the feed or details, depending on where you opened
+the panel. The [firewall step tests](../../src/core/syswarden-cli/cmd/alerts_firewall_step_linux_amd64_test.go)
+cover a replacement probe, overflow, cancellation and expiry.
 
 An empty preview cannot select a later arrival automatically. If a
 new match appears in that case, or pending rows are lost to overflow,

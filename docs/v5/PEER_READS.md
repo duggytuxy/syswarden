@@ -427,6 +427,15 @@ For the same entry, check reachability, then clock
 synchronization and the observation window. A current report with no
 firewall receipt calls for checking access and collection of that sample.
 
+For a supplied receipt, read the layer checks even when the overall
+finding is a mismatch. A forwarding mismatch can coexist with an
+inconclusive declaration check. Check access to that layer and repeat
+the measurement. If the receipt has no usable generation, request all
+four checks again. Discard expired findings even if the collector
+report remains current. Its own deadline still limits this review.
+The [refresh tests](../../src/core/syswarden-core/peerread/structure_refresh_linux_amd64_test.go)
+exercise all three cases without a timing grant.
+
 These checks suggest what to verify. They cannot establish the cause
 of a gap. The read expires at the earliest applicable deadline, including
 the limit of a present report used for advice. Timing details still

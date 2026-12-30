@@ -236,6 +236,15 @@ are separate choices. The first choice includes all WAF reports.
 Changing the source resets the kind. Canceling discards both choices.
 In the viewer, press [`/` to compare kinds](ALERT_NAVIGATION.md#choose-a-kind-before-a-receipt).
 
+The picker shows the choices one step to the left and right of the
+selected kind. Only the marked line sets the filter. Home selects
+**All WAF reports**. End selects **WAF JSON error**, which turns off
+repeat and group watches. For **Compliance drift**, press End then
+Left. Choose Shift+V to inspect firewall structure on the first new drift
+report. Verify **COMPLIANCE-DRIFT** in the review before confirming.
+The [navigation tests](../../src/core/syswarden-tui/alerts_neighbors_linux_amd64_test.go)
+check both ends of the list and the single filter sent to the viewer.
+
 To stop on the first new ban report, press `a`, `f`, `f`, Right,
 Right, then Shift+P. Check **WAF ban report** and **Pause on first
 match ON** before pressing Enter. The pause applies to the choice

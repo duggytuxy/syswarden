@@ -329,9 +329,11 @@ class SignedFixture(MigrationFixture):
         with self.assertRaisesRegex(ValueError, "^private migration comparison failed$"):
             self.compare(**changes)
 
-    def prepare_continuity(self, *, declared=False):
+    def prepare_continuity(self, *, declared=False, original_config=b"synthetic:original config"):
         """Create a fresh synthetic v3 campaign with separate per-stage exports."""
         self.campaign.update(schema="syswarden.migration-review.v3", access_sha256={})
+        for stage in migration.history.V4_STAGES:
+            self.rows[stage]["config_sha256"] = self.retain(stage + ".config", original_config)
         facts = self.campaign["history"]
         initial = self.rows["initial"]
         exports = {
@@ -375,8 +377,6 @@ class SignedFixture(MigrationFixture):
                 facts["independent_ssh_proof_sha256"] = self.retain("ssh.bin", encode(access))
                 continue
             access.update(evidence_sha256=row["evidence_sha256"], verified_unix_ms=row["earliest_unix_ms"])
-            if stage in ("initial", "restored", "final_restore"):
-                self.retain(stage + ".config", b"synthetic:original config")
             if stage in ("restored", "final_restore"):
                 row["restored_from_sha256"] = backup
                 access["restored_image_sha256"] = original["image_sha256"]

@@ -304,3 +304,30 @@ func TestRestoreReviewChecksQuarantineIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreDestinationRequiresIndependentRecord(t *testing.T) {
+	c := restoreFixture(t, newOutcomeCase(t, Quarantine, Applied, Verified))
+	r := c.view.Selection.History
+	p := r.plan
+	for name, pin := range map[string]string{
+		"incident": p.IncidentSHA256, "target": p.Scope.TargetSHA256,
+		"owner": p.OwnershipSHA256, "baseline": p.Artifact.BaselineSHA256,
+		"recovery copy": p.Artifact.RecoverySHA256, "metadata": p.Artifact.MetadataSHA256,
+		"artifact evidence": p.Artifact.EvidenceSHA256, "procedure": p.RollbackSHA256,
+		"verification": p.VerificationSHA256, "quarantined state": p.AfterSHA256,
+		"approval": r.approvalHash, "plan": r.planHash, "head": r.head,
+		"intent head": r.pins[0].previous, "application head": r.pins[1].previous,
+		"application inspection": c.pins.InspectionSHA256[0], "verification inspection": c.pins.InspectionSHA256[1],
+		"unrelated policy": c.pins.UnrelatedSHA256, "capsule": c.pins.CapsuleSHA256,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := *c
+			b.approval.DestinationSHA256, b.check.DestinationSHA256 = pin, pin
+			b.sign(t)
+			b.refuseRestore(t, b.currentRestore)
+		})
+	}
+	if got, err := c.review(c.currentRestore); err != nil || got.QuarantineVerifiedAt != r.at {
+		t.Fatal("independent destination review failed", err)
+	}
+}

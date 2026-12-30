@@ -31,16 +31,16 @@ func TestCloudflareReviewRequiresApprovalAndReportsOnlyCounts(t *testing.T) {
 		viper.Set("integrations.cloudflare.mode", test.mode)
 		input := strings.NewReader(line)
 		var out bytes.Buffer
-		if e := reviewCloudflare(input, &out, cloudflareGate{test.load, test.verify, pin}, false); e == nil || out.Len() != 0 || input.Len() != len(line) {
+		if e := reviewCloudflare(input, &out, observationGate{test.load, test.verify, pin}, false); e == nil || out.Len() != 0 || input.Len() != len(line) {
 			t.Fatal("unapproved input consumed")
 		}
 	}
 	viper.Set("integrations.cloudflare.mode", "observe")
 	var out bytes.Buffer
-	if e := reviewCloudflare(strings.NewReader(line+line), &out, cloudflareGate{ok, ok, pin}, false); e != nil || out.String() != report+"\n" {
+	if e := reviewCloudflare(strings.NewReader(line+line), &out, observationGate{ok, ok, pin}, false); e != nil || out.String() != report+"\n" {
 		t.Fatal("redacted review unavailable", e)
 	}
-	if e := reviewCloudflare(strings.NewReader(line), refusedOutput{}, cloudflareGate{ok, ok, pin}, false); !errors.Is(e, io.ErrClosedPipe) {
+	if e := reviewCloudflare(strings.NewReader(line), refusedOutput{}, observationGate{ok, ok, pin}, false); !errors.Is(e, io.ErrClosedPipe) {
 		t.Fatal("writer failure ignored")
 	}
 }
@@ -61,7 +61,7 @@ func TestCloudflareReviewRechecksTheEntireApprovalBeforeOutput(t *testing.T) {
 				viper.Set("integrations.cloudflare.enabled", true)
 				loads := 0
 				fail := errors.New("revoked")
-				gate := cloudflareGate{
+				gate := observationGate{
 					load: func() error {
 						loads++
 						if loads == 2 {

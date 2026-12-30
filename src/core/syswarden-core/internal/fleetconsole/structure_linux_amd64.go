@@ -70,8 +70,37 @@ type affectedNode struct {
 }
 
 type structureTask struct {
-	Label     string
-	Positions []int
+	Label  string
+	Count  int
+	Groups []structureTaskGroup
+}
+
+type structureTaskGroup struct {
+	Reason, Check string
+	Positions     []int
+}
+
+// Keep each position in one task. Within a task, link positions sharing
+// the same evidence gap and next check in order of first appearance.
+func (d *structureDecision) groupStructureTask(label string, positions []int, steps map[int]alertview.LayerSteps) structureTask {
+	task := structureTask{Label: label, Count: len(positions)}
+	index := make(map[[2]string]int)
+	for _, position := range positions {
+		reason := steps[position].RefreshReason
+		if source := d.sources[position-1]; source != "Supplied" {
+			reason = source
+		}
+		check := d.checks[position-1]
+		key := [2]string{reason, check}
+		i, found := index[key]
+		if !found {
+			i = len(task.Groups)
+			index[key] = i
+			task.Groups = append(task.Groups, structureTaskGroup{Reason: reason, Check: check})
+		}
+		task.Groups[i].Positions = append(task.Groups[i].Positions, position)
+	}
+	return task
 }
 
 type timedPosition struct {
@@ -266,9 +295,9 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 		panel.ByLayer = inspection.ByLayer
 		if g.ReadFollowUps {
 			panel.Tasks = []structureTask{
-				{"Compare and refresh", inspection.Work.Both},
-				{"Compare only", inspection.Work.CompareOnly},
-				{"Refresh only", inspection.Work.RefreshOnly},
+				a.groupStructureTask("Compare and refresh", inspection.Work.Both, inspection.ByPosition),
+				a.groupStructureTask("Compare only", inspection.Work.CompareOnly, inspection.ByPosition),
+				a.groupStructureTask("Refresh only", inspection.Work.RefreshOnly, inspection.ByPosition),
 			}
 		}
 		panel.Origins = make(map[int]string, len(inspection.Affected))

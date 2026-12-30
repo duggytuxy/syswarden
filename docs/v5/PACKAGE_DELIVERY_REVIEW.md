@@ -281,7 +281,8 @@ The reader never runs the examples. Verify rendering, placeholder
 instructions, failure handling and execution on the intended native
 systems independently. `commands_verified` remains false.
 
-For blocks mentioning `/prod/linux/`, inspect
+For blocks mentioning `/prod/linux/` or constructing that path with
+the supported curl constants, inspect
 `package_urls_need_review`. A true value stops the rendered copy check,
 even for a byte-for-byte match. The reader permits at most one literal
 discovery URL ending in `latest/channel.json` before any immutable
@@ -318,8 +319,8 @@ The expanded block has the same 256 KiB limit as the original.
 
 This text check cannot link discovery output to a version, verify
 that a transfer succeeded or confirm that a script stops
-after a failed verification. Review examples that construct the origin
-without a literal `/prod/linux/` separately.
+after a failed verification. Review unsupported shell forms and dynamic
+origin selection separately.
 
 ### Compare rendered downloads with a promotion rehearsal
 
@@ -335,9 +336,10 @@ inputs. For two distinct sequences, append the following single option.
 
 Use the reviewed `channel_sha256` followed by one
 `reader_request_sha256.after` per distinct sequence from that discovery.
-Supply at least one sequence. Every recognized block mentioning
-`/prod/linux/` must include discovery first and the full immutable
-download set. All blocks must select one version. A different order,
+Supply at least one sequence. Every recognized package block, including
+one that assembles the origin from constants, must include discovery
+first and the full immutable download set. All blocks must select one
+version. A different order,
 an unexpected selection or a supplied sequence with no matching block
 stops comparison. Require `rendered_transfers_compared` equal to the
 number of matching blocks, including repeated examples.
@@ -346,6 +348,17 @@ Keep historical examples and other command forms under separate review.
 The comparison matches expanded URLs to the independently pinned request
 order. It cannot prove the commands ran, parsed discovery, authenticated
 packages or stopped installation after a verification error.
+
+To check complete coverage for #267, add
+`--complete-transfer-matrix "${REVIEWED_VERSION:?}"` once alongside
+`--promotion-transfers`. Obtain the canonical version independently.
+Across the combined wiki and site copies require at least one reviewed
+sequence for each of the full and base DEB, RPM and APK files. Repeated
+examples still count toward the number of copies. They cannot fill a
+missing package position. Require `complete_transfer_matrix` equal to
+the selected version. This review covers rendered download text only.
+Exercise verification, installation and recovery on the native matrix
+and check the live destinations before publication.
 
 ### Compare rendered release links
 

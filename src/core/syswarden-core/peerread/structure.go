@@ -218,8 +218,8 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		if sources != nil {
 			sources[i] = "Supplied"
 		}
-		if checks != nil && review.Finding == v5.Stale {
-			checks[i] = "Request a fresh firewall observation and discard the expired findings."
+		if checks != nil {
+			checks[i] = receiptCheck(review)
 		}
 		if times != nil && review.Finding != v5.Stale && review.Finding != "matched" {
 			observed, err := time.Parse(time.RFC3339Nano, row.entry.ObservedAt.Reported.Value)
@@ -260,6 +260,22 @@ func (r *Reader) structureWindow(rows []Row, fleet v5.FleetStateView, revision u
 		return time.Time{}, time.Time{}, ErrAuthority
 	}
 	return at, until, nil
+}
+
+// A difference can take priority over an unknown layer in the overall
+// finding. Only inspect the reviewed layer states, never the older wire.
+func receiptCheck(review v5.NativeStructureReview) string {
+	if review.Finding == v5.Stale {
+		return "Request a fresh firewall observation and discard the expired findings."
+	}
+	// With no usable generation, the projection omits input and ingress.
+	if review.Input == "" {
+		return "Check collector access to the firewall and request a new observation of all four layers."
+	}
+	if review.Input == "unknown" || review.Ingress == "unknown" || review.Forward == "unknown" || review.Declared == "unknown" {
+		return "Check access to the inconclusive layers and repeat those measurements."
+	}
+	return ""
 }
 
 // StructureSources adds the recorded origin of each slot in fleet order.

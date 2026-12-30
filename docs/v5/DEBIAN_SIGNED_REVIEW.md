@@ -799,3 +799,49 @@ absolute path. Use a trusted collector on a consistent snapshot. Inspect
 links without following them. Preserve discrepancies and local overrides
 for review. These auxiliary exports do not extend the signed campaign or
 prove ACLs, effective access, package ownership of shared paths or removal.
+
+### Compare the running core with the installed package
+
+For #235 add `--running-core` to the `--package-controls` comparison.
+At each known installation have a trusted collector preserve the executable
+image of the running core in the controls directory as `<stage>.running-core`.
+Use an independent capture of the service process. Verify process identity
+and service membership before and after capture. A fresh copy of the
+installed path cannot establish which image a process is using. If the
+process is absent, changes during capture or cannot be identified, stop
+and retain the diagnostics separately.
+
+Require `running_core_images_compared` equal to 7. The three v4 images
+must match the original DEB and the four v5 images must match the candidate
+DEB, including reload and reboot. Keep only the log in this directory for
+the interruption. These private captures remain outside the seal. Matching
+bytes alone cannot authenticate a collector or prove that protection ran.
+
+### Check SSH service continuity across cold boots
+
+For #265 use this profile only for a directly enabled and running Debian
+`ssh.service`. Add `--ssh-service "${SSH_PREFLIGHT_SHA256:?}"` to the
+`--dpkg-database` comparison. Obtain the exact preflight export digest
+through the independent baseline review. In the status directory retain
+`<stage>.ssh-service` at preflight and all eight observations, including
+the interruption. Preserve the output privately with the other exports.
+
+```sh
+LC_ALL=C systemctl --system --no-pager show --all \
+  --property=Id,LoadState,UnitFileState,ActiveState,SubState,Result \
+  --property=NeedDaemonReload,ControlPID,MainPID,InvocationID ssh.service || exit 1
+```
+
+Each export must fit within 4096 bytes with exactly one LF-terminated
+assignment per requested property. Require a loaded, enabled, active and
+running service with a successful result, no pending daemon reload and no
+control process. The main PID and invocation ID must remain unchanged
+within each signed boot. Require a distinct invocation after reboot and
+each cold restore. PID reuse across boots is allowed.
+
+Require `ssh_service_snapshots_compared` equal to 9. These additional
+copies remain outside the seal. Preserve exceptions such as socket
+activation, custom units or intentional restarts for independent review.
+Do not change the service to fit the profile. Reproduce the approved
+hardening, verify collection and exercise real administrative access,
+backup and restoration separately.

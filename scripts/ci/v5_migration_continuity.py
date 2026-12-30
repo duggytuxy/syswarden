@@ -90,6 +90,41 @@ def _installed_packages(raw):
         raise ValueError("missing native package manager or SSH service package")
 
 
+def check_ssh_service(records, campaign, preflight_pin: str) -> int:
+    """Compare one directly enabled Debian SSH service across the signed cold boots."""
+    fixed = {b"Id": b"ssh.service", b"LoadState": b"loaded", b"UnitFileState": b"enabled",
+             b"ActiveState": b"active", b"SubState": b"running", b"Result": b"success",
+             b"NeedDaemonReload": b"no", b"ControlPID": b"0"}
+    observations = campaign["history"]["observations"]
+    processes = {}
+    invocations = set()
+    for row in (dict(stage="preflight", boot_sha256=observations[0]["boot_sha256"]), *observations):
+        stage, boot = row["stage"], row["boot_sha256"]
+        raw = records.read(stage + ".ssh-service", 4096, preflight_pin if stage == "preflight" else None)
+        properties = {}
+        if not raw.endswith(b"\n"):
+            raise ValueError("incomplete service capture")
+        for line in raw[:-1].split(b"\n"):
+            name, value = line.split(b"=", 1)
+            if name in properties:
+                raise ValueError("ambiguous service property")
+            properties[name] = value
+        pid = properties.pop(b"MainPID", b"")
+        invocation = properties.pop(b"InvocationID", b"")
+        if (properties != fixed or not re.fullmatch(rb"[1-9][0-9]{0,6}", pid) or not 1 < int(pid) < 1 << 22
+                or not re.fullmatch(rb"[0-9a-f]{32}", invocation) or invocation == b"0" * 32):
+            raise ValueError("unexpected SSH service state")
+        # A PID can recur on a later cold boot. An invocation cannot.
+        if boot not in processes:
+            if invocation in invocations:
+                raise ValueError("repeated service invocation across boots")
+            invocations.add(invocation)
+            processes[boot] = pid, invocation
+        elif processes[boot] != (pid, invocation):
+            raise ValueError("SSH service changed on the same boot")
+    return len(observations) + 1
+
+
 def _unrelated_exports(records, baseline, expectation, debian_inventory):
     # History already checks these two roles at all eight stages. Also
     # require the original bytes, including preflight and interruption.
@@ -126,7 +161,7 @@ def check_continuity(records, campaign, used: set[str], *,
                      configuration_expectation: tuple[str, str] | None = None,
                      unrelated_expectation: tuple[str, str] | None = None,
                      access_inventory: tuple[str, str, str] | None = None,
-                     debian_inventory: bool = False) -> dict:
+                     debian_inventory: bool = False, reporting_marker: bytes | None = None) -> dict:
     """Reserve evidence roles and count only the optional checks requested."""
     facts = campaign["history"]
     initial = facts["observations"][0]
@@ -192,5 +227,7 @@ def check_continuity(records, campaign, used: set[str], *,
                 row["earliest_unix_ms"], row["observed_unix_ms"])
         if stage in history.V4_STAGES:
             # Original v4 exports can contain historical settings. Compare exact bytes.
-            records.read(stage + ".config", _MAX_EXPORT, row["config_sha256"])
+            data = records.read(stage + ".config", _MAX_EXPORT, row["config_sha256"])
+            if reporting_marker is not None and data.count(reporting_marker) != 1:
+                raise ValueError("missing or ambiguous reporting fixture control")
     return counts

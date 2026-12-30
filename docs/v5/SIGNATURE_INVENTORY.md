@@ -355,3 +355,23 @@ Check a producer change using ordinary requests with each supported key,
 mixed-case duplicates, malformed encoding and a non-ASCII control. Review
 the [retained checks](ALERT_RECORD_REVIEW.md) by rule and category. They
 do not establish a corpus detection rate.
+
+## Measure concurrent notice pairing
+
+From the repository root, exercise two synthetic collectors with the same
+benign IPv4 and IPv6 records in opposite orders.
+
+```sh
+go test -p=1 -count=1 -run '^TestNoticeBurst' -bench '^BenchmarkNoticeBurst$' \
+  -benchmem -benchtime=5x -cpu=1,2 ./src/core/syswarden-core/engine
+```
+
+A burst contains 32, 256 or 2048 distinct notices, each delivered twice.
+The check requires one tracked match per original record, its source
+address and time, and empty pairing queues at the end of every burst.
+The simulated receiver clock advances between bursts.
+
+Each operation includes both producers, result buffers and validation.
+Compare elapsed nanoseconds per delivery and allocated bytes per burst
+under the same conditions. These measurements do not measure peak memory,
+production latency, corpus coverage or an enforcement rate.

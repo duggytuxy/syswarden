@@ -427,6 +427,16 @@ A matching layer needs neither step in this review. Check actual packet
 outcomes separately. The [position checks](../../src/core/syswarden-core/alertview/structure_steps_linux_amd64_test.go)
 use the same selected observations and deadline as the layer totals.
 
+In [Review by task](FLEET_CONSOLE.md#review-by-task), look for the
+reason for refreshing a position. **Expired receipt** means the old
+results are unusable. **Inconclusive checks** means a current receipt
+left at least one layer unknown. Keep any known differences on the
+comparison list. For **No receipt**, check collection of the firewall
+sample. If the collector report itself is missing, check that first.
+The [position tests](../../src/core/syswarden-core/alertview/structure_coverage_linux_amd64_test.go)
+distinguish a missing receipt from four inconclusive checks even though
+both require a new observation of every layer.
+
 ## Read the firewall capture age
 
 For an affected node in an authorized [recorded review](FLEET_CONSOLE.md#compare-firewall-and-node-ages),
