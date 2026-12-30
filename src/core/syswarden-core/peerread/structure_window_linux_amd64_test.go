@@ -27,6 +27,12 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 	t.Helper()
 	f := setup(t, 3)
 	f.auth.Trust.MaxReportAge = 11 * time.Second
+	switch change {
+	case "firewall first":
+		f.auth.Trust.MaxReportAge = 35 * time.Second
+	case "same cutoff":
+		f.auth.Trust.MaxReportAge = v5.NativeTopologyLifetime
+	}
 	store := replayTestStore(t)
 	reader := store.open(t, f)
 	var em []v5.NodeExposureInventoryMember
@@ -43,6 +49,9 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 		}
 		snap.ClockQuality.Value = "synchronized"
 		snap.ObservedAt.Value = snap.CollectedAt
+		if i == 0 && change == "earlier match" {
+			snap.ValidUntil = f.now.Add(9 * time.Second).Format(time.RFC3339)
+		}
 		if i == 0 && change == "skew" {
 			snap.ObservedAt.Value = f.now.Add(-2 * time.Second).Format(time.RFC3339)
 		}

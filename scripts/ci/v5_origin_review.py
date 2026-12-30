@@ -601,30 +601,30 @@ def _support_review(stack, selection, revoked, policy, history, latest_ms, optio
     return expires
 
 
-def _support_issuer(stack, selection, revoked, policy, channel_pin, reviewer, repository, releases, seen):
-    """Authenticate the policy itself, separately from the historical comparison."""
+def _support_signature(stack, selection, revoked, excluded, repository, releases, seen, *,
+                       key_file, signature_file, message):
+    """Keep support signers independent of each other and every retained updater."""
     if (type(selection) not in (tuple, list) or len(selection) != 2 or type(selection[0]) is not str
             or not Path(selection[0]).is_absolute() or type(revoked) not in (tuple, list)):
-        raise ValueError("invalid policy issuer selection")
-    issuer = delivery._require_pin(selection[1])
-    if issuer == reviewer or issuer in {delivery._require_pin(pin) for pin in revoked}:
-        raise ValueError("independent current policy issuer required")
+        raise ValueError("invalid support signer selection")
+    signer = delivery._require_pin(selection[1])
+    if signer in excluded or signer in {delivery._require_pin(pin) for pin in revoked}:
+        raise ValueError("independent current support signer required")
     root, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
     records = private.Records(root)
-    key = records.read("issuer.der", private.seal.KEY_BYTES, issuer)
-    signature = records.read("support.sig", private.seal.SIGNATURE_BYTES)
+    key = records.read(key_file, private.seal.KEY_BYTES, signer)
+    signature = records.read(signature_file, private.seal.SIGNATURE_BYTES)
     records.claim_files(seen)
     stack.callback(records.recheck)
     if (len(key) != private.seal.KEY_BYTES or not key.startswith(private.seal._ED25519)
             or len(signature) != private.seal.SIGNATURE_BYTES):
-        raise ValueError("invalid policy signature or issuer")
+        raise ValueError("invalid support signature or signer")
     for record in releases:
         private._separate_reviewer(repository, record.commit, key)
-    message = b"syswarden-patch-support/v1\0" + bytes.fromhex(channel_pin) + bytes.fromhex(policy)
     try:
         private.seal._verify_signature(message, signature, key)
     except (OSError, subprocess.SubprocessError):
-        raise ValueError("policy signature verification failed") from None
+        raise ValueError("support signature verification failed") from None
 
 
 def _check_size(bounds, previous, current, maximum):
@@ -1038,7 +1038,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
              patch_captures=None, patch_state=None, patch_interruption=None, cache_copy=None,
              before_promotion=None, promotion_readers=None, reader_responses=None, patch_support=None,
              support_review=None, revoked_reviewer=(), support_issuer=None, revoked_issuer=(),
-             issuer_window=None, archive_size_plan=None, go_benchmarks=None, **options):
+             issuer_window=None, appointment_authority=None, revoked_authority=(),
+             archive_size_plan=None, go_benchmarks=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -1066,6 +1067,9 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
     if ((support_issuer is not None and support_review is None)
             or ((revoked_issuer or issuer_window is not None) and support_issuer is None)):
         raise ValueError("incomplete policy issuer selection")
+    if ((appointment_authority is not None and issuer_window is None)
+            or (revoked_authority and appointment_authority is None)):
+        raise ValueError("incomplete appointment authority selection")
     if promotion_readers is not None and before_promotion is None:
         raise ValueError("reader comparison requires both promotion snapshots")
     if reader_responses is not None and promotion_readers is None:
@@ -1117,8 +1121,20 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                         )
                         support_end = min(support_end, expires)
         if support_issuer is not None:
-            _support_issuer(stack, support_issuer, revoked_issuer, patch_support[1], channel_sha256,
-                            support_review[1], options["repository"], releases, seen)
+            scope = bytes.fromhex(channel_sha256) + bytes.fromhex(patch_support[1])
+            _support_signature(stack, support_issuer, revoked_issuer, (support_review[1],),
+                               options["repository"], releases, seen, key_file="issuer.der",
+                               signature_file="support.sig", message=b"syswarden-patch-support/v1\0" + scope)
+            if appointment_authority is not None:
+                # Bind the external receipt and the complete appointment to
+                # this issuer and policy, even when two approvals coincide.
+                times = b"".join(value.to_bytes(8, "big") for value in issuer_window)
+                _support_signature(
+                    stack, appointment_authority, revoked_authority, (support_review[1], support_issuer[1]),
+                    options["repository"], releases, seen, key_file="authority.der",
+                    signature_file="appointment.sig", message=b"syswarden-patch-appointment/v1\0"
+                    + scope + bytes.fromhex(support_issuer[1]) + times,
+                )
         objects = _observe_releases(stack, seen, origin, releases)
         if before_promotion is not None:
             # While discovery still selects the previous version, the new
@@ -1164,6 +1180,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             report.update(patch_support_compared=True, support_policy_authenticated=support_issuer is not None)
             if issuer_window is not None:
                 report.update(issuer_appointment_compared=True)
+                if appointment_authority is not None:
+                    report.update(issuer_appointment_authenticated=True)
             if support_review is not None:
                 report.update(support_review_signature_verified=True)
         if promotion_readers is not None:
@@ -1286,6 +1304,10 @@ def main() -> int:
                 help="also authenticate this channel's support policy with an independent issuer key")
             add("--issuer-window", nargs=3, type=int, metavar=("FROM_MS", "APPROVAL_MS", "UNTIL_MS"),
                 help="compare independent appointment dates and approval time for the selected issuer")
+            add("--appointment-authority", nargs=2, metavar=("DIRECTORY", "AUTHORITY_SHA256"),
+                help="verify independent authorization of this issuer window and policy approval receipt")
+            mode.add_argument("--revoked-authority", action="append", default=[], metavar="SHA256",
+                              help="exclude this authority from appointment verification")
             mode.add_argument("--revoked-issuer", action="append", default=[], metavar="SHA256",
                               help="exclude this policy issuer key from a signed support comparison")
             add("--archive-size-plan", nargs=2, metavar=("DIRECTORY", "SIZES_SHA256"),

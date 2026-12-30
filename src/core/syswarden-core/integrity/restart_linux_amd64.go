@@ -64,6 +64,9 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 	if plan.Resolve == nil {
 		return Monitor{}, nil, ErrApproval
 	}
+	if err := p.admit(plan.Replacement.Approval.Authority.Scope); err != nil {
+		return Monitor{}, nil, err
+	}
 	history, err := journal.CopyRetainedHistory(plan.History)
 	if err != nil || len(history) < 2 || len(plan.Successors) > len(history)-2 {
 		return Monitor{}, nil, errors.Join(ErrHistory, err)

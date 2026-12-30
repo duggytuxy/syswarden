@@ -139,6 +139,103 @@ func TestMaxMindCountryTreeChecksIPv4Aliases(t *testing.T) {
 	}
 }
 
+func TestMaxMindCountryTreeBindsCompressedFields(t *testing.T) {
+	const direct = "\xe1\x47country\xe1\x48iso_code\x42FR"
+	for _, edition := range []string{"GeoLite2-Country", "GeoIP2-Country"} {
+		g, policy := syntheticMaxMind(t, edition)
+		g.Networks[7].Country = "FR"
+		dir, parent := syntheticCountryDirectory(t)
+		for _, bits := range []byte{24, 28, 32} {
+			raw := syntheticMMDB(edition, g.BuildEpoch, g.Networks, bits)
+			end := strings.LastIndex(raw, countryMetadataMarker)
+			start := end - len(direct)
+			if raw[start:end] != direct {
+				t.Fatal("expected a direct final country record")
+			}
+			// The first record has the same located country, and a
+			// different registered country. The last row is IPv4.
+			for _, tc := range []struct {
+				name, record string
+				valid        bool
+			}{
+				{"key and whole map", "\xe1\x20\x01\x20\x09", true},
+				{"nested key and code", "\xe1\x20\x01\xe1\x20\x0a\x20\x13", true},
+				{"wide pointer", "\xe1\x38\x00\x00\x00\x01\x20\x09", true},
+				{"changed location", "\xe1\x20\x01\x20\x29", false},
+				{"duplicate key", "\xe2\x20\x01\x20\x09\x20\x01\x20\x09", false},
+				{"wrong field type", "\xe1\x20\x09\x20\x09", false},
+				{"middle of string", "\xe1\x20\x02\x20\x09", false},
+				{"outside data", "\xe1\x20\x01\x38\xff\xff\xff\xff", false},
+				{"truncated", "\xe1\x20\x01\x38\x00\x00\x00", false},
+				{"reserved bits", "\xe1\x39\x00\x00\x00\x01\x20\x09", false},
+			} {
+				t.Run(edition+"/"+strconv.Itoa(int(bits))+"/"+tc.name, func(t *testing.T) {
+					data := raw[:start] + tc.record + raw[end:]
+					candidate := g
+					candidate.DatabaseSHA256 = sha256.Sum256([]byte(data))
+					review := syntheticMaxMindReview(t, candidate, policy)
+					limit := MaxMindRetentionLimit{review.Policy.GenerationSHA256, review.ReviewedAt + 10}
+					if err := dir.WriteFile(edition+".mmdb", []byte(data), 0600); err != nil {
+						t.Fatal(err)
+					}
+					got, err := CheckLocalMaxMindSource(parent, review, limit, func() int64 { return review.ReviewedAt })
+					if tc.valid {
+						if err != nil || got.PolicySHA256 != review.Preview.PolicySHA256 || got.DatabaseSHA256 != candidate.DatabaseSHA256 {
+							t.Fatal("equivalent compressed fields changed the review", err)
+						}
+					} else if err != errMaxMindSource || got != (MaxMindLocalSource{}) {
+						t.Fatal("invalid compressed field or changed projection returned a result")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestMaxMindCountryPointerWidthsAndBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		wire   string
+		target int
+	}{
+		{"\x27\xff", 2047},
+		{"\x28\x00\x00", 2048},
+		{"\x2f\xff\xff", 526335},
+		{"\x30\x00\x00\x00", 526336},
+		{"\x31\x00\x00\x00", 526336 + 1<<24},
+		{"\x38\x00\x08\x08\x00", 526336},
+	} {
+		data := append(make([]byte, tc.target), "\x42DE"...)
+		at := len(data)
+		data = append(data, tc.wire...)
+		r := countryRecords{data: data, direct: make([]byte, (len(data)+7)/8)}
+		cursor := at
+		if _, ok := r.text(&cursor); ok {
+			t.Fatal("accepted a pointer without a known direct field")
+		}
+		cursor = tc.target
+		if code, ok := r.text(&cursor); !ok || code != "DE" || cursor != at {
+			t.Fatal("direct field failed")
+		}
+		if code, ok := r.text(&cursor); !ok || code != "DE" || cursor != len(data) {
+			t.Fatal("pointer did not consume its exact encoded width", tc.target)
+		}
+	}
+	for _, sample := range []struct {
+		wire   string
+		offset int
+	}{
+		{"\x20\x00", 0},
+		{"\x20\x02\x42FR", 0},
+		{"\x42FR\x20\x00\x20\x03", 5},
+	} {
+		r := countryRecords{data: []byte(sample.wire)}
+		offset := sample.offset
+		if _, ok := r.text(&offset); ok {
+			t.Fatal("accepted a self reference, forward pointer or chained pointer")
+		}
+	}
+}
+
 func TestMaxMindCountryNodeWidths(t *testing.T) {
 	for _, sample := range []struct {
 		wire        []byte

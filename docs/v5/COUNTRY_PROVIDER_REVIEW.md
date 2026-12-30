@@ -100,12 +100,23 @@ the subtree below 96 zero bits. Neither a changed registered country nor
 a changed represented country can escape comparison, even though neither
 determines the allow or block decision.
 
-The supported test format uses direct maps up to 128 bytes containing
+The supported test format uses direct outer maps up to 128 bytes containing
 only `country`, `registered_country` or `represented_country`, each with
 one `iso_code`. Fields may be absent. Multiple prefixes can point to
 one record. Unreachable nodes, cycles, invalid offsets and data outside
-referenced records stop review. Compressed pointers and additional
-vendor fields remain unsupported.
+referenced records stop review.
+
+For #453, repeated names, two-letter codes and nested country maps can
+use a single backward MMDB data pointer. The reader accepts all four
+offset widths. It rechecks each target against an earlier direct field
+boundary in file order, independent of the order of the prefixes.
+This second check needs one additional bit per data byte, at most 8 MiB
+under the database size limit. A self reference, forward pointer,
+pointer to another pointer, wrong type or changed projection stops review.
+The [synthetic tests](../../src/core/syswarden-cli/pkg/geoip/tree_linux_amd64_test.go)
+include both editions, all three node widths and pointer boundaries.
+Outer map pointers, metadata pointers and additional vendor fields
+remain unsupported. Validate licensed inputs separately.
 Do not convert or trim a vendor file to bypass these restrictions.
 
 The only supported shared subtree is the exact IPv4 root reached after

@@ -18,6 +18,10 @@ import (
 type LocationPolicy struct {
 	Chain        LocationChain `json:"-"`
 	XAttrsSHA256 []string      `json:"-"`
+	// Optional constraints for live capture. A zero ceiling uses only
+	// the built-in selection bounds. An empty UID permits mixed owners.
+	DescriptorLimit int    `json:"-"`
+	OwnerUID        string `json:"-"`
 }
 
 // InspectDirectoryAttributes describes a trusted directory during enrollment.
@@ -43,6 +47,9 @@ func InspectDirectoryAttributes(dir *os.File, expected Root) (string, error) {
 // NewSession requires the complete policy before releasing a bound session.
 // The caller retains the parent and journal. Close the session on every exit.
 func (p LocationPolicy) NewSession(parent *os.File, authority Authority, before Head, log *journal.Segment, cursor contracts.JournalCursor) (BoundSession, error) {
+	if err := p.admit(authority.Scope); err != nil {
+		return BoundSession{}, err
+	}
 	s, err := NewChainedSession(parent, p.Chain, authority, before, log, cursor)
 	if err != nil {
 		return BoundSession{}, err
@@ -51,6 +58,7 @@ func (p LocationPolicy) NewSession(parent *os.File, authority Authority, before 
 		_ = s.Close()
 		return BoundSession{}, ErrCaptureScope
 	}
+	s.session.state.binding.ownerUID = p.OwnerUID
 	return s, nil
 }
 
@@ -58,6 +66,9 @@ func (p LocationPolicy) NewSession(parent *os.File, authority Authority, before 
 // before monitoring. The caller retains the parent and journal. Close the
 // monitor even after a failed poll.
 func (p LocationPolicy) NewMonitor(parent *os.File, record BaselineRecord, log *journal.Segment, cursor contracts.JournalCursor) (Monitor, error) {
+	if err := p.admit(record.Authority.Scope); err != nil {
+		return Monitor{}, err
+	}
 	m, err := NewChainedMonitor(parent, p.Chain, record, log, cursor)
 	if err != nil {
 		return Monitor{}, err
@@ -66,6 +77,7 @@ func (p LocationPolicy) NewMonitor(parent *os.File, record BaselineRecord, log *
 		_ = m.Close()
 		return Monitor{}, ErrCaptureScope
 	}
+	m.state.binding.ownerUID = p.OwnerUID
 	return m, nil
 }
 

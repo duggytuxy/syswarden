@@ -11,6 +11,10 @@ import (
 type StructureTiming struct {
 	ChallengeToCapture, CaptureToCollection, CollectionToAssessment string `json:"-"`
 	CaptureAge, ObservationAge, ReviewLeft                          string `json:"-"`
+	// WindowUsed starts at the trusted challenge rounded down to the
+	// millisecond. Capture age alone can understate the consumed lifetime.
+	WindowUsed       string `json:"-"`
+	FirewallAtCutoff bool   `json:"-"`
 }
 
 // ProjectStructureTiming requires the authenticated measurement pair for
@@ -22,10 +26,11 @@ func ProjectStructureTiming(challenge, capture, observed, collected, assessed, u
 	collected, assessed, until = collected.UTC(), assessed.UTC(), until.UTC()
 	// The receipt contract rounds the challenge down to a millisecond.
 	start := time.UnixMilli(challenge.UnixMilli())
+	firewallEnd := start.Add(v5.NativeTopologyLifetime)
 	if challenge.Year() < 1970 || until.Year() > 9999 || capture.Nanosecond()%int(time.Millisecond) != 0 ||
 		capture.Before(challenge) || observed.Before(challenge) || capture.After(collected) ||
 		observed.After(collected) || collected.After(assessed) || !assessed.Before(until) ||
-		until.After(start.Add(v5.NativeTopologyLifetime)) {
+		until.After(firewallEnd) {
 		return StructureTiming{}, ErrInvalidView
 	}
 	interval := func(d time.Duration) string {
@@ -41,5 +46,7 @@ func ProjectStructureTiming(challenge, capture, observed, collected, assessed, u
 		CaptureAge:             interval(assessed.Sub(capture)),
 		ObservationAge:         interval(assessed.Sub(observed)),
 		ReviewLeft:             interval(until.Sub(assessed)),
+		WindowUsed:             interval(assessed.Sub(start)),
+		FirewallAtCutoff:       firewallEnd.Equal(until),
 	}, nil
 }

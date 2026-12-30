@@ -74,6 +74,7 @@ func replayHistory(pinned []RetainedAudit, windows []journal.PublishedWindow) (R
 		review.publications = append(review.publications, publicationCoverage{
 			end: p.Trust.ExpectedNext, gaps: GenerationReport{Scans: reports}.gaps(),
 		})
+		review.journalKeySHA256 = fingerprint(p.Trust.Source.Authority.PublicKey)
 		review.restart = scan.last
 		review.restart.first = true
 	}

@@ -70,3 +70,77 @@ durable replay protection, one authorized writer, kernel readback and
 recovery after interruption. Preserve independent BunkerWeb, feed and
 administrator protection when a claim expires or is withdrawn. Test the
 direct and proxied paths separately and record their actual outcomes.
+
+## Compare consecutive exports
+
+The optional `--v5-barracuda-compare` command uses the same activation and
+observation checks as the single-export command. It accepts a finite pair on
+standard input. It never writes a ledger, contacts the sender or changes a
+firewall. Compare only files from the same independently identified account,
+application and endpoint. Use UTC receipt times recorded by the receiver.
+An input label cannot authenticate a sender.
+
+The following synthetic example needs `jq` and an approved observation
+configuration. It sends two copies of one request followed by a new record
+from the same client. No sample files or shell variables persist.
+
+```sh
+jq -cn '
+  "swb1|2026-01-15 12:00:00.000 +0000|WF|demo|r1|192.0.2.1|DENY|None|a1\n" as $a |
+  "swb1|2026-01-15 12:00:01.000 +0000|WF|demo|r2|192.0.2.1|DENY|Locked|a1\n" as $b |
+  {schema:"syswarden.barracuda-exports.v1",
+   account:"lab", application:"demo", endpoint:"store",
+   first_received_at:"2026-01-15T12:00:02Z", first:$a,
+   next_received_at:"2026-01-15T12:00:03Z", next:($a+$b)}
+' | syswarden-core --v5-barracuda-compare
+```
+
+Expect one initial record, one new record, one duplicate, one returning
+client, one new denial and one new reported lock. Review these fields on
+`syswarden.barracuda-comparison.v1` together.
+
+| Field | How to interpret it |
+| --- | --- |
+| `first_unique` | Distinct IDs seen in the initial export. |
+| `new_records` | IDs appearing for the first time in the second export. |
+| `duplicate_deliveries` | All deliveries beyond the first copy of each ID, including repeats inside either export. |
+| `repeated_ids_across_exports` | Distinct IDs shared by both exports. These repeats already contribute to the duplicate count. |
+| `returning_clients_with_new_records` | Clients seen in the first export with at least one new ID in the second. Count each address once. |
+| `new_request_denials`, `new_reported_locks` | Separate counts for new records only. One record can have both fields. |
+
+Use the exact field order shown, compact JSON and one final LF. Represent
+each complete export as a JSON string including every final LF. Each export
+retains the single-input limits. The pair is limited to 132 KiB. Use the
+shortest exact UTC RFC 3339 representation with `Z` and up to nine fractional
+digits. The second receipt must be later. A different payload under a reused
+ID, an unexpected field, a missing line ending or an application mismatch
+rejects the whole pair. Comparisons have no memory beyond the two inputs.
+
+## Replay and compare a signed proposal
+
+The following library checks are separate from the counts command.
+
+1. Retain the SHA-256 of the entire private pair independently, including
+   delivery order, receipt times and repeated bytes. Retain the trusted
+   receiver scope, initial cursor and exact expected final checkpoint.
+2. Rebuild the first occurrence of every record at its original receipt time.
+   A repeated delivery alone produces no new journal frame. Compare all
+   bytes with the signed segment and check both continuity anchors. Even
+   when a second export contains only repeats, its receipt must precede or
+   equal the checkpoint time. A journal signature does not establish a
+   trustworthy clock.
+3. Compare the selected event reference to an independent client IP lock.
+   A second event from the same address has its own identity. The review
+   revision binds the selected event, original pair, checkpoint and external
+   expiry. A renewed deadline needs another review.
+4. Compare a separately signed temporary block with that revision, exact
+   host and epoch, the `barracuda` owner and the eligible address. The
+   proposal must follow the checkpoint and respect the external deadline,
+   the local cap and the [playbook limit](RESPONSE_PLAYBOOKS.md). A
+   protected or covered address, incomplete coverage or less than a full
+   second remaining prevents a preview.
+
+The caller supplies current independent trust, a fresh lock observation,
+policy limits and effective coverage. Neither the review revision nor the
+preview replaces the policy evaluation, operator approval or the transaction
+engine. No durable receiver, live lock lookup or kernel writer is enabled.

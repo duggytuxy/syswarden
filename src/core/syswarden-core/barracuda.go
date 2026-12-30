@@ -12,7 +12,7 @@ import (
 
 // Review one finite input without starting the service, acquiring a writer,
 // reading kernel state or transmitting data. Never print raw input on error.
-func reviewBarracuda(input io.Reader, output io.Writer, load, verify func() error) error {
+func reviewBarracuda(input io.Reader, output io.Writer, load, verify func() error, compare bool) error {
 	if err := load(); err != nil {
 		return err
 	}
@@ -21,6 +21,13 @@ func reviewBarracuda(input io.Reader, output io.Writer, load, verify func() erro
 	}
 	if !viper.GetBool("integrations.barracuda.enabled") || viper.GetString("integrations.barracuda.mode") != "observe" {
 		return errors.New("Barracuda observation is not enabled")
+	}
+	if compare {
+		pair, err := barracuda.ReadPair(input)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(output).Encode(pair.Comparison())
 	}
 	batch, err := barracuda.Read(input)
 	if err != nil {

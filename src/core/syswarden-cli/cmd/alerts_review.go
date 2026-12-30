@@ -168,20 +168,20 @@ func (item terminalAlert) details() string {
 }
 
 const alertReviewHelp = `Local alerts | Keyboard help   ? Toggle help   Ctrl+C Exit
-j / Down     Next row          k / Up       Previous row
-Home / End   First / last      PgUp / PgDn  Move one page
-Enter        Inspect row       Esc          Back
-b            WAF bans          b / n        Detail rows    a IP history
-[ ] Same IP  { } Same IP and context  < > WAF bans  t Times  r Ban review
-h            Times and firewall changes  ( ) Same service in ban review
-u/U Allowed  d/D Detected   Same service in ban review. Shift for previous.
+j/Down Next   k/Up Previous   Enter Inspect   Esc Back
+Home/End First/last row       PgUp/PgDn Move one page
+p Pause/resume   P Next match/cancel   N Preview pending
+R Wait for repeat   G Group by kind, IP and exact context
+f Filter feed by source: ALL / KERNEL / WAF
+i Selected IP (+IP)  s Service or kernel context (+CTX)
+r Toggle report kind   / Choose a kind   c Clear filters
+b WAF bans   b/n Previous/next detail   a IP history
+[ ] Same IP   { } Same IP and context   < > WAF bans
+t Times   r Ban review   ( ) Same service in ban review
+u/U Allowed  d/D Detected  Shift for previous in service
+h Times and firewall changes   v Firewall   m Ages
 g Gaps by source   o Source totals and field coverage
-m Ages  x Reports  [ ] Pick  Enter Inspect  Left/Right Receipt  v Firewall
-p Pause/resume   P Pause once on next match/cancel   N Preview pending step
-f            Filter feed by source: ALL / KERNEL / WAF
-s            Toggle exact service or kernel context (+CTX)
-i            Toggle selected IP (+IP)      c Clear filters
-r            Toggle selected report kind   / Choose a kind
+x Reports  [ ] Pick  Enter Inspect  Left/Right Receipt
 
 Review pauses the display. Collection and source status continue.
 Rows show matches / retained. Counts cover both sources this session.
@@ -211,6 +211,9 @@ type alertReview struct {
 	beforeHealth                  string
 	showGaps, showStats, showAges bool
 	showReports, showChecks       bool
+	showGroup                     bool
+	repeatFrom                    uint64
+	groupRow                      int
 	reportRows                    [len(reportKinds)]int
 	reportPick, reportOffset      int
 	showAddress, showAddressTimes bool
@@ -336,7 +339,7 @@ func (v *alertReview) setFilterKind(source, address, contextKey string, kind int
 	}
 	v.clearPicks()
 	// The one-shot pause belongs to this exact set of filters.
-	v.pauseNext = false
+	v.pauseNext, v.repeatFrom = false, 0
 	v.filter, v.address, v.contextKey, v.kind = source, address, contextKey, kind
 	// Keep one session number while a filter hides a paused receipt.
 	// An explicit move, inspection or resume replaces that preference.
@@ -368,6 +371,8 @@ func (v *alertReview) updateStatus() {
 		state = "PAUSED"
 	} else if v.pauseNext {
 		state = "PAUSE NEXT"
+	} else if v.repeatFrom != 0 {
+		state = "WAIT REPEAT"
 	}
 	source := v.filter
 	if source == "" {
@@ -424,7 +429,7 @@ func (v *alertReview) selectRow(row, _ int) {
 }
 
 func (v *alertReview) pause() {
-	v.paused, v.pauseNext = true, false
+	v.paused, v.pauseNext, v.repeatFrom = true, false, 0
 }
 
 func (v *alertReview) receive(item terminalAlert) {
@@ -454,7 +459,7 @@ func (v *alertReview) receive(item terminalAlert) {
 	v.appendRow(item)
 	// Stop on the first new match in delivery order. Later items in
 	// this same draw batch must already enter the pending ring.
-	if v.pauseNext && v.matches(item) {
+	if (v.pauseNext || v.repeatFrom != 0) && v.matches(item) && (v.pauseNext || v.repeated(item)) {
 		v.pause()
 		v.focusRow(0)
 		return
@@ -597,13 +602,13 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
-	if page != "help" && event.Key() == tcell.KeyRune && strings.ContainsRune("hgomxv", event.Rune()) {
+	if page != "help" && event.Key() == tcell.KeyRune && strings.ContainsRune("hgomxvG", event.Rune()) {
 		v.clearPicks()
 		key := event.Rune()
 		gaps, stats, ages := key == 'g', key == 'o', key == 'm'
-		reports, checks := key == 'x', key == 'v'
+		reports, checks, group := key == 'x', key == 'v', key == 'G'
 		if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages &&
-			v.showReports == reports && v.showChecks == checks {
+			v.showReports == reports && v.showChecks == checks && v.showGroup == group {
 			v.pages.SwitchToPage(v.beforeHealth)
 		} else {
 			v.pause()
@@ -611,11 +616,14 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 				v.beforeHealth = page
 			}
 			v.showGaps, v.showStats, v.showAges = gaps, stats, ages
-			v.showReports, v.showChecks = reports, checks
+			v.showReports, v.showChecks, v.showGroup = reports, checks, group
 			v.updateStatus()
 			v.health.ScrollToBeginning()
 			v.pages.SwitchToPage("health")
 		}
+		return nil
+	}
+	if page == "health" && v.showGroup && v.groupKey(event.Key()) {
 		return nil
 	}
 	if page == "health" && (v.showAges || v.showReports) && v.paused {
@@ -697,7 +705,18 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 			switch event.Rune() {
 			case 'P':
 				if !v.paused {
-					v.pauseNext = !v.pauseNext
+					v.pauseNext, v.repeatFrom = !v.pauseNext, 0
+					v.updateStatus()
+				}
+				return nil
+			case 'R':
+				if !v.paused && (v.kind == 0 || reportKinds[v.kind-1].code != "JSON ERROR") {
+					v.pauseNext = false
+					if v.repeatFrom == 0 {
+						v.repeatFrom = v.seen + 1
+					} else {
+						v.repeatFrom = 0
+					}
 					v.updateStatus()
 				}
 				return nil
@@ -771,7 +790,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 }
 
 func (v *alertReview) clearPicks() {
-	v.agePick, v.reportPick, v.reportOffset = 0, 0, 0
+	v.agePick, v.reportPick, v.reportOffset, v.groupRow = 0, 0, 0, 0
 	clear(v.ageRows[:])
 	clear(v.reportRows[:])
 }

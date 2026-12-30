@@ -109,6 +109,32 @@ provisioning locally. No new fields describe the scans to the recipient.
 The redacted statement cannot attest to continuous observation, recipient
 authentication or secure delivery.
 
+### Check both transfers for a specific recipient
+
+An offline application with independent local recipient authorization
+can use [capsule.VerifyIntegrityDelivery](../../src/core/syswarden-core/capsule/delivery.go)
+on the exact proof and compact private verifier input. This is a separate
+library operation. The command above does not resolve a recipient grant.
+
+1. Authenticate the intended recipient and obtain the approved recipient
+   reference digest and both exact transfer digests from protected local
+   state. Use lowercase SHA-256. A digest supplied alongside a received
+   file cannot authorize it.
+2. Hold both buffers under exclusive custody. The resolver must reconfirm
+   the same recipient, permissions, current trust and digests before and
+   after verification and supply trusted time on both calls. It receives
+   no part of the proof or verifier input from the verifier.
+3. Accept only a successful redacted report. A changed grant or buffer,
+   noncanonical private JSON, invalid signature, backward clock or expiry
+   withholds the report. Preserve disputed transfers privately and obtain
+   fresh independent authorization.
+
+The [delivery tests](../../src/core/syswarden-core/capsule/delivery_test.go)
+check the final lookup and both exact transfers. They supply synthetic
+recipient decisions. Installed authentication, protected distribution,
+revocation availability and disclosure auditing still require validation.
+No result establishes completeness of observation.
+
 ## Issue a proof from the protected originals
 
 1. Recover the [approved baseline](INTEGRITY_BASELINES.md), complete private

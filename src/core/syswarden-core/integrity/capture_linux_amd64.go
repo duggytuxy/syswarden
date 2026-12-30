@@ -238,7 +238,11 @@ func captureFiles(ctx context.Context, root *os.File, paths []string, expected R
 // Only reconciliation can report an absent path, encoded as a path-only
 // File. Repeated ENOENT is required at every binding check. All other
 // resolution errors invalidate the observation, including symlinks.
-func captureSelection(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader, allowMissing bool) (identity Root, files []File, err error) {
+func captureSelection(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader, allowMissing bool) (Root, []File, error) {
+	return captureOwnedSelection(ctx, root, paths, expected, read, allowMissing, "")
+}
+
+func captureOwnedSelection(ctx context.Context, root *os.File, paths []string, expected Root, read captureReader, allowMissing bool, owner string) (identity Root, files []File, err error) {
 	if ctx == nil || !validatePaths(paths) {
 		return Root{}, nil, ErrCaptureScope
 	}
@@ -306,6 +310,11 @@ func captureSelection(ctx context.Context, root *os.File, paths []string, expect
 		remaining -= st.Size
 		seen[st.Ino] = true
 		pins[i] = capturePin{name: name, fd: fd, st: st}
+	}
+	// Inspect the whole pinned selection before the first readable open.
+	// The existing per-path and final checks retain these exact modes and owners.
+	if owner != "" && (!protectedPins(parents, owner) || !protectedPins(pins, owner)) {
+		return Root{}, nil, ErrCaptureScope
 	}
 	files = make([]File, len(pins))
 	for pass := range 2 {

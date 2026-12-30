@@ -16,11 +16,14 @@ type ScanAssessment struct {
 // in order. Other native states remain specific to that assessment. Resolve
 // the reports, their cursor bindings and read authority independently.
 func (h ScanHistory) FileCoverage(inputs []ScanAssessment) ([]observation.LocalCoverage, bool) {
+	return h.fileCoverage(inputs, observation.FileGaps{})
+}
+
+func (h ScanHistory) fileCoverage(inputs []ScanAssessment, gaps observation.FileGaps) ([]observation.LocalCoverage, bool) {
 	if len(h.scans) == 0 || len(inputs) != len(h.scans) {
 		return nil, false
 	}
 	out := make([]observation.LocalCoverage, len(inputs))
-	var gaps observation.FileGaps
 	for i, input := range inputs {
 		r := h.scans[i].receipt
 		if input.Start != r.start || input.End != r.end {

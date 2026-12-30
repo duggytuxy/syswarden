@@ -452,3 +452,17 @@ The [signed synthetic test](../../src/core/syswarden-core/peerread/structure_tim
 uses different capture and observation times and a disconnected peer.
 These private values support the [offline review](FLEET_CONSOLE.md#compare-firewall-and-node-ages).
 They establish no live transport or independent packet verdict.
+
+### Identify reports due at the shared deadline
+
+With timing permission, `ReportAtCutoff` marks a current affected
+position whose report reaches its own review limit at the shared
+deadline. Obtain a fresh collector report for that position. The
+reader compares exact times after checking the entire batch, including
+matching nodes. If another limit comes first, the flag stays clear.
+A clear flag grants no extra reading time.
+
+The [synthetic tests](../../src/core/syswarden-core/peerread/structure_cutoff_linux_amd64_test.go)
+include a shorter viewer grant, a matching node that shortens the
+review and two equal limits. Timing remains private. Permission to
+see collector advice alone cannot reveal which report expires first.

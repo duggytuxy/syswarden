@@ -243,6 +243,15 @@ visible at confirmation. Use Shift+P again to turn it off. Esc cancels
 the selection and `q` exits without starting a feed. Reopening the
 picker starts with **ALL** and automatic pause off.
 
+To inspect repeats, choose **WAF detection** and press Shift+R.
+Check **Pause on repeat ON**, then press Enter. The viewer waits for
+two new detections with the same IP and exact service retained together.
+Press Shift+G after the pause to [compare their receipt times](ALERT_NAVIGATION.md#inspect-repeated-reports).
+Shift+R and Shift+P replace each other. Selecting **WAF JSON error**
+turns off repeat detection because a decoding error has no usable key.
+The [picker regression](../../src/core/syswarden-tui/alerts_repeat_linux_amd64_test.go)
+checks review, cancellation and the local handoff on a synthetic pipe.
+
 Before starting the feed, press `?` for **Review selection**. Check
 the source, exact WAF code when selected and behavior on the first
 match. Enter and filter keys have no effect here. Press `?` or Esc to
@@ -280,7 +289,9 @@ session cannot replay events that arrived while the feed was closed.
 The launcher accepts one versioned source choice over a dedicated
 anonymous pipe only after the dashboard exits successfully. A WAF
 choice can include one exact report code. The optional `NEXT+` prefix
-requests a single pause on the first match. A malformed choice or extra
+requests a single pause on the first match. The alternative `PAIR+`
+requests a pause on a repeat. Combining prefixes is invalid.
+A malformed choice or extra
 input stops the handoff. No address, service label or row number crosses
 the pipe. Use matching dashboard and CLI builds. The launcher rechecks
 the original approved configuration and terminal before each switch.

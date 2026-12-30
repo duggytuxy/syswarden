@@ -74,6 +74,14 @@ type structureTask struct {
 	Positions []int
 }
 
+// Include only affected positions with permitted, current measurements.
+// The shared deadline may also be limited by another part of the read.
+type structureCutoff struct {
+	Left             string
+	Report, Firewall []int
+	Viewer           bool
+}
+
 type structurePanel struct {
 	alertview.StructureSummary
 	Layers                     [4]structureLayer
@@ -82,6 +90,7 @@ type structurePanel struct {
 	NodeChecks, EvidenceTiming bool
 	Affected                   []affectedNode
 	Tasks                      []structureTask
+	Cutoff                     structureCutoff
 	ByLayer                    [4]alertview.LayerReview
 	Origins                    map[int]string
 }
@@ -261,6 +270,15 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 					return nil, alertview.ErrUnavailable
 				}
 				node.Timing = &timing
+				cutoff := &panel.Cutoff
+				cutoff.Left = timing.ReviewLeft
+				cutoff.Viewer = a.Session.readUntil(g.ExpiresAt.UTC()).Equal(counts.RecheckAt)
+				if t.ReportAtCutoff {
+					cutoff.Report = append(cutoff.Report, row.Position)
+				}
+				if timing.FirewallAtCutoff {
+					cutoff.Firewall = append(cutoff.Firewall, row.Position)
+				}
 			}
 			panel.Affected = append(panel.Affected, node)
 		}

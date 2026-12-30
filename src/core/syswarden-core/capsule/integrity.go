@@ -120,12 +120,8 @@ func EncodeIntegrityVerifierInput(expected IntegrityCommitment, t Trust, now int
 	if err := t.checkIntegrity(expected, now, now); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(struct {
-		Schema   string              `json:"schema"`
-		Expected IntegrityCommitment `json:"expected"`
-		Trust    Trust               `json:"trust"`
-	}{"syswarden.integrity-verifier.v1", expected, t})
-	if err != nil || len(data) > 8192 {
+	data, err := json.Marshal(integrityVerifierInput{integrityVerifierSchema, expected, t})
+	if err != nil || len(data) > maxIntegrityVerifierBytes {
 		return nil, ErrTrust
 	}
 	return data, nil

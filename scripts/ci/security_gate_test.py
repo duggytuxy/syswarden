@@ -568,7 +568,8 @@ class NosecGateTests(unittest.TestCase):
                 reviewed[group].append((path, source.strip()))
         expected = {
             "production": (15, "873227340273a42069e8c8a5f43eff0e229712f3ddac5911e3f76aa53118dce4"),
-            "tests": (218, "f9cee1e4b51b5a91b684911cd9996ff54e80e0b399c1cbf6c753a92aaa50e88a"),
+            # Include six mode transitions in the private capture policy fixture.
+            "tests": (224, "afe9fd70d59cee1c64cee95c616d3c8ec9aade9ca7bae24d4ee6b919f8bffa8e"),
         }
         for group, records in reviewed.items():
             with self.subTest(group=group):

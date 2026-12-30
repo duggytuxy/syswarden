@@ -14,7 +14,12 @@ import (
 
 func structureDelivery(t *testing.T) (peerread.SyntheticStructureBatch, []alertview.TopologyInput, fleetconsole.StructureAccess) {
 	t.Helper()
-	b := peerread.NewSyntheticStructureBatch(t, "")
+	return structureDeliveryFor(t, "")
+}
+
+func structureDeliveryFor(t *testing.T, change string) (peerread.SyntheticStructureBatch, []alertview.TopologyInput, fleetconsole.StructureAccess) {
+	t.Helper()
+	b := peerread.NewSyntheticStructureBatch(t, change)
 	now := b.View.AssessedAt()
 	s := fleetconsole.SessionEvidence{Principal: fleetconsole.Principal{Profile: "oidc", IssuerSHA256: sha256.Sum256([]byte("issuer")),
 		SubjectSHA256: sha256.Sum256([]byte("subject"))}, Role: "read-only", Policy: b.Policy, SessionSHA256: sha256.Sum256([]byte("session")),

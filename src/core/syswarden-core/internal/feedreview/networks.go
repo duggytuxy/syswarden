@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math/big"
 	"net/netip"
+	"strings"
 
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/utils"
@@ -24,6 +25,18 @@ type FeedEntryLimits struct{ IPv4, IPv6 FeedEntryRange }
 // target per selected family. A single IPv6 /64 already exceeds uint64.
 // Use canonical positive decimal strings and omit unselected families.
 type FeedAddressLimits struct{ IPv4, IPv6 string }
+
+// An explicit zero permits representation changes with identical coverage.
+// Compare the symmetric difference against at most one family address space.
+func validAddressChanges(raw, family string) bool {
+	if raw == "" || raw == "0" {
+		return true
+	}
+	if family == "ipv4" {
+		return (FeedAddressLimits{IPv4: raw}).valid(true, false, FeedEntryLimits{})
+	}
+	return (FeedAddressLimits{IPv6: raw}).valid(false, true, FeedEntryLimits{})
+}
 
 func (l FeedAddressLimits) valid(ipv4, ipv6 bool, entries FeedEntryLimits) bool {
 	if l == (FeedAddressLimits{}) {
@@ -55,6 +68,17 @@ func (l FeedEntryLimits) valid(ipv4, ipv6 bool) bool {
 		return r.Min > 0 && r.Min <= r.Max && r.Max <= maxFeedNetworks
 	}
 	return valid(l.IPv4, ipv4) && valid(l.IPv6, ipv6) && l.IPv4.Min+l.IPv6.Min <= maxFeedNetworks
+}
+
+func parseFeedNetwork(value string) (netip.Prefix, error) {
+	if strings.Contains(value, "/") {
+		return netip.ParsePrefix(value)
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
 // Require one LF-terminated, numerically ordered sequence per family. Check
@@ -101,14 +125,7 @@ func (s Selection) validFeedNetworks(parts []v5.FeedPart, data [][]byte, remaini
 			if err != nil || canonical != value || ipv4 != (parts[i].Family == "ipv4") {
 				return false
 			}
-			var network netip.Prefix
-			if bytes.IndexByte(line, '/') >= 0 {
-				network, err = netip.ParsePrefix(value)
-			} else {
-				var addr netip.Addr
-				addr, err = netip.ParseAddr(value)
-				network = netip.PrefixFrom(addr, addr.BitLen())
-			}
+			network, err := parseFeedNetwork(value)
 			if err != nil || (previous.IsValid() && (!previous.Addr().Less(network.Addr()) || previous.Overlaps(network))) {
 				return false
 			}

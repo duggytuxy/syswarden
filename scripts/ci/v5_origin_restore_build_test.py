@@ -624,6 +624,57 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             self.run_documented(args + window(), private, 1)
             checked.assert_called_once()
 
+    def test_signed_appointment_binds_issuer_receipt_and_policy_to_discovery(self):
+        selected, reviewer, private, expires = self.support_fixture()
+        _, signed = self.issuer_fixture()
+        channel, policy = self.state["channel_sha256"], selected[-1]
+        issuer = signed(channel, policy)
+        approval = self.first.issued_at * 1000 - 1
+        times = (approval - 10, approval, expires - 1)
+        window = ["--issuer-window", *map(str, times)]
+        directory = self.origin.parent / "appointment"
+        directory.mkdir(mode=0o700)
+
+        def appointment(*, pins=(channel, policy, issuer[-1]), dates=times):
+            payload = bytes.fromhex("".join(pins)) + b"".join(v.to_bytes(8, "big") for v in dates)
+            _, signature, key, pin = make_seal(
+                evidence_sha256=policy, binding_sha256=self.options["binding_sha256"],
+                channel_sha256=channel, commit=self.commit, latest_ms=approval,
+                _domain=b"syswarden-patch-appointment/v1\0", _transform=lambda _: payload,
+            )
+            for name, data in (("authority.der", key), ("appointment.sig", signature)):
+                write(directory / name, data)
+                (directory / name).chmod(0o600)
+            return ["--appointment-authority", str(directory), pin]
+
+        option = appointment()
+        base = selected + reviewer + issuer
+        args = base + window
+        private += (*issuer[1:], *option[1:], *window[1:])
+        report = self.run_documented(args + option, private, 0)
+        self.assertTrue(report["issuer_appointment_authenticated"] and report["issuer_appointment_compared"])
+        self.assertTrue(report["support_policy_authenticated"] and report["support_review_signature_verified"])
+        self.assertFalse(report["rollback_authorized"] or report["release_acceptance"])
+        self.assertNotIn("issuer_appointment_authenticated", self.run_documented(args, private, 0))
+        self.run_documented(args + option * 2, private, 2)
+        with patch.object(origin, "_candidate") as candidate:
+            self.run_documented(base + option, private, 1)
+            for extra in (["--revoked-authority", option[-1]],
+                          option + ["--revoked-authority", option[-1]],
+                          option[:-1] + [reviewer[-1]], option[:-1] + [issuer[-1]]):
+                self.run_documented(args + extra, private, 1)
+            for i in range(3):
+                pins = [channel, policy, issuer[-1]]
+                pins[i] = "c" * 64
+                self.run_documented(args + appointment(pins=pins), private, 1)
+                shifted = list(times)
+                shifted[i] += 1
+                self.run_documented(args + appointment(dates=shifted), private, 1)
+            option = appointment()
+            write(directory / "appointment.sig", bytes(64))
+            self.run_documented(args + option, private, 1)
+            candidate.assert_not_called()
+
     def test_support_issuer_authenticates_the_existing_policy_for_one_discovery_record(self):
         selected, reviewer, private, _ = self.support_fixture()
         directory, signed = self.issuer_fixture()
