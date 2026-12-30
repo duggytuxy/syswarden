@@ -125,7 +125,11 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	text.WriteString("  No replay. A report cannot verify enforcement.\n\n")
 	text.WriteString("  While paused in the viewer\n")
 	text.WriteString("  Enter Inspect     g Check for losses     G Group\n")
-	text.WriteString("  N Preview next pending match, then Enter to step\n")
+	if d.openFirewall {
+		text.WriteString("  N Preview next match   Enter Return to checks\n")
+	} else {
+		text.WriteString("  N Preview next pending match, then Enter to step\n")
+	}
 	text.WriteString("  p Resume and show the latest match\n")
 	text.WriteString("  ? or Esc Back to selection    q Exit")
 }
@@ -143,8 +147,16 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	if d.source >= 0 && d.source < len(dashboardAlertSources) && dashboardAlertSources[d.source].key == "WAF" &&
 		d.kind >= 0 && d.kind < len(dashboardWAFKinds) {
 		kind := dashboardWAFKinds[d.kind]
-		fmt.Fprintf(text, "\n  Left/Right Report kind    %d of %d\n", d.kind+1, len(dashboardWAFKinds))
+		fmt.Fprintf(text, "  Left/Right Report kind    %d of %d    Home/End First/last\n", d.kind+1, len(dashboardWAFKinds))
 		fmt.Fprintf(text, "  > %-22s %s\n", kind.label, kind.code)
+		var left, right string
+		if d.kind > 0 {
+			left = "Left   " + dashboardWAFKinds[d.kind-1].label
+		}
+		if d.kind+1 < len(dashboardWAFKinds) {
+			right = "Right  " + dashboardWAFKinds[d.kind+1].label
+		}
+		fmt.Fprintf(text, "    %-26s %s\n", left, right)
 	} else {
 		text.WriteString("\n  Select WAF to choose a report kind with Left/Right.\n\n")
 	}
@@ -199,6 +211,10 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		d.kind = max(0, d.kind-1)
 	case tcell.KeyRight:
 		d.kind = min(len(dashboardWAFKinds)-1, d.kind+1)
+	case tcell.KeyHome:
+		d.kind = 0
+	case tcell.KeyEnd:
+		d.kind = len(dashboardWAFKinds) - 1
 	case tcell.KeyUp:
 		d.source = max(0, d.source-1)
 	case tcell.KeyDown:

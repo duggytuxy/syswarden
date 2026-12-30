@@ -367,10 +367,13 @@ tr:hover { background: var(--tint) }
 <h2 id="task-title">Review by task</h2>
 <p class="hint">Each affected position appears once. Compare known differences with policy and refresh incomplete evidence. These checks cannot verify a block.</p>
 {{range .Tasks}}
-{{if .Positions}}
+{{if .Count}}
 <details>
-<summary>{{.Label}}<span>{{len .Positions}} of {{$.Structure.Total}} selected</span></summary>
-<p>{{range $i, $position := .Positions}}{{if $i}} &middot; {{end}}<a href="#position-{{$position}}">Position {{$position}}</a>{{end}}</p>
+<summary>{{.Label}}<span>{{.Count}} of {{$.Structure.Total}} selected</span></summary>
+{{range .Groups}}
+<p>{{if .Reason}}<strong>{{.Reason}}</strong> &middot; {{end}}{{range $i, $position := .Positions}}{{if $i}} &middot; {{end}}<a href="#position-{{$position}}">Position {{$position}}</a>{{end}}
+{{with .Check}}<br><small>{{.}}</small>{{end}}</p>
+{{end}}
 </details>
 {{end}}
 {{end}}

@@ -216,14 +216,28 @@ def _expanded_downloads(text):
     return targets
 
 
+def _package_targets(text):
+    """Include origins assembled from local constants in both copy and promotion review."""
+    lowered = text.lower()
+    literal = "/prod/linux/" in lowered
+    if not literal and "curl" not in lowered:
+        return []
+    try:
+        return _expanded_downloads(text)
+    except (KeyError, ValueError):
+        if literal or (re.search(r"\bprod\b", lowered) and re.search(r"\blinux\b", lowered)):
+            raise ValueError("ambiguous package download block") from None
+        return []
+
+
 def _package_urls_need_review(text):
     """Require the same immutable transfer set as the two-reader promotion rehearsal."""
-    if "/prod/linux/" not in text.lower():
-        return False
     try:
-        targets = _expanded_downloads(text)
-    except (KeyError, ValueError):
+        targets = _package_targets(text)
+    except ValueError:
         return True
+    if not targets:
+        return False
     if __package__:
         from . import v5_origin_review as origin
     else:
@@ -380,7 +394,7 @@ def _compare_copies(records, pin, commands, inventory_pin, decisions_pin):
     return copies
 
 
-def _compare_transfers(selection, copies):
+def _compare_transfers(selection, copies, matrix_version=None):
     """Compare exact rendered download blocks against one discovery and the audited GET sequences."""
     if __package__:
         from . import v5_origin_review as origin
@@ -392,20 +406,31 @@ def _compare_transfers(selection, copies):
         raise ValueError("missing or duplicate promotion transfer")
     observed = set()
     versions = set()
+    expected = None
+    if matrix_version is not None:
+        expected = {item["url"] for item in v5_acceptance.package_paths(matrix_version)["packages"]}
+    selections = set()
     count = 0
     for row in copies:
-        if "/prod/linux/" not in row["text"].lower():
+        targets = _package_targets(row["text"])
+        if not targets:
             continue
         # _compare_copies has already rejected incomplete verification
         # sets, ambiguous assignments and malformed package selections.
-        targets = _expanded_downloads(row["text"])
         if len(targets) < 2 or targets[0] != origin.BASE + "latest/channel.json":
             raise ValueError("expected discovery and immutable downloads together")
         versions.add(targets[1].removeprefix(origin.BASE).partition("/")[0])
+        if expected is not None:
+            packages_in_block = expected.intersection(targets)
+            if len(packages_in_block) != 1:
+                raise ValueError("expected one package from the reviewed release")
+            selections.update(packages_in_block)
         observed.add(origin.request_sequence_sha256(channel, targets))
         count += 1
     if len(versions) != 1 or observed != approved:
         raise ValueError("rendered downloads differ from the promotion rehearsal")
+    if expected is not None and selections != expected:
+        raise ValueError("incomplete package transfer matrix")
     return count
 
 
@@ -439,7 +464,7 @@ def _compare_links(records, pin, anchors, inventory_pin, decisions_pin):
 
 
 def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, anchors=None, links_pin=None,
-                  promotion=None):
+                  promotion=None, matrix_version=None):
     """Compare complete reviewer coverage without disclosing any private text."""
     if __package__:
         from . import v5_migration_records as private
@@ -477,7 +502,7 @@ def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, a
         if copies_pin is not None:
             copies = _compare_copies(records, copies_pin, commands, inventory_pin, pin)
             if promotion is not None:
-                transfers = _compare_transfers(promotion, copies)
+                transfers = _compare_transfers(promotion, copies, matrix_version)
         if links_pin is not None:
             _compare_links(records, links_pin, anchors, inventory_pin, pin)
         records.claim_files(set())
@@ -502,6 +527,8 @@ def main(argv=None):
                         help="compare private copies from rendered pages with the pinned shell examples")
     parser.add_argument("--promotion-transfers", action="append", nargs="+", metavar="SHA256",
                         help="compare rendered downloads against a channel pin and its ordered GET sequence pins")
+    parser.add_argument("--complete-transfer-matrix", action="append", metavar="VERSION",
+                        help="require both package identities in every family for the independently selected version")
     parser.add_argument("--rendered-links", action="append", metavar="SHA256",
                         help="compare private rendered release links and resolved destinations")
     options = vars(parser.parse_args(argv))
@@ -509,11 +536,14 @@ def main(argv=None):
     inventory = options.pop("command_inventory")
     copies = options.pop("rendered_commands")
     promotions = options.pop("promotion_transfers")
+    matrix = options.pop("complete_transfer_matrix")
     links = options.pop("rendered_links")
     anchors = [] if links else None
     commands = [] if inventory or copies else None
     inventories = []
     try:
+        if matrix is not None and (len(matrix) != 1 or promotions is None):
+            raise ValueError("a transfer matrix requires one version and the promotion requests")
         if promotions is not None and (len(promotions) != 1 or copies is None):
             raise ValueError("promotion transfers require rendered commands")
         if inventory > 1 or any(option is not None and (len(option) != 1 or dispositions is None)
@@ -534,10 +564,12 @@ def main(argv=None):
             selection, = dispositions
             counts, transfers = _dispositions(selection, inventories, pin, commands, copies[0] if copies else None,
                                               anchors, links[0] if links else None,
-                                              promotions[0] if promotions else None)
+                                              promotions[0] if promotions else None, matrix[0] if matrix else None)
             report.update(dispositions=counts, commands_verified=False)
             if transfers is not None:
                 report.update(rendered_transfers_compared=transfers)
+                if matrix:
+                    report.update(complete_transfer_matrix=matrix[0])
             if links:
                 report.update(rendered_links_compared=len(anchors), remote_targets_verified=False)
         if commands is not None:

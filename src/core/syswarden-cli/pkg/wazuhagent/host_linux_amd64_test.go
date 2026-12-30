@@ -33,6 +33,10 @@ func fixtureConfigFile() unix.Stat_t {
 	return unix.Stat_t{Mode: unix.S_IFREG | 0640, Size: 128, Nlink: 1}
 }
 
+func fixtureQueryIdentity() fileIdentity {
+	return identityOf(unix.Stat_t{Mode: unix.S_IFREG | 0755, Size: 1})
+}
+
 func fakeHostProbe(t *testing.T, inventory string, tree bool) hostProbe {
 	t.Helper()
 	return hostProbe{
@@ -89,6 +93,7 @@ func TestInspectSupportedHosts(t *testing.T) {
 		{debianOS, dpkgRow + "other\tall\tinstall ok installed\t\xc3\xa9\n" + strings.Replace(debAgent, "5.0.0-1", "4.14.2-2", 1),
 			Host{Family: "deb", Platform: "debian-13", Version: "4.14.2-2", ConfigPresent: true}},
 	} {
+		tc.want.query = fixtureQueryIdentity()
 		if tc.want.ConfigPresent {
 			tc.want.config = fixtureConfigIdentity(fixtureConfigFile())
 		}
@@ -403,6 +408,7 @@ func TestAgentOutcomeKeepsFileMetadataPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before.query.inode++
 	before.config = configIdentity{
 		fileIdentity: fileIdentity{device: 10, inode: 20, size: 30},
 		tree:         directoryIdentity{device: 11, inode: 21},
@@ -759,6 +765,110 @@ func TestWazuhReleaseContinuityAcrossInstallation(t *testing.T) {
 					f.assertFiles(intentName, outcomeName)
 					if !errors.Is(err, errPending) {
 						t.Fatal("reported success after a late release change")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestWazuhQueryIdentityAcrossInstallation(t *testing.T) {
+	for _, family := range []string{"deb", "rpm"} {
+		for _, phase := range []string{"stable", "preview", "package test", "authorization", "postflight", "service", "existing"} {
+			t.Run(family+"/"+phase, func(t *testing.T) {
+				f := newFirstInstall(t, family)
+				tool, release, inventory := debQuery, debianOS, dpkgRow
+				if family == "rpm" {
+					tool, release, inventory = rpmQuery, "ID=almalinux\nVERSION_ID=10", rpmRow
+				}
+				probe := fakeHostProbe(t, inventory, false)
+				stat := probe.lstat
+				replaced := false
+				probe.lstat = func(path string, st *unix.Stat_t) error {
+					err := stat(path, st)
+					switch path {
+					case "/etc/os-release":
+						st.Mode, st.Size = unix.S_IFREG|0644, int64(len(release))
+					case tool:
+						if replaced {
+							st.Ino++
+						}
+					}
+					return err
+				}
+				f.engine.currentInputs = probe.currentInputs
+				f.engine.inspect = func(ctx context.Context) (Host, error) {
+					if !f.host.ConfigPresent {
+						return probe.inspectRelease(ctx, func(releaseIdentity) (string, bool) { return release, true })
+					}
+					h := f.host
+					var ok bool
+					h.release, ok = probe.releaseIdentity()
+					if !ok {
+						t.Fatal("invalid release fixture")
+					}
+					h.query, ok = probe.trustedIdentity(tool, unix.S_IFREG)
+					if !ok {
+						t.Fatal("invalid tool fixture")
+					}
+					return h, nil
+				}
+				token := f.token
+				switch phase {
+				case "preview":
+					token = ""
+					copyArchive := f.engine.copy
+					f.engine.copy = func(dir *os.File, a artifact, uid uint32) (*os.File, error) {
+						replaced = true
+						return copyArchive(dir, a, uid)
+					}
+				case "package test":
+					f.preflight = func() error { replaced = true; return nil }
+				case "authorization":
+					run := f.engine.run
+					f.engine.run = func(ctx context.Context, plan review, file *os.File, dryRun bool, confirm func() error) error {
+						replaced = !dryRun
+						return run(ctx, plan, file, dryRun, confirm)
+					}
+				case "postflight":
+					f.apply = func() error {
+						f.host.Version, f.host.ConfigPresent, replaced = nativeVersion, true, true
+						return nil
+					}
+				case "service", "existing":
+					if phase == "existing" {
+						f.host.Version, f.host.ConfigPresent, token = nativeVersion, true, ""
+					}
+					f.engine.service = func(context.Context) string {
+						replaced = true
+						return "active/running"
+					}
+				}
+				out, err := f.attempt(t.Context(), token)
+				if strings.Contains(out, tool) || strings.Contains(out, "active/running") ||
+					strings.Contains(out, "--approve-plan") || (phase != "stable" && strings.Contains(out, " installed.")) {
+					t.Fatal("disclosed query path or confirmed a changed installation")
+				}
+				switch phase {
+				case "stable":
+					f.assertFiles(intentName, outcomeName)
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "preview", "package test", "existing":
+					f.assertFiles()
+					if !errors.Is(err, errStale) || slices.Contains(f.calls, "apply") {
+						t.Fatal("changed tool allowed confirmation or dispatch", err)
+					}
+				case "authorization", "postflight":
+					f.assertFiles(intentName)
+					if !errors.Is(err, errPending) || slices.Contains(f.calls, "apply") != (phase == "postflight") {
+						t.Fatal("incorrect dispatch or recovery", err)
+					}
+				case "service":
+					f.assertFiles(intentName, outcomeName)
+					if !errors.Is(err, errPending) {
+						t.Fatal("reported success after a late tool change", err)
 					}
 				}
 			})

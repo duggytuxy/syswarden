@@ -84,6 +84,7 @@ const (
 	unverifiedRollbackFailure
 	unverifiedRollbackResult
 	disputedVerifiedExpiry
+	disputedVerifiedRollbackIntent
 )
 
 func (purpose inspectionPurpose) unverifiedRollback() bool {
@@ -91,7 +92,8 @@ func (purpose inspectionPurpose) unverifiedRollback() bool {
 }
 
 func (purpose inspectionPurpose) requiresSignedPrefix() bool {
-	return purpose == disputedVerifiedExpiry || purpose == unverifiedExpiry || purpose.unverifiedRollback()
+	return purpose == disputedVerifiedExpiry || purpose == disputedVerifiedRollbackIntent ||
+		purpose == unverifiedExpiry || purpose.unverifiedRollback()
 }
 
 // Check each historical observation separately. A later sighting of an
@@ -254,7 +256,7 @@ type inspectionReview struct {
 // Reconstruct the entire chain without reading the disputed transaction.
 // Only the unverified rollback comparisons accept a rollback intent
 // without an earlier verification. Preserve that gap even after restoration.
-func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpose inspectionPurpose) (inspectionReview, error) {
+func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpose inspectionPurpose, restoreDestination string) (inspectionReview, error) {
 	at := v.Request.Inspection.ObservedAt
 	base, err := v.Request.authorize(at)
 	if err != nil || base.approvalHash != v.ApprovalSHA256 {
@@ -295,6 +297,13 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 	} else if r.head != v.HeadSHA256 {
 		return inspectionReview{}, ErrProjection
 	}
+	// Only a separate restore decision supplies a destination. Its record
+	// must identify the destination and owner independently of every
+	// commitment in the reconstructed quarantine, including earlier heads.
+	if restoreDestination != "" && (restoreDestination == pins.UnrelatedSHA256 ||
+		restoreDestination == pins.CapsuleSHA256 || !r.independentBaseline(restoreDestination)) {
+		return inspectionReview{}, ErrProjection
+	}
 	// A later rollback observation cannot replace the expiry measurement.
 	if r.observed.Event == Expired {
 		result.expiryState = "effect_present"
@@ -321,7 +330,7 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 		if r.phase != RollbackStarted && (r.phase != Failed || r.rollback.Event != Failed) {
 			return inspectionReview{}, ErrProjection
 		}
-	case unverifiedRollbackIntent:
+	case disputedVerifiedRollbackIntent, unverifiedRollbackIntent:
 		if r.phase != RollbackStarted || r.rollback != result.proposed {
 			return inspectionReview{}, ErrProjection
 		}
@@ -349,7 +358,8 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 // return. Only the capsule may cross the export boundary. No writer receipt,
 // new head or authority to retry a change is returned.
 func (v OfflineReview) VerifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
-	return v.verifyReceivedOutcome(directory, incoming, basis, files, nil, current)
+	result, err := v.verifyInspections(directory, incoming, basis, files, confirmedOutcome, inspectionBindings{}, current)
+	return result.OutcomeReview, err
 }
 
 // VerifyReceivedExpiry compares three private inspections with the signed
@@ -377,6 +387,8 @@ func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, fu
 		minFiles, maxFiles = 3, 3
 	case unresolvedRollback:
 		minFiles = 3
+	case disputedVerifiedRollbackIntent:
+		minFiles, maxFiles = 3, 4
 	case unverifiedRollbackIntent:
 		maxFiles = 3
 	case unverifiedRollbackFailure, unverifiedRollbackResult:
@@ -413,19 +425,12 @@ func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, fu
 	}
 }
 
-// A separate restore review also borrows the approval signature and
-// current approver key. Recheck them alongside the private files.
-func (v OfflineReview) verifyReceivedOutcome(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
-	approval func() bool, current func() (OutcomePins, time.Time, error)) (OutcomeReview, error) {
-	result, err := v.verifyInspections(directory, incoming, basis, files, confirmedOutcome, inspectionBindings{approval: approval}, current)
-	return result.OutcomeReview, err
-}
-
 // A quarantine restore borrows an additional approval. A disputed append
 // must extend a separately pinned and signed prefix by one step.
 type inspectionBindings struct {
-	approval  func() bool
-	successor *os.File
+	approval           func() bool
+	restoreDestination string
+	successor          *os.File
 }
 
 func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis incident.ResponseBasis, files []*os.File,
@@ -454,7 +459,7 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		}
 		if result.Timeline == nil {
 			first = pins
-			result, err = v.reconstructOutcome(pins, raw, purpose)
+			result, err = v.reconstructOutcome(pins, raw, purpose, bindings.restoreDestination)
 		} else if pins != first {
 			err = ErrProjection
 		}
@@ -466,7 +471,7 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		return appendPins, now, err
 	})
 	rollback := capsule.NotApplicable
-	if purpose == unresolvedRollback || purpose == unverifiedRollbackIntent || purpose == unverifiedRollbackFailure {
+	if purpose == unresolvedRollback || purpose == disputedVerifiedRollbackIntent || purpose == unverifiedRollbackIntent || purpose == unverifiedRollbackFailure {
 		rollback = capsule.Missing
 	} else if result.history == string(RolledBack) {
 		rollback = capsule.Redacted

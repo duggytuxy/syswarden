@@ -622,7 +622,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		v.stepKey(event)
 		return nil
 	}
-	if (page == "feed" || page == "detail") && event.Key() == tcell.KeyRune && event.Rune() == 'N' {
+	if (page == "feed" || page == "detail" || page == "health" && v.showChecks) && event.Key() == tcell.KeyRune && event.Rune() == 'N' {
 		if v.paused {
 			v.beforeStep = page
 			v.previewStep()

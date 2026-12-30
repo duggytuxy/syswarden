@@ -200,6 +200,17 @@ cannot establish uninterrupted custody. The
 [regression tests](../../src/core/syswarden-cli/pkg/wazuhagent/host_linux_amd64_test.go)
 use synthetic inventories for both package families.
 
+Keep the native query executable stable across the entire invocation.
+The CLI compares the original `dpkg-query` or `rpm` identity at later
+host inspections and during authorization, even when separate queries
+agree on the package version. Installation can change the database.
+Replacing the query tool still stops confirmation. After dispatch,
+preserve the private request and any result and investigate with the
+package administrator before further action. The tool identity stays
+in memory and does not bind separate invocations.
+`TestWazuhQueryIdentityAcrossInstallation` simulates both families,
+including an existing agent and a change during the final service check.
+
 With an existing configured agent, the first-install command distinguishes
 a pre-5 release, a different 5.x revision and an unsupported release.
 An ambiguous registration also stops review. On Debian, keep a reported

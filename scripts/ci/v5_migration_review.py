@@ -115,8 +115,9 @@ def _approvals(campaign, package, documents):
         raise ValueError("uncovered or overlapping maintenance windows")
 
 
-def _check_records(records, campaign, package):
+def _check_records(records, campaign, package, reporting_marker=None):
     approvals = {}
+    screened = 0
     for name, pin in _records(campaign).items():
         limit = delivery.gate.MAX_PACKAGE_BYTES if name == SOURCE else MAX_RECORD_BYTES
         raw = records.read(name, limit, pin)
@@ -126,10 +127,13 @@ def _check_records(records, campaign, package):
             retirement.check_text_export(name, raw)
         elif campaign["schema"] in SIGNED_SCHEMAS and name in ("approval.bin", "repeat-approval.bin"):
             approvals[name] = delivery.gate.decode_json(raw, "maintenance review")
+        if reporting_marker is not None and name.endswith((".log", ".config", ".bin")) and name not in approvals:
+            retirement.check_fixture_absence(raw, reporting_marker)
+            screened += 1
         del raw
     if campaign["schema"] in SIGNED_SCHEMAS:
         _approvals(campaign, package, approvals)
-    return source_members
+    return source_members, screened
 
 
 def _rebuild_options(campaign, base, pie_builds, apk_builds, reserved, now_ms):
@@ -244,7 +248,7 @@ def _stage_exports(stack, paths, stages, campaign, seen, expected, executables=N
 
 
 def _package_status(stack, directory, campaign, seen, inventory_pin, dpkg_baseline, dpkg_conffiles,
-                    dpkg_conffile_metadata):
+                    dpkg_conffile_metadata, ssh_service):
     """Compare the full package's recorded dpkg fields without querying the local system."""
     root, _ = stack.enter_context(delivery.v5_package_payload._private_root(directory))
     records = private.Records(root)
@@ -260,6 +264,8 @@ def _package_status(stack, directory, campaign, seen, inventory_pin, dpkg_baseli
             raise ValueError("unexpected Debian installation status")
         installed[stage] = status
     counts = dict(package_statuses_compared=len(installed))
+    if ssh_service is not None:
+        counts["ssh_service_snapshots_compared"] = continuity.check_ssh_service(records, campaign, ssh_service)
     if inventory_pin is not None:
         compared = 0
         baseline = None
@@ -321,17 +327,21 @@ def _package_owners(stack, directory, campaign, seen, original):
 
 
 def _package_controls(stack, directory, campaign, seen, original, candidate, package_lists, package_checksums,
-                      package_metadata):
+                      package_metadata, running_core):
     """Check separately retained dpkg scripts and catalogs without running any member."""
     root, _ = stack.enter_context(delivery.v5_package_payload._private_root(directory))
     records = private.Records(root)
-    hooks = catalogs = checksums = metadata = 0
+    hooks = catalogs = checksums = metadata = images = 0
     for row in campaign["history"]["observations"]:
         stage = row["stage"]
         records.read(stage + ".log", MAX_RECORD_BYTES, row["evidence_sha256"])
         if stage == "interrupted":
             continue
         members = original if stage in history.V4_STAGES else candidate
+        if running_core:
+            records.read(stage + ".running-core", delivery.v5_package_payload.MAX_BINARY_BYTES,
+                         members.programs["syswarden-core"])
+            images += 1
         if package_lists:
             limit = (deb.payload.MAX_PATH_BYTES + 2) * deb.payload.MAX_ENTRIES + 3
             members.check_installed_paths(records.read(stage + ".list", limit))
@@ -365,6 +375,8 @@ def _package_controls(stack, directory, campaign, seen, original, candidate, pac
         counts["package_file_checksums_compared"] = checksums
     if package_metadata:
         counts["package_metadata_entries_compared"] = metadata
+    if running_core:
+        counts["running_core_images_compared"] = images
     return counts
 
 
@@ -375,7 +387,7 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
             unrelated_expectation, access_inventory, build_base, pie_builds, apk_builds,
             baseline_exports, package_status, package_owners, package_controls, package_lists,
             package_checksums, package_metadata, debian_inventory, dpkg_database, dpkg_baseline,
-            dpkg_conffiles, dpkg_conffile_metadata):
+            dpkg_conffiles, dpkg_conffile_metadata, ssh_service, running_core, reporting_fixture):
     start = time.time_ns()
     if any(not isinstance(p, Path) or not p.is_absolute()
            for p in (repository, directory, support, origin, evidence)):
@@ -430,10 +442,19 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
         raise ValueError("installed file checksums require package path lists")
     if type(package_metadata) is not bool or package_metadata and not package_checksums:
         raise ValueError("installed metadata requires file checksums")
+    if type(running_core) is not bool or running_core and package_controls is None:
+        raise ValueError("running images require the installed package controls")
+    if type(reporting_fixture) is not bool or reporting_fixture and not hardened:
+        raise ValueError("reporting fixture requires the signed original configuration")
+    reporting_marker = retirement.fixture_marker(commit) if reporting_fixture else None
     if type(debian_inventory) is not bool or debian_inventory and baseline_exports is None:
         raise ValueError("native inventory requires all signed and independent exports")
     if type(dpkg_database) is not bool or dpkg_database and (not debian_inventory or package_status is None):
         raise ValueError("dpkg database requires the signed Debian inventory and status exports")
+    if ssh_service is not None:
+        if not dpkg_database:
+            raise ValueError("SSH service continuity requires the Debian package database")
+        delivery._require_pin(ssh_service)
     if dpkg_baseline is not None:
         if not dpkg_database:
             raise ValueError("a pinned Debian baseline requires the complete database comparison")
@@ -529,13 +550,15 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                 records, campaign, pins, ssh_expectation=ssh_expectation,
                 configuration_expectation=configuration_expectation,
                 recovery_expectation=recovery_expectation, unrelated_expectation=unrelated_expectation,
-                access_inventory=access_inventory, debian_inventory=debian_inventory,
+                access_inventory=access_inventory, debian_inventory=debian_inventory, reporting_marker=reporting_marker,
             ))
             if recovery_image is not None:
                 images.enter_context(private.observe_image(recovery_image, recovery_expectation[0]))
                 counts["recovery_image_compared"] = True
         firewall.check_filters(campaign["filters"], stages, reserved=frozenset(pins))
-        original = _check_records(records, campaign, package)
+        original, screened = _check_records(records, campaign, package, reporting_marker)
+        if reporting_fixture:
+            counts["reporting_fixture_exports_screened"] = screened
         rollback = None
         if rollback_directory is not None:
             # Use only independently pinned values or digests already checked
@@ -570,13 +593,13 @@ def _review(*, repository, directory, support, origin, evidence, evidence_sha256
                         inventory_pin = unrelated_expectation[0] if dpkg_database else None
                         counts.update(_package_status(images, package_status, campaign, seen,
                                                       inventory_pin, dpkg_baseline, dpkg_conffiles,
-                                                      dpkg_conffile_metadata))
+                                                      dpkg_conffile_metadata, ssh_service))
                     if package_owners is not None:
                         counts.update(_package_owners(images, package_owners, campaign, seen, original.programs))
                     if package_controls is not None:
                         counts.update(_package_controls(images, package_controls, campaign, seen,
                                                         original, candidate, package_lists, package_checksums,
-                                                        package_metadata))
+                                                        package_metadata, running_core))
         attempt, = (row for row in facts["observations"] if row["stage"] == "interrupted")
         build.check_build(repository, commit, directory / "payloads" / TARGET, executables,
                           campaign["go_version"], attempted_ms=(facts["approved_unix_ms"] if signed
@@ -636,7 +659,8 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
            package_lists: bool = False, package_checksums: bool = False, package_metadata: bool = False,
            debian_inventory: bool = False, dpkg_database: bool = False,
            dpkg_baseline: str | None = None, dpkg_conffiles: str | None = None,
-           dpkg_conffile_metadata: str | None = None,
+           dpkg_conffile_metadata: str | None = None, ssh_service: str | None = None,
+           running_core: bool = False, reporting_fixture: bool = False,
            recovery_image: Path | None = None, configuration_expectation: tuple[str, str] | None = None,
            unrelated_expectation: tuple[str, str] | None = None,
            access_inventory: tuple[str, str, str] | None = None,
@@ -654,7 +678,8 @@ def review(*, repository: Path, directory: Path, support: Path, origin: Path, ev
                        upgrade_exports=upgrade_exports, baseline_exports=baseline_exports, package_status=package_status,
                        package_owners=package_owners, package_controls=package_controls, debian_inventory=debian_inventory,
                        package_lists=package_lists, package_checksums=package_checksums,
-                       package_metadata=package_metadata,
+                       package_metadata=package_metadata, running_core=running_core,
+                       reporting_fixture=reporting_fixture, ssh_service=ssh_service,
                        dpkg_database=dpkg_database, dpkg_baseline=dpkg_baseline, dpkg_conffiles=dpkg_conffiles,
                        dpkg_conffile_metadata=dpkg_conffile_metadata,
                        recovery_image=recovery_image, configuration_expectation=configuration_expectation,
@@ -715,12 +740,18 @@ def main() -> int:
                         help="Also match every regular installed data file against the corresponding DEB.")
     parser.add_argument("--package-metadata", nargs=0, action=_Once, default=argparse.SUPPRESS,
                         help="Also compare installed file types, modes, owners and launcher targets with both DEBs.")
+    parser.add_argument("--running-core", nargs=0, action=_Once, default=argparse.SUPPRESS,
+                        help="Match independent running core images to the original and candidate DEBs.")
+    parser.add_argument("--reporting-fixture", nargs=0, action=_Once, default=argparse.SUPPRESS,
+                        help="Check a synthetic value across historical settings and subsequent observations.")
     parser.add_argument("--package-owners", type=Path, action=_Once,
                         help="Check dpkg program owners and original program bytes through both restores.")
     parser.add_argument("--debian-inventory", nargs=0, action=_Once, default=argparse.SUPPRESS,
                         help="Require a sorted native dpkg inventory for the signed unrelated package baseline.")
     parser.add_argument("--dpkg-database", nargs=0, action=_Once, default=argparse.SUPPRESS,
                         help="Also compare full status database copies against both Debian inventories.")
+    parser.add_argument("--ssh-service", action=_Once, metavar="PREFLIGHT_SHA256",
+                        help="Compare the Debian SSH service with a separately approved preflight observation.")
     parser.add_argument("--dpkg-baseline", action=_Once, metavar="PREFLIGHT_SHA256",
                         help="Compare unrelated package metadata with the independently pinned preflight database.")
     parser.add_argument("--dpkg-conffiles", action=_Once, metavar="CHECKSUMS_SHA256",

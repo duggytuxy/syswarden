@@ -9,7 +9,8 @@ import (
 	v5 "syswarden-core/contracts/v5"
 )
 
-func TestLayerCoverageDistinguishesAbsentExpiredAndInconclusive(t *testing.T) {
+func layerCoverageSelection(t *testing.T) (TopologyRead, v5.FleetStateView, []TopologyInput) {
+	t.Helper()
 	now := time.UnixMilli(1800000000000).UTC()
 	c, fleet, inputs := topologySelection(t, 6, now)
 	c.IncludeForward, c.IncludeDeclared = true, true
@@ -35,6 +36,11 @@ func TestLayerCoverageDistinguishesAbsentExpiredAndInconclusive(t *testing.T) {
 		inputs[i].Wire, c.Pins[i].Digest = wire, sha256.Sum256(wire)
 	}
 	c.ValidUntil = now.Add(2 * time.Second)
+	return c, fleet, inputs
+}
+
+func TestLayerCoverageDistinguishesAbsentExpiredAndInconclusive(t *testing.T) {
+	c, fleet, inputs := layerCoverageSelection(t)
 	got, err := InspectStructure(c, fleet, inputs, true)
 	if err != nil || got.Total != 6 || got.Refresh != 4 || !got.RecheckAt.Equal(c.ValidUntil) {
 		t.Fatal("selection or deadline changed", err)
@@ -61,6 +67,40 @@ func TestLayerCoverageDistinguishesAbsentExpiredAndInconclusive(t *testing.T) {
 			if layer.Assessed+layer.Inconclusive+layer.Expired+layer.Absent != 0 {
 				t.Fatal("partial coverage escaped")
 			}
+		}
+	}
+}
+
+func TestRefreshReasonKeepsEachFirewallGapAtOnePosition(t *testing.T) {
+	c, fleet, inputs := layerCoverageSelection(t)
+	result, err := InspectStructure(c, fleet, inputs, true)
+	if err != nil || len(result.ByPosition) != 5 || result.Refresh != 4 || !result.RecheckAt.Equal(c.ValidUntil) {
+		t.Fatal("wrong number of positions or altered review window", err)
+	}
+	for _, test := range []struct {
+		position, compare, refresh int
+		reason                     string
+	}{
+		{1, 1, 1, "Inconclusive checks"},
+		{2, 3, 0, ""},
+		{3, 0, 4, "Expired receipt"},
+		{4, 0, 4, "Inconclusive checks"},
+		{6, 0, 4, "No receipt"},
+	} {
+		got, ok := result.ByPosition[test.position]
+		if !ok || got.RefreshReason != test.reason || len(got.Compare) != test.compare || len(got.Refresh) != test.refresh {
+			t.Fatal("wrong refresh scope", test.position, got)
+		}
+		if wire, err := json.Marshal(got); err != nil || string(wire) != "{}" {
+			t.Fatal("private reason serialized")
+		}
+	}
+	for _, allow := range []bool{false, true} {
+		if allow {
+			c.Pins[4].Digest[0] ^= 1
+		}
+		if got, err := InspectStructure(c, fleet, inputs, allow); err == nil || got.ByPosition != nil {
+			t.Fatal("unauthorized or replaced selection disclosed a reason")
 		}
 	}
 }

@@ -136,14 +136,15 @@ func main() {
 	// never fall through to service activation or firewall initialization.
 	if len(os.Args) > 1 {
 		if len(os.Args) == 2 && (os.Args[1] == "--v5-cloudflare-observe" || os.Args[1] == "--v5-cloudflare-compare") {
-			gate := cloudflareGate{load: config.LoadConfig, verify: config.RequireExecutableBoundActivation, policy: config.LoadedActivationPolicy}
+			gate := observationGate{load: config.LoadConfig, verify: config.RequireExecutableBoundActivation, policy: config.LoadedActivationPolicy}
 			if err := reviewCloudflare(os.Stdin, os.Stdout, gate, os.Args[1] == "--v5-cloudflare-compare"); err != nil {
 				log.Fatal("[SYSWARDEN-Core] Cloudflare observation refused")
 			}
 			return
 		}
-		if len(os.Args) == 2 && (os.Args[1] == "--v5-barracuda-observe" || os.Args[1] == "--v5-barracuda-compare") {
-			if err := reviewBarracuda(os.Stdin, os.Stdout, config.LoadConfig, config.RequireExecutableBoundActivation, os.Args[1] == "--v5-barracuda-compare"); err != nil {
+		if len(os.Args) == 2 && (os.Args[1] == barracudaObserve || os.Args[1] == barracudaCompare || os.Args[1] == barracudaTimeline) {
+			gate := observationGate{load: config.LoadConfig, verify: config.RequireExecutableBoundActivation, policy: config.LoadedActivationPolicy}
+			if err := reviewBarracuda(os.Stdin, os.Stdout, gate, os.Args[1]); err != nil {
 				log.Fatal("[SYSWARDEN-Core] Barracuda observation refused")
 			}
 			return

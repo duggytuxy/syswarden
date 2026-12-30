@@ -182,6 +182,27 @@ compare complete records after a simulated acknowledgement loss with
 the ordinary expiry reader. They also withhold a result after a short
 write. Physical power loss and native timer behavior remain untested.
 
+## Reconcile a lost rollback intent after verification
+
+For a verified block or isolation, retain the signed verification or
+subsequent expiry as the acknowledged prefix. When the rollback intent
+write is uncertain, pin its proposed head and signed capsule separately.
+Use `OfflineReview.ReviewDisputedRollbackIntent` under one private lease
+with the current incident journal and all original inspections. Supply
+application and verification, the expiry measurement if recorded, then
+the exact rollback intent. The owned effect must still have been present
+at the last recorded inspection before the intent and at the intent.
+
+Compare both fresh measurements with the ordered history. Even if the
+original state has returned, the history stays `partial` with a missing
+rollback result. A missing write, a later result or a change to unrelated
+policy stops this comparison. Keep both records and reconcile the
+protected head independently. This review grants no retry or append.
+
+The [recovery test](../../src/core/syswarden-core/response/disputed_rollback_linux_amd64_test.go)
+simulates acknowledgement loss after synchronization. It leaves native
+rollback, power loss and continuous access checks open.
+
 ## Review expiry before verification
 
 When a block or isolation reaches its deadline directly from `pending`

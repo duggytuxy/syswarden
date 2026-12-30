@@ -99,7 +99,8 @@ func (v OfflineReview) ReviewQuarantineRestore(directory, incoming *os.File, bas
 	unchanged := func() bool {
 		return bytes.Equal(signature, sig) && bytes.Equal(lastKey, first.Grant.PublicKey)
 	}
-	report, err := v.verifyReceivedOutcome(directory, incoming, basis.WithCustody(source), files, unchanged, func() (OutcomePins, time.Time, error) {
+	bindings := inspectionBindings{approval: unchanged, restoreDestination: a.DestinationSHA256}
+	report, err := v.verifyInspections(directory, incoming, basis.WithCustody(source), files, confirmedOutcome, bindings, func() (OutcomePins, time.Time, error) {
 		check, now, err := current()
 		if err != nil || !bytes.Equal(signature, sig) || !check.matches(p, a, digest, now.Unix()) {
 			return OutcomePins{}, time.Time{}, ErrApproval

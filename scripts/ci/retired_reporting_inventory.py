@@ -108,19 +108,37 @@ def _export_character(match: re.Match) -> str:
     return chr(value) if value <= 0x10ffff else match.group()
 
 
-def _check_escaped(text: str) -> None:
+def _export_layers(text: str):
     # A quoted configuration export can itself contain a URL or escaped
     # setting name. Check each layer before the next pass can alter a
     # token boundary. Never normalize the caller's evidence or its digest.
     for _ in range(2):
-        if _EXPORT_MARKERS.search(text):
-            raise ValueError("retired reporting marker")
+        yield text
         decoded = _EXPORT_ESCAPE.sub(_export_character, text)
         if decoded == text:
             return
         text = decoded
-    if _EXPORT_MARKERS.search(text):
+    yield text
+
+
+def _check_escaped(text: str) -> None:
+    if any(_EXPORT_MARKERS.search(layer) for layer in _export_layers(text)):
         raise ValueError("retired reporting marker")
+
+
+def fixture_marker(commit: str) -> bytes:
+    """Derive a public synthetic value. Never supply an actual credential."""
+    if type(commit) is not str or not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == "0" * 40:
+        raise ValueError("invalid fixture revision")
+    return b"syswarden-retired-fixture-" + commit.encode("ascii")
+
+
+def check_fixture_absence(data: bytes, marker: bytes) -> None:
+    """Screen a signed observation even when a value has lost its identifying key."""
+    text = data.decode("utf-8", errors="surrogateescape")
+    expected = marker.decode("ascii")
+    if any(expected in layer for layer in _export_layers(text)):
+        raise ValueError("synthetic reporting value retained")
 
 
 def check_text_export(name: str, data: bytes) -> None:

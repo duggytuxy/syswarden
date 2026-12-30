@@ -27,6 +27,7 @@ type Host struct {
 	// the public v1 result or use it to authorize changes to the agent.
 	config  configIdentity
 	release releaseIdentity
+	query   fileIdentity
 }
 
 // Directory timestamps and sizes can change when an unrelated entry changes.
@@ -107,6 +108,21 @@ func (p hostProbe) releaseIdentity() (releaseIdentity, bool) {
 func (before releaseIdentity) current(p hostProbe) bool {
 	after, ok := p.releaseIdentity()
 	return ok && before == after
+}
+
+// The database is expected to change on installation. The query tool
+// and release selector must remain the ones used for the initial review.
+func (p hostProbe) currentInputs(before Host) bool {
+	var tool string
+	switch before.Family {
+	case "deb":
+		tool = debQuery
+	case "rpm":
+		tool = rpmQuery
+	default:
+		return false
+	}
+	return before.release.current(p) && p.unchangedFile(tool, before.query)
 }
 
 func readOSRelease(source releaseIdentity) (string, bool) {
@@ -297,6 +313,7 @@ func (p hostProbe) inspect(ctx context.Context, release string) (Host, error) {
 	if !ok {
 		return Host{}, errors.New("untrusted native package tool or database")
 	}
+	host.query = inventory.query
 	host.Version, err = p.agentVersion(ctx, inventory)
 	if err != nil {
 		return Host{}, err

@@ -327,6 +327,9 @@ class ExternalGuidanceTests(unittest.TestCase):
                          [("wiki", 6), ("site", 1), ("site", 3 + site_body.count("\n"))])
         for item, text in zip(commands, (body, site_body, site_body), strict=True):
             self.assertEqual(item["sha256"], hashlib.sha256(text.encode()).hexdigest())
+        return self.copy_inputs(args, website, report, [body, site_body, site_body])
+
+    def copy_inputs(self, args, website, report, blocks):
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
         root = Path(private.name)
@@ -338,16 +341,15 @@ class ExternalGuidanceTests(unittest.TestCase):
             path.chmod(0o600)
             return hashlib.sha256(wire).hexdigest()
 
-        def prepare(current):
+        def prepare(current, examples=blocks):
             decisions = [dict(surface=surface, entry=entry, line=line, column=column,
                               action="retain", reason="synthetic review", version=None)
                          for (surface, entry, line, column), _ in guidance._positions(current["inventories"])]
             scope = current["inventory_sha256"]
             selection = pin("dispositions.json", dict(schema="syswarden.external-guidance-dispositions.v1",
                                                        inventory_sha256=scope, decisions=decisions))
-            copies = [dict(surface=item["surface"], entry=item["entry"], line=item["line"],
-                           text=body if item["surface"] == "wiki" else site_body)
-                      for item in current["command_blocks"]]
+            copies = [dict(surface=item["surface"], entry=item["entry"], line=item["line"], text=text)
+                      for item, text in zip(current["command_blocks"], examples, strict=True)]
             document = dict(schema="syswarden.guidance-copies.v1", inventory_sha256=scope,
                             dispositions_sha256=selection, copies=copies)
             return ("--dispositions", private.name, selection), document
@@ -396,6 +398,57 @@ class ExternalGuidanceTests(unittest.TestCase):
                 guidance._compare_transfers([channel, pin(urls), pin(rpm)],
                                             [{"text": commands(urls)}, {"text": commands(rpm)}])
 
+    def test_promotion_matrix_requires_every_variant_even_with_split_release_paths(self):
+        channel = "b" * 64
+        root = "https://syswarden.io/prod/linux/releases/"
+        common = ["syswarden-update-manifest-v1.json", "syswarden-update-manifest-v1.json.sig",
+                  "SHA256SUMS.txt", "syswarden-sbom.spdx.json"]
+        pins, blocks = [], []
+        for package in guidance.v5_acceptance.package_paths("v5.00.0")["packages"]:
+            urls = [root + "latest/channel.json", package["url"], *(root + "v5.00.0/" + name for name in common)]
+            if package["format"] == "deb":
+                urls.append(package["url"] + ".asc")
+            ordered = "".join(url + "\n" for url in urls).encode()
+            scope = b"syswarden.promotion-requests.v1\0" + bytes.fromhex(channel)
+            pins.append(hashlib.sha256(scope + ordered).hexdigest())
+            text = 'prefix="https://syswarden.io/prod"\nroot="$prefix/linux/releases/"\n'
+            text += "".join(f'curl -fsS -O "{url}" || exit 1\n' for url in urls).replace(root, "${root}")
+            self.assertNotIn("/prod/linux/", text)
+            self.assertFalse(guidance._package_urls_need_review(text))
+            self.assertTrue(guidance._package_urls_need_review(text.replace("exit 1", "true", 1)))
+            blocks.append(text)
+
+        def revision(examples, parent):
+            page = "".join("~~~sh\n" + body + "~~~\n" for body in examples)
+            self.write("Home.md", page.encode())
+            return self.commit(parent)
+
+        wiki = revision(blocks[:3], self.site)
+        website = revision(blocks[3:] + blocks[:1], wiki)
+        args = ("--wiki", str(self.repo), wiki, "--site", str(self.repo), website)
+        report = self.inventory(*args, "--command-inventory")
+        _, _, _, prepare, options = self.copy_inputs(args, website, report, blocks + blocks[:1])
+        selected, plan = prepare(report)
+        inputs = (*args, *selected, *options(plan))
+        transfers = ("--promotion-transfers", channel, *pins)
+        matrix = ("--complete-transfer-matrix", "v5.00.0")
+        result = self.inventory(*inputs, *transfers, *matrix)
+        self.assertEqual(result["complete_transfer_matrix"], "v5.00.0")
+        self.assertEqual(result["rendered_transfers_compared"], 7)
+        self.assertFalse(result["commands_verified"] or result["release_acceptance"])
+        self.inventory(*inputs, *matrix, reject=True)
+        self.inventory(*inputs, *transfers, *matrix, *matrix, reject=True)
+        for version in ("v5.00.1", "latest", "v4.10.4"):
+            self.inventory(*inputs, *transfers, matrix[0], version, reject=True)
+        for i in range(6):
+            # A matching rehearsal for a subset, even with repeated examples, cannot fill an omitted position.
+            remaining = blocks[:i] + blocks[i + 1:]
+            copies = [dict(text=text) for text in remaining + remaining[:1]]
+            subset = [channel, *pins[:i], *pins[i + 1:]]
+            self.assertEqual(guidance._compare_transfers(subset, copies), 6)
+            with self.assertRaises(ValueError):
+                guidance._compare_transfers(subset, copies, matrix[1])
+
     def test_rendered_copies_require_every_exact_shell_block_on_the_pinned_revisions(self):
         body = 'verify "private-name" \\\n  --manifest pinned.json || exit 1\n'
         args, website, report, prepare, options = self.command_copies(body, body)
@@ -419,8 +472,7 @@ class ExternalGuidanceTests(unittest.TestCase):
         prompted = (*args[:-1], self.commit(website))
         review = self.inventory(*prompted, "--command-inventory")
         self.assertTrue(review["command_blocks"][-1]["possible_prompt"])
-        selected, plan = prepare(review)
-        plan["copies"][-1]["text"] = "$ " + body
+        selected, plan = prepare(review, [body, "$ " + body])
         self.inventory(*prompted, *selected, *options(plan), reject=True)
         self.write("Home.md", b"```sh\nunfinished\n")
         self.inventory(*args[:-1], self.commit(website), "--command-inventory", reject=True)
@@ -450,6 +502,7 @@ class ExternalGuidanceTests(unittest.TestCase):
         compare([*verification, release + "syswarden-5.00.0-1.x86_64.rpm"], False)
         compare([*verification, release + "syswarden_5.00.0_x86_64.apk"], False)
         compare(["https://example.invalid/releases/download/v4.10.4/private-name.deb"], False)
+        compare(["https://example.invalid/product/linux/releases/download/v4.10.4/private-name.deb"], False)
         for invalid in (discovery, root + "latest/", package.replace("v5.00.0", "latest"),
                         manifest.replace("v5.00.0", "v5.00.1"), package.replace("_5.00.0", "_5.00.1"),
                         package.replace("syswarden.io", "example.invalid"), package.replace("amd64", "unknown"),

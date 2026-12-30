@@ -143,9 +143,9 @@ does not change the selected zone's source list.
 For duplicate detection, the CLI compares IPv4 and IPv6 network values.
 A host and its full-length prefix count as the same binding, as do
 equivalent IPv6 spellings and case variants of a six-byte MAC address.
-IP set names remain opaque. This check does not expand sets or compare
-overlapping networks of different sizes. The exact original tokens still
-have to match on reinspection. The CLI never rewrites a source spelling.
+IP set names remain opaque. The CLI does not expand them. The exact
+original tokens still have to match on reinspection. The CLI never
+rewrites a source spelling.
 `TestFirewalldSelectedZoneSourceAliases` covers duplicates within a zone
 and collisions introduced after preflight.
 
@@ -158,6 +158,19 @@ The [collision test](../../src/core/syswarden-cli/pkg/firewall/firewalld_zone_li
 introduces the duplicate between preflight and reconciliation. It checks
 IPv4, IPv6 and IP set tokens with both explicit and implicit selection.
 The wrapper rules and pending ownership record remain unchanged.
+
+A broader or narrower numeric binding in another zone can also overlap
+the API zone. The CLI leaves stable overlaps in place. If an overlapping
+address or prefix appears, disappears or moves to a different zone during
+the transaction, reconciliation stops. Check both assignments and the
+permanent and runtime permissions before retrying. A permanent write
+may already have succeeded. Preserve the pending receipt.
+
+The [zone tests](../../src/core/syswarden-cli/pkg/firewall/firewalld_zone_linux_test.go)
+cover changed IPv4 and IPv6 overlaps before mutation and after a permanent
+write. Disjoint changes remain independent. A verified runtime source
+change by the same transaction updates the expected bindings. This check
+cannot determine firewalld priority or the effective traffic path.
 
 If the API uses the trusted zone, a planned LAN source addition or removal
 can change that same zone. Only a verified runtime change made by this

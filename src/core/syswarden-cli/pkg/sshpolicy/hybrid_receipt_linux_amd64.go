@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -171,7 +172,16 @@ func permitsHybridKeySource(values sshEffective) bool {
 		return true
 	}
 	if files[0] == "none" {
-		return len(command) == 1 && strings.HasPrefix(command[0], "/")
+		// With no file source the lookup command is the only declared
+		// alternative. Require a single literal execution account. Never
+		// infer it from the login or expand a value from the dump.
+		accounts := values["authorizedkeyscommanduser"]
+		if len(command) != 1 || len(accounts) != 1 || accounts[0] == "none" || !sshUser.MatchString(accounts[0]) {
+			return false
+		}
+		executable, _, _ := strings.Cut(command[0], " ")
+		return path.IsAbs(executable) && executable != "/" && path.Clean(executable) == executable &&
+			!strings.ContainsAny(executable, "\t\r\n")
 	}
 	for path := range strings.SplitSeq(files[0], " ") {
 		if path == "" || path == "none" {

@@ -11,26 +11,13 @@ import (
 	"github.com/spf13/viper"
 )
 
-type cloudflareGate struct {
-	load, verify func() error
-	policy       func() (config.LoadedActivation, error)
-}
-
 type cloudflareApproval struct {
 	scope      config.CloudflareConfig
 	activation config.LoadedActivation
 }
 
-// Reload disk approval on each call. Checking the in-memory settings alone
-// cannot detect withdrawal while a pipe is waiting for its last record.
-func (g cloudflareGate) current() (cloudflareApproval, error) {
-	if err := g.load(); err != nil {
-		return cloudflareApproval{}, err
-	}
-	if err := g.verify(); err != nil {
-		return cloudflareApproval{}, err
-	}
-	pin, err := g.policy()
+func (g observationGate) cloudflareApproval() (cloudflareApproval, error) {
+	pin, err := g.activation()
 	if err != nil {
 		return cloudflareApproval{}, err
 	}
@@ -46,8 +33,8 @@ func (g cloudflareGate) current() (cloudflareApproval, error) {
 	return cloudflareApproval{scope: scope, activation: pin}, nil
 }
 
-func reviewCloudflare(input io.Reader, output io.Writer, g cloudflareGate, compare bool) error {
-	before, err := g.current()
+func reviewCloudflare(input io.Reader, output io.Writer, g observationGate, compare bool) error {
+	before, err := g.cloudflareApproval()
 	if err != nil {
 		return err
 	}
@@ -65,7 +52,7 @@ func reviewCloudflare(input io.Reader, output io.Writer, g cloudflareGate, compa
 		}
 		result = batch.Summary()
 	}
-	if after, err := g.current(); err != nil || after != before {
+	if after, err := g.cloudflareApproval(); err != nil || after != before {
 		return errors.New("Cloudflare approval changed during review")
 	}
 	return json.NewEncoder(output).Encode(result)

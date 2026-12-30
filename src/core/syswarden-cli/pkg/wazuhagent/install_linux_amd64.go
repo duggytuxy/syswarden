@@ -114,15 +114,15 @@ func recorded(dir *os.File, name string) bool {
 }
 
 type installer struct {
-	inspect        func(context.Context) (Host, error)
-	currentRelease func(releaseIdentity) bool
-	service        func(context.Context) string
-	guard          func(context.Context) error
-	stage          func() (*os.File, error)
-	copy           func(*os.File, artifact, uint32) (*os.File, error)
-	pristine       func(context.Context, string) error
-	run            func(context.Context, review, *os.File, bool, func() error) error
-	now            func() time.Time
+	inspect       func(context.Context) (Host, error)
+	currentInputs func(Host) bool
+	service       func(context.Context) string
+	guard         func(context.Context) error
+	stage         func() (*os.File, error)
+	copy          func(*os.File, artifact, uint32) (*os.File, error)
+	pristine      func(context.Context, string) error
+	run           func(context.Context, review, *os.File, bool, func() error) error
+	now           func() time.Time
 }
 
 // Install only handles the explicitly selected first installation. Its caller
@@ -135,8 +135,8 @@ func Install(ctx context.Context, w io.Writer, scope Scope, approval string, gua
 	manager := nativeManager{probe: probe, dispatch: transact}
 	return (installer{
 		inspect: InspectHost, service: probe.serviceState, guard: guard, stage: openStage,
-		currentRelease: func(id releaseIdentity) bool { return id.current(probe) },
-		copy:           snapshot, pristine: checkPristine, run: manager.run, now: time.Now,
+		currentInputs: probe.currentInputs,
+		copy:          snapshot, pristine: checkPristine, run: manager.run, now: time.Now,
 	}).execute(ctx, w, scope, approval)
 }
 
@@ -191,7 +191,7 @@ func (i installer) recheckHost(ctx context.Context, before Host, dir *os.File) e
 	if err := i.checkStage(dir); err != nil {
 		return err
 	}
-	if !i.currentRelease(before.release) {
+	if !i.currentInputs(before) {
 		return errStale
 	}
 	return ctx.Err()
@@ -342,7 +342,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 		}
 		// The guard checks its own sample under the package lock. Bridge
 		// the interval between our last full inspection and that sample.
-		if !i.currentRelease(before.release) {
+		if !i.currentInputs(before) {
 			return errStale
 		}
 		return checkReview()
@@ -368,7 +368,7 @@ func (i installer) execute(ctx context.Context, w io.Writer, scope Scope, approv
 	}
 	// A successful native exit cannot complete a different request. Do not
 	// publish an outcome if the reviewed intent changed during dispatch.
-	if !intent.matches(dir, raw) || !i.currentRelease(before.release) || final.Err() != nil {
+	if !intent.matches(dir, raw) || !i.currentInputs(before) || final.Err() != nil {
 		return errPending
 	}
 	result, err := outcome(digest, after)

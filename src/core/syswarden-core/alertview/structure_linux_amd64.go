@@ -73,6 +73,9 @@ type LayerReview struct {
 // Labels come from the closed layer list, never the supplied report.
 type LayerSteps struct {
 	Compare, Refresh []string `json:"-"`
+	// One reason covers all refresh steps at this position. An expired
+	// or absent receipt cannot supply even a partial set of findings.
+	RefreshReason string `json:"-"`
 }
 
 // StructureWork partitions affected positions once across all layers.
@@ -126,13 +129,16 @@ func InspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []Topology
 			case Unknown:
 				if len(inputs[row.Position-1].Wire) == 0 {
 					layer.Absent++
+					steps.RefreshReason = "No receipt"
 				} else {
 					layer.Inconclusive++
+					steps.RefreshReason = "Inconclusive checks"
 				}
 				layer.Refresh++
 			case v5.Stale:
 				layer.Expired++
 				layer.Refresh++
+				steps.RefreshReason = "Expired receipt"
 			default:
 				return StructureInspection{}, ErrInvalidView
 			}

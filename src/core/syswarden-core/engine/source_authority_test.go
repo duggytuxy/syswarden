@@ -12,7 +12,7 @@ func newNoticeEngine(t *testing.T) *Engine {
 	return newNoticeEngineWithWindow(t, 3, 60)
 }
 
-func newNoticeEngineWithWindow(t *testing.T, threshold, seconds int) *Engine {
+func newNoticeEngineWithWindow(t testing.TB, threshold, seconds int) *Engine {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "catalog.json")
 	const catalog = `{"rules":[{"id":"notice","type":"regex","pattern":"^.*notice from <HOST>","service":"test","action":"track","trusted_host_capture":true}]}`

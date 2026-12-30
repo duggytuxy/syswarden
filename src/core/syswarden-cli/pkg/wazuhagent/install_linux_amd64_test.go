@@ -51,7 +51,7 @@ func newFirstInstallWithScope(t *testing.T, family string, scope Scope) *firstIn
 	f := &firstInstallFixture{
 		t: t, clock: time.Date(2026, 11, 18, 12, 1, 0, 0, time.UTC),
 		scope: scope,
-		host:  Host{Family: family, Platform: map[string]string{"deb": "debian-13", "rpm": "almalinux-10"}[family]},
+		host:  Host{Family: family, query: fixtureQueryIdentity(), Platform: map[string]string{"deb": "debian-13", "rpm": "almalinux-10"}[family]},
 		dir:   t.TempDir(), input: filepath.Join(t.TempDir(), "operator-private-input"),
 	}
 	f.activeDir = f.dir
@@ -69,13 +69,13 @@ func newFirstInstallWithScope(t *testing.T, family string, scope Scope) *firstIn
 	sum := sha256.Sum256(f.request)
 	f.token = hex.EncodeToString(sum[:])
 	f.engine = installer{
-		inspect:        func(context.Context) (Host, error) { return f.host, f.inspectErr },
-		currentRelease: func(id releaseIdentity) bool { return id == f.host.release },
-		service:        func(context.Context) string { return unknownService },
-		guard:          func(context.Context) error { return f.guardErr },
-		pristine:       func(context.Context, string) error { return f.pristineErr },
-		now:            func() time.Time { return f.clock },
-		stage:          func() (*os.File, error) { return os.Open(f.activeDir) },
+		inspect:       func(context.Context) (Host, error) { return f.host, f.inspectErr },
+		currentInputs: func(h Host) bool { return h.release == f.host.release && h.query == f.host.query },
+		service:       func(context.Context) string { return unknownService },
+		guard:         func(context.Context) error { return f.guardErr },
+		pristine:      func(context.Context, string) error { return f.pristineErr },
+		now:           func() time.Time { return f.clock },
+		stage:         func() (*os.File, error) { return os.Open(f.activeDir) },
 		copy: func(dir *os.File, a artifact, uid uint32) (*os.File, error) {
 			if dir.Name() != f.dir || a != plan.Archive || uid != 0 {
 				t.Fatal("snapshot requested for an unreviewed archive")
@@ -206,8 +206,11 @@ func TestFirstInstallPreviewAndExactApproval(t *testing.T) {
 				Agent                                Host
 				EnrollmentVerified, DeliveryVerified *bool
 			}
+			// Only the public agent facts belong in the persisted result.
+			expected := f.host
+			expected.query = fileIdentity{}
 			if err != nil || json.Unmarshal(raw, &result) != nil || result.Schema != "syswarden.wazuh-agent-result.v1" ||
-				result.RequestSHA256 != f.token || result.Agent != f.host || result.EnrollmentVerified == nil || *result.EnrollmentVerified ||
+				result.RequestSHA256 != f.token || result.Agent != expected || result.EnrollmentVerified == nil || *result.EnrollmentVerified ||
 				result.DeliveryVerified == nil || *result.DeliveryVerified {
 				t.Fatal("result omitted its binding or claimed unverified effects")
 			}

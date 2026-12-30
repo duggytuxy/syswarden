@@ -125,8 +125,13 @@ authorization independently.
 
 For an enrolled controller presenting a plain public key, an explicit
 `AuthorizedKeysFile none` requires a visible `AuthorizedKeysCommand`
-with an absolute path. Repeated settings or a mixed file list containing
-`none` withhold the comparison. Older dumps without the file setting
+with a clean absolute executable path and exactly one literal
+`AuthorizedKeysCommandUser` account. Check the execution account
+separately from the enrolled login. A missing, repeated or unresolved
+account, the value `none`, or a mixed file list containing `none`
+withholds the comparison. The [configuration tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64_test.go)
+use supplied text only. They leave the file-backed path intact.
+Older dumps without the file setting
 leave this check incomplete. The reviewer never opens a named key file
 or executes the configured command. Check the actual key, command,
 account and restrictions on the server independently.

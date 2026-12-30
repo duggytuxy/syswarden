@@ -712,6 +712,32 @@ original order. Require `progress.witness_signature_verified` alongside
 the custody and collector results. A different challenge invalidates an
 earlier response. Missing coverage still returns exit 3.
 
-The offline reader cannot track challenge reuse across runs or prove
-the witness consulted the latest protected state. Verify these controls,
+This mode leaves challenge retirement to the caller. The optional local
+ledger below adds a check across runs that share protected storage.
+
+### Retire a witness challenge locally
+
+For #236 select `require-native-witness-once` with the same arguments
+and stream as above. Insert the absolute path of a separate private
+ledger directory immediately after the challenge, before any revocations.
+Keep the directory outside all evidence bundles and source control.
+
+Before the first use, provision a dedicated reviewer-owned 0700 directory
+and a single reviewer-owned 0600 regular file named `witness-challenges.v1`.
+Use no links. Initialize the file once with only the ASCII line
+`syswarden.isolation-challenges.v1` followed by LF. Preserve the ledger
+across invocations. Never recreate, truncate or roll it back to retry.
+
+Before reading the evidence stream, the reader takes an exclusive lock,
+checks the ledger and appends the lowercase SHA-256 of the raw challenge
+bytes followed by LF. It synchronizes the file and directory. A missing,
+contended, malformed or full ledger stops review, as does a repeated
+challenge. Keep at most 65,536 entries per ledger. Arrange protected
+continuity before reaching that limit. If a write or review fails,
+preserve the state and obtain a fresh challenge for the next attempt.
+
+Require `progress.witness_challenge_retired` together with the existing
+signature checks. Exit 3 still indicates incomplete coverage. This local
+record cannot prevent reuse in an independent or restored ledger. Verify
+storage custody, challenge issuance, current checkpoint selection,
 key enrollment and installed observations independently before IVV.

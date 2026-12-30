@@ -716,3 +716,33 @@ func TestHybridReceiptRequiresKeyLifetime(t *testing.T) {
 		}
 	}
 }
+
+func TestHybridCommandOnlyLookupAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name, rows string
+		accepted   bool
+	}{
+		{"literal account", "authorizedkeyscommand /fixture %u\nauthorizedkeyscommanduser lookup", true},
+		{"missing account", "authorizedkeyscommand /fixture", false},
+		{"disabled account", "authorizedkeyscommand /fixture\nauthorizedkeyscommanduser none", false},
+		{"two accounts", "authorizedkeyscommand /fixture\nauthorizedkeyscommanduser first second", false},
+		{"repeated account", "authorizedkeyscommand /fixture\nauthorizedkeyscommanduser lookup\nauthorizedkeyscommanduser lookup", false},
+		{"unresolved account", "authorizedkeyscommand /fixture\nauthorizedkeyscommanduser %u", false},
+		{"root path", "authorizedkeyscommand /\nauthorizedkeyscommanduser lookup", false},
+		{"unclean path", "authorizedkeyscommand /test/../fixture\nauthorizedkeyscommanduser lookup", false},
+		{"relative path", "authorizedkeyscommand fixture\nauthorizedkeyscommanduser lookup", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := []byte("authorizedkeysfile none\n" + tc.rows + "\n")
+			before := bytes.Clone(input)
+			values, err := parseEffective(input)
+			if err != nil || permitsHybridKeySource(values) != tc.accepted || !bytes.Equal(input, before) {
+				t.Fatal("incorrect command-only configuration review or altered dump", err)
+			}
+		})
+	}
+	values, err := parseEffective([]byte("authorizedkeysfile .ssh/authorized_keys\nauthorizedkeyscommand none\n"))
+	if err != nil || !permitsHybridKeySource(values) {
+		t.Fatal("file-backed configuration required a lookup account", err)
+	}
+}

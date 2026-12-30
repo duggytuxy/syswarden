@@ -40,6 +40,71 @@ type firewalldZoneBinding struct {
 	interfaces    []string
 	sources       []string
 	defaultMarked bool
+	otherSources  map[firewalldPeerSource]int
+}
+
+type firewalldPeerSource struct {
+	zone, token string
+}
+
+// Restrict comparisons to numeric bindings. Neither names nor IP set
+// references establish the membership of a source network.
+func firewalldSourcePrefix(token string) netip.Prefix {
+	if address, err := netip.ParseAddr(token); err == nil && address.Zone() == "" {
+		return netip.PrefixFrom(address, address.BitLen())
+	}
+	prefix, _ := netip.ParsePrefix(token)
+	return prefix.Masked()
+}
+
+// A peer zone can gain or lose an overlapping source while the selected
+// bindings stay unchanged. Preserve existing overlaps and ignore changes
+// outside the selected networks. Do not infer zone priority.
+func (z firewalldZoneBinding) changedOverlap(live firewalldZoneBinding) bool {
+	if len(z.sources) == 0 {
+		return false
+	}
+	type network struct {
+		prefix   netip.Prefix
+		selected bool
+	}
+	var ranges []network
+	changes := func(before, after map[firewalldPeerSource]int) {
+		for source, count := range before {
+			if count > after[source] {
+				if prefix := firewalldSourcePrefix(source.token); prefix.IsValid() {
+					ranges = append(ranges, network{prefix, false})
+				}
+			}
+		}
+	}
+	changes(z.otherSources, live.otherSources)
+	changes(live.otherSources, z.otherSources)
+	if len(ranges) == 0 {
+		return false
+	}
+	for _, token := range z.sources {
+		if prefix := firewalldSourcePrefix(token); prefix.IsValid() {
+			ranges = append(ranges, network{prefix, true})
+		}
+	}
+	// Masked prefixes are disjoint or nested. Sort containing prefixes
+	// first so each comparison needs only the current outermost range.
+	slices.SortFunc(ranges, func(a, b network) int {
+		if order := a.prefix.Addr().Compare(b.prefix.Addr()); order != 0 {
+			return order
+		}
+		return a.prefix.Bits() - b.prefix.Bits()
+	})
+	outer := ranges[0]
+	for _, next := range ranges[1:] {
+		if !outer.prefix.Overlaps(next.prefix) {
+			outer = next
+		} else if outer.selected != next.selected {
+			return true
+		}
+	}
+	return false
 }
 
 // Equivalent address spellings must not hide duplicate bindings. Keep the
@@ -47,11 +112,8 @@ type firewalldZoneBinding struct {
 func firewalldSourceKey(token string) string {
 	// Source inventory includes administrator bindings outside the product
 	// list grammar. Preserve the IPv6 family of mapped addresses.
-	if address, err := netip.ParseAddr(token); err == nil && address.Zone() == "" {
-		return netip.PrefixFrom(address, address.BitLen()).String()
-	}
-	if prefix, err := netip.ParsePrefix(token); err == nil {
-		return prefix.Masked().String()
+	if prefix := firewalldSourcePrefix(token); prefix.IsValid() {
+		return prefix.String()
 	}
 	if address, err := net.ParseMAC(token); err == nil && len(address) == 6 {
 		return address.String()
@@ -147,17 +209,19 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 		}
 		// A repeated selected source may be moving between zones.
 		// Ignore repetitions confined to unrelated zones.
+		peers := make(map[firewalldPeerSource]int)
 		for other, bindings := range sourceZones {
-			if other == zone || len(sources) == 0 {
+			if other == zone {
 				continue
 			}
 			for _, token := range bindings {
+				peers[firewalldPeerSource{other, token}]++
 				if seen[firewalldSourceKey(token)] {
 					return firewalldZoneBinding{}, fmt.Errorf("selected firewalld source binding spans multiple active zones")
 				}
 			}
 		}
-		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources, defaultMarked: zone == defaultZone}, nil
+		return firewalldZoneBinding{name: zone, interfaces: names, sources: sources, defaultMarked: zone == defaultZone, otherSources: peers}, nil
 	}
 	if len(selectedInterfaces) > 0 {
 		selectedZones := make(map[string]struct{})
@@ -197,7 +261,16 @@ func resolveFirewalldPortZone(path string, selectedInterfaces []string) (firewal
 }
 
 func (z *firewalldZoneBinding) observeSourceChange(rule linuxWrapperRule, added bool) {
-	if rule.backend != "firewalld" || rule.kind != "source" || rule.zone != z.name {
+	if rule.backend != "firewalld" || rule.kind != "source" || z.name == "" {
+		return
+	}
+	if rule.zone != z.name {
+		peer := firewalldPeerSource{rule.zone, rule.value}
+		if added {
+			z.otherSources[peer]++
+		} else if z.otherSources[peer] > 0 {
+			z.otherSources[peer]--
+		}
 		return
 	}
 	index, found := slices.BinarySearch(z.sources, rule.value)

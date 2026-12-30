@@ -77,6 +77,45 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         self.assertNotIn("configuration_exports_compared", self.compare())
         self.reject(configuration_expectation=pair)
 
+    def test_synthetic_reporting_value_is_confined_to_original_and_cold_restore_settings(self):
+        marker = b"syswarden-retired-fixture-" + self.commit.encode("ascii")
+        self.reject(reporting_fixture=True)
+
+        def configure(value):
+            self.prepare_continuity(original_config=b"synthetic old setting=" + value)
+            self.campaign["schema"] = migration.PAIRED
+            self.sign()
+
+        configure(marker + marker)
+        self.reject(reporting_fixture=True)
+        configure(marker)
+        self.reject(reporting_fixture=1)
+        report = self.compare(reporting_fixture=True)
+        self.assertEqual(report["reporting_fixture_exports_screened"], 36)
+        self.assertFalse(report["live_protection_verified"] or report["release_acceptance"])
+        self.assertNotIn(marker, signed.encode(report))
+        # Reseal each observation so a digest mismatch cannot hide a missing screen.
+        bad = marker.replace(b"-", b"%252d")
+        sample = self.campaign["filters"][-1]["ipv6"]["blocked"]
+        name = "repeated-ipv6-blocked.bin"
+        original = (self.evidence / name).read_bytes()
+        sample["evidence_sha256"] = self.retain(name, b"\x00\xff" + bad)
+        self.sign()
+        self.assertNotIn("reporting_fixture_exports_screened", self.compare())
+        self.reject(reporting_fixture=True)
+        sample["evidence_sha256"] = self.retain(name, original)
+        for stage in migration.history.V5_STAGES:
+            self.rows[stage]["config_sha256"] = self.retain(stage + ".config", b"other=" + marker)
+        self.sign()
+        self.assertTrue(self.compare()["review_signature_verified"])
+        self.reject(reporting_fixture=True)
+        for stage in migration.history.V5_STAGES:
+            self.rows[stage]["config_sha256"] = self.retain(stage + ".config", b"synthetic:migrated config")
+        self.rows["rebooted"]["evidence_sha256"] = self.retain("rebooted.log", b"event " + bad)
+        configure(marker)
+        self.assertTrue(self.compare()["review_signature_verified"])
+        self.reject(reporting_fixture=True)
+
     def rollback_copy(self):
         directory = self.evidence.parent / "rollback"
         directory.mkdir(mode=0o700)
@@ -234,6 +273,29 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 self.reject(**options)
                 capture(name, original)
         capture("recovered.postrm", b"after removal")
+        self.reject(**options)
+
+    def test_running_core_matches_the_package_at_upgrade_reload_reboot_and_both_returns(self):
+        options, capture = self.control_exports()
+        options["running_core"] = True
+        original = BINARIES["opt/syswarden/bin/syswarden-core"][1]
+        current = self.executable_bytes("syswarden-core", "deb")
+        for stage in self.rows:
+            if stage != "interrupted":
+                capture(stage + ".running-core", original if stage in migration.history.V4_STAGES else current)
+        report = self.compare(**options)
+        self.assertEqual(report["running_core_images_compared"], 7)
+        self.assertFalse(report["native_installation_acceptance"] or report["live_protection_verified"])
+        self.reject(**(options | dict(package_controls=None)))
+        self.reject(**(options | dict(running_core=1)))
+        for stage in (*migration.history.V4_STAGES, *migration.history.V5_STAGES):
+            name = stage + ".running-core"
+            previous = (options["package_controls"] / name).read_bytes()
+            capture(name, current if stage in migration.history.V4_STAGES else original)
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            capture(name, previous)
+        capture("interrupted.running-core", current)
         self.reject(**options)
 
     def list_exports(self):
@@ -410,6 +472,46 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             path.write_bytes(package + other)
             path.chmod(0o600)
         return options | dict(package_status=directory, dpkg_database=True), other
+
+    def test_ssh_service_is_continuous_on_each_boot_and_fresh_after_each_cold_return(self):
+        options, _ = self.database_exports()
+        directory = options["package_status"]
+        for index, group in enumerate(migration.history.BOOTS, 1):
+            data = (b"Id=ssh.service\nLoadState=loaded\nUnitFileState=enabled\nActiveState=active\n"
+                    b"SubState=running\nResult=success\nNeedDaemonReload=no\nControlPID=0\n"
+                    b"MainPID=101\nInvocationID=" + str(index).encode() * 32 + b"\n")
+            for stage in (("preflight", *group) if index == 1 else group):
+                path = directory / (stage + ".ssh-service")
+                path.write_bytes(data)
+                path.chmod(0o600)
+        before = (directory / "preflight.ssh-service").read_bytes()
+        options["ssh_service"] = signed.digest(before)
+        report = self.compare(**options)
+        self.assertEqual(report["ssh_service_snapshots_compared"], 9)
+        self.assertEqual(report["stages"][1]["status"], "interrupted")
+        self.assertNotIn("InvocationID", json.dumps(report))
+        self.assertFalse(report["native_installation_acceptance"])
+        self.reject(**(options | dict(ssh_service="b" * 64)))
+        self.reject(**(options | dict(dpkg_database=False)))
+        for stage, old, new in (("initial", b"MainPID=101", b"MainPID=102"),
+                                ("interrupted", b"1" * 32, b"2" * 32),
+                                ("recovered", b"active", b"inactive"),
+                                ("reloaded", b"ControlPID=0", b"ControlPID=1"),
+                                ("rebooted", b"2" * 32, b"1" * 32),
+                                ("restored", b"3" * 32, b"0" * 32),
+                                ("repeated", b"enabled", b"disabled"),
+                                ("final_restore", b"4" * 32, b"3" * 32),
+                                ("final_restore", b"MainPID=101", b"MainPID=0"),
+                                ("final_restore", b"MainPID=101", b"MainPID=101\nMainPID=101"),
+                                ("final_restore", b"Reload=no", b"Reload=yes")):
+            path = directory / (stage + ".ssh-service")
+            original = path.read_bytes()
+            path.write_bytes(original.replace(old, new))
+            with self.subTest(stage=stage, field=old):
+                self.reject(**options)
+            path.write_bytes(original)
+        (directory / "interrupted.ssh-service").unlink()
+        self.reject(**options)
 
     def test_raw_dpkg_database_matches_the_recovered_and_restored_full_package(self):
         options, other = self.database_exports()
