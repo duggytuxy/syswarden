@@ -10,16 +10,16 @@ import (
 // Preserve the actual publication separately from caller-editable summary
 // fields. A receipt is local to this process and cannot replace a checkpoint.
 type scanReceipt struct {
-	start, end v5.JournalCursor
-	head       Head
-	at         int64
-	gaps       observation.FileGaps
-	terminal   []byte
+	start, end  v5.JournalCursor
+	head        Head
+	started, at time.Time
+	gaps        observation.FileGaps
+	terminal    []byte
 }
 
 func acknowledgedScan(start v5.JournalCursor, out Observation, at time.Time, terminal []byte) scanReceipt {
 	return scanReceipt{
-		start: start, end: out.Cursor, head: out.Head, at: at.Unix(), terminal: terminal,
+		start: start, end: out.Cursor, head: out.Head, started: out.Started, at: at.UTC(), terminal: terminal,
 		gaps: observation.FileGaps{
 			Stale: out.Stale, Overflow: out.Hints.Overflow, Invalidated: out.Hints.Invalidated,
 			ScanOnly: out.ScanOnly, Incomplete: !out.Complete,
@@ -48,5 +48,5 @@ func (o Observation) FileCoverage(start, end v5.JournalCursor, a observation.Loc
 	if r.terminal == nil || start != r.start || end != r.end || o.Head != r.head || o.Cursor != r.end {
 		return observation.LocalCoverage{}, false
 	}
-	return a.AtScan(r.end.Identity, r.at, r.gaps)
+	return a.AtScan(r.end.Identity, r.at.Unix(), r.gaps)
 }

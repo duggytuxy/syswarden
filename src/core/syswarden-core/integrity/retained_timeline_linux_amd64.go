@@ -43,7 +43,7 @@ func (t *retainedTimeline) add(report ScanReport, scan ScanAudit, start v5.Journ
 		return false
 	}
 	input := t.inputs[len(t.rows)]
-	if input.Start != start || input.End != scan.Next.cursor || !t.coverage.apply(input, scan.At.Unix(), report.gaps(), restart) {
+	if input.Start != start || input.End != scan.Next.cursor || !t.coverage.apply(input, scan.At, report.gaps(), restart) {
 		return false
 	}
 	t.append(report, t.coverage, files, scan.Comparison)

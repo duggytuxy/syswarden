@@ -11,6 +11,7 @@ import (
 
 	"syswarden-core/alertview"
 	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/incident"
 )
 
 //go:embed rates.html
@@ -48,6 +49,7 @@ type panelData struct {
 	BlockHistory                    []alertview.BlockMoment
 	Block                           *v5.BlockReview
 	BlockTiming                     *alertview.BlockTiming
+	BlockIncident                   *incident.BlockIncident
 	Group, MeasuredAt, ReadAt, Role string
 	Indicators                      [3]indicator
 	Alerts                          *alertPanel

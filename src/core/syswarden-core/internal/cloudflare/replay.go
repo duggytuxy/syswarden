@@ -46,29 +46,37 @@ func readBundle(input io.Reader) ([]byte, error) {
 // Replay combines two to eight finite exports for one approved site. A
 // single blank line separates exports. The last row requires its own LF.
 func Replay(input io.Reader, scope config.CloudflareConfig) (v5.CloudflareReplay, error) {
+	batches, err := readExports(input, scope)
+	if err != nil {
+		return v5.CloudflareReplay{}, err
+	}
+	return replay(batches)
+}
+
+func readExports(input io.Reader, scope config.CloudflareConfig) ([]Batch, error) {
 	if input == nil || !scope.ObservationSelected() {
-		return v5.CloudflareReplay{}, errInput
+		return nil, errInput
 	}
 	raw, err := readBundle(input)
 	if err != nil || !bytes.HasSuffix(raw, []byte{'\n'}) {
-		return v5.CloudflareReplay{}, errInput
+		return nil, errInput
 	}
 	var batches []Batch
 	for len(raw) > 0 {
 		if len(batches) == v5.MaxCloudflareExports {
-			return v5.CloudflareReplay{}, errInput
+			return nil, errInput
 		}
 		end := bytes.Index(raw, []byte("\n\n"))
 		size := len(raw)
 		if end >= 0 {
 			size = end + 1
 			if size+1 == len(raw) {
-				return v5.CloudflareReplay{}, errInput
+				return nil, errInput
 			}
 		}
 		b, err := Read(bytes.NewReader(raw[:size]), scope)
 		if err != nil {
-			return v5.CloudflareReplay{}, errInput
+			return nil, errInput
 		}
 		batches = append(batches, b)
 		raw = raw[size:]
@@ -76,7 +84,10 @@ func Replay(input io.Reader, scope config.CloudflareConfig) (v5.CloudflareReplay
 			raw = raw[1:]
 		}
 	}
-	return replay(batches)
+	if len(batches) < 2 {
+		return nil, errInput
+	}
+	return batches, nil
 }
 
 func replay(batches []Batch) (v5.CloudflareReplay, error) {

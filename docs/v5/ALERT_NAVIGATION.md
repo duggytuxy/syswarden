@@ -90,6 +90,7 @@ not establish chronological order across sources or a durable event ID.
 | Shift+R | While following the feed, wait for a repeat or cancel that request. |
 | Shift+W | Wait for a repeat and open its group, or cancel that request. |
 | Shift+B | With both sources visible, wait for the same IP in each source. On the paused feed, compare the selected row with the nearest earlier match from the other source. |
+| Tab | During **WAIT BOTH**, change the receipt order and start a fresh watch. |
 | Shift+L | List visible WAF ban reports without changing the feed filters. |
 | Shift+A or Shift+D | With both sources visible, wait for a ban followed by an allow or detection on the same address and service. |
 | Shift+G | Pause and inspect the selected group by report kind, IP and exact context. |
@@ -258,6 +259,12 @@ step back toward **Any known action**. Each change starts the watch
 again. Both receipts must arrive after that change. To make the choice
 before collection starts, use the [local dashboard](FLEET_TRIAGE.md#move-from-the-local-dashboard-to-live-alerts).
 
+Press Tab during **WAIT BOTH** to cycle between **Either source first**,
+**Kernel then WAF** and **WAF then kernel**. The order follows delivery
+to the viewer, even if a clock runs backwards. Changing the order starts
+a new watch and keeps the selected WAF action. An earlier receipt stays
+in the feed but cannot complete the new watch.
+
 Other WAF reports remain in the feed. A simulation between a ban report
 and a kernel observation cannot replace that ban report in the automatic
 comparison. Inspect the selected pair before leaving it. The next manual
@@ -271,6 +278,15 @@ With **Any known action**, two kernel observations followed by a WAF simulation 
 the same IP open a comparison of the second observation and the
 simulation. The interval uses local receipt times in delivery order.
 `clock reversed` means the second time preceded the first.
+
+The comparison starts at the nearest match. Up and Down browse earlier
+receipts from the other source while keeping the later row fixed.
+Home selects the oldest eligible match and End selects the newest.
+An automatic comparison keeps the watch's start and WAF action.
+For example, after two new ban reports for one address and a kernel
+observation, press Up to compare the first ban with that observation.
+The [ordered comparison tests](../../src/core/syswarden-cli/cmd/alerts_order_linux_amd64_test.go)
+cover both source orders, a changed watch and pending overflow.
 
 Use Left or Right to mark one of the receipts. Enter opens its details,
 including the address. Esc leaves both the selection and pending window

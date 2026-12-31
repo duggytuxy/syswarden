@@ -9,6 +9,7 @@ import (
 
 	"syswarden-core/alertview"
 	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/incident"
 	"syswarden-core/peerread"
 )
 
@@ -59,7 +60,7 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 	if current == nil {
 		return nil, alertview.ErrUnavailable
 	}
-	return renderBlock(records, func() (BlockAccess, time.Time, time.Time, error) {
+	return renderBlock(records, nil, func() (BlockAccess, time.Time, time.Time, error) {
 		a, at, err := current()
 		if err != nil || a.Grant.Peer != (peerread.BlockBinding{}) {
 			return BlockAccess{}, time.Time{}, time.Time{}, alertview.ErrUnavailable
@@ -72,10 +73,15 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 // No terminal page, launcher grant or browser-supplied selection enters this
 // read. The embedding server must check access again at delivery.
 func RenderPeerBlock(ctx context.Context, r *peerread.Reader, row peerread.Row, records v5.BlockRecords, current func() (BlockAccess, error)) ([]byte, error) {
+	return renderPeerBlock(ctx, r, row, records, nil, current)
+}
+
+func renderPeerBlock(ctx context.Context, r *peerread.Reader, row peerread.Row, records v5.BlockRecords,
+	linked *incident.BlockIncident, current func() (BlockAccess, error)) ([]byte, error) {
 	if ctx == nil || ctx.Err() != nil || current == nil || r == nil {
 		return nil, alertview.ErrUnavailable
 	}
-	return renderBlock(records, func() (BlockAccess, time.Time, time.Time, error) {
+	return renderBlock(records, linked, func() (BlockAccess, time.Time, time.Time, error) {
 		a, err := current()
 		if err != nil || ctx.Err() != nil {
 			return BlockAccess{}, time.Time{}, time.Time{}, alertview.ErrUnavailable
@@ -89,7 +95,7 @@ func RenderPeerBlock(ctx context.Context, r *peerread.Reader, row peerread.Row, 
 	})
 }
 
-func renderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time, time.Time, error)) ([]byte, error) {
+func renderBlock(records v5.BlockRecords, linked *incident.BlockIncident, current func() (BlockAccess, time.Time, time.Time, error)) ([]byte, error) {
 	started := time.Now()
 	first, at, peerUntil, err := current()
 	first, at = first.utc(), at.UTC()
@@ -109,7 +115,7 @@ func renderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 		return nil, alertview.ErrUnavailable
 	}
 	var out bytes.Buffer
-	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review,
+	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review, BlockIncident: linked,
 		BlockUntil: until.Format(time.RFC3339Nano), BlockNext: next, BlockRecorded: !peerUntil.IsZero()}
 	if review.Current != "unverified" {
 		var timing alertview.BlockTiming

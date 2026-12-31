@@ -206,6 +206,48 @@ interval cannot replace the requested range. This local comparison does
 not authenticate a Logpush sender or authorize a firewall change.
 
 
+## Explain changes after a late delivery
+
+Use the same approved observation profile and the same two to eight
+exports as for replay. Keep the delivery order, including duplicates.
+Run this comparison locally on the original private projection.
+
+```sh
+syswarden-core --v5-cloudflare-changes < reviewed.ndjson
+```
+
+The `syswarden.cloudflare-changes.v1` report compares all but the last
+export with the whole interval. In the three-export example above, the
+last delivery repeats one observation and adds one record. One complete
+block remains, one new group ends in a block and the count rises to two.
+No address, rule, request identifier or timestamp appears in the report.
+
+| Count | Interpretation |
+| --- | --- |
+| `last_new_records`, `last_repeats` | First appearances and retransmissions in the final export. Their sum is `last_deliveries`. |
+| `retained_blocks` | Groups counted as blocked on both sides, including groups untouched by the last delivery. |
+| `new_group_blocks` | Previously unseen groups that now have a complete final block. |
+| `completed_blocks` | Existing incomplete groups that now have a complete final block. |
+| `lost_to_gap`, `lost_to_collision` | A later position exposed a gap or duplicate index in a previously complete block. A collision takes precedence. |
+
+Add retained and lost counts to reconstruct `previous_blocks`. Add
+retained, new and completed counts to reconstruct `current_blocks`.
+Inspect both sides even when the totals match. One newly visible block
+can conceal the loss of another. A lost count is not an unblock event.
+Changes to the action of an identical observation invalidate the input.
+
+For recovery after restart, use the internal `RecoverChanges` reader
+with an approved site, two independently pinned outer anchors and the
+private original uncompressed export, frames, checkpoint and signature
+for every delivery. Keep immutable handles open through review and close
+them afterwards. The reader freezes the trusted public keys before input,
+checks one receiving account and adjacent checkpoints, and authenticates
+one segment at a time. Any missing bytes, inconsistent receipt times or
+failed verification withhold the entire comparison. Compare the rebuilt
+canonical bytes with the retained report. The CLI alone cannot establish
+journal custody. Neither comparison proves a current ban or permits L3
+enforcement.
+
 ## Recover evidence separately
 
 The internal journal review rebuilds first deliveries in arrival order. It

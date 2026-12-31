@@ -135,7 +135,7 @@ func main() {
 	// The service has no arguments. A review, including a refused one, must
 	// never fall through to service activation or firewall initialization.
 	if len(os.Args) > 1 {
-		if len(os.Args) == 2 && (os.Args[1] == cloudflareObserve || os.Args[1] == cloudflareCompare || os.Args[1] == cloudflareChains || os.Args[1] == cloudflareReplay) {
+		if len(os.Args) == 2 && (os.Args[1] == cloudflareObserve || os.Args[1] == cloudflareCompare || os.Args[1] == cloudflareChains || os.Args[1] == cloudflareReplay || os.Args[1] == cloudflareChanges) {
 			gate := observationGate{load: config.LoadConfig, verify: config.RequireExecutableBoundActivation, policy: config.LoadedActivationPolicy}
 			if err := reviewCloudflare(os.Stdin, os.Stdout, gate, os.Args[1]); err != nil {
 				log.Fatal("[SYSWARDEN-Core] Cloudflare observation refused")

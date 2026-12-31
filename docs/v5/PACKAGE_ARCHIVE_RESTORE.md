@@ -149,6 +149,21 @@ For example, a new purge receipt leaves a failed remove open and the
 command still returns 3 without a selection. Check the latest checkpoint
 and preserve all earlier results independently.
 
+### Compare files retained by the native campaign
+
+For #222, add `--native-archives` to either native roadmap command. After
+the current index and any previous index, insert the eight original
+[package and signature frames](ISOLATION_REVIEW.md#compare-the-original-package-files)
+before the first receipt. Use the campaign's own copies. In the order
+recorded in `headers.json`, provide six packages followed by the two
+detached DEB signatures. Keep the original framing and receipt order.
+
+Require `native_roadmap.archives_compared` to show six packages and two
+detached signatures. A mismatch stops comparison even for a package
+outside the selected upgrade. Matching files leave earlier failures and
+missing checks open. Verify signature trust, installed bytes and actual
+execution separately.
+
 ## Check the copy transferred to one machine
 
 A complete restored mirror can coexist with a stale or interrupted transfer.
@@ -551,6 +566,32 @@ operation rate checks still apply separately. Verify run order, compiler
 installation, protocol compatibility and actual package rollback outside
 the reader. `compiler_rollback_verified` remains false.
 
+### Compare the compiler archives for the trial
+
+For #264, approve a `syswarden-archive-size-plan/v5` before the patch
+commit. Keep the v4 fields and three benchmark transcripts. Add
+`toolchains` keyed by exactly two filenames of the form
+`goVERSION.linux-amd64.tar.gz`. Substitute `go_version` and
+`benchmark.trial` for `VERSION`. Obtain each release record independently
+and supply exactly these fields per file.
+
+| Field | Value |
+| --- | --- |
+| `url` | `https://go.dev/dl/` followed by the exact filename |
+| `size` | Positive integer byte count up to 256 MiB |
+| `sha256` | Distinct lowercase SHA-256 of the original archive |
+
+Add `--go-toolchains "${COMPILER_DIRECTORY:?}"` to the comparison. Use
+a separate absolute 0700 directory containing only those two original
+regular files. Keep them under the reviewer's ownership without links or
+group or other write access. The reader streams the bytes offline without
+extracting or running the compilers.
+
+Require `compiler_archives_compared` equal to 2. Preserve mismatches and
+the prior plan. Verify upstream release records, the installed compiler
+and the toolchain actually used for each build and benchmark separately.
+`compiler_selection_verified` and `compiler_rollback_verified` remain false.
+
 ## Check the files captured during a patch and return
 
 Use this offline comparison after an independently authorized native
@@ -834,6 +875,28 @@ order, each followed by LF, starting with discovery. These comparisons
 cannot establish live timing, routing, outage behavior or actual field
 collection.
 
+### Check the first response byte against the delivery time
+
+For #266, retain all v5 checks and select `syswarden-reader-responses/v6`
+when the client also measures the time to the first response byte.
+Use original records with one final response per request, synchronized
+clocks and no interim responses. Supply the following write-out format.
+
+```text
+%{url_effective}\t%{response_code}\t%{num_redirects}\t%{size_download}\t%{exitcode}\t%{ssl_verify_result}\t%{method}\t%{time_total}\t%{time_starttransfer}\t%{header_json}\n
+```
+
+Both timings use positive seconds with six fractional digits. The first
+byte must arrive no later than completion and no earlier than the start
+of the response's `Date` second. Discovery must fit by resolution.
+For each immutable object, allow the remaining body time and all later
+GETs. For example, 1 ms after the first byte plus four subsequent GETs
+of 2 ms each needs at least 9 ms from that date to the recorded finish.
+
+Require `reader_first_byte_times_compared` to equal the response count.
+Check clock precision and the original measurements on a discrepancy.
+This comparison cannot prove live delivery or concurrent access.
+
 ### Require cache lifetime after the last download
 
 For #266, add `--reader-freshness-ms "${MIN_REMAINING_MS:?}"` to the
@@ -899,6 +962,42 @@ order stops review even when the requests and responses agree with each
 other. Preserve discrepancies privately. Never replace the advance pins
 with values calculated from a capture. Verify who granted approval,
 when and for what purpose independently. `consent_verified` remains false.
+
+### Verify signed approval for both download intervals
+
+For #223, keep the approved sequences and original outbound captures.
+Before the rehearsal obtain a local signature on both approved sequences
+and one bounded interval. Add the following option to the offline review.
+
+```text
+--reader-consent DIRECTORY OPERATOR_KEY_SHA256 FROM_MS UNTIL_MS
+```
+
+Obtain the dedicated operator key digest and current revocations through
+independent custody. Repeat `--revoked-operator SHA256` for each revoked
+operator key. The key must differ from every retained updater key and
+each support role supplied for this review. Keep only the 44-byte
+Ed25519 public key in DER SubjectPublicKeyInfo format as `operator.der`
+and the 64-byte detached signature as `consent.sig` in a separate private
+0700 directory. Use reviewer-owned files without links, mode 0400 or
+0600. Pin the entire DER file.
+
+The signature covers the following bytes in order.
+
+1. ASCII `syswarden-promotion-consent/v1` and one zero byte.
+2. The two approved sequence digests as 32 binary bytes each, before
+   then after promotion.
+3. The inclusive start and exclusive end as unsigned eight-byte big-endian
+   Unix millisecond values. Use positive decimal values without leading
+   zeroes on the command line.
+
+For each reader, subtract the discovery transfer duration from the
+resolution time. Approval must cover that start through completion of
+the last object. Require `reader_approval_signature_verified` to be true
+and `reader_approval_windows_compared` equal to 2. Preserve failures
+privately. Verify the signer's authority, approval time, revocations at
+collection, clock precision and capture completeness separately. The
+offline result grants no network access and `consent_verified` remains false.
 
 ## Compare configuration and data after returning to the baseline
 
@@ -1164,16 +1263,31 @@ remain subject to archive review. Preserve any discrepancy and review
 the original dates under independent custody. These intervals cannot
 establish actual uptime or authorize an upgrade.
 
+### Leave time for an interrupted return
+
+For #221, add `--recovery-reserve-ms "${RESERVE_MS:?}"` to the
+`--discovery-support` comparison. Choose a positive number of whole
+milliseconds independently. It must cover at least the recorded time
+from the baseline observation through the restored observation.
+
+At the end of review, adding that reserve to the current time must
+still leave the policy, issuer appointment, reviewer seal and current
+discovery record valid. Reaching the first exclusive deadline stops
+the comparison. Require `recovery_reserve_compared` to be true. If time
+is insufficient, preserve the attempt and seek fresh evidence. Verify
+the actual recovery duration and compatibility on the installed system.
+One rehearsal cannot guarantee a future recovery time.
+
 ## Remaining acceptance
 
 | Issue | Rehearsed here | Remaining acceptance |
 | --- | --- | --- |
-| #221 | Check the maintenance pair's recovery exports and discovery dates against signed support periods | Verify a supported maintenance transition, rollback and LTS terms |
-| #222 | Retain earlier outcomes and count additions separately for each native operation | Review the remaining work packages and milestone evidence |
-| #223 | Compare outbound requests and their order with locally approved destinations | Verify consent, collection completeness and transport behavior |
+| #221 | Check signed support periods, recovery exports and time left for a return | Verify a supported maintenance transition, rollback and LTS terms |
+| #222 | Compare campaign archives and retain earlier outcomes by native operation | Review the remaining work packages and milestone evidence |
+| #223 | Check signed approval of destinations, request order and both download intervals | Verify consent, collection completeness and transport behavior |
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
 | #236 | Recheck updater signatures, both inventories and observed file stability | Protected IVV, native authentication, provenance and public verification |
 | #252 | Screen both rebuild profiles and the archived files, including unselected packages | Effective protection, configuration and traffic after installed upgrades and restores |
-| #264 | Compare paired builds and repeated trial measurements for each selected workload | Authenticate toolchains and evaluate compatibility, performance and rollback |
-| #266 | Check retained versions, cache exports and the timing of both readers' transfers | Approved routing, retention, outages and live origin checks |
+| #264 | Compare original compiler archives, paired builds and repeated trial measurements | Authenticate toolchains and evaluate compatibility, performance and rollback |
+| #266 | Check retained versions, cache exports, first bytes and sequential transfer times | Approved routing, retention, outages and live origin checks |
 | #267 | Exercise the capture command, required inputs and private output boundaries | Complete public guidance inventory and native examples after verified publication |

@@ -139,22 +139,29 @@ func (r *Reader) readBlock(ctx context.Context, row Row, investigation []byte,
 // No worker may project a page, stage a descriptor or update peer state.
 func (r *Reader) resolveBlock(ctx context.Context, id v5.NodeIdentity, pins v5.BlockPins,
 	resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) (v5.BlockRecords, error) {
+	return runBlockResolver(r, ctx, id, func() (v5.BlockRecords, error) { return resolve(ctx, pins) })
+}
+
+// Both the ordinary lookup and a lookup with signed history retain the
+// same slot until the worker has finished with its private inputs.
+func runBlockResolver[T any](r *Reader, ctx context.Context, id v5.NodeIdentity, resolve func() (T, error)) (T, error) {
+	var zero T
 	r.mu.Lock()
 	if ctx.Err() != nil || len(r.resolving) >= MaxParallel || r.resolving[id] {
 		r.mu.Unlock()
-		return v5.BlockRecords{}, ErrAuthority
+		return zero, ErrAuthority
 	}
 	r.resolving[id] = true
 	r.mu.Unlock()
 	type result struct {
-		records v5.BlockRecords
+		records T
 		err     error
 	}
 	done := make(chan result)
 	go func() {
 		reply := result{err: ctx.Err()}
 		if reply.err == nil {
-			reply.records, reply.err = resolve(ctx, pins)
+			reply.records, reply.err = resolve()
 		}
 		r.mu.Lock()
 		delete(r.resolving, id)
@@ -166,7 +173,7 @@ func (r *Reader) resolveBlock(ctx context.Context, id v5.NodeIdentity, pins v5.B
 	}()
 	select {
 	case <-ctx.Done():
-		return v5.BlockRecords{}, ErrAuthority
+		return zero, ErrAuthority
 	case reply := <-done:
 		return reply.records, reply.err
 	}

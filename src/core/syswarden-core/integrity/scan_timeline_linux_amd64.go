@@ -17,6 +17,8 @@ type RestartAttempt struct {
 	ChangedIndexes                []int                     `json:"-"`
 	Coverage                      observation.LocalCoverage `json:"-"`
 	RecordedGaps, IndependentGaps observation.FileGaps      `json:"-"`
+	SinceRestart                  RestartCoverage           `json:"-"`
+	Timing                        ReconciliationTiming      `json:"-"`
 }
 
 // Timeline requires separate authorization for private comparisons, the
@@ -58,6 +60,7 @@ type restartTimeline struct {
 
 func (t *restartTimeline) append(report ScanReport, entry scanCoverage, files []File, comparison Comparison) {
 	row := RestartAttempt{Report: report, Restart: entry.restart, Coverage: entry.local,
+		SinceRestart: entry.interval, Timing: entry.schedule.timing,
 		RecordedGaps: entry.recorded, IndependentGaps: entry.independent}
 	if report.Complete {
 		row.Drift, row.Manager = comparison.Changes, comparison.Manager

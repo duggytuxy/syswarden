@@ -432,6 +432,22 @@ inputs and resolve the enrollment before retrying. Do not clear the
 policy to proceed. The [retained review tests](../../src/core/syswarden-core/integrity/retained_timeline_linux_amd64_test.go)
 distinguish a changed reference from later changes to the live file.
 
+For a review spanning different file enrollments, set
+`RetainedAudit.ApprovalFiles` on each publication requiring an independent
+check. Recover the ordered selection from the protected enrollment for
+that approval. For example, an earlier generation may have approved
+different content on the same inode. Its last observed files may already
+contain drift. Never use those observations as the original reference.
+
+An omitted publication list adds no check. An empty list or a mismatch
+with that publication's signed files blocks the read. The location
+policy still applies to the replacement, even when both lists are
+present. A successor keeps the same signed approval as the replacement.
+Keep all references stable until the read or rotation returns. The
+[enrollment test](../../src/core/syswarden-core/integrity/retained_enrollment_linux_amd64_test.go)
+changes the earlier reference during authorization and verifies that no
+new writer appears. Installed enrollment custody remains unverified.
+
 ### Restart monitoring after an approved replacement
 
 Use [`LocationPolicy.RestartMonitor`](../../src/core/syswarden-core/integrity/restart_linux_amd64.go)

@@ -271,10 +271,19 @@ simulations. Home restores **Any known action**. End selects **Compliance
 drift**. Only recognized reports with a usable address can complete the
 pair. Choosing another pause or source clears the trigger.
 
-The [confirmation checks](../../src/core/syswarden-tui/alerts_pair_kind_linux_amd64_test.go)
-cover all seven actions and the 60-column layout. A confirmed watch
-sends `BOTH+ALL` with an optional exact action such as `BOTH+ALL+BANNED`.
-Use matching builds. An older viewer can reject the extra action.
+With Shift+B enabled, press Tab to change **Receipt order**. The
+default accepts either source first. For example, choose **WAF ban
+report** and press Tab twice for **WAF then kernel**. Press `?` to
+check both choices. Escape returns without starting collection.
+Enter in the picker starts the viewer. Once paused, Up and Down
+compare earlier matches with the same later receipt.
+
+The [action tests](../../src/core/syswarden-tui/alerts_pair_kind_linux_amd64_test.go)
+cover all seven actions. The [order tests](../../src/core/syswarden-tui/alerts_order_linux_amd64_test.go)
+cover review and cancellation at 60, 80 and 120 columns. A confirmed
+watch sends `BOTH+ALL`, `K2W+ALL` or `W2K+ALL` with an optional exact
+action such as `W2K+ALL+BANNED`. Use matching builds. An older viewer
+can reject the new order or action.
 
 For a specific **WAF** kind, use Left and Right before pressing Enter.
 For example, press `a`, `f`, `f`, Right, Enter to follow detections

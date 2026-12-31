@@ -456,6 +456,31 @@ The signed approval stays unchanged. This replay cannot recover lost
 private comparisons, account for uncommitted attempts or establish
 installed recovery after process loss.
 
+### Reconstruct a missed scan deadline
+
+For either restart timeline, retain the UTC `Observation.Started` time
+of each complete comparison independently with its two group cursors.
+Authorize review of those times and set `ScanAssessment.CompletedStart`
+on the corresponding rows. Leave it zero for an interrupted attempt or
+an unknown start. The journal signs the terminal instant. Only a local
+receipt can also check an exact start against the running monitor.
+
+Read `Timing` on each attempt. A zero value means unknown timing.
+`Due` is the preceding complete start plus 60 seconds within this
+restart. An interruption leaves that deadline in effect. A restart
+or a complete comparison with an unknown start leaves the next deadline
+unknown. When `Due` is known, `LateBy` measures wall time beyond it.
+Keep every signed warning, even at zero delay. The monitor also checks
+its monotonic clock and charges the initial drain to its work budget.
+
+The [timing test](../../src/core/syswarden-core/integrity/scan_schedule_linux_amd64_test.go)
+finds a missed change one nanosecond past the deadline after a canceled
+scan. Both the local and reopened timelines preserve the delay. A late
+start without a stale warning, a start before a previous decision or a
+comparison consuming its whole interval withholds the timeline. Check
+the independent scheduler history before retrying. This synthetic clock
+exercise leaves installed scheduling and recovery times unmeasured.
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and

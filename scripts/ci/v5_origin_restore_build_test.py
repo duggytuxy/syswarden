@@ -135,6 +135,43 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                                                 native=True)
         return native, args, headers, prefix, fixture
 
+    def test_native_roadmap_compares_the_campaign_packages_before_counting_progress(self):
+        native, args, headers, prefix, fixture = self.native_fixture()
+        failed = fixture.receipt(0, 6, b"private remove", "failed")
+        previous = encode(fixture.doc)
+        added = fixture.receipt(15, 23, b"private purge")
+        current = encode(fixture.doc)
+        inventory = json.loads(headers)["native_signatures"]
+        rows = inventory["artifacts"] + inventory["deb_signatures"]
+        frames = [native.frame((self.assets / row["file"]["name"]).read_bytes()) for row in rows]
+        selected = args + ["--native-roadmap", digest(current), "--native-previous-sha256", digest(previous)]
+        flag = ["--native-archives"]
+        private = ("private", digest(current), digest(previous), self.selected)
+
+        def replay(archives, code, option=flag):
+            stream = prefix + native.frame(current) + native.frame(previous) + archives + failed + added
+            with patch.object(sys, "stdin", buffer=io.BytesIO(stream)):
+                return self.run_documented(selected + option, private, code)
+
+        data = b"".join(frames)
+        report = replay(data, 3)
+        self.assertNotIn("selected_url", report)
+        summary = report["native_roadmap"]
+        self.assertEqual(summary["archives_compared"], dict(packages=6, detached_signatures=2,
+                                                            signatures_verified=False, installed_bytes_verified=False))
+        self.assertEqual(summary["native_by_operation"]["remove"]["failed"], 1)
+        self.assertEqual(summary["added_by_operation"]["purge"], 1)
+        self.assertFalse(report["release_acceptance"])
+        self.run_documented(args + flag, private, 1)
+        replay(data, 2, flag * 2)
+        replay(data, 1, [])
+        replay(b"", 1)
+        replay(data[:-1], 1)
+        for index in (0, 5, 6, 7):
+            changed = frames.copy()
+            changed[index] = changed[index][:-1] + bytes([changed[index][-1] ^ 1])
+            replay(b"".join(changed), 1)
+
     def test_native_roadmap_retains_failed_receipts_when_new_operations_are_added(self):
         native, args, headers, prefix, fixture = self.native_fixture()
         failed = fixture.receipt(0, 6, b"private remove", "failed")
@@ -836,6 +873,35 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                 self.run_documented(covered + changed + signed(dates=changed) + flag, private, 1)
             candidate.assert_not_called()
 
+    def test_recovery_reserve_covers_rehearsal_until_the_first_exclusive_deadline(self):
+        args, private, _, _, periods, signed, previous = self.calendar_fixture()
+        first = origin.channel.decode((self.earliest / "channel.json").read_bytes())
+        periods[2] = str(first.issued_at * 1000)
+        pin = self.issue(replace(previous, expires_at=self.first.issued_at), self.last)
+        until = int(args[args.index("--issuer-window") + 3])
+        selected = [pin if value == self.state["previous_sha256"] else value for value in args] + periods + signed()
+        flag = ["--recovery-reserve-ms", "4"]
+        self.run_documented(selected + flag, private, 1)
+        selected += ["--discovery-support"]
+        self.run_documented(selected + flag * 2, private, 2)
+        for reserve in ("0", "3", "-1"):
+            self.run_documented(selected + [flag[0], reserve], private, 1)
+        finish = origin._finish
+
+        def complete(*values, **kwargs):
+            with patch.object(origin.time, "time_ns", return_value=completion):
+                return finish(*values, **kwargs)
+
+        with patch.object(origin, "_finish", side_effect=complete):
+            # The 4 ms reserve must fit strictly before expiry.
+            completion = (until - 4) * 1_000_000 - 1
+            report = self.run_documented(selected + flag, private, 0)
+            self.assertTrue(report["recovery_reserve_compared"])
+            self.assertFalse(report["rollback_authorized"] or report["release_acceptance"])
+            completion += 1
+            self.run_documented(selected + flag, private, 1)
+            self.assertNotIn("recovery_reserve_compared", self.run_documented(selected, private, 0))
+
     def test_calendar_authority_binds_both_support_periods_to_exact_inventories(self):
         args, private, start, end, periods, signed, previous = self.calendar_fixture()
         option = signed()
@@ -1149,15 +1215,61 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         before, after = requests(self.previous, self.installed), requests(self.release, self.selected)
         return args, extra, private, responses, data, option, inputs, before, after
 
+    def reader_sequence(self, channel, requests):
+        targets = b"".join(b"https://syswarden.io" + row.split()[1] + b"\n" for row in requests)
+        return digest(b"syswarden.promotion-requests.v1\0" + bytes.fromhex(channel) + targets)
+
+    def reader_approval(self, before, after):
+        return ["--approved-reader-sequences", self.reader_sequence(self.state["previous_sha256"], before),
+                self.reader_sequence(self.state["channel_sha256"], after)]
+
+    def test_signed_reader_approval_covers_discovery_start_and_both_completions(self):
+        args, extra, private, _, data, option, inputs, before, after = self.request_fixture()
+        approval = self.reader_approval(before, after)
+        directory = self.origin.parent / "operator"
+        directory.mkdir(mode=0o700)
+        switch = self.first.issued_at * 1000
+        start, end = switch - 3, switch + 11
+
+        def signed(lower=start, upper=end, sequences=approval[1:]):
+            message = bytes.fromhex("".join(sequences)) + lower.to_bytes(8, "big") + upper.to_bytes(8, "big")
+            _, signature, key, pin = make_seal(
+                evidence_sha256=approval[1], binding_sha256=self.options["binding_sha256"],
+                channel_sha256=self.state["channel_sha256"], commit=self.commit, latest_ms=lower,
+                _domain=b"syswarden-promotion-consent/v1\0", _transform=lambda _: message,
+            )
+            for name, content in (("operator.der", key), ("consent.sig", signature)):
+                write(directory / name, content)
+                (directory / name).chmod(0o600)
+            return ["--reader-consent", str(directory), pin, str(lower), str(upper)]
+
+        consent = signed()
+        private += (*consent[1:], "GET /")
+        requests = inputs(before, after)
+        selected = args + extra + option() + requests
+        report = self.run_documented(selected + approval + consent, private, 0)
+        self.assertTrue(report["reader_approval_signature_verified"])
+        self.assertEqual(report["reader_approval_windows_compared"], 2)
+        self.assertFalse(report["consent_verified"] or report["capture_completeness_verified"])
+        self.run_documented(selected + approval + consent * 2, private, 2)
+        self.run_documented(selected + consent, private, 1)
+        revoked = ["--revoked-operator", consent[2]]
+        self.run_documented(selected + approval + revoked, private, 1)
+        self.run_documented(selected + approval + consent + revoked, private, 1)
+        self.run_documented(selected + approval + consent[:-1] + [str(end + 1)], private, 1)
+        self.run_documented(selected + approval + consent[:2] + ["f" * 64] + consent[3:], private, 1)
+        # Resolution alone falls within each shortened interval.
+        # The first request began earlier and the end is exclusive.
+        for limits in (dict(lower=start + 1), dict(upper=end - 1), dict(sequences=approval[:0:-1])):
+            self.run_documented(selected + approval + signed(**limits), private, 1)
+        consent = signed()
+        for role, elapsed in (("before", b"0.002001"), ("after", b"0.003001")):
+            changed = data[role].replace(b"0.002000", elapsed, 1)
+            self.run_documented(args + extra + option(**{role: changed}) + requests + approval + consent, private, 1)
+
     def test_prior_reader_approval_rejects_reordered_requests_even_with_matching_responses(self):
         args, extra, private, _, data, option, inputs, before, after = self.request_fixture()
-
-        def approved(channel, requests):
-            targets = b"".join(b"https://syswarden.io" + row.split()[1] + b"\n" for row in requests)
-            return digest(b"syswarden.promotion-requests.v1\0" + bytes.fromhex(channel) + targets)
-
-        approval = ["--approved-reader-sequences", approved(self.state["previous_sha256"], before),
-                    approved(self.state["channel_sha256"], after)]
+        approval = self.reader_approval(before, after)
         selected = args + extra + option()
         requests = inputs(before, after)
         private += (*requests[1:], "GET /")
@@ -1168,7 +1280,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         self.run_documented(selected + requests + approval * 2, private, 2)
         self.run_documented(selected + approval, private, 1)
         self.run_documented(selected + requests + [approval[0], approval[2], approval[1]], private, 1)
-        other = approved(self.state["previous_sha256"], after)
+        other = self.reader_sequence(self.state["previous_sha256"], after)
         self.run_documented(selected + requests + approval[:2] + [other], private, 1)
         reordered = [after[0], after[2], after[1], *after[3:]]
         first, second, third, rest = data["after"].split(b"}\n", 3)
@@ -1278,6 +1390,31 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     with self.subTest(role=role):
                         self.run_documented(args + extra + option(**{role: changed}), private, 1)
             candidate.assert_not_called()
+
+    def test_first_byte_times_leave_room_for_the_current_body_and_later_downloads(self):
+        args, extra, private, plan, data, option = self.response_fixture(
+            headers=True, dates=True, digests=True, sequential=True, finish_ms=1009)
+        plan["schema"] = "syswarden-reader-responses/v6"
+        original = formatdate(self.first.issued_at - 58, usegmt=True).encode()
+        boundary = formatdate(self.first.issued_at + 1, usegmt=True).encode()
+        for role, wire in data.items():
+            # The first immutable response leaves one millisecond for
+            # its own body, then four complete two millisecond transfers.
+            rows = wire.replace(original, boundary, 1).split(b"GET\t0.002000\t")
+            self.assertEqual(len(rows), 7)
+            data[role] = (rows[0] + b"GET\t0.002000\t0.002000\t" + b"GET\t0.002000\t0.001000\t".join(rows[1:]))
+        report = self.run_documented(args + extra + option(), private, 0)
+        self.assertEqual(report["reader_first_byte_times_compared"], 12)
+        self.assertEqual(report["reader_object_deadlines_compared"], 10)
+        self.assertFalse(report["live_routing_verified"] or report["concurrent_downloads_verified"])
+        for role, wire in data.items():
+            for value in (b"0.000999", b"0.002001", b"0.000000", b"0.001", b""):
+                changed = wire.replace(b"0.001000", value, 1)
+                self.run_documented(args + extra + option(**{role: changed}), private, 1)
+        # Discovery resolved at the start of the Date second, so it
+        # cannot have received the first byte a microsecond earlier.
+        early = data["after"].replace(b"0.002000\t0.002000", b"0.002000\t0.001999", 1)
+        self.run_documented(args + extra + option(after=early), private, 1)
 
     def test_object_dates_leave_room_for_every_later_sequential_download(self):
         args, extra, private, _, data, option = self.response_fixture(
@@ -1849,7 +1986,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         self.assertNotIn("benchmark_throughput_samples_compared",
                          self.run_documented(selected + records, private, 0))
 
-    def test_go_trial_return_bounds_each_sample_on_both_sides_of_the_control_median(self):
+    def go_return_fixture(self):
         args, plan, option, _ = self.binary_size_fixture()
         drift = {"ns/op": 1000, "B/op": 0, "allocs/op": 0}
         budget = dict(trial="1.27.1", package="fixture/core", name="BenchmarkRecord", samples=3,
@@ -1870,11 +2007,55 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         control = capture("control", plan["go_version"], (8, 11, 10))
         trial = capture("trial", budget["trial"], (9, 10, 8))
         records = ["--go-benchmarks", str(directory), control, trial]
-        selected = args + option(plan) + records
 
         def restored(timings=(9, 10, 11), version=plan["go_version"], **options):
             return ["--go-return-sha256", capture("restored", version, timings, **options)]
 
+        return args, plan, option, records, restored
+
+    def test_go_trial_compares_both_original_compiler_archives_with_the_prior_plan(self):
+        args, plan, option, records, restored = self.go_return_fixture()
+        directory = self.origin.parent / "compilers"
+        directory.mkdir(mode=0o700)
+        toolchains = {}
+        for version in (plan["go_version"], plan["benchmark"]["trial"]):
+            name = f"go{version}.linux-amd64.tar.gz"
+            data = b"synthetic archive " + version.encode()
+            toolchains[name] = dict(url="https://go.dev/dl/" + name, size=len(data),
+                                    sha256=write(directory / name, data))
+        control, trial = toolchains.values()
+        inputs = args + records + restored()
+        flag = ["--go-toolchains", str(directory)]
+        private = (str(directory), control["sha256"], trial["sha256"], "Synthetic processor")
+        self.run_documented(inputs + option(plan) + flag, private, 1)
+        plan.update(schema="syswarden-archive-size-plan/v5", toolchains=toolchains)
+        selected = inputs + option(plan)
+        report = self.run_documented(selected + flag, private, 0)
+        self.assertEqual(report["compiler_archives_compared"], 2)
+        self.assertEqual(report["benchmark_return_samples_compared"], 3)
+        self.assertFalse(report["compiler_selection_verified"] or report["compiler_rollback_verified"]
+                         or report["rebuilds"]["toolchain_accepted"])
+        self.run_documented(selected, private, 1)
+        self.run_documented(selected + flag * 2, private, 2)
+        self.run_documented(args + records + option(plan) + flag, private, 1)
+        for changed in (dict(size=True), dict(size=trial["size"] + 1), dict(url=control["url"]),
+                        dict(sha256=control["sha256"]), dict(sha256="7" * 64)):
+            with patch.dict(trial, changed):
+                self.run_documented(inputs + option(plan) + flag, private, 1)
+        for name in toolchains:
+            path = directory / name
+            data = path.read_bytes()
+            path.write_bytes(data[:-1] + b"X")
+            self.run_documented(inputs + option(plan) + flag, private, 1)
+            path.write_bytes(data)
+        write(directory / "unapproved", b"extra")
+        self.run_documented(inputs + option(plan) + flag, private, 1)
+
+    def test_go_trial_return_bounds_each_sample_on_both_sides_of_the_control_median(self):
+        args, plan, option, records, restored = self.go_return_fixture()
+        budget = plan["benchmark"]
+        drift = budget["max_return_drift_bps"]
+        selected = args + option(plan) + records
         extra = restored()
         private = (*records[1:], extra[-1], "Synthetic processor", "fixture/core")
         report = self.run_documented(selected + extra + ["--go-throughput", "100000000", "0"], private, 0)

@@ -23,9 +23,12 @@ func (item terminalAlert) sameGroup(other terminalAlert) bool {
 // previous receipt still retained and delivered after the watch began.
 func (v *alertReview) repeated(item terminalAlert) bool {
 	if v.waitBoth {
-		// The first new pair may arrive in either source order. A
-		// service or report-kind filter always excludes one side.
-		return v.allowsOverlap() && v.previousSourceRow(v.table.GetRowCount()-1, item, v.repeatFrom) != 0
+		// A service or report-kind filter always excludes one side.
+		if !v.allowsOverlap() {
+			return false
+		}
+		row, _ := v.previousSourceRow(v.table.GetRowCount()-1, item, v.repeatFrom)
+		return row != 0
 	}
 	if !item.groupable() {
 		return false

@@ -51,6 +51,7 @@ func replayHistory(pinned []RetainedAudit, windows []journal.PublishedWindow, ti
 	}
 	if timeline != nil {
 		timeline.coverage.recorded = review.replacement.gaps()
+		timeline.coverage.schedule.floor = review.restart.notBefore
 	}
 	for i, entry := range pinned[2:] {
 		p := entry.publication()
@@ -68,7 +69,7 @@ func replayHistory(pinned []RetainedAudit, windows []journal.PublishedWindow, ti
 			if interval.Start != p.Trust.Source.Anchor || interval.End != p.Trust.ExpectedNext {
 				return ReplacementAudit{}, ErrAudit
 			}
-			timeline.coverage.independent = timeline.coverage.independent.Merge(interval.Before)
+			timeline.coverage.beginRestart(interval.Before)
 		}
 		reports, err := scan.replayScans(p.Approval, review.restart, entries, p.Trust.ExpectedNext.Cursor, p.Comparisons)
 		if err != nil {

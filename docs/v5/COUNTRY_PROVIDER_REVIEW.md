@@ -334,6 +334,29 @@ target is still fresh. Keep existing protection in place and review the
 expired generation separately. The [local refresh tests](../../src/core/syswarden-cli/pkg/geoip/source_linux_amd64_test.go)
 use synthetic files. They cannot establish live access or authorize an update.
 
+### Require a verified return path before a refresh
+
+Use [`MaxMindRoundTripPlan.CheckLocal`](../../src/core/syswarden-cli/pkg/geoip/reversible_linux_amd64.go)
+when the previous local database must remain a usable rollback target.
+
+1. Hold separate, private directories for the retained and staged files.
+   Obtain the two policy reviews, retention deadlines and the complete
+   required ingress list independently.
+2. Bind a forward refresh and a distinct rollback approval in reverse
+   order. Set the four movement ceilings independently for each direction
+   and specify a positive minimum number of seconds needed for return.
+3. Check both local databases and both directions under one clock.
+   A changed file identity, missing copy, invalid access projection,
+   reversed clock or insufficient time withholds the entire result.
+
+For example, an exclusive rollback deadline ten seconds away and an
+eight-second minimum leave at most two seconds for both reviews. Three
+seconds of work would leave only seven, so keep the current policy and
+request a new review. Earlier freshness or deletion cutoffs take priority.
+A successful result records the check time and exclusive deadline. It
+grants no retention extension, performs no installation and does not
+demonstrate live reachability.
+
 ## Review a recovery without renewing a database
 
 For retained inputs use [`CompareRetainedMaxMindRecovery`](../../src/core/syswarden-cli/pkg/geoip/recovery_linux_amd64.go).

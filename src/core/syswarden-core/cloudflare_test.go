@@ -48,7 +48,7 @@ func TestCloudflareReviewRequiresApprovalAndReportsOnlyCounts(t *testing.T) {
 func TestCloudflareReviewRechecksTheEntireApprovalBeforeOutput(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	const row = `{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}` + "\n"
-	for _, command := range []string{cloudflareObserve, cloudflareCompare, cloudflareChains, cloudflareReplay} {
+	for _, command := range []string{cloudflareObserve, cloudflareCompare, cloudflareChains, cloudflareReplay, cloudflareChanges} {
 		input := row
 		if command != cloudflareObserve {
 			input += "\n" + row
