@@ -282,6 +282,27 @@ the independent [launcher grant](TERMINAL_ENFORCEMENT.md) separately.
 The development reader supplies neither an enrollment service nor a
 production replay store.
 
+## Check a private browser review against a recorded peer
+
+For [the fleet block view](FLEET_CONSOLE.md#private-block-details),
+`Reader.BlockWindow` checks the current report, scope, revision, registry
+policy and replay custody before and after rendering. Supply the original
+viewer deadline and the independently selected four control records.
+The terminal launcher grant cannot authorize a browser read.
+
+Both the synchronized node observation and the verifier observation
+must fall within the selected challenge, from issue through node
+collection inclusive. The [boundary checks](../../src/core/syswarden-core/peerread/block_window_linux_amd64_test.go)
+reject an observation even one nanosecond outside that window. The
+verifier can collect its report separately. Neither clock renews the
+other. A cached row, a new refresh or expired control evidence prevents
+delivery. The earliest peer, evidence or viewer deadline limits the
+page, including elapsed time since refresh when UTC stalls.
+
+If a review fails, request a fresh authorized report and measurement
+for the same node and control. This component assumes prior authorized
+acquisition and provides no transport or enrollment service.
+
 ## Prepare a terminal read without named files
 
 On Linux AMD64, `Reader.OpenBlockFiles` returns the page and grant as

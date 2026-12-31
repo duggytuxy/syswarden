@@ -1,6 +1,6 @@
 // Command syswarden-integrity-verify assesses one redacted proof offline.
-// Independently provision descriptor 3, optional delivery descriptor 4
-// and the clock. Hold all inputs under exclusive custody until exit.
+// Independently provision trust on descriptor 3, optional permit on 4,
+// optional audit directory on 5 and the clock. Hold custody until exit.
 package main
 
 import (
@@ -21,6 +21,7 @@ const (
 	maxTrustedBytes = 8192
 	success         = "Authentic redacted integrity statement. Completeness unknown.\n"
 	deliverySuccess = "Offline delivery permit verified. Authentic redacted integrity statement. Completeness unknown.\n"
+	auditSuccess    = "Offline delivery permit verified. Private review recorded. Authentic redacted integrity statement. Completeness unknown.\n"
 	failure         = "Integrity verification failed.\n"
 )
 
@@ -31,8 +32,8 @@ type trustedInputs struct {
 }
 
 type verifier struct {
-	proof, trusted, delivery *os.File
-	now                      func() time.Time
+	proof, trusted, delivery, audit *os.File
+	now                             func() time.Time
 }
 
 func main() {
@@ -40,14 +41,22 @@ func main() {
 	if len(os.Args) >= 3 && os.Args[2] == "--delivery-fd=4" {
 		v.delivery = os.NewFile(4, "delivery")
 	}
+	if len(os.Args) >= 4 && os.Args[3] == "--audit-dir-fd=5" {
+		v.audit = os.NewFile(5, "audit")
+	}
 	os.Exit(v.run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func (v verifier) run(args []string, stdout, stderr *os.File) int {
-	valid := len(args) == 1 && v.delivery == nil
+	valid := len(args) == 1 && v.delivery == nil && v.audit == nil
 	line := success
-	if len(args) == 2 && args[1] == "--delivery-fd=4" && v.delivery != nil {
-		valid, line = true, deliverySuccess
+	if len(args) >= 2 && args[1] == "--delivery-fd=4" && v.delivery != nil {
+		switch {
+		case len(args) == 2 && v.audit == nil:
+			valid, line = true, deliverySuccess
+		case len(args) == 3 && args[2] == "--audit-dir-fd=5" && v.audit != nil:
+			valid, line = true, auditSuccess
+		}
 	}
 	if !valid || args[0] != "--trusted-fd=3" || !v.verify() {
 		v.write(stderr, failure)
@@ -67,7 +76,7 @@ func (v verifier) write(out *os.File, line string) bool {
 		return false
 	}
 	if dst.Mode().IsRegular() {
-		for _, f := range []*os.File{v.proof, v.trusted, v.delivery} {
+		for _, f := range []*os.File{v.proof, v.trusted, v.delivery, v.audit} {
 			if f == nil {
 				continue
 			}
@@ -192,14 +201,18 @@ func (v verifier) verify() bool {
 	}
 	data, raw := inputs[0].data, inputs[1].data
 	if v.delivery != nil {
-		report, err := capsule.VerifyIntegrityDelivery(data, raw, func() (capsule.IntegrityDeliveryGrant, error) {
+		resolve := func() (capsule.IntegrityDeliveryGrant, error) {
 			now, ok := inputs.recheck(v.now)
 			uid := os.Geteuid()
 			if !ok || os.Getuid() != uid {
 				return capsule.IntegrityDeliveryGrant{}, capsule.ErrCapsule
 			}
 			return capsule.ResolveIntegrityDeliveryPermit(inputs[2].data, uid, now)
-		})
+		}
+		if v.audit != nil {
+			return verifyRecorded(data, raw, resolve, v.audit)
+		}
+		report, err := capsule.VerifyIntegrityDelivery(data, raw, resolve)
 		return err == nil && report.Authentic && report.Redacted
 	}
 	var in trustedInputs

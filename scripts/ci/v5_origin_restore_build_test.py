@@ -121,7 +121,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         self.assertEqual(ordinary["schema"], "syswarden-origin-staged-restore-preview/v1")
         self.assertNotIn("rebuilds", ordinary)
 
-    def test_native_roadmap_replays_only_the_archived_candidate_and_withholds_partial_selections(self):
+    def native_fixture(self):
         if __package__:
             from . import v5_isolation_review_test as native
         else:
@@ -133,6 +133,53 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         fixture = native.IsolationTests()
         fixture.doc = native.isolation.template(io.BytesIO(prefix), self.release, self.commit, digest(headers),
                                                 native=True)
+        return native, args, headers, prefix, fixture
+
+    def test_native_roadmap_retains_failed_receipts_when_new_operations_are_added(self):
+        native, args, headers, prefix, fixture = self.native_fixture()
+        failed = fixture.receipt(0, 6, b"private remove", "failed")
+        previous = encode(fixture.doc)
+        added = fixture.receipt(15, 23, b"private purge")
+        option = ["--native-previous-sha256", digest(previous)]
+
+        def replay(records, status, *, prior=previous, extra=option):
+            current = encode(fixture.doc)
+            private = ("private", digest(current), digest(headers), digest(prior))
+            if status:
+                private += (self.selected,)
+            stream = prefix + native.frame(current) + native.frame(prior) + records
+            with patch.object(sys, "stdin", buffer=io.BytesIO(stream)):
+                return self.run_documented(args + ["--native-roadmap", digest(current)] + extra, private, status)
+
+        report = replay(failed + added, 3)
+        self.assertNotIn("selected_url", report)
+        summary = report["native_roadmap"]
+        self.assertEqual((summary["retained_receipts"], summary["receipts_compared"]), (1, 2))
+        self.assertEqual(summary["added_by_operation"]["purge"], 1)
+        self.assertEqual(sum(summary["added_by_operation"].values()), 1)
+        self.assertEqual(summary["native_by_operation"]["remove"]["failed"], 1)
+        self.assertFalse(summary["execution_verified"] or report["release_acceptance"])
+        replay(failed + added, 2, extra=option * 2)
+        self.run_documented(args + option, (digest(previous),), 1)
+        replay(added, 1)
+        replay(failed + added, 1, prior=previous + b"\n")
+        with patch.dict(fixture.doc["cells"][15]["rows"][23], checks=None, record_sha256=None):
+            replay(failed, 1)
+        replacement = fixture.receipt(0, 6, b"private later success")
+        replay(replacement + added, 1)
+        # A separate, successful campaign can add its final receipt. It
+        # still cannot grant release acceptance or replace the failed run.
+        completed = b"".join(fixture.receipt(cell, row, f"private {cell} {row}".encode())
+                             for cell in range(16) for row in range(24) if (cell, row) != (15, 23))
+        with patch.dict(fixture.doc["cells"][15]["rows"][23], checks=None, record_sha256=None):
+            prior = encode(fixture.doc)
+        full = replay(completed + added, 0, prior=prior, extra=[option[0], digest(prior)])
+        self.assertEqual(full["native_roadmap"]["retained_receipts"], 383)
+        self.assertEqual(full["native_roadmap"]["open_rows"], 0)
+        self.assertFalse(full["release_acceptance"])
+
+    def test_native_roadmap_replays_only_the_archived_candidate_and_withholds_partial_selections(self):
+        native, args, headers, prefix, fixture = self.native_fixture()
 
         def replay(records, status, *, start=prefix):
             index = encode(fixture.doc)
@@ -726,7 +773,7 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     self.run_documented(args + ["--support-calendar", *changed], private, 1)
             candidate.assert_not_called()
 
-    def test_calendar_authority_binds_both_support_periods_to_exact_inventories(self):
+    def calendar_fixture(self):
         base, window, private, appointment, _, _ = self.appointment_fixture()
         args = base + window + appointment()
         start = self.first.issued_at * 1000
@@ -737,11 +784,11 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         directory = self.origin.parent / "calendar"
         directory.mkdir(mode=0o700)
 
-        def signed(before=previous, after=self.first):
+        def signed(before=previous, after=self.first, *, dates=periods):
             payload = (before.release.encode() + b"\0" + bytes.fromhex(before.commit + before.inventory_sha256)
-                       + (start - 1).to_bytes(8, "big") + end.to_bytes(8, "big")
+                       + int(dates[2]).to_bytes(8, "big") + int(dates[3]).to_bytes(8, "big")
                        + after.release.encode() + b"\0" + bytes.fromhex(after.commit + after.inventory_sha256)
-                       + start.to_bytes(8, "big") + (end + 1).to_bytes(8, "big"))
+                       + int(dates[5]).to_bytes(8, "big") + int(dates[6]).to_bytes(8, "big"))
             _, signature, key, pin = make_seal(
                 evidence_sha256=self.channel_pin, binding_sha256=self.options["binding_sha256"],
                 channel_sha256=self.state["channel_sha256"], commit=self.commit, latest_ms=start,
@@ -752,6 +799,45 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                 (directory / name).chmod(0o600)
             return ["--calendar-authority", str(directory), pin]
 
+        return args, private, start, end, periods, signed, previous
+
+    def test_discovery_support_checks_every_renewal_and_the_full_patch_lifetime(self):
+        args, private, start, end, periods, signed, previous = self.calendar_fixture()
+        initial = origin.channel.decode((self.earliest / "channel.json").read_bytes())
+        periods[2] = str(initial.issued_at * 1000)
+        periods[-1] = str(end)
+        flag = ["--discovery-support"]
+        private += (str(start), str(end), periods[2])
+
+        def notices(record):
+            pin = self.issue(record, self.last)
+            return [pin if value == self.state["previous_sha256"] else value for value in args]
+
+        covered = notices(replace(previous, expires_at=self.first.issued_at))
+        selected = covered + periods + signed()
+        report = self.run_documented(selected + flag, private, 0)
+        self.assertEqual(report["supported_discovery_records"], 3)
+        latest = origin.channel.decode((self.latest / "channel.json").read_bytes())
+        repeated = [initial, replace(previous, expires_at=self.first.issued_at), latest]
+        self.assertEqual(origin._discovery_support(periods[1:], repeated, latest), 3)
+        self.assertTrue(report["support_calendar_authenticated"])
+        self.assertFalse(report["rollback_authorized"] or report["release_acceptance"])
+        self.assertNotIn("supported_discovery_records", self.run_documented(selected, private, 0))
+        self.run_documented(selected + flag * 2, private, 2)
+        with patch.object(origin, "_candidate") as candidate:
+            self.run_documented(covered + periods + flag, private, 1)
+            self.run_documented(notices(previous) + periods + signed() + flag, private, 1)
+            gap = replace(previous, issued_at=initial.expires_at + 1, expires_at=self.first.issued_at)
+            self.run_documented(notices(gap) + periods + signed() + flag, private, 1)
+            notices(replace(previous, expires_at=self.first.issued_at))
+            for index, delta in ((2, 1), (6, -1)):
+                changed = periods.copy()
+                changed[index] = str(int(changed[index]) + delta)
+                self.run_documented(covered + changed + signed(dates=changed) + flag, private, 1)
+            candidate.assert_not_called()
+
+    def test_calendar_authority_binds_both_support_periods_to_exact_inventories(self):
+        args, private, start, end, periods, signed, previous = self.calendar_fixture()
         option = signed()
         private += (*option[1:], str(start), str(end))
         report = self.run_documented(args + periods + option, private, 0)
@@ -762,7 +848,8 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             self.run_documented(args + option, private, 1)
             for extra in ([], option):
                 self.run_documented(args + periods + extra + ["--revoked-calendar", option[-1]], private, 1)
-            for other in (base[-4], base[-1], args[-1]):
+            for role in ("--support-review", "--support-issuer", "--appointment-authority"):
+                other = args[args.index(role) + 2]
                 self.run_documented(args + periods + option[:-1] + [other], private, 1)
             for field in (2, 3, 5, 6):
                 changed = periods.copy()
@@ -985,8 +1072,11 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
         private = (str(directory), extra[-1])
         return before, args, directory, switch, plan, option, extra, private
 
-    def response_fixture(self, *, headers=False, dates=False, digests=False, sequential=False):
-        _, args, readers, _, plan, _, extra, private = self.promotion_fixture()
+    def response_fixture(self, *, headers=False, dates=False, digests=False, sequential=False, finish_ms=10):
+        _, args, readers, switch, plan, reader_option, _, private = self.promotion_fixture()
+        for role in ("before", "after"):
+            plan[role]["completed_unix_ms"] = switch + finish_ms
+        extra = reader_option()
         directory = self.origin.parent / "responses"
         directory.mkdir(mode=0o700)
         schema = "syswarden-reader-responses/v2" if headers else "syswarden-reader-responses/v1"
@@ -1035,8 +1125,8 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
 
         return args, extra, private, responses, data, option
 
-    def test_minimal_reader_requests_preserve_disclosure_boundaries_and_transfer_order(self):
-        args, extra, private, responses, _, option = self.response_fixture(
+    def request_fixture(self):
+        args, extra, private, responses, data, option = self.response_fixture(
             headers=True, dates=True, digests=True, sequential=True)
         root = self.origin.parent / "requests"
         root.mkdir(mode=0o700)
@@ -1057,6 +1147,38 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
             return ["--reader-requests", str(root), *pins]
 
         before, after = requests(self.previous, self.installed), requests(self.release, self.selected)
+        return args, extra, private, responses, data, option, inputs, before, after
+
+    def test_prior_reader_approval_rejects_reordered_requests_even_with_matching_responses(self):
+        args, extra, private, _, data, option, inputs, before, after = self.request_fixture()
+
+        def approved(channel, requests):
+            targets = b"".join(b"https://syswarden.io" + row.split()[1] + b"\n" for row in requests)
+            return digest(b"syswarden.promotion-requests.v1\0" + bytes.fromhex(channel) + targets)
+
+        approval = ["--approved-reader-sequences", approved(self.state["previous_sha256"], before),
+                    approved(self.state["channel_sha256"], after)]
+        selected = args + extra + option()
+        requests = inputs(before, after)
+        private += (*requests[1:], "GET /")
+        report = self.run_documented(selected + requests + approval, private, 0)
+        self.assertEqual(report["approved_reader_sequences_compared"], 2)
+        self.assertEqual(report["minimal_requests_compared"], 12)
+        self.assertFalse(report["consent_verified"] or report["capture_completeness_verified"])
+        self.run_documented(selected + requests + approval * 2, private, 2)
+        self.run_documented(selected + approval, private, 1)
+        self.run_documented(selected + requests + [approval[0], approval[2], approval[1]], private, 1)
+        other = approved(self.state["previous_sha256"], after)
+        self.run_documented(selected + requests + approval[:2] + [other], private, 1)
+        reordered = [after[0], after[2], after[1], *after[3:]]
+        first, second, third, rest = data["after"].split(b"}\n", 3)
+        transfer = b"}\n".join((first, third, second, rest))
+        observed = args + extra + option(after=transfer) + inputs(before, reordered)
+        self.assertEqual(self.run_documented(observed, private, 0)["minimal_requests_compared"], 12)
+        self.run_documented(observed + approval, private, 1)
+
+    def test_minimal_reader_requests_preserve_disclosure_boundaries_and_transfer_order(self):
+        args, extra, private, responses, _, option, inputs, before, after = self.request_fixture()
         requests_option = inputs(before, after)
         private += (*requests_option[1:], "GET /", "private-value")
         selected = args + extra + option()
@@ -1156,6 +1278,22 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                     with self.subTest(role=role):
                         self.run_documented(args + extra + option(**{role: changed}), private, 1)
             candidate.assert_not_called()
+
+    def test_object_dates_leave_room_for_every_later_sequential_download(self):
+        args, extra, private, _, data, option = self.response_fixture(
+            headers=True, dates=True, digests=True, sequential=True, finish_ms=1008)
+        # A first object dated one second after promotion leaves exactly
+        # eight milliseconds for the remaining four sequential transfers.
+        original = formatdate(self.first.issued_at - 58, usegmt=True).encode()
+        boundary = formatdate(self.first.issued_at + 1, usegmt=True).encode()
+        for role, wire in data.items():
+            changed = wire.replace(original, boundary, 1)
+            self.assertNotEqual(wire, changed)
+            report = self.run_documented(args + extra + option(**{role: changed}), private, 0)
+            self.assertEqual(report["reader_object_deadlines_compared"], 10)
+            self.assertFalse(report["live_routing_verified"] or report["concurrent_downloads_verified"])
+            late = b"0.002001".join(changed.rsplit(b"0.002000", 1))
+            self.run_documented(args + extra + option(**{role: late}), private, 1)
 
     def test_sequential_gets_fit_the_reader_interval_and_bind_request_order_to_discovery(self):
         args, extra, private, _, data, option = self.response_fixture(
@@ -1756,6 +1894,56 @@ class PatchRestoreTests(OriginAuditFixture, builds.OriginBuildFixture, unittest.
                 self.run_documented(args + option(plan) + records + extra, private, 1)
         legacy = plan | {"schema": "syswarden-archive-size-plan/v3"}
         self.run_documented(args + option(legacy) + records + extra, private, 1)
+
+    def test_go_trial_binds_notice_delivery_counts_and_timings_to_each_burst_size(self):
+        args, plan, option, _ = self.binary_size_fixture()
+        limits = {"ns/op": 2000, "ns/delivery": 1000, "B/op": 0, "allocs/op": 0}
+        package = "syswarden-core/engine"
+        budget = dict(trial="1.27.1", package=package, name="BenchmarkNoticeBurst-2", samples=3,
+                      max_growth_bps=limits, max_return_drift_bps=limits)
+        plan.update(schema="syswarden-archive-size-plan/v4", benchmark=budget)
+        directory = self.origin.parent / "benchmarks"
+        directory.mkdir(mode=0o700)
+
+        def capture(role, elapsed, *, change=None):
+            version = budget["trial"] if role == "trial" else plan["go_version"]
+            header = (f"{self.commit}\ngo version go{version} linux/amd64\ngoos: linux\ngoarch: amd64\n"
+                      f"pkg: {package}\ncpu: Synthetic processor\n")
+            rows = []
+            for size, deliveries in ((32, "64.00"), (256, "512.0"), (2048, "4096")):
+                total = size * 2 * elapsed
+                # Whole nanoseconds per delivery are rounded separately.
+                rows.append((f"BenchmarkNoticeBurst/{size}-2 \t 500 \t {total + 1} ns/op\t "
+                             f"{deliveries} deliveries/op\t {elapsed} ns/delivery\t 16 B/op\t 1 allocs/op\n") * 3)
+            raw = header + "".join(rows) + f"PASS\nok  \t{package}\t1.200s\n"
+            if change:
+                self.assertIn(change[0], raw)
+                raw = raw.replace(*change, 1)
+            path = directory / (role + ".bench")
+            pin = write(path, raw.encode())
+            path.chmod(0o600)
+            return pin
+
+        def inputs(**changes):
+            pins = [capture(role, elapsed, change=changes.get(role))
+                    for role, elapsed in (("control", 1000), ("trial", 1100), ("restored", 1001))]
+            return ["--go-benchmarks", str(directory), *pins[:2], "--go-return-sha256", pins[2]]
+
+        selected = args + option(plan)
+        records = inputs()
+        private = (str(directory), records[-1], "Synthetic processor", package, "BenchmarkNoticeBurst")
+        report = self.run_documented(selected + records, private, 0)
+        self.assertEqual((report["benchmark_cases_compared"], report["benchmark_metrics_compared"]), (3, 4))
+        self.assertEqual((report["benchmark_samples_compared"], report["benchmark_return_samples_compared"]), (18, 9))
+        self.assertFalse(report["compiler_rollback_verified"] or report["release_acceptance"])
+        for change in (dict(control=("64.00 deliveries/op", "63.99 deliveries/op")),
+                       dict(trial=("512.0 deliveries/op", "511.0 deliveries/op")),
+                       dict(restored=("4096 deliveries/op", "2048 deliveries/op")),
+                       dict(trial=("70401 ns/op", "70500 ns/op")),
+                       dict(trial=("/256-2", "/32-2")),
+                       dict(trial=("4505601 ns/op\t 4096 deliveries/op\t 1100 ns/delivery",
+                                   "4509697 ns/op\t 4096 deliveries/op\t 1101 ns/delivery"))):
+            self.run_documented(selected + inputs(**change), private, 1)
 
     def test_go_trial_checks_tui_tail_latency_for_each_grouping_and_terminal_size(self):
         args, plan, option, _ = self.binary_size_fixture()

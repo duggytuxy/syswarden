@@ -257,7 +257,7 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 	fmt.Fprintf(&out, "\nWAF bans: %d | Simulated: %d | Shadow: %d | Other WAF: %d | Kernel: %d\n",
 		w.bans.total, w.simulated, w.shadow, w.otherWAF, w.kernel)
 	fmt.Fprintf(&out, "Visible receipts %d to %d", first, last)
-	if v.filter != "" || v.contextKey != "" || v.address != "" {
+	if v.filter != "" || v.contextKey != "" || v.address != "" || v.kind != 0 {
 		out.WriteString(" | Filters active")
 	}
 	if v.evicted != 0 || v.missed != 0 {
@@ -353,7 +353,7 @@ func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
 		}
 		out.WriteByte('\n')
 	}
-	if v.filter != "" || v.contextKey != "" || v.address != "" {
+	if v.filter != "" || v.contextKey != "" || v.address != "" || v.kind != 0 {
 		out.WriteString("Filters active. Hidden reports cannot split this view.\n")
 	}
 	if v.evicted != 0 || v.missed != 0 {

@@ -70,12 +70,7 @@ func compareEmbeddedSelections(allow, block Selection, p MaxMindCountryPolicy, f
 		return MaxMindSwitch{}, errors.New("embedded country block selection changed")
 	}
 	return MaxMindSwitch{
-		Transitions: CountryTransitions{
-			AllowToBlockIPv4: sharedAddresses(a.IPv4, fresh.Block.IPv4),
-			AllowToBlockIPv6: sharedAddresses(a.IPv6, fresh.Block.IPv6),
-			BlockToAllowIPv4: sharedAddresses(b.IPv4, fresh.Allow.IPv4),
-			BlockToAllowIPv6: sharedAddresses(b.IPv6, fresh.Allow.IPv6),
-		},
+		Transitions:            measureMoves(a.IPv4, a.IPv6, b.IPv4, b.IPv6, fresh),
 		EmbeddedSnapshot:       a.SnapshotID,
 		TargetPolicy:           fresh.PolicySHA256,
 		TargetRemainingSeconds: left,
@@ -140,4 +135,13 @@ func measureAddressCoverage(before, after []string) (AddressChanges, *big.Int) {
 		}
 	}
 	return AddressChanges{Added: next.Sub(&next, &shared).String(), Removed: old.Sub(&old, &shared).String()}, &shared
+}
+
+func measureMoves(allow4, allow6, block4, block6 []string, fresh MaxMindCountryPreview) CountryTransitions {
+	return CountryTransitions{
+		AllowToBlockIPv4: sharedAddresses(allow4, fresh.Block.IPv4),
+		AllowToBlockIPv6: sharedAddresses(allow6, fresh.Block.IPv6),
+		BlockToAllowIPv4: sharedAddresses(block4, fresh.Allow.IPv4),
+		BlockToAllowIPv6: sharedAddresses(block6, fresh.Allow.IPv6),
+	}
 }

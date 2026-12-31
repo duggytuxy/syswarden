@@ -33,18 +33,27 @@ func (p LocationPolicy) ReadReplacementAudit(parent, directory *os.File, custody
 // records and their relationship. Each successor must start stale. No
 // earlier report is released if a later comparison cannot be verified.
 func (p LocationPolicy) ReadReplacementHistory(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, successors []RetainedAudit) (ReplacementAudit, error) {
-	return p.readReplacementAudit(parent, directory, custody, previous, replacement, successors, nil, nil)
+	return p.readReplacementAudit(parent, directory, custody, previous, replacement, successors, nil, nil, nil)
 }
 
 // An authorized restart can keep every location pin through rotation.
 // Recheck the borrowed inputs and original descriptors after lease closure.
 func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody journal.CustodiedWindow, previous, replacement RetainedAudit, successors []RetainedAudit,
-	authorize func() error, rotate func(ReplacementAudit, func() error) error) (ReplacementAudit, error) {
+	authorize func() error, rotate func(ReplacementAudit, func() error) error, timeline *retainedTimeline) (ReplacementAudit, error) {
 	pinned, err := snapshotHistory(previous, replacement, successors)
 	if err != nil {
 		return ReplacementAudit{}, err
 	}
 	before, after := pinned[0], pinned[1]
+	// snapshotHistory authenticated both approvals. A separately enrolled
+	// selection applies only to the replacement and its successors.
+	if p.ApprovalFiles != nil {
+		approved, err := DecodeStatement(after.Approval.Document)
+		if err != nil || !slices.Equal(p.ApprovalFiles, approved.Files) {
+			return ReplacementAudit{}, ErrApproval
+		}
+	}
+	expected := slices.Clone(p.ApprovalFiles)
 	binding, root, err := openLocation(parent, p.Chain, after.Approval.Authority.Scope)
 	if err != nil {
 		return ReplacementAudit{}, err
@@ -59,7 +68,7 @@ func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody
 	}
 	var review ReplacementAudit
 	unchanged := func() bool {
-		return slices.Equal(chain, p.Chain) && slices.Equal(binding.attrs, p.XAttrsSHA256) &&
+		return slices.Equal(expected, p.ApprovalFiles) && slices.Equal(chain, p.Chain) && slices.Equal(binding.attrs, p.XAttrsSHA256) &&
 			reflect.DeepEqual(before, previous) && reflect.DeepEqual(after, replacement) &&
 			(len(successors) == 0 || reflect.DeepEqual(pinned[2:], successors))
 	}
@@ -82,7 +91,7 @@ func (p LocationPolicy) readReplacementAudit(parent, directory *os.File, custody
 		}
 	}
 	if err == nil {
-		review, err = replayHistory(pinned, windows)
+		review, err = replayHistory(pinned, windows, timeline)
 	}
 	if err == nil && rotate != nil {
 		if err = recheck(); err == nil {

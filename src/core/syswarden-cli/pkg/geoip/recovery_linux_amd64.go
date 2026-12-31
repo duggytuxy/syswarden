@@ -22,6 +22,7 @@ type MaxMindRecovery struct {
 	Mode                                       string
 	Changes                                    MaxMindRefresh
 	AllowIPv4, AllowIPv6, BlockIPv4, BlockIPv6 AddressChanges
+	Transitions                                CountryTransitions `json:"-"`
 	PreviousAgeSeconds                         int64
 	TargetRemainingSeconds                     int64
 	ValidUntil                                 int64
@@ -45,6 +46,7 @@ func (l MaxMindRetentionLimit) permits(p MaxMindCountryPolicy, now int64) bool {
 type MaxMindRetainedRefresh struct {
 	Prefixes                                   MaxMindRefresh
 	AllowIPv4, AllowIPv6, BlockIPv4, BlockIPv6 AddressChanges
+	Transitions                                CountryTransitions `json:"-"`
 	ComparisonRemainingSeconds                 int64
 	TargetRemainingSeconds                     int64
 }
@@ -67,6 +69,7 @@ func CompareRetainedMaxMindRefresh(previous, target MaxMindReview,
 	targetLeft := remaining(target, targetLimit)
 	a, b := previous.Preview, target.Preview
 	return MaxMindRetainedRefresh{
+		Transitions:                measureMoves(a.Allow.IPv4, a.Allow.IPv6, a.Block.IPv4, a.Block.IPv6, b),
 		Prefixes:                   prefixes,
 		AllowIPv4:                  addressChanges(a.Allow.IPv4, b.Allow.IPv4),
 		AllowIPv6:                  addressChanges(a.Allow.IPv6, b.Allow.IPv6),
@@ -136,7 +139,8 @@ func CompareMaxMindRecovery(previous, target MaxMindReview, plan MaxMindRecovery
 	// target even for rollback, where the target is the older build.
 	a, b := previous.Preview, target.Preview
 	return MaxMindRecovery{
-		Mode: plan.Mode, Changes: changes, PreviousAgeSeconds: now - oldBuild,
+		Transitions: measureMoves(a.Allow.IPv4, a.Allow.IPv6, a.Block.IPv4, a.Block.IPv6, b),
+		Mode:        plan.Mode, Changes: changes, PreviousAgeSeconds: now - oldBuild,
 		AllowIPv4:              addressChanges(a.Allow.IPv4, b.Allow.IPv4),
 		AllowIPv6:              addressChanges(a.Allow.IPv6, b.Allow.IPv6),
 		BlockIPv4:              addressChanges(a.Block.IPv4, b.Block.IPv4),

@@ -178,8 +178,9 @@ selection. A conflict at restart blocks the new writer before rotation.
 Later monitoring compares the live files with that approval as usual.
 For example, the [file enrollment tests](../../src/core/syswarden-core/integrity/approval_files_linux_amd64_test.go)
 refuse a different reference and still detect new content after downtime.
-Historical review uses the original signed selection. It cannot establish
-which private enrollment applied at the time.
+For a historical review, recover the independent enrollment for the
+replacement generation. A signature alone cannot establish which private
+enrollment applied at the time.
 
 ### Keep directory pins through the first scan
 
@@ -420,6 +421,16 @@ the same path. Preserve the old and new entries and reconcile the
 enrollment independently before another read. Never substitute weaker
 location checks or derive new pins from the disputed tree. A successful
 read cannot restore a writer or attest to current monitored file contents.
+
+When using `ApprovalFiles`, supply the complete independent reference
+for the **replacement**, even if the earlier generation had different
+files. The reader checks it against the signed replacement and holds
+it stable across the journal read. This also applies to
+`ReadReplacementHistory` and [restart timelines](INTEGRITY_RECONCILIATION.md#recover-a-timeline-from-committed-publications).
+A mismatch or a changed reference withholds every row. Preserve both
+inputs and resolve the enrollment before retrying. Do not clear the
+policy to proceed. The [retained review tests](../../src/core/syswarden-core/integrity/retained_timeline_linux_amd64_test.go)
+distinguish a changed reference from later changes to the live file.
 
 ### Restart monitoring after an approved replacement
 

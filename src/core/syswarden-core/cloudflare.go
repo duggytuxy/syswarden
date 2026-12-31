@@ -17,6 +17,7 @@ const (
 	cloudflareObserve = "--v5-cloudflare-observe"
 	cloudflareCompare = "--v5-cloudflare-compare"
 	cloudflareChains  = "--v5-cloudflare-chains"
+	cloudflareReplay  = "--v5-cloudflare-replay"
 )
 
 type cloudflareApproval struct {
@@ -71,6 +72,17 @@ func buildCloudflareReport(input io.Reader, output *bytes.Buffer, scope config.C
 			return err
 		}
 		return json.NewEncoder(output).Encode(report)
+	case cloudflareReplay:
+		replay, err := cloudflare.Replay(input, scope)
+		if err != nil {
+			return err
+		}
+		data, err := v5.EncodeCloudflareReplay(replay)
+		if err != nil {
+			return err
+		}
+		_, err = output.Write(data)
+		return err
 	case cloudflareChains:
 		chains, err := cloudflare.Reconcile(input, scope)
 		if err != nil {

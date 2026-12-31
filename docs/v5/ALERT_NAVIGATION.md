@@ -90,6 +90,7 @@ not establish chronological order across sources or a durable event ID.
 | Shift+R | While following the feed, wait for a repeat or cancel that request. |
 | Shift+W | Wait for a repeat and open its group, or cancel that request. |
 | Shift+B | With both sources visible, wait for the same IP in each source. On the paused feed, compare the selected row with the nearest earlier match from the other source. |
+| Shift+L | List visible WAF ban reports without changing the feed filters. |
 | Shift+G | Pause and inspect the selected group by report kind, IP and exact context. |
 | Shift+F | In a group, filter the paused feed to its exact matches and select the highlighted receipt. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
@@ -100,6 +101,34 @@ not establish chronological order across sources or a durable event ID.
 | `c` | Clear all filters and show all retained rows. |
 | `?` | Open or close keyboard help. |
 | Ctrl+C | Exit and stop the followers. |
+
+## Find a WAF ban report
+
+Press Shift+L in the feed to pause and list visible `BANNED` reports.
+The list starts at the last report at or before the selection, or the
+first visible report if all are later. It shows receipt time in UTC,
+service and the selected session row. The address stays hidden here.
+A simulation, shadow alert or kernel observation cannot appear as a ban.
+
+- Use Up, Down, Home, End or Page Up and Page Down to move.
+- Use `[` and `]` for the preceding or following report with the same
+  address. Use `{` and `}` for the same exact service across addresses.
+  Missing values cannot match. A failed search leaves the marker in place.
+- Press Esc to return to the unchanged, paused feed. Press Enter to
+  select the report and review later receipts for its address. If the
+  address is unavailable, Enter opens the single receipt instead.
+  In ban review, Shift+L reopens the list and Esc opens receipt details.
+
+For example, with **ALL** selected, open a ban report and press `u`
+to find a later allow report from the same service for that address.
+A later allow cannot establish that a local control was removed.
+Check [current control evidence](ENFORCEMENT_HEALTH.md#read-the-block-timeline)
+separately. The viewer exports no evidence.
+
+The [list checks](../../src/core/syswarden-cli/cmd/alerts_ban_list_linux_amd64_test.go)
+cover active filters and pending overflow. The list excludes pending
+receipts and cannot recover lost rows. Press Esc then `c` in the
+feed to clear filters, or `p` to resume with the current filters.
 
 ## Pause on the next match
 

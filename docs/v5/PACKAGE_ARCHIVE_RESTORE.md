@@ -128,6 +128,27 @@ observations. Preserve all earlier outcomes. A complete report requires
 Verify the collectors, execution, installed behavior, applicable exclusions
 and protected release decision independently.
 
+### Preserve previous observations when reporting progress
+
+For #222, obtain the last approved index digest for this exact candidate
+independently. Use the existing
+[two-checkpoint stream](ISOLATION_REVIEW.md#compare-two-collection-checkpoints).
+Replace the single-index option and redirection above with the following.
+
+```sh
+--native-roadmap "${INDEX_SHA256:?}" --native-previous-sha256 "${PRIOR_INDEX_SHA256:?}" < "${PRIVATE_PROGRESS_STREAM:?}"
+```
+
+Place the previous index immediately after the current index. Supply
+every populated receipt and observation once in current inventory order.
+The comparison requires at least one addition. Changing or dropping any
+previous outcome stops review. The sum of `native_roadmap.retained_receipts`
+and all `native_roadmap.added_by_operation` counts must equal
+`native_roadmap.receipts_compared`. An added observation can itself fail.
+For example, a new purge receipt leaves a failed remove open and the
+command still returns 3 without a selection. Check the latest checkpoint
+and preserve all earlier results independently.
+
 ## Check the copy transferred to one machine
 
 A complete restored mirror can coexist with a stale or interrupted transfer.
@@ -438,7 +459,7 @@ Use `-benchmem`, the approved `-count` and an exact benchmark filter.
 Keep failures and diagnostics separately and stop on any failed command.
 This reader expects Linux AMD64 output with the package and CPU lines,
 one row per sample in the three units above, `PASS` and the timed `ok`
-line. The investigation benchmarks below use an additional metric.
+line. Investigation and notice benchmarks use additional metrics.
 
 Add `--go-benchmarks "${BENCHMARKS:?}" "${CONTROL_SHA256:?}" "${TRIAL_SHA256:?}"`
 to the size comparison. Use independently approved digests and another
@@ -468,6 +489,24 @@ approved sample count under both compilers. Multiply twice `samples`
 by the case count for `benchmark_samples_compared`. A faster layout
 cannot compensate for a slower one. These local render timings leave
 end-to-end performance unverified.
+
+### Compare both deliveries of each notice
+
+For #264, select `syswarden-core/engine` and `BenchmarkNoticeBurst` or
+`BenchmarkNoticeBurst-2` in the same plan. Run the entire
+[notice benchmark](../../src/core/syswarden-core/engine/notice_burst_test.go).
+It delivers each record twice through different inputs in opposite
+orders. Capture all three sizes. For 32, 256 and 2048 records require
+exactly 64, 512 and 4096 `deliveries/op`, respectively. Keep the Go
+output intact. The printed `ns/op` and `ns/delivery` must agree after
+allowing half a unit in the last displayed place of each timing.
+
+Add a separate `ns/delivery` limit alongside the three ordinary metrics,
+including in the return limits when using v4. The delivery count is fixed.
+Require three cases and four measured metrics. Each size has its own
+control medians. A faster small burst cannot offset a slower large one.
+The optional operation rate below counts whole bursts per second. These
+measurements alone cannot establish sustained production capacity.
 
 ### Compare operation rates for the Go trial
 
@@ -777,6 +816,11 @@ inputs and checks and use this write-out format for each transfer.
 Require GET and positive elapsed seconds with six fractional digits.
 Record resolution after completing discovery. The sum of the remaining
 durations must fit between resolution and completion for each reader.
+Each immutable response must also leave enough time for every later
+transfer. For example, four subsequent downloads of 2 ms each need
+at least 8 ms between the start of that response's `Date` second and
+the recorded finish. Require `reader_object_deadlines_compared` equal
+to 10 for RPM or APK and 12 for DEB across both readers.
 Keep the original measurements on a discrepancy. Review rounding,
 clock errors or parallel transfers separately.
 
@@ -840,6 +884,21 @@ URLs or strip extra headers to obtain a match. Require
 `minimal_requests_compared` to equal the sequential GET count. Verify
 consent, capture completeness, DNS, transport and proxy behavior
 independently. `capture_completeness_verified` remains false.
+
+### Compare the requests with local approval
+
+For #223, approve the two ordered lists of GET destinations before the
+rehearsal. Compute each [sequence digest](#compare-sequential-downloads-with-the-recorded-interval)
+using the independently approved discovery digest for that reader and
+its expected URLs, including discovery first. Keep this approval separate
+from the later capture digests. With `--reader-requests` add
+`--approved-reader-sequences "${BEFORE_SEQUENCE_SHA256:?}" "${AFTER_SEQUENCE_SHA256:?}"`.
+
+Require `approved_reader_sequences_compared` equal to 2. A different
+order stops review even when the requests and responses agree with each
+other. Preserve discrepancies privately. Never replace the advance pins
+with values calculated from a capture. Verify who granted approval,
+when and for what purpose independently. `consent_verified` remains false.
 
 ## Compare configuration and data after returning to the baseline
 
@@ -1089,15 +1148,32 @@ Recheck the policy, appointment, reviewer seal, clock and key custody
 at each review. No calendar signature establishes public availability,
 rollback compatibility or updater authorization.
 
+### Check discovery throughout the support periods
+
+For #221, add `--discovery-support` to the authenticated calendar
+comparison when reviewing uninterrupted stable discovery for this
+maintenance pair. Each original announcement and renewal for either
+version must start on or after its own support start and expire no
+later than its support end. A new notice may begin exactly at the
+preceding expiry. A gap, even before a later valid renewal, stops review.
+
+Check `supported_discovery_records` against the number of distinct
+sequences for these two versions. The example has three. A repeated
+copy of the final checkpoint counts once. Earlier unrelated releases
+remain subject to archive review. Preserve any discrepancy and review
+the original dates under independent custody. These intervals cannot
+establish actual uptime or authorize an upgrade.
+
 ## Remaining acceptance
 
 | Issue | Rehearsed here | Remaining acceptance |
 | --- | --- | --- |
-| #221 | Compare original and restored program, configuration and data exports for the reviewed pair | Verify a supported maintenance transition, rollback and LTS terms |
-| #222 | Report file counts and bytes for each stage separately from acceptance | Review the remaining work packages and milestone evidence |
+| #221 | Check the maintenance pair's recovery exports and discovery dates against signed support periods | Verify a supported maintenance transition, rollback and LTS terms |
+| #222 | Retain earlier outcomes and count additions separately for each native operation | Review the remaining work packages and milestone evidence |
+| #223 | Compare outbound requests and their order with locally approved destinations | Verify consent, collection completeness and transport behavior |
 | #235 | Match the installation record to a retained package and preserve its identity | Native migration, interruption, recovery and rollback |
 | #236 | Recheck updater signatures, both inventories and observed file stability | Protected IVV, native authentication, provenance and public verification |
 | #252 | Screen both rebuild profiles and the archived files, including unselected packages | Effective protection, configuration and traffic after installed upgrades and restores |
-| #264 | Bind the three executable captures to the reviewed PIE or static builds | Authenticate toolchains and evaluate compatibility, performance and rollback |
-| #266 | Compare staged and recovery transfers and all retained versions in a separate cache export | Approved routing, retention, outages and live origin checks |
+| #264 | Compare paired builds and repeated trial measurements for each selected workload | Authenticate toolchains and evaluate compatibility, performance and rollback |
+| #266 | Check retained versions, cache exports and the timing of both readers' transfers | Approved routing, retention, outages and live origin checks |
 | #267 | Exercise the capture command, required inputs and private output boundaries | Complete public guidance inventory and native examples after verified publication |

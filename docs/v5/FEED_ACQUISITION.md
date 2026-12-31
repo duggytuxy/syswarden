@@ -30,6 +30,26 @@ prefix, and a canonical HTTP modification date no later than the check.
 Missing, damaged or expired bytes require a full response. Invalid metadata
 or a mismatched selection blocks planning.
 
+## Prepare a conditional request without sending it
+
+An optional [request builder](../../src/core/syswarden-core/internal/feedreview/request_linux_amd64.go)
+takes an existing plan and a deadline-bound context. Supply
+`FetchAttempt.Request` with the selected source and exact URL digest from
+an independently reviewed catalog, the corresponding endpoint and the
+current UTC second. The adapter accepts only HTTPS, lower-case DNS names
+and simple object paths without credentials, ports, query strings or
+fragments. It does not resolve a name or send traffic.
+
+The builder rechecks the original cache before copying either validator.
+If an eligible cache has expired or changed, discard the attempt and plan
+again. A new unconditional request carries no old validator. All requests
+ask for the identity encoding. Do not log request objects or endpoints.
+
+The caller must still check the lease, destination and actual peer, bound
+transport and response sizes, disable redirects and retries, and validate
+the bytes independently. The offline helper does not install a transport
+or select a publisher.
+
 ## Read an independently authorized response
 
 For #455, [`ReadAcquisitionResponse`](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64.go)

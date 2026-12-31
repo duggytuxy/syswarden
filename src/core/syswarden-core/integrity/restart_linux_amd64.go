@@ -178,7 +178,7 @@ func (p LocationPolicy) RestartMonitor(ctx context.Context, parent, directory *o
 		monitor.state.capacity = plan.Limits
 		return nil
 	}
-	_, err = p.readReplacementAudit(parent, directory, custody, plan.Previous, plan.Replacement, plan.Successors, authorize, rotate)
+	_, err = p.readReplacementAudit(parent, directory, custody, plan.Previous, plan.Replacement, plan.Successors, authorize, rotate, nil)
 	if err != nil {
 		if writer != nil {
 			err = errors.Join(err, journal.ErrCommitUncertain, monitor.Close(), writer.Close())

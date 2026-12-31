@@ -229,6 +229,19 @@ Enter to start the [live alert viewer](ALERT_NAVIGATION.md). For example,
 press `a`, `f`, `f`, Enter to follow WAF reports. Both local collectors
 run regardless of the initial filter.
 
+To review the next WAF ban while keeping both sources visible, press
+`a`, leave **ALL** selected and press Shift+L. Check **List on first WAF
+ban ON**. Press `?` for a read-only preview, Esc to return and Enter
+to start. **WAIT BAN** opens the [ban list](ALERT_NAVIGATION.md#find-a-waf-ban-report)
+on the first new `BANNED` receipt. Press Shift+L in the feed to inspect
+the current list immediately. A source change or another pause choice
+cancels the watch.
+
+The [local handoff](../../src/core/syswarden-tui/alerts_ban_list_linux_amd64_test.go)
+sends only the fixed choice `BANS+ALL` after confirmation. No address,
+service or report bytes cross the pipe. Use matching builds. The picker
+does not inspect an active control or create an evidence export.
+
 For a [comparison across sources](ALERT_NAVIGATION.md#compare-the-same-ip-across-sources),
 leave **ALL** selected and press Shift+B. Check **Same IP in both
 sources ON**. Press `?` to review the choice, Esc to return and Enter

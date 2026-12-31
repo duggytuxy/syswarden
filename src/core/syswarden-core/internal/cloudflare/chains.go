@@ -36,18 +36,18 @@ func Reconcile(input io.Reader, scope config.CloudflareConfig) (v5.CloudflareCha
 	return reconcile(first, next)
 }
 
-func reconcile(first, next Batch) (v5.CloudflareChains, error) {
-	if first.scope != next.scope || len(first.rows) == 0 || len(next.rows) == 0 {
-		return v5.CloudflareChains{}, errInput
-	}
+// buildGroups deduplicates before assigning positions. Reevaluate the
+// complete group after every export has been consumed. A later delivery
+// can fill a gap or reveal a collision in a previously complete group.
+func buildGroups(batches []Batch) (map[matchKey]*matchGroup, map[matchKey]bool, int, error) {
 	groups := make(map[matchKey]*matchGroup)
 	seen := make(map[event]string)
 	pending := make(map[matchKey]bool)
-	for i, b := range [...]Batch{first, next} {
+	for i, b := range batches {
 		for _, row := range b.rows {
 			if prior, ok := seen[row.event]; ok {
 				if prior != row.action {
-					return v5.CloudflareChains{}, errInput
+					return nil, nil, 0, errInput
 				}
 				continue
 			}
@@ -74,7 +74,18 @@ func reconcile(first, next Batch) (v5.CloudflareChains, error) {
 			}
 		}
 	}
-	r := v5.CloudflareChains{Schema: v5.CloudflareChainsSchema, Unique: len(seen), Duplicates: first.deliveries + next.deliveries - len(seen), Groups: len(groups)}
+	return groups, pending, len(seen), nil
+}
+
+func reconcile(first, next Batch) (v5.CloudflareChains, error) {
+	if first.scope != next.scope || len(first.rows) == 0 || len(next.rows) == 0 {
+		return v5.CloudflareChains{}, errInput
+	}
+	groups, pending, count, err := buildGroups([]Batch{first, next})
+	if err != nil {
+		return v5.CloudflareChains{}, err
+	}
+	r := v5.CloudflareChains{Schema: v5.CloudflareChainsSchema, Unique: count, Duplicates: first.deliveries + next.deliveries - count, Groups: len(groups)}
 	for key, g := range groups {
 		switch {
 		case g.collision:
@@ -110,26 +121,45 @@ type ChainWindow struct {
 // projection. Counts cannot stand in for the two pinned source exports.
 func VerifyChains(report []byte, first, next ChainWindow) error {
 	expected, err := v5.DecodeCloudflareChains(report)
-	if err != nil || first.Pins.Account != next.Pins.Account || first.Pins.Expected != next.Pins.Context.Anchor ||
-		!first.Pins.Received.Before(next.Pins.Received) || first.Batch.scope != next.Batch.scope {
-		return errInput
-	}
-	for _, w := range [...]ChainWindow{first, next} {
-		if _, err := w.Batch.Recover(w.Frames, w.Checkpoint, w.Signature, w.Pins); err != nil {
-			return errInput
-		}
-	}
-	cp, err := v5.DecodeJournalCheckpoint(first.Checkpoint)
 	if err != nil {
 		return errInput
 	}
-	recorded, err := time.Parse(time.RFC3339Nano, cp.RecordedAt)
-	if err != nil || recorded.After(next.Pins.Received) {
+	if err := verifyWindows([]ChainWindow{first, next}); err != nil {
 		return errInput
 	}
 	got, err := reconcile(first.Batch, next.Batch)
 	if err != nil || got != expected {
 		return errInput
+	}
+	return nil
+}
+
+// Verify each original export before combining any observations. Require
+// one receiver, one approved site and uninterrupted checkpoint order.
+func verifyWindows(windows []ChainWindow) error {
+	var previous time.Time
+	var last Recovery
+	for i, w := range windows {
+		if w.Pins.Account != windows[0].Pins.Account || w.Batch.scope != windows[0].Batch.scope {
+			return errInput
+		}
+		if i > 0 {
+			if last.Expected != w.Pins.Context.Anchor || !last.Received.Before(w.Pins.Received) || previous.After(w.Pins.Received) {
+				return errInput
+			}
+		}
+		if _, err := w.Batch.Recover(w.Frames, w.Checkpoint, w.Signature, w.Pins); err != nil {
+			return errInput
+		}
+		cp, err := v5.DecodeJournalCheckpoint(w.Checkpoint)
+		if err != nil {
+			return errInput
+		}
+		last = w.Pins
+		previous, err = time.Parse(time.RFC3339Nano, cp.RecordedAt)
+		if err != nil {
+			return errInput
+		}
 	}
 	return nil
 }

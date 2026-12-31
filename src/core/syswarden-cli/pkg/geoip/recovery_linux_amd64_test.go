@@ -19,6 +19,7 @@ func TestMaxMindCountryRetainedRefresh(t *testing.T) {
 			a := MaxMindRetentionLimit{previous.Policy.GenerationSHA256, now + 1}
 			b := MaxMindRetentionLimit{next.Policy.GenerationSHA256, now + 3}
 			want := MaxMindRetainedRefresh{
+				Transitions: CountryTransitions{"65536", "0", "0", "0"},
 				Prefixes: MaxMindRefresh{
 					PreviousPolicy: previous.Preview.PolicySHA256, NextPolicy: next.Preview.PolicySHA256,
 					AllowIPv4: PrefixChanges{Removed: 1}, AllowIPv6: PrefixChanges{Added: 2, Removed: 1},

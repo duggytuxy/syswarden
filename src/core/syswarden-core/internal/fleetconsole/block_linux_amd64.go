@@ -9,20 +9,23 @@ import (
 
 	"syswarden-core/alertview"
 	v5 "syswarden-core/contracts/v5"
+	"syswarden-core/peerread"
 )
 
 // BlockGrant is a server-side disclosure decision for an authenticated
 // source-address control. A receipt position, IP or summary grant cannot
 // select a block. Resolve the plan target independently before granting it.
 type BlockGrant struct {
-	Principal                                               Principal         `json:"-"`
-	SessionSHA256                                           [sha256.Size]byte `json:"-"`
-	Role                                                    string            `json:"-"`
-	Policy                                                  v5.RateReference  `json:"-"`
-	Selection                                               v5.BlockSelection `json:"-"`
-	ValidFrom, ValidUntil                                   time.Time         `json:"-"`
-	Enabled, Revoked, AllowPasswordTOTP, RequireDeviceBound bool              `json:"-"`
-	ReadBlock, ReadAddress, ReadReason, ReadControl         bool              `json:"-"`
+	// A recorded read cannot fall back to the ordinary offline path.
+	Peer                                                    peerread.BlockBinding `json:"-"`
+	Principal                                               Principal             `json:"-"`
+	SessionSHA256                                           [sha256.Size]byte     `json:"-"`
+	Role                                                    string                `json:"-"`
+	Policy                                                  v5.RateReference      `json:"-"`
+	Selection                                               v5.BlockSelection     `json:"-"`
+	ValidFrom, ValidUntil                                   time.Time             `json:"-"`
+	Enabled, Revoked, AllowPasswordTOTP, RequireDeviceBound bool                  `json:"-"`
+	ReadBlock, ReadAddress, ReadReason, ReadControl         bool                  `json:"-"`
 }
 
 type BlockAccess struct {
@@ -54,7 +57,39 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 	if current == nil {
 		return nil, alertview.ErrUnavailable
 	}
-	first, at, err := current()
+	return renderBlock(records, func() (BlockAccess, time.Time, time.Time, error) {
+		a, at, err := current()
+		if err != nil || a.Grant.Peer != (peerread.BlockBinding{}) {
+			return BlockAccess{}, time.Time{}, time.Time{}, alertview.ErrUnavailable
+		}
+		return a, at, time.Time{}, nil
+	})
+}
+
+// RenderPeerBlock requires records acquired under a separate browser grant.
+// No terminal page, launcher grant or browser-supplied selection enters this
+// read. The embedding server must check access again at delivery.
+func RenderPeerBlock(ctx context.Context, r *peerread.Reader, row peerread.Row, records v5.BlockRecords, current func() (BlockAccess, error)) ([]byte, error) {
+	if ctx == nil || ctx.Err() != nil || current == nil || r == nil {
+		return nil, alertview.ErrUnavailable
+	}
+	return renderBlock(records, func() (BlockAccess, time.Time, time.Time, error) {
+		a, err := current()
+		if err != nil || ctx.Err() != nil {
+			return BlockAccess{}, time.Time{}, time.Time{}, alertview.ErrUnavailable
+		}
+		g := a.Grant
+		at, until, err := r.BlockWindow(row, g.Peer, g.Policy, g.Selection, records, a.Session.readUntil(g.ValidUntil.UTC()))
+		if err != nil || ctx.Err() != nil {
+			return BlockAccess{}, time.Time{}, time.Time{}, alertview.ErrUnavailable
+		}
+		return a, at, until, nil
+	})
+}
+
+func renderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time, time.Time, error)) ([]byte, error) {
+	started := time.Now()
+	first, at, peerUntil, err := current()
 	first, at = first.utc(), at.UTC()
 	role, ok := first.authorize(at)
 	if err != nil || !ok {
@@ -65,25 +100,28 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 		return nil, alertview.ErrUnavailable
 	}
 	until, next := first.reviewWindow(review)
+	if !peerUntil.IsZero() && peerUntil.Before(until) {
+		until, next = peerUntil, "Refresh the selected peer report and recheck access before using this result again."
+	}
 	if !at.Before(until) {
 		return nil, alertview.ErrUnavailable
 	}
 	var out bytes.Buffer
 	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review,
-		BlockUntil: until.Format(time.RFC3339Nano), BlockNext: next}
+		BlockUntil: until.Format(time.RFC3339Nano), BlockNext: next, BlockRecorded: !peerUntil.IsZero()}
 	if review.Current != "unverified" {
-		timing, err := alertview.ProjectBlockTiming(review, at, until)
+		timing, history, err := alertview.ProjectBlockHistory(review, at, until)
 		if err != nil {
 			return nil, alertview.ErrUnavailable
 		}
-		view.BlockTiming = &timing
+		view.BlockTiming, view.BlockHistory = &timing, history
 	}
 	if ratesPage.Execute(&out, view) != nil {
 		return nil, alertview.ErrUnavailable
 	}
-	last, end, err := current()
+	last, end, finalUntil, err := current()
 	last, end = last.utc(), end.UTC()
-	if err != nil || first != last || end.Before(at) || !end.Before(until) {
+	if err != nil || first != last || !peerUntil.Equal(finalUntil) || end.Before(at) || !end.Before(until) {
 		return nil, alertview.ErrUnavailable
 	}
 	if _, ok := last.authorize(end); !ok {
@@ -92,7 +130,7 @@ func RenderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 	// Reject a transition in either direction, including a future-dated
 	// snapshot becoming eligible while the document was being built.
 	again, err := v5.ReviewBlock(records, last.Grant.Selection, end)
-	if err != nil || again != review {
+	if err != nil || again != review || !peerUntil.IsZero() && time.Since(started) >= until.Sub(at) {
 		return nil, alertview.ErrUnavailable
 	}
 	return out.Bytes(), nil
@@ -124,7 +162,7 @@ func ReadBlockPage(ctx context.Context, current func() (BlockAccess, time.Time, 
 	}
 	access, start, err := current()
 	access, start = access.utc(), start.UTC()
-	if _, ok := access.authorize(start); err != nil || !ok || ctx.Err() != nil {
+	if _, ok := access.authorize(start); err != nil || !ok || access.Grant.Peer != (peerread.BlockBinding{}) || ctx.Err() != nil {
 		return nil, alertview.ErrUnavailable
 	}
 	selection := access.Grant.Selection

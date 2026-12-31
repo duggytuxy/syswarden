@@ -276,6 +276,22 @@ A refusal returns no source identity or partial comparison. Passing the
 checks gives no activation permission. These limits are inputs to the
 offline review API and do not change the active country configuration.
 
+### Apply movement limits between retained databases
+
+Use `MaxMindRefreshPlan.CheckLocalWithLimits` for a normal refresh and
+`MaxMindRecoveryPlan.CheckLocalWithLimits` for an expired baseline or a
+rollback. Both plans measure the current selection against the proposed
+target. A move of 65,536 IPv4 addresses from allow to block consumes
+the forward allowance. Reverting that change needs a separately approved
+block-to-allow allowance. Prefix splits with identical membership consume
+neither allowance. Review the separate addition and removal counts too.
+
+The comparison requires both retention deadlines, the selected database,
+the protected ingress set and the original review dates. A limit does
+not extend the comparison period or grant permission to use an expired
+baseline for filtering. The ordinary comparison methods report the four
+movement counts locally without applying ceilings.
+
 ## Compare a database refresh
 
 Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`

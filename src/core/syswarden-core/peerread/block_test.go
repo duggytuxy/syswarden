@@ -229,39 +229,8 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 		return bytes.TrimSuffix(b, []byte("\n"))
 	}
 	parent, want := load(os.ReadFile("../../../../testdata/contracts/v5-block-investigation.json")), load(os.ReadFile("../../../../testdata/contracts/v5-block-page.json"))
-	e, err := v5.DecodeEvent(load(os.ReadFile("../contracts/v5/testdata/native-ip.json")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, err := v5.DecodePolicyDecision(load(os.ReadFile("../contracts/v5/testdata/decision-block.json")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := v5.DecodeActionOutcome(load(os.ReadFile("../contracts/v5/testdata/action-verified.json")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := v5.DecodeControlSnapshot(load(os.ReadFile("../contracts/v5/testdata/control-effective.json")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.ActionRef = v5.Field{State: v5.Present, Value: a.ActionID}
-	e.ControlRef = v5.Field{State: v5.Present, Value: c.Scope.ControlID}
-	e.PolicyRef = d.PolicyRef
-	c.ActionRef = v5.Field{State: v5.Present, Value: a.OutcomeID}
-	d.Input.EventSHA256, err = v5.DecisionEventSHA256(e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.RecordedAt = "2026-01-01T00:00:03Z"
-	a.ClockQuality, d.ClockQuality = "synchronized", "synchronized"
-	rec := v5.BlockRecords{Event: e, Decision: d, Outcome: a, Control: c}
-	pins, err := rec.Pins()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sel := v5.BlockSelection{Pins: pins, Address: e.Subject.Address.Value, PolicyRef: d.PolicyRef.Value, PolicySHA256: d.PolicySHA256.Value,
-		ObserverID: c.ObserverID, MaxAge: time.Minute, Attempt: v5.ActionReadContext{ExpectedIdentity: a.Identity, ExpectedScope: a.Scope, ActionID: a.ActionID, AttemptID: a.AttemptID, PlanRef: a.PlanRef, PlanSHA256: a.PlanSHA256}}
+	rec, sel := blockFixture(t, load)
+	a, pins := rec.Outcome, sel.Pins
 	if len(scenarios) == 0 {
 		scenarios = []string{"current", "withdrawn", "expired", "clock", "replaced", "canceled", "report", "history", "permission", "revoked", "record", "disconnected", "unrecorded"}
 	}
@@ -479,4 +448,42 @@ func checkRecordedBlock(t *testing.T, successfulChecks int, deliver func(*Reader
 			}
 		})
 	}
+}
+
+func blockFixture(t *testing.T, load func([]byte, error) []byte) (v5.BlockRecords, v5.BlockSelection) {
+	t.Helper()
+	e, err := v5.DecodeEvent(load(os.ReadFile("../contracts/v5/testdata/native-ip.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := v5.DecodePolicyDecision(load(os.ReadFile("../contracts/v5/testdata/decision-block.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := v5.DecodeActionOutcome(load(os.ReadFile("../contracts/v5/testdata/action-verified.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := v5.DecodeControlSnapshot(load(os.ReadFile("../contracts/v5/testdata/control-effective.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ActionRef = v5.Field{State: v5.Present, Value: a.ActionID}
+	e.ControlRef = v5.Field{State: v5.Present, Value: c.Scope.ControlID}
+	e.PolicyRef = d.PolicyRef
+	c.ActionRef = v5.Field{State: v5.Present, Value: a.OutcomeID}
+	d.Input.EventSHA256, err = v5.DecisionEventSHA256(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.RecordedAt = "2026-01-01T00:00:03Z"
+	a.ClockQuality, d.ClockQuality = "synchronized", "synchronized"
+	rec := v5.BlockRecords{Event: e, Decision: d, Outcome: a, Control: c}
+	pins, err := rec.Pins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := v5.BlockSelection{Pins: pins, Address: e.Subject.Address.Value, PolicyRef: d.PolicyRef.Value, PolicySHA256: d.PolicySHA256.Value,
+		ObserverID: c.ObserverID, MaxAge: time.Minute, Attempt: v5.ActionReadContext{ExpectedIdentity: a.Identity, ExpectedScope: a.Scope, ActionID: a.ActionID, AttemptID: a.AttemptID, PlanRef: a.PlanRef, PlanSHA256: a.PlanSHA256}}
+	return rec, sel
 }

@@ -160,12 +160,16 @@ func (r ReplacementAudit) FileCoverage(a observation.Assessment) (observation.Di
 func (r GenerationReport) gaps() observation.FileGaps {
 	var gaps observation.FileGaps
 	for _, scan := range r.Scans {
-		gaps = gaps.Merge(observation.FileGaps{
-			Stale: scan.Stale, Overflow: scan.Overflow, Invalidated: scan.Invalidated,
-			ScanOnly: scan.ScanOnly, Incomplete: !scan.Complete,
-		})
+		gaps = gaps.Merge(scan.gaps())
 	}
 	return gaps
+}
+
+func (scan ScanReport) gaps() observation.FileGaps {
+	return observation.FileGaps{
+		Stale: scan.Stale, Overflow: scan.Overflow, Invalidated: scan.Invalidated,
+		ScanOnly: scan.ScanOnly, Incomplete: !scan.Complete,
+	}
 }
 
 // PublicationAssessment requires independent authentication of the native

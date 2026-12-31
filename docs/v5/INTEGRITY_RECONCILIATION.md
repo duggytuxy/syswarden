@@ -422,6 +422,40 @@ recovers these five rows from a signed publication. Matching endpoints
 cannot establish continuous coverage, identify a package transaction
 or determine what happened between comparisons.
 
+### Recover a timeline from committed publications
+
+If the reviewing process lost its local receipts, use
+[`LocationPolicy.ReadRestartTimeline`](../../src/core/syswarden-core/integrity/retained_timeline_linux_amd64.go).
+It reads the committed history without opening a new writer. Obtain
+permission to compare all private selections, package witnesses and
+native reports for the same interval. Keep the inputs and authority
+stable until the call returns.
+
+1. Supply the trusted parent, journal directory and custody backend used
+   for [retained review](INTEGRITY_BASELINES.md#read-a-replacement-after-restart).
+   Recover the adjacent previous and replacement approvals and all
+   subsequent committed restart publications in order.
+2. Supply the retained `AuditComparison` for every complete comparison,
+   including the original private file rows and any independent package
+   witness. An interrupted group takes no comparison. Preserve the
+   32-group limit across the replacement and all restarts.
+3. For the successors only, supply one `ScanAssessment` per attempt and
+   one `RestartInterval` per publication. Keep the two cursor pins even
+   for a [missing assessment](OPTIONAL_OBSERVATION.md#trace-the-source-of-a-coverage-warning).
+4. Read the returned attempts in order. `Manager` names a package manager
+   only when its witness verifies against that comparison. Complete rows
+   without a verified witness say `unknown`. An interrupted row has no
+   manager. A disputed witness or a missing comparison withholds the
+   entire result. Preserve the inputs for review.
+
+The [recovery test](../../src/core/syswarden-core/integrity/retained_timeline_linux_amd64_test.go)
+reopens custody after each of three publications. A file stays absent
+through two comparisons, only one of which has a synthetic DEB witness.
+A canceled scan separates those observations from the restored file.
+The signed approval stays unchanged. This replay cannot recover lost
+private comparisons, account for uncommitted attempts or establish
+installed recovery after process loss.
+
 ## Authenticated package evidence
 
 An independently authorized witness must verify the native transaction and
@@ -457,7 +491,7 @@ operator, package witness and journal. Preserve the native evidence privately.
 Run the component tests with the pinned Go toolchain on Linux AMD64.
 
 ```sh
-go test -p=1 -count=1 -v -run '^Test(Monitor|Notifications|IntegrityPackage)' ./src/core/syswarden-core/integrity
+go test -p=1 -count=1 -v -run '^Test(Monitor|Notifications|IntegrityPackage|RetainedTimeline|RetainedReview)' ./src/core/syswarden-core/integrity
 go test -p=1 -count=1 -race ./src/core/syswarden-core/integrity
 ```
 
