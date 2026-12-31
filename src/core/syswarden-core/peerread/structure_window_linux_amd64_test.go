@@ -75,6 +75,16 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 			}
 			snap.ObservedAt.Value = observed.Format(time.RFC3339Nano)
 		}
+		switch change {
+		case "close captures":
+			// Different signed instants in the same challenge millisecond.
+			f.auth.Peers[i].IssuedAt = peer.IssuedAt.Add(time.Microsecond)
+			if i == 0 {
+				f.auth.Peers[i].IssuedAt = f.auth.Peers[i].IssuedAt.Add(time.Nanosecond)
+			}
+		case "immediate captures":
+			f.auth.Peers[i].IssuedAt = f.now
+		}
 		f.signSnapshot(t, i, snap)
 		nm = append(nm, f.auth.Peers[i].Member)
 		if i == 1 {
@@ -141,7 +151,8 @@ func NewSyntheticStructureBatch(t *testing.T, change string) SyntheticStructureB
 					r.Ingress = "missing"
 				}
 			}
-			if change == "different ages" || change == "same ages" || change == "close ages" {
+			switch change {
+			case "different ages", "same ages", "close ages", "close captures", "immediate captures":
 				if i == 2 {
 					r.Ingress = "missing"
 				}

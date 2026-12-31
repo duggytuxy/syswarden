@@ -493,6 +493,20 @@ distinguish equal positive intervals from zero elapsed time and a
 difference of one nanosecond. Time before capture stays outside both
 intervals. It still consumes the original firewall window.
 
+### Compare all three stages
+
+**Longest stage at this position** compares the wait from challenge
+to capture with the two intervals that make up capture age. For
+example, a 20-second wait for capture followed by one second to collect
+and one second to assess gives a capture age of two seconds. Check
+the measurement schedule first. This timing alone cannot establish
+why the capture took longer or whether a packet was blocked.
+
+The [stage tests](../../src/core/syswarden-core/alertview/structure_stage_linux_amd64_test.go)
+preserve every exact positive tie and distinguish waits one nanosecond
+apart. **No elapsed time** means all three intervals were zero. A
+comparison cannot extend the review deadline.
+
 ### Check how much of the firewall window was used
 
 **Time used in the 30s firewall window** includes the wait from the

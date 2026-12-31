@@ -85,6 +85,7 @@ const (
 	unverifiedRollbackResult
 	disputedVerifiedExpiry
 	disputedVerifiedRollbackIntent
+	disputedVerifiedRollbackOutcome
 )
 
 func (purpose inspectionPurpose) unverifiedRollback() bool {
@@ -92,7 +93,7 @@ func (purpose inspectionPurpose) unverifiedRollback() bool {
 }
 
 func (purpose inspectionPurpose) requiresSignedPrefix() bool {
-	return purpose == disputedVerifiedExpiry || purpose == disputedVerifiedRollbackIntent ||
+	return purpose == disputedVerifiedExpiry || purpose == disputedVerifiedRollbackIntent || purpose == disputedVerifiedRollbackOutcome ||
 		purpose == unverifiedExpiry || purpose.unverifiedRollback()
 }
 
@@ -177,7 +178,8 @@ func (r Receipt) outcomeStep(unrelated string, check OutcomeInspection, purpose 
 		procedure, state = p.RollbackSHA256, p.BeforeSHA256
 	case Partial, Failed:
 		switch {
-		case (purpose == unresolvedRollback || purpose == unverifiedRollbackFailure) && check.Event == Failed && r.phase == RollbackStarted:
+		case (purpose == unresolvedRollback || purpose == unverifiedRollbackFailure || purpose == disputedVerifiedRollbackOutcome) &&
+			check.Event == Failed && r.phase == RollbackStarted:
 			if !r.ownedRollbackIntent() {
 				return Receipt{}, Observation{}, nil, ErrTransition
 			}
@@ -334,6 +336,10 @@ func (v OfflineReview) reconstructOutcome(pins OutcomePins, raw [][]byte, purpos
 		if r.phase != RollbackStarted || r.rollback != result.proposed {
 			return inspectionReview{}, ErrProjection
 		}
+	case disputedVerifiedRollbackOutcome:
+		if (r.phase != RolledBack && r.phase != Failed) || r.rollback != result.proposed {
+			return inspectionReview{}, ErrProjection
+		}
 	case unverifiedRollbackFailure:
 		if r.phase != Failed || r.rollback != result.proposed {
 			return inspectionReview{}, ErrProjection
@@ -389,6 +395,8 @@ func watchInspections(files []*os.File, purpose inspectionPurpose) ([][]byte, fu
 		minFiles = 3
 	case disputedVerifiedRollbackIntent:
 		minFiles, maxFiles = 3, 4
+	case disputedVerifiedRollbackOutcome:
+		minFiles = 4
 	case unverifiedRollbackIntent:
 		maxFiles = 3
 	case unverifiedRollbackFailure, unverifiedRollbackResult:
@@ -471,7 +479,8 @@ func (v OfflineReview) verifyInspections(directory, incoming *os.File, basis inc
 		return appendPins, now, err
 	})
 	rollback := capsule.NotApplicable
-	if purpose == unresolvedRollback || purpose == disputedVerifiedRollbackIntent || purpose == unverifiedRollbackIntent || purpose == unverifiedRollbackFailure {
+	if purpose == unresolvedRollback || purpose == disputedVerifiedRollbackIntent || purpose == unverifiedRollbackIntent ||
+		purpose == unverifiedRollbackFailure || (purpose == disputedVerifiedRollbackOutcome && result.history == string(Failed)) {
 		rollback = capsule.Missing
 	} else if result.history == string(RolledBack) {
 		rollback = capsule.Redacted

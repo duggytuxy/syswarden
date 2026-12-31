@@ -746,3 +746,34 @@ func TestHybridCommandOnlyLookupAccount(t *testing.T) {
 		t.Fatal("file-backed configuration required a lookup account", err)
 	}
 }
+
+func TestHybridReceiptChecksEveryKeyFile(t *testing.T) {
+	const list = ".ssh/authorized_keys %h/.ssh/keys /keys/%u /keys/%U/%%"
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		for index := range exchange.Hops {
+			h := &exchange.Hops[index]
+			original := string(h.ServerConfig)
+			for _, invalid := range []string{
+				".ssh/authorized_keys", "NoNe", ".", "..", "/", "../other", "/keys/../file",
+				"keys//file", "keys/", "keys/%", "%x/keys", "keys/\tfile", "keys/\rfile", "\"keys\"",
+			} {
+				h.ServerConfig = []byte(original + "authorizedkeysfile " + list + " " + invalid + "\n")
+				before := bytes.Clone(h.ServerConfig)
+				refuseHybridReceipt(t, pins, exchange, now)
+				if !bytes.Equal(h.ServerConfig, before) {
+					t.Fatal("review changed the effective configuration")
+				}
+			}
+			h.ServerConfig = []byte(original + "authorizedkeysfile " + list + "\n")
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback || got[2].KEX != KEXHybrid {
+			t.Fatal("file source review changed the negotiated methods", err)
+		}
+		got, err = AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+		if !errors.Is(err, ErrHybridKEXPolicy) || len(got) != 3 || got[1].KEX != KEXClassical {
+			t.Fatal("valid file settings bypassed the required policy", err)
+		}
+	}
+}

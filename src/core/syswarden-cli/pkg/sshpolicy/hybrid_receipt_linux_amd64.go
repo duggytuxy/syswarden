@@ -183,8 +183,34 @@ func permitsHybridKeySource(values sshEffective) bool {
 		return path.IsAbs(executable) && executable != "/" && path.Clean(executable) == executable &&
 			!strings.ContainsAny(executable, "\t\r\n")
 	}
-	for path := range strings.SplitSeq(files[0], " ") {
-		if path == "" || path == "none" {
+	// Review every declared source, even after a plausible first file.
+	// Keep home-relative spellings intact. Do not resolve the home directory,
+	// expand tokens or infer that any of these files contains the key.
+	seen := make(map[string]bool)
+	for file := range strings.SplitSeq(files[0], " ") {
+		if seen[file] || !hybridKeyFilePath(file) {
+			return false
+		}
+		seen[file] = true
+	}
+	return true
+}
+
+func hybridKeyFilePath(file string) bool {
+	if file == "" || file == "." || file == "/" || file == ".." || strings.HasPrefix(file, "../") ||
+		strings.EqualFold(file, "none") || path.Clean(file) != file {
+		return false
+	}
+	for i := 0; i < len(file); i++ {
+		c := file[i]
+		if c == '%' {
+			i++
+			if i >= len(file) || !strings.ContainsRune("%huU", rune(file[i])) {
+				return false
+			}
+			continue
+		}
+		if c < '!' || c > '~' || c == '\\' || c == '"' || c == '\'' {
 			return false
 		}
 	}

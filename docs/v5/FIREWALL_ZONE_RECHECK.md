@@ -179,6 +179,18 @@ the selected zone triggers refusal even if the configured interface stays put.
 The comparison ignores name order. With explicit API selection, a separate
 zone can appear if the interface bindings remain unambiguous.
 
+When a plan requests both an API port and a trusted LAN source, the
+CLI checks the active zone assignments for that source at preflight
+and each API zone inspection. An equivalent address or network in the
+API zone or a peer zone outside `trusted` stops the plan. This includes
+a bridge zone and a zone with only sources. Keep the original assignment
+and ask the zone administrator to reconcile the intended scope before
+retrying. The check compares exact network values, leaves broader or
+narrower overlaps to the separate checks above and cannot establish
+permanent assignments from the active inventory.
+`TestFirewalldPreservesExistingSourceAssignments` covers both address
+families with simulated changes between checks.
+
 `TestFirewalldZoneInterfaceDrift_SW_FW_001` and
 `TestFirewalldSelectedZoneSourceUniqueness` use local doubles. These checks
 cover one transaction. They cannot detect changes that revert between checks,

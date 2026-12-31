@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -136,11 +137,15 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 	frame := tview.NewFrame(content).SetBorders(0, 0, 0, 0, 0, 0)
 	// tview clips frame text without marking the cut. Switch complete
 	// shortcuts together on resize and leave room for the review itself.
-	lastWidth := -1
+	lastWidth, lastWatch := -1, ""
 	frame.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		// The draw callback receives the outer rectangle including the border.
-		if width != lastWidth {
-			lastWidth = width
+		watch := ""
+		if review.waitBoth {
+			watch = cmp.Or(review.pairWAF, "Any known action")
+		}
+		if width != lastWidth || watch != lastWatch {
+			lastWidth, lastWatch = width, watch
 			title := "SYSwarden | Local alerts | READ ONLY | No replay | Enter Info"
 			keys := "p Pause P Next f Source i IP c All ?Help Ctrl+C Exit b Bans r Kind /Set N Step"
 			checks := "h Health g Gaps o Stats s Context Enforcement unverified. x Reports v Firewall"
@@ -151,6 +156,9 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 				}
 				keys = "p Pause f Source i IP c All Enter Info ?Help Ctrl+C Exit"
 				checks = "g Gaps s Context v Firewall N Step Enforcement unverified."
+			}
+			if watch != "" {
+				keys = "[ ] WAF watch " + watch + " B Cancel ?Help Ctrl+C Exit"
 			}
 			if review.dashboard {
 				title += " | Esc Dashboard"
@@ -187,7 +195,7 @@ const (
 // A dashboard choice carries no address, service label or receipt number.
 // Match complete literals using the same closed kinds as the live viewer.
 func dashboardFilter(choice string) (source string, kind int, ok bool) {
-	if choice == dashboardWatchBoth {
+	if _, both := overlapChoice(choice); both {
 		return "", 0, true
 	}
 	repeated, ok := strings.CutPrefix(choice, dashboardPauseRepeat)
@@ -230,7 +238,7 @@ func (v *alertReview) startDashboardFeed(choice string) bool {
 	v.pauseNext = v.openOnNext || strings.HasPrefix(choice, dashboardPauseNext)
 	v.repeatFrom = 0
 	v.openOnRepeat = strings.HasPrefix(choice, dashboardOpenGroup)
-	v.waitBoth = choice == dashboardWatchBoth
+	v.pairWAF, v.waitBoth = overlapChoice(choice)
 	if v.waitBoth || v.openOnRepeat || strings.HasPrefix(choice, dashboardPauseRepeat) {
 		v.repeatFrom = v.seen + 1
 	}

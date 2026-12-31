@@ -17,6 +17,7 @@ const (
 	barracudaObserve  = "--v5-barracuda-observe"
 	barracudaCompare  = "--v5-barracuda-compare"
 	barracudaTimeline = "--v5-barracuda-timeline"
+	barracudaReplay   = "--v5-barracuda-replay"
 )
 
 func (g observationGate) barracudaApproval() (config.LoadedActivation, error) {
@@ -56,6 +57,17 @@ func buildBarracudaReport(input io.Reader, report *bytes.Buffer, command string)
 			return err
 		}
 		return json.NewEncoder(report).Encode(batch.Summary())
+	case barracudaReplay:
+		replay, err := barracuda.ReadReplay(input)
+		if err != nil {
+			return err
+		}
+		data, err := v5.EncodeBarracudaReplay(replay)
+		if err != nil {
+			return err
+		}
+		_, err = report.Write(data)
+		return err
 	case barracudaCompare, barracudaTimeline:
 		pair, err := barracuda.ReadPair(input)
 		if err != nil {

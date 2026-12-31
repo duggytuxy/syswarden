@@ -370,16 +370,77 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         capture("interrupted.sha256", source)
         self.reject(**options)
 
-    def test_installed_modes_and_owners_follow_the_correct_archive_through_both_returns(self):
+    def metadata_exports(self):
         options, capture, _, _ = self.checksum_exports()
         options["package_metadata"] = True
-        directory = options["package_controls"]
         original = (b"".join(f"file\t0750\t0\t0\t-\t/{path}\n".encode() for path in sorted(BINARIES))
                     + b"file\t0644\t0\t0\t-\t/opt/syswarden/signatures.json\n")
         for stage in self.rows:
             if stage != "interrupted":
                 actual = original if stage in migration.history.V4_STAGES else original.replace(b"0750", b"0755")
                 capture(stage + ".metadata", actual)
+        return options, capture, original
+
+    def test_package_snapshots_read_the_original_and_candidate_files_through_both_returns(self):
+        options, _, _ = self.metadata_exports()
+        snapshots = self.evidence.parent / "packages"
+        snapshots.mkdir(mode=0o700)
+        options["package_snapshots"] = snapshots
+        for stage in self.rows:
+            if stage == "interrupted":
+                continue
+            copy = snapshots / stage
+            copy.mkdir(mode=0o700)
+            for subdir in ("opt", "opt/syswarden", "opt/syswarden/bin"):
+                (copy / subdir).mkdir(mode=0o700)
+            original = stage in migration.history.V4_STAGES
+            for path, (_, data) in BINARIES.items():
+                (copy / path).write_bytes(data if original else self.executable_bytes(Path(path).name, "deb"))
+                (copy / path).chmod(0o600)
+            catalog = copy / "opt/syswarden/signatures.json"
+            catalog.write_bytes((options["package_controls"] / (stage + ".signatures.json")).read_bytes())
+            catalog.chmod(0o400)
+        report = self.compare(**options)
+        self.assertEqual(report["package_copies_compared"], 28)
+        self.assertFalse(report["native_installation_acceptance"])
+        self.assertNotIn(str(snapshots), json.dumps(report))
+        self.reject(**(options | dict(package_metadata=False)))
+        for stage in (*migration.history.V4_STAGES, *migration.history.V5_STAGES):
+            image = snapshots / stage / "opt/syswarden/bin/syswarden-core"
+            previous = image.read_bytes()
+            image.write_bytes(previous + b"alteration")
+            with self.subTest(stage=stage):
+                self.reject(**options)
+            image.write_bytes(previous)
+        (snapshots / "interrupted").mkdir(mode=0o700)
+        self.reject(**options)
+
+    def test_snapshot_launcher_checks_literal_link_and_rechecks_the_file_binding(self):
+        root = self.evidence.parent / "launcher-snapshot"
+        root.mkdir(mode=0o700)
+        binary = root / "binary"
+        binary.write_bytes(b"fixture")
+        binary.chmod(0o600)
+        sums = signed.digest(b"fixture").encode() + b"  /binary\n"
+        launcher = root / "launcher"
+        metadata = b"link\t0777\t0\t0\t/binary\t/launcher\n"
+        launcher.symlink_to("/binary")
+        compare = migration.private.compare_snapshot
+        with contextlib.ExitStack() as stack:
+            self.assertEqual(compare(stack, root, set(), sums, metadata), 2)
+        with self.assertRaises(ValueError), contextlib.ExitStack() as stack:
+            compare(stack, root, set(), sums, metadata)
+            binary.rename(root / "retained")
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o600)
+        launcher.unlink()
+        launcher.symlink_to("binary")
+        with self.assertRaises(ValueError), contextlib.ExitStack() as stack:
+            compare(stack, root, set(), sums, metadata)
+
+    def test_installed_modes_and_owners_follow_the_correct_archive_through_both_returns(self):
+        options, capture, original = self.metadata_exports()
+        directory = options["package_controls"]
         result = self.compare(**options)
         self.assertEqual(result["package_metadata_entries_compared"], 28)
         self.assertFalse(result["native_installation_acceptance"])
@@ -637,7 +698,7 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             with self.assertRaises(ValueError):
                 migration.deb.status_snapshot(database.replace(active, bad), None, conffiles=checksums)
 
-    def test_conffile_modes_and_numeric_owners_match_the_administrator_baseline_even_on_interruption(self):
+    def conffile_metadata_exports(self):
         options, database, first, second, _, _ = self.conffile_exports()
         directory = options["package_status"]
         one = b"file\t0640\t0\t44\t-\t/etc/another.conf\n"
@@ -648,6 +709,53 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             path.write_bytes(metadata)
             path.chmod(0o600)
         options.update(dpkg_conffile_metadata=signed.digest(metadata))
+        return options, database, first, second, one, two
+
+    def test_private_conffile_copies_require_the_actual_approved_settings_even_at_interruption(self):
+        options, *_ = self.conffile_metadata_exports()
+        snapshots = self.evidence.parent / "settings"
+        snapshots.mkdir(mode=0o700)
+        options["conffile_snapshots"] = snapshots
+        for stage in ("preflight", *self.rows):
+            copy = snapshots / stage
+            copy.mkdir(mode=0o700)
+            (copy / "etc").mkdir(mode=0o700)
+            (copy / "etc/another.conf").write_bytes(b"custom administrator settings")
+            (copy / "etc/another.conf").chmod(0o400)
+            (copy / "etc/fixture.conf").write_bytes(b"actual local settings")
+            (copy / "etc/fixture.conf").chmod(0o600)
+        result = self.compare(**options)
+        self.assertEqual(result["conffile_copies_compared"], 18)
+        self.assertFalse(result["live_protection_verified"])
+        self.assertNotIn("fixture.conf", json.dumps(result))
+        self.reject(**(options | dict(dpkg_conffile_metadata=None)))
+        path = snapshots / "interrupted/etc/fixture.conf"
+        path.write_bytes(b"package default")
+        self.reject(**options)
+        path.unlink()
+        path.symlink_to(snapshots / "initial/etc/fixture.conf")
+        self.reject(**options)
+        path.unlink()
+        path.hardlink_to(snapshots / "initial/etc/fixture.conf")
+        self.reject(**options)
+        path.unlink()
+        path.write_bytes(b"actual local settings")
+        path.chmod(0o644)
+        self.reject(**options)
+        path.chmod(0o600)
+        directory = snapshots / "final_restore/etc"
+        directory.chmod(0o750)
+        self.reject(**options)
+        directory.chmod(0o700)
+        self.assertEqual(self.compare(**options)["conffile_copies_compared"], 18)
+        directory.rename(snapshots / "final_restore/retained")
+        directory.symlink_to("retained")
+        self.reject(**options)
+
+    def test_conffile_modes_and_numeric_owners_match_the_administrator_baseline_even_on_interruption(self):
+        options, database, first, second, one, two = self.conffile_metadata_exports()
+        directory = options["package_status"]
+        metadata = one + two
         report = self.compare(**options)
         self.assertEqual(report["conffile_metadata_snapshots_compared"], 9)
         self.assertNotIn("fixture.conf", json.dumps(report))

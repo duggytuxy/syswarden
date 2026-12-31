@@ -136,6 +136,17 @@ leave this check incomplete. The reviewer never opens a named key file
 or executes the configured command. Check the actual key, command,
 account and restrictions on the server independently.
 
+For #454, when `AuthorizedKeysFile` lists files, check every entry on
+every signed hop. The reviewer accepts clean absolute and home-relative
+paths in unquoted printable ASCII with no backslashes. It recognizes
+`%h`, `%u`, `%U` and `%%` as placeholders without expanding them.
+Repeated entries, parent traversal, a directory root or an unknown token
+withhold the whole comparison. Keep the server settings intact and
+verify unsupported forms independently. Distinct text can resolve to
+one file. This check cannot establish which file supplied a key.
+`TestHybridReceiptChecksEveryKeyFile` uses synthetic activation and
+restoration receipts and preserves the classical bastion result.
+
 For #454, when comparing key restrictions, supply one private
 `HybridAuthorizedKey` observation per transport. Identify the exact
 authorized entry used for each login independently on the server.

@@ -180,7 +180,7 @@ b WAF bans   b/n Previous/next detail   a IP history
 t Times   r Ban review   ( ) Same service in ban review
 u/U Allowed  d/D Detected  Shift for previous in service
 h Health   v Firewall   m Ages   g Gaps   o Source totals
-x Reports  [ ] Pick  Enter Inspect  Left/Right Receipt
+x Reports  [ ] Pick  Left/Right Receipt  B [ ] WAF watch
 
 Review pauses the display. Collection and source status continue.
 Rows show matches / retained. Counts cover both sources this session.
@@ -213,6 +213,7 @@ type alertReview struct {
 	showGroup                     bool
 	showOverlap, pickEarlier      bool
 	waitBoth                      bool
+	pairWAF                       string // Optional WAF code for the watch and its resulting comparison.
 	repeatFrom                    uint64
 	openOnRepeat, openOnNext      bool
 	groupRow                      int
@@ -439,6 +440,7 @@ func (v *alertReview) selectRow(row, _ int) {
 func (v *alertReview) cancelWatch() {
 	v.pauseNext, v.openOnNext = false, false
 	v.repeatFrom, v.openOnRepeat, v.waitBoth = 0, false, false
+	v.pairWAF = ""
 }
 
 func (v *alertReview) pause() {
@@ -474,12 +476,14 @@ func (v *alertReview) receive(item terminalAlert) {
 	// Stop on the first new match in delivery order. Later items in
 	// this same draw batch must already enter the pending ring.
 	if (v.pauseNext || v.repeatFrom != 0) && v.matches(item) && (v.pauseNext || v.repeated(item)) {
-		group, firewall, overlap := v.openOnRepeat, v.openOnNext, v.waitBoth
+		group, firewall, overlap, code := v.openOnRepeat, v.openOnNext, v.waitBoth, v.pairWAF
 		v.pause()
 		v.focusRow(0)
 		if page, _ := v.pages.GetFrontPage(); page == "feed" || page == "help" && v.beforeHelp == "feed" {
 			if overlap {
 				v.inspect(page, 'B')
+				// Keep the exact match when a different WAF kind arrived later.
+				v.pairWAF = code
 			} else if group {
 				v.inspect(page, 'G')
 			} else if firewall {
@@ -695,6 +699,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	}
 	if event.Key() == tcell.KeyRune && event.Rune() == 'p' {
 		if v.paused {
+			v.pairWAF = ""
 			v.pages.SwitchToPage("feed")
 			v.follow()
 		} else {
@@ -740,6 +745,11 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	if page == "feed" {
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
+			case '[', ']':
+				if v.waitBoth {
+					v.changePairKind(event.Rune() == ']')
+					return nil
+				}
 			case 'P', 'V':
 				if !v.paused {
 					open := event.Rune() == 'V'

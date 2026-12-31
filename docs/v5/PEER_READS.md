@@ -487,7 +487,16 @@ that a measurement is stale.
 
 ### Locate the longest waits for firewall evidence
 
-With the same timing permission, `LongestToCollection` marks the longest
+With timing permission, `LongestToCapture` marks the longest positive
+wait between each original collector challenge and its firewall capture.
+Only affected positions with current, independently pinned receipts
+participate. The comparison uses the full challenge timestamp. Rounding
+down to a millisecond still applies when setting the expiry boundary.
+The [signed timing tests](../../src/core/syswarden-core/peerread/structure_capture_linux_amd64_test.go)
+distinguish challenges one nanosecond apart, exact ties and immediate
+captures. A missing or expired receipt cannot set this flag.
+
+`LongestToCollection` marks the longest
 positive interval between firewall capture and collection.
 `LongestAfterCollection` marks the longest positive interval from
 collection to assessment. A position can have both flags or neither.

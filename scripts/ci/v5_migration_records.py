@@ -7,7 +7,7 @@ the calling profile. A verified seal authorizes no runtime operation.
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -26,6 +26,92 @@ else:
 
 MAX_RECORDS = 192
 MAX_IMAGE_BYTES = 64 << 30
+
+
+def snapshot_stages(stack, path: Path, stages):
+    """Keep only the requested private stage roots available during review."""
+    root, _ = stack.enter_context(files._private_root(path))
+    expected = set(stages)
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if entry.name not in expected or not entry.is_dir(follow_symlinks=False):
+                raise ValueError("unexpected snapshot stage")
+            expected.remove(entry.name)
+    if expected:
+        raise ValueError("missing snapshot stage")
+
+
+@contextmanager
+def _snapshot_entry(root, device, path):
+    """Walk below a private copy without resolving a link in any path component."""
+    parts = path.split(b"/")
+    if (parts[0] or len(parts) < 2 or len(parts) > files.MAX_DEPTH + 1
+            or len(path) > files.MAX_PATH_BYTES or any(p in (b"", b".", b"..") for p in parts[1:])):
+        raise ValueError("invalid snapshot path")
+    with ExitStack() as stack:
+        parent = root
+        for component in parts[1:-1]:
+            info = os.stat(component, dir_fd=parent, follow_symlinks=False)
+            if (info.st_dev != device or info.st_uid != os.geteuid()
+                    or not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700):
+                raise ValueError("unsafe snapshot ancestor")
+            parent = stack.enter_context(files._opened(parent, component, info))
+        name = parts[-1]
+        before = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if (before.st_dev != device or before.st_nlink != 1 or before.st_uid != os.geteuid()
+                or stat.S_ISREG(before.st_mode) and stat.S_IMODE(before.st_mode) not in (0o400, 0o600)):
+            raise ValueError("unsafe snapshot member")
+        yield parent, name, before
+        if files._stamp(os.stat(name, dir_fd=parent, follow_symlinks=False)) != files._stamp(before):
+            raise ValueError("snapshot member changed during review")
+
+
+def _check_file_bytes(fd, size, expected):
+    digest = hashlib.sha256()
+    while size:
+        chunk = os.read(fd, min(size, 1 << 20))
+        if not chunk:
+            raise ValueError("truncated private copy")
+        digest.update(chunk)
+        size -= len(chunk)
+    if os.read(fd, 1) or digest.hexdigest() != expected:
+        raise ValueError("private copy differs from the baseline")
+
+
+def compare_snapshot(stack, directory: Path, seen, checksums: bytes, metadata: bytes = b"") -> int:
+    """Reread validated regular-file paths and literal DEB launcher targets from a separate tree."""
+    root, info = stack.enter_context(files._private_root(directory))
+    stamps = {}
+    remaining = files.MAX_TOTAL_BYTES
+    for row in checksums.rstrip(b"\n").split(b"\n"):
+        pin, path = row.split(b"  ", 1)
+        with _snapshot_entry(root, info.st_dev, path) as (parent, name, before):
+            if not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= min(remaining, files.MAX_BINARY_BYTES):
+                raise ValueError("invalid snapshot file")
+            remaining -= before.st_size
+            with files._opened(parent, name, before) as fd:
+                _check_file_bytes(fd, before.st_size, pin.decode("ascii"))
+            stamps[path] = files._stamp(before)
+    for row in metadata.split(b"\n"):
+        if row.startswith(b"link\t"):
+            target, path = row.split(b"\t")[4:]
+            with _snapshot_entry(root, info.st_dev, path) as (parent, name, before):
+                if not stat.S_ISLNK(before.st_mode) or os.readlink(name, dir_fd=parent) != target:
+                    raise ValueError("snapshot launcher differs from the archive")
+                stamps[path] = files._stamp(before)
+    for stamp in stamps.values():
+        if stamp[:2] in seen:
+            raise ValueError("reused snapshot member")
+        seen.add(stamp[:2])
+
+    def recheck():
+        for path, stamp in stamps.items():
+            with _snapshot_entry(root, info.st_dev, path) as (_, _, current):
+                if files._stamp(current) != stamp:
+                    raise ValueError("snapshot changed after comparison")
+
+    stack.callback(recheck)
+    return len(stamps)
 
 
 def _private_file(directory, device, name):
@@ -49,15 +135,7 @@ def observe_image(path: Path, pin: str):
         if not 0 < remaining <= MAX_IMAGE_BYTES:
             raise ValueError("invalid recovery image size")
         with files._opened(directory, path.name, before) as fd:
-            digest = hashlib.sha256()
-            while remaining:
-                block = os.read(fd, min(remaining, 1 << 20))
-                if not block:
-                    raise ValueError("truncated recovery image")
-                digest.update(block)
-                remaining -= len(block)
-            if os.read(fd, 1) or digest.hexdigest() != expected:
-                raise ValueError("recovery image differs from the baseline")
+            _check_file_bytes(fd, remaining, expected)
             yield
             if files._stamp(_private_file(directory, root.st_dev, path.name)) != files._stamp(before):
                 raise ValueError("recovery image changed during review")
