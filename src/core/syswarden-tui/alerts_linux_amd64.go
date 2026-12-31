@@ -56,12 +56,15 @@ var dashboardWAFKinds = [...]struct{ code, label, check string }{
 	{"JSON ERROR", "WAF JSON error", "Press g to check gaps. Raw input stays hidden."},
 }
 
+var dashboardBanTriggers = [...]string{"", "ALLOWED", "DETECTED"}
+
 type dashboardAlerts struct {
 	open, confirmed, reviewing bool
 	source, kind               int
 	pauseNext, pauseRepeat     bool
 	openGroup, openFirewall    bool
 	openOverlap, openBans      bool
+	banTrigger                 int
 	pairKind                   int // Watch only. The feed still shows both sources.
 }
 
@@ -109,8 +112,14 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	}
 	fmt.Fprintf(text, "  %s\n", check)
 	if d.openBans {
-		text.WriteString("\n  Pause at the first new WAF BANNED report.\n")
-		text.WriteString("  Keep all other receipts in view for comparison.\n")
+		if d.banTrigger == 0 {
+			text.WriteString("\n  Pause at the first new WAF BANNED report.\n")
+			text.WriteString("  Keep all other receipts in view for comparison.\n")
+		} else {
+			fmt.Fprintf(text, "\n  Wait for WAF BANNED then %s.\n", dashboardBanTriggers[d.banTrigger])
+			text.WriteString("  Match the latest ban for that IP and its service.\n")
+			text.WriteString("  Both reports must fit in the live window.\n")
+		}
 		text.WriteString("  This opens a local list. No evidence is exported.\n")
 	} else if d.openOverlap {
 		text.WriteString("\n  Pause for the same IP in both sources.\n")
@@ -141,7 +150,11 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	text.WriteString("  While paused in the viewer\n")
 	if d.openBans {
 		text.WriteString("  Up/Down Move   [ ] Same IP   { } Same service\n")
-		text.WriteString("  Enter Review   Esc Back to feed\n")
+		if d.banTrigger != 0 {
+			text.WriteString("  t Inspect later receipt   Enter Review ban report\n")
+		} else {
+			text.WriteString("  Enter Review   Esc Back to feed\n")
+		}
 	} else if d.openOverlap {
 		text.WriteString("  Left/Right Choose a receipt   Enter Inspect\n")
 		text.WriteString("  Esc Back to feed   g Check for losses\n")
@@ -167,7 +180,15 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 		}
 		fmt.Fprintf(text, "  %s %-9s %s\n", mark, source.key, source.description)
 	}
-	if d.openOverlap {
+	if d.openBans {
+		fmt.Fprintf(text, "  Left/Right Pause trigger   %d of %d   Home/End First/last\n", d.banTrigger+1, len(dashboardBanTriggers))
+		if d.banTrigger == 0 {
+			text.WriteString("  > First new WAF ban report\n  Right to wait for a later report as well.\n")
+		} else {
+			fmt.Fprintf(text, "  > WAF BANNED then %s\n", dashboardBanTriggers[d.banTrigger])
+			text.WriteString("  Same IP and service. Both sources stay visible.\n")
+		}
+	} else if d.openOverlap {
 		kind := dashboardWAFKinds[d.pairKind]
 		label := kind.label
 		if d.pairKind == 0 {
@@ -209,7 +230,11 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	}
 	if d.source == 0 {
 		fmt.Fprintf(text, "  B  Same IP in both sources    %-3s   Opens comparison\n", state(d.openOverlap))
-		fmt.Fprintf(text, "  L  List on first WAF ban      %-3s   Keeps all sources\n", state(d.openBans))
+		if d.openBans && d.banTrigger != 0 {
+			text.WriteString("  L  List on later WAF report   ON    Keeps all sources\n")
+		} else {
+			fmt.Fprintf(text, "  L  List on first WAF ban      %-3s   Keeps all sources\n", state(d.openBans))
+		}
 	} else {
 		text.WriteString("  B  Select ALL to compare IPs across sources\n")
 		text.WriteString("  In the feed   L List visible WAF ban reports\n")
@@ -246,6 +271,8 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	kind, last := &d.kind, len(dashboardWAFKinds)-1
 	if d.openOverlap {
 		kind, last = &d.pairKind, last-1
+	} else if d.openBans {
+		kind, last = &d.banTrigger, len(dashboardBanTriggers)-1
 	}
 	switch event.Key() {
 	case tcell.KeyEnter:
@@ -294,6 +321,9 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	if d.source != 0 {
 		d.openOverlap, d.openBans = false, false
 	}
+	if !d.openBans {
+		d.banTrigger = 0
+	}
 	if !d.openOverlap {
 		d.pairKind = 0
 	}
@@ -308,7 +338,7 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		return true
 	}
 	if !d.open || d.reviewing || pipe == nil || !local || d.source < 0 || d.source >= len(dashboardAlertSources) ||
-		d.pairKind != 0 && !d.openOverlap {
+		d.pairKind != 0 && !d.openOverlap || d.banTrigger != 0 && !d.openBans {
 		return false
 	}
 	choice := dashboardAlertSources[d.source].key
@@ -319,10 +349,14 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		choice += "+" + dashboardWAFKinds[d.kind].code
 	}
 	if d.openBans {
-		if choice != "ALL" || d.openOverlap || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup {
+		if choice != "ALL" || d.openOverlap || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup ||
+			d.banTrigger < 0 || d.banTrigger >= len(dashboardBanTriggers) {
 			return false
 		}
 		choice = "BANS+ALL"
+		if d.banTrigger != 0 {
+			choice += "+" + dashboardBanTriggers[d.banTrigger]
+		}
 	} else if d.openOverlap {
 		if choice != "ALL" || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup ||
 			d.pairKind < 0 || d.pairKind >= len(dashboardWAFKinds) || dashboardWAFKinds[d.pairKind].code == "JSON ERROR" {

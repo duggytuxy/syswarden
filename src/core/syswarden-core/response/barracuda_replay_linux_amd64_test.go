@@ -15,6 +15,12 @@ import (
 // Reopen both windows without sharing a receiver or a live writer.
 func successorWindow(t *testing.T, first barracudaFixture, wire string) (barracuda.History, v5.JournalCheckpointAnchor) {
 	t.Helper()
+	next := successorFixture(t, first, wire)
+	return next.review.History, next.pins.Expected
+}
+
+func successorFixture(t *testing.T, first barracudaFixture, wire string) barracudaFixture {
+	t.Helper()
 	pair, err := barracuda.ReadPair(strings.NewReader(wire))
 	if err != nil {
 		t.Fatal(err)
@@ -53,11 +59,12 @@ func successorWindow(t *testing.T, first barracudaFixture, wire string) (barracu
 	pins.Context.Authority = v5.JournalCheckpointAuthority{JournalID: end.JournalID, Identity: end.Identity, KeyID: cp.KeyID, PublicKey: pub, FirstSequence: 2, LastSequence: 2}
 	pins.InputSHA256 = fingerprint([]byte(wire))
 	pins.Expected = v5.JournalCheckpointAnchor{Cursor: end, NextSequence: 3, PreviousSHA256: fingerprint(doc)}
-	h, err := pair.Recover(data, doc, ed25519.Sign(key, msg), pins)
+	sig := ed25519.Sign(key, msg)
+	h, err := pair.Recover(data, doc, sig, pins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, pins.Expected
+	return barracudaFixture{wire: wire, data: data, checkpoint: doc, signature: sig, pins: pins, review: BarracudaReview{History: h}}
 }
 
 func TestBarracudaReplayPinsWholeHistory(t *testing.T) {

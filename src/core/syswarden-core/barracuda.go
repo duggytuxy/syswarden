@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	barracudaFrames   = "--v5-barracuda-frames"
 	barracudaObserve  = "--v5-barracuda-observe"
 	barracudaCompare  = "--v5-barracuda-compare"
 	barracudaTimeline = "--v5-barracuda-timeline"
@@ -57,6 +58,17 @@ func buildBarracudaReport(input io.Reader, report *bytes.Buffer, command string)
 			return err
 		}
 		return json.NewEncoder(report).Encode(batch.Summary())
+	case barracudaFrames:
+		frames, err := barracuda.ReadFrames(input)
+		if err != nil {
+			return err
+		}
+		data, err := v5.EncodeBarracudaFrames(frames)
+		if err != nil {
+			return err
+		}
+		_, err = report.Write(data)
+		return err
 	case barracudaReplay:
 		replay, err := barracuda.ReadReplay(input)
 		if err != nil {

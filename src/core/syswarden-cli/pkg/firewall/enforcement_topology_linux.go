@@ -144,7 +144,7 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 		rules = rules[1:]
 		return true
 	}
-	match := func(left any, right string) any {
+	match := func(left, right any) any {
 		return map[string]any{"match": map[string]any{"op": "==", "left": left, "right": right}}
 	}
 	payload := func(protocol, field string) any {
@@ -189,6 +189,7 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 		}
 	}
 	logged := 0
+	limit := map[string]any{"limit": map[string]any{"rate": json.Number("2"), "burst": json.Number("5"), "per": "second"}}
 	counter := map[string]any{"counter": map[string]any{"packets": json.Number("0"), "bytes": json.Number("0")}}
 	for _, f := range families {
 		banned := match(payload(f.protocol, "saddr"), "@banned_ips"+f.suffix)
@@ -197,7 +198,6 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 				return false, nil
 			}
 		} else {
-			limit := map[string]any{"limit": map[string]any{"rate": json.Number("2"), "burst": json.Number("5"), "per": "second"}}
 			log := map[string]any{"log": map[string]any{"prefix": "[SYSWARDEN-WAF-BLOCK] "}}
 			if take(banned, limit, log) {
 				logged++
@@ -212,19 +212,52 @@ func (topo enforcementTopology) matchRules(rules []map[string]any, input bool) (
 	if logged != 0 && logged != len(families) {
 		return false, nil
 	}
-	repeated := map[string]bool{"@banned_ips": true}
+	const name = "syswarden_blacklist"
+	repeated := map[string]bool{"@banned_ips": true, "@" + name: true}
 	if input {
 		// In both full and list-only profiles, the persistent source
 		// drops immediately follow the dynamic drops. Older dynamic-only
 		// layouts have neither these declarations nor their references.
-		const name = "syswarden_blacklist"
-		repeated["@"+name] = true
 		if ok, err := takePair(name, counter, drop); !ok {
 			return false, err
+		}
+	} else if topo.sets[name] != nil || topo.sets[name+"6"] != nil {
+		// Ingress places four TCP checks between the two block groups.
+		// Check the intervening rules in order instead of searching ahead
+		// for a drop past an unknown verdict.
+		tcp := match(payload("ip", "protocol"), "tcp")
+		flags := payload("tcp", "flags")
+		all := []any{"fin", "syn", "rst", "psh", "ack", "urg"}
+		absent := map[string]any{"match": map[string]any{"op": "!", "left": flags, "right": all}}
+		if !take(tcp, absent, counter, drop) {
+			return false, nil
+		}
+		for _, bits := range [][]any{all, {"fin", "syn"}, {"syn", "rst"}} {
+			mask := map[string]any{"|": bits}
+			if !take(tcp, match(map[string]any{"&": []any{flags, mask}}, mask), counter, drop) {
+				return false, nil
+			}
+		}
+		log := map[string]any{"log": map[string]any{"prefix": "[SYSWARDEN-BLOCK] "}}
+		for _, f := range families {
+			source := match(payload(f.protocol, "saddr"), "@"+name+f.suffix)
+			if !take(source, limit, log) || !take(source, drop) {
+				return false, nil
+			}
+			set := topo.sets[name+f.suffix]
+			if set == nil {
+				return false, errEnforcementUnavailable
+			}
+			if !matchesEnforcementSet(set, name, f.suffix) {
+				return false, nil
+			}
 		}
 	}
 	for _, rule := range rules {
 		if legacyFail2banNFTContains(rule["expr"], repeated) {
+			if !input && topo.sets[name] == nil && legacyFail2banNFTContains(rule["expr"], map[string]bool{"@" + name: true}) {
+				return false, errEnforcementUnavailable
+			}
 			return false, nil
 		}
 	}

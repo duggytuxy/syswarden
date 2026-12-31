@@ -826,14 +826,21 @@ actual regular files. The reader hashes them against the independently
 pinned installed checksums, including during interruption. Never fill
 a missing observation from another stage or from a package archive.
 
-The reader checks only expected members. It rejects linked ancestors,
+For #235 include only the DEB files, launcher links and the directories
+needed to reach them. The reader lists the private package copy after
+checking the files and again at the end of review. Extra entries, even
+an empty directory or a broken link, stop comparison. Preserve any
+unexpected files separately for investigation. The conffile check
+continues to inspect only the approved paths.
+
+Both checks reject linked ancestors,
 shared file identities, device changes below a stage root and links in
-place of regular files. It never follows a launcher. Limits are 32 path
+place of regular files. Neither follows a launcher. Limits are 32 path
 components, 128 MiB per file and 512 MiB per stage for each option.
 Keep copies private and stationary. A discrepancy stops review. Preserve
 the originals and investigate before continuing. These copies cannot
 establish installed permissions, collector authenticity, uninterrupted
-protection or the absence of additional files.
+protection or the absence of additional files on the installed system.
 
 ### Compare the running core with the installed package
 
@@ -880,3 +887,21 @@ activation, custom units or intentional restarts for independent review.
 Do not change the service to fit the profile. Reproduce the approved
 hardening, verify collection and exercise real administrative access,
 backup and restoration separately.
+
+#### Include automatic restart observations
+
+For #265, when the approved baseline requires a zero automatic restart
+count, add `NRestarts,ExecMainStartTimestampMonotonic` to the property
+list above before collecting and pinning preflight. Include both fields
+at all nine stages. The reviewer requires a zero count and a positive
+main process start time in monotonic microseconds. The start time must
+stay constant within each boot, including during interruption. Never
+compare monotonic timestamps across cold boots.
+
+Preserve earlier captures as collected. A pinned preflight without either
+property retains the original comparison and cannot establish the restart
+count. Require `ssh_restart_snapshots_compared` equal to 9 for the
+extended profile. Missing fields after preflight stop review. Inspect
+service history independently for resets or events between samples.
+The [synthetic comparison](../../scripts/ci/v5_migration_rebuild_test.py)
+does not establish uninterrupted access.

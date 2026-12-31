@@ -7,6 +7,43 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
+type banWatch struct {
+	code  string
+	first uint64
+}
+
+func afterBanChoice(choice string) string {
+	switch choice {
+	case dashboardBanList + "+ALLOWED":
+		return "ALLOWED"
+	case dashboardBanList + "+DETECTED":
+		return "DETECTED"
+	}
+	return ""
+}
+
+// Ban review splits an address history at every visible ban. Do not look
+// through a newer ban for the same address, even on a different service.
+func (v *alertReview) priorBan(item terminalAlert) int {
+	w := v.afterBan
+	if w.first == 0 || item.source != "WAF" || item.code != w.code || !item.groupable() || !v.allowsOverlap() || !v.matches(item) {
+		return 0
+	}
+	for i := v.table.GetRowCount() - 2; i > 0; i-- {
+		r, ok := v.table.GetCell(i, 0).GetReference().(terminalAlert)
+		if !ok || r.number < w.first {
+			break
+		}
+		if r.reportedBan() && r.ip == item.ip {
+			if r.contextKey == item.contextKey {
+				return i
+			}
+			break
+		}
+	}
+	return 0
+}
+
 type banListEntry struct {
 	row  int
 	item terminalAlert
@@ -39,7 +76,7 @@ func (v *alertReview) banRows() (rows []banListEntry, cursor int) {
 func (v *alertReview) openBans(page string) {
 	v.pause()
 	v.showAddress, v.showAddressTimes, v.showBanReview = false, false, false
-	v.banRow = 0
+	v.banRow, v.banLead = 0, 0
 	v.updateStatus()
 	v.bans.ScrollToBeginning()
 	if page == "help" {
@@ -73,6 +110,11 @@ func (v *alertReview) banKey(event *tcell.EventKey) {
 		pos += 5
 	case tcell.KeyRune:
 		key := event.Rune()
+		if rows[pos].row == v.banLead && key == 't' {
+			v.showBanReview = true
+			v.showDetail(0, true)
+			return
+		}
 		if !strings.ContainsRune("[]{}", key) {
 			return
 		}
@@ -116,6 +158,12 @@ func (v *alertReview) renderBans() {
 		b.WriteString("\nNo visible BANNED report. Pending rows stay separate.")
 	} else {
 		fmt.Fprintf(&b, "Report %d of %d | Session row %d\n", pos+1, len(rows), rows[pos].item.number)
+		if rows[pos].row == v.banLead && v.marker != nil {
+			if later, ok := v.marker.GetReference().(terminalAlert); ok && later.number == v.selected {
+				fmt.Fprintf(&b, "Same IP and service | %s row %d\n", later.code, later.number)
+				b.WriteString("t Inspect later receipt   Enter Review ban report\n")
+			}
+		}
 		b.WriteString("  Received UTC          Service\n")
 		first := max(0, min(pos-2, len(rows)-5))
 		for _, row := range rows[first:min(len(rows), first+5)] {

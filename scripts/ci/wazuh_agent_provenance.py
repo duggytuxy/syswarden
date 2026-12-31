@@ -3,7 +3,7 @@
 
 Use --directory with vendor.asc, InRelease, Packages.gz and the two exact
 packages below. A detached signature goes in InRelease.gpg beside the signed
-Release bytes in InRelease. Only the authenticated snapshot contributes pins.
+Release bytes in InRelease. Both packages must match the reviewed CLI inventory.
 No installation, enrollment, repository configuration or network lookup occurs.
 """
 
@@ -28,6 +28,14 @@ DEB = "wazuh-agent_5.0.0_amd64.deb"
 RPM = "wazuh-agent-5.0.0.x86_64.rpm"
 DEB_PATH = "pool/main/w/wazuh-agent/" + DEB
 INDEX = "main/binary-amd64/Packages.gz"
+# Public artifact sizes and SHA-512 digests reviewed for the Linux AMD64 CLI.
+# Keep these independent of the supplied package directory and signed index.
+APPROVED = {
+    DEB: (15922628, "9f7b3fd1362716d474c49b469dbf30eede2989bd63449668a719a6a124d4718f"
+                    "b9303b0a21df7e5b9b4e96610b7a756fc7dbde71b64a6a695de2e205d74cb2c6"),
+    RPM: (13332741, "75b7cdee0136d044cf66081119de4b2088798342c4c366fe252834409424c408"
+                    "6258e7b46a7270741017706392f899a6e7e25891487c334f2a1f09ee7d6a18f4"),
+}
 LIMITS = {"vendor.asc": 128 << 10, "InRelease": 2 << 20, "InRelease.gpg": 64 << 10,
           "Packages.gz": 16 << 20, DEB: 256 << 20, RPM: 256 << 20}
 MAX_INDEX = 64 << 20
@@ -218,6 +226,9 @@ def verify(directory: Path) -> dict:
             index = snapshot(fd, root, "Packages.gz")
             deb = snapshot(fd, root, DEB)
             rpm = snapshot(fd, root, RPM)
+            for package in (deb, rpm):
+                require((package["bytes"], package["sha512"]) == APPROVED[package["filename"]],
+                        "Package differs from the reviewed agent inventory")
             verify_key(root)
             release = verify_release(root, clear)
             verify_deb(root, release, index, deb)

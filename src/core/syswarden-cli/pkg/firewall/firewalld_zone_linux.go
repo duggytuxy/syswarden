@@ -58,10 +58,10 @@ func firewalldSourcePrefix(token string) netip.Prefix {
 }
 
 // A peer zone can gain or lose an overlapping source while the selected
-// bindings stay unchanged. Preserve existing overlaps and ignore changes
-// outside the selected networks. Do not infer zone priority.
-func (z firewalldZoneBinding) changedOverlap(live firewalldZoneBinding) bool {
-	if len(z.sources) == 0 {
+// bindings stay unchanged. Include pending LAN permissions even if the
+// API zone itself has no sources. Do not infer zone priority.
+func (z firewalldZoneBinding) changedOverlap(live firewalldZoneBinding, desired map[string]linuxWrapperRule) bool {
+	if len(z.sources) == 0 && len(desired) == 0 {
 		return false
 	}
 	type network struct {
@@ -86,6 +86,13 @@ func (z firewalldZoneBinding) changedOverlap(live firewalldZoneBinding) bool {
 	for _, token := range z.sources {
 		if prefix := firewalldSourcePrefix(token); prefix.IsValid() {
 			ranges = append(ranges, network{prefix, true})
+		}
+	}
+	for _, rule := range desired {
+		if rule.backend == "firewalld" && rule.kind == "source" && rule.zone == firewalldSourceZone {
+			if prefix := firewalldSourcePrefix(rule.value); prefix.IsValid() {
+				ranges = append(ranges, network{prefix, true})
+			}
 		}
 	}
 	// Masked prefixes are disjoint or nested. Sort containing prefixes

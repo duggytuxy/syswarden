@@ -299,9 +299,23 @@ other. A cached row, a new refresh or expired control evidence prevents
 delivery. The earliest peer, evidence or viewer deadline limits the
 page, including elapsed time since refresh when UTC stalls.
 
+For a private lookup before rendering, `Reader.LookupBlock` checks the
+report and disclosure before passing the four approved digests to the
+record store. The reader shares its per-node and global lookup limits
+with terminal readers. The store must honor cancellation and transfer
+its result to the caller. A stalled store occupies its slot until it
+returns. No late result can replace a refusal.
+
+The [lookup checks](../../src/core/syswarden-core/peerread/block_lookup_linux_amd64_test.go)
+cover missing replay custody, denial before lookup, timeout, report
+replacement and loss of permission. A read cannot cross an upcoming
+attempt deadline. Obtain a fresh review after that boundary. Keep the
+returned records inside the trusted renderer and check the same peer
+window again before delivery.
+
 If a review fails, request a fresh authorized report and measurement
-for the same node and control. This component assumes prior authorized
-acquisition and provides no transport or enrollment service.
+for the same node and control. This component provides no transport or
+enrollment service.
 
 ## Prepare a terminal read without named files
 

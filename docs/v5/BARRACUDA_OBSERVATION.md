@@ -39,6 +39,47 @@ A truncated sample, an unknown shape or different payloads for the same
 application and log ID reject the entire batch. The JSON summary omits
 client addresses and raw records. Deduplication ends with this invocation.
 
+## Review a framed Syslog relay export
+
+Use `syswarden-core --v5-barracuda-frames` to check a finite file from a
+local relay that has already separated the message from its Syslog header.
+The command uses the same approval as the observation command. Supply
+one account and application per file. Pin the source, retain the original
+records privately and verify relay authentication separately. The command
+cannot check the network connection, the sending account or the completeness
+of an upstream delivery.
+
+Each frame starts with the exact decimal byte length of its `swb1` payload
+and one ASCII space. Write the next length immediately after the payload.
+Do not add a trailing line break. The command refuses signs, leading zeroes,
+embedded line breaks, mixed applications, inconsistent log IDs and partial
+frames. The existing per-message and delivery limits apply. The equivalent
+LF-delimited export must fit in 64 KiB, and the framed stream must fit in
+66,560 bytes.
+
+This local example simulates a relay forwarding one denial twice and a
+different log record once.
+
+```sh
+python3 - <<'PY' | syswarden-core --v5-barracuda-frames
+import sys
+
+denial = b"swb1|2026-01-15 12:00:00.000 +0000|WF|demo|r1|192.0.2.1|DENY|None|a1"
+reported = b"swb1|2026-01-15 12:00:01.000 +0000|WF|demo|r2|192.0.2.1|DENY|Locked|a1"
+for message in (denial, reported, denial):
+    sys.stdout.buffer.write(str(len(message)).encode("ascii") + b" " + message)
+PY
+```
+
+The [versioned summary](../../src/core/syswarden-core/contracts/v5/barracuda_frames.go)
+contains three frames, one duplicate, two unique IPv4 records and two
+denials. Only one denial carries a lock indication. Lock indications on
+other actions have their own counter. Count each client once among the
+denials with lock indications. Neither counter proves that an address is
+currently banned. A later invocation starts a new review. This command
+does not create a durable deduplication index.
+
+
 ## Interpret the counts
 
 A denied request does not prove a client IP lock. Neither a reported lock
@@ -244,3 +285,28 @@ its original checkpoint. The local duration limit still starts at the
 original event time. The receiver must independently establish the live
 lock, its real deadline and any intervening withdrawal. A repeated log
 neither renews a lock nor authorizes a firewall change.
+
+## Reopen private archives and recheck a proposed block
+
+Use [RecoverReplay](../../src/core/syswarden-core/internal/barracuda/archive.go)
+with the saved canonical count report and both independent checkpoint
+anchors. Supply the original pair, journal segment, checkpoint and signature
+as separate bounded streams for each window in order. Resolve the scope,
+original pair digest, journal authority and expected endpoint from private
+custody before reading. Hold the files immutable throughout the review and
+close the readers afterwards. A truncated final segment, missing signature,
+unrelated key or discontinuous interval invalidates the entire index.
+The report alone cannot recover a receipt.
+
+[PreviewReplayedBlock](../../src/core/syswarden-core/response/barracuda_restart_linux_amd64.go)
+uses the first matching receipt. Resolve the active client lock, selected
+event, signer, target protections and effective firewall coverage twice
+under the same operation lease. A later checkpoint may have a different
+signer. The plan signer must be independent of every journal signer in
+the interval. Recheck the original expiry and local cap. Withhold the
+preview after withdrawal, clock reversal, new coverage or any missing
+evidence. A retransmission cannot move the deadline.
+
+This comparison neither approves a transaction nor resumes a suspended
+writer. Keep automatic enforcement disabled pending authenticated live
+delivery, publisher revocation, durable ownership and kernel verification.

@@ -394,6 +394,19 @@ Check that `Direct + Socket = 2 * Paired + Pending + Expired + Evicted`.
 One snapshot cannot establish source completeness or a detection rate.
 The counters contain no client data and do not affect response thresholds.
 
+For #242, use `Engine.CollectorAccounting()` to compare both collectors
+in a single snapshot. For each of `Direct` and `Socket`, check
+`Delivered = Paired + Pending + Expired + Evicted` using the shared pair
+count. Expiry and eviction belong to the collector whose queued record
+left, even when the other collector triggered cleanup.
+
+`Degraded` counts newly admitted records marked during the loss of
+pairing coverage, including the delivery that displaced an older record.
+A later pair leaves this count intact. Keep it separate from queue
+departures. A rise warrants checking both collection paths and load.
+It cannot establish which producer missed a delivery or how many events
+the application generated.
+
 ```sh
 go test -race -p=1 -count=1 -run '^TestNotice(Burst|Accounting)' ./src/core/syswarden-core/engine
 ```

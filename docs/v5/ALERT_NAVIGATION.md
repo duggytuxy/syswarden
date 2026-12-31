@@ -91,6 +91,7 @@ not establish chronological order across sources or a durable event ID.
 | Shift+W | Wait for a repeat and open its group, or cancel that request. |
 | Shift+B | With both sources visible, wait for the same IP in each source. On the paused feed, compare the selected row with the nearest earlier match from the other source. |
 | Shift+L | List visible WAF ban reports without changing the feed filters. |
+| Shift+A or Shift+D | With both sources visible, wait for a ban followed by an allow or detection on the same address and service. |
 | Shift+G | Pause and inspect the selected group by report kind, IP and exact context. |
 | Shift+F | In a group, filter the paused feed to its exact matches and select the highlighted receipt. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
@@ -129,6 +130,32 @@ The [list checks](../../src/core/syswarden-cli/cmd/alerts_ban_list_linux_amd64_t
 cover active filters and pending overflow. The list excludes pending
 receipts and cannot recover lost rows. Press Esc then `c` in the
 feed to clear filters, or `p` to resume with the current filters.
+
+## Watch for activity after a WAF ban report
+
+With **ALL** selected, press Shift+A to wait for a new `BANNED`
+receipt followed by `ALLOWED`. Shift+D waits for `DETECTED` instead.
+You may keep an IP filter. Clear source, service and kind filters first.
+The footer shows the required sequence. Press the active key again to
+cancel. Changing a filter, selecting another watch or pausing ends it.
+
+Both receipts must arrive after the watch starts. The nearest preceding
+ban for that address must have the same exact service. A new ban for
+a different service on the same address ends the earlier interval.
+Both receipts must still fit in the 128-row window shared by both
+sources. Pending rows and evicted reports cannot complete a pair.
+
+The list highlights the earlier ban. Press `t` there to inspect the later
+receipt or Enter to review the ban. Esc returns from the list to the
+later row in the paused feed. Press `p` to resume. Help stays in front
+of an automatic pause. A report kind chooser keeps its focus and leaves
+the feed paused.
+
+At 60 columns, **To row** measures local receipt time since the ban.
+**Earlier** indicates a reversed clock. Check session gaps and active
+filters before interpreting counts. The [watch checks](../../src/core/syswarden-cli/cmd/alerts_after_ban_linux_amd64_test.go)
+cover service changes, eviction, pending overflow and terminal resizing.
+Receipt order cannot prove a common incident, removal or packet delivery.
 
 ## Pause on the next match
 

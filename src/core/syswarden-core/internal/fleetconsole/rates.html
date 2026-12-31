@@ -569,6 +569,9 @@ tr:hover { background: var(--tint) }
 {{with $.BlockHistory}}
 <details id="block-timeline">
 <summary>Timeline and deadlines</summary>
+{{if $.BlockTrace}}
+<p class="hint">The decision used this exact connection report. Its receipt time can differ from the sensor time. The verifier checked the same control independently.</p>
+{{end}}
 <p class="hint">Times are in UTC. A deadline alone cannot confirm removal.</p>
 <ol class="block-dates">
 {{range .}}<li>

@@ -515,12 +515,51 @@ class IsolationTests(unittest.TestCase):
                 verify(1, ledger=directory, ledger_pin=pin(approved))
                 self.assertEqual(path.read_bytes(), approved)
 
+    def test_witness_ledger_stays_locked_and_unchanged_during_native_replay(self):
+        replay = isolation.review
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / isolation._LEDGER
+            for attempt, action in enumerate(("untouched", "truncate", "replace", "append")):
+                challenge = pin(f"attempt {attempt}".encode())
+                original = isolation._HEADER
+                path.write_bytes(original)
+                path.chmod(0o600)
+                expected = original + pin(bytes.fromhex(challenge)).encode() + b"\n"
+
+                def during_review(*args, **kwargs):
+                    self.assertEqual(path.read_bytes(), expected)
+                    with path.open("rb") as second, self.assertRaises(BlockingIOError):
+                        isolation.fcntl.flock(second, isolation.fcntl.LOCK_EX | isolation.fcntl.LOCK_NB)
+                    result = replay(*args, **kwargs)
+                    if action == "truncate":
+                        path.write_bytes(original)
+                    elif action == "replace":
+                        path.rename(path.with_suffix(".retained"))
+                        path.write_bytes(expected)
+                        path.chmod(0o600)
+                    elif action == "append":
+                        path.write_bytes(expected + pin(b"additional entry").encode() + b"\n")
+                    return result
+
+                verify = self.witness_fixture(challenge)
+                with self.subTest(action=action), mock.patch.object(isolation, "review", side_effect=during_review):
+                    result = verify(0 if action == "untouched" else 1, ledger=directory, ledger_pin=pin(original))
+                    if action == "untouched":
+                        self.assertTrue(result["progress"]["witness_ledger_matched"])
+                        self.assertFalse(result["release_acceptance"])
+                with path.open("rb") as released:
+                    isolation.fcntl.flock(released, isolation.fcntl.LOCK_EX | isolation.fcntl.LOCK_NB)
+
     def test_witness_ledger_requires_complete_private_uncontended_state(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / isolation._LEDGER
             challenge = pin(b"private test")
-            retire = isolation._retire_challenge
+
+            def retire(root, challenge):
+                with isolation._locked_challenge(root, challenge):
+                    pass
+
             with self.assertRaises(FileNotFoundError):
                 retire(root, challenge)
             old = b"f" * 64 + b"\n"

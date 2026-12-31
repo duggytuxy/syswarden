@@ -23,17 +23,16 @@ class ApprovedInventoryTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[2] /
                   "src/core/syswarden-cli/pkg/wazuhagent/archive_linux_amd64.go").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r'\bnativeVersion\s*=\s*"([^"]+)"', source), [gate.VERSION])
+        self.assertEqual(re.findall(r'\bvendor\s*=\s*"([^"]+)"', source),
+                         ["https://packages.wazuh.com/production/5.x/"])
         records = re.findall(
             r'\bcase\s*"([^"]+)"\s*:\s*const\s+name\s*=\s*"([^"]+)"\s*'
             r'return\s+artifact\s*\{\s*name\s*,\s*vendor\s*\+\s*"([^"]+)"\s*\+\s*name\s*,\s*'
             r'"([^"]+)"\s*,\s*(\d+)\s*,\s*"([a-f0-9]{128})"\s*,?\s*\}\s*,\s*nil\b', source)
+        self.assertEqual(set(gate.APPROVED), {gate.DEB, gate.RPM})
         self.assertCountEqual(records, [
-            ("deb", gate.DEB, "apt/pool/main/w/wazuh-agent/", "amd64", "15922628",
-             "9f7b3fd1362716d474c49b469dbf30eede2989bd63449668a719a6a124d4718f"
-             "b9303b0a21df7e5b9b4e96610b7a756fc7dbde71b64a6a695de2e205d74cb2c6"),
-            ("rpm", gate.RPM, "yum/", "x86_64", "13332741",
-             "75b7cdee0136d044cf66081119de4b2088798342c4c366fe252834409424c408"
-             "6258e7b46a7270741017706392f899a6e7e25891487c334f2a1f09ee7d6a18f4"),
+            ("deb", gate.DEB, "apt/pool/main/w/wazuh-agent/", "amd64", *map(str, gate.APPROVED[gate.DEB])),
+            ("rpm", gate.RPM, "yum/", "x86_64", *map(str, gate.APPROVED[gate.RPM])),
         ])
 
 
@@ -48,6 +47,10 @@ class ProvenanceTests(unittest.TestCase):
         (self.directory / "InRelease").write_bytes(b"-----BEGIN PGP SIGNED MESSAGE-----\nunsigned decoy")
         (self.directory / gate.DEB).write_bytes(b"deb")
         (self.directory / gate.RPM).write_bytes(b"rpm")
+        approved = patch.dict(gate.APPROVED, {gate.DEB: (3, hashlib.sha512(b"deb").hexdigest()),
+                                              gate.RPM: (3, hashlib.sha512(b"rpm").hexdigest())})
+        approved.start()
+        self.addCleanup(approved.stop)
         self.package = ("Package: wazuh-agent\nArchitecture: amd64\nVersion: 5.0.0-1\n"
                         f"Filename: {gate.DEB_PATH}\nSize: 3\nSHA256: {hashlib.sha256(b'deb').hexdigest()}\n"
                         "Description: Synthetic\n continuation\n\n")
@@ -119,6 +122,35 @@ class ProvenanceTests(unittest.TestCase):
         self.assertIn("--checksig", self.tools[-1])
         self.assertFalse(Path(self.tools[-1][self.tools[-1].index("--dbpath") + 1]).exists())
         self.assertEqual((self.directory / "unrelated").read_bytes(), b"untouched")
+
+    def test_agent_archives_must_match_reviewed_bytes_before_native_tools_run(self):
+        for name in (gate.DEB, gate.RPM):
+            path = self.directory / name
+            original = path.read_bytes()
+            for changed in (original.upper(), original + b"x"):
+                with self.subTest(name=name, length=len(changed)):
+                    path.write_bytes(changed)
+                    if name == gate.DEB:
+                        # Even a corresponding package index cannot change the approved bytes.
+                        self.index(self.package.replace(hashlib.sha256(original).hexdigest(),
+                                                        hashlib.sha256(changed).hexdigest())
+                                   .replace("Size: 3", f"Size: {len(changed)}"))
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        self.assertEqual(gate.main(["--directory", str(self.directory)]), 1)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertEqual(err.getvalue(),
+                                     "Verification refused. Package differs from the reviewed agent inventory\n")
+                    self.assertEqual(self.tools, [])
+                    self.assertEqual(path.read_bytes(), changed)
+            path.write_bytes(original)
+            self.index(self.package)
+            with patch.dict(gate.APPROVED, {name: (4, hashlib.sha512(original).hexdigest())}):
+                with self.assertRaises(gate.Refused):
+                    gate.verify(self.directory)
+            self.assertEqual(self.tools, [])
+        self.assertEqual(gate.verify(self.directory)["version"], gate.VERSION)
+        self.assertIn("--checksig", self.tools[-1])
 
     def test_detached_release_needs_signature(self):
         (self.directory / "InRelease").write_text(self.release, encoding="utf-8")

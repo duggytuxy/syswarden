@@ -2421,7 +2421,7 @@ func (plan *linuxWrapperReconciliationPlan) verifyPortZone() error {
 		if !slices.Equal(currentZone.sources, plan.firewalldPortZone.sources) {
 			return fmt.Errorf("source bindings in firewalld port zone %q changed after preflight", currentZone.name)
 		}
-		if plan.firewalldPortZone.changedOverlap(currentZone) {
+		if plan.firewalldPortZone.changedOverlap(currentZone, plan.desired) {
 			return fmt.Errorf("overlapping source bindings in other firewalld zones changed after preflight")
 		}
 		if !slices.Equal(currentZone.interfaces, plan.firewalldPortZone.interfaces) {

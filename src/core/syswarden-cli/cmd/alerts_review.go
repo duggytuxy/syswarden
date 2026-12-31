@@ -195,7 +195,8 @@ type alertReview struct {
 	dashboard                     bool
 	kind                          int // One-based closed report kind, zero for all kinds.
 	kindChoice                    int
-	banRow                        int
+	banRow, banLead               int
+	afterBan                      banWatch
 	bans                          *tview.TextView
 	waitBan                       bool
 	choices                       *tview.TextView
@@ -271,6 +272,12 @@ func newAlertReview() *alertReview {
 		if width != v.statusWidth {
 			v.statusWidth = width
 			v.updateStatus()
+			if v.showBanReview && v.marker != nil {
+				row, _ := v.table.GetSelection()
+				if selected, ok := v.marker.GetReference().(terminalAlert); ok {
+					v.detail.SetText(v.addressHistory(row, selected))
+				}
+			}
 		}
 		return x, y, width, height
 	})
@@ -377,6 +384,8 @@ func (v *alertReview) updateStatus() {
 	state := "FOLLOWING"
 	if v.paused {
 		state = "PAUSED"
+	} else if v.afterBan.code != "" {
+		state = "WAIT " + v.afterBan.code
 	} else if v.waitBan {
 		state = "WAIT BAN"
 	} else if v.openOnNext {
@@ -445,6 +454,7 @@ func (v *alertReview) selectRow(row, _ int) {
 }
 
 func (v *alertReview) cancelWatch() {
+	v.afterBan = banWatch{}
 	v.pauseNext, v.openOnNext, v.waitBan = false, false, false
 	v.repeatFrom, v.openOnRepeat, v.waitBoth = 0, false, false
 	v.pairWAF = ""
@@ -482,13 +492,15 @@ func (v *alertReview) receive(item terminalAlert) {
 	v.appendRow(item)
 	// Stop on the first new match in delivery order. Later items in
 	// this same draw batch must already enter the pending ring.
-	if v.matches(item) && (v.waitBan && item.reportedBan() || v.pauseNext || v.repeatFrom != 0 && v.repeated(item)) {
+	lead := v.priorBan(item)
+	if v.matches(item) && (lead != 0 || v.waitBan && item.reportedBan() || v.pauseNext || v.repeatFrom != 0 && v.repeated(item)) {
 		bans, group, firewall, overlap, code := v.waitBan, v.openOnRepeat, v.openOnNext, v.waitBoth, v.pairWAF
 		v.pause()
 		v.focusRow(0)
 		if page, _ := v.pages.GetFrontPage(); page == "feed" || page == "help" && v.beforeHelp == "feed" {
-			if bans {
+			if bans || lead != 0 {
 				v.openBans(page)
+				v.banRow, v.banLead = lead, lead
 			} else if overlap {
 				v.inspect(page, 'B')
 				// Keep the exact match when a different WAF kind arrived later.
@@ -770,6 +782,20 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 				}
 			case 'L':
 				v.openBans(page)
+				return nil
+			case 'A', 'D':
+				if !v.paused && v.allowsOverlap() {
+					code := "ALLOWED"
+					if event.Rune() == 'D' {
+						code = "DETECTED"
+					}
+					active := v.afterBan.code == code
+					v.cancelWatch()
+					if !active {
+						v.afterBan = banWatch{code: code, first: v.seen + 1}
+					}
+					v.updateStatus()
+				}
 				return nil
 			case 'P', 'V':
 				if !v.paused {

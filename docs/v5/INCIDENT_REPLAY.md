@@ -67,6 +67,27 @@ unbound evaluation. A mismatched digest rejects the window even if the
 other endpoint is absent. Input equality neither reclassifies the event nor
 proves an action ran. A historical decision can have an unavailable verdict.
 
+## Compare a connection report with the policy decision
+
+In the [private block review](FLEET_CONSOLE.md#private-block-details),
+expand **Timeline and deadlines**. With separate time disclosure, the
+[Core projection](../../src/core/syswarden-core/alertview/block_history_linux_amd64.go)
+adds the native connection receipt and evaluation before the recorded
+outcome. It checks all four record digests and the binding to the exact
+event and policy. A shared IP cannot supply a missing link.
+
+For example, the policy can request a block, the attempt can fail and
+the verifier can still observe an active control. The records alone
+cannot identify which operation established that control. Equal times
+share one line. The receipt precedes the decision in display order even
+on a tie. Sensor time stays private. An inconsistent sequence withholds
+the timeline.
+
+The [comparison tests](../../src/core/syswarden-core/internal/fleetconsole/block_trace_linux_amd64_test.go)
+check the private page against Core. This lookup creates no incident
+identity and adds no journal entry. Agreement with terminal readers
+and exports across signed incident windows remains unverified.
+
 ## Ordering and refusal
 
 [Journal verification](../../src/core/syswarden-core/incident/segment.go)
