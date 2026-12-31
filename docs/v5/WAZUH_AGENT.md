@@ -361,7 +361,15 @@ record checks must still succeed before the command displays the observation.
 The [service check](../../src/core/syswarden-cli/pkg/wazuhagent/service_linux_amd64.go)
 distinguishes `active/running`, `active/exited`, `inactive/dead` and
 `failed/failed`. In particular, `active/exited` does not establish that
-the agent process is running. An unavailable or untrusted tool, a timeout,
+the agent process is running. For #541 the CLI also requires
+`NeedDaemonReload=no` and `ControlPID=0`. A running unit must report
+a valid main PID above 1. The other three states require a zero main
+PID. If a change is pending, the manager cannot identify a running
+process or the properties disagree, the observation is `unknown`.
+The PID stays private. A single sample cannot verify the process image.
+The regression `TestWazuhAmbiguousServiceDoesNotRepeatInstallation`
+checks both package families through a later consistent observation.
+An unavailable or untrusted tool, a timeout,
 a different unit, a transition or ambiguous output gives `unknown`.
 Skip this optional query and report `unknown` when 15 seconds or less
 remain for observation and mandatory host verification. Refuse late

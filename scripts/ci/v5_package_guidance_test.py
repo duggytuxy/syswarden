@@ -398,7 +398,7 @@ class ExternalGuidanceTests(unittest.TestCase):
                 guidance._compare_transfers([channel, pin(urls), pin(rpm)],
                                             [{"text": commands(urls)}, {"text": commands(rpm)}])
 
-    def test_promotion_matrix_requires_every_variant_even_with_split_release_paths(self):
+    def promotion_examples(self):
         channel = "b" * 64
         root = "https://syswarden.io/prod/linux/releases/"
         common = ["syswarden-update-manifest-v1.json", "syswarden-update-manifest-v1.json.sig",
@@ -417,7 +417,10 @@ class ExternalGuidanceTests(unittest.TestCase):
             self.assertFalse(guidance._package_urls_need_review(text))
             self.assertTrue(guidance._package_urls_need_review(text.replace("exit 1", "true", 1)))
             blocks.append(text)
+        return channel, pins, blocks
 
+    def test_promotion_matrix_requires_every_variant_even_with_split_release_paths(self):
+        channel, pins, blocks = self.promotion_examples()
         def revision(examples, parent):
             page = "".join("~~~sh\n" + body + "~~~\n" for body in examples)
             self.write("Home.md", page.encode())
@@ -448,6 +451,72 @@ class ExternalGuidanceTests(unittest.TestCase):
             self.assertEqual(guidance._compare_transfers(subset, copies), 6)
             with self.assertRaises(ValueError):
                 guidance._compare_transfers(subset, copies, matrix[1])
+
+    def test_active_package_links_match_all_six_promoted_selections_and_keep_history_separate(self):
+        channel, pins, blocks = self.promotion_examples()
+        version = "v5.00.0"
+        urls = [item["url"] for item in guidance.v5_acceptance.package_paths(version)["packages"]]
+        root = "https://syswarden.io/prod/linux/releases/"
+        entries = []
+
+        def revision(surface, examples, destinations, parent):
+            page = ""
+            for number, target in enumerate(destinations, 1):
+                literal = target if surface == "wiki" else target.removeprefix("https://syswarden.io")
+                page += f"[x]({literal})\n"
+                entries.append(dict(surface=surface, entry=2, line=number, column=5,
+                                    attribute=literal, destination=target))
+            page += "".join("~~~sh\n" + body + "~~~\n" for body in examples)
+            self.write("Home.md", page.encode())
+            return self.commit(parent)
+
+        self.write("blog/private-name.html", b"<p>No links.</p>\n")
+        wiki = revision("wiki", blocks[:3], urls[:3], self.site)
+        site = revision("site", blocks[3:], urls[3:] + [root + "latest/", root + version + "/SHA256SUMS.txt"], wiki)
+        args = ("--wiki", str(self.repo), wiki, "--site", str(self.repo), site)
+        report = self.inventory(*args, "--command-inventory")
+        _, _, _, prepare, options = self.copy_inputs(args, site, report, blocks)
+        selected, plan = prepare(report)
+        directory = Path(selected[1])
+        links = dict(schema="syswarden.guidance-links.v1", inventory_sha256=report["inventory_sha256"],
+                     dispositions_sha256=selected[2], links=entries)
+        wire = json.dumps(links).encode()
+        path = directory / "links.json"
+        path.write_bytes(wire)
+        path.chmod(0o600)
+        inputs = (*args, *selected, *options(plan), "--promotion-transfers", channel, *pins)
+        matrix = ("--complete-transfer-matrix", version)
+        rendered = ("--rendered-links", hashlib.sha256(wire).hexdigest())
+        check = "--complete-link-matrix"
+        result = self.inventory(*inputs, *matrix, *rendered, check)
+        self.assertEqual(result["complete_link_matrix"], version)
+        self.assertEqual(result["rendered_links_compared"], 8)
+        self.assertFalse(result["remote_targets_verified"] or result["release_acceptance"])
+        self.inventory(*inputs, *matrix, check, reject=True)
+        self.inventory(*inputs, *rendered, check, reject=True)
+        self.inventory(*inputs, *matrix, *rendered, check, check, reject=True)
+
+        decisions = json.loads((directory / "dispositions.json").read_bytes())["decisions"]
+        compare = guidance._compare_package_links
+        for i in range(6):
+            with self.assertRaises(ValueError):
+                compare(entries[:i] + entries[i + 1:] + [entries[(i + 1) % 6]], decisions, plan["copies"], version)
+        last = next(row for row in decisions if all(row[k] == entries[-1][k]
+                    for k in ("surface", "entry", "line", "column")))
+        for other in (urls[0] + "?other", urls[0].replace(version, "latest"), root + "v5.00.1/",
+                      "https://example.invalid/releases/download/v4.10.4/package.deb"):
+            with patch.dict(entries[-1], destination=other), self.assertRaises(ValueError):
+                compare(entries, decisions, plan["copies"], version)
+        with patch.dict(last, action="correct"), self.assertRaises(ValueError):
+            compare(entries, decisions, plan["copies"], version)
+        for old in ("v4.10.4", version, "v5.00.1"):
+            with patch.dict(last, action="historical", version=old), patch.dict(
+                    entries[-1], destination=f"https://example.invalid/releases/download/{old}/package.deb"):
+                if old == "v4.10.4":
+                    compare(entries, decisions, plan["copies"], version)
+                else:
+                    with self.assertRaises(ValueError):
+                        compare(entries, decisions, plan["copies"], version)
 
     def test_rendered_copies_require_every_exact_shell_block_on_the_pinned_revisions(self):
         body = 'verify "private-name" \\\n  --manifest pinned.json || exit 1\n'

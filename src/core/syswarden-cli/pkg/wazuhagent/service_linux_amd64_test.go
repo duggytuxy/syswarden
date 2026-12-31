@@ -17,27 +17,38 @@ import (
 )
 
 func TestWazuhServiceObservation(t *testing.T) {
-	const identity = "Id=wazuh-agent.service\nLoadState=loaded\n"
+	const identity = "Id=wazuh-agent.service\nLoadState=loaded\nNeedDaemonReload=no\nControlPID=0\n"
 	const active = "ActiveState=active\nSubState=running\n"
+	const running = identity + active + "MainPID=42\n"
+	const idle = identity + "MainPID=0\n"
 	for _, tc := range []struct {
 		name, output, want string
 	}{
-		{"running", identity + active, "active/running"},
-		{"exited", "SubState=exited\nActiveState=active\n" + identity, "active/exited"},
-		{"failed", identity + "ActiveState=failed\nSubState=failed\n", "failed/failed"},
-		{"inactive", identity + "ActiveState=inactive\nSubState=dead\n", "inactive/dead"},
-		{"another unit", "Id=other.service\nLoadState=loaded\n" + active, unknownService},
-		{"masked", "Id=wazuh-agent.service\nLoadState=masked\n" + active, unknownService},
-		{"extra", identity + active + "private\n", unknownService},
-		{"duplicate", identity + "ActiveState=active\nActiveState=running\n", unknownService},
-		{"inconsistent", identity + "ActiveState=active\nSubState=dead\n", unknownService},
-		{"transition", identity + "ActiveState=activating\nSubState=start\n", unknownService},
-		{"truncated", identity + strings.TrimSuffix(active, "\n"), unknownService},
-		{"diagnostic", identity + active, unknownService},
-		{"overflow", identity + active, unknownService},
-		{"failed query", identity + active, unknownService},
-		{"cancelled", identity + active, unknownService},
-		{"unsafe tool", identity + active, unknownService},
+		{"running", running, "active/running"},
+		{"exited", "SubState=exited\nActiveState=active\n" + idle, "active/exited"},
+		{"failed", idle + "ActiveState=failed\nSubState=failed\n", "failed/failed"},
+		{"inactive", idle + "ActiveState=inactive\nSubState=dead\n", "inactive/dead"},
+		{"another unit", strings.Replace(running, agentUnit, "other.service", 1), unknownService},
+		{"masked", strings.Replace(running, "loaded", "masked", 1), unknownService},
+		{"pending reload", strings.Replace(running, "=no", "=yes", 1), unknownService},
+		{"control process", strings.Replace(running, "ControlPID=0", "ControlPID=9", 1), unknownService},
+		{"missing PID", identity + active, unknownService},
+		{"no process", idle + active, unknownService},
+		{"exited with PID", strings.Replace(running, "running", "exited", 1), unknownService},
+		{"init PID", strings.Replace(running, "42", "1", 1), unknownService},
+		{"padded PID", strings.Replace(running, "42", "042", 1), unknownService},
+		{"invalid PID", strings.Replace(running, "42", "private", 1), unknownService},
+		{"oversized PID", strings.Replace(running, "42", "4194304", 1), unknownService},
+		{"extra", running + "private\n", unknownService},
+		{"duplicate", strings.Replace(running, "SubState", "ActiveState", 1), unknownService},
+		{"inconsistent", idle + "ActiveState=active\nSubState=dead\n", unknownService},
+		{"transition", idle + "ActiveState=activating\nSubState=start\n", unknownService},
+		{"truncated", strings.TrimSuffix(running, "\n"), unknownService},
+		{"diagnostic", running, unknownService},
+		{"overflow", running, unknownService},
+		{"failed query", running, unknownService},
+		{"cancelled", running, unknownService},
+		{"unsafe tool", running, unknownService},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -54,8 +65,8 @@ func TestWazuhServiceObservation(t *testing.T) {
 					return nil
 				},
 				run: func(cmd *exec.Cmd) error {
-					args := []string{"/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password", "show",
-						"--property=Id,LoadState,ActiveState,SubState", "wazuh-agent.service"}
+					args := []string{"/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password", "--all", "show",
+						"--property=Id,LoadState,ActiveState,SubState,NeedDaemonReload,ControlPID,MainPID", "wazuh-agent.service"}
 					env := []string{"HOME=/nonexistent", "XDG_CONFIG_HOME=/nonexistent", "LC_ALL=C", "LANG=C", "PATH=/usr/bin"}
 					if tc.name == "unsafe tool" || cmd.Path != args[0] || !slices.Equal(cmd.Args, args) ||
 						!slices.Equal(cmd.Env, env) || cmd.Dir != "/" || cmd.Stdin != nil || cmd.Cancel == nil || cmd.WaitDelay != time.Second {
@@ -77,6 +88,46 @@ func TestWazuhServiceObservation(t *testing.T) {
 			}
 			if got := p.serviceState(ctx); got != tc.want {
 				t.Fatal("unexpected systemd unit state", got)
+			}
+		})
+	}
+}
+
+func TestWazuhAmbiguousServiceDoesNotRepeatInstallation(t *testing.T) {
+	const active = "Id=wazuh-agent.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
+	const stable = "NeedDaemonReload=no\nControlPID=0\nMainPID=34721\n"
+	for _, family := range []string{"deb", "rpm"} {
+		t.Run(family, func(t *testing.T) {
+			f := newFirstInstall(t, family)
+			p := managerFixture(t, nil)
+			var output string
+			p.run = func(cmd *exec.Cmd) error {
+				if cmd.Path != "/usr/bin/systemctl" || !slices.Contains(cmd.Args, "show") {
+					t.Fatal("expected a read-only service observation")
+				}
+				_, err := io.WriteString(cmd.Stdout, output)
+				return err
+			}
+			f.engine.service = p.serviceState
+			token := f.token
+			for _, fields := range []string{
+				strings.Replace(stable, "=no", "=yes", 1),
+				strings.Replace(stable, "ControlPID=0", "ControlPID=29", 1),
+				strings.Replace(stable, "34721", "0", 1),
+				stable,
+			} {
+				output = active + fields
+				want := unknownService
+				if fields == stable {
+					want = "active/running"
+				}
+				text, err := f.attempt(t.Context(), token)
+				if err != nil || !strings.Contains(text, "unit state is "+want) || strings.Contains(text, "34721") ||
+					!slices.Equal(f.calls, []string{"check", "apply"}) {
+					t.Fatal("service state misreported or package action repeated", err)
+				}
+				f.assertFiles(intentName, outcomeName)
+				token = ""
 			}
 		})
 	}
@@ -146,7 +197,8 @@ func TestWazuhServiceDeadlineAndHostReserve(t *testing.T) {
 			},
 			run: func(cmd *exec.Cmd) error {
 				calls++
-				_, _ = io.WriteString(cmd.Stdout, "Id=wazuh-agent.service\nLoadState=loaded\nActiveState=active\nSubState=running\n")
+				_, _ = io.WriteString(cmd.Stdout, "Id=wazuh-agent.service\nLoadState=loaded\nActiveState=active\n"+
+					"SubState=running\nNeedDaemonReload=no\nControlPID=0\nMainPID=42\n")
 				time.Sleep(time.Second)
 				return nil
 			},

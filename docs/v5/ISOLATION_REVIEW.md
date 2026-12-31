@@ -741,3 +741,31 @@ signature checks. Exit 3 still indicates incomplete coverage. This local
 record cannot prevent reuse in an independent or restored ledger. Verify
 storage custody, challenge issuance, current checkpoint selection,
 key enrollment and installed observations independently before IVV.
+
+### Compare the ledger with its independent checkpoint
+
+For #236 use `require-native-witness-pinned` when independent custody
+retains the SHA-256 of the most recently approved ledger. Use the same
+private stream and inputs as the one-use check. Set `LEDGER_SHA256` to
+that independent digest of the entire file, including the final LF.
+Append any revoked key digests after it.
+
+```bash
+python3 -B scripts/ci/v5_isolation_review.py require-native-witness-pinned \
+  "${RELEASE:?}" "${SOURCE:?}" "${QUALIFICATION_SHA256:?}" "${INDEX_SHA256:?}" \
+  "${BUILDS_SHA256:?}" "${PAIR_SHA256:?}" "${EXPIRY_SHA256:?}" \
+  "${PREVIOUS_SHA256:?}" "${AUTHORITY_SHA256:?}" "${ROSTER_SHA256:?}" \
+  "${WITNESS_SHA256:?}" "${CHALLENGE_HEX:?}" "${LEDGER_DIRECTORY:?}" \
+  "${LEDGER_SHA256:?}" < "${PRIVATE_WITNESS_STREAM:?}"
+```
+
+The reader compares the digest under the append lock. A restored prefix
+or a replacement with different bytes stops review before the append.
+Require `progress.witness_ledger_matched` and the existing retirement
+and signature results. Failed evidence checks and exit 3 still consume
+the challenge after a successful append. On any failure, preserve the
+ledger and discard the challenge. Reconcile the complete file with
+independent custody before the next request, including the expected
+append after each attempt. Never adopt a digest from a suspect copy.
+Restoring the ledger and its independent checkpoint together can conceal
+rollback. This comparison cannot establish current custody or grant IVV.

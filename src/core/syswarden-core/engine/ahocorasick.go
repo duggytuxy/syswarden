@@ -65,6 +65,7 @@ type Engine struct {
 	ingressPeak          int
 	ingressOrder         *list.List
 	ingressCount         int
+	ingressTotals        IngressCounts
 	ingressNow           func() time.Time
 	ingressWindow        time.Duration
 	ingressDegradedUntil time.Time
@@ -98,6 +99,25 @@ const (
 	// bounded cache eviction can no longer guarantee complete pairing.
 	IngressCorrelationDegradedModel = "collector-content-window-degraded-v1"
 )
+
+// IngressCounts measures collector pairing for the lifetime of one engine.
+// Direct and Socket include both sides of each pair. The other fields count
+// records. No addresses, signatures or payloads are retained here.
+type IngressCounts struct {
+	Direct, Socket           uint64
+	Paired, Expired, Evicted uint64
+	Pending                  int
+}
+
+// IngressAccounting takes a consistent snapshot without expiring records.
+// Pending includes entries awaiting cleanup at the next eligible delivery.
+func (e *Engine) IngressAccounting() IngressCounts {
+	e.ingressMu.Lock()
+	defer e.ingressMu.Unlock()
+	snapshot := e.ingressTotals
+	snapshot.Pending = e.ingressCount
+	return snapshot
+}
 
 type ingressPair struct {
 	uds    ingressQueue
@@ -596,13 +616,17 @@ func (e *Engine) acceptIngress(source IngressSource, logLine string, match *Matc
 
 	switch source {
 	case IngressSourceUDS:
+		e.ingressTotals.Socket++
 		if observation := pair.direct.popFront(); observation != nil {
+			e.ingressTotals.Paired++
 			e.removeIngressObservation(observation, false)
 			e.storeIngressPair(fingerprint, pair)
 			return false
 		}
 	case IngressSourceDirect:
+		e.ingressTotals.Direct++
 		if observation := pair.uds.popFront(); observation != nil {
+			e.ingressTotals.Paired++
 			e.removeIngressObservation(observation, false)
 			e.storeIngressPair(fingerprint, pair)
 			return false
@@ -664,6 +688,7 @@ func (e *Engine) expireIngressObservations(now time.Time) {
 		if age <= e.ingressWindow {
 			break
 		}
+		e.ingressTotals.Expired++
 		e.removeIngressObservation(observation, true)
 	}
 }
@@ -672,6 +697,7 @@ func (e *Engine) reserveIngressObservation(now time.Time) {
 	evicted := false
 	for e.ingressCount >= ingressPendingLimit && e.ingressOrder.Len() > 0 {
 		observation := e.ingressOrder.Front().Value.(*ingressObservation)
+		e.ingressTotals.Evicted++
 		e.removeIngressObservation(observation, true)
 		evicted = true
 	}

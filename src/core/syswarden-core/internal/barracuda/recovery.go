@@ -38,6 +38,7 @@ type Recovery struct {
 // History is a private read-only snapshot. Recovery authenticates a journal
 // statement. The upstream IP lock still needs its own independent evidence.
 type History struct {
+	start, end       v5.JournalCheckpointAnchor
 	pair             Pair
 	identity         v5.NodeIdentity
 	checkpointSHA256 string
@@ -67,7 +68,7 @@ func (p Pair) Recover(data, checkpoint, signature []byte, pins Recovery) (Histor
 	if err != nil || at.Before(p.nextAt) {
 		return History{}, errInput
 	}
-	return History{pair: p, identity: start.Identity, checkpointSHA256: end.PreviousSHA256, recordedAt: at.UTC(), journalKey: bytes.Clone(pins.Context.Authority.PublicKey)}, nil
+	return History{start: pins.Context.Anchor, end: end, pair: p, identity: start.Identity, checkpointSHA256: end.PreviousSHA256, recordedAt: at.UTC(), journalKey: bytes.Clone(pins.Context.Authority.PublicKey)}, nil
 }
 
 // LockRecord binds a candidate lock to one record in the recovered history.

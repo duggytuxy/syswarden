@@ -524,6 +524,19 @@ The [comparison tests](../../src/core/syswarden-core/peerread/structure_ages_del
 check narrow labels, unavailable positions, changed access and the
 offline stylesheet policy.
 
+In **Compare measurement ages**, look for **Longest** under **Challenge
+to capture**. A recent capture can still have used much of its original
+window before measurement. Check when the collector requested the
+observation. The marker includes every positive tie before rounding.
+Zero waits have no marker.
+
+Follow a position link and expand **Evidence timing** to compare the
+[three stages](ENFORCEMENT_HEALTH.md#compare-all-three-stages) for that
+position. Use **Return to position** to resume at the same comparison
+row. The comparison requires at least two affected positions with
+current timing permission and evidence. The [navigation tests](../../src/core/syswarden-core/peerread/structure_capture_delivery_linux_amd64_test.go)
+check desktop and narrow labels, revoked access and changed pins.
+
 Under **Longest waits for firewall evidence**, follow a position link
 to compare the two [parts of capture age](ENFORCEMENT_HEALTH.md#locate-the-longer-part-of-capture-age).
 For example, two captures can both be 800 milliseconds old. One spent

@@ -632,3 +632,55 @@ func TestFirewalldOverlapTracksVerifiedPeerSourceChanges(t *testing.T) {
 		t.Fatal("verified source removal ignored")
 	}
 }
+
+func TestFirewalldPreservesExistingSourceAssignments(t *testing.T) {
+	const zones = "work\n  interfaces: sw0\npublic\n  interfaces: bridge0"
+	const unrelated = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	for _, source := range []struct{ family, request, alias string }{
+		{"ipv4", "192.0.2.1", "192.0.2.1/32"},
+		{"ipv6", "2001:db8:1::/64", "2001:0db8:1:0::/64"},
+	} {
+		for _, stage := range []string{"api", "bridge", "changed bridge", "other", "trusted"} {
+			t.Run(source.family+"/"+stage, func(t *testing.T) {
+				f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+				before := zones + "\n  sources: " + source.alias
+				switch stage {
+				case "api":
+					before = strings.Replace(zones, "sw0", "sw0\n  sources: "+source.alias, 1)
+				case "changed bridge":
+					t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+					t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", before)
+					before = zones
+				case "other", "trusted":
+					before = zones + "\n" + stage + "\n  sources: " + source.alias
+				}
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", before)
+				f.write(t, f.rules, unrelated)
+				f.write(t, f.rules+".runtime", unrelated)
+				plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", []string{source.request}, []string{pendingTestPort}, []string{"sw0"})
+				if stage == "trusted" || stage == "changed bridge" {
+					if err != nil {
+						t.Fatal("compatible source prevented preflight", err)
+					}
+					err = reattestLinuxWrapperPlan(plan)
+				}
+				if stage == "trusted" {
+					if err != nil {
+						t.Fatal("source in the expected zone prevented reinspection", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "trusted source") ||
+					strings.Contains(err.Error(), source.request) || strings.Contains(err.Error(), source.alias) {
+					t.Fatal("conflicting assignment accepted or exposed")
+				}
+				f.assertNoMutation(t)
+				for name, want := range map[string]string{
+					f.receipt: linuxWrapperStateVersion + "\n" + pendingTestReceipt, f.rules: unrelated, f.rules + ".runtime": unrelated,
+				} {
+					if got := string(readRootedTestFile(t, name)); got != want {
+						t.Fatal("source review changed unrelated policy or pending ownership")
+					}
+				}
+			})
+		}
+	}
+}

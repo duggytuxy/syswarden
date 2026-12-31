@@ -388,6 +388,28 @@ matching the reviewed occurrences. The reader follows no links. Check
 live availability, redirects, anchors and historical scope independently
 before publication.
 
+### Compare active links with all six package examples
+
+For #267 combine `--rendered-links`, `--promotion-transfers` and
+`--complete-transfer-matrix` with their inputs above. Add
+`--complete-link-matrix` once. Require `complete_link_matrix` equal to
+the independently selected version. Use this check when the rendered
+pages offer direct package links for all six selections.
+
+Each package needs at least one retained link to its exact promoted
+URL across the two surfaces. Repetition cannot replace a missing
+variant. Other active download links must match the reviewed transfer
+URLs, the discovery directory or the selected immutable directory.
+An unresolved correction, a moving package URL or a different release
+stops comparison. A historical download needs its own historical
+disposition with a matching literal version older than the selection.
+Review its source and continued relevance separately. It contributes
+no current package coverage.
+
+These comparisons read the supplied documents only. Test the actual
+browsers, endpoints, verification commands and installation paths
+independently before any coordinated publication.
+
 ## Remaining acceptance
 
 | Issue | Reviewed here | Outstanding |

@@ -461,10 +461,48 @@ def _compare_links(records, pin, anchors, inventory_pin, decisions_pin):
                 or (url.path.startswith("/prod/linux/") and url.netloc != "syswarden.io")
                 or row["destination"] != value):
             raise ValueError("unexpected rendered destination")
+    return links
+
+
+def _compare_package_links(links, decisions, copies, version):
+    """Reconcile active download links with the already verified promotion examples."""
+    if __package__:
+        from . import v5_origin_review as origin
+    else:
+        import v5_origin_review as origin
+    expected = {item["url"] for item in v5_acceptance.package_paths(version)["packages"]}
+    approved = {url for block in copies for url in _package_targets(block["text"])}
+    approved.update((origin.BASE + "latest/", origin.BASE + version + "/"))
+
+    def position(row):
+        return row["surface"], row["entry"], row["line"], row["column"]
+
+    def components(tag):
+        return tuple(map(int, tag[1:].split(".")))
+
+    dispositions = {position(row): row for row in decisions if row["column"] is not None}
+    found = set()
+    for row in links:
+        target = row["destination"]
+        if not DOWNLOAD.search(target):
+            continue
+        decision = dispositions[position(row)]
+        if decision["action"] == "historical":
+            # Only an explicitly older, literal version can leave active coverage.
+            tag = _TARGET_VERSION.search(re.split(r"[?#]", target, maxsplit=1)[0])
+            if not tag or tag[1] != decision["version"] or components(tag[1]) >= components(version):
+                raise ValueError("historical link lacks an older pinned release")
+            continue
+        if decision["action"] != "retain" or target not in approved:
+            raise ValueError("active download differs from the reviewed promotion")
+        if target in expected:
+            found.add(target)
+    if found != expected:
+        raise ValueError("incomplete rendered package links")
 
 
 def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, anchors=None, links_pin=None,
-                  promotion=None, matrix_version=None):
+                  promotion=None, matrix_version=None, link_matrix=False):
     """Compare complete reviewer coverage without disclosing any private text."""
     if __package__:
         from . import v5_migration_records as private
@@ -504,7 +542,9 @@ def _dispositions(selection, inventories, inventory_pin, commands, copies_pin, a
             if promotion is not None:
                 transfers = _compare_transfers(promotion, copies, matrix_version)
         if links_pin is not None:
-            _compare_links(records, links_pin, anchors, inventory_pin, pin)
+            links = _compare_links(records, links_pin, anchors, inventory_pin, pin)
+            if link_matrix:
+                _compare_package_links(links, document["decisions"], copies, matrix_version)
         records.claim_files(set())
         records.recheck()
     return counts, transfers
@@ -531,6 +571,8 @@ def main(argv=None):
                         help="require both package identities in every family for the independently selected version")
     parser.add_argument("--rendered-links", action="append", metavar="SHA256",
                         help="compare private rendered release links and resolved destinations")
+    parser.add_argument("--complete-link-matrix", action="count", default=0,
+                        help="require rendered package links matching all six promoted selections")
     options = vars(parser.parse_args(argv))
     dispositions = options.pop("dispositions")
     inventory = options.pop("command_inventory")
@@ -538,10 +580,13 @@ def main(argv=None):
     promotions = options.pop("promotion_transfers")
     matrix = options.pop("complete_transfer_matrix")
     links = options.pop("rendered_links")
+    link_matrix = options.pop("complete_link_matrix")
     anchors = [] if links else None
     commands = [] if inventory or copies else None
     inventories = []
     try:
+        if link_matrix and (link_matrix != 1 or links is None or matrix is None):
+            raise ValueError("link coverage requires rendered links and a complete transfer matrix")
         if matrix is not None and (len(matrix) != 1 or promotions is None):
             raise ValueError("a transfer matrix requires one version and the promotion requests")
         if promotions is not None and (len(promotions) != 1 or copies is None):
@@ -564,7 +609,8 @@ def main(argv=None):
             selection, = dispositions
             counts, transfers = _dispositions(selection, inventories, pin, commands, copies[0] if copies else None,
                                               anchors, links[0] if links else None,
-                                              promotions[0] if promotions else None, matrix[0] if matrix else None)
+                                              promotions[0] if promotions else None, matrix[0] if matrix else None,
+                                              link_matrix=bool(link_matrix))
             report.update(dispositions=counts, commands_verified=False)
             if transfers is not None:
                 report.update(rendered_transfers_compared=transfers)
@@ -572,6 +618,8 @@ def main(argv=None):
                     report.update(complete_transfer_matrix=matrix[0])
             if links:
                 report.update(rendered_links_compared=len(anchors), remote_targets_verified=False)
+                if link_matrix:
+                    report.update(complete_link_matrix=matrix[0])
         if commands is not None:
             report.update(command_blocks=commands, commands_verified=False)
             if copies:

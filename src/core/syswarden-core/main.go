@@ -142,7 +142,7 @@ func main() {
 			}
 			return
 		}
-		if len(os.Args) == 2 && (os.Args[1] == barracudaObserve || os.Args[1] == barracudaCompare || os.Args[1] == barracudaTimeline) {
+		if len(os.Args) == 2 && (os.Args[1] == barracudaObserve || os.Args[1] == barracudaCompare || os.Args[1] == barracudaTimeline || os.Args[1] == barracudaReplay) {
 			gate := observationGate{load: config.LoadConfig, verify: config.RequireExecutableBoundActivation, policy: config.LoadedActivationPolicy}
 			if err := reviewBarracuda(os.Stdin, os.Stdout, gate, os.Args[1]); err != nil {
 				log.Fatal("[SYSWARDEN-Core] Barracuda observation refused")

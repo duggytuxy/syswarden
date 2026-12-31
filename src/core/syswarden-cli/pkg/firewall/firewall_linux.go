@@ -2415,6 +2415,9 @@ func (plan *linuxWrapperReconciliationPlan) verifyPortZone() error {
 				currentZone.name,
 			)
 		}
+		if currentZone.conflictsWithTrustedSources(plan.desired) {
+			return fmt.Errorf("a requested trusted source is bound to another active firewalld zone")
+		}
 		if !slices.Equal(currentZone.sources, plan.firewalldPortZone.sources) {
 			return fmt.Errorf("source bindings in firewalld port zone %q changed after preflight", currentZone.name)
 		}
@@ -2523,6 +2526,9 @@ func prepareLinuxFirewallWrapperReconciliationForInterfaces(backend string, trus
 	desired, err := desiredLinuxWrapperRules(trustedSubnets, ports, paths, firewalldPortZone.name)
 	if err != nil {
 		return nil, fmt.Errorf("prepare wrapper rules: %w", err)
+	}
+	if firewalldPortZone.conflictsWithTrustedSources(desired) {
+		return nil, fmt.Errorf("a requested trusted source is bound to another active firewalld zone")
 	}
 	if firewalldPath, active := paths["firewalld"]; active {
 		if err := validateFirewalldWrapperZones(firewalldPath, desired, previous); err != nil {

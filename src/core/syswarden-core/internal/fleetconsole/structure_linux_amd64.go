@@ -118,6 +118,7 @@ type timedPosition struct {
 	Position int
 	*alertview.StructureTiming
 	OldestObservation, OldestCapture bool
+	LongestToCapture                 bool
 }
 
 // Exact comparisons come from the peer reader. Keep the formatted
@@ -333,7 +334,7 @@ func renderStructure(fleet v5.FleetStateView, inputs []alertview.TopologyInput, 
 				}
 				node.Timing = &timing
 				panel.Timed = append(panel.Timed, timedPosition{Position: row.Position, StructureTiming: &timing,
-					OldestObservation: t.OldestObservation, OldestCapture: t.OldestCapture})
+					OldestObservation: t.OldestObservation, OldestCapture: t.OldestCapture, LongestToCapture: t.LongestToCapture})
 				if t.LongestToCollection {
 					panel.ToCollection.add(row.Position, timing.CaptureToCollection)
 				}

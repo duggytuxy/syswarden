@@ -5,6 +5,7 @@ package wazuhagent
 import (
 	"context"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,7 +50,7 @@ func (p hostProbe) unitQuery(ctx context.Context, action string) (string, bool) 
 			"--all", "--plain", "--full", "--no-legend", "list-units", "basic.target", agentUnit)
 	case "show":
 		cmd = exec.CommandContext(ctx, path, "--system", "--no-pager", "--no-ask-password",
-			"show", "--property=Id,LoadState,ActiveState,SubState", agentUnit)
+			"--all", "show", "--property=Id,LoadState,ActiveState,SubState,NeedDaemonReload,ControlPID,MainPID", agentUnit)
 	default:
 		return "", false
 	}
@@ -85,10 +86,10 @@ func (p hostProbe) checkAgentManager(ctx context.Context) error {
 // of recovery records and never use it to start or retry a package action.
 func (p hostProbe) serviceState(ctx context.Context) string {
 	raw, ok := p.unitQuery(ctx, "show")
-	if !ok || !strings.HasSuffix(raw, "\n") || strings.Count(raw, "\n") != 4 {
+	if !ok || !strings.HasSuffix(raw, "\n") || strings.Count(raw, "\n") != 7 {
 		return unknownService
 	}
-	values := make(map[string]string, 4)
+	values := make(map[string]string, 7)
 	for line := range strings.SplitSeq(strings.TrimSuffix(raw, "\n"), "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || value == "" || values[key] != "" {
@@ -96,7 +97,15 @@ func (p hostProbe) serviceState(ctx context.Context) string {
 		}
 		values[key] = value
 	}
-	if values["Id"] != "wazuh-agent.service" || values["LoadState"] != "loaded" {
+	if values["Id"] != agentUnit || values["LoadState"] != "loaded" ||
+		values["NeedDaemonReload"] != "no" || values["ControlPID"] != "0" {
+		return unknownService
+	}
+	// Withhold ambiguous observations during service changes. Keep process
+	// identifiers private and never use this sample to control a process.
+	pid, err := strconv.ParseUint(values["MainPID"], 10, 22)
+	if err != nil || strconv.FormatUint(pid, 10) != values["MainPID"] ||
+		(values["SubState"] == "running" && pid <= 1) || (values["SubState"] != "running" && pid != 0) {
 		return unknownService
 	}
 	// Report only reviewed, internally consistent pairs. In particular,

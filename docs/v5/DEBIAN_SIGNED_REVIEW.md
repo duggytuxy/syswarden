@@ -800,6 +800,41 @@ links without following them. Preserve discrepancies and local overrides
 for review. These auxiliary exports do not extend the signed campaign or
 prove ACLs, effective access, package ownership of shared paths or removal.
 
+### Read independent copies of installed files
+
+Use the following optional checks when a trusted collector can retain
+private, consistent copies of the files at each observation. Preserve
+the original captures separately. Never point either option at a live
+installation. Use absolute paths to separate reviewer-owned 0700
+directories. Each must contain exactly the stage directories listed
+below. The reviewer must own all copies. Use mode 0700 on the stage
+roots and all nested directories and mode 0400 or 0600 on regular
+files. Keep the original installed permissions in the separate metadata
+exports. Reproduce the paths below each stage root.
+For example, the copy of the running installation's catalog at the
+initial observation belongs at `initial/opt/syswarden/signatures.json`.
+
+| Add to the signed comparison | Required stages | Expected count |
+| --- | --- | --- |
+| #235 `--package-snapshots "${PACKAGE_COPIES:?}"` after `--package-metadata` | `initial`, `recovered`, `reloaded`, `rebooted`, `restored`, `repeated`, `final_restore` | `package_copies_compared` equals `package_metadata_entries_compared` |
+| #265 `--conffile-snapshots "${CONFFILE_COPIES:?}"` after `--dpkg-conffile-metadata` and its pin | The same seven plus `preflight` and `interrupted` | `conffile_copies_compared` equals nine times the number of approved active unrelated conffiles |
+
+For the package, preserve regular file bytes and literal launcher
+links. The reader compares them with the corresponding original or
+candidate DEB. For unrelated conffiles, preserve the administrator's
+actual regular files. The reader hashes them against the independently
+pinned installed checksums, including during interruption. Never fill
+a missing observation from another stage or from a package archive.
+
+The reader checks only expected members. It rejects linked ancestors,
+shared file identities, device changes below a stage root and links in
+place of regular files. It never follows a launcher. Limits are 32 path
+components, 128 MiB per file and 512 MiB per stage for each option.
+Keep copies private and stationary. A discrepancy stops review. Preserve
+the originals and investigate before continuing. These copies cannot
+establish installed permissions, collector authenticity, uninterrupted
+protection or the absence of additional files.
+
 ### Compare the running core with the installed package
 
 For #235 add `--running-core` to the `--package-controls` comparison.

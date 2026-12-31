@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-aEBEWyhbVOAgySJCeQKsVIe/T9S4ckXLo9f/v5cd01E='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-imuRENp7pGKbiLXh3xZzPQ/aBfz9oD9VOp2/q8vsEOg='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Structure}}Firewall structure{{else if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -168,8 +168,10 @@ tr:hover { background: var(--tint) }
 .history li + li { border-top: 1px solid var(--line) }
 .history time { word-break: break-word; font-size: .92rem }
 .history .quality { justify-self: start }
-#layer-review a,#deadline-review a,#measurement-review a { color: var(--blue); font-size: .875rem; text-underline-offset: .15em }
-#layer-review a:focus-visible,#deadline-review a:focus-visible,#measurement-review a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
+:is(#layer-review,#deadline-review,#measurement-review,[aria-labelledby="task-title"],[aria-labelledby="affected-title"]) a { color: var(--blue); font-size: .875rem; text-underline-offset: .15em }
+:is(#layer-review,#deadline-review,#measurement-review,[aria-labelledby="task-title"],[aria-labelledby="affected-title"]) a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
+#measurement-review a,.history a[href^="#measurement-"] { display: inline-flex; min-height: 2.75rem; align-items: center }
+#measurement-review a:target { background: var(--tint); outline: 2px solid var(--blue); outline-offset: 2px }
 #layer-review li small { display: block }
 @media (max-width: 48rem) {
   .history summary span { display: block; margin: .2rem 0 0 1rem }
@@ -237,6 +239,7 @@ tr:hover { background: var(--tint) }
 .block-state strong { color: var(--blue); font-size: 1.28rem }
 .block-facts { margin-top: 1.2rem; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap: .9rem }
 .block-facts div { min-width: 0; padding: .95rem; display: grid; gap: .45rem; border: 0; background: var(--canvas); border-radius: .75rem }
+.block-facts .capture-stage { grid-column: 1 / -1; background: var(--tint) }
 .block-facts dt { color: var(--muted); font-size: .85rem }
 .block-facts dt::before { display: none }
 .block-facts dd { font-size: 1rem; text-align: left; font-variant-numeric: tabular-nums }
@@ -339,13 +342,14 @@ tr:hover { background: var(--tint) }
 {{if gt (len .Timed) 1}}
 <section class="records" id="measurement-review" aria-labelledby="measurement-title">
 <h2 id="measurement-title">Compare measurement ages</h2>
-<p class="hint">Only affected positions with current timing appear here. Oldest marks every tie in each column before rounding. Age alone cannot verify a block.</p>
+<p class="hint">Only affected positions with current timing appear here. Open a position for details. Longest and Oldest use exact times before rounding. Age alone cannot verify a block.</p>
 <table aria-label="Measurement ages at assessment">
-<thead><tr><th scope="col">Position</th><th scope="col">Firewall age</th><th scope="col">Node age</th><th scope="col">First timestamp</th><th scope="col">Time apart</th></tr></thead>
+<thead><tr><th scope="col">Position</th><th scope="col">Challenge to capture</th><th scope="col">Firewall age</th><th scope="col">Node age</th><th scope="col">First timestamp</th><th scope="col">Time apart</th></tr></thead>
 <tbody>
 {{range .Timed}}
 <tr>
-<th scope="row"><a href="#timing-{{.Position}}">Position {{.Position}}</a></th>
+<th scope="row"><a id="measurement-{{.Position}}" aria-label="Inspect timing for position {{.Position}}" href="#timing-{{.Position}}">Position {{.Position}}</a></th>
+<td><small aria-hidden="true">Challenge to capture</small>{{.ChallengeToCapture}}{{if .LongestToCapture}} <strong>Longest</strong>{{end}}</td>
 <td><small aria-hidden="true">Firewall age</small>{{.CaptureAge}}{{if .OldestCapture}} <strong>Oldest</strong>{{end}}</td>
 <td><small aria-hidden="true">Node age</small>{{.ObservationAge}}{{if .OldestObservation}} <strong>Oldest</strong>{{end}}</td>
 <td><small aria-hidden="true">First timestamp</small>{{.FirstMeasurement}}</td>
@@ -356,7 +360,7 @@ tr:hover { background: var(--tint) }
 </table>
 {{if or .ToCollection.Positions .AfterCollection.Positions}}
 <h2 id="wait-title">Longest waits for firewall evidence</h2>
-<p class="hint">Each interval lists all exact ties above zero. Check acquisition first for a long wait before collection. For a long wait after collection, check the assessment schedule.</p>
+<p class="hint">These waits start after capture. Check collection timing for the first interval and the assessment schedule for the second. Zero waits are omitted.</p>
 {{template "firewall-wait" .ToCollection}}
 {{template "firewall-wait" .AfterCollection}}
 {{end}}
@@ -434,6 +438,7 @@ tr:hover { background: var(--tint) }
 <summary>Evidence timing for position {{.Position}}<span>Capture age {{.Timing.CaptureAge}} at assessment</span></summary>
 <div class="block-state">{{with .Timing}}
 <dl class="block-facts" aria-label="Elapsed time at assessment">
+<div class="capture-stage"><dt>Longest stage at this position</dt><dd>{{.LongestStage}}</dd></div>
 <div><dt>Challenge to capture</dt><dd>{{.ChallengeToCapture}}</dd></div>
 <div><dt>Capture to collection</dt><dd>{{.CaptureToCollection}}</dd></div>
 <div><dt>Collection to assessment</dt><dd>{{.CollectionToAssessment}}</dd></div>
@@ -448,6 +453,8 @@ tr:hover { background: var(--tint) }
 <div><dt>Review time left at assessment</dt><dd>{{.ReviewLeft}}</dd></div>
 </dl>
 <p class="hint">The node and firewall were measured separately. Collection cannot refresh either measurement. These intervals describe the snapshot.</p>
+{{end}}{{if gt (len $.Structure.Timed) 1}}
+<p><a href="#measurement-{{.Position}}">Return to position {{.Position}} in the comparison</a></p>
 {{end}}</div>
 </details>
 {{else}}

@@ -375,3 +375,25 @@ Each operation includes both producers, result buffers and validation.
 Compare elapsed nanoseconds per delivery and allocated bytes per burst
 under the same conditions. These measurements do not measure peak memory,
 production latency, corpus coverage or an enforcement rate.
+
+### Account for unmatched collector notices
+
+`Engine.IngressAccounting()` reports cumulative counts for one engine
+instance. It counts only attributed matches reaching the direct or socket
+collector pairing stage. Reading the snapshot neither expires records
+nor resets the counters. A new engine starts from zero.
+
+- `Direct` and `Socket` include both deliveries of each matched pair.
+- `Paired` counts completed pairs. `Pending` counts unmatched records in
+  the queue, including those awaiting the next delivery to trigger cleanup.
+- `Expired` counts removals after the pairing window. `Evicted` counts
+  removals at the capacity limit. Treat any increase in evictions as a
+  gap in the ability to distinguish duplicate deliveries.
+
+Check that `Direct + Socket = 2 * Paired + Pending + Expired + Evicted`.
+One snapshot cannot establish source completeness or a detection rate.
+The counters contain no client data and do not affect response thresholds.
+
+```sh
+go test -race -p=1 -count=1 -run '^TestNotice(Burst|Accounting)' ./src/core/syswarden-core/engine
+```

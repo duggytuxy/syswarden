@@ -27,6 +27,7 @@ func noticeBurst(t testing.TB, count int) func() {
 		now = now.Add(ingressDedupWindow + time.Nanosecond)
 		first, second := make([]*Match, count), make([]*Match, count)
 		var wg sync.WaitGroup
+		before := e.IngressAccounting()
 		wg.Go(func() {
 			for i, line := range direct {
 				first[i] = e.ScanIngress(IngressSourceDirect, line)
@@ -38,6 +39,11 @@ func noticeBurst(t testing.TB, count int) func() {
 			}
 		})
 		wg.Wait()
+		n := uint64(len(records))
+		after := e.IngressAccounting()
+		if after.Direct-before.Direct != n || after.Socket-before.Socket != n || after.Paired-before.Paired != n || after.Pending != 0 || after.Expired != 0 || after.Evicted != 0 {
+			t.Fatal("collector accounting mismatch", before, after)
+		}
 		for i, m := range first {
 			if (m == nil) == (second[i] == nil) {
 				t.Fatalf("expected one match for record %d", i)
@@ -76,5 +82,53 @@ func BenchmarkNoticeBurst(b *testing.B) {
 			b.ReportMetric(float64(size*2), "deliveries/op")
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*size*2), "ns/delivery")
 		})
+	}
+}
+
+func TestNoticeAccountingSeparatesEvictionExpiryAndPairs(t *testing.T) {
+	e := newNoticeEngineWithWindow(t, 2, 60)
+	now := time.Unix(1_800_000_000, 0)
+	e.ingressNow = func() time.Time { return now }
+	const notice = "192.0.2.31 notice from 192.0.2.99"
+	e.ScanIngress(IngressSourceUDS, "unmatched")
+	e.ScanIngress(IngressSource(0), notice)
+	if e.IngressAccounting() != (IngressCounts{}) {
+		t.Fatal("counted an ineligible record")
+	}
+	for range ingressPendingLimit + 1 {
+		if e.ScanIngress(IngressSourceDirect, notice) == nil {
+			t.Fatal("lost direct notice")
+		}
+	}
+	want := IngressCounts{Direct: ingressPendingLimit + 1, Pending: ingressPendingLimit, Evicted: 1}
+	if got := e.IngressAccounting(); got != want {
+		t.Fatal("eviction at capacity", got)
+	}
+	now = now.Add(ingressDedupWindow)
+	if e.ScanIngress(IngressSourceUDS, notice) != nil {
+		t.Fatal("missed pair at window boundary")
+	}
+	want.Socket++
+	want.Paired++
+	want.Pending--
+	now = now.Add(time.Nanosecond)
+	if got := e.IngressAccounting(); got != want {
+		t.Fatal("snapshot consumed pending records", got)
+	}
+	e.ScanIngress(IngressSourceUDS, notice)
+	want.Socket++
+	want.Expired = ingressPendingLimit - 1
+	want.Pending = 1
+	if got := e.IngressAccounting(); got != want {
+		t.Fatal("lost distinction between expiry and eviction", got)
+	}
+	if e.ScanIngress(IngressSourceDirect, notice) != nil {
+		t.Fatal("missed pair after expiry")
+	}
+	want.Direct++
+	want.Paired++
+	want.Pending = 0
+	if got := e.IngressAccounting(); got != want {
+		t.Fatal("failed to drain", got)
 	}
 }

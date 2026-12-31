@@ -221,7 +221,12 @@ func (p Plan) separateSafeguards() bool {
 			return false
 		}
 	}
-	return true
+	// A state, owner or incident record cannot also specify how to
+	// verify or undo the change. Review those procedures independently.
+	pins = append(pins, p.PolicySHA256, p.CatalogSHA256, p.IncidentSHA256, p.Scope.TargetSHA256,
+		p.OwnershipSHA256, p.PreconditionsSHA256, p.BeforeSHA256, p.AfterSHA256)
+	return p.VerificationSHA256 != p.RollbackSHA256 &&
+		!slices.Contains(pins, p.VerificationSHA256) && !slices.Contains(pins, p.RollbackSHA256)
 }
 
 // PreviewPlan validates a draft and describes the review requirements.

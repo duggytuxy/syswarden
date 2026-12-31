@@ -62,6 +62,7 @@ type dashboardAlerts struct {
 	pauseNext, pauseRepeat     bool
 	openGroup, openFirewall    bool
 	openOverlap                bool
+	pairKind                   int // Watch only. The feed still shows both sources.
 }
 
 func (d dashboardAlerts) allowsRepeat() bool {
@@ -110,6 +111,11 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	if d.openOverlap {
 		text.WriteString("\n  Pause for the same IP in both sources.\n")
 		text.WriteString("  Wait for a new kernel observation and WAF report.\n")
+		if d.pairKind != 0 {
+			kind := dashboardWAFKinds[d.pairKind]
+			fmt.Fprintf(text, "  WAF trigger  %s  %s\n", kind.label, kind.code)
+			text.WriteString("  Other reports stay visible without triggering.\n")
+		}
 		text.WriteString("  The same IP cannot prove a common incident.\n")
 	} else if d.pauseRepeat || d.openGroup {
 		text.WriteString("\n  Pause on two new receipts retained together.\n")
@@ -154,7 +160,16 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 		}
 		fmt.Fprintf(text, "  %s %-9s %s\n", mark, source.key, source.description)
 	}
-	if d.source >= 0 && d.source < len(dashboardAlertSources) && dashboardAlertSources[d.source].key == "WAF" &&
+	if d.openOverlap {
+		kind := dashboardWAFKinds[d.pairKind]
+		label := kind.label
+		if d.pairKind == 0 {
+			label = "Any known WAF action"
+		}
+		fmt.Fprintf(text, "  Left/Right WAF trigger   %d of %d   Home/End First/last\n", d.pairKind+1, len(dashboardWAFKinds)-1)
+		fmt.Fprintf(text, "  > %-22s %s\n", label, kind.code)
+		text.WriteString("  The feed still shows all report kinds.\n")
+	} else if d.source >= 0 && d.source < len(dashboardAlertSources) && dashboardAlertSources[d.source].key == "WAF" &&
 		d.kind >= 0 && d.kind < len(dashboardWAFKinds) {
 		kind := dashboardWAFKinds[d.kind]
 		fmt.Fprintf(text, "  Left/Right Report kind    %d of %d    Home/End First/last\n", d.kind+1, len(dashboardWAFKinds))
@@ -218,17 +233,23 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		*d = dashboardAlerts{}
 		return true
 	}
+	// A decoding error cannot supply a matching IP. Keep the watch
+	// separate from the single-source filter when changing sources.
+	kind, last := &d.kind, len(dashboardWAFKinds)-1
+	if d.openOverlap {
+		kind, last = &d.pairKind, last-1
+	}
 	switch event.Key() {
 	case tcell.KeyEnter:
 		d.confirmed = true
 	case tcell.KeyLeft:
-		d.kind = max(0, d.kind-1)
+		*kind = max(0, *kind-1)
 	case tcell.KeyRight:
-		d.kind = min(len(dashboardWAFKinds)-1, d.kind+1)
+		*kind = min(last, *kind+1)
 	case tcell.KeyHome:
-		d.kind = 0
+		*kind = 0
 	case tcell.KeyEnd:
-		d.kind = len(dashboardWAFKinds) - 1
+		*kind = last
 	case tcell.KeyUp:
 		d.source = max(0, d.source-1)
 	case tcell.KeyDown:
@@ -262,6 +283,9 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	if d.source != 0 {
 		d.openOverlap = false
 	}
+	if !d.openOverlap {
+		d.pairKind = 0
+	}
 	if !d.allowsRepeat() {
 		d.pauseRepeat, d.openGroup = false, false
 	}
@@ -272,7 +296,8 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 	if !d.confirmed {
 		return true
 	}
-	if !d.open || d.reviewing || pipe == nil || !local || d.source < 0 || d.source >= len(dashboardAlertSources) {
+	if !d.open || d.reviewing || pipe == nil || !local || d.source < 0 || d.source >= len(dashboardAlertSources) ||
+		d.pairKind != 0 && !d.openOverlap {
 		return false
 	}
 	choice := dashboardAlertSources[d.source].key
@@ -283,10 +308,14 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		choice += "+" + dashboardWAFKinds[d.kind].code
 	}
 	if d.openOverlap {
-		if choice != "ALL" || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup {
+		if choice != "ALL" || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup ||
+			d.pairKind < 0 || d.pairKind >= len(dashboardWAFKinds) || dashboardWAFKinds[d.pairKind].code == "JSON ERROR" {
 			return false
 		}
 		choice = "BOTH+ALL"
+		if d.pairKind > 0 {
+			choice += "+" + dashboardWAFKinds[d.pairKind].code
+		}
 	} else if d.openFirewall {
 		if d.pauseNext || d.pauseRepeat || d.openGroup {
 			return false

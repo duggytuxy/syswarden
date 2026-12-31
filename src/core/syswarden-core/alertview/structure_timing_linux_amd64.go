@@ -1,6 +1,7 @@
 package alertview
 
 import (
+	"strings"
 	"time"
 
 	v5 "syswarden-core/contracts/v5"
@@ -13,10 +14,31 @@ type StructureTiming struct {
 	CaptureAge, ObservationAge, ReviewLeft                          string `json:"-"`
 	FirstMeasurement, MeasurementGap, ObservationToCollection       string `json:"-"`
 	LongerWait, WaitDifference                                      string `json:"-"`
+	LongestStage                                                    string `json:"-"`
 	// WindowUsed starts at the trusted challenge rounded down to the
 	// millisecond. Capture age alone can understate the consumed lifetime.
 	WindowUsed       string `json:"-"`
 	FirewallAtCutoff bool   `json:"-"`
+}
+
+// Compare all three intervals of one assessment before formatting.
+// Include positive ties without turning a clock difference into a cause.
+func longestFirewallStage(toCapture, toCollection, toAssessment time.Duration) string {
+	longest := max(toCapture, toCollection, toAssessment)
+	if longest == 0 {
+		return "No elapsed time"
+	}
+	var stages []string
+	if toCapture == longest {
+		stages = append(stages, "Challenge to capture")
+	}
+	if toCollection == longest {
+		stages = append(stages, "Capture to collection")
+	}
+	if toAssessment == longest {
+		stages = append(stages, "Collection to assessment")
+	}
+	return strings.Join(stages, ", ")
 }
 
 // ProjectStructureTiming requires the authenticated measurement pair for
@@ -66,6 +88,7 @@ func ProjectStructureTiming(challenge, capture, observed, collected, assessed, u
 		CaptureToCollection:     interval(before),
 		CollectionToAssessment:  interval(after),
 		LongerWait:              longer,
+		LongestStage:            longestFirewallStage(capture.Sub(challenge), before, after),
 		WaitDifference:          interval((before - after).Abs()),
 		CaptureAge:              interval(assessed.Sub(capture)),
 		ObservationAge:          interval(assessed.Sub(observed)),

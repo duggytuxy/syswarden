@@ -121,6 +121,34 @@ func firewalldSourceKey(token string) string {
 	return token
 }
 
+// A planned LAN permission must not claim a source already bound to
+// another zone. Compare the entire active inventory, including peers of
+// the API zone. A new source need not overlap any current API binding.
+func (z firewalldZoneBinding) conflictsWithTrustedSources(desired map[string]linuxWrapperRule) bool {
+	wanted := make(map[string]bool)
+	for _, rule := range desired {
+		if rule.backend == "firewalld" && rule.kind == "source" && rule.zone == firewalldSourceZone {
+			wanted[firewalldSourceKey(rule.value)] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return false
+	}
+	if z.name != firewalldSourceZone {
+		for _, token := range z.sources {
+			if wanted[firewalldSourceKey(token)] {
+				return true
+			}
+		}
+	}
+	for peer, count := range z.otherSources {
+		if count > 0 && peer.zone != firewalldSourceZone && wanted[firewalldSourceKey(peer.token)] {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveFirewalldPortZone selects a zone only from explicit API interface
 // bindings, or from the unique interface-bound zone when no scope was configured.
 // Other zones are preserved regardless of their names or default annotation.

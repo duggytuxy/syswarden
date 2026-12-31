@@ -180,7 +180,14 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 			return errAmbiguousReporting
 		}
 		target := tomlEditTarget{relative: relative, name: filepath.Base(relative), master: relative == "config.toml"}
-		if err := checkReportingOrigin(root, target, snapshot.identity(target), content); err != nil {
+		if DeclaresMigrationDefaults(content) {
+			return errors.New("preserve the generated migration default for original recovery")
+		}
+		original, err := openReportingOriginal(root, target, snapshot.identity(target))
+		if err != nil {
+			return err
+		}
+		if err := original.Close(); err != nil {
 			return err
 		}
 		plan = append(plan, replacement{target, updated})
@@ -280,7 +287,7 @@ func retireReportingConfiguration(ctx context.Context, root string, publish bool
 			}
 			return snapshot.revalidateTarget(root, target, edit.content)
 		}
-		if err := replaceReportingFile(root, target, edit.content, snapshot.identity(target), verify, after); err != nil {
+		if err := publishReportingReplacement(root, target, edit.content, snapshot.identity(target), verify, after); err != nil {
 			return err
 		}
 		next, content, err := captureModuleInputs(root, target, nil)
@@ -375,31 +382,54 @@ func refuseOtherReportingStages(root, active string) error {
 // migration default must retain its original recovery path, even on a
 // filesystem that cannot expose its generation. Historical v4 templates
 // without a receipt use the independently pinned exact variants.
-func checkReportingOrigin(root string, target tomlEditTarget, expected *secureFileIdentity, raw []byte) error {
-	if DeclaresMigrationDefaults(raw) {
-		return errors.New("preserve the generated migration default for original recovery")
-	}
+func openReportingOriginal(root string, target tomlEditTarget, expected *secureFileIdentity) (*os.File, error) {
 	parent, err := openConfigDirectory(target.directory(root), false, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer parent.Close()
 	file, err := parent.OpenFile(target.name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer file.Close()
 	current, err := file.Stat()
-	if err != nil || !sameSecureFileMetadata(expected.info, current) {
-		return errors.New("configuration origin changed before reporting retirement")
+	if err != nil || expected == nil || !sameSecureFileMetadata(expected.info, current) {
+		return nil, errors.Join(errors.New("configuration origin changed before reporting retirement"), file.Close())
 	}
+	if err := requireUnmarkedReportingOriginal(file); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
+}
+
+func requireUnmarkedReportingOriginal(file *os.File) error {
 	// Even an unrecognized role or malformed witness must survive. A verifier
 	// limited to known generated filenames cannot establish its absence.
-	_, err = unix.Fgetxattr(int(file.Fd()), migrationOriginAttribute, nil)
+	_, err := unix.Fgetxattr(int(file.Fd()), migrationOriginAttribute, nil)
 	if !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return errors.New("preserve the original configuration creation evidence for recovery")
 	}
 	return nil
+}
+
+// Keep the original open through exchange. Its name now refers to the
+// replacement and rename can change ctime. Check the original inode again
+// after the final lifecycle callback while rollback is still possible.
+func publishReportingReplacement(root string, target tomlEditTarget, content []byte, expected *secureFileIdentity, before, after func() error) error {
+	original, err := openReportingOriginal(root, target, expected)
+	if err != nil {
+		return err
+	}
+	check := func(validate func() error) func() error {
+		return func() error {
+			if err := validate(); err != nil {
+				return err
+			}
+			return requireUnmarkedReportingOriginal(original)
+		}
+	}
+	err = replaceReportingFile(root, target, content, expected, check(before), check(after))
+	return errors.Join(err, original.Close())
 }
 
 func removeRetiredReportingAssignments(content []byte) ([]byte, bool, error) {

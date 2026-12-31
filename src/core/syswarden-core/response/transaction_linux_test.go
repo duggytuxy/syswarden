@@ -139,6 +139,53 @@ func TestPlaybookAdmissionSeparatesSafeguards(t *testing.T) {
 	}
 }
 
+func TestPlaybookAdmissionRequiresIndependentProcedures(t *testing.T) {
+	for _, kind := range []string{Block, Isolate, Quarantine} {
+		t.Run(kind, func(t *testing.T) {
+			original := playbookFixture(kind, testStart)
+			pins := []string{original.PolicySHA256, original.CatalogSHA256, original.IncidentSHA256,
+				original.Scope.TargetSHA256, original.OwnershipSHA256, original.PreconditionsSHA256,
+				original.BeforeSHA256, original.AfterSHA256}
+			if kind == Quarantine {
+				f := original.Artifact
+				pins = append(pins, f.BaselineSHA256, f.ContentSHA256, f.MetadataSHA256, f.EvidenceSHA256)
+			} else {
+				a := original.Access
+				pins = append(pins, a.SSHSHA256, a.ConsoleRecoverySHA256, a.HASHA256, a.ExclusionsSHA256, a.LocalExpirySHA256)
+			}
+			for _, pin := range append(pins, original.VerificationSHA256, original.RollbackSHA256) {
+				for _, undo := range []bool{false, true} {
+					p := original
+					if undo {
+						p.RollbackSHA256 = pin
+					} else {
+						p.VerificationSHA256 = pin
+					}
+					if p == original {
+						continue
+					}
+					q := signedAttempt(t, p)
+					d := privateDir(t, "")
+					at := q.Inspection.ObservedAt
+					if preview, err := PreviewPlan(p); preview != (Preview{}) || !errors.Is(err, ErrInvalidPlan) {
+						t.Fatal("reused procedure received a preview", err)
+					}
+					if got, err := Begin(d, q, at); got != (Receipt{}) || !errors.Is(err, ErrApproval) {
+						t.Fatal("reused procedure received an intent", err)
+					}
+					if entries, err := d.ReadDir(-1); err != nil || len(entries) != 0 {
+						t.Fatal("refusal created a record", err)
+					}
+					if _, err := q.authorize(at); err != nil {
+						t.Fatal("historical signed request could no longer be replayed", err)
+					}
+				}
+			}
+			beginFixture(t, privateDir(t, ""), kind)
+		})
+	}
+}
+
 func TestApprovedRecoveryAtEachBoundary(t *testing.T) {
 	for _, kind := range []string{Block, Isolate, Quarantine} {
 		t.Run(kind, func(t *testing.T) {

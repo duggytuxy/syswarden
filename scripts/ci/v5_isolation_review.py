@@ -548,7 +548,7 @@ _HEADER = b"syswarden.isolation-challenges.v1\n"
 _MAX_CHALLENGES = 65536
 
 
-def _retire_challenge(directory: Path, challenge: str) -> None:
+def _retire_challenge(directory: Path, challenge: str, approved_sha256: str | None = None) -> None:
     """Spend the caller's challenge once, even if the following evidence review fails."""
     _check(directory.is_absolute() and seal._pin(challenge))
     entry = _digest(bytes.fromhex(challenge)).encode("ascii")
@@ -566,6 +566,10 @@ def _retire_challenge(directory: Path, challenge: str) -> None:
             _check(0 <= length < 65 * _MAX_CHALLENGES and length % 65 == 0)
             raw = os.pread(fd, before.st_size + 1, 0)
             _check(len(raw) == before.st_size and raw.startswith(_HEADER))
+            if approved_sha256 is not None:
+                # Check the independently retained predecessor while holding
+                # the same exclusive lock that protects the append.
+                _check(seal._pin(approved_sha256) and _digest(raw) == approved_sha256)
             rows = raw[len(_HEADER):].split(b"\n")
             _check(rows.pop() == b"" and len(set(rows)) == len(rows) and entry not in rows)
             _check(all(re.fullmatch(rb"[0-9a-f]{64}", row) for row in rows))
@@ -733,10 +737,12 @@ def main() -> int:
              "review-native-expiry": 8, "review-native-archives": 5, "review-native-expiry-archives": 8,
              "require-native-coverage": 8, "require-native-progress": 9,
              "require-native-checkpoint": 10, "require-native-collectors": 11, "require-native-witness": 13,
-             "require-native-witness-once": 14}
+             "require-native-witness-once": 14, "require-native-witness-pinned": 15}
     mode = args[0] if args else ""
     count = modes.get(mode)
-    witnessed = mode in ("require-native-witness", "require-native-witness-once")
+    pinned = mode == "require-native-witness-pinned"
+    retire = pinned or mode == "require-native-witness-once"
+    witnessed = retire or mode == "require-native-witness"
     signed = witnessed or mode in ("require-native-checkpoint", "require-native-collectors")
     if count is None or len(args) < count or (len(args) > count and not signed):
         print("Usage: template or template-native RELEASE COMMIT QUALIFICATION_SHA256 or "
@@ -756,7 +762,8 @@ def main() -> int:
               "BUILDS_SHA256 PAIR_SHA256 EXPIRY_SHA256 PREVIOUS_SHA256 AUTHORITY_SHA256 [REVOKED_SHA256 ...] or "
               "require-native-collectors with ROSTER_SHA256 between AUTHORITY_SHA256 and the revocations or "
               "require-native-witness with WITNESS_SHA256 CHALLENGE after ROSTER_SHA256 or "
-              "require-native-witness-once with PRIVATE_LEDGER_DIRECTORY after CHALLENGE",
+              "require-native-witness-once with PRIVATE_LEDGER_DIRECTORY after CHALLENGE or "
+              "require-native-witness-pinned with LEDGER_SHA256 after PRIVATE_LEDGER_DIRECTORY",
               file=sys.stderr)
         return 2
     try:
@@ -775,16 +782,18 @@ def main() -> int:
                     options["roster_sha256"] = args[10]
                 if witnessed:
                     options["witness"] = (args[11], args[12])
-                if mode == "require-native-witness-once":
-                    _retire_challenge(Path(args[13]), args[12])
+                if retire:
+                    _retire_challenge(Path(args[13]), args[12], args[14] if pinned else None)
                 args = args[:9]
             if signed or mode in ("review-native-progress", "require-native-progress"):
                 options["previous_sha256"] = args.pop()
             if require or mode.endswith("-archives"):
                 options["archives"] = True
             result = review(sys.stdin.buffer, *args[1:], **options)
-            if mode == "require-native-witness-once":
+            if retire:
                 result["progress"]["witness_challenge_retired"] = True
+                if pinned:
+                    result["progress"]["witness_ledger_matched"] = True
             if mode == "summarize-native":
                 result = _roadmap(result)
         if require:

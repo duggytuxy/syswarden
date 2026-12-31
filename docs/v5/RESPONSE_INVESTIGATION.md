@@ -203,6 +203,28 @@ The [recovery test](../../src/core/syswarden-core/response/disputed_rollback_lin
 simulates acknowledgement loss after synchronization. It leaves native
 rollback, power loss and continuous access checks open.
 
+## Reconcile a lost final rollback acknowledgement
+
+For #230, when the network rollback intent is acknowledged but the final
+write is uncertain, use `OfflineReview.ReviewDisputedRollbackOutcome`.
+Keep the signed intent as the prefix. Pin the signed terminal observation
+independently as the successor. Retain the application, verification,
+optional expiry, intent and terminal inspections in order. Authorize all
+reads under one exclusive lease on the original records and current
+incident publication. Repeat the ownership, access and unrelated policy
+checks around replay.
+
+Read `History` before comparing `ObservedState`. A signed failure stays
+`failed` with a missing confirmation even when the original state has
+returned. A signed return stays `rolled_back` with a redacted result even
+if the effect is present again. Investigate any disagreement. Preserve
+the records and resolve the protected head independently. This comparison
+cannot retry a rollback, advance the head or prove timely restoration.
+
+The [regression](../../src/core/syswarden-core/response/disputed_rollback_linux_amd64_test.go)
+models both outcomes before and after a recorded expiry. A missing write,
+reused capsule, unverified application or loss of access prevents review.
+
 ## Review expiry before verification
 
 When a block or isolation reaches its deadline directly from `pending`

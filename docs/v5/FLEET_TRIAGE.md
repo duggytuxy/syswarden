@@ -238,6 +238,18 @@ Selecting **KERNEL** or **WAF** turns off this watch. The [picker tests](../../s
 check the confirmed local choice and cancellation. The handoff sends
 no address or previous receipt.
 
+With the comparison on, use Left and Right to select the **WAF trigger**.
+For example, press Right twice to wait for **WAF ban report**. Check
+`BANNED` in the review. The feed still shows all report kinds, including
+simulations. Home restores **Any known action**. End selects **Compliance
+drift**. Only recognized reports with a usable address can complete the
+pair. Choosing another pause or source clears the trigger.
+
+The [confirmation checks](../../src/core/syswarden-tui/alerts_pair_kind_linux_amd64_test.go)
+cover all seven actions and the 60-column layout. A confirmed watch
+sends `BOTH+ALL` with an optional exact action such as `BOTH+ALL+BANNED`.
+Use matching builds. An older viewer can reject the extra action.
+
 For a specific **WAF** kind, use Left and Right before pressing Enter.
 For example, press `a`, `f`, `f`, Right, Enter to follow detections
 from the first live receipt. A ban report, simulation and shadow alert

@@ -196,9 +196,22 @@ with the same normalized IP. Either can arrive first. You can use
 Clear any source, context and report kind filters first. Press Shift+B
 again to cancel the watch.
 
+To wait specifically for a WAF ban report, press `]` twice during
+**WAIT BOTH**. Check **WAF watch BANNED** in the footer. Use `[` to
+step back toward **Any known action**. Each change starts the watch
+again. Both receipts must arrive after that change. To make the choice
+before collection starts, use the [local dashboard](FLEET_TRIAGE.md#move-from-the-local-dashboard-to-live-alerts).
+
+Other WAF reports remain in the feed. A simulation between a ban report
+and a kernel observation cannot replace that ban report in the automatic
+comparison. Inspect the selected pair before leaving it. The next manual
+comparison uses the nearest eligible receipt of any recognized kind.
+The [watch tests](../../src/core/syswarden-cli/cmd/alerts_pair_kind_linux_amd64_test.go)
+exercise both arrival orders, pending reports and a changed trigger.
+
 Both receipts must still be in the 128-row window. An ambiguous report,
 a decoding error or an unavailable IP cannot complete the pair.
-For example, two kernel observations followed by a WAF simulation for
+With **Any known action**, two kernel observations followed by a WAF simulation for
 the same IP open a comparison of the second observation and the
 simulation. The interval uses local receipt times in delivery order.
 `clock reversed` means the second time preceded the first.

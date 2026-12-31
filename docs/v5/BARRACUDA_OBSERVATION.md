@@ -195,3 +195,52 @@ both journal anchors. Pass the original report with its final LF to
 `History.VerifyTimeline`. It checks canonical encoding and recomputes the
 counts from the recovered pair. Equal counts alone cannot identify the
 source export or authenticate a sender.
+
+## Check redelivery across a restart
+
+During an observation review, compare the last retained pairs from before
+a restart with the first pairs after it. Use the same approved receiver.
+Supply two to eight complete pair documents in receipt order, one canonical
+JSON line each. The first receipt in each pair must follow the last receipt
+of the preceding pair. The limit is 4096 deliveries across eight pairs.
+
+The example below repeats the same three deliveries a minute later.
+It uses only synthetic input and the existing observation approval.
+
+```sh
+jq -cn '
+  "swb1|2026-01-15 12:00:00.000 +0000|WF|demo|r1|192.0.2.1|DENY|None|a1\n" as $a |
+  "swb1|2026-01-15 12:00:01.000 +0000|WF|demo|r2|192.0.2.1|DENY|Locked|a1\n" as $b |
+  ("00", "01") as $minute |
+  {schema:"syswarden.barracuda-exports.v1",
+   account:"lab", application:"demo", endpoint:"store",
+   first_received_at:("2026-01-15T12:"+$minute+":02Z"), first:$a,
+   next_received_at:("2026-01-15T12:"+$minute+":03Z"), next:($a+$b)}
+' | syswarden-core --v5-barracuda-replay
+```
+
+```json
+{"schema":"syswarden.barracuda-replay.v1","windows":2,"deliveries":6,"unique_records":2,"within_window_repeats":2,"prior_window_repeats":2,"request_denials":2,"denials_reporting_lock":1,"clients_reporting_lock":1,"clients_reporting_lock_again":0}
+```
+
+Count extra copies within each pair first. Then count one repeat for
+each distinct ID already present in an earlier pair. These two counts
+plus unique records account for all deliveries. Only a distinct denial
+with a reported lock in a later pair can count a returning client. The
+example has two distinct records and zero returning clients. Changing
+one payload under an existing ID, mixing scopes or truncating the last
+line invalidates the entire report.
+
+The command reads finite input and keeps no state between invocations.
+It cannot detect a missing whole pair. For a continuity check, recover
+each pair with its independent input digest and signed journal anchors.
+Pass the histories and both independently retained outer anchors to
+`barracuda.VerifyReplay`. It checks every join and recomputes the report.
+A checkpoint recorded after the next window begins precludes this check.
+
+Use the returned private index only to compare an independent IP lock.
+`Correlate` returns the earliest receipt of that exact record, including
+its original checkpoint. The local duration limit still starts at the
+original event time. The receiver must independently establish the live
+lock, its real deadline and any intervening withdrawal. A repeated log
+neither renews a lock nor authorizes a firewall change.

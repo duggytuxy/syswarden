@@ -46,6 +46,15 @@ comparison. [Admission tests](../../src/core/syswarden-core/response/transaction
 exercise all three playbooks with matching signatures and approvals.
 Distinct digests alone cannot establish that the checks succeeded.
 
+For #231, supply two separate procedures for verification and rollback.
+Neither procedure may reuse a digest from the access checks, artifact,
+policy, catalog, incident, target, ownership, preconditions or expected
+states. For example, the digest of a recovery copy cannot describe the
+steps to restore it. Preserve the signed proposal for historical review
+and request the missing procedures before a new approval.
+`TestPlaybookAdmissionRequiresIndependentProcedures` exercises preview and
+intent refusal on all three playbooks, including newly signed requests.
+
 Require fresh MFA at approval and execution. A principal distinct from the
 initiator and executor must approve the exact digest. The transaction must
 start within five minutes of approval and before plan expiry. A playbook

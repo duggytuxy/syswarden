@@ -311,7 +311,7 @@ class IsolationTests(unittest.TestCase):
         self.doc = isolation.template(io.BytesIO(prefix), *self.pins, native=True)
 
         def combined(previous, records, status, *, first_record=None, writes=True, checkpoint=None,
-                     collectors=False, witness=False, ledger=None):
+                     collectors=False, witness=False, ledger=None, ledger_pin=None):
             current = json.dumps(self.doc).encode()
             build = json.dumps(dict(schema="syswarden.isolation-builds.v1", index_sha256=pin(current),
                                     executables=tools)).encode()
@@ -340,6 +340,9 @@ class IsolationTests(unittest.TestCase):
                 if ledger is not None:
                     mode = "require-native-witness-once"
                     extra.insert(4, ledger)
+                    if ledger_pin is not None:
+                        mode = "require-native-witness-pinned"
+                        extra.insert(5, ledger_pin)
                 pins.extend(extra)
                 head += signed
             data = head + guest + archives + records
@@ -419,7 +422,7 @@ class IsolationTests(unittest.TestCase):
         qualification = self.pins[-1]
 
         def verify(status, *, change=None, revoked=False, nonce=challenge, missing=False, reuse=False,
-                   ledger=None, fail=False):
+                   ledger=None, ledger_pin=None, fail=False):
             final = self.receipt(15, 23, b"private failure" if fail else b"private final",
                                  "failed" if fail else "passed")
 
@@ -440,7 +443,8 @@ class IsolationTests(unittest.TestCase):
                 if revoked:
                     extra.append(key)
                 return extra, custody + frame(roster) + proof + (b"" if missing else signature)
-            return combined(prior, records + final, status, checkpoint=checkpoint, witness=True, ledger=ledger)
+            return combined(prior, records + final, status, checkpoint=checkpoint, witness=True,
+                            ledger=ledger, ledger_pin=ledger_pin)
 
         return verify
 
@@ -485,6 +489,31 @@ class IsolationTests(unittest.TestCase):
                     self.assertNotIn(directory, json.dumps(result))
                 verify(1, ledger=directory)
                 self.assertEqual(path.read_bytes(), expected)
+
+    def test_pinned_witness_ledger_refuses_a_restored_prefix_or_substitution_before_append(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / isolation._LEDGER
+            approved = isolation._HEADER + pin(b"previous entry").encode() + b"\n"
+            for attempt, status in enumerate((0, 1, 3)):
+                challenge = pin(f"ledger attempt {attempt}".encode())
+                verify = self.witness_fixture(challenge)
+                for other in (isolation._HEADER, approved[:-65] + pin(b"replacement").encode() + b"\n"):
+                    path.write_bytes(other)
+                    path.chmod(0o600)
+                    verify(1, ledger=directory, ledger_pin=pin(approved))
+                    self.assertEqual(path.read_bytes(), other)
+                path.write_bytes(approved)
+                result = verify(status, ledger=directory, ledger_pin=pin(approved),
+                                fail=status == 3, revoked=status == 1)
+                if status != 1:
+                    self.assertTrue(result["progress"]["witness_ledger_matched"])
+                    self.assertTrue(result["progress"]["witness_challenge_retired"])
+                    self.assertEqual(result["coverage"]["open_by_operation"]["purge"], int(status == 3))
+                    self.assertFalse(result["release_acceptance"])
+                    self.assertNotIn(pin(approved), json.dumps(result))
+                approved += pin(bytes.fromhex(challenge)).encode() + b"\n"
+                verify(1, ledger=directory, ledger_pin=pin(approved))
+                self.assertEqual(path.read_bytes(), approved)
 
     def test_witness_ledger_requires_complete_private_uncontended_state(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -49,6 +49,17 @@ ownership or a protected migration receipt requires separate review.
 Preserve the source and use the corresponding owner or recovery procedure.
 A refusal leaves removal incomplete.
 
+For #252, migration keeps the original file open through each exchange
+and checks its creation attribute again after the lifecycle checks.
+If a recovery record appears on the original under its temporary name,
+the writer stops and attempts to restore that file while the exchange
+pair still matches. Keep the record and original private. Check which
+copy is active and resolve the older migration before trying again.
+Do not strip an attribute to resume cleanup. The
+[late ownership regression](../../src/core/syswarden-cli/config/reporting_retirement_test.go)
+uses synthetic records on the master file and a user module. It cannot
+exclude a change after the final check or prove installed recovery.
+
 For #252, run the dry run without modular environment overrides.
 Before exchanging any file, both review and migration validate the
 combined TOML policy in memory. The check substitutes every proposed

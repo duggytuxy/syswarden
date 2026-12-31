@@ -954,3 +954,69 @@ func TestRetiredReportingWithHistoricalHADefault(t *testing.T) {
 		t.Fatal("clean policy did not reopen", err)
 	}
 }
+
+func TestRetiredReportingPreservesLateOriginThroughRollback(t *testing.T) {
+	preserveOperatorPolicyGlobals(t)
+	for _, target := range []string{"config.toml", "modules/" + userModuleName} {
+		for _, after := range []bool{false, true} {
+			phase := "before"
+			if after {
+				phase = "after"
+			}
+			t.Run(target+"/"+phase, func(t *testing.T) {
+				root, _ := initializedUserModule(t)
+				if err := ParseConfig(root); err != nil {
+					t.Fatal(err)
+				}
+				active := GlobalConfig
+				path := filepath.Join(root, target)
+				keep := intentFixtureFiles(t, root)[path] + "\n"
+				original := keep + "[integrations." + retiredReporter + "]\nenabled=true\napi_key='" + reportingSentinel + "'\n"
+				if err := writeV4ReportingFixture(path, []byte(original), 0600); err != nil {
+					t.Fatal(err)
+				}
+				before := intentFixtureFiles(t, root)
+				dir, err := os.OpenRoot(filepath.Dir(path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer dir.Close()
+				file, err := dir.Open(filepath.Base(path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer file.Close()
+				info, err := file.Stat()
+				if err != nil {
+					t.Fatal(err)
+				}
+				const witness = "private-recovery-marker"
+				marked := false
+				err = RemoveRetiredReportingConfigurationWithPreflight(t.Context(), root, func() error {
+					files := intentFixtureFiles(t, root)
+					if marked || len(files) <= len(before) || (files[path] == keep) != after {
+						return nil
+					}
+					if err := unix.Fsetxattr(int(file.Fd()), migrationOriginAttribute, []byte(witness), unix.XATTR_CREATE); err != nil {
+						return err
+					}
+					marked = true
+					return nil
+				})
+				if !marked || err == nil || strings.Contains(err.Error(), reportingSentinel) || strings.Contains(err.Error(), witness) {
+					t.Fatal("late creation record ignored or disclosed", err)
+				}
+				current, statErr := os.Lstat(path)
+				buf := make([]byte, len(witness))
+				n, readErr := unix.Fgetxattr(int(file.Fd()), migrationOriginAttribute, buf)
+				if statErr != nil || !os.SameFile(info, current) || readErr != nil || n != len(buf) || string(buf) != witness ||
+					!reflect.DeepEqual(before, intentFixtureFiles(t, root)) || GlobalConfig != active {
+					t.Fatal("failed exchange lost the original file, its marker or the current policy")
+				}
+				if err := ReviewRetiredReportingConfiguration(root); err == nil {
+					t.Fatal("retry accepted a protected original")
+				}
+			})
+		}
+	}
+}
