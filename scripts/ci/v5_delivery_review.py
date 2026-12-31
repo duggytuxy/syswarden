@@ -152,17 +152,17 @@ def _check_payloads(files, directory, plan, records, catalog_sha256):
 def review(repository: Path, directory: Path, *, release: str, commit: str,
            plan_sha256: str, family: str, installation: str, compare_archives: bool = False) -> dict:
     """Read an immutable private snapshot under the caller's exclusive custody."""
-    result, _ = _review(repository, directory, release=release, commit=commit,
-                        plan_sha256=plan_sha256, family=family, installation=installation,
-                        compare_archives=compare_archives)
+    result, _, _ = _review(repository, directory, release=release, commit=commit,
+                           plan_sha256=plan_sha256, family=family, installation=installation,
+                           compare_archives=compare_archives)
     return result
 
 
 def _review(repository: Path, directory: Path, *, release: str, commit: str,
             plan_sha256: str, family: str, installation: str,
             catalog_sha256: str | None = None, compare_archives: bool = False,
-            rechecks=None, build_exports=None, build_before_ms=None) -> tuple[dict, dict]:
-    """Return both the original report and exact asset pins from the same observation."""
+            rechecks=None, build_exports=None, build_before_ms=None) -> tuple[dict, dict, str]:
+    """Keep the original report, asset pins and exact qualification pin bound to the same observation."""
     if build_before_ms is not None and build_exports is None:
         raise ValueError("build deadline requires paired exports")
     if type(compare_archives) is not bool or build_exports is not None and (
@@ -237,7 +237,7 @@ def _review(repository: Path, directory: Path, *, release: str, commit: str,
         "packages": packages, "guidance": guidance, "updater_signature_verified": True,
         "native_signatures_rechecked": False, "preview_only": True, "publishing": False,
         "native_installation_acceptance": False, "release_acceptance": False,
-    }, inventory
+    }, inventory, plan["headers_sha256"]
 
 
 def main() -> int:

@@ -204,7 +204,7 @@ def _entries(release, objects):
 
 def inventory(repository, directory, support, *, binding_sha256, release, commit,
               family, installation, installed_release=None, compare_archives=False, rechecks=None,
-              build_exports=None, build_before_ms=None, capture_catalogs=None):
+              build_exports=None, build_before_ms=None, capture_catalogs=None, native_roadmap=None):
     """Derive the same immutable object set for all six package selections."""
     delivery.identity.identity_coordinates(release)
     if type(commit) is not str or not delivery.identity.COMMIT.fullmatch(commit) or commit == "0" * 40:
@@ -216,13 +216,17 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
         raise ValueError("installation differs from the reviewed predecessor")
     catalog_bytes = delivery._committed(repository, commit, CATALOG)
     catalog = hashlib.sha256(catalog_bytes).hexdigest()
-    result, objects = delivery._review(
+    result, objects, headers_pin = delivery._review(
         repository, directory, release=release, commit=commit, plan_sha256=binding["plan_sha256"],
         family=family, installation=installation, catalog_sha256=catalog, compare_archives=compare_archives,
         rechecks=rechecks, build_exports=build_exports, build_before_ms=build_before_ms,
     )
     schema = "syswarden-origin-preview/v1"
     extra = {}
+    if native_roadmap is not None:
+        if not compare_archives or rechecks is None:
+            raise ValueError("the native roadmap requires an archive review and final sweep")
+        extra["native_roadmap"] = _native_roadmap(native_roadmap, result, headers_pin)
     if compare_archives:
         if result["schema"] != "syswarden-package-archive-result/v1":
             raise ValueError("archive comparison missing")
@@ -563,6 +567,17 @@ def _support_calendar(calendar, pair, start, end):
             raise ValueError("patch policy outside the approved release calendar")
 
 
+def _calendar_message(calendar, releases):
+    """Bind the two validated periods to immutable releases across discovery renewals."""
+    message = bytearray(b"syswarden-patch-calendar/v1\0")
+    for record, offset in zip(releases[-2:], (0, 3), strict=True):
+        message.extend(record.release.encode("ascii") + b"\0")
+        message.extend(bytes.fromhex(record.commit + record.inventory_sha256))
+        for value in calendar[offset + 1:offset + 3]:
+            message.extend(int(value).to_bytes(8, "big"))
+    return bytes(message)
+
+
 def _patch_support(stack, selection, state, state_pin, observations, seen, now_ms, issuer_window, *,
                    pair, calendar):
     """Check declared eligibility for this recovery pair only. Never authorize a downgrade."""
@@ -653,15 +668,19 @@ def _check_size(bounds, previous, current, maximum):
     return current - previous
 
 
-def _read_benchmarks(stack, selection, seen):
-    """Keep both independently pinned transcripts under observation until the final review."""
+def _read_pair(stack, selection, seen, filenames, limit, *, restored_pin=None):
+    """Keep independently pinned captures under observation until the final review."""
     if (type(selection) not in (tuple, list) or len(selection) != 3 or type(selection[0]) is not str
             or not Path(selection[0]).is_absolute() or selection[1] == selection[2]):
-        raise ValueError("invalid benchmark selection")
+        raise ValueError("invalid capture pair")
     root, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
     records = private.Records(root)
-    raw = tuple(records.read(role + ".bench", 128 << 10, delivery._require_pin(pin))
-                for role, pin in zip(("control", "trial"), selection[1:], strict=True))
+    pins = dict(zip(filenames, selection[1:], strict=True))
+    if restored_pin is not None:
+        if restored_pin in pins.values():
+            raise ValueError("a separate control rerun is required")
+        pins["restored.bench"] = restored_pin
+    raw = tuple(records.read(name, limit, delivery._require_pin(pin)) for name, pin in pins.items())
     records.claim_files(seen)
     stack.callback(records.recheck)
     return raw
@@ -696,7 +715,10 @@ def _go_samples(raw, commit, version, package, names, count, metrics):
 
 def _compare_benchmarks(plan, raw, commit, control, throughput):
     """Apply the prior growth limit for each metric to every trial against the control median."""
-    delivery.gate.exact_keys(plan, {"trial", "package", "name", "samples", "max_growth_bps"}, "benchmark")
+    keys = {"trial", "package", "name", "samples", "max_growth_bps"}
+    if len(raw) == 3:
+        keys.add("max_return_drift_bps")
+    delivery.gate.exact_keys(plan, keys, "benchmark")
     trial, package, name, count = (plan[key] for key in ("trial", "package", "name", "samples"))
     if (any(type(field) is not str for field in (trial, package, name))
             or not re.fullmatch(r"1\.27\.(?:0|[1-9][0-9]{0,3})", trial) or trial == control
@@ -725,6 +747,14 @@ def _compare_benchmarks(plan, raw, commit, control, throughput):
         raise ValueError("different benchmark CPUs")
     result = dict(benchmark_samples_compared=count * len(names) * 2, benchmark_metrics_compared=len(metrics),
                   benchmark_cases_compared=len(names))
+    if len(raw) == 3:
+        drift = delivery.gate.exact_keys(plan["max_return_drift_bps"], set(metrics), "control rerun limits")
+        if any(type(limit) is not int or not 0 <= limit < 10000 for limit in drift.values()):
+            raise ValueError("invalid control rerun limit")
+        restored_cpu, restored = _go_samples(raw[2], commit, control, package, names, count, metrics)
+        if restored_cpu != control_cpu:
+            raise ValueError("different control rerun CPU")
+        result.update(benchmark_return_samples_compared=count * len(names), compiler_rollback_verified=False)
     if throughput is not None:
         if (type(throughput) not in (tuple, list) or len(throughput) != 2
                 or any(type(v) is not int for v in throughput)
@@ -735,6 +765,9 @@ def _compare_benchmarks(plan, raw, commit, control, throughput):
     for label in names:
         for index, metric in enumerate(metrics):
             baseline = sorted(row[index] for row in before[label])[count // 2]
+            if len(raw) == 3 and any(abs(row[index] - baseline) * 10000 > baseline * drift[metric]
+                                     for row in restored[label]):
+                raise ValueError("control rerun outside the approved drift range")
             if any(row[index] * 10000 > baseline * (10000 + limits[metric]) for row in after[label]):
                 raise ValueError("Go trial exceeded the declared growth limit")
             if metric == "ns/op" and throughput is not None:
@@ -755,11 +788,12 @@ def _archive_sizes(plan, baseline, patch, benchmarks=None, throughput=None):
     approved = plan.pop("approved_unix_ms", None)
     schema = plan.pop("schema", None)
     binaries = None
-    if (schema == "syswarden-archive-size-plan/v3") != (benchmarks is not None):
+    expected = {"syswarden-archive-size-plan/v3": 2, "syswarden-archive-size-plan/v4": 3}
+    if type(schema) is not str or expected.get(schema, 0) != (len(benchmarks) if benchmarks is not None else 0):
         raise ValueError("benchmark transcripts require the matching prior plan")
     if benchmarks is not None:
         benchmark_plan = plan.pop("benchmark", None)
-    if schema in ("syswarden-archive-size-plan/v2", "syswarden-archive-size-plan/v3"):
+    if schema == "syswarden-archive-size-plan/v2" or schema in expected:
         binaries = delivery.gate.exact_keys(plan.pop("binary_limits", None), {"pie", "static-apk"}, "build profiles")
     elif schema != "syswarden-archive-size-plan/v1":
         raise ValueError("unsupported size plan")
@@ -797,8 +831,27 @@ def _archive_sizes(plan, baseline, patch, benchmarks=None, throughput=None):
     return counts
 
 
+def _native_roadmap(pins, report, headers_pin):
+    """Replay the WP19 observations for this exact delivery without exposing private records."""
+    if __package__:
+        from . import v5_isolation_review as isolation
+    else:
+        import v5_isolation_review as isolation
+    stream, index_pin = pins
+    try:
+        review = isolation.review(stream, report["release"], report["commit"], headers_pin,
+                                  delivery._require_pin(index_pin), native=True)
+    except (TypeError, RecursionError):
+        raise ValueError("invalid native inventory") from None
+    summary = isolation._roadmap(review)
+    fields = ("receipts_compared", "native_by_operation", "checks_by_operation", "execution_verified", "ivv")
+    open_rows = sum(len(cell["gaps"]) for cell in review["cells"])
+    return {key: summary[key] for key in fields} | {"open_rows": open_rows}
+
+
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
-                   recovery=None, captures=None, size_plan=None, benchmarks=None, throughput=None):
+                   recovery=None, captures=None, size_plan=None, benchmarks=None, throughput=None,
+                   native_roadmap=None):
     """Rebuild each checkpoint inventory from a separate approved archive review."""
     if len(retained) != len(releases) - 1:
         raise ValueError("one review per earlier release required")
@@ -845,6 +898,8 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
             if captures is not None:
                 review["capture_catalogs"] = catalogs
             expected_schema = "syswarden-origin-rebuild-preview/v1"
+        if native_roadmap is not None and record == releases[-1]:
+            review = review | {"native_roadmap": native_roadmap}
         # Schedule the target last so edits during an earlier version's
         # final inspection also invalidate the selection.
         report = _candidate(record, review | {"compare_archives": True, "rechecks": rechecks})
@@ -897,12 +952,17 @@ def _staged_copy(stack, staged, current, options, seen):
     return stack.enter_context(files.observe_directory(staged, names, seen=seen))
 
 
-def _observe_releases(stack, seen, root, releases):
+def _observe_releases(stack, seen, root, releases, *, partial=None):
     tree = delivery.identity._ObservedFiles()
     tree.directory(root, set(), {"latest"} | {record.release for record in releases})
     objects = {}
     for record in releases:
         directory = root / record.release
+        if partial is not None and record == releases[-1]:
+            measured = stack.enter_context(files.observe_directory(directory, set(partial), seen=seen))
+            if measured != partial:
+                raise ValueError("interrupted upload differs from the completed objects")
+            continue
         measured = stack.enter_context(files.observe_directory(directory, _object_names(record.release), seen=seen))
         _, digest = _entries(record.release, measured)
         if digest != record.inventory_sha256:
@@ -910,6 +970,25 @@ def _observe_releases(stack, seen, root, releases):
         objects[record.release] = measured
     stack.callback(tree.recheck)
     return objects
+
+
+def _interrupted_upload(stack, selection, seen, releases, previous_pin, current, objects):
+    """Compare a partial upload while discovery and all retained releases still serve the old set."""
+    root, plan = _private_plan(stack, selection, "upload.json", {"mirror"}, seen)
+    delivery.gate.exact_keys(plan, {"schema", "previous_sha256", "inventory_sha256", "uploaded"}, "partial upload")
+    names = plan["uploaded"]
+    if (plan["schema"] != "syswarden-interrupted-upload/v1" or plan["previous_sha256"] != previous_pin
+            or plan["inventory_sha256"] != current.inventory_sha256
+            or type(names) is not list or not 0 < len(names) < len(objects)
+            or any(type(name) is not str or name not in objects for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("expected a proper subset of the new release")
+    mirror = root / "mirror"
+    stack.enter_context(delivery.v5_package_payload._private_root(mirror))
+    stack.enter_context(files.pinned_discovery(mirror / "latest", previous_pin, seen=seen))
+    _observe_releases(stack, seen, mirror, releases, partial={name: objects[name] for name in names})
+    return dict(uploaded_objects_compared=len(names), outstanding_uploads=len(objects) - len(names),
+                upload_recovery_verified=False)
 
 
 def _reader_responses(stack, selection, readers_pin, seen):
@@ -1045,8 +1124,18 @@ def _compare_responses(raw, urls, captured, *, version, interval, freshness_ms):
     return targets
 
 
+def _minimal_requests(raw, targets):
+    """Match original HTTP/1.1 bytes, including the end of each request and the end of the stream."""
+    expected = "".join(
+        f"GET {url.removeprefix('https://syswarden.io')} HTTP/1.1\r\nHost: syswarden.io\r\nAccept: */*\r\n\r\n"
+        for url in targets
+    )
+    if raw != expected.encode("ascii"):
+        raise ValueError("outbound requests differ from the approved minimal profile")
+
+
 def _promotion_readers(stack, selection, previous, current, objects, options, seen, now_ms,
-                       responses=None, freshness_ms=None):
+                       responses=None, freshness_ms=None, requests=None):
     """Check two overlapping transfers, each pinned to its own discovery result."""
     root, plan = _private_plan(stack, selection, "readers.json", {"before", "after"}, seen)
     delivery.gate.exact_keys(plan, {"schema", "before", "after"}, "reader comparison")
@@ -1056,6 +1145,11 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         summaries, version = _reader_responses(stack, responses, selection[1], seen)
         if freshness_ms is not None and (version < 5 or type(freshness_ms) is not int or freshness_ms <= 0):
             raise ValueError("a positive freshness reserve requires sequential transfers")
+        if requests is not None:
+            if version < 5:
+                raise ValueError("outbound request review requires sequential transfers")
+            pair = _read_pair(stack, requests, seen, ("before.http", "after.http"), 16384)
+            outbound = dict(zip(("before", "after"), pair, strict=True))
     compared = 0
     sequences = {}
     family = options["family"]
@@ -1089,6 +1183,8 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
             targets = _compare_responses(summaries[role], row["urls"], captured, version=version,
                                          interval=(start, end), freshness_ms=freshness_ms)
             compared += len(targets)
+            if requests is not None:
+                _minimal_requests(outbound[role], targets)
             if version >= 5:
                 sequences[role] = request_sequence_sha256(captured["channel.json"][1], targets)
     if responses is None:
@@ -1104,6 +1200,8 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
         result.update(reader_sequential_gets_compared=compared, reader_request_sha256=sequences)
     if freshness_ms is not None:
         result["reader_freshness_compared"] = compared - len(sequences)
+    if requests is not None:
+        result.update(minimal_requests_compared=compared, capture_completeness_verified=False)
     return result
 
 
@@ -1114,7 +1212,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
              support_review=None, revoked_reviewer=(), support_issuer=None, revoked_issuer=(),
              issuer_window=None, appointment_authority=None, revoked_authority=(),
              archive_size_plan=None, go_benchmarks=None, go_throughput=None,
-             support_calendar=None, reader_freshness_ms=None, **options):
+             support_calendar=None, calendar_authority=None, revoked_calendar=(), reader_freshness_ms=None,
+             reader_requests=None, interrupted_upload=None, go_return_sha256=None, native_roadmap=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -1128,8 +1227,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("archive size limits require the complete recovery pair")
     if go_benchmarks is not None and archive_size_plan is None:
         raise ValueError("benchmark comparison requires a prior package size plan")
-    if go_throughput is not None and go_benchmarks is None:
-        raise ValueError("operation throughput requires a paired Go benchmark")
+    if (go_throughput is not None or go_return_sha256 is not None) and go_benchmarks is None:
+        raise ValueError("operation throughput and control reruns require benchmark transcripts")
     if patch_captures is not None and recovery_copy is None:
         raise ValueError("patch captures require a reviewed recovery copy")
     if patch_state is not None and patch_captures is None:
@@ -1149,12 +1248,17 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("incomplete appointment authority selection")
     if support_calendar is not None and appointment_authority is None:
         raise ValueError("release calendar requires an authenticated issuer appointment")
-    if promotion_readers is not None and before_promotion is None:
-        raise ValueError("reader comparison requires both promotion snapshots")
+    if ((calendar_authority is not None and support_calendar is None)
+            or (revoked_calendar and calendar_authority is None)):
+        raise ValueError("incomplete calendar authority selection")
+    if (promotion_readers is not None or interrupted_upload is not None) and before_promotion is None:
+        raise ValueError("reader and interrupted upload comparisons require both promotion snapshots")
     if reader_responses is not None and promotion_readers is None:
         raise ValueError("responses require separate reader exports")
-    if reader_freshness_ms is not None and reader_responses is None:
-        raise ValueError("freshness reserve requires reader responses")
+    if (reader_freshness_ms is not None or reader_requests is not None) and reader_responses is None:
+        raise ValueError("freshness and request reviews require reader responses")
+    if native_roadmap is not None and retained is None:
+        raise ValueError("the native roadmap requires an archive review")
     if cache_copy is not None and (retained is None or not isinstance(cache_copy, Path)
                                    or not cache_copy.is_absolute()):
         raise ValueError("cache comparison requires archive review and an absolute path")
@@ -1184,7 +1288,10 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         size_plan = None
         if archive_size_plan is not None:
             _, size_plan = _private_plan(stack, archive_size_plan, "sizes.json", set(), seen)
-        benchmarks = None if go_benchmarks is None else _read_benchmarks(stack, go_benchmarks, seen)
+        benchmarks = None
+        if go_benchmarks is not None:
+            benchmarks = _read_pair(stack, go_benchmarks, seen, ("control.bench", "trial.bench"),
+                                    128 << 10, restored_pin=go_return_sha256)
         captures = None if patch_captures is None else _observe_captures(stack, patch_captures, seen)
         if patch_state is not None:
             state = _observe_patch_state(stack, patch_state, recovery_copy[1], seen)
@@ -1218,6 +1325,11 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                     signature_file="appointment.sig", message=b"syswarden-patch-appointment/v1\0"
                     + scope + bytes.fromhex(support_issuer[1]) + times,
                 )
+        if calendar_authority is not None:
+            excluded = (support_review[1], support_issuer[1], appointment_authority[1])
+            _support_signature(stack, calendar_authority, revoked_calendar, excluded, options["repository"],
+                               releases, seen, key_file="calendar.der", signature_file="calendar.sig",
+                               message=_calendar_message(support_calendar, releases))
         objects = _observe_releases(stack, seen, origin, releases)
         if before_promotion is not None:
             # While discovery still selects the previous version, the new
@@ -1227,6 +1339,9 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             stack.enter_context(delivery.v5_package_payload._private_root(before_promotion))
             stack.enter_context(files.pinned_discovery(before_promotion / "latest", previous_sha256, seen=seen))
             _observe_releases(stack, seen, before_promotion, releases)
+            if interrupted_upload is not None:
+                upload = _interrupted_upload(stack, interrupted_upload, seen, releases, previous_sha256,
+                                             current, objects[current.release])
         if cache_copy is not None:
             stack.enter_context(delivery.v5_package_payload._private_root(cache_copy))
             # A second snapshot must expose exactly the same discovery bytes
@@ -1235,14 +1350,15 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             _observe_releases(stack, seen, cache_copy, releases)
         if promotion_readers is not None:
             responses = _promotion_readers(stack, promotion_readers, history[-1], current, objects, options, seen,
-                                           start // 1_000_000, reader_responses, reader_freshness_ms)
+                                           start // 1_000_000, reader_responses, reader_freshness_ms, reader_requests)
         # A match to the historical bytes cannot replace the current review.
         if retained is None:
             report = _candidate(current, options)
         else:
             report = _audit_history(stack, seen, releases, retained, installed_sha256, options,
                                     build_reviews=build_reviews, recovery=recovery, captures=captures,
-                                    size_plan=size_plan, benchmarks=benchmarks, throughput=go_throughput)
+                                    size_plan=size_plan, benchmarks=benchmarks, throughput=go_throughput,
+                                    native_roadmap=native_roadmap)
         if staged is not None:
             selected = {report["selected_url"], *report["verification_urls"]}
             expected = {item["filename"]: (item["size"], item["sha256"])
@@ -1254,6 +1370,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         if before_promotion is not None:
             report.update(prepromotion_releases_compared=len(releases),
                           prepromotion_sequence=history[-1].sequence, atomic_promotion_verified=False)
+            if interrupted_upload is not None:
+                report.update(upload)
         if patch_state is not None:
             report.update(patch_state_exports_compared=6)
         if patch_interruption is not None:
@@ -1269,6 +1387,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                         report.update(support_periods_compared=2)
             if support_review is not None:
                 report.update(support_review_signature_verified=True)
+        if calendar_authority is not None:
+            report.update(support_calendar_authenticated=True)
         if promotion_readers is not None:
             report.update(reader_exports_compared=2, concurrent_downloads_verified=False)
             report.update(responses)
@@ -1294,6 +1414,11 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
     report.update(checkpoint_sha256=[ivv.digest(channel.canonical(record)) for record in history],
                   restored_releases=[dict(release=item.release, commit=item.commit,
                                           inventory_sha256=item.inventory_sha256) for item in releases])
+    if native_roadmap is not None and report["native_roadmap"]["open_rows"]:
+        # A partial campaign is useful to plan work. Withhold the package selection.
+        fields = ("release", "commit", "binding_sha256", "inventory_sha256", "native_roadmap",
+                  "preview_only", "release_acceptance")
+        report = {key: report[key] for key in fields} | {"schema": "syswarden-native-roadmap-gaps/v1"}
     return _finish(start, history[-1], current, channel_sha256, report, support_end=support_end)
 
 
@@ -1363,15 +1488,21 @@ def main() -> int:
             mode.add_argument("--earlier", action="append", nargs=2, metavar=("DIRECTORY", "SHA256"), default=[])
         if name == "audit-restore":
             add("--installed-sha256")
+            add("--native-roadmap", metavar="INDEX_SHA256",
+                help="replay the candidate's native isolation inventory and receipts from standard input")
             add("--cache-copy", type=Path, help="compare a separate cache export of discovery and all retained objects")
             add("--before-promotion", type=Path,
                 help="also check that every object was present with the preceding discovery record")
+            add("--interrupted-upload", nargs=2, metavar=("DIRECTORY", "UPLOAD_SHA256"),
+                help="check the retained releases and a partial upload under the old discovery record")
             add("--promotion-readers", nargs=2, metavar=("DIRECTORY", "READERS_SHA256"),
                 help="compare two overlapping reader exports across the discovery switch")
             add("--reader-responses", nargs=2, metavar=("DIRECTORY", "RESPONSES_SHA256"),
                 help="compare direct HTTP response summaries for both readers including discovery")
             add("--reader-freshness-ms", type=int,
                 help="require remaining cache lifetime for each immutable download at reader completion")
+            add("--reader-requests", nargs=3, metavar=("DIRECTORY", "BEFORE_SHA256", "AFTER_SHA256"),
+                help="check the exact outbound HTTP/1.1 bytes against the minimal download profile")
             add("--staged", type=Path, help="check the selected package and verification files in a private copy")
             add("--recovery-copy", nargs=2, metavar=("DIRECTORY", "PAIR_SHA256"),
                 help="compare a pinned recovery plan and the prior package with the full patch build history")
@@ -1396,6 +1527,10 @@ def main() -> int:
             add("--support-calendar", nargs=6, metavar=("BASELINE", "FROM_MS", "UNTIL_MS",
                                                        "PATCH", "FROM_MS", "UNTIL_MS"),
                 help="check the signed policy against both releases' independent support periods")
+            add("--calendar-authority", nargs=2, metavar=("DIRECTORY", "KEY_SHA256"),
+                help="verify the independent signature over both support periods and immutable releases")
+            mode.add_argument("--revoked-calendar", action="append", default=[], metavar="SHA256",
+                              help="exclude this calendar key from support verification")
             mode.add_argument("--revoked-authority", action="append", default=[], metavar="SHA256",
                               help="exclude this authority from appointment verification")
             mode.add_argument("--revoked-issuer", action="append", default=[], metavar="SHA256",
@@ -1404,6 +1539,8 @@ def main() -> int:
                 help="compare measured package sizes with limits set before the patch commit")
             add("--go-benchmarks", nargs=3, metavar=("DIRECTORY", "CONTROL_SHA256", "TRIAL_SHA256"),
                 help="compare repeated Go benchmark results on the patch source against prior limits")
+            add("--go-return-sha256", metavar="RESTORED_SHA256",
+                help="compare a restored control run with the original measurements and prior drift limits")
             add("--go-throughput", nargs=2, type=int, metavar=("MIN_OPS_PER_SECOND", "MAX_LOSS_BPS"),
                 help="check each trial operation rate against absolute and relative limits")
             add_build_options(mode, _Once)
@@ -1421,13 +1558,15 @@ def main() -> int:
     add_build_options(rehearsal, _Once)
     options = vars(parser.parse_args())
     check = checks[options.pop("action")]
+    if options.get("native_roadmap") is not None:
+        options["native_roadmap"] = (sys.stdin.buffer, options["native_roadmap"])
     try:
         report = check(**options)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("Offline package review failed. No release selected.", file=sys.stderr)
         return 1
     print(json.dumps(report, sort_keys=True))
-    return 0
+    return 3 if report.get("schema") == "syswarden-native-roadmap-gaps/v1" else 0
 
 
 if __name__ == "__main__":

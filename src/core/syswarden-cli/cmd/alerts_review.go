@@ -172,7 +172,7 @@ j/Down Next   k/Up Previous   Enter Inspect   Esc Back
 Home/End First/last row       PgUp/PgDn Move one page
 p Pause/resume P Next V Firewall on next N Preview pending
 R Wait for repeat  W Open group on repeat  F Filter group
-f Filter feed by source   G Group by kind, IP and context
+f Filter feed  G Group by kind  B Same IP, both sources
 i Selected IP (+IP)  s Service or kernel context (+CTX)
 r Toggle report kind   / Choose a kind   c Clear filters
 b WAF bans   b/n Previous/next detail   a IP history
@@ -211,6 +211,8 @@ type alertReview struct {
 	showGaps, showStats, showAges bool
 	showReports, showChecks       bool
 	showGroup                     bool
+	showOverlap, pickEarlier      bool
+	waitBoth                      bool
 	repeatFrom                    uint64
 	openOnRepeat, openOnNext      bool
 	groupRow                      int
@@ -375,6 +377,8 @@ func (v *alertReview) updateStatus() {
 		state = "PAUSE NEXT"
 	} else if v.openOnRepeat {
 		state = "WAIT GROUP"
+	} else if v.waitBoth {
+		state = "WAIT BOTH"
 	} else if v.repeatFrom != 0 {
 		state = "WAIT REPEAT"
 	}
@@ -434,7 +438,7 @@ func (v *alertReview) selectRow(row, _ int) {
 
 func (v *alertReview) cancelWatch() {
 	v.pauseNext, v.openOnNext = false, false
-	v.repeatFrom, v.openOnRepeat = 0, false
+	v.repeatFrom, v.openOnRepeat, v.waitBoth = 0, false, false
 }
 
 func (v *alertReview) pause() {
@@ -470,11 +474,13 @@ func (v *alertReview) receive(item terminalAlert) {
 	// Stop on the first new match in delivery order. Later items in
 	// this same draw batch must already enter the pending ring.
 	if (v.pauseNext || v.repeatFrom != 0) && v.matches(item) && (v.pauseNext || v.repeated(item)) {
-		group, firewall := v.openOnRepeat, v.openOnNext
+		group, firewall, overlap := v.openOnRepeat, v.openOnNext, v.waitBoth
 		v.pause()
 		v.focusRow(0)
 		if page, _ := v.pages.GetFrontPage(); page == "feed" || page == "help" && v.beforeHelp == "feed" {
-			if group {
+			if overlap {
+				v.inspect(page, 'B')
+			} else if group {
 				v.inspect(page, 'G')
 			} else if firewall {
 				v.inspect(page, 'v')
@@ -586,15 +592,16 @@ func (v *alertReview) showDetail(step int, address bool) {
 func (v *alertReview) inspect(page string, key rune) {
 	v.clearPicks()
 	gaps, stats, ages := key == 'g', key == 'o', key == 'm'
-	reports, checks, group := key == 'x', key == 'v', key == 'G'
+	reports, checks, group, overlap := key == 'x', key == 'v', key == 'G', key == 'B'
 	if page == "health" && v.showGaps == gaps && v.showStats == stats && v.showAges == ages &&
-		v.showReports == reports && v.showChecks == checks && v.showGroup == group {
+		v.showReports == reports && v.showChecks == checks && v.showGroup == group && v.showOverlap == overlap {
 		v.pages.SwitchToPage(v.beforeHealth)
 		return
 	}
 	v.pause()
 	v.showGaps, v.showStats, v.showAges = gaps, stats, ages
 	v.showReports, v.showChecks, v.showGroup = reports, checks, group
+	v.showOverlap, v.pickEarlier = overlap, false
 	v.updateStatus()
 	v.health.ScrollToBeginning()
 	if page == "help" {
@@ -651,6 +658,9 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 	if page == "health" && v.showGroup && v.groupKey(event) {
+		return nil
+	}
+	if page == "health" && v.showOverlap && v.overlapKey(event) {
 		return nil
 	}
 	if page == "health" && (v.showAges || v.showReports) && v.paused {
@@ -741,14 +751,15 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 					v.updateStatus()
 				}
 				return nil
-			case 'R', 'W':
-				if !v.paused && (v.kind == 0 || reportKinds[v.kind-1].code != "JSON ERROR") {
-					v.pauseNext, v.openOnNext = false, false
-					open := event.Rune() == 'W'
-					if v.repeatFrom == 0 || open != v.openOnRepeat {
-						v.repeatFrom, v.openOnRepeat = v.seen+1, open
-					} else {
-						v.repeatFrom, v.openOnRepeat = 0, false
+			case 'R', 'W', 'B':
+				open, both := event.Rune() == 'W', event.Rune() == 'B'
+				if both && v.paused {
+					v.inspect(page, 'B')
+				} else if !v.paused && (!both || v.allowsOverlap()) && (v.kind == 0 || reportKinds[v.kind-1].code != "JSON ERROR") {
+					active := v.repeatFrom != 0 && open == v.openOnRepeat && both == v.waitBoth
+					v.cancelWatch()
+					if !active {
+						v.repeatFrom, v.openOnRepeat, v.waitBoth = v.seen+1, open, both
 					}
 					v.updateStatus()
 				}

@@ -760,45 +760,87 @@ func TestPublisherLimitsAdditionsAndWithdrawalsSeparately(t *testing.T) {
 		{"damaged baseline", whole, half, "", "128", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l, lease := leaseFixture()
-			source := lease.Source
-			policy := NetworkAcquisitionPolicy{Source: source, Family: "ipv4", Entries: FeedEntryRange{1, 3}, MaxAddresses: "256", MaxAddedAddresses: tc.added, MaxRemovedAddresses: tc.removed, MaxAddressChanges: tc.total}
+			policy := NetworkAcquisitionPolicy{Family: "ipv4", Entries: FeedEntryRange{1, 3}, MaxAddresses: "256", MaxAddedAddresses: tc.added, MaxRemovedAddresses: tc.removed, MaxAddressChanges: tc.total}
 			if tc.prior == v6 {
 				policy.Family, policy.MaxAddresses = "ipv6", "18446744073709551616"
 			}
-			before := l.caches[source].clone()
-			before.Bytes = []byte(tc.prior)
-			before.Proof.SHA256 = fingerprint(before.Bytes)
-			if tc.prior == "" {
-				before = FeedCache{}
-			}
-			if tc.name == "damaged baseline" {
-				before.Bytes[0] ^= 1
-			}
-			l.caches[source] = before.clone()
-			requests := 0
-			fetch := func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
-				requests++
-				body := []byte(tc.next)
-				return FetchResponse{Source: s, Status: http.StatusOK, Bytes: body}, VerifiedFeed{s, fingerprint(body), acquisitionNow, acquisitionNow + 900}
-			}
-			got, err := policy.AcquireOnce(t.Context(), l, lease, fixedClock, fetch)
-			if tc.want == "" {
-				if err != ErrUnavailable || got != "" || l.writes != 0 || requests != 0 {
-					t.Fatal("invalid limit or baseline released a request")
-				}
-				return
-			}
-			if err != nil || got != tc.want || requests != 1 || !l.checkpoint.quiescent() {
-				t.Fatal("wrong review decision", got, err)
-			}
-			if got == "changed" {
-				if string(l.caches[source].Bytes) != tc.next {
-					t.Fatal("approved snapshot missing")
-				}
-			} else if !before.same(l.caches[source]) || l.checkpoint.Gate.RetryAt <= acquisitionNow {
-				t.Fatal("review hold lost previous snapshot or backoff")
-			}
+			checkReplacement(t, policy, tc.prior, tc.next, tc.want, tc.name == "damaged baseline")
 		})
+	}
+}
+
+func TestPublisherRetainsRequiredAddressShare(t *testing.T) {
+	const whole = "8.8.8.0/24\n"
+	const half = "8.8.8.0/25\n"
+	const replacement = half + "8.8.9.0/24\n"
+	const third = "8.8.8.1\n8.8.8.2\n8.8.8.3\n"
+	const v6 = "2400:1::/64\n"
+	for _, tc := range []struct {
+		name, prior, next string
+		minimum           int
+		maxRemoved, want  string
+	}{
+		{"equal", whole, replacement, 5000, "128", "changed"},
+		{"more total but less retained", whole, replacement, 5001, "128", "review_required"},
+		{"absolute limit", whole, replacement, 5000, "127", "review_required"},
+		{"split", whole, half + "8.8.8.128/25\n", 10000, "", "changed"},
+		{"merge", half, whole, 10000, "", "changed"},
+		{"first delivery", "", whole, 10000, "", "changed"},
+		{"disabled", whole, "8.8.9.0/24\n", 0, "", "changed"},
+		{"one third retained", third, "8.8.8.1\n", 3333, "", "changed"},
+		{"no rounding up", third, "8.8.8.1\n", 3334, "", "review_required"},
+		{"IPv6 exact", v6, "2400:1::/65\n", 5000, "", "changed"},
+		{"IPv6 one more point", v6, "2400:1::/65\n", 5001, "", "review_required"},
+		{"negative", whole, half, -1, "", ""},
+		{"above full", whole, half, 10001, "", ""},
+		{"damaged baseline", whole, half, 100, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := NetworkAcquisitionPolicy{Family: "ipv4", Entries: FeedEntryRange{1, 3}, MaxAddresses: "512", MinRetainedBasisPoints: tc.minimum, MaxRemovedAddresses: tc.maxRemoved}
+			if tc.prior == v6 {
+				policy.Family, policy.MaxAddresses = "ipv6", "18446744073709551616"
+			}
+			checkReplacement(t, policy, tc.prior, tc.next, tc.want, tc.name == "damaged baseline")
+		})
+	}
+}
+
+func checkReplacement(t *testing.T, policy NetworkAcquisitionPolicy, prior, next, want string, damaged bool) {
+	t.Helper()
+	l, lease := leaseFixture()
+	source := lease.Source
+	policy.Source = source
+	before := l.caches[source].clone()
+	before.Bytes = []byte(prior)
+	before.Proof.SHA256 = fingerprint(before.Bytes)
+	if prior == "" {
+		before = FeedCache{}
+	}
+	if damaged {
+		before.Bytes[0] ^= 1
+	}
+	l.caches[source] = before.clone()
+	requests := 0
+	fetch := func(_ context.Context, s FeedSource, _ Conditions) (FetchResponse, VerifiedFeed) {
+		requests++
+		body := []byte(next)
+		return FetchResponse{Source: s, Status: http.StatusOK, Bytes: body}, VerifiedFeed{s, fingerprint(body), acquisitionNow, acquisitionNow + 900}
+	}
+	got, err := policy.AcquireOnce(t.Context(), l, lease, fixedClock, fetch)
+	if want == "" {
+		if err != ErrUnavailable || got != "" || l.writes != 0 || requests != 0 {
+			t.Fatal("invalid limit or baseline released a request")
+		}
+		return
+	}
+	if err != nil || got != want || requests != 1 || !l.checkpoint.quiescent() {
+		t.Fatal("wrong review decision", got, err)
+	}
+	if got == "changed" {
+		if string(l.caches[source].Bytes) != next {
+			t.Fatal("approved snapshot missing")
+		}
+	} else if !before.same(l.caches[source]) || l.checkpoint.Gate.RetryAt <= acquisitionNow {
+		t.Fatal("review hold lost previous snapshot or backoff")
 	}
 }

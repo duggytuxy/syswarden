@@ -143,6 +143,22 @@ holds the same response for review even if the total passes. The previous
 verified snapshot and retry delay remain in force. Repartitioning unchanged
 coverage costs zero in both directions. The entry limit is separate.
 
+### Preserve a share of the previous coverage
+
+The publisher can bind `NetworkAcquisitionPolicy.MinRetainedBasisPoints`
+in the approved source catalog. Use an integer from 0 to 10000. Zero
+disables this check. A value of 10000 requires every prior address to
+remain covered. Without a baseline only the existing absolute limits
+apply. Invalid values stop acquisition before a request.
+
+For example, replacing a /24 with half of that network and a new disjoint
+/24 grows the list but retains only 50 percent of its original addresses.
+A floor of 5000 accepts that share. A floor of 5001 holds the replacement
+for review, preserves the old cache and applies backoff. The comparison
+uses exact IPv4 or IPv6 address counts without rounding. The directional
+and total ceilings still apply. The floor compares consecutive versions
+and cannot guarantee cumulative retention over several replacements.
+
 ## Interpret one result
 
 `Finish` models one completed attempt. Independent validation supplies the

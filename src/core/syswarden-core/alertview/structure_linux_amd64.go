@@ -73,6 +73,8 @@ type LayerReview struct {
 // Labels come from the closed layer list, never the supplied report.
 type LayerSteps struct {
 	Compare, Refresh []string `json:"-"`
+	// Partition the policy comparisons without losing their layer order.
+	Missing, Mismatch []string `json:"-"`
 	// One reason covers all refresh steps at this position. An expired
 	// or absent receipt cannot supply even a partial set of findings.
 	RefreshReason string `json:"-"`
@@ -126,6 +128,11 @@ func InspectStructure(c TopologyRead, fleet v5.FleetStateView, inputs []Topology
 			case "missing", "mismatch":
 				layer.Differences++
 				steps.Compare = append(steps.Compare, layer.Label)
+				if finding == "missing" {
+					steps.Missing = append(steps.Missing, layer.Label)
+				} else {
+					steps.Mismatch = append(steps.Mismatch, layer.Label)
+				}
 			case Unknown:
 				if len(inputs[row.Position-1].Wire) == 0 {
 					layer.Absent++

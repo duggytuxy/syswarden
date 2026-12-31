@@ -27,27 +27,35 @@ type Comparison struct {
 // them. Read each under the same approved zone and hostname. A missing final
 // LF, extra section or late read error rejects both exports.
 func Compare(input io.Reader, scope config.CloudflareConfig) (Comparison, error) {
-	if input == nil || !scope.ObservationSelected() {
-		return Comparison{}, errInput
-	}
-	const maxPair = 2*maxBytes + 1
-	data, err := io.ReadAll(io.LimitReader(input, maxPair+1))
-	if err != nil || len(data) > maxPair {
-		return Comparison{}, errInput
-	}
-	cut := bytes.Index(data, []byte("\n\n"))
-	if cut < 0 {
-		return Comparison{}, errInput
-	}
-	before, err := Read(bytes.NewReader(data[:cut+1]), scope)
-	if err != nil {
-		return Comparison{}, err
-	}
-	after, err := Read(bytes.NewReader(data[cut+2:]), scope)
+	before, after, err := readPair(input, scope)
 	if err != nil {
 		return Comparison{}, err
 	}
 	return compare(before, after)
+}
+
+func readPair(input io.Reader, scope config.CloudflareConfig) (Batch, Batch, error) {
+	if input == nil || !scope.ObservationSelected() {
+		return Batch{}, Batch{}, errInput
+	}
+	const maxPair = 2*maxBytes + 1
+	data, err := io.ReadAll(io.LimitReader(input, maxPair+1))
+	if err != nil || len(data) > maxPair {
+		return Batch{}, Batch{}, errInput
+	}
+	cut := bytes.Index(data, []byte("\n\n"))
+	if cut < 0 {
+		return Batch{}, Batch{}, errInput
+	}
+	before, err := Read(bytes.NewReader(data[:cut+1]), scope)
+	if err != nil {
+		return Batch{}, Batch{}, err
+	}
+	after, err := Read(bytes.NewReader(data[cut+2:]), scope)
+	if err != nil {
+		return Batch{}, Batch{}, err
+	}
+	return before, after, nil
 }
 
 type addressRay struct {

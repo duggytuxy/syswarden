@@ -109,10 +109,54 @@ Expected counts:
   other previously blocked addresses with new final blocks. Late events,
   equal seconds and repeated Ray IDs alone cannot confirm recurrence.
 
-Both commands check effective approval again before releasing counts. If
+All three commands check approval again before releasing counts. If
 approval changes during input, review the new selection before retrying.
 The comparison retains no history after exit. It cannot authenticate the
 transport, recover missing events or establish an active ban.
+
+## Review gaps across two exports
+
+Use `--v5-cloudflare-chains` with the same approval, scope, limits and
+two-export framing as `--v5-cloudflare-compare`. This synthetic pair
+delivers one earlier match before its final action.
+
+```sh
+syswarden-core --v5-cloudflare-chains <<'SAMPLE'
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":1,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+SAMPLE
+```
+
+```json
+{"schema":"syswarden.cloudflare-chains.v1","unique_records":2,"duplicate_deliveries":0,"groups":1,"ambiguous_index":0,"missing_final":0,"index_gap":0,"final_block":1,"other_final":0,"gaps_resolved_in_second_export":1}
+```
+
+After deduplication, records sharing a client address, Ray ID and UTC
+second form a candidate group within the selected site. Read the first
+applicable row for each group.
+
+| Counter | Meaning and follow-up |
+| --- | --- |
+| `ambiguous_index` | Distinct matches occupy one index. Keep the originals and review the grouping. |
+| `missing_final` | Index zero is absent. Request the missing final observation. |
+| `index_gap` | Index zero is present but an intermediate index is missing. Recheck both exports. |
+| `final_block` | All observed positions from zero to the highest index are present once and index zero reports a block. |
+| `other_final` | Those positions are present once and index zero reports a different action. |
+
+In this example, the second export fills index zero. The resolved count
+is a subset of the last two rows. Do not add it to the group total.
+A repeated delivery cannot fill a different position. More matches might
+exist beyond the highest observed index. Even an unbroken sequence cannot
+prove a unique request, a complete export or a client IP ban.
+
+For private replay, `VerifyChains` requires two adjacent, authenticated
+journal windows with the same receiving account and site. Supply the
+authority, anchors, receipt times and original export digests independently.
+The second receipt must follow the first receipt and cannot precede the
+first checkpoint. Retain the original bytes of both exports and the
+LF-terminated report. A successful replay confirms only that the counts
+match the two verified windows.
 
 ## Recover evidence separately
 

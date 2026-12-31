@@ -1,5 +1,6 @@
 // Command syswarden-integrity-verify assesses one redacted proof offline.
-// The administrator must provision descriptor 3 and the clock independently.
+// Independently provision descriptor 3, optional delivery descriptor 4
+// and the clock. Hold all inputs under exclusive custody until exit.
 package main
 
 import (
@@ -19,6 +20,7 @@ const (
 	trustedSchema   = "syswarden.integrity-verifier.v1"
 	maxTrustedBytes = 8192
 	success         = "Authentic redacted integrity statement. Completeness unknown.\n"
+	deliverySuccess = "Offline delivery permit verified. Authentic redacted integrity statement. Completeness unknown.\n"
 	failure         = "Integrity verification failed.\n"
 )
 
@@ -29,35 +31,46 @@ type trustedInputs struct {
 }
 
 type verifier struct {
-	proof, trusted *os.File
-	now            func() time.Time
+	proof, trusted, delivery *os.File
+	now                      func() time.Time
 }
 
 func main() {
 	v := verifier{proof: os.Stdin, trusted: os.NewFile(3, "trusted"), now: time.Now}
+	if len(os.Args) >= 3 && os.Args[2] == "--delivery-fd=4" {
+		v.delivery = os.NewFile(4, "delivery")
+	}
 	os.Exit(v.run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func (v verifier) run(args []string, stdout, stderr *os.File) int {
-	if len(args) != 1 || args[0] != "--trusted-fd=3" || !v.verify() {
+	valid := len(args) == 1 && v.delivery == nil
+	line := success
+	if len(args) == 2 && args[1] == "--delivery-fd=4" && v.delivery != nil {
+		valid, line = true, deliverySuccess
+	}
+	if !valid || args[0] != "--trusted-fd=3" || !v.verify() {
 		v.write(stderr, failure)
 		return 1
 	}
-	if !v.write(stdout, success) {
+	if !v.write(stdout, line) {
 		return 1
 	}
 	return 0
 }
 
 // Emit a single fixed line only after assessment. Do not append a verdict
-// or diagnostic to either input through a separately opened descriptor.
+// or diagnostic to any input through a separately opened descriptor.
 func (v verifier) write(out *os.File, line string) bool {
 	dst, err := out.Stat()
 	if err != nil {
 		return false
 	}
 	if dst.Mode().IsRegular() {
-		for _, f := range []*os.File{v.proof, v.trusted} {
+		for _, f := range []*os.File{v.proof, v.trusted, v.delivery} {
+			if f == nil {
+				continue
+			}
 			if src, err := f.Stat(); err == nil && os.SameFile(src, dst) {
 				return false
 			}
@@ -91,29 +104,112 @@ func readExact(f *os.File, size int64) []byte {
 	b := make([]byte, size+1)
 	n, err := f.ReadAt(b, 0)
 	if err != io.EOF || int64(n) != size {
+		clear(b)
 		return nil
 	}
 	return b[:n]
 }
 
+type inputSnapshot struct {
+	file    *os.File
+	limit   int64
+	private bool
+	stat    syscall.Stat_t
+	data    []byte
+}
+
+func (s inputSnapshot) stable() bool {
+	st, ok := inspect(s.file, s.limit, s.private)
+	return ok && st == s.stat
+}
+
+type verificationInputs []inputSnapshot
+
+func (inputs verificationInputs) wipe() {
+	for _, s := range inputs {
+		clear(s.data)
+	}
+}
+
+func (inputs verificationInputs) load() bool {
+	for i := range inputs {
+		s := &inputs[i]
+		st, ok := inspect(s.file, s.limit, s.private)
+		if !ok {
+			return false
+		}
+		for _, earlier := range inputs[:i] {
+			if earlier.stat.Dev == st.Dev && earlier.stat.Ino == st.Ino {
+				return false
+			}
+		}
+		s.stat = st
+	}
+	for i := range inputs {
+		s := &inputs[i]
+		s.data = readExact(s.file, s.stat.Size)
+		if s.data == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Use positional reads throughout. Recheck all bytes before the final
+// clock sample and all metadata after it, including descriptor offsets.
+func (inputs verificationInputs) recheck(clock func() time.Time) (time.Time, bool) {
+	for _, s := range inputs {
+		if !s.stable() {
+			return time.Time{}, false
+		}
+		again := readExact(s.file, s.stat.Size)
+		equal := bytes.Equal(again, s.data)
+		clear(again)
+		if !equal {
+			return time.Time{}, false
+		}
+	}
+	now := clock().UTC()
+	for _, s := range inputs {
+		if !s.stable() {
+			return time.Time{}, false
+		}
+	}
+	return now, true
+}
+
 func (v verifier) verify() bool {
-	proof, ok := inspect(v.proof, capsule.MaxBytes, false)
-	if !ok {
+	inputs := verificationInputs{
+		{file: v.proof, limit: capsule.MaxBytes},
+		{file: v.trusted, limit: maxTrustedBytes, private: true},
+	}
+	if v.delivery != nil {
+		inputs = append(inputs, inputSnapshot{file: v.delivery, limit: capsule.MaxIntegrityPermitBytes, private: true})
+	}
+	defer inputs.wipe()
+	if !inputs.load() {
 		return false
 	}
-	trusted, ok := inspect(v.trusted, maxTrustedBytes, true)
-	if !ok || (proof.Dev == trusted.Dev && proof.Ino == trusted.Ino) {
-		return false
+	data, raw := inputs[0].data, inputs[1].data
+	if v.delivery != nil {
+		report, err := capsule.VerifyIntegrityDelivery(data, raw, func() (capsule.IntegrityDeliveryGrant, error) {
+			now, ok := inputs.recheck(v.now)
+			uid := os.Geteuid()
+			if !ok || os.Getuid() != uid {
+				return capsule.IntegrityDeliveryGrant{}, capsule.ErrCapsule
+			}
+			return capsule.ResolveIntegrityDeliveryPermit(inputs[2].data, uid, now)
+		})
+		return err == nil && report.Authentic && report.Redacted
 	}
-	data := readExact(v.proof, proof.Size)
-	raw := readExact(v.trusted, trusted.Size)
 	var in trustedInputs
-	if data == nil || json.Unmarshal(raw, &in) != nil || in.Schema != trustedSchema {
+	if json.Unmarshal(raw, &in) != nil || in.Schema != trustedSchema {
 		return false
 	}
 	// Exact re-encoding rejects aliases, duplicate keys, unknown fields,
 	// alternative byte encodings and trailing whitespace at every depth.
 	canonical, err := json.Marshal(in)
+	defer clear(canonical)
 	if err != nil || !bytes.Equal(raw, canonical) {
 		return false
 	}
@@ -123,14 +219,8 @@ func (v verifier) verify() bool {
 	if err != nil || !report.Authentic || !report.Redacted {
 		return false
 	}
-	if after, ok := inspect(v.proof, capsule.MaxBytes, false); !ok || after != proof {
-		return false
-	}
-	if after, ok := inspect(v.trusted, maxTrustedBytes, true); !ok || after != trusted {
-		return false
-	}
 	// Compare wall clocks even for a rollback within the same Unix second.
-	end := v.now().UTC()
+	end, ok := inputs.recheck(v.now)
 	s := in.Trust.Snapshot
-	return !end.Before(start) && end.Unix() < min(in.Expected.ValidUntil, s.NotAfter, s.FreshUntil)
+	return ok && !end.Before(start) && end.Unix() < min(in.Expected.ValidUntil, s.NotAfter, s.FreshUntil)
 }

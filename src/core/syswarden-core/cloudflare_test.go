@@ -31,16 +31,16 @@ func TestCloudflareReviewRequiresApprovalAndReportsOnlyCounts(t *testing.T) {
 		viper.Set("integrations.cloudflare.mode", test.mode)
 		input := strings.NewReader(line)
 		var out bytes.Buffer
-		if e := reviewCloudflare(input, &out, observationGate{test.load, test.verify, pin}, false); e == nil || out.Len() != 0 || input.Len() != len(line) {
+		if e := reviewCloudflare(input, &out, observationGate{test.load, test.verify, pin}, cloudflareObserve); e == nil || out.Len() != 0 || input.Len() != len(line) {
 			t.Fatal("unapproved input consumed")
 		}
 	}
 	viper.Set("integrations.cloudflare.mode", "observe")
 	var out bytes.Buffer
-	if e := reviewCloudflare(strings.NewReader(line+line), &out, observationGate{ok, ok, pin}, false); e != nil || out.String() != report+"\n" {
+	if e := reviewCloudflare(strings.NewReader(line+line), &out, observationGate{ok, ok, pin}, cloudflareObserve); e != nil || out.String() != report+"\n" {
 		t.Fatal("redacted review unavailable", e)
 	}
-	if e := reviewCloudflare(strings.NewReader(line), refusedOutput{}, observationGate{ok, ok, pin}, false); !errors.Is(e, io.ErrClosedPipe) {
+	if e := reviewCloudflare(strings.NewReader(line), refusedOutput{}, observationGate{ok, ok, pin}, cloudflareObserve); !errors.Is(e, io.ErrClosedPipe) {
 		t.Fatal("writer failure ignored")
 	}
 }
@@ -48,13 +48,13 @@ func TestCloudflareReviewRequiresApprovalAndReportsOnlyCounts(t *testing.T) {
 func TestCloudflareReviewRechecksTheEntireApprovalBeforeOutput(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	const row = `{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}` + "\n"
-	for _, compare := range []bool{false, true} {
+	for _, command := range []string{cloudflareObserve, cloudflareCompare, cloudflareChains} {
 		input := row
-		if compare {
+		if command != cloudflareObserve {
 			input += "\n" + row
 		}
 		for _, change := range []string{"stable", "load", "withdrawn", "identity", "approval", "scope", "disabled"} {
-			t.Run(change, func(t *testing.T) {
+			t.Run(command+"/"+change, func(t *testing.T) {
 				viper.Set("integrations.cloudflare.hostname", "shop.example.org")
 				viper.Set("integrations.cloudflare.zone", "example.org")
 				viper.Set("integrations.cloudflare.mode", "observe")
@@ -96,11 +96,41 @@ func TestCloudflareReviewRechecksTheEntireApprovalBeforeOutput(t *testing.T) {
 					},
 				}
 				var out bytes.Buffer
-				err := reviewCloudflare(strings.NewReader(input), &out, gate, compare)
+				err := reviewCloudflare(strings.NewReader(input), &out, gate, command)
 				if loads != 2 || (err == nil) != (change == "stable") || (out.Len() != 0) != (change == "stable") || strings.Contains(out.String(), "shop.") || strings.Contains(out.String(), "192.0.2.1") {
 					t.Fatal("review disclosed data or ignored a changed approval")
 				}
 			})
+		}
+	}
+}
+
+func TestCloudflareChainReviewUsesOnlyApprovedReports(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	const row = `{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}` + "\n"
+	const want = `{"schema":"syswarden.cloudflare-chains.v1","unique_records":2,"duplicate_deliveries":0,"groups":1,"ambiguous_index":0,"missing_final":0,"index_gap":0,"final_block":1,"other_final":0,"gaps_resolved_in_second_export":1}` + "\n"
+	data := strings.Replace(row, `"MatchIndex":0`, `"MatchIndex":1`, 1) + "\n" + row
+	viper.Set("integrations.cloudflare.hostname", "shop.example.org")
+	viper.Set("integrations.cloudflare.zone", "example.org")
+	viper.Set("integrations.cloudflare.mode", "observe")
+	viper.Set("integrations.cloudflare.enabled", true)
+	ok := func() error { return nil }
+	g := observationGate{ok, ok, func() (config.LoadedActivation, error) {
+		return config.LoadedActivation{ApprovalSHA256: "approved"}, nil
+	}}
+	var out bytes.Buffer
+	if err := reviewCloudflare(strings.NewReader(data), &out, g, cloudflareChains); err != nil || out.String() != want {
+		t.Fatal("chain counts", err)
+	}
+	if err := reviewCloudflare(strings.NewReader(data), refusedOutput{}, g, cloudflareChains); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal("lost output error")
+	}
+	for _, mode := range []string{"enforce", "invalid"} {
+		viper.Set("integrations.cloudflare.mode", mode)
+		out.Reset()
+		in := strings.NewReader(data)
+		if reviewCloudflare(in, &out, g, cloudflareChains) == nil || out.Len() != 0 || in.Len() != len(data) {
+			t.Fatal("unauthorized report")
 		}
 	}
 }

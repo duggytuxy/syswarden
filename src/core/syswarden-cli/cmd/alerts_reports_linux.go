@@ -31,6 +31,10 @@ func (item terminalAlert) reportKind() int {
 	return len(reportKinds) - 1
 }
 
+func (item terminalAlert) knownReport() bool {
+	return item.code != "JSON ERROR" && item.reportKind() < len(reportKinds)-1
+}
+
 // Retained row positions refer to the filtered, paused table. Pending
 // arrivals and session losses have no position in that table.
 func (v *alertReview) renderReports() {

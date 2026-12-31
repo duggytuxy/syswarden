@@ -1,14 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 
 	"syswarden-core/config"
+	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/internal/cloudflare"
 
 	"github.com/spf13/viper"
+)
+
+const (
+	cloudflareObserve = "--v5-cloudflare-observe"
+	cloudflareCompare = "--v5-cloudflare-compare"
+	cloudflareChains  = "--v5-cloudflare-chains"
 )
 
 type cloudflareApproval struct {
@@ -33,27 +41,48 @@ func (g observationGate) cloudflareApproval() (cloudflareApproval, error) {
 	return cloudflareApproval{scope: scope, activation: pin}, nil
 }
 
-func reviewCloudflare(input io.Reader, output io.Writer, g observationGate, compare bool) error {
+func reviewCloudflare(input io.Reader, output io.Writer, g observationGate, command string) error {
 	before, err := g.cloudflareApproval()
 	if err != nil {
 		return err
 	}
-	var result any
-	if compare {
-		report, err := cloudflare.Compare(input, before.scope)
-		if err != nil {
-			return err
-		}
-		result = report
-	} else {
-		batch, err := cloudflare.Read(input, before.scope)
-		if err != nil {
-			return err
-		}
-		result = batch.Summary()
+	var buf bytes.Buffer
+	if err := buildCloudflareReport(input, &buf, before.scope, command); err != nil {
+		return err
 	}
 	if after, err := g.cloudflareApproval(); err != nil || after != before {
 		return errors.New("Cloudflare approval changed during review")
 	}
-	return json.NewEncoder(output).Encode(result)
+	_, err = buf.WriteTo(output)
+	return err
+}
+
+func buildCloudflareReport(input io.Reader, output *bytes.Buffer, scope config.CloudflareConfig, command string) error {
+	switch command {
+	case cloudflareObserve:
+		batch, err := cloudflare.Read(input, scope)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(output).Encode(batch.Summary())
+	case cloudflareCompare:
+		report, err := cloudflare.Compare(input, scope)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(output).Encode(report)
+	case cloudflareChains:
+		chains, err := cloudflare.Reconcile(input, scope)
+		if err != nil {
+			return err
+		}
+		data, err := v5.EncodeCloudflareChains(chains)
+		if err != nil {
+			return err
+		}
+		_, err = output.Write(data)
+		return err
+	default:
+		return errors.New("unknown Cloudflare review")
+	}
 }

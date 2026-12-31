@@ -372,6 +372,9 @@ tr:hover { background: var(--tint) }
 <summary>{{.Label}}<span>{{.Count}} of {{$.Structure.Total}} selected</span></summary>
 {{range .Groups}}
 <p>{{if .Reason}}<strong>{{.Reason}}</strong> &middot; {{end}}{{range $i, $position := .Positions}}{{if $i}} &middot; {{end}}<a href="#position-{{$position}}">Position {{$position}}</a>{{end}}
+{{with .Missing}}<br><strong>Missing</strong> &middot; {{.}}{{end}}
+{{with .Mismatch}}<br><strong>Mismatched</strong> &middot; {{.}}{{end}}
+{{with .Refresh}}<br><strong>Refresh</strong> &middot; {{.}}{{end}}
 {{with .Check}}<br><small>{{.}}</small>{{end}}</p>
 {{end}}
 </details>

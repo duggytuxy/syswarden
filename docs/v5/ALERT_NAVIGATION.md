@@ -89,6 +89,7 @@ not establish chronological order across sources or a durable event ID.
 | Shift+V | While following the feed, open the latest firewall check on the next match or cancel that request. |
 | Shift+R | While following the feed, wait for a repeat or cancel that request. |
 | Shift+W | Wait for a repeat and open its group, or cancel that request. |
+| Shift+B | With both sources visible, wait for the same IP in each source. On the paused feed, compare the selected row with the nearest earlier match from the other source. |
 | Shift+G | Pause and inspect the selected group by report kind, IP and exact context. |
 | Shift+F | In a group, filter the paused feed to its exact matches and select the highlighted receipt. |
 | `f` | Cycle the feed between all sources, kernel only and WAF only. |
@@ -160,7 +161,7 @@ Press Shift+W for **WAIT GROUP** to open the group when the pause
 triggers. If you have help open over the feed, close help to see the
 group. An open kind chooser keeps focus and leaves the feed paused.
 Finish choosing a kind, then use Shift+G on the desired row.
-Shift+P, Shift+V, Shift+R and Shift+W each start a new request and replace
+Shift+P, Shift+V, Shift+R, Shift+W and Shift+B each start a new request and replace
 any previous one. Press the active key again to cancel. A manual pause
 or any filter change also cancels it.
 
@@ -185,6 +186,30 @@ Use `g` to check for losses. Matching fields cannot establish a common
 incident, a unique source or an active control. The
 [synthetic tests](../../src/core/syswarden-cli/cmd/alerts_group_linux_amd64_test.go)
 cover eviction, pending overflow, exact keys and changing terminal sizes.
+
+## Compare the same IP across sources
+
+While following the feed, select **ALL** and press Shift+B. **WAIT BOTH**
+looks for a new kernel observation and a new recognized WAF report
+with the same normalized IP. Either can arrive first. You can use
+`i` to restrict the watch to one address before pressing Shift+B.
+Clear any source, context and report kind filters first. Press Shift+B
+again to cancel the watch.
+
+Both receipts must still be in the 128-row window. An ambiguous report,
+a decoding error or an unavailable IP cannot complete the pair.
+For example, two kernel observations followed by a WAF simulation for
+the same IP open a comparison of the second observation and the
+simulation. The interval uses local receipt times in delivery order.
+`clock reversed` means the second time preceded the first.
+
+Use Left or Right to mark one of the receipts. Enter opens its details,
+including the address. Esc leaves both the selection and pending window
+unchanged. From the paused feed, press Shift+B to repeat this comparison
+for any selected row, including rows retained before the watch began.
+Use `g` to check for losses. An address match alone cannot establish
+a shared incident, identity or block. The [keyboard tests](../../src/core/syswarden-cli/cmd/alerts_overlap_linux_amd64_test.go)
+cover both source orders, filtering, eviction and pending overflow.
 
 ## Advance one pending match
 

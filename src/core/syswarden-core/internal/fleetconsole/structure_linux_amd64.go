@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"slices"
+	"strings"
 	"time"
 
 	"syswarden-core/alertview"
@@ -76,27 +77,37 @@ type structureTask struct {
 }
 
 type structureTaskGroup struct {
-	Reason, Check string
-	Positions     []int
+	taskScope
+	Positions []int
 }
 
-// Keep each position in one task. Within a task, link positions sharing
-// the same evidence gap and next check in order of first appearance.
+// Layer labels come from a closed list and cannot contain commas. Keep
+// missing and mismatched components separate even on the same layer.
+type taskScope struct {
+	Reason, Check              string
+	Missing, Mismatch, Refresh string
+}
+
+// Keep each position in one task. Group only positions that require
+// exactly the same checks, preserving order of first appearance.
 func (d *structureDecision) groupStructureTask(label string, positions []int, steps map[int]alertview.LayerSteps) structureTask {
 	task := structureTask{Label: label, Count: len(positions)}
-	index := make(map[[2]string]int)
+	index := make(map[taskScope]int)
 	for _, position := range positions {
-		reason := steps[position].RefreshReason
-		if source := d.sources[position-1]; source != "Supplied" {
-			reason = source
+		step := steps[position]
+		key := taskScope{
+			Reason: step.RefreshReason, Check: d.checks[position-1],
+			Missing: strings.Join(step.Missing, ", "), Mismatch: strings.Join(step.Mismatch, ", "),
+			Refresh: strings.Join(step.Refresh, ", "),
 		}
-		check := d.checks[position-1]
-		key := [2]string{reason, check}
+		if source := d.sources[position-1]; source != "Supplied" {
+			key.Reason = source
+		}
 		i, found := index[key]
 		if !found {
 			i = len(task.Groups)
 			index[key] = i
-			task.Groups = append(task.Groups, structureTaskGroup{Reason: reason, Check: check})
+			task.Groups = append(task.Groups, structureTaskGroup{taskScope: key})
 		}
 		task.Groups[i].Positions = append(task.Groups[i].Positions, position)
 	}

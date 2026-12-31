@@ -432,14 +432,23 @@ current evidence. **Compare only** and **Refresh only** cover the
 remaining affected positions. The denominator includes matching nodes.
 Only groups with work appear.
 
-Open a task to find positions with the same evidence gap and next
-check. For example, **Refresh only** can list both **No report** and
+Open a task to find positions with the same layer findings, evidence
+gap and next check. For example, **Refresh only** can list both **No report** and
 **Expired receipt**. Check availability and last contact for the first
 group. Request a fresh firewall observation for the second. Under
 **Compare and refresh**, check the inconclusive layers separately from
 the differences. Each link refers only to the selection on this page.
 The [grouping tests](../../src/core/syswarden-core/peerread/structure_refresh_delivery_linux_amd64_test.go)
 cover shared checks, an expired observation and loss of permission.
+
+Read **Missing** and **Mismatched** to identify the layers to compare
+with approved policy. **Refresh** lists the measurements still needed.
+Two positions can both need a fresh declaration check while one has
+an ingress mismatch and the other a forwarding mismatch. These positions
+appear in separate groups. Where several layers depend on a missing
+table, check the [shared dependency](PEER_READS.md#identify-the-next-collector-check)
+first. The [delivery tests](../../src/core/syswarden-core/peerread/structure_differences_delivery_linux_amd64_test.go)
+also cover identical findings and withdrawn permission.
 
 Follow a position link and press Space to inspect its
 layer checks. These links stay on the page. A timing grant alone cannot

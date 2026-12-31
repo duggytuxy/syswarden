@@ -181,11 +181,15 @@ const (
 	dashboardOpenFirewall = "FIRE+"
 	dashboardPauseRepeat  = "PAIR+"
 	dashboardOpenGroup    = "VIEW+"
+	dashboardWatchBoth    = "BOTH+ALL"
 )
 
 // A dashboard choice carries no address, service label or receipt number.
 // Match complete literals using the same closed kinds as the live viewer.
 func dashboardFilter(choice string) (source string, kind int, ok bool) {
+	if choice == dashboardWatchBoth {
+		return "", 0, true
+	}
 	repeated, ok := strings.CutPrefix(choice, dashboardPauseRepeat)
 	if !ok {
 		repeated, ok = strings.CutPrefix(choice, dashboardOpenGroup)
@@ -226,7 +230,8 @@ func (v *alertReview) startDashboardFeed(choice string) bool {
 	v.pauseNext = v.openOnNext || strings.HasPrefix(choice, dashboardPauseNext)
 	v.repeatFrom = 0
 	v.openOnRepeat = strings.HasPrefix(choice, dashboardOpenGroup)
-	if v.openOnRepeat || strings.HasPrefix(choice, dashboardPauseRepeat) {
+	v.waitBoth = choice == dashboardWatchBoth
+	if v.waitBoth || v.openOnRepeat || strings.HasPrefix(choice, dashboardPauseRepeat) {
 		v.repeatFrom = v.seen + 1
 	}
 	v.updateStatus()

@@ -62,6 +62,10 @@ func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	if page != "health" {
 		return
 	}
+	if v.showOverlap {
+		v.renderOverlap()
+		return
+	}
 	if v.showGroup {
 		v.renderGroup()
 		return

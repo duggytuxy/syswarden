@@ -437,6 +437,17 @@ The [position tests](../../src/core/syswarden-core/alertview/structure_coverage_
 distinguish a missing receipt from four inconclusive checks even though
 both require a new observation of every layer.
 
+### Separate missing components from mismatches
+
+Read **Missing**, **Mismatched** and **Refresh** together in an
+authorized [task list](FLEET_CONSOLE.md#review-by-task). If the ingress
+table is missing, forwarding differs and the declaration check is
+unknown, the node counts once under **Missing** in the overview.
+Compare ingress and forwarding with the approved deployment and
+obtain a fresh reading for declared rules. All three tasks still apply.
+The [synthetic comparison](../../src/core/syswarden-core/alertview/structure_differences_linux_amd64_test.go)
+checks that expired findings cannot enter either comparison list.
+
 ## Read the firewall capture age
 
 For an affected node in an authorized [recorded review](FLEET_CONSOLE.md#compare-firewall-and-node-ages),

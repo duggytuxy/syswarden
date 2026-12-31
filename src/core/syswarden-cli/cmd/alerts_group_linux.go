@@ -11,7 +11,7 @@ import (
 // Only exact, validated keys can group receipts. A display abbreviation,
 // missing field or unknown report cannot stand in for a common value.
 func (item terminalAlert) groupable() bool {
-	return item.reportKind() < len(reportKinds)-1 && item.code != "JSON ERROR" &&
+	return item.knownReport() &&
 		item.ip != "unavailable" && item.ip == terminalAlertIP(item.ip) && item.historyContext() != "unavailable"
 }
 
@@ -22,6 +22,11 @@ func (item terminalAlert) sameGroup(other terminalAlert) bool {
 // The incoming receipt already occupies the last slot. Only count a
 // previous receipt still retained and delivered after the watch began.
 func (v *alertReview) repeated(item terminalAlert) bool {
+	if v.waitBoth {
+		// The first new pair may arrive in either source order. A
+		// service or report-kind filter always excludes one side.
+		return v.allowsOverlap() && v.previousSourceRow(v.table.GetRowCount()-1, item, v.repeatFrom) != 0
+	}
 	if !item.groupable() {
 		return false
 	}

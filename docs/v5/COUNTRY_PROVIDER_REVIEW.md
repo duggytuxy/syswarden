@@ -252,6 +252,30 @@ to the embedded snapshot. Its lifetime applies to the local source.
 A refusal returns no partial results. The reviewer cannot switch providers,
 prove live protection or extend permitted retention.
 
+## Limit direct policy changes during a switch or return
+
+For a review with movement limits, call `CheckLocalWithLimits` on a
+`MaxMindSwitchPlan` or `MaxMindReturnPlan`. Provide separately approved
+`CountryTransitionLimits` for the direction under review. Set the four
+ceilings explicitly using canonical unsigned decimal strings. The maximum
+is the size of the address family. Empty values are invalid.
+
+| Field | Addresses counted |
+| --- | --- |
+| `AllowToBlockIPv4` and `AllowToBlockIPv6` | Previously allowed addresses that become blocked. |
+| `BlockToAllowIPv4` and `BlockToAllowIPv6` | Previously blocked addresses that become allowed. |
+
+Use `"0"` for every ceiling to withhold the comparison on any direct
+move. A ceiling of `"256"` permits exactly one /24 worth of moves or
+less in that direction. Reaching the limit is allowed. A return must
+be evaluated in its own direction. Keep reviewing additions and removals
+separately because an address can leave both lists.
+
+The bounded review retains file, expiry and protected access checks.
+A refusal returns no source identity or partial comparison. Passing the
+checks gives no activation permission. These limits are inputs to the
+offline review API and do not change the active country configuration.
+
 ## Compare a database refresh
 
 Use `CompareMaxMindRefresh` with two independently pinned `MaxMindReview`

@@ -436,6 +436,15 @@ report remains current. Its own deadline still limits this review.
 The [refresh tests](../../src/core/syswarden-core/peerread/structure_refresh_linux_amd64_test.go)
 exercise all three cases without a timing grant.
 
+If input, forwarding and declared rules are missing together, check
+the shared input table first. Its absence accounts for all three
+findings. If input is present and only forwarding is missing,
+inspect the [forwarding chain](FORWARD_OBSERVATION.md). Check an
+absent ingress table separately, including the expected devices.
+These [dependency checks](../../src/core/syswarden-core/peerread/structure_dependencies_linux_amd64_test.go)
+use the current receipt under the same follow-up permission. An
+expired receipt cannot supply this advice.
+
 These checks suggest what to verify. They cannot establish the cause
 of a gap. The read expires at the earliest applicable deadline, including
 the limit of a present report used for advice. Timing details still

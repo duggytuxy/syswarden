@@ -135,6 +135,59 @@ recipient decisions. Installed authentication, protected distribution,
 revocation availability and disclosure auditing still require validation.
 No result establishes completeness of observation.
 
+### Verify an offline delivery permit
+
+Use the following mode when an independent local authority has authorized
+both transfers for a specific account. Authenticate the recipient and
+confirm the UID mapping in the verifier's user namespace. Keep that
+mapping, the clock and the original files under protected custody through
+exit. Never accept a permit from the sender of either transfer.
+
+The local authority calls
+[`capsule.EncodeIntegrityDeliveryPermit`](../../src/core/syswarden-core/capsule/delivery_permit_linux_amd64.go)
+with an approved `IntegrityDeliveryGrant`, the local UID and an exclusive
+end in Unix seconds. Set `Now` to the exact whole second when authority
+begins. Use the shortest suitable interval within the 24-hour limit.
+Supply the recipient digest and both file digests from independent state.
+Keep the resulting compact JSON private with the same owner, mode and
+link restrictions as `verification.json`. Preserve the exact bytes.
+
+```sh
+"$build_dir/syswarden-integrity-verify" --trusted-fd=3 --delivery-fd=4 \
+  3<verification.json 4<permit.json <review.proof
+```
+
+Require exit status zero and the exact line
+`Offline delivery permit verified. Authentic redacted integrity statement. Completeness unknown.`
+The [command test](../../src/core/syswarden-core/cmd/syswarden-integrity-verify/delivery_linux_amd64_test.go)
+uses the real descriptor numbers. A missing permit, different UID, expired
+interval or mismatched digest withholds success. Require this invocation
+in the trusted launcher when delivery checks are mandatory. The ordinary
+two-file invocation still checks only the statement.
+
+The permit is a private local authorization record. Its authenticity
+depends on the independent channel. The verifier checks the real and
+effective UID, both digests and the validity interval before and after
+proof verification. It cannot authenticate the person using a shared
+account, detect UID reuse, discover a subsequent revocation or commit
+a disclosure audit. Suspend offline use if authorization is uncertain.
+Use the audited library procedure below where durable recording is required.
+
+### Keep verifier inputs unchanged
+
+Both command modes require distinct regular files opened read-only at
+offset zero. The verifier rereads the exact bytes before the final clock
+sample and checks all descriptor metadata and offsets again afterwards.
+It refuses to append a diagnostic or report through a regular file
+descriptor referring to an input. Keep output separate from all inputs
+when opening the files. A shell can truncate a redirected file before
+the verifier starts.
+
+The [descriptor checks](../../src/core/syswarden-core/cmd/syswarden-integrity-verify/delivery_linux_amd64_test.go)
+withhold a result after a changed buffer, a moved offset on any input or
+a late mode change. Sampling cannot prove continuous custody. Installed
+isolation and access by distinct kernel identities require separate tests.
+
 ### Require a private audit before returning a report
 
 For a recipient workflow requiring a committed review, call
