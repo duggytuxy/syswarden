@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-imuRENp7pGKbiLXh3xZzPQ/aBfz9oD9VOp2/q8vsEOg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-CTPg/7J/P/o7PNkDIpKmSp0oxVOtYsoe83A2EWwMEx0='">
 <meta name="referrer" content="no-referrer">
 <title>{{if .Structure}}Firewall structure{{else if .Block}}Block details{{else if .Inventory}}Asset inventory{{else if .Alerts}}{{if .Alerts.Summary}}Alert summary{{else}}Alert receipts{{end}}{{else}}Fleet coverage{{end}} | SYSwarden</title>
 <style>
@@ -243,6 +243,19 @@ tr:hover { background: var(--tint) }
 .block-facts dt { color: var(--muted); font-size: .85rem }
 .block-facts dt::before { display: none }
 .block-facts dd { font-size: 1rem; text-align: left; font-variant-numeric: tabular-nums }
+.block-state > p:not(.hint) { padding: .5rem 0 }
+.block-state a { color: var(--blue); text-underline-offset: .2em; display: inline-flex; align-items: center; min-height: 2.75rem }
+.block-state :is(a,h2):focus { outline: 3px solid var(--blue); outline-offset: 3px; border-radius: .2rem }
+.block-links { display: flex; flex-wrap: wrap; column-gap: 1.5rem; font-size: .92rem }
+.block-dates { list-style: none; padding: 0; margin: .75rem 0 0 }
+.block-dates li { display: flex; align-items: baseline; flex-wrap: wrap; gap: .3rem 1rem; border-top: 1px solid var(--line); padding-block: .7rem }
+.block-dates time { flex: 1 1 16rem; font-size: .9rem }
+.block-dates li > span:last-child { flex: 2 1 17rem; font-weight: 550 }
+.block-dates .quality { min-width: 5.2rem; text-align: center }
+@media (max-width: 36rem) {
+  .block-dates li { gap: .4rem .65rem }
+  .block-dates time { flex-basis: 11rem }
+}
 </style>
 </head>
 <body>
@@ -536,6 +549,7 @@ tr:hover { background: var(--tint) }
 <small>Evidence assessed at <time>{{.ReadAt}}</time>. Review ends by <time>{{.BlockUntil}}</time>.</small>
 {{with .Block}}
 <section class="records block-state" aria-labelledby="control-summary">
+<div class="context"><h2 id="block-title">Source address</h2><strong>{{.Address}}</strong></div>
 {{if eq .Current "effective"}}
 <h2 id="control-summary">Active control observed</h2>
 <p>The verifier found this owner's control at <time>{{.ObservedAt}}</time>. Actual packet delivery remains unverified.</p>
@@ -545,6 +559,24 @@ tr:hover { background: var(--tint) }
 {{else}}
 <h2 id="control-summary">Current control unverified</h2>
 <p>Only the recorded attempt is available. Request a fresh observation before relying on a block or its removal.</p>
+{{end}}
+{{if $.BlockRecorded}}<p class="hint">The node and control observations fall within the same signed collection window.</p>{{end}}
+<p class="hint">Private control review only. A WAF ban report alone cannot verify local blocking. No evidence is exported.</p>
+<div class="block-links">
+<a id="attempt-link" href="#attempt-title">Recorded attempt</a>
+<a id="verification-link" href="#verification-title">Control verification</a>
+</div>
+{{with $.BlockHistory}}
+<details id="block-timeline">
+<summary>Timeline and deadlines</summary>
+<p class="hint">Times are in UTC. A deadline alone cannot confirm removal.</p>
+<ol class="block-dates">
+{{range .}}<li>
+{{if .Future}}<span class="quality">Upcoming</span>{{else}}<span class="quality present">Reached</span>{{end}}
+<time>{{.UTC}}</time><span>{{range $i, $label := .Labels}}{{if $i}} &middot; {{end}}{{$label}}{{end}}</span>
+</li>{{end}}
+</ol>
+</details>
 {{end}}
 </section>
 {{end}}
@@ -559,8 +591,8 @@ tr:hover { background: var(--tint) }
 {{if .ControlLeft}}<p class="hint">At the reported expiry, request a fresh control check to confirm removal.</p>{{end}}
 {{end}}
 {{with .Block}}
-<section class="block-state records" aria-labelledby="block-title">
-<div class="context"><h2 id="block-title">Source address</h2><strong>{{.Address}}</strong></div>
+<section class="block-state records" aria-labelledby="decision-title">
+<h2 id="decision-title">Decision and control</h2>
 <p class="hint">Only the selected control and owner are in scope. This view does not measure packet delivery.</p>
 <dl class="block-facts">
 <div><dt>Policy decision</dt><dd>Block</dd></div>
@@ -573,7 +605,7 @@ tr:hover { background: var(--tint) }
 {{end}}{{end}}
 </section>
 <section class="block-state records" aria-labelledby="attempt-title">
-<h2 id="attempt-title">Recorded attempt</h2>
+<h2 id="attempt-title" tabindex="-1">Recorded attempt</h2>
 <dl class="block-facts">
 <div><dt>Detection layer</dt><dd>{{words .Layer}}</dd></div>
 <div><dt>Policy reason</dt><dd>{{.Reason}}</dd></div>
@@ -587,9 +619,10 @@ tr:hover { background: var(--tint) }
 {{else if and (eq .Current "absent") (eq .Outcome "applied" "verified")}}
 <p class="hint">The verifier found no control for this owner. Check for expiry, removal or a later action before relying on the earlier outcome.</p>
 {{end}}{{end}}
+<a href="#attempt-link">Back to block summary</a>
 </section>
 <section class="block-state records" aria-labelledby="verification-title">
-<h2 id="verification-title">Control verification</h2>
+<h2 id="verification-title" tabindex="-1">Control verification</h2>
 {{if .ObservedAt}}
 <dl class="block-facts">
 <div><dt>Observed at</dt><dd><time>{{.ObservedAt}}</time></dd></div>
@@ -625,6 +658,7 @@ tr:hover { background: var(--tint) }
 {{else if eq .Gap "effect_unknown"}}The verifier could not establish the block lifetime.
 {{else}}The live verification record is incomplete.{{end}}</p>
 <p class="hint">No current verification for this attempt. A previous outcome cannot confirm that a block is still active or has been removed.</p>{{end}}
+<a href="#verification-link">Back to block summary</a>
 </section>
 {{end}}
 <footer>Private snapshot. Refresh before relying on the control state. This page never changes a firewall rule.</footer>

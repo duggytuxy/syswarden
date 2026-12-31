@@ -175,7 +175,7 @@ R Wait for repeat  W Open group on repeat  F Filter group
 f Filter feed  G Group by kind  B Same IP, both sources
 i Selected IP (+IP)  s Service or kernel context (+CTX)
 r Toggle report kind   / Choose a kind   c Clear filters
-b WAF bans   b/n Previous/next detail   a IP history
+b WAF bans  L Ban list  b/n Prev/next detail  a IP history
 [ ] Same IP   { } Same IP and context   < > WAF bans
 t Times   r Ban review   ( ) Same service in ban review
 u/U Allowed  d/D Detected  Shift for previous in service
@@ -195,6 +195,9 @@ type alertReview struct {
 	dashboard                     bool
 	kind                          int // One-based closed report kind, zero for all kinds.
 	kindChoice                    int
+	banRow                        int
+	bans                          *tview.TextView
+	waitBan                       bool
 	choices                       *tview.TextView
 	hiddenSelection               uint64
 	table                         *tview.Table
@@ -255,6 +258,7 @@ func newAlertReview() *alertReview {
 		status:  tview.NewTextView().SetWrap(false),
 		detail:  tview.NewTextView(),
 		health:  tview.NewTextView().SetWrap(false),
+		bans:    tview.NewTextView().SetWrap(false),
 		choices: tview.NewTextView().SetWrap(false),
 		step:    tview.NewTextView().SetWrap(false),
 	}
@@ -298,6 +302,7 @@ func newAlertReview() *alertReview {
 	})
 	v.pages = tview.NewPages().
 		AddPage("feed", v.table, true, true).
+		AddPage("bans", v.bans, true, false).
 		AddPage("kinds", v.choices, true, false).
 		AddPage("step", v.step, true, false).
 		AddPage("detail", v.detail, true, false).
@@ -372,6 +377,8 @@ func (v *alertReview) updateStatus() {
 	state := "FOLLOWING"
 	if v.paused {
 		state = "PAUSED"
+	} else if v.waitBan {
+		state = "WAIT BAN"
 	} else if v.openOnNext {
 		state = "WAIT CHECK"
 	} else if v.pauseNext {
@@ -438,7 +445,7 @@ func (v *alertReview) selectRow(row, _ int) {
 }
 
 func (v *alertReview) cancelWatch() {
-	v.pauseNext, v.openOnNext = false, false
+	v.pauseNext, v.openOnNext, v.waitBan = false, false, false
 	v.repeatFrom, v.openOnRepeat, v.waitBoth = 0, false, false
 	v.pairWAF = ""
 }
@@ -475,12 +482,14 @@ func (v *alertReview) receive(item terminalAlert) {
 	v.appendRow(item)
 	// Stop on the first new match in delivery order. Later items in
 	// this same draw batch must already enter the pending ring.
-	if (v.pauseNext || v.repeatFrom != 0) && v.matches(item) && (v.pauseNext || v.repeated(item)) {
-		group, firewall, overlap, code := v.openOnRepeat, v.openOnNext, v.waitBoth, v.pairWAF
+	if v.matches(item) && (v.waitBan && item.reportedBan() || v.pauseNext || v.repeatFrom != 0 && v.repeated(item)) {
+		bans, group, firewall, overlap, code := v.waitBan, v.openOnRepeat, v.openOnNext, v.waitBoth, v.pairWAF
 		v.pause()
 		v.focusRow(0)
 		if page, _ := v.pages.GetFrontPage(); page == "feed" || page == "help" && v.beforeHelp == "feed" {
-			if overlap {
+			if bans {
+				v.openBans(page)
+			} else if overlap {
 				v.inspect(page, 'B')
 				// Keep the exact match when a different WAF kind arrived later.
 				v.pairWAF = code
@@ -629,6 +638,10 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
+	if page == "bans" && !(event.Key() == tcell.KeyRune && event.Rune() == 'p') {
+		v.banKey(event)
+		return nil
+	}
 	if page == "step" {
 		v.stepKey(event)
 		return nil
@@ -710,6 +723,11 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	}
 	if page == "detail" && event.Key() == tcell.KeyRune {
 		switch event.Rune() {
+		case 'L':
+			if v.showBanReview {
+				v.openBans(page)
+				return nil
+			}
 		case 'a':
 			v.showDetail(0, !v.showAddress)
 			return nil
@@ -750,6 +768,9 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 					v.changePairKind(event.Rune() == ']')
 					return nil
 				}
+			case 'L':
+				v.openBans(page)
+				return nil
 			case 'P', 'V':
 				if !v.paused {
 					open := event.Rune() == 'V'

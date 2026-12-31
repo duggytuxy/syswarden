@@ -214,6 +214,21 @@ checks this case across three restarts. The review runs offline, never
 loads a sensor and confers no enforcement authority. Optional coverage
 remains reduced even if no warning appears.
 
+For [replay from committed publications](INTEGRITY_RECONCILIATION.md#recover-a-timeline-from-committed-publications),
+recover the independent start and end checkpoints for each restart.
+Bind every local report to the exact group cursors, node, epoch and
+terminal second. If no report exists, supply an empty `Local` field
+with the correct cursors. Keep any independent interruption in the
+corresponding `RestartInterval.Before`. Never reconstruct an earlier
+native status by inspecting the host today.
+
+The [reopened history test](../../src/core/syswarden-core/integrity/retained_timeline_linux_amd64_test.go)
+keeps a scan-only warning for an absent file and a signed overflow
+during an interrupted scan. An independently reported invalidation
+survives the missing assessment. The later file match still shows
+degraded notifications and reconciliation. Changing an input at
+custody release withholds the whole timeline.
+
 ### Compare coverage by baseline generation
 
 If the native assessment changed across a replacement, use

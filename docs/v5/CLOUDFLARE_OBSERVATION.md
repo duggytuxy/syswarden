@@ -20,7 +20,7 @@ and review the [output options](https://developers.cloudflare.com/logs/logpush/l
 Keep original exports private and unchanged. Verify the source account,
 delivery, zone and site separately. JSON content cannot authenticate them.
 
-The candidate accepts a strict subset. Supply one uncompressed sequence of
+The candidate accepts a strict subset. For each export, prepare one uncompressed sequence of
 JSON objects, one per line, each terminated by LF. Limit the batch to 64 KiB
 and 256 lines, with at most 2,048 bytes per object. Include exactly these
 case-sensitive fields once per object.
@@ -157,6 +157,54 @@ The second receipt must follow the first receipt and cannot precede the
 first checkpoint. Retain the original bytes of both exports and the
 LF-terminated report. A successful replay confirms only that the counts
 match the two verified windows.
+
+## Recheck several exports after an interruption
+
+Use `syswarden-core --v5-cloudflare-replay < reviewed.ndjson` with the
+same approved site. Join two to eight complete projections in delivery
+order. Keep the final LF on every record and insert exactly one additional
+LF between exports. Each export retains the single-batch limits. For this
+command only, the combined stream may also be one complete gzip member.
+The limits are 524,295 decoded bytes and 528,391 input bytes. A broken
+checksum, a second member or a trailing separator invalidates the whole
+review. Retain the source files separately.
+
+For example, split one request across two exports and send its final
+record again alongside a second request in the third export.
+
+```sh
+syswarden-core --v5-cloudflare-replay <<'SAMPLE'
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":1,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":1,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:00Z","MatchIndex":0,"RayID":"0123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+{"Action":"block","ClientIP":"192.0.2.1","ClientRequestHost":"shop.example.org","Datetime":"2026-01-02T13:00:02Z","MatchIndex":0,"RayID":"1123456789abcdef","RuleID":"demo","Source":"firewallmanaged","ZoneName":"example.org"}
+SAMPLE
+```
+
+The `syswarden.cloudflare-replay.v1` report counts five deliveries.
+Three records are unique. One repeat occurred inside the first export
+and one had already appeared in an earlier export. Each repeat belongs
+to just one counter. Two groups have a final block, both for the same
+address. A repeat block requires distinct Ray IDs and different event
+seconds. Retransmitting the same data never adds a second block.
+
+Recompute each group from the entire interval. Count a conflicting
+position first, then a missing final match, then an interior gap. Only
+unambiguous groups with all positions present contribute final actions.
+The output contains counts only. The command rechecks approval before
+writing and retains no cursor between invocations.
+
+For a private review of the interval, supply `VerifyReplay` with the
+canonical report, both independently retained outer anchors and each
+original projection with its authenticated journal window. The verifier
+checks the receiver, site, export digests, receipt order, signatures and
+checkpoint continuity before reconstructing all counts. A valid shorter
+interval cannot replace the requested range. This local comparison does
+not authenticate a Logpush sender or authorize a firewall change.
+
 
 ## Recover evidence separately
 

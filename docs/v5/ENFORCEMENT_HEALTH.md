@@ -321,6 +321,22 @@ and any renewal before considering cleanup.
 Once verification lapses, the review withholds the
 deadline and its causes. Investigate the current gap instead.
 
+## Read the block timeline
+
+Open **Timeline and deadlines** in a [private block review](FLEET_CONSOLE.md#private-block-details)
+to see the recorded outcome, verifier observation, assessment and
+applicable deadlines in UTC order. **Reached** and **Upcoming** refer
+to the assessment instant. The [timeline](../../src/core/syswarden-core/alertview/block_history_linux_amd64.go)
+groups exact ties and separates instants even one nanosecond apart.
+The verifier collection timestamp stays private.
+
+If the review ends first, confirm access before the next read. When
+evidence expires, obtain a fresh observation. If the attempt deadline
+and reported block expiry coincide, check for removal at or after
+that instant. Neither deadline proves absence. An absent control has
+no reported expiry. An unverified control has no current timeline.
+A WAF report alone cannot supply this verification.
+
 ## Compare observation age and remaining time
 
 The [timing projection](../../src/core/syswarden-core/alertview/block_timing_linux_amd64.go)

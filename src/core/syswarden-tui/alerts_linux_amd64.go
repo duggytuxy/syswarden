@@ -61,7 +61,7 @@ type dashboardAlerts struct {
 	source, kind               int
 	pauseNext, pauseRepeat     bool
 	openGroup, openFirewall    bool
-	openOverlap                bool
+	openOverlap, openBans      bool
 	pairKind                   int // Watch only. The feed still shows both sources.
 }
 
@@ -108,7 +108,11 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 		}
 	}
 	fmt.Fprintf(text, "  %s\n", check)
-	if d.openOverlap {
+	if d.openBans {
+		text.WriteString("\n  Pause at the first new WAF BANNED report.\n")
+		text.WriteString("  Keep all other receipts in view for comparison.\n")
+		text.WriteString("  This opens a local list. No evidence is exported.\n")
+	} else if d.openOverlap {
 		text.WriteString("\n  Pause for the same IP in both sources.\n")
 		text.WriteString("  Wait for a new kernel observation and WAF report.\n")
 		if d.pairKind != 0 {
@@ -135,7 +139,10 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	text.WriteString("  Both sources keep collecting while paused.\n")
 	text.WriteString("  No replay. A report cannot verify enforcement.\n\n")
 	text.WriteString("  While paused in the viewer\n")
-	if d.openOverlap {
+	if d.openBans {
+		text.WriteString("  Up/Down Move   [ ] Same IP   { } Same service\n")
+		text.WriteString("  Enter Review   Esc Back to feed\n")
+	} else if d.openOverlap {
 		text.WriteString("  Left/Right Choose a receipt   Enter Inspect\n")
 		text.WriteString("  Esc Back to feed   g Check for losses\n")
 	} else {
@@ -202,11 +209,12 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	}
 	if d.source == 0 {
 		fmt.Fprintf(text, "  B  Same IP in both sources    %-3s   Opens comparison\n", state(d.openOverlap))
+		fmt.Fprintf(text, "  L  List on first WAF ban      %-3s   Keeps all sources\n", state(d.openBans))
 	} else {
 		text.WriteString("  B  Select ALL to compare IPs across sources\n")
+		text.WriteString("  In the feed   L List visible WAF ban reports\n")
 	}
 	text.WriteString("  Silence cannot verify health or blocking.\n")
-	text.WriteString("  In the feed\n")
 	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
 	text.WriteString("  h Health   g Gaps   G Group   v Firewall   ? Help\n")
 	text.WriteString("  Esc from the feed starts a fresh local dashboard.\n")
@@ -260,17 +268,20 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 			d.source = (d.source + 1) % len(dashboardAlertSources)
 		case '?':
 			d.reviewing = true
-		case 'B':
+		case 'B', 'L':
 			if d.source == 0 {
-				d.openOverlap = !d.openOverlap
+				d.openBans = event.Rune() == 'L' && !d.openBans
+				d.openOverlap = event.Rune() == 'B' && !d.openOverlap
 				d.pauseNext, d.openFirewall, d.pauseRepeat, d.openGroup = false, false, false, false
 			}
 		case 'P', 'V':
+			d.openBans = false
 			d.pauseRepeat, d.openGroup, d.openOverlap = false, false, false
 			d.pauseNext = event.Rune() == 'P' && !d.pauseNext
 			d.openFirewall = event.Rune() == 'V' && !d.openFirewall
 		case 'R', 'W':
 			if d.allowsRepeat() {
+				d.openBans = false
 				d.pauseNext, d.openFirewall, d.openOverlap = false, false, false
 				d.pauseRepeat = event.Rune() == 'R' && !d.pauseRepeat
 				d.openGroup = event.Rune() == 'W' && !d.openGroup
@@ -281,7 +292,7 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		d.kind = 0
 	}
 	if d.source != 0 {
-		d.openOverlap = false
+		d.openOverlap, d.openBans = false, false
 	}
 	if !d.openOverlap {
 		d.pairKind = 0
@@ -307,7 +318,12 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		}
 		choice += "+" + dashboardWAFKinds[d.kind].code
 	}
-	if d.openOverlap {
+	if d.openBans {
+		if choice != "ALL" || d.openOverlap || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup {
+			return false
+		}
+		choice = "BANS+ALL"
+	} else if d.openOverlap {
 		if choice != "ALL" || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup ||
 			d.pairKind < 0 || d.pairKind >= len(dashboardWAFKinds) || dashboardWAFKinds[d.pairKind].code == "JSON ERROR" {
 			return false

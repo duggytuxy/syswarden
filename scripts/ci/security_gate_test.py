@@ -568,8 +568,8 @@ class NosecGateTests(unittest.TestCase):
                 reviewed[group].append((path, source.strip()))
         expected = {
             "production": (15, "873227340273a42069e8c8a5f43eff0e229712f3ddac5911e3f76aa53118dce4"),
-            # Include six mode transitions in the private capture policy fixture.
-            "tests": (224, "afe9fd70d59cee1c64cee95c616d3c8ec9aade9ca7bae24d4ee6b919f8bffa8e"),
+            # Include the two audit directory modes for owner-only access and group refusal.
+            "tests": (226, "dbe39a3dce67e89ebad6544af82a2f93d83a22c48f38d129d1fc355450986a9d"),
         }
         for group, records in reviewed.items():
             with self.subTest(group=group):

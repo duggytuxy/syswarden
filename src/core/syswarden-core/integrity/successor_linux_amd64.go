@@ -42,12 +42,15 @@ func snapshotHistory(previous, replacement RetainedAudit, successors []RetainedA
 // Keep the replacement generation's comparison and coverage totals
 // together across committed restarts. A new publication never carries
 // prior coverage forward, even when its first comparison is a match.
-func replayHistory(pinned []RetainedAudit, windows []journal.PublishedWindow) (ReplacementAudit, error) {
+func replayHistory(pinned []RetainedAudit, windows []journal.PublishedWindow, timeline *retainedTimeline) (ReplacementAudit, error) {
 	first, last := pinned[0].publication(), pinned[1].publication()
 	first.Window, last.Window = windows[0], windows[1]
 	review, err := VerifyReplacementAudit(first, last)
 	if err != nil {
 		return ReplacementAudit{}, err
+	}
+	if timeline != nil {
+		timeline.coverage.recorded = review.replacement.gaps()
 	}
 	for i, entry := range pinned[2:] {
 		p := entry.publication()
@@ -59,7 +62,14 @@ func replayHistory(pinned []RetainedAudit, windows []journal.PublishedWindow) (R
 		if err != nil {
 			return ReplacementAudit{}, err
 		}
-		var scan auditWindow
+		scan := auditWindow{timeline: timeline}
+		if timeline != nil {
+			interval := timeline.intervals[i]
+			if interval.Start != p.Trust.Source.Anchor || interval.End != p.Trust.ExpectedNext {
+				return ReplacementAudit{}, ErrAudit
+			}
+			timeline.coverage.independent = timeline.coverage.independent.Merge(interval.Before)
+		}
 		reports, err := scan.replayScans(p.Approval, review.restart, entries, p.Trust.ExpectedNext.Cursor, p.Comparisons)
 		if err != nil {
 			return ReplacementAudit{}, err

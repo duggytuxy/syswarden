@@ -7,9 +7,12 @@ import "syswarden-core/observation"
 // with the preceding complete attempt in this series, if any. An interrupted
 // attempt has neither comparison. Gaps are cumulative through this attempt.
 type RestartAttempt struct {
-	Report                        ScanReport                `json:"-"`
-	Restart                       bool                      `json:"-"`
-	Drift                         []Change                  `json:"-"`
+	Report  ScanReport `json:"-"`
+	Restart bool       `json:"-"`
+	Drift   []Change   `json:"-"`
+	// Only retained replay with a verified witness can name a manager.
+	// Complete rows otherwise say "unknown". Interruptions leave it empty.
+	Manager                       string                    `json:"-"`
 	PreviousSequence              uint64                    `json:"-"`
 	ChangedIndexes                []int                     `json:"-"`
 	Coverage                      observation.LocalCoverage `json:"-"`
@@ -32,27 +35,39 @@ func (r RestartScans) Timeline(record BaselineRecord, inputs []ScanAssessment, i
 	if !ok {
 		return nil, ErrAudit
 	}
-	rows := make([]RestartAttempt, len(history))
-	var last []File
-	var sequence uint64
+	var timeline restartTimeline
 	for i, entry := range history {
 		report := r.reports[i]
-		row := RestartAttempt{Report: report, Restart: entry.restart, Coverage: entry.local,
-			RecordedGaps: entry.recorded, IndependentGaps: entry.independent}
+		files := r.history.scans[i].files
+		var comparison Comparison
 		if report.Complete {
-			// Signed replay already checked the full ordered selection
-			// against this approval, including path-only missing rows.
-			files := r.history.scans[i].files
-			row.Drift = compareFiles(approved.Files, files)
-			row.PreviousSequence = sequence
-			for j, earlier := range last {
-				if earlier != files[j] {
-					row.ChangedIndexes = append(row.ChangedIndexes, j)
-				}
-			}
-			last, sequence = files, report.Sequence
+			comparison = Comparison{Changes: compareFiles(approved.Files, files), Manager: "unknown"}
 		}
-		rows[i] = row
+		timeline.append(report, entry, files, comparison)
 	}
-	return rows, nil
+	return timeline.rows, nil
+}
+
+// Keep the last complete selection across interrupted attempts. Only
+// indexes and verified comparison results leave this private builder.
+type restartTimeline struct {
+	rows     []RestartAttempt
+	last     []File
+	sequence uint64
+}
+
+func (t *restartTimeline) append(report ScanReport, entry scanCoverage, files []File, comparison Comparison) {
+	row := RestartAttempt{Report: report, Restart: entry.restart, Coverage: entry.local,
+		RecordedGaps: entry.recorded, IndependentGaps: entry.independent}
+	if report.Complete {
+		row.Drift, row.Manager = comparison.Changes, comparison.Manager
+		row.PreviousSequence = t.sequence
+		for j, earlier := range t.last {
+			if earlier != files[j] {
+				row.ChangedIndexes = append(row.ChangedIndexes, j)
+			}
+		}
+		t.last, t.sequence = files, report.Sequence
+	}
+	t.rows = append(t.rows, row)
 }

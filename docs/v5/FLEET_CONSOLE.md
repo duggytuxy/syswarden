@@ -596,6 +596,20 @@ action controls. This renderer provides no public route or live collector.
 A future delivery layer must verify authorization and [freshness](ACTION_AND_CONTROL.md)
 at delivery, prevent caching and discard expired or revoked results.
 
+From the summary, follow **Recorded attempt** or **Control verification**.
+Use **Back to block summary** to return to the same link. Expand
+[**Timeline and deadlines**](ENFORCEMENT_HEALTH.md#read-the-block-timeline)
+to compare exact times when a current control observation is available.
+No report or evidence file is exported.
+
+The separate `RenderPeerBlock` component checks a [recorded peer](PEER_READS.md#check-a-private-browser-review-against-a-recorded-peer)
+and the browser grant at both ends of rendering. Use already authorized
+records and a server-selected report. A missing, stale or replaced report
+withholds the entire peer page. The [delivery tests](../../src/core/syswarden-core/peerread/block_window_delivery_linux_amd64_test.go)
+also check the earlier session cutoff and revocation. Ordinary offline
+reads and the unmounted handler reject grants bound to a peer. This
+component creates no browser endpoint.
+
 ## Authorize before reading block records
 
 Use `ReadBlockPage` with a trusted session resolver, request context and

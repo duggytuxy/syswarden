@@ -578,6 +578,23 @@ def _calendar_message(calendar, releases):
     return bytes(message)
 
 
+def _discovery_support(calendar, history, current):
+    """Check every original notice and renewal of the authenticated maintenance pair."""
+    periods = {calendar[i]: (int(calendar[i + 1]), int(calendar[i + 2])) for i in (0, 3)}
+    notices = [record for record in history if record.release in periods]
+    if current != history[-1]:
+        notices.append(current)
+    previous = None
+    for record in notices:
+        start, end = periods[record.release]
+        if not start <= record.issued_at * 1000 < record.expires_at * 1000 <= end:
+            raise ValueError("discovery outside the authenticated support calendar")
+        if previous is not None and record.issued_at > previous.expires_at:
+            raise ValueError("gap between discovery records")
+        previous = record
+    return len(notices)
+
+
 def _patch_support(stack, selection, state, state_pin, observations, seen, now_ms, issuer_window, *,
                    pair, calendar):
     """Check declared eligibility for this recovery pair only. Never authorize a downgrade."""
@@ -686,7 +703,7 @@ def _read_pair(stack, selection, seen, filenames, limit, *, restored_pin=None):
     return raw
 
 
-def _go_samples(raw, commit, version, package, names, count, metrics):
+def _go_samples(raw, commit, version, package, names, count, metrics, deliveries):
     """Read one complete Linux AMD64 go test -benchmem run with a commit and compiler prefix."""
     if not raw.endswith(b"\n") or raw.count(b"\n") != count * len(names) + 8:
         raise ValueError("incomplete benchmark transcript")
@@ -698,10 +715,11 @@ def _go_samples(raw, commit, version, package, names, count, metrics):
             or not re.fullmatch(r"ok[ \t]+" + re.escape(package) + r"[ \t]+[0-9]{1,8}\.[0-9]{3}s", lines[-1])):
         raise ValueError("unexpected benchmark scope or outcome")
     samples = {name: [] for name in names}
+    units = metrics if not deliveries else ["ns/op", "deliveries/op", *metrics[1:]]
     for line in lines[6:-2]:
         fields = re.split(r"[ \t]+", line)
         if (fields[0] not in samples or len(samples[fields[0]]) >= count
-                or len(fields) != 2 * len(metrics) + 2 or fields[3::2] != metrics
+                or len(fields) != 2 * len(units) + 2 or fields[3::2] != units
                 or not re.fullmatch(r"[1-9][0-9]{0,17}", fields[1])
                 or any(not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,9})?", value) for value in fields[2:-4:2])
                 or any(not re.fullmatch(r"[0-9]{1,18}", value) for value in fields[-4::2])):
@@ -709,6 +727,16 @@ def _go_samples(raw, commit, version, package, names, count, metrics):
         timings = tuple(map(Fraction, fields[2:-4:2]))
         if min(timings) <= 0:
             raise ValueError("invalid benchmark duration")
+        if deliveries:
+            elapsed, quantity, per_delivery = timings
+            # Go prints both timings rounded independently. Require their
+            # intervals to overlap after scaling to the same fixed burst.
+            op_step = Fraction(1, 10 ** len(fields[2].partition(".")[2]))
+            delivery_step = Fraction(1, 10 ** len(fields[6].partition(".")[2]))
+            if (quantity != deliveries[fields[0]]
+                    or 2 * abs(elapsed - quantity * per_delivery) > op_step + quantity * delivery_step):
+                raise ValueError("inconsistent notice burst size or delivery timing")
+            timings = elapsed, per_delivery
         samples[fields[0]].append((*timings, int(fields[-4]), int(fields[-2])))
     return lines[5], samples
 
@@ -727,6 +755,7 @@ def _compare_benchmarks(plan, raw, commit, control, throughput):
             or type(count) is not int or not 3 <= count <= 99 or count % 2 == 0):
         raise ValueError("invalid Go trial plan")
     names = [name]
+    deliveries = {}
     metrics = ["ns/op", "B/op", "allocs/op"]
     # The investigation benchmarks report a separate tail latency for
     # every terminal size and grouping. Never pool those measurements.
@@ -738,11 +767,15 @@ def _compare_benchmarks(plan, raw, commit, control, throughput):
         names = [f"{base}/{shape}{size}{name[len(base):]}"
                  for shape in shapes for size in ("80x24", "120x40", "180x60")]
         metrics.insert(1, "us/p95")
+    elif package == "syswarden-core/engine" and base == "BenchmarkNoticeBurst":
+        deliveries = {f"{base}/{size}{name[len(base):]}": 2 * size for size in (32, 256, 2048)}
+        names = list(deliveries)
+        metrics.insert(1, "ns/delivery")
     limits = delivery.gate.exact_keys(plan["max_growth_bps"], set(metrics), "benchmark limits")
     if any(type(limit) is not int or not 0 <= limit <= 10000 for limit in limits.values()):
         raise ValueError("invalid Go growth limit")
-    control_cpu, before = _go_samples(raw[0], commit, control, package, names, count, metrics)
-    trial_cpu, after = _go_samples(raw[1], commit, trial, package, names, count, metrics)
+    control_cpu, before = _go_samples(raw[0], commit, control, package, names, count, metrics, deliveries)
+    trial_cpu, after = _go_samples(raw[1], commit, trial, package, names, count, metrics, deliveries)
     if control_cpu != trial_cpu:
         raise ValueError("different benchmark CPUs")
     result = dict(benchmark_samples_compared=count * len(names) * 2, benchmark_metrics_compared=len(metrics),
@@ -751,7 +784,7 @@ def _compare_benchmarks(plan, raw, commit, control, throughput):
         drift = delivery.gate.exact_keys(plan["max_return_drift_bps"], set(metrics), "control rerun limits")
         if any(type(limit) is not int or not 0 <= limit < 10000 for limit in drift.values()):
             raise ValueError("invalid control rerun limit")
-        restored_cpu, restored = _go_samples(raw[2], commit, control, package, names, count, metrics)
+        restored_cpu, restored = _go_samples(raw[2], commit, control, package, names, count, metrics, deliveries)
         if restored_cpu != control_cpu:
             raise ValueError("different control rerun CPU")
         result.update(benchmark_return_samples_compared=count * len(names), compiler_rollback_verified=False)
@@ -837,16 +870,20 @@ def _native_roadmap(pins, report, headers_pin):
         from . import v5_isolation_review as isolation
     else:
         import v5_isolation_review as isolation
-    stream, index_pin = pins
+    stream, index_pin, previous_pin = pins if len(pins) == 3 else (*pins, None)
     try:
         review = isolation.review(stream, report["release"], report["commit"], headers_pin,
-                                  delivery._require_pin(index_pin), native=True)
+                                  delivery._require_pin(index_pin), native=True, previous_sha256=previous_pin)
     except (TypeError, RecursionError):
         raise ValueError("invalid native inventory") from None
     summary = isolation._roadmap(review)
     fields = ("receipts_compared", "native_by_operation", "checks_by_operation", "execution_verified", "ivv")
     open_rows = sum(len(cell["gaps"]) for cell in review["cells"])
-    return {key: summary[key] for key in fields} | {"open_rows": open_rows}
+    result = {key: summary[key] for key in fields} | {"open_rows": open_rows}
+    if previous_pin is not None:
+        progress = review["progress"]
+        result.update(retained_receipts=progress["retained"], added_by_operation=progress["added_by_operation"])
+    return result
 
 
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
@@ -1034,7 +1071,8 @@ def _cache_headers(fields, size, discovery, observed_ms=None, freshness=None):
         instant = parsedate_to_datetime(value)
         if format_datetime(instant, usegmt=True) != value:
             raise ValueError("noncanonical response date")
-        apparent_age = observed_ms // 1000 - int(instant.timestamp())
+        dated = int(instant.timestamp())
+        apparent_age = observed_ms // 1000 - dated
         if apparent_age < 0:
             raise ValueError("response dated after observation")
     if discovery:
@@ -1056,6 +1094,8 @@ def _cache_headers(fields, size, discovery, observed_ms=None, freshness=None):
         age_us = int(age) * 1_000_000 + remaining_us
         if "age" not in fields or max(date_us, age_us) + reserve_ms * 1000 > int(lifetime[8:]) * 1_000_000:
             raise ValueError("insufficient cache lifetime at completion")
+    if observed_ms is not None:
+        return dated
 
 
 def request_sequence_sha256(channel_sha256: str, targets: list[str]) -> str:
@@ -1073,6 +1113,7 @@ def _compare_responses(raw, urls, captured, *, version, interval, freshness_ms):
     decoder = json.JSONDecoder(object_pairs_hook=delivery.v5_acceptance.unique_object)
     count = len(pending)
     elapsed_us = 0
+    earliest_end_us = interval[0] * 1000
     targets = []
     for index in range(count):
         freshness = None
@@ -1102,7 +1143,13 @@ def _compare_responses(raw, urls, captured, *, version, interval, freshness_ms):
             # For this profile discovery must be current at resolution, and
             # every immutable object must remain fresh through completion.
             observed = interval[0 if index == 0 else 1] if version >= 3 else None
-            _cache_headers(fields, size, index == 0, observed, freshness)
+            dated = _cache_headers(fields, size, index == 0, observed, freshness)
+            if version >= 5 and index:
+                # A response cannot have completed before its own Date second.
+                # Leave room for all subsequent transfers in this same reader.
+                earliest_end_us = max(earliest_end_us + duration, dated * 1_000_000)
+                if earliest_end_us > interval[1] * 1000:
+                    raise ValueError("response date leaves insufficient time for subsequent downloads")
         else:
             line, separator, data = data.partition("\n")
             if not separator:
@@ -1197,7 +1244,8 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
     if version >= 4:
         result["reader_content_digests_compared"] = compared
     if version >= 5:
-        result.update(reader_sequential_gets_compared=compared, reader_request_sha256=sequences)
+        result.update(reader_sequential_gets_compared=compared, reader_request_sha256=sequences,
+                      reader_object_deadlines_compared=compared - len(sequences))
     if freshness_ms is not None:
         result["reader_freshness_compared"] = compared - len(sequences)
     if requests is not None:
@@ -1213,7 +1261,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
              issuer_window=None, appointment_authority=None, revoked_authority=(),
              archive_size_plan=None, go_benchmarks=None, go_throughput=None,
              support_calendar=None, calendar_authority=None, revoked_calendar=(), reader_freshness_ms=None,
-             reader_requests=None, interrupted_upload=None, go_return_sha256=None, native_roadmap=None, **options):
+             reader_requests=None, interrupted_upload=None, go_return_sha256=None, native_roadmap=None,
+             native_previous_sha256=None, discovery_support=False, approved_reader_sequences=None, **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -1251,14 +1300,22 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
     if ((calendar_authority is not None and support_calendar is None)
             or (revoked_calendar and calendar_authority is None)):
         raise ValueError("incomplete calendar authority selection")
+    if discovery_support and calendar_authority is None:
+        raise ValueError("discovery support requires an authenticated calendar")
     if (promotion_readers is not None or interrupted_upload is not None) and before_promotion is None:
         raise ValueError("reader and interrupted upload comparisons require both promotion snapshots")
     if reader_responses is not None and promotion_readers is None:
         raise ValueError("responses require separate reader exports")
     if (reader_freshness_ms is not None or reader_requests is not None) and reader_responses is None:
         raise ValueError("freshness and request reviews require reader responses")
+    if approved_reader_sequences is not None and reader_requests is None:
+        raise ValueError("prior request approval requires original outbound captures")
     if native_roadmap is not None and retained is None:
         raise ValueError("the native roadmap requires an archive review")
+    if native_previous_sha256 is not None:
+        if native_roadmap is None:
+            raise ValueError("previous inventory requires a current native roadmap")
+        native_roadmap = (*native_roadmap, delivery._require_pin(native_previous_sha256))
     if cache_copy is not None and (retained is None or not isinstance(cache_copy, Path)
                                    or not cache_copy.is_absolute()):
         raise ValueError("cache comparison requires archive review and an absolute path")
@@ -1330,6 +1387,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             _support_signature(stack, calendar_authority, revoked_calendar, excluded, options["repository"],
                                releases, seen, key_file="calendar.der", signature_file="calendar.sig",
                                message=_calendar_message(support_calendar, releases))
+            if discovery_support:
+                supported_notices = _discovery_support(support_calendar, history, current)
         objects = _observe_releases(stack, seen, origin, releases)
         if before_promotion is not None:
             # While discovery still selects the previous version, the new
@@ -1351,6 +1410,12 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         if promotion_readers is not None:
             responses = _promotion_readers(stack, promotion_readers, history[-1], current, objects, options, seen,
                                            start // 1_000_000, reader_responses, reader_freshness_ms, reader_requests)
+            if approved_reader_sequences is not None:
+                before, after = approved_reader_sequences
+                approved = dict(before=delivery._require_pin(before), after=delivery._require_pin(after))
+                if approved != responses["reader_request_sha256"]:
+                    raise ValueError("reader sequence differs from the approved disclosure")
+                responses.update(approved_reader_sequences_compared=2, consent_verified=False)
         # A match to the historical bytes cannot replace the current review.
         if retained is None:
             report = _candidate(current, options)
@@ -1389,6 +1454,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                 report.update(support_review_signature_verified=True)
         if calendar_authority is not None:
             report.update(support_calendar_authenticated=True)
+            if discovery_support:
+                report.update(supported_discovery_records=supported_notices)
         if promotion_readers is not None:
             report.update(reader_exports_compared=2, concurrent_downloads_verified=False)
             report.update(responses)
@@ -1490,6 +1557,8 @@ def main() -> int:
             add("--installed-sha256")
             add("--native-roadmap", metavar="INDEX_SHA256",
                 help="replay the candidate's native isolation inventory and receipts from standard input")
+            add("--native-previous-sha256", metavar="PREVIOUS_INDEX_SHA256",
+                help="require the current native campaign to retain every earlier outcome and add observations")
             add("--cache-copy", type=Path, help="compare a separate cache export of discovery and all retained objects")
             add("--before-promotion", type=Path,
                 help="also check that every object was present with the preceding discovery record")
@@ -1503,6 +1572,8 @@ def main() -> int:
                 help="require remaining cache lifetime for each immutable download at reader completion")
             add("--reader-requests", nargs=3, metavar=("DIRECTORY", "BEFORE_SHA256", "AFTER_SHA256"),
                 help="check the exact outbound HTTP/1.1 bytes against the minimal download profile")
+            add("--approved-reader-sequences", nargs=2, metavar=("BEFORE_SHA256", "AFTER_SHA256"),
+                help="compare both observed request sequences with independently approved discovery and URL order")
             add("--staged", type=Path, help="check the selected package and verification files in a private copy")
             add("--recovery-copy", nargs=2, metavar=("DIRECTORY", "PAIR_SHA256"),
                 help="compare a pinned recovery plan and the prior package with the full patch build history")
@@ -1529,6 +1600,8 @@ def main() -> int:
                 help="check the signed policy against both releases' independent support periods")
             add("--calendar-authority", nargs=2, metavar=("DIRECTORY", "KEY_SHA256"),
                 help="verify the independent signature over both support periods and immutable releases")
+            add("--discovery-support", nargs=0, default=argparse.SUPPRESS,
+                help="check uninterrupted discovery within the signed release calendar for the maintenance pair")
             mode.add_argument("--revoked-calendar", action="append", default=[], metavar="SHA256",
                               help="exclude this calendar key from support verification")
             mode.add_argument("--revoked-authority", action="append", default=[], metavar="SHA256",

@@ -169,13 +169,48 @@ The permit is a private local authorization record. Its authenticity
 depends on the independent channel. The verifier checks the real and
 effective UID, both digests and the validity interval before and after
 proof verification. It cannot authenticate the person using a shared
-account, detect UID reuse, discover a subsequent revocation or commit
-a disclosure audit. Suspend offline use if authorization is uncertain.
-Use the audited library procedure below where durable recording is required.
+account, detect UID reuse or discover a subsequent revocation. Suspend
+offline use if authorization is uncertain. This invocation leaves no
+audit record. Use the following mode when local recording is required.
+
+### Record a private review before releasing the result
+
+Have the trusted launcher open a dedicated private directory on a
+filesystem supporting file and directory synchronization. The verifying
+account must own the directory with mode `0700` and no extended access
+or default POSIX ACL. Verify the directory and its parents independently.
+The following command assumes that `private-reviews` is already
+provisioned. Keep the same protected permit and inputs as above.
+
+```sh
+umask 077
+"$build_dir/syswarden-integrity-verify" --trusted-fd=3 --delivery-fd=4 \
+  --audit-dir-fd=5 3<verification.json 4<permit.json 5<private-reviews <review.proof
+```
+
+Require exit status zero and the exact line
+`Offline delivery permit verified. Private review recorded. Authentic redacted integrity statement. Completeness unknown.`
+The [local recorder](../../src/core/syswarden-core/cmd/syswarden-integrity-verify/audit_linux_amd64.go)
+creates a new `review-<attempt>.json` with mode `0600` for each verified
+attempt. Its five private fields are the attempt ID, the recipient and
+two transfer digests, and the UTC time of the check. It synchronizes the
+file and directory, reads back the bytes and confirms the entry again
+after the last permit check. Repeated verification creates separate
+records. An existing name blocks creation.
+
+A late refusal can leave a complete or partial record. Preserve it and
+reconcile the attempt privately before retrying. Never infer delivery
+from a record or fall back to an unaudited invocation on failure.
+The [command tests](../../src/core/syswarden-core/cmd/syswarden-integrity-verify/audit_linux_amd64_test.go)
+check separate attempts, conflicts, changed bytes, links, permissions
+and expiry. This local directory is writable by its owner. Protect it
+from other accounts, manage capacity and arrange independent retention
+if the owner is outside the audit trust boundary. Installed isolation,
+crash durability and long-term retention require separate verification.
 
 ### Keep verifier inputs unchanged
 
-Both command modes require distinct regular files opened read-only at
+All modes require distinct regular input files opened read-only at
 offset zero. The verifier rereads the exact bytes before the final clock
 sample and checks all descriptor metadata and offsets again afterwards.
 It refuses to append a diagnostic or report through a regular file

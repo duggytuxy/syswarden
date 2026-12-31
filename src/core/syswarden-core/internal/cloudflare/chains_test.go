@@ -52,7 +52,10 @@ func TestCloudflareChainsHandleGapsRedeliveryAndAmbiguity(t *testing.T) {
 	}
 }
 
-func TestCloudflareChainReplayRequiresAdjacentReceipts(t *testing.T) {
+type windowBuilder func(v5.JournalCheckpointAnchor, time.Time, string, string) ChainWindow
+
+func signedWindows(t *testing.T) (v5.JournalCheckpointAnchor, time.Time, windowBuilder) {
+	t.Helper()
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +92,11 @@ func TestCloudflareChainReplayRequiresAdjacentReceipts(t *testing.T) {
 			Expected: v5.JournalCheckpointAnchor{Cursor: end, NextSequence: anchor.NextSequence + 1, PreviousSHA256: digest(rawCP)}}
 		return ChainWindow{Batch: batch, Frames: frames, Checkpoint: rawCP, Signature: ed25519.Sign(key, msg), Pins: pins}
 	}
+	return start, at, window
+}
+
+func TestCloudflareChainReplayRequiresAdjacentReceipts(t *testing.T) {
+	start, at, window := signedWindows(t)
 	part := strings.Replace(sample, `"MatchIndex":0`, `"MatchIndex":1`, 1)
 	first := window(start, at, "scope", part)
 	anchor := first.Pins.Expected

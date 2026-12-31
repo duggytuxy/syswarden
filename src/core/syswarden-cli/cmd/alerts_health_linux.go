@@ -51,6 +51,10 @@ func healthTimestamp(at, now time.Time, layout string) (string, bool) {
 // neither starts another probe nor infers a heartbeat from a quiet stream.
 func (v *alertReview) renderHealth(p *topologyPanel, now time.Time) {
 	page, _ := v.pages.GetFrontPage()
+	if page == "bans" {
+		v.renderBans()
+		return
+	}
 	if page == "step" {
 		v.renderStep()
 		return

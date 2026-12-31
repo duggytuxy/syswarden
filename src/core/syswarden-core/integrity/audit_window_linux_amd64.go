@@ -48,6 +48,7 @@ func VerifyAuditWindow(record BaselineRecord, start, end contracts.JournalCursor
 type auditWindow struct {
 	last               AuditPosition
 	drifts, attributed int
+	timeline           *retainedTimeline
 }
 
 func (w *auditWindow) replay(record BaselineRecord, statement Statement, entries []auditEntry, end contracts.JournalCursor, comparisons []AuditComparison) ([]ScanReport, error) {
@@ -105,10 +106,14 @@ func (w *auditWindow) replayScans(record BaselineRecord, position AuditPosition,
 				w.attributed++
 			}
 		}
-		reports = append(reports, ScanReport{
+		report := ScanReport{
 			Sequence: terminal.cursor.NextSequence, Stale: scan.Stale, Overflow: scan.Overflow,
 			Invalidated: scan.Invalidated, ScanOnly: scan.ScanOnly, Complete: scan.Complete,
-		})
+		}
+		reports = append(reports, report)
+		if w.timeline != nil && !w.timeline.add(report, scan, position.cursor, input.Files, begin == 0) {
+			return nil, ErrAudit
+		}
 		position, begin = scan.Next, i+1
 	}
 	if begin != len(entries) || len(comparisons) != 0 {

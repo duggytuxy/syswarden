@@ -31,6 +31,17 @@ type scanCoverage struct {
 	restart               bool
 }
 
+// Apply an independent report at the authenticated terminal instant.
+// The caller checks both cursors and merges any restart interruption first.
+func (s *scanCoverage) apply(input ScanAssessment, at int64, gaps observation.FileGaps, restart bool) bool {
+	s.recorded = s.recorded.Merge(gaps)
+	s.independent = s.independent.Merge(input.Local.Gaps)
+	s.restart = restart
+	var ok bool
+	s.local, ok = input.Local.AtScan(input.End.Identity, at, s.recorded.Merge(s.independent))
+	return ok
+}
+
 func coverageRows(history []scanCoverage, ok bool) ([]observation.LocalCoverage, bool) {
 	if !ok {
 		return nil, false
@@ -46,7 +57,7 @@ func (h ScanHistory) coverageHistory(inputs []ScanAssessment, recorded observati
 	if len(h.scans) == 0 || len(inputs) != len(h.scans) {
 		return nil, false
 	}
-	var independent observation.FileGaps
+	progress := scanCoverage{recorded: recorded}
 	out := make([]scanCoverage, len(inputs))
 	for i, input := range inputs {
 		r := h.scans[i].receipt
@@ -54,13 +65,11 @@ func (h ScanHistory) coverageHistory(inputs []ScanAssessment, recorded observati
 			return nil, false
 		}
 		before, restart := interruptions[r.start]
-		recorded = recorded.Merge(r.gaps)
-		independent = independent.Merge(before).Merge(input.Local.Gaps)
-		coverage, ok := input.Local.AtScan(r.end.Identity, r.at, recorded.Merge(independent))
-		if !ok {
+		progress.independent = progress.independent.Merge(before)
+		if !progress.apply(input, r.at, r.gaps, restart) {
 			return nil, false
 		}
-		out[i] = scanCoverage{local: coverage, recorded: recorded, independent: independent, restart: restart}
+		out[i] = progress
 	}
 	return out, true
 }

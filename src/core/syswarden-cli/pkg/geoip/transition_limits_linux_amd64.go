@@ -1,6 +1,7 @@
 package geoip
 
 import (
+	"crypto/sha256"
 	"errors"
 	"math/big"
 	"net/netip"
@@ -9,7 +10,7 @@ import (
 
 // CountryTransitionLimits requires all four independently approved decimal
 // ceilings. An explicit zero permits no direct moves in that direction.
-// Provider switches and returns require separate sets of limits.
+// Forward and reverse changes require separate sets of limits.
 type CountryTransitionLimits CountryTransitions
 
 var errTransitionLimit = errors.New("country transition outside reviewed limits")
@@ -57,4 +58,28 @@ func (plan MaxMindReturnPlan) CheckLocalWithLimits(dir *os.File, review MaxMindR
 		return MaxMindReturn{}, errTransitionLimit
 	}
 	return change, nil
+}
+
+// CheckLocalWithLimits checks movement from the current policy to the
+// selected target for a refresh between two retained generations.
+func (plan MaxMindRefreshPlan) CheckLocalWithLimits(dir *os.File, previous, target MaxMindReview,
+	previousLimit, targetLimit MaxMindRetentionLimit, required []netip.Prefix,
+	ceilings CountryTransitionLimits, clock func() int64) (MaxMindLocalAccess, MaxMindRetainedRefresh, error) {
+	access, change, err := plan.CheckLocal(dir, previous, target, previousLimit, targetLimit, required, clock)
+	if err == nil && !ceilings.permits(change.Transitions) {
+		return MaxMindLocalAccess{}, MaxMindRetainedRefresh{}, errTransitionLimit
+	}
+	return access, change, err
+}
+
+// CheckLocalWithLimits checks movement from the current policy to the
+// selected target for replacement of an expired policy or a rollback.
+func (plan MaxMindRecoveryPlan) CheckLocalWithLimits(dir *os.File, previous, target MaxMindReview,
+	previousLimit, targetLimit MaxMindRetentionLimit, required []netip.Prefix,
+	approvedRequiredSHA256 [sha256.Size]byte, ceilings CountryTransitionLimits, clock func() int64) (MaxMindLocalAccess, MaxMindRecovery, error) {
+	access, change, err := plan.CheckLocal(dir, previous, target, previousLimit, targetLimit, required, approvedRequiredSHA256, clock)
+	if err == nil && !ceilings.permits(change.Transitions) {
+		return MaxMindLocalAccess{}, MaxMindRecovery{}, errTransitionLimit
+	}
+	return access, change, err
 }
