@@ -26,6 +26,8 @@ type BlockGrant struct {
 	ValidFrom, ValidUntil                                   time.Time             `json:"-"`
 	Enabled, Revoked, AllowPasswordTOTP, RequireDeviceBound bool                  `json:"-"`
 	ReadBlock, ReadAddress, ReadReason, ReadControl         bool                  `json:"-"`
+	// ReadTrace allows the connection receipt and evaluation timestamps together.
+	ReadTrace bool `json:"-"`
 }
 
 type BlockAccess struct {
@@ -110,7 +112,14 @@ func renderBlock(records v5.BlockRecords, current func() (BlockAccess, time.Time
 	view := panelData{Role: role, ReadAt: at.Format(time.RFC3339Nano), Block: &review,
 		BlockUntil: until.Format(time.RFC3339Nano), BlockNext: next, BlockRecorded: !peerUntil.IsZero()}
 	if review.Current != "unverified" {
-		timing, history, err := alertview.ProjectBlockHistory(review, at, until)
+		var timing alertview.BlockTiming
+		var history []alertview.BlockMoment
+		if first.Grant.ReadTrace {
+			timing, history, err = alertview.ProjectBlockTrace(records, first.Grant.Selection, at, until)
+			view.BlockTrace = true
+		} else {
+			timing, history, err = alertview.ProjectBlockHistory(review, at, until)
+		}
 		if err != nil {
 			return nil, alertview.ErrUnavailable
 		}
@@ -197,4 +206,36 @@ func ReadBlockPage(ctx context.Context, current func() (BlockAccess, time.Time, 
 		return nil, alertview.ErrUnavailable
 	}
 	return page, nil
+}
+
+// ReadPeerBlockPage obtains the records from a private store under the
+// selected peer's replay custody. Only a trusted server supplies current
+// access, the peer row and the resolver. No ordinary read is a fallback.
+func ReadPeerBlockPage(ctx context.Context, r *peerread.Reader, row peerread.Row, current func() (BlockAccess, error),
+	resolve func(context.Context, v5.BlockPins) (v5.BlockRecords, error)) ([]byte, error) {
+	if ctx == nil || ctx.Err() != nil || r == nil || current == nil || resolve == nil {
+		return nil, alertview.ErrUnavailable
+	}
+	first, err := current()
+	first = first.utc()
+	if err != nil || ctx.Err() != nil || first.Grant.Peer == (peerread.BlockBinding{}) {
+		return nil, alertview.ErrUnavailable
+	}
+	check := func() (BlockAccess, error) {
+		a, err := current()
+		if err != nil || a.utc() != first || ctx.Err() != nil {
+			return BlockAccess{}, alertview.ErrUnavailable
+		}
+		return first, nil
+	}
+	g := first.Grant
+	records, err := r.LookupBlock(ctx, row, g.Peer, g.Policy, g.Selection, first.Session.readUntil(g.ValidUntil), func(at time.Time) bool {
+		a, err := check()
+		_, allowed := a.authorize(at)
+		return err == nil && allowed
+	}, resolve)
+	if err != nil || ctx.Err() != nil {
+		return nil, alertview.ErrUnavailable
+	}
+	return RenderPeerBlock(ctx, r, row, records, check)
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -548,8 +549,9 @@ _HEADER = b"syswarden.isolation-challenges.v1\n"
 _MAX_CHALLENGES = 65536
 
 
-def _retire_challenge(directory: Path, challenge: str, approved_sha256: str | None = None) -> None:
-    """Spend the caller's challenge once, even if the following evidence review fails."""
+@contextmanager
+def _locked_challenge(directory: Path, challenge: str, approved_sha256: str | None = None):
+    """Spend before replay and retain the same locked ledger until the review finishes."""
     _check(directory.is_absolute() and seal._pin(challenge))
     entry = _digest(bytes.fromhex(challenge)).encode("ascii")
     with private.files._private_root(directory) as (parent, root):
@@ -580,6 +582,13 @@ def _retire_challenge(directory: Path, challenge: str, approved_sha256: str | No
             _check(os.path.samestat(before, after) and stat.S_IMODE(after.st_mode) == 0o600
                    and after.st_size == before.st_size + 65
                    and os.pread(fd, after.st_size + 1, 0) == raw + entry + b"\n")
+            yield
+            # A cooperating reviewer cannot append concurrently. A writer
+            # ignoring the lock could still truncate or replace the ledger.
+            stamp = private.files._stamp(after)
+            _check(private.files._stamp(os.fstat(fd)) == stamp
+                   and os.pread(fd, after.st_size + 1, 0) == raw + entry + b"\n"
+                   and private.files._stamp(private._private_file(parent, root.st_dev, _LEDGER)) == stamp)
         finally:
             os.close(fd)
 
@@ -776,6 +785,7 @@ def main() -> int:
             result = template(sys.stdin.buffer, *args[1:], native=mode == "template-native")
         else:
             options = {"native": "native" in mode}
+            ledger = nullcontext()
             if signed:
                 options.update(authority_sha256=args[9], revoked=tuple(args[count:]))
                 if mode == "require-native-collectors" or witnessed:
@@ -783,13 +793,14 @@ def main() -> int:
                 if witnessed:
                     options["witness"] = (args[11], args[12])
                 if retire:
-                    _retire_challenge(Path(args[13]), args[12], args[14] if pinned else None)
+                    ledger = _locked_challenge(Path(args[13]), args[12], args[14] if pinned else None)
                 args = args[:9]
             if signed or mode in ("review-native-progress", "require-native-progress"):
                 options["previous_sha256"] = args.pop()
             if require or mode.endswith("-archives"):
                 options["archives"] = True
-            result = review(sys.stdin.buffer, *args[1:], **options)
+            with ledger:
+                result = review(sys.stdin.buffer, *args[1:], **options)
             if retire:
                 result["progress"]["witness_challenge_retired"] = True
                 if pinned:

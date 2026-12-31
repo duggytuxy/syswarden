@@ -510,13 +510,47 @@ class ExternalGuidanceTests(unittest.TestCase):
         with patch.dict(last, action="correct"), self.assertRaises(ValueError):
             compare(entries, decisions, plan["copies"], version)
         for old in ("v4.10.4", version, "v5.00.1"):
+            archive = f"{guidance.REPOSITORY}/releases/download/{old}/syswarden_{old[1:]}_amd64.deb"
             with patch.dict(last, action="historical", version=old), patch.dict(
-                    entries[-1], destination=f"https://example.invalid/releases/download/{old}/package.deb"):
+                    entries[-1], destination=archive):
                 if old == "v4.10.4":
                     compare(entries, decisions, plan["copies"], version)
                 else:
                     with self.assertRaises(ValueError):
                         compare(entries, decisions, plan["copies"], version)
+
+    def test_historical_package_links_match_the_original_channel_and_exact_asset_names(self):
+        _, _, examples = self.promotion_examples()
+        version = "v5.00.1"
+        copies = [dict(text=body.replace("5.00.0", "5.00.1")) for body in examples]
+        selected = guidance.v5_acceptance.package_paths(version)["packages"]
+        rows = [dict(surface="wiki", entry=1, line=n, column=1, destination=item["url"])
+                for n, item in enumerate(selected, 1)]
+        decisions = [dict(row, action="retain", version=None) for row in rows]
+        position = dict(surface="site", entry=2, line=1, column=1)
+        old = guidance.REPOSITORY + "/releases/download/v4.10.4/"
+        prior = "https://syswarden.io/prod/linux/releases/v5.00.0/"
+        deb = "syswarden_4.10.4_amd64.deb"
+        apk = "syswarden-base_5.00.0_x86_64.apk"
+
+        def compare(tag, target):
+            guidance._compare_package_links(
+                rows + [dict(position, destination=target)],
+                decisions + [dict(position, action="historical", version=tag)], copies, version)
+
+        for name in (deb, deb + ".asc", "syswarden-4.10.4-1.x86_64.rpm", "SHA256SUMS.txt"):
+            compare("v4.10.4", old + name)
+        for name in ("", apk, "syswarden-update-manifest-v1.json.sig"):
+            compare("v5.00.0", prior + name)
+        for target in (old + deb.replace("4.10.4", "4.10.3"), old + deb + "?other",
+                       old + "copy/" + deb, old + "other.deb", old + apk,
+                       "https://example.invalid/releases/download/v4.10.4/" + deb,
+                       prior.replace("v5.00.0", "v4.10.4") + deb):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                compare("v4.10.4", target)
+        for target in (prior + deb, prior + apk + "#other", old.replace("v4.10.4", "v5.00.0") + apk):
+            with self.assertRaises(ValueError):
+                compare("v5.00.0", target)
 
     def test_rendered_copies_require_every_exact_shell_block_on_the_pinned_revisions(self):
         body = 'verify "private-name" \\\n  --manifest pinned.json || exit 1\n'

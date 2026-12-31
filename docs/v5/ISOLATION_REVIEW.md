@@ -761,6 +761,12 @@ python3 -B scripts/ci/v5_isolation_review.py require-native-witness-pinned \
 
 The reader compares the digest under the append lock. A restored prefix
 or a replacement with different bytes stops review before the append.
+Both local retirement modes hold the exclusive lock while reading the
+evidence. Serialize attempts and supply a complete local stream. A second
+reviewer encountering a busy ledger must stop. Before returning a report,
+the reader checks the file identity, metadata and complete appended bytes
+again. A change during replay stops the review without repairing the file.
+
 Require `progress.witness_ledger_matched` and the existing retirement
 and signature results. Failed evidence checks and exit 3 still consume
 the challenge after a successful append. On any failure, preserve the

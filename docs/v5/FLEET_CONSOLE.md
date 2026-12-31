@@ -602,6 +602,13 @@ Use **Back to block summary** to return to the same link. Expand
 to compare exact times when a current control observation is available.
 No report or evidence file is exported.
 
+With explicit `ReadTrace` permission, the timeline also shows when the
+native connection report arrived and when the policy evaluated it.
+The [record comparison](INCIDENT_REPLAY.md#compare-a-connection-report-with-the-policy-decision)
+keeps the verifier observation separate. Without this permission, both
+additional times stay hidden. A permission change during review withholds
+the entire result.
+
 The separate `RenderPeerBlock` component checks a [recorded peer](PEER_READS.md#check-a-private-browser-review-against-a-recorded-peer)
 and the browser grant at both ends of rendering. Use already authorized
 records and a server-selected report. A missing, stale or replaced report
@@ -618,6 +625,15 @@ digests. Denied access stops before a lookup. Recheck the session, exact
 selection and control evidence after acquisition and after rendering.
 Cancellation, revocation, clock reversal or a change in freshness withholds
 the page. Do not retry under a broader role.
+
+Use `ReadPeerBlockPage` for one current signed peer report. Supply a
+server-selected row, a trusted session and grant resolver, and the
+private record store. The [peer lookup](PEER_READS.md#check-a-private-browser-review-against-a-recorded-peer)
+requires the same authorization throughout acquisition and rendering.
+A missing peer grant or cached report stops the read before the store
+runs. The [delivery checks](../../src/core/syswarden-core/peerread/block_trace_delivery_linux_amd64_test.go)
+cover cancellation, revoked access, changed pins and restricted time
+disclosure. This read has no mounted endpoint or offline fallback.
 
 **Review ends by** is the earliest known limit for that private view.
 It accounts for the session, inactivity, assurance, revocation check,

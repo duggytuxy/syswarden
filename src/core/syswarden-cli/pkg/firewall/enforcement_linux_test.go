@@ -189,8 +189,8 @@ func TestEnforcementGeneratedLayouts(t *testing.T) {
 	}
 }
 
-func TestEnforcementIngressLoggingPair(t *testing.T) {
-	f := newEnforcementFixture(t)
+func generatedIngressObservation(t *testing.T) mutableNFTVerificationDocument {
+	t.Helper()
 	var doc mutableNFTVerificationDocument
 	if err := json.Unmarshal(fixtureNFTCurrentFiles(t)[0].NetdevJSON, &doc); err != nil {
 		t.Fatal(err)
@@ -203,6 +203,12 @@ func TestEnforcementIngressLoggingPair(t *testing.T) {
 			table["handle"] = 1
 		}
 	}
+	return doc
+}
+
+func TestEnforcementIngressLoggingPair(t *testing.T) {
+	f := newEnforcementFixture(t)
+	doc := generatedIngressObservation(t)
 	for _, missing := range []string{"", "@banned_ips", "@banned_ips6", "both", ""} {
 		next := doc
 		next.NFTables = slices.DeleteFunc(slices.Clone(doc.NFTables), func(entry map[string]any) bool {
@@ -229,6 +235,56 @@ func TestEnforcementIngressLoggingPair(t *testing.T) {
 		f.output[enforcementIngress] = string(marshalMutableNFTVerificationFixture(t, next))
 		f.check(t.Context(), 7, "matched", want)
 	}
+}
+
+func TestEnforcementPersistentIngressPair(t *testing.T) {
+	f := newEnforcementFixture(t)
+	doc := generatedIngressObservation(t)
+	var rules []int
+	for index, entry := range doc.NFTables {
+		if rule, ok := entry["rule"].(map[string]any); ok && rule["chain"] == "ingress_frontline" {
+			rules = append(rules, index)
+		}
+	}
+	if len(rules) != 16 {
+		t.Fatal("unexpected generated ingress profile")
+	}
+	read := func(candidate mutableNFTVerificationDocument, want string) {
+		t.Helper()
+		f.output[enforcementIngress] = string(marshalMutableNFTVerificationFixture(t, candidate))
+		if want == "unknown" {
+			f.check(t.Context(), 0, "unknown", "unknown")
+			return
+		}
+		f.check(t.Context(), 7, "matched", want)
+	}
+	read(doc, "matched")
+	// Each of the intervening checks and both log/drop pairs is required.
+	for _, index := range rules[8:] {
+		next := doc
+		next.NFTables = slices.Delete(slices.Clone(doc.NFTables), index, index+1)
+		read(next, "mismatch")
+	}
+	next := doc
+	next.NFTables = slices.Clone(doc.NFTables)
+	a, b := rules[12], rules[14]
+	next.NFTables[a], next.NFTables[b] = next.NFTables[b], next.NFTables[a]
+	read(next, "mismatch")
+	for _, name := range []string{"syswarden_blacklist", "syswarden_blacklist6", "both"} {
+		next.NFTables = slices.DeleteFunc(slices.Clone(doc.NFTables), func(entry map[string]any) bool {
+			set, _ := entry["set"].(map[string]any)
+			return set["name"] == name || name == "both" && (set["name"] == "syswarden_blacklist" || set["name"] == "syswarden_blacklist6")
+		})
+		read(next, "unknown")
+	}
+	for _, entry := range doc.NFTables {
+		if set, ok := entry["set"].(map[string]any); ok && set["name"] == "syswarden_blacklist6" {
+			set["auto-merge"] = false
+			read(doc, "mismatch")
+			set["auto-merge"] = true
+		}
+	}
+	read(doc, "matched")
 }
 
 func TestEnforcementLocalExceptionPairs(t *testing.T) {

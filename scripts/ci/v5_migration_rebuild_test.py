@@ -1,5 +1,6 @@
 """Reconcile synthetic signed migration records, four exports and six archives."""
 
+import base64
 import contextlib
 from dataclasses import replace
 import io
@@ -112,6 +113,11 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
         for stage in migration.history.V5_STAGES:
             self.rows[stage]["config_sha256"] = self.retain(stage + ".config", b"synthetic:migrated config")
         self.rows["rebooted"]["evidence_sha256"] = self.retain("rebooted.log", b"event " + bad)
+        configure(marker)
+        self.assertTrue(self.compare()["review_signature_verified"])
+        self.reject(reporting_fixture=True)
+        encoded = base64.b64encode(b"event=" + marker + b"\n")
+        self.rows["rebooted"]["evidence_sha256"] = self.retain("rebooted.log", b'{"data":"' + encoded + b'"}')
         configure(marker)
         self.assertTrue(self.compare()["review_signature_verified"])
         self.reject(reporting_fixture=True)
@@ -381,7 +387,7 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
                 capture(stage + ".metadata", actual)
         return options, capture, original
 
-    def test_package_snapshots_read_the_original_and_candidate_files_through_both_returns(self):
+    def package_copies(self):
         options, _, _ = self.metadata_exports()
         snapshots = self.evidence.parent / "packages"
         snapshots.mkdir(mode=0o700)
@@ -400,6 +406,10 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             catalog = copy / "opt/syswarden/signatures.json"
             catalog.write_bytes((options["package_controls"] / (stage + ".signatures.json")).read_bytes())
             catalog.chmod(0o400)
+        return options, snapshots
+
+    def test_package_snapshots_read_the_original_and_candidate_files_through_both_returns(self):
+        options, snapshots = self.package_copies()
         report = self.compare(**options)
         self.assertEqual(report["package_copies_compared"], 28)
         self.assertFalse(report["native_installation_acceptance"])
@@ -414,6 +424,38 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             image.write_bytes(previous)
         (snapshots / "interrupted").mkdir(mode=0o700)
         self.reject(**options)
+
+    def test_package_copies_reject_extra_entries_and_late_nested_directory_changes(self):
+        options, snapshots = self.package_copies()
+        controls = options["package_controls"]
+
+        def compare(stack, stage):
+            return migration.private.compare_snapshot(
+                stack, snapshots / stage, set(), (controls / (stage + ".sha256")).read_bytes(),
+                (controls / (stage + ".metadata")).read_bytes())
+
+        for stage in (*migration.history.V4_STAGES, *migration.history.V5_STAGES):
+            extra = snapshots / stage / "opt/syswarden/bin/saved"
+            for kind in ("file", "link", "directory"):
+                with self.subTest(stage=stage, kind=kind):
+                    if kind == "file":
+                        extra.write_bytes(b"private-sentinel")
+                    elif kind == "link":
+                        extra.symlink_to("missing")
+                    else:
+                        extra.mkdir(mode=0o700)
+                    with self.assertRaises(ValueError), contextlib.ExitStack() as stack:
+                        compare(stack, stage)
+                    if kind == "directory":
+                        extra.rmdir()
+                    else:
+                        extra.unlink()
+        report = self.compare(**options)
+        self.assertEqual(report["package_copies_compared"], 28)
+        self.assertFalse(report["native_installation_acceptance"])
+        with self.assertRaises(ValueError), contextlib.ExitStack() as stack:
+            compare(stack, "rebooted")
+            (snapshots / "rebooted/opt/syswarden/bin/new").mkdir(mode=0o700)
 
     def test_snapshot_launcher_checks_literal_link_and_rechecks_the_file_binding(self):
         root = self.evidence.parent / "launcher-snapshot"
@@ -534,21 +576,29 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             path.chmod(0o600)
         return options | dict(package_status=directory, dpkg_database=True), other
 
-    def test_ssh_service_is_continuous_on_each_boot_and_fresh_after_each_cold_return(self):
+    def ssh_service_exports(self, *, include_restarts=False):
         options, _ = self.database_exports()
         directory = options["package_status"]
         for index, group in enumerate(migration.history.BOOTS, 1):
             data = (b"Id=ssh.service\nLoadState=loaded\nUnitFileState=enabled\nActiveState=active\n"
                     b"SubState=running\nResult=success\nNeedDaemonReload=no\nControlPID=0\n"
                     b"MainPID=101\nInvocationID=" + str(index).encode() * 32 + b"\n")
+            if include_restarts:
+                data += b"NRestarts=0\nExecMainStartTimestampMonotonic=" + str(500 - index).encode() + b"\n"
             for stage in (("preflight", *group) if index == 1 else group):
                 path = directory / (stage + ".ssh-service")
                 path.write_bytes(data)
                 path.chmod(0o600)
         before = (directory / "preflight.ssh-service").read_bytes()
         options["ssh_service"] = signed.digest(before)
+        return options
+
+    def test_ssh_service_is_continuous_on_each_boot_and_fresh_after_each_cold_return(self):
+        options = self.ssh_service_exports()
+        directory = options["package_status"]
         report = self.compare(**options)
         self.assertEqual(report["ssh_service_snapshots_compared"], 9)
+        self.assertNotIn("ssh_restart_snapshots_compared", report)
         self.assertEqual(report["stages"][1]["status"], "interrupted")
         self.assertNotIn("InvocationID", json.dumps(report))
         self.assertFalse(report["native_installation_acceptance"])
@@ -573,6 +623,36 @@ class MigrationRebuildTests(builds.OriginBuildFixture, signed.SignedFixture, uni
             path.write_bytes(original)
         (directory / "interrupted.ssh-service").unlink()
         self.reject(**options)
+
+    def test_ssh_service_pinned_restart_profile_tracks_each_boot_and_interruption(self):
+        options = self.ssh_service_exports(include_restarts=True)
+        directory = options["package_status"]
+        report = self.compare(**options)
+        self.assertEqual(report["ssh_service_snapshots_compared"], 9)
+        self.assertEqual(report["ssh_restart_snapshots_compared"], 9)
+        self.assertFalse(report["native_installation_acceptance"])
+        self.assertNotIn("ExecMainStartTimestampMonotonic", json.dumps(report))
+        for stage, old, new in (
+                ("preflight", b"NRestarts=0\n", b""),
+                ("preflight", b"ExecMainStartTimestampMonotonic=499\n", b""),
+                ("initial", b"499", b"0499"),
+                ("interrupted", b"499", b"500"),
+                ("recovered", b"NRestarts=0", b"NRestarts=1"),
+                ("reloaded", b"NRestarts=0\nExecMainStartTimestampMonotonic=499\n", b""),
+                ("rebooted", b"498", b"0"),
+                ("restored", b"497", b"18446744073709551615"),
+                ("repeated", b"497", b"496"),
+                ("final_restore", b"NRestarts=0", b"NRestarts=00")):
+            path = directory / (stage + ".ssh-service")
+            original = path.read_bytes()
+            changed = original.replace(old, new)
+            self.assertNotEqual(changed, original)
+            path.write_bytes(changed)
+            with self.subTest(stage=stage, field=old):
+                pin = signed.digest(changed) if stage == "preflight" else options["ssh_service"]
+                self.reject(**(options | dict(ssh_service=pin)))
+            path.write_bytes(original)
+        self.assertEqual(self.compare(**options)["ssh_service_snapshots_compared"], 9)
 
     def test_raw_dpkg_database_matches_the_recovered_and_restored_full_package(self):
         options, other = self.database_exports()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -91,7 +92,7 @@ func TestBarracudaRechecksApprovalAtOutput(t *testing.T) {
 	const row = "swb1|2026-01-02 14:00:00.001 +0100|WF|shop|row-1|192.0.2.1|DENY|Locked|rule-7\n"
 	pair := `{"schema":"syswarden.barracuda-exports.v1","account":"test","application":"shop","endpoint":"store","first_received_at":"2026-01-02T13:00:01Z","first":"` + row[:len(row)-1] + `\n","next_received_at":"2026-01-02T13:01:00Z","next":"` + row[:len(row)-1] + `\n"}` + "\n"
 	ok := func() error { return nil }
-	for command, input := range map[string]string{barracudaObserve: row, barracudaCompare: pair, barracudaTimeline: pair, barracudaReplay: pair + strings.ReplaceAll(pair, "T13:", "T14:")} {
+	for command, input := range map[string]string{barracudaFrames: strconv.Itoa(len(row)-1) + " " + row[:len(row)-1], barracudaObserve: row, barracudaCompare: pair, barracudaTimeline: pair, barracudaReplay: pair + strings.ReplaceAll(pair, "T13:", "T14:")} {
 		for _, change := range []string{"reload", "approval", "disabled", "mode", "policy", "replacement", "stable"} {
 			t.Run(command+"/"+change, func(t *testing.T) {
 				var output bytes.Buffer
@@ -136,6 +137,11 @@ func TestBarracudaRechecksApprovalAtOutput(t *testing.T) {
 					}
 				} else if err != nil || output.Len() == 0 || strings.Contains(output.String(), "shop") {
 					t.Fatal("missing or unredacted report", err)
+				} else if command == barracudaFrames {
+					got, err := v5.DecodeBarracudaFrames(output.Bytes())
+					if err != nil || got != (v5.BarracudaFrames{Schema: v5.BarracudaFramesSchema, Frames: 1, IPv4: 1, Denials: 1, LockedDenials: 1, Clients: 1}) {
+						t.Fatal("incorrect relay report", err)
+					}
 				} else if command == barracudaReplay {
 					got, err := v5.DecodeBarracudaReplay(output.Bytes())
 					if err != nil || got != (v5.BarracudaReplay{Schema: v5.BarracudaReplaySchema, Windows: 2, Deliveries: 4, Unique: 1, LocalRepeats: 2, PriorRepeats: 1, Denials: 1, LockReports: 1, Clients: 1}) {

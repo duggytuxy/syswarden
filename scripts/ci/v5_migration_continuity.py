@@ -90,7 +90,7 @@ def _installed_packages(raw):
         raise ValueError("missing native package manager or SSH service package")
 
 
-def check_ssh_service(records, campaign, preflight_pin: str) -> int:
+def check_ssh_service(records, campaign, preflight_pin: str) -> dict[str, int]:
     """Compare one directly enabled Debian SSH service across the signed cold boots."""
     fixed = {b"Id": b"ssh.service", b"LoadState": b"loaded", b"UnitFileState": b"enabled",
              b"ActiveState": b"active", b"SubState": b"running", b"Result": b"success",
@@ -98,6 +98,7 @@ def check_ssh_service(records, campaign, preflight_pin: str) -> int:
     observations = campaign["history"]["observations"]
     processes = {}
     invocations = set()
+    check_restarts = False
     for row in (dict(stage="preflight", boot_sha256=observations[0]["boot_sha256"]), *observations):
         stage, boot = row["stage"], row["boot_sha256"]
         raw = records.read(stage + ".ssh-service", 4096, preflight_pin if stage == "preflight" else None)
@@ -111,6 +112,16 @@ def check_ssh_service(records, campaign, preflight_pin: str) -> int:
             properties[name] = value
         pid = properties.pop(b"MainPID", b"")
         invocation = properties.pop(b"InvocationID", b"")
+        # The independently pinned preflight selects the extended profile.
+        # Never silently drop either column on a subsequent observation.
+        if stage == "preflight":
+            check_restarts = b"NRestarts" in properties or b"ExecMainStartTimestampMonotonic" in properties
+        started = None
+        if check_restarts:
+            started = properties.pop(b"ExecMainStartTimestampMonotonic", b"")
+            if (properties.pop(b"NRestarts", None) != b"0" or not re.fullmatch(rb"[1-9][0-9]{0,19}", started)
+                    or int(started) >= (1 << 64) - 1):
+                raise ValueError("unexpected SSH service restart or incomplete timing record")
         if (properties != fixed or not re.fullmatch(rb"[1-9][0-9]{0,6}", pid) or not 1 < int(pid) < 1 << 22
                 or not re.fullmatch(rb"[0-9a-f]{32}", invocation) or invocation == b"0" * 32):
             raise ValueError("unexpected SSH service state")
@@ -119,10 +130,13 @@ def check_ssh_service(records, campaign, preflight_pin: str) -> int:
             if invocation in invocations:
                 raise ValueError("repeated service invocation across boots")
             invocations.add(invocation)
-            processes[boot] = pid, invocation
-        elif processes[boot] != (pid, invocation):
+            processes[boot] = pid, invocation, started
+        elif processes[boot] != (pid, invocation, started):
             raise ValueError("SSH service changed on the same boot")
-    return len(observations) + 1
+    counts = dict(ssh_service_snapshots_compared=len(observations) + 1)
+    if check_restarts:
+        counts["ssh_restart_snapshots_compared"] = len(observations) + 1
+    return counts
 
 
 def _unrelated_exports(records, baseline, expectation, debian_inventory):

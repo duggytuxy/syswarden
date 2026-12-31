@@ -124,11 +124,17 @@ with Python, GnuPG, gpgv, rpm and rpmkeys available.
 python3 -B scripts/ci/wazuh_agent_provenance.py --directory "${VERIFIED_INPUTS:?}"
 ```
 
-The verifier authenticates the signed APT metadata, compressed index and
-DEB, then checks the RPM identity and signatures in an isolated database.
-Compare both SHA-512 values and sizes against the CLI inventory. Stop on any
-difference. Archive this evidence privately. A signed historical snapshot
-alone cannot establish current release freshness.
+Before invoking native tools the verifier compares both captured sizes
+and SHA-512 digests with the reviewed inventory. A different archive
+under the same version stops review before any package is inspected by
+native tools. Preserve the inputs and investigate the difference. Never
+regenerate the expected values from the directory under review.
+
+Matching archives still require authentication of the signed APT metadata,
+compressed index and DEB, plus RPM identity and signature verification
+in an isolated database. Compare both values with the target CLI revision
+and archive the results privately. A signed historical snapshot alone
+cannot establish current release freshness.
 
 ## Review and approve once
 

@@ -469,6 +469,39 @@ func TestHybridReceiptRequiresDestinationCommandSession(t *testing.T) {
 	}
 }
 
+func TestHybridReceiptDestinationEnvironment(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)
+		// A forwarding-only jump never runs the destination challenge.
+		jump := &exchange.Hops[1]
+		jump.ServerConfig = append(jump.ServerConfig, "setenv SSH_CONNECTION=fixture\n"...)
+		for _, i := range []int{0, 2} {
+			h := &exchange.Hops[i]
+			original := string(h.ServerConfig)
+			for _, row := range []string{
+				"SSH_CONNECTION=fixture", "LANG=C SSH_CONNECTION=", "LANG=C\nsetenv SSH_CONNECTION=fixture",
+				"LANG=C\tSSH_CONNECTION=fixture", "LANG", "=fixture", "0VAR=value", `LANG="C"`,
+			} {
+				h.ServerConfig = []byte(original + "setenv " + row + "\n")
+				before := bytes.Clone(h.ServerConfig)
+				refuseHybridReceipt(t, pins, exchange, now)
+				if !bytes.Equal(h.ServerConfig, before) {
+					t.Fatal("review changed the session settings")
+				}
+			}
+			h.ServerConfig = []byte(original + "setenv LANG=C LC_ALL=C\nsetenv LABEL_1=SSH_CONNECTION=fixture\n")
+		}
+		got, err := AssessHybridAccessReceipt(HybridPreferKEX, pins, exchange, now)
+		if err != nil || len(got) != 3 || got[1].KEX != KEXClassicalFallback || got[2].KEX != KEXHybrid {
+			t.Fatal("compatible session settings lost the jump fallback", err)
+		}
+		got, err = AssessHybridAccessReceipt(HybridRequireKEX, pins, exchange, now)
+		if !errors.Is(err, ErrHybridKEXPolicy) || len(got) != 3 {
+			t.Fatal("compatible session settings bypassed the required policy", err)
+		}
+	}
+}
+
 func TestHybridReceiptRequiresEnrolledLogin(t *testing.T) {
 	for _, restored := range []bool{false, true} {
 		pins, exchange, now := hybridReceiptFixture(t, restored, testClassical)

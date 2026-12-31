@@ -7,6 +7,7 @@ not execute the supplied product. Diagnostics never print matched content.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -133,11 +134,32 @@ def fixture_marker(commit: str) -> bytes:
     return b"syswarden-retired-fixture-" + commit.encode("ascii")
 
 
+def _encoded_fixture(text: str, marker: bytes) -> bool:
+    """Look for a complete synthetic value inside hexadecimal and Base64 byte exports."""
+    if marker.hex() in text.lower():
+        return True
+    # A JSON byte field may include bytes on either side of the marker.
+    # Decode contiguous runs once, without interpreting the decoded data
+    # as a document. The caller limits each signed export to 1 MiB.
+    minimum = (8 * len(marker) + 5) // 6
+    for match in re.finditer(r"[A-Za-z0-9+/_-]{" + str(minimum) + r",}", text):
+        run = match.group().replace("-", "+").replace("_", "/").encode("ascii")
+        # A binary record can have adjacent characters in the same alphabet.
+        # Try each quartet alignment and discard a final incomplete sextet.
+        for offset in range(min(4, len(run) - minimum + 1)):
+            part = run[offset:]
+            if len(part) % 4 == 1:
+                part = part[:-1]
+            if marker in base64.b64decode(part + b"=" * (-len(part) % 4), validate=True):
+                return True
+    return False
+
+
 def check_fixture_absence(data: bytes, marker: bytes) -> None:
     """Screen a signed observation even when a value has lost its identifying key."""
     text = data.decode("utf-8", errors="surrogateescape")
     expected = marker.decode("ascii")
-    if any(expected in layer for layer in _export_layers(text)):
+    if any(expected in layer or _encoded_fixture(layer, marker) for layer in _export_layers(text)):
         raise ValueError("synthetic reporting value retained")
 
 

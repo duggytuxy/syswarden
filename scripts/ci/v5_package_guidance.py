@@ -492,6 +492,14 @@ def _compare_package_links(links, decisions, copies, version):
             tag = _TARGET_VERSION.search(re.split(r"[?#]", target, maxsplit=1)[0])
             if not tag or tag[1] != decision["version"] or components(tag[1]) >= components(version):
                 raise ValueError("historical link lacks an older pinned release")
+            if tag[1].startswith("v5."):
+                base = origin.BASE + tag[1] + "/"
+                names = origin._object_names(tag[1]) | {""}
+            else:
+                base = REPOSITORY + "/releases/download/" + tag[1] + "/"
+                names = origin.release_gate.expected_release_assets(tag[1])
+            if not target.startswith(base) or target[len(base):] not in names:
+                raise ValueError("historical download differs from its release inventory")
             continue
         if decision["action"] != "retain" or target not in approved:
             raise ValueError("active download differs from the reviewed promotion")

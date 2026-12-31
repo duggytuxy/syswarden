@@ -307,8 +307,11 @@ func (v *alertReview) addressHistory(row int, item terminalAlert) string {
 }
 
 func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
-	var out strings.Builder
 	b := w.after
+	if b.index > 0 && v.statusWidth > 0 && v.statusWidth < 78 {
+		return v.narrowBanReview(w, item)
+	}
+	var out strings.Builder
 	fmt.Fprintf(&out, "WAF ban review | READ ONLY | Current enforcement: unverified.\nSource IP: %s", item.ip)
 	if b.index > 0 && !item.reportedBan() && item.source == "WAF" {
 		fmt.Fprintf(&out, " | Selected service: %s", b.serviceMatch(item))
@@ -361,5 +364,40 @@ func (v *alertReview) banReview(w addressWindow, item terminalAlert) string {
 	}
 	out.WriteString("Receipt order only. Expiry and removal are unknown.\n")
 	out.WriteString("[ ] Same IP  < > WAF bans  r History  Esc Detail  p Resume")
+	return out.String()
+}
+
+// Leave the gap warning and navigation visible at 60 columns. Use the same
+// receipt interval and counts as the wider review, including exact services.
+func (v *alertReview) narrowBanReview(w addressWindow, item terminalAlert) string {
+	b := w.after
+	var out strings.Builder
+	fmt.Fprintf(&out, "WAF ban review | Current enforcement: unverified.\nSource IP: %s\n", item.ip)
+	fmt.Fprintf(&out, "Selected row %d | %s %s\n", item.number, item.source, item.code)
+	fmt.Fprintf(&out, "Ban report %d of %d | Session row %d\n", b.index, w.bans.total, b.report.number)
+	fmt.Fprintf(&out, "Received UTC %s", addressTimestamp(b.report.received))
+	if !item.reportedBan() {
+		fmt.Fprintf(&out, " | To row: %s", receiptInterval(b.report.received, item.received, false))
+	}
+	fmt.Fprintf(&out, "\nService: %s", b.report.historyContext())
+	if !item.reportedBan() && item.source == "WAF" {
+		fmt.Fprintf(&out, " | %s", b.serviceMatch(item))
+	}
+	end := "through end of view"
+	if w.bans.next > 0 {
+		end = "before next visible ban"
+	}
+	fmt.Fprintf(&out, "\nLater for this IP %s\n", end)
+	fmt.Fprintf(&out, "WAF detected %d  Allowed %d  Simulated %d  Shadow %d\n", b.detected, b.allowed, b.simulated, b.shadow)
+	fmt.Fprintf(&out, "Other WAF %d  Kernel %d\n", b.otherWAF, b.kernel)
+	fmt.Fprintf(&out, "Service: %d same  %d other  %d unknown\n", b.sameService.total, b.otherService, b.unknownService)
+	fmt.Fprintf(&out, "Same service   u/U Allowed %d   d/D Detected %d\n", b.allowedService.total, b.detectedService.total)
+	if v.filter != "" || v.address != "" || v.contextKey != "" || v.kind != 0 {
+		out.WriteString("Filters active. ")
+	}
+	if v.evicted != 0 || v.missed != 0 {
+		out.WriteString("Session gaps. ")
+	}
+	out.WriteString("Receipt order only.\n[ ] Same IP   < > WAF bans   ( ) Same service   r History")
 	return out.String()
 }

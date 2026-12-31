@@ -191,6 +191,15 @@ permanent assignments from the active inventory.
 `TestFirewalldPreservesExistingSourceAssignments` covers both address
 families with simulated changes between checks.
 
+The CLI also rechecks overlaps with the requested LAN source when
+the API zone has only interface bindings. A broader or narrower source
+appearing, disappearing or moving between peer zones stops the plan.
+A stable overlap alone does not stop reconciliation. Check both zones
+and their priorities before retrying. The simulated reinspection in
+`TestFirewalldRechecksRequestedSourceOverlaps` preserves the pending
+receipt without changing any zone. This check requires a planned API
+port and does not expand IP sets or inspect permanent assignments.
+
 `TestFirewalldZoneInterfaceDrift_SW_FW_001` and
 `TestFirewalldSelectedZoneSourceUniqueness` use local doubles. These checks
 cover one transaction. They cannot detect changes that revert between checks,

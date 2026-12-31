@@ -620,26 +620,32 @@ func TestFirewalldOverlapTracksVerifiedPeerSourceChanges(t *testing.T) {
 	rule := linuxWrapperRule{backend: "firewalld", kind: "source", zone: "trusted", value: "192.0.2.1"}
 	peer := firewalldPeerSource{rule.zone, rule.value}
 	observed := firewalldZoneBinding{otherSources: map[firewalldPeerSource]int{peer: 1}}
-	if !binding.changedOverlap(observed) {
+	if !binding.changedOverlap(observed, nil) {
 		t.Fatal("unverified peer change accepted")
 	}
 	binding.observeSourceChange(rule, true)
-	if binding.changedOverlap(observed) {
+	if binding.changedOverlap(observed, nil) {
 		t.Fatal("verified source addition ignored")
 	}
 	binding.observeSourceChange(rule, false)
-	if !binding.changedOverlap(observed) || binding.changedOverlap(firewalldZoneBinding{}) {
+	if !binding.changedOverlap(observed, nil) || binding.changedOverlap(firewalldZoneBinding{}, nil) {
 		t.Fatal("verified source removal ignored")
 	}
 }
 
-func TestFirewalldPreservesExistingSourceAssignments(t *testing.T) {
-	const zones = "work\n  interfaces: sw0\npublic\n  interfaces: bridge0"
-	const unrelated = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
-	for _, source := range []struct{ family, request, alias string }{
+const trustedSourceZones = "work\n  interfaces: sw0\npublic\n  interfaces: bridge0"
+
+func trustedSourceFixtures() []struct{ family, request, alias string } {
+	return []struct{ family, request, alias string }{
 		{"ipv4", "192.0.2.1", "192.0.2.1/32"},
 		{"ipv6", "2001:db8:1::/64", "2001:0db8:1:0::/64"},
-	} {
+	}
+}
+
+func TestFirewalldPreservesExistingSourceAssignments(t *testing.T) {
+	const zones = trustedSourceZones
+	const unrelated = "public|port=64123/tcp\ntrusted|port=8443/tcp\n"
+	for _, source := range trustedSourceFixtures() {
 		for _, stage := range []string{"api", "bridge", "changed bridge", "other", "trusted"} {
 			t.Run(source.family+"/"+stage, func(t *testing.T) {
 				f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
@@ -679,6 +685,48 @@ func TestFirewalldPreservesExistingSourceAssignments(t *testing.T) {
 					if got := string(readRootedTestFile(t, name)); got != want {
 						t.Fatal("source review changed unrelated policy or pending ownership")
 					}
+				}
+			})
+		}
+	}
+}
+
+func TestFirewalldRechecksRequestedSourceOverlaps(t *testing.T) {
+	const zones = trustedSourceZones
+	for _, source := range trustedSourceFixtures() {
+		network := firewalldSourcePrefix(source.request)
+		outer, err := network.Addr().Prefix(network.Bits() - 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		overlap := zones + "\n  sources: " + outer.String()
+		for _, change := range []struct{ name, before, after string }{
+			{"added", zones, overlap},
+			{"removed", overlap, zones},
+			{"moved", overlap, zones + "\nother\n  sources: " + outer.String()},
+			{"stable", overlap, overlap},
+		} {
+			t.Run(source.family+"/"+change.name, func(t *testing.T) {
+				f := newPendingFirewalldFixture(t, statefulFirewalldWrapperTestScript)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", change.before)
+				t.Setenv("SYSWARDEN_ACTIVE_ZONE_SEQUENCE_FILE", filepath.Join(f.directory, "probes"))
+				t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT_AFTER", change.after)
+				plan, err := prepareLinuxFirewallWrapperReconciliationForInterfaces("keep", []string{source.request}, []string{pendingTestPort}, []string{"sw0"})
+				if err != nil {
+					t.Fatal("existing overlap stopped preflight", err)
+				}
+				err = reattestLinuxWrapperPlan(plan)
+				if change.name == "stable" {
+					if err != nil {
+						t.Fatal("stable overlap stopped reinspection", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "overlapping source") ||
+					strings.Contains(err.Error(), outer.String()) || strings.Contains(err.Error(), source.request) {
+					t.Fatal("changed overlap ignored or disclosed")
+				}
+				f.assertNoMutation(t)
+				if string(readRootedTestFile(t, f.receipt)) != linuxWrapperStateVersion+"\n"+pendingTestReceipt {
+					t.Fatal("review changed pending ownership")
 				}
 			})
 		}

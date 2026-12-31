@@ -318,6 +318,18 @@ kind. Recomputing a target digest for a replacement still invalidates
 review. Preserve the signed plan privately for exact target comparison.
 The reminder excludes target identifiers and cannot authorize execution.
 
+For the read-only reminder, two fresh inspections can straddle a UTC
+second boundary if less than one second elapses. Each observation must
+match its own current second. All other fields, including the original
+authority, owner, executor authentication, approval and head, must agree.
+Check the original deadlines again at the end. Discard a slow or stale
+review and start a fresh read. The separate pre-effect check continues
+to require identical inspections.
+
+For a [replayed Barracuda proposal](BARRACUDA_OBSERVATION.md#reopen-private-archives-and-recheck-a-proposed-block),
+require a current independent client decision at both lookups. A receipt
+from a later journal window cannot stand in for the original decision.
+
 ## Signed bytes and trust
 
 The v1 definition uses compact JSON in `Plan` declaration order with the

@@ -185,3 +185,65 @@ func TestPendingRestartPreservesTypedReview(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingRestartAcrossClockBoundary(t *testing.T) {
+	for _, kind := range []string{Block, Isolate, Quarantine} {
+		t.Run(kind, func(t *testing.T) {
+			r, live, at := pendingFixture(t, kind)
+			original := r.Selection.History
+			start := time.Unix(at.Unix(), 999999999)
+			for _, change := range []string{"fresh", "stale", "delay", "access", "approval", "head", "executor", "owner", "pre-effect"} {
+				t.Run(change, func(t *testing.T) {
+					calls := 0
+					current := func() (PendingInspection, time.Time, error) {
+						calls++
+						if calls == 1 {
+							return live, start, nil
+						}
+						end := start.Add(time.Nanosecond)
+						if change == "delay" {
+							end = start.Add(time.Second)
+						}
+						next := live
+						next.Inspection.ObservedAt = end.Unix()
+						switch change {
+						case "stale":
+							next.Inspection.ObservedAt--
+						case "access":
+							next.Inspection.AccessPreserved = false
+						case "approval":
+							next.ApprovalSHA256 = next.HeadSHA256
+						case "head":
+							next.HeadSHA256 = next.ApprovalSHA256
+						case "executor":
+							next.Inspection.ExecutorMFAAt--
+						case "owner":
+							next.Inspection.OwnershipSHA256 = next.ApprovalSHA256
+						}
+						return next, end, nil
+					}
+					if change == "pre-effect" {
+						if err := RecheckPendingIncident(r.Directory, original, r.Request, r.Basis, current); err == nil {
+							t.Fatal("pre-effect inspection changed")
+						}
+					} else {
+						view, err := ReviewPendingAfterRestart(r.Directory, r.Request, r.Basis, current)
+						if change == "fresh" {
+							if err != nil || view.Kind != kind || view.ApprovalUntil != original.deadline || view.EffectUntil != original.plan.EffectExpiresAt {
+								t.Fatal("original deadlines lost", err)
+							}
+						} else if err == nil || view.Kind != "" || len(view.Explanation) > 0 {
+							t.Fatal("invalid inspection returned a reminder")
+						}
+					}
+					if calls != 2 {
+						t.Fatal("second inspection missing")
+					}
+					if got, err := Recover(r.Directory, original.plan, original.approvalHash, original.head); err != nil || got != original {
+						t.Fatal("inspection advanced history", err)
+					}
+				})
+			}
+		})
+	}
+}

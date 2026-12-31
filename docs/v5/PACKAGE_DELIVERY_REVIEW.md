@@ -403,8 +403,14 @@ URLs, the discovery directory or the selected immutable directory.
 An unresolved correction, a moving package URL or a different release
 stops comparison. A historical download needs its own historical
 disposition with a matching literal version older than the selection.
-Review its source and continued relevance separately. It contributes
-no current package coverage.
+For versions before v5 the comparison requires an exact project GitHub
+release download URL and filename from that tag's release inventory.
+For earlier v5 versions it requires the immutable package directory or
+an exact package or verification file from that version. A different
+origin, an added query or a filename from another tag stops comparison.
+Keep exceptional historical records intact and review them separately.
+Filename agreement cannot establish publication or continued availability.
+Historical links contribute no current package coverage.
 
 These comparisons read the supplied documents only. Test the actual
 browsers, endpoints, verification commands and installation paths

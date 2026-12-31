@@ -224,6 +224,22 @@ func permitsHybridChallenge(values sshEffective) bool {
 	if rows := values["forcecommand"]; len(rows) != 0 && (len(rows) != 1 || rows[0] != "none") {
 		return false
 	}
+	// The destination challenge reads SSH_CONNECTION from its session.
+	// A configured value cannot serve as an independent observation.
+	// Accept plain assignments only. Never expand or report their values.
+	for _, row := range values["setenv"] {
+		for assignment := range strings.SplitSeq(row, " ") {
+			name, _, ok := strings.Cut(assignment, "=")
+			if !ok || name == "" || name == "SSH_CONNECTION" || strings.ContainsAny(assignment, "\t\r\\\"'") {
+				return false
+			}
+			for i, c := range name {
+				if c != '_' && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(i > 0 && c >= '0' && c <= '9') {
+					return false
+				}
+			}
+		}
+	}
 	rows := values["maxsessions"]
 	if len(rows) == 0 {
 		return true

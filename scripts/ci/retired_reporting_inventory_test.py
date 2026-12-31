@@ -1,5 +1,6 @@
 """Checks for historical input handling and prohibited reporting artifacts."""
 
+import base64
 import unittest
 
 try:
@@ -9,6 +10,28 @@ except ModuleNotFoundError:
 
 
 class ReportingInventoryTests(unittest.TestCase):
+    def test_synthetic_reporting_value_in_hex_and_base64_exports(self):
+        marker = inventory.fixture_marker("ab" * 20)
+        other = marker[:-1] + b"c"
+
+        def encoded(data):
+            yield data.hex().encode()
+            yield data.hex().upper().encode()
+            for encode in (base64.b64encode, base64.urlsafe_b64encode):
+                for prefix in (b"", b"\xff", b"\xfb\xff"):
+                    raw = encode(prefix + data + b"\x00\xff")
+                    yield b'{"value":"' + raw + b'"}'
+                    yield b"\xffabc" + raw.rstrip(b"=") + b"x\x00"
+                    yield raw.replace(b"/", b"%252f").replace(b"_", b"%255f")
+
+        for value in encoded(marker):
+            with self.assertRaises(ValueError) as error:
+                inventory.check_fixture_absence(b"private-sentinel " + value, marker)
+            self.assertEqual(str(error.exception), "synthetic reporting value retained")
+        for value in encoded(other):
+            inventory.check_fixture_absence(value, marker)
+        inventory.check_fixture_absence(b"\x00" + b"A" * ((1 << 20) - 1), marker)
+
     def test_product_source_inventory(self):
         rows = inventory.source_inventory()
         actual = {row["path"] for row in rows}

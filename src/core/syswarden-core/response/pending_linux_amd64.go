@@ -97,7 +97,14 @@ func reviewPending(directory *os.File, retained *Receipt, q Request, basis incid
 		return PendingReview{}, ErrApproval
 	}
 	last, end, err := current()
-	if err != nil || last != first || end.UTC().Before(start.UTC()) || !sameInputs() ||
+	// Only the read-only restart reminder can straddle a second boundary.
+	// Revalidate both fresh observations against their own clock. A slow
+	// read must restart, and a pending pre-effect check stays exact.
+	expected := first
+	if retained == nil && end.UTC().Sub(start.UTC()) < time.Second {
+		expected.Inspection.ObservedAt = end.Unix()
+	}
+	if err != nil || last != expected || end.UTC().Before(start.UTC()) || !sameInputs() ||
 		!last.matches(q, pending, end.Unix()) {
 		return PendingReview{}, ErrApproval
 	}

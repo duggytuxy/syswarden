@@ -42,6 +42,17 @@ if [ "$1" = "--get-active-zones" ]; then
         fi
     fi
     printf '%s\n' "$active_zones"
+    if [ "$SYSWARDEN_ACTIVE_RUNTIME_SOURCES" = "1" ] && [ -f "$runtime" ]; then
+        sources=""
+        while IFS= read -r line; do
+            case "$line" in
+                'trusted|source='*) sources="$sources ${line#*=}" ;;
+            esac
+        done < "$runtime"
+        if [ -n "$sources" ]; then
+            printf 'trusted\n  sources:%s\n' "$sources"
+        fi
+    fi
     exit 0
 fi
 if [ "$1" = "--get-zones" ]; then
@@ -139,6 +150,7 @@ func TestLinuxFirewallWrappersAreIdempotentAcrossFamilies_SW_FW_001(t *testing.T
 	writeRootedExecutableTestFile(t, filepath.Join(directory, "firewall-cmd"), []byte(statefulFirewalldWrapperTestScript))
 	t.Setenv("PATH", directory)
 	t.Setenv("SYSWARDEN_WRAPPER_STATE", statePath)
+	t.Setenv("SYSWARDEN_ACTIVE_RUNTIME_SOURCES", "1")
 	for range 2 {
 		if err := applyLinuxFirewallWrappers(
 			[]string{"192.0.2.0/24", "2001:db8::/64"},
@@ -161,6 +173,7 @@ func TestLinuxFirewallWrappersRemoveOnlyOwnedStaleRules_SW_FW_001(t *testing.T) 
 	writeRootedExecutableTestFile(t, filepath.Join(directory, "firewall-cmd"), []byte(statefulFirewalldWrapperTestScript))
 	t.Setenv("PATH", directory)
 	t.Setenv("SYSWARDEN_WRAPPER_STATE", statePath)
+	t.Setenv("SYSWARDEN_ACTIVE_RUNTIME_SOURCES", "1")
 	if err := applyLinuxFirewallWrappers(
 		[]string{"192.0.2.0/24", "2001:db8::/64"},
 		[]string{"62026", "62028"},
@@ -1405,15 +1418,28 @@ func TestSourceOnlyFirewalldZoneDoesNotMakePortZoneAmbiguous_SW_FW_001(t *testin
 	useLinuxWrapperStateFile(t, statePath)
 	writeRootedExecutableTestFile(t, filepath.Join(directory, "firewall-cmd"), []byte(statefulFirewalldWrapperTestScript))
 	t.Setenv("PATH", directory)
-	t.Setenv("SYSWARDEN_WRAPPER_STATE", filepath.Join(directory, "rules"))
-	t.Setenv(
-		"SYSWARDEN_ACTIVE_ZONES_OUTPUT",
-		"public\n  interfaces: eth0\ntrusted\n  sources: 192.0.2.0/24",
-	)
+	rules := filepath.Join(directory, "rules")
+	t.Setenv("SYSWARDEN_WRAPPER_STATE", rules)
+	t.Setenv("SYSWARDEN_ACTIVE_RUNTIME_SOURCES", "1")
+	const operatorSource = "198.51.100.0/24"
+	original := "trusted|source=" + operatorSource + "\n"
+	for _, path := range []string{rules, rules + ".runtime"} {
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := applyLinuxFirewallWrappers([]string{"192.0.2.0/24"}, []string{"62028"}); err != nil {
 		t.Fatalf("resolve interface-bound zone beside source-only trusted zone: %v", err)
 	}
 	content := string(readRootedTestFile(t, statePath))
+	if strings.Contains(content, operatorSource) {
+		t.Fatalf("claimed an existing operator source:\n%s", content)
+	}
+	for _, path := range []string{rules, rules + ".runtime"} {
+		if current := string(readRootedTestFile(t, path)); strings.Count(current, original) != 1 {
+			t.Fatalf("expected one unchanged operator source in %s:\n%s", path, current)
+		}
+	}
 	for _, rule := range []string{
 		"firewalld\tport\t62028\tpublic",
 		"firewalld\tsource\t192.0.2.0/24\ttrusted",

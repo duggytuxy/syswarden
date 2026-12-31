@@ -198,6 +198,16 @@ and runs its challenge command. When present in the effective dump,
 be `none`. An administrator wrapper needs independent verification.
 A forwarding-only jump can prohibit command sessions.
 
+The [challenge](SSH_FRESH_ACCESS_PROBE.md) reads `SSH_CONNECTION` on
+the destination. For #454, a destination dump that assigns this variable
+through `SetEnv` withholds the entire route comparison. Check all rows,
+including any after unrelated assignments. Only plain space-separated
+assignments with shell variable names and unquoted, unescaped values
+are supported here. Keep the dump private and review other forms
+independently. The comparison leaves the daemon untouched. A jump that
+only forwards traffic runs no challenge command. This check cannot
+establish which environment the session received at runtime.
+
 The [signed route tests](../../src/core/syswarden-cli/pkg/sshpolicy/hybrid_receipt_linux_amd64_test.go)
 cover synthetic activation and restoration receipts. Missing directives
 remain unchecked. Confirm forwarding independently with the installed

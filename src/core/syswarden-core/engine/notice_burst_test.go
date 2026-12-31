@@ -41,6 +41,10 @@ func noticeBurst(t testing.TB, count int) func() {
 		wg.Wait()
 		n := uint64(len(records))
 		after := e.IngressAccounting()
+		collectors := e.CollectorAccounting()
+		if collectors.Direct != (CollectorCounts{Delivered: after.Paired}) || collectors.Direct != collectors.Socket || collectors.Paired != after.Paired {
+			t.Fatal("collector imbalance after concurrent burst", collectors)
+		}
 		if after.Direct-before.Direct != n || after.Socket-before.Socket != n || after.Paired-before.Paired != n || after.Pending != 0 || after.Expired != 0 || after.Evicted != 0 {
 			t.Fatal("collector accounting mismatch", before, after)
 		}
@@ -130,5 +134,54 @@ func TestNoticeAccountingSeparatesEvictionExpiryAndPairs(t *testing.T) {
 	want.Pending = 0
 	if got := e.IngressAccounting(); got != want {
 		t.Fatal("failed to drain", got)
+	}
+}
+
+func TestNoticeAccountingAttributesLossToOriginalCollector(t *testing.T) {
+	e := newNoticeEngineWithWindow(t, 2, 60)
+	now := time.Unix(1_800_000_000, 0)
+	e.ingressNow = func() time.Time { return now }
+	deliver := func(source IngressSource, record, model string) {
+		t.Helper()
+		m := &Match{RuleID: "notice"}
+		if e.acceptIngress(source, record, m) != (model != "") || m.ObservationModel != model {
+			t.Fatal("unexpected admission or pairing coverage")
+		}
+	}
+	deliver(IngressSourceUDS, "first", IngressCorrelationModel)
+	for range ingressPendingLimit - 1 {
+		deliver(IngressSourceDirect, "second", IngressCorrelationModel)
+	}
+	deliver(IngressSourceDirect, "third", IngressCorrelationDegradedModel)
+	want := IngressCollectors{
+		Direct: CollectorCounts{Delivered: ingressPendingLimit, Pending: ingressPendingLimit, Degraded: 1},
+		Socket: CollectorCounts{Delivered: 1, Evicted: 1},
+	}
+	if got := e.CollectorAccounting(); got != want {
+		t.Fatal("loss charged to arriving collector", got)
+	}
+	now = now.Add(ingressDedupWindow)
+	deliver(IngressSourceUDS, "third", "")
+	deliver(IngressSourceUDS, "fourth", IngressCorrelationDegradedModel)
+	want.Paired++
+	want.Direct.Pending--
+	want.Socket.Delivered += 2
+	want.Socket.Pending++
+	want.Socket.Degraded++
+	now = now.Add(time.Nanosecond)
+	if got := e.CollectorAccounting(); got != want {
+		t.Fatal("snapshot consumed records or counted a paired delivery as degraded", got)
+	}
+	deliver(IngressSourceDirect, "fourth", "")
+	want.Paired++
+	want.Direct.Delivered++
+	want.Direct.Expired = ingressPendingLimit - 1
+	want.Direct.Pending = 0
+	want.Socket.Pending = 0
+	deliver(IngressSourceUDS, "fifth", IngressCorrelationModel)
+	want.Socket.Delivered++
+	want.Socket.Pending++
+	if got := e.CollectorAccounting(); got != want {
+		t.Fatal("pairing recovery changed retained counts", got)
 	}
 }

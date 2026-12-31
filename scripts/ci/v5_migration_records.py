@@ -78,6 +78,44 @@ def _check_file_bytes(fd, size, expected):
         raise ValueError("private copy differs from the baseline")
 
 
+def _package_tree(root, device, members):
+    """Enumerate only expected ancestors. Never open an unexpected file or directory."""
+    children = {}
+    for path in members:
+        parent = b""
+        for component in path.split(b"/")[1:]:
+            children.setdefault(parent, set()).add(component)
+            parent += b"/" + component
+
+    directories = {}
+
+    def visit(fd, prefix):
+        names = children[prefix].copy()
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                name = os.fsencode(entry.name)
+                if name not in names:
+                    raise ValueError("unexpected package snapshot entry")
+                names.remove(name)
+                path = prefix + b"/" + name
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if path in members:
+                    if files._stamp(info) != members[path]:
+                        raise ValueError("package snapshot member changed")
+                    continue
+                if (info.st_dev != device or info.st_uid != os.geteuid()
+                        or not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700):
+                    raise ValueError("unsafe package snapshot directory")
+                directories[path] = files._stamp(info)
+                with files._opened(fd, name, info) as child:
+                    visit(child, path)
+        if names:
+            raise ValueError("missing package snapshot entry")
+
+    visit(root, b"")
+    return directories
+
+
 def compare_snapshot(stack, directory: Path, seen, checksums: bytes, metadata: bytes = b"") -> int:
     """Reread validated regular-file paths and literal DEB launcher targets from a separate tree."""
     root, info = stack.enter_context(files._private_root(directory))
@@ -99,12 +137,17 @@ def compare_snapshot(stack, directory: Path, seen, checksums: bytes, metadata: b
                 if not stat.S_ISLNK(before.st_mode) or os.readlink(name, dir_fd=parent) != target:
                     raise ValueError("snapshot launcher differs from the archive")
                 stamps[path] = files._stamp(before)
+    directories = _package_tree(root, info.st_dev, stamps) if metadata else None
     for stamp in stamps.values():
         if stamp[:2] in seen:
             raise ValueError("reused snapshot member")
         seen.add(stamp[:2])
 
     def recheck():
+        if directories is not None:
+            if _package_tree(root, info.st_dev, stamps) != directories:
+                raise ValueError("package snapshot directories changed after comparison")
+            return
         for path, stamp in stamps.items():
             with _snapshot_entry(root, info.st_dev, path) as (_, _, current):
                 if files._stamp(current) != stamp:

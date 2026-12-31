@@ -242,6 +242,19 @@ sends only the fixed choice `BANS+ALL` after confirmation. No address,
 service or report bytes cross the pipe. Use matching builds. The picker
 does not inspect an active control or create an evidence export.
 
+To [wait for a later report](ALERT_NAVIGATION.md#watch-for-activity-after-a-waf-ban-report),
+press Right once after Shift+L for **WAF BANNED then ALLOWED** or twice
+for **WAF BANNED then DETECTED**. Both reports need the same address
+and service. Home restores **First new WAF ban report**. Press `?`
+to check the trigger, Esc to return and Enter to start. When the list
+opens, press `t` on the highlighted ban to inspect the later receipt.
+An allow report alone cannot verify removal.
+
+The [confirmation checks](../../src/core/syswarden-tui/alerts_after_ban_linux_amd64_test.go)
+cover both choices and cancellation by a source change. Only the exact
+code `ALLOWED` or `DETECTED` can follow `BANS+ALL+` on the local pipe.
+Use matching builds. The picker sends no address or receipt.
+
 For a [comparison across sources](ALERT_NAVIGATION.md#compare-the-same-ip-across-sources),
 leave **ALL** selected and press Shift+B. Check **Same IP in both
 sources ON**. Press `?` to review the choice, Esc to return and Enter

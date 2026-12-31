@@ -81,6 +81,7 @@ func TestHAFirewalldIndependentScopeProductionWriter(t *testing.T) {
 	for _, scope := range []string{"br-api0", "unset"} {
 		t.Run(scope, func(t *testing.T) {
 			t.Setenv("SYSWARDEN_TEST_HA_SCOPE", scope)
+			t.Setenv("SYSWARDEN_ACTIVE_RUNTIME_SOURCES", "1")
 			t.Setenv("SYSWARDEN_WRAPPER_STATE", "/etc/scoped-rules")
 			t.Setenv("SYSWARDEN_WRAPPER_LOG", "/etc/scoped-calls")
 			t.Setenv("SYSWARDEN_ACTIVE_ZONES_OUTPUT", "public\n  interfaces: eth-test0 eth-test1\nwork\n  interfaces: br-api0")

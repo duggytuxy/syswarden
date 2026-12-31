@@ -82,7 +82,16 @@ and drop verdicts in IPv4 then IPv6 order. Loss of one family or a repeated
 reference produces an input `mismatch`. A matching rule with no declaration
 makes the read `unknown`. An older layout without either declaration or
 reference can still match. Verify the intended profile separately.
-This additional check covers input only.
+On ingress, the same source sets have a different rule layout. When
+declared, both sets must match their generated address families and
+interval settings. The observer checks the four TCP rules following
+the dynamic drops, then the rate-limited log and unconditional drop for
+each family. A missing or reordered rule produces an ingress `mismatch`.
+A complete pair referring to a missing declaration leaves the read
+`unknown`. A layout without either declaration or reference can still
+match. Check the installed profile and set contents independently.
+`TestEnforcementPersistentIngressPair` uses synthetic observations
+for #451, including a complete read after the discrepancies.
 
 On ingress, the current generator places a rate-limited log rule before
 each family's dynamic drop. A log rule for just one family produces an

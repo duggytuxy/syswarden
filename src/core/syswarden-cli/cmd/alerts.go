@@ -141,7 +141,9 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 	frame.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		// The draw callback receives the outer rectangle including the border.
 		watch := ""
-		if review.waitBan {
+		if review.afterBan.code != "" {
+			watch = "BANNED then " + review.afterBan.code
+		} else if review.waitBan {
 			watch = dashboardBanList
 		} else if review.waitBoth {
 			watch = cmp.Or(review.pairWAF, "Any known action")
@@ -163,12 +165,16 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 				keys = "p Pause f Source i IP c All Enter Info ?Help Ctrl+C Exit"
 				checks = "g Gaps s Context v Firewall N Step Enforcement unverified."
 			}
-			if review.waitBan {
+			if review.afterBan.code != "" {
+				keys = watch + "   Same IP and service   p Pause"
+			} else if review.waitBan {
 				keys = "WAF BANNED watch   L Review now   p Pause   Ctrl+C Exit"
 			} else if watch != "" {
 				keys = "[ ] WAF watch " + watch + " B Cancel ?Help Ctrl+C Exit"
 			}
 			switch page {
+			case "help":
+				keys = "ALL   A Await allow after ban   D Await detection"
 			case "bans":
 				title = "SYSwarden | Local alerts | READ ONLY | No replay"
 				checks = "Back on the feed   g Gaps   x Reports v Firewall"
@@ -215,7 +221,7 @@ const (
 // A dashboard choice carries no address, service label or receipt number.
 // Match complete literals using the same closed kinds as the live viewer.
 func dashboardFilter(choice string) (source string, kind int, ok bool) {
-	if _, both := overlapChoice(choice); both || choice == dashboardBanList {
+	if _, both := overlapChoice(choice); both || choice == dashboardBanList || afterBanChoice(choice) != "" {
 		return "", 0, true
 	}
 	repeated, ok := strings.CutPrefix(choice, dashboardPauseRepeat)
@@ -254,7 +260,11 @@ func (v *alertReview) startDashboardFeed(choice string) bool {
 	}
 	v.dashboard = true
 	v.setFilterKind(filter, "", "", kind)
+	v.cancelWatch()
 	v.waitBan = choice == dashboardBanList
+	if code := afterBanChoice(choice); code != "" {
+		v.afterBan = banWatch{code: code, first: v.seen + 1}
+	}
 	v.openOnNext = strings.HasPrefix(choice, dashboardOpenFirewall)
 	v.pauseNext = v.openOnNext || strings.HasPrefix(choice, dashboardPauseNext)
 	v.repeatFrom = 0

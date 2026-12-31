@@ -209,7 +209,11 @@ The original configuration and both cold restore copies must each
 contain the value exactly once. The reader checks the eight stage logs,
 four v5 configuration exports and 24 packet records for the bare value
 even without a setting name. It checks the original input and up to two
-layers of escapes. Require `reporting_fixture_exports_screened` equal
+layers of escapes for plain text, contiguous hexadecimal and standard
+or URL-safe Base64. A Base64 field may wrap the value with other bytes,
+as when a JSON export encodes a whole event. The reader does not join
+split fields or recursively decode Base64.
+Require `reporting_fixture_exports_screened` equal
 to 36. A missing control or a match stops review without quoting the
 record. Keep any failed evidence private.
 

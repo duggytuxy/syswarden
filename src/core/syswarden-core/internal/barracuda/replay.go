@@ -122,12 +122,20 @@ func VerifyReplay(report []byte, start, end v5.JournalCheckpointAnchor, windows 
 // Correlate looks up the earliest receipt of an independently supplied
 // client lock. A later delivery cannot replace its record or move its origin.
 func (r ReplayIndex) Correlate(lock Lock) (LockRecord, error) {
-	if !token.MatchString(lock.Scope.Application) || !token.MatchString(lock.LogID) {
+	h, err := r.origin(lock)
+	if err != nil {
 		return LockRecord{}, errInput
+	}
+	return h.Correlate(lock)
+}
+
+func (r ReplayIndex) origin(lock Lock) (History, error) {
+	if !token.MatchString(lock.Scope.Application) || !token.MatchString(lock.LogID) {
+		return History{}, errInput
 	}
 	first, ok := r.seen[logKey(lock.Scope.Application, lock.LogID)]
 	if !ok || lock.PayloadSHA256 != first.original {
-		return LockRecord{}, errInput
+		return History{}, errInput
 	}
-	return r.windows[first.window].Correlate(lock)
+	return r.windows[first.window], nil
 }

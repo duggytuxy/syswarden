@@ -20,6 +20,7 @@ const (
 	actContainerIsolationMarker        = "security-audit-v1"
 	bubblewrapTempDirHelperEnvironment = "SYSWARDEN_BUBBLEWRAP_TMPDIR_HELPER"
 	linuxFirewallHelperEnvironment     = "SYSWARDEN_LINUX_FIREWALL_GOLDEN_HELPER"
+	linuxFirewallHelperStarted         = "SYSwarden firewall golden helper started"
 	linuxFirewallTargetDirectory       = "/etc/syswarden"
 	linuxFirewallTargetFile            = "/etc/syswarden/syswarden.nft"
 	linuxFirewallFakeNFTAppliedMarker  = "/tmp/syswarden-firewall-golden-applied"
@@ -30,6 +31,7 @@ const (
 
 func TestNftablesRulesGolden_SW_QA_001(t *testing.T) {
 	if os.Getenv(linuxFirewallHelperEnvironment) == "1" {
+		fmt.Println(linuxFirewallHelperStarted)
 		runLinuxFirewallGoldenHelper(t)
 		return
 	}
@@ -133,6 +135,10 @@ func runBubblewrapFirewallGolden(t *testing.T) []byte {
 		bubblewrapFirewallGoldenArguments(etcDir, toolDir)...,
 	)
 	if output, err := command.CombinedOutput(); err != nil {
+		// Once the isolated helper starts, its failures are test failures even outside CI.
+		if bytes.Contains(output, []byte(linuxFirewallHelperStarted)) {
+			t.Fatalf("isolated firewall helper failed: %v\n%s", err, output)
+		}
 		requireOrSkipFirewallSandbox(t, string(output))
 		return nil
 	}
@@ -381,7 +387,7 @@ func runLinuxFirewallGoldenHelper(t *testing.T) {
 		if applyErr == nil || !strings.Contains(applyErr.Error(), "multiple active interface-bound zones") {
 			t.Fatalf("empty API scope inherited protected ingress: %v", applyErr)
 		}
-		for _, path := range []string{linuxFirewallTargetFile, linuxFirewallFakeNFTAppliedMarker, linuxWrapperStateFile} {
+		for _, path := range []string{linuxFirewallTargetFile, linuxFirewallFakeNFTAppliedMarker, linuxWrapperStateFile, "/etc/scoped-rules", "/etc/scoped-rules.runtime"} {
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("unscoped API refusal changed policy or ownership")
 			}
@@ -392,6 +398,15 @@ func runLinuxFirewallGoldenHelper(t *testing.T) {
 		t.Fatalf("ApplyPolicies() in isolated sandbox: %v", applyErr)
 	}
 	if config.GlobalConfig.HAFirewalldInterfaces != "" {
+		for _, path := range []string{"/etc/scoped-rules", "/etc/scoped-rules.runtime"} {
+			body := string(readRootedTestFile(t, path))
+			if strings.Count(body, "work|port=62026/tcp\n") != 1 || strings.Count(body, "|port=62026/tcp\n") != 1 {
+				t.Fatalf("expected the API port only in the work zone in %s:\n%s", path, body)
+			}
+			if strings.Count(body, "trusted|source=203.0.113.0/24\n") != 1 {
+				t.Fatalf("expected one trusted LAN source in %s:\n%s", path, body)
+			}
+		}
 		rules, exists, _, err := readLinuxWrapperState(linuxWrapperStateFile)
 		if err != nil || !exists {
 			t.Fatalf("read scoped receipt: %v", err)

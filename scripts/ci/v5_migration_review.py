@@ -265,7 +265,7 @@ def _package_status(stack, directory, campaign, seen, inventory_pin, dpkg_baseli
         installed[stage] = status
     counts = dict(package_statuses_compared=len(installed))
     if ssh_service is not None:
-        counts["ssh_service_snapshots_compared"] = continuity.check_ssh_service(records, campaign, ssh_service)
+        counts.update(continuity.check_ssh_service(records, campaign, ssh_service))
     if inventory_pin is not None:
         compared = 0
         baseline = None

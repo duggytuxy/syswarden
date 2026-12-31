@@ -65,7 +65,7 @@ type Engine struct {
 	ingressPeak          int
 	ingressOrder         *list.List
 	ingressCount         int
-	ingressTotals        IngressCounts
+	ingressTotals        IngressCollectors
 	ingressNow           func() time.Time
 	ingressWindow        time.Duration
 	ingressDegradedUntil time.Time
@@ -109,14 +109,50 @@ type IngressCounts struct {
 	Pending                  int
 }
 
+// CollectorCounts attributes a queue departure to the original collector.
+// Degraded counts admitted records marked during a loss of pairing coverage.
+// Those records can later pair, expire or be evicted.
+type CollectorCounts struct {
+	Delivered, Pending, Expired, Evicted, Degraded uint64
+}
+
+// IngressCollectors reports both collectors at one instant. Each completed
+// pair accounts for exactly one delivery from each collector.
+type IngressCollectors struct {
+	Direct, Socket CollectorCounts
+	Paired         uint64
+}
+
+func (c *IngressCollectors) collector(source IngressSource) *CollectorCounts {
+	if source == IngressSourceUDS {
+		return &c.Socket
+	}
+	return &c.Direct
+}
+
+// CollectorAccounting takes a constant-time snapshot without walking or
+// expiring the queue. The remainder includes entries awaiting cleanup.
+func (e *Engine) CollectorAccounting() IngressCollectors {
+	e.ingressMu.Lock()
+	defer e.ingressMu.Unlock()
+	snapshot := e.ingressTotals
+	for _, c := range []*CollectorCounts{&snapshot.Direct, &snapshot.Socket} {
+		c.Pending = c.Delivered - snapshot.Paired - c.Expired - c.Evicted
+	}
+	return snapshot
+}
+
 // IngressAccounting takes a consistent snapshot without expiring records.
 // Pending includes entries awaiting cleanup at the next eligible delivery.
 func (e *Engine) IngressAccounting() IngressCounts {
 	e.ingressMu.Lock()
 	defer e.ingressMu.Unlock()
-	snapshot := e.ingressTotals
-	snapshot.Pending = e.ingressCount
-	return snapshot
+	c := e.ingressTotals
+	return IngressCounts{
+		Direct: c.Direct.Delivered, Socket: c.Socket.Delivered,
+		Expired: c.Direct.Expired + c.Socket.Expired, Evicted: c.Direct.Evicted + c.Socket.Evicted,
+		Paired: c.Paired, Pending: e.ingressCount,
+	}
 }
 
 type ingressPair struct {
@@ -614,9 +650,10 @@ func (e *Engine) acceptIngress(source IngressSource, logLine string, match *Matc
 		pair = &ingressPair{}
 	}
 
+	collector := e.ingressTotals.collector(source)
+	collector.Delivered++
 	switch source {
 	case IngressSourceUDS:
-		e.ingressTotals.Socket++
 		if observation := pair.direct.popFront(); observation != nil {
 			e.ingressTotals.Paired++
 			e.removeIngressObservation(observation, false)
@@ -624,7 +661,6 @@ func (e *Engine) acceptIngress(source IngressSource, logLine string, match *Matc
 			return false
 		}
 	case IngressSourceDirect:
-		e.ingressTotals.Direct++
 		if observation := pair.uds.popFront(); observation != nil {
 			e.ingressTotals.Paired++
 			e.removeIngressObservation(observation, false)
@@ -637,6 +673,7 @@ func (e *Engine) acceptIngress(source IngressSource, logLine string, match *Matc
 	match.ObservationModel = IngressCorrelationModel
 	if !e.ingressDegradedUntil.IsZero() && !now.After(e.ingressDegradedUntil) {
 		match.ObservationModel = IngressCorrelationDegradedModel
+		collector.Degraded++
 	}
 	observation := &ingressObservation{
 		fingerprint: fingerprint,
@@ -688,7 +725,7 @@ func (e *Engine) expireIngressObservations(now time.Time) {
 		if age <= e.ingressWindow {
 			break
 		}
-		e.ingressTotals.Expired++
+		e.ingressTotals.collector(observation.source).Expired++
 		e.removeIngressObservation(observation, true)
 	}
 }
@@ -697,7 +734,7 @@ func (e *Engine) reserveIngressObservation(now time.Time) {
 	evicted := false
 	for e.ingressCount >= ingressPendingLimit && e.ingressOrder.Len() > 0 {
 		observation := e.ingressOrder.Front().Value.(*ingressObservation)
-		e.ingressTotals.Evicted++
+		e.ingressTotals.collector(observation.source).Evicted++
 		e.removeIngressObservation(observation, true)
 		evicted = true
 	}
