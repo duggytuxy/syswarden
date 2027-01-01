@@ -1,13 +1,20 @@
-# SYSwarden v5 foundation
+# SYSwarden v5.00.0 development
 
-Status: initial reviewable foundation, started on October 12, 2026 at the
-owner's request. These design documents do not implement v5 or establish its
-release acceptance. The current published baseline remains v4.10.4.
+The [`main` branch](https://github.com/duggytuxy/syswarden/tree/main) tracks
+work in progress. Native testing and final IVV acceptance remain incomplete.
+For stable deployments, use [v4.10.4](https://github.com/duggytuxy/syswarden/releases/tag/v4.10.4)
+and the [installation guide](https://syswarden.io/docs/getting-started/).
 
-The first work slice addresses [WP01 scope and threat model](https://github.com/duggytuxy/syswarden/issues/223)
-and prepares [WP02 shared schemas](https://github.com/duggytuxy/syswarden/issues/224).
-It includes the explicitly requested BunkerWeb compatibility boundary. No new
-server campaign, paid resource or public v5 release is authorized by this text.
+These notes cover design decisions, [Go code and tests](../../src/core/syswarden-core/contracts/v5/)
+and remaining validation work. Read the v5 guide in [English](https://syswarden.io/docs/v5/)
+or [French](https://syswarden.io/fr/docs/v5/) to build the code locally.
+
+Work began on October 12, 2026 with [WP01 scope and threat model](https://github.com/duggytuxy/syswarden/issues/223)
+and preparation for [WP02 shared schemas](https://github.com/duggytuxy/syswarden/issues/224),
+including [BunkerWeb compatibility](BUNKERWEB_COMPATIBILITY.md).
+This guide does not authorize new server tests, spending or publication.
+
+## Review guides
 
 Use the [Barracuda export review](BARRACUDA_OBSERVATION.md) to distinguish
 request denials, reported locks and duplicate deliveries without changing L3.

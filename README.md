@@ -37,7 +37,14 @@ Host-local Linux defense with auditable, fail-closed enforcement.
 [Website](https://syswarden.io/) |
 [Documentation](https://syswarden.io/docs/) |
 [Build from source](https://syswarden.io/docs/build-from-source/) |
-[Roadmap](https://github.com/duggytuxy/syswarden/issues/222)
+[v5 roadmap](https://github.com/duggytuxy/syswarden/issues/222)
+
+> **v4.10.4 is the stable release.** [Installation guide](https://syswarden.io/docs/getting-started/)
+>
+> **v5.00.0 is in development on `main`.** Explore the [version-specific notes](docs/v5/)
+> and [Go code and tests](src/core/syswarden-core/contracts/v5/).
+> Build locally with the guide in [English](https://syswarden.io/docs/v5/)
+> or [French](https://syswarden.io/fr/docs/v5/).
 
 SYSwarden is an open-source Linux security orchestrator that combines an
 authoritative nftables policy, host telemetry, threat-intelligence lists,
@@ -49,6 +56,7 @@ SYSwarden is not an inline HTTP proxy, a traffic sanitizer or a regulatory
 certification product.
 
 Current source version: **v4.10.4**.
+The development branch still carries this label. Use the commit ID to identify a local build.
 
 The latest stable release is
 [v4.10.4](https://github.com/duggytuxy/syswarden/releases/tag/v4.10.4), validated
