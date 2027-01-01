@@ -50,6 +50,35 @@ transport and response sizes, disable redirects and retries, and validate
 the bytes independently. The offline helper does not install a transport
 or select a publisher.
 
+## Exercise a publisher with a reviewed transport
+
+For an opt-in component trial, supply
+[`ReviewedExchange.AcquireForReview`](../../src/core/syswarden-core/internal/feedreview/exchange_linux_amd64.go)
+with the pinned HTTPS object, an independently authorized transport, a
+deadline and a separate verifier for the source bytes. No built-in client
+or runtime schedule is selected.
+
+1. Restrict the transport to the approved origin, resolved destinations,
+   TLS identity and credential scope. Bound header sizes and timeouts.
+   Disable redirects, transparent decompression and automatic retries.
+   The adapter calls `RoundTrip` once. The transport must guarantee at
+   most one wire request and return the original request on the response.
+2. Use the same lease, shared ledger and network selection as the
+   publisher review. A missing deadline or mismatched URL stops the
+   operation before reservation. Only the reserved cache can supply
+   conditional headers.
+3. Validate a copy of the exact 200 response independently. A returned
+   proof must still match the original bytes. A valid 304 can reuse the
+   prior object without refreshing its lifetime. A cache hit, redirect or
+   refusal produces no publication record.
+4. Honor the recorded cooldown before another attempt. Conflicting
+   delivery information on a 429 or 503 suspends automatic retries.
+
+The [TLS trial](../../src/core/syswarden-core/internal/feedreview/exchange_linux_amd64_test.go)
+uses a local test server with certificate verification and no external
+name lookup. A 200, a 304 and a 429 produce three requests. A fourth call
+during cooldown produces none. This measures the test transport only.
+
 ## Read an independently authorized response
 
 For #455, [`ReadAcquisitionResponse`](../../src/core/syswarden-core/internal/feedreview/response_linux_amd64.go)

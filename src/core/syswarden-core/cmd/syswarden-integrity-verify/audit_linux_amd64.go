@@ -45,7 +45,7 @@ func verifyRecorded(proof, input []byte, resolve func() (capsule.IntegrityDelive
 	return a.file.Close() == nil && ok
 }
 
-func noAuditACL(fd int) bool {
+func noPrivateACL(fd int) bool {
 	for _, key := range []string{"system.posix_acl_access", "system.posix_acl_default"} {
 		if _, err := unix.Fgetxattr(fd, key, nil); err != unix.ENODATA && err != unix.EOPNOTSUPP {
 			return false
@@ -61,7 +61,7 @@ func (a *localAudit) directoryOK() bool {
 	return err == nil && flags&(unix.O_ACCMODE|unix.O_PATH) == unix.O_RDONLY &&
 		unix.Fstat(fd, &st) == nil && st.Mode == unix.S_IFDIR|0700 && st.Nlink > 0 &&
 		int64(st.Uid) == int64(os.Geteuid()) && st.Dev == a.parent.Dev && st.Ino == a.parent.Ino &&
-		st.Gid == a.parent.Gid && noAuditACL(fd)
+		st.Gid == a.parent.Gid && noPrivateACL(fd)
 }
 
 // Hold the original descriptor through the grant refresh and match its
@@ -70,7 +70,7 @@ func (a *localAudit) fileStamp() (unix.Stat_t, bool) {
 	var st, entry unix.Stat_t
 	fd := int(a.file.Fd())
 	if !a.directoryOK() || unix.Fstat(fd, &st) != nil || st.Mode != unix.S_IFREG|0600 ||
-		st.Nlink != 1 || st.Uid != a.parent.Uid || st.Dev != a.parent.Dev || !noAuditACL(fd) ||
+		st.Nlink != 1 || st.Uid != a.parent.Uid || st.Dev != a.parent.Dev || !noPrivateACL(fd) ||
 		unix.Fstatat(int(a.dir.Fd()), a.name, &entry, unix.AT_SYMLINK_NOFOLLOW) != nil || entry != st {
 		return unix.Stat_t{}, false
 	}

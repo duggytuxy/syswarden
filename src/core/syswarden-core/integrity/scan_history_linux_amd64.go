@@ -98,7 +98,7 @@ func (h ScanHistory) verifyScans(record BaselineRecord, position *AuditPosition,
 		// group boundary. The last cursor was checked against end above.
 		if r.start.NextSequence < start.NextSequence || r.start.NextSequence > seq || seq >= end.NextSequence ||
 			entries[r.start.NextSequence-start.NextSequence].cursor != r.start ||
-			entries[seq-start.NextSequence].at.Unix() != r.at || !bytes.Equal(entries[seq-start.NextSequence].payload, r.terminal) {
+			!entries[seq-start.NextSequence].at.Equal(r.at) || !bytes.Equal(entries[seq-start.NextSequence].payload, r.terminal) {
 			return nil, ErrAudit
 		}
 		if !r.gaps.Incomplete {

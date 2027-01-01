@@ -1,6 +1,7 @@
 // Command syswarden-integrity-verify assesses one redacted proof offline.
 // Independently provision trust on descriptor 3, optional permit on 4,
-// optional audit directory on 5 and the clock. Hold custody until exit.
+// optional audit directory on 5 or private review and pin on 5 and 6.
+// Provide the clock independently and hold custody until exit.
 package main
 
 import (
@@ -22,6 +23,7 @@ const (
 	success         = "Authentic redacted integrity statement. Completeness unknown.\n"
 	deliverySuccess = "Offline delivery permit verified. Authentic redacted integrity statement. Completeness unknown.\n"
 	auditSuccess    = "Offline delivery permit verified. Private review recorded. Authentic redacted integrity statement. Completeness unknown.\n"
+	reviewSuccess   = "Private review matched the redacted statement. Delivery unconfirmed. Completeness unknown.\n"
 	failure         = "Integrity verification failed.\n"
 )
 
@@ -33,6 +35,7 @@ type trustedInputs struct {
 
 type verifier struct {
 	proof, trusted, delivery, audit *os.File
+	review, reviewPin               *os.File
 	now                             func() time.Time
 }
 
@@ -44,18 +47,28 @@ func main() {
 	if len(os.Args) >= 4 && os.Args[3] == "--audit-dir-fd=5" {
 		v.audit = os.NewFile(5, "audit")
 	}
+	if len(os.Args) >= 4 && os.Args[3] == "--review-fd=5" {
+		v.review = os.NewFile(5, "review")
+	}
+	if len(os.Args) >= 5 && os.Args[4] == "--review-pin-fd=6" {
+		v.reviewPin = os.NewFile(6, "review pin")
+	}
 	os.Exit(v.run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func (v verifier) run(args []string, stdout, stderr *os.File) int {
-	valid := len(args) == 1 && v.delivery == nil && v.audit == nil
+	noReview := v.review == nil && v.reviewPin == nil
+	valid := len(args) == 1 && v.delivery == nil && v.audit == nil && noReview
 	line := success
 	if len(args) >= 2 && args[1] == "--delivery-fd=4" && v.delivery != nil {
 		switch {
-		case len(args) == 2 && v.audit == nil:
+		case len(args) == 2 && v.audit == nil && noReview:
 			valid, line = true, deliverySuccess
-		case len(args) == 3 && args[2] == "--audit-dir-fd=5" && v.audit != nil:
+		case len(args) == 3 && args[2] == "--audit-dir-fd=5" && v.audit != nil && noReview:
 			valid, line = true, auditSuccess
+		case len(args) == 4 && args[2] == "--review-fd=5" && args[3] == "--review-pin-fd=6" &&
+			v.review != nil && v.reviewPin != nil && v.audit == nil:
+			valid, line = true, reviewSuccess
 		}
 	}
 	if !valid || args[0] != "--trusted-fd=3" || !v.verify() {
@@ -76,7 +89,7 @@ func (v verifier) write(out *os.File, line string) bool {
 		return false
 	}
 	if dst.Mode().IsRegular() {
-		for _, f := range []*os.File{v.proof, v.trusted, v.delivery, v.audit} {
+		for _, f := range []*os.File{v.proof, v.trusted, v.delivery, v.audit, v.review, v.reviewPin} {
 			if f == nil {
 				continue
 			}
@@ -96,7 +109,7 @@ func inspect(f *os.File, limit int64, private bool) (syscall.Stat_t, bool) {
 	}
 	st := *info.Sys().(*syscall.Stat_t)
 	if private && (st.Nlink != 1 || (st.Uid != 0 && int64(st.Uid) != int64(os.Geteuid())) ||
-		(st.Mode != unix.S_IFREG|0400 && st.Mode != unix.S_IFREG|0600)) {
+		(st.Mode != unix.S_IFREG|0400 && st.Mode != unix.S_IFREG|0600) || !noPrivateACL(int(f.Fd()))) {
 		return syscall.Stat_t{}, false
 	}
 	flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
@@ -195,6 +208,13 @@ func (v verifier) verify() bool {
 	if v.delivery != nil {
 		inputs = append(inputs, inputSnapshot{file: v.delivery, limit: capsule.MaxIntegrityPermitBytes, private: true})
 	}
+	if v.review != nil || v.reviewPin != nil {
+		if v.review == nil || v.reviewPin == nil || v.delivery == nil || v.audit != nil {
+			return false
+		}
+		inputs = append(inputs, inputSnapshot{file: v.review, limit: maxReviewBytes, private: true},
+			inputSnapshot{file: v.reviewPin, limit: reviewPinBytes, private: true})
+	}
 	defer inputs.wipe()
 	if !inputs.load() {
 		return false
@@ -211,6 +231,9 @@ func (v verifier) verify() bool {
 		}
 		if v.audit != nil {
 			return verifyRecorded(data, raw, resolve, v.audit)
+		}
+		if v.review != nil {
+			return verifyRetainedReview(data, raw, inputs[2].data, inputs[3].data, inputs[4].data, resolve)
 		}
 		report, err := capsule.VerifyIntegrityDelivery(data, raw, resolve)
 		return err == nil && report.Authentic && report.Redacted

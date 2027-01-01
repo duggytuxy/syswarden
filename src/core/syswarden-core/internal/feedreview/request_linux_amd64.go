@@ -64,15 +64,20 @@ func (p FetchAttempt) Request(ctx context.Context, approved ReviewedEndpoint, en
 	if err != nil || current.conditions != p.conditions {
 		return nil, ErrUnavailable
 	}
+	return current.conditions.request(ctx, endpoint)
+}
+
+// Only use conditions returned by a freshly checked plan or reservation.
+func (c Conditions) request(ctx context.Context, endpoint string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil || ctx.Err() != nil {
 		return nil, ErrUnavailable
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	if tag := current.conditions.IfNoneMatch; tag != "" {
+	if tag := c.IfNoneMatch; tag != "" {
 		req.Header.Set("If-None-Match", tag)
 	}
-	if date := current.conditions.IfModifiedSince; date != "" {
+	if date := c.IfModifiedSince; date != "" {
 		req.Header.Set("If-Modified-Since", date)
 	}
 	return req, nil

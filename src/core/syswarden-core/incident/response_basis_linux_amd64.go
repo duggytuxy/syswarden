@@ -74,7 +74,7 @@ func (b ResponseBasis) ReplayAtIssue(issuedAt int64) (AlertExplanation, string, 
 	return b.replay(time.Unix(issuedAt, 0))
 }
 
-func (b ResponseBasis) replay(issued time.Time) (AlertExplanation, string, error) {
+func (b ResponseBasis) replay(issued time.Time, linked ...v5.IncidentRecordReference) (AlertExplanation, string, error) {
 	in := Input{
 		Identity:              b.Trust.Source.Anchor.Cursor.Identity,
 		RequiredNativeSources: b.RequiredNativeSources, Expected: b.Expected,
@@ -112,7 +112,7 @@ func (b ResponseBasis) replay(issued time.Time) (AlertExplanation, string, error
 	}
 	// The receipt already commits to the complete signed checkpoint.
 	review.CheckpointAt = checkpoint.RecordedAt
-	if !issued.IsZero() && !timeline.availableBy(issued, checkpoint.RecordedAt, in.Records) {
+	if !issued.IsZero() && !timeline.availableBy(issued, checkpoint.RecordedAt, in.Records, linked...) {
 		return AlertExplanation{}, "", ErrInvalidPlan
 	}
 	digest, err := b.digest(receipt, review)
@@ -124,7 +124,7 @@ func (b ResponseBasis) replay(issued time.Time) (AlertExplanation, string, error
 
 // Compare declared collection times only after authenticated replay. A
 // missing input has no time to compare and remains visible as a gap.
-func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.ResolvedIncidentRecord) bool {
+func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.ResolvedIncidentRecord, linked ...v5.IncidentRecordReference) bool {
 	sealed, err := time.Parse(time.RFC3339Nano, checkpoint)
 	if err != nil || sealed.After(issued) {
 		return false
@@ -132,6 +132,14 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 	// A receipt is part of the signed journal. The corresponding input
 	// cannot first arrive after the checkpoint or its own evaluation.
 	refs := make(map[recordKey]string, len(t.Observations))
+	// A separately selected outcome or observation cannot change the
+	// meaning of a typed reference in history. Do not fill missing
+	// historical inputs with current records.
+	for _, ref := range linked {
+		if pinRecord(refs, ref) != nil {
+			return false
+		}
+	}
 	available := make(map[recordKey]time.Time, len(t.Observations)+len(records))
 	for _, event := range t.Observations {
 		at, err := time.Parse(time.RFC3339Nano, event.ReceivedAt)
@@ -147,7 +155,14 @@ func (t Timeline) availableBy(issued time.Time, checkpoint string, records []v5.
 		if err != nil || parseErr != nil || at.After(issued) {
 			return false
 		}
-		available[recordKey{record.Schema, id}] = at
+		key := recordKey{record.Schema, id}
+		if _, selected := refs[key]; selected {
+			ref, err := v5.IncidentRecordReferenceFromJSON(record)
+			if err != nil || pinRecord(refs, ref) != nil {
+				return false
+			}
+		}
+		available[key] = at
 	}
 	// A derived or redacted descriptor pins its own parent separately
 	// from the incident relationship. Compare after indexing the complete

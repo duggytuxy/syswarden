@@ -84,9 +84,32 @@ on a tie. Sensor time stays private. An inconsistent sequence withholds
 the timeline.
 
 The [comparison tests](../../src/core/syswarden-core/internal/fleetconsole/block_trace_linux_amd64_test.go)
-check the private page against Core. This lookup creates no incident
-identity and adds no journal entry. Agreement with terminal readers
-and exports across signed incident windows remains unverified.
+check the private page against Core. The timestamp comparison alone
+creates no incident identity and adds no journal entry.
+
+## Check the selected block against a signed incident
+
+With a separate history grant, [`ResponseBasis.ReviewBlock`](../../src/core/syswarden-core/incident/block_replay_linux_amd64.go)
+replays the exact evaluation from a signed journal window. Supply the
+approved checkpoint digest, response basis digest and evaluation pin
+independently of the records under review. Authorize the original
+directory, anchors, signer and supplemental inputs before reading.
+The response basis digest covers the journal receipt, plan, exact
+supplemental deliveries and explanation.
+
+The block must refer to the same event, decision, policy and node
+generation. A conflicting reference to the selected outcome or control
+snapshot stops the review, even if the historical endpoint is missing.
+The replay keeps the original gaps. Current observations cannot fill
+them. A later relationship cannot enter an earlier assessment.
+
+The [signed synthetic checks](../../src/core/syswarden-core/peerread/block_incident_linux_amd64_test.go)
+preserve the stable incident identity, contradictory assessments and
+missing inputs across duplicate event delivery and reordered plans.
+A successful join establishes which event the policy evaluated.
+It cannot establish which operation produced the current control.
+Agreement across live producers, terminal readers and exports remains
+unverified.
 
 ## Ordering and refusal
 

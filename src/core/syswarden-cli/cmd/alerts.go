@@ -137,7 +137,7 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 	frame := tview.NewFrame(content).SetBorders(0, 0, 0, 0, 0, 0)
 	// tview clips frame text without marking the cut. Switch complete
 	// shortcuts together on resize and leave room for the review itself.
-	lastWidth, lastWatch, lastPage := -1, "", ""
+	lastWidth, lastWatch, lastPage, lastOrder := -1, "", "", -1
 	frame.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		// The draw callback receives the outer rectangle including the border.
 		watch := ""
@@ -151,8 +151,11 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 		page, _ := review.pages.GetFrontPage()
 		if page == "detail" && review.showBanReview {
 			page = "ban-review"
+		} else if page == "health" && review.showOverlap {
+			page = "comparison"
 		}
-		if width != lastWidth || watch != lastWatch || page != lastPage {
+		if width != lastWidth || watch != lastWatch || page != lastPage || review.pairOrder != lastOrder {
+			lastOrder = review.pairOrder
 			lastWidth, lastWatch, lastPage = width, watch, page
 			title := "SYSwarden | Local alerts | READ ONLY | No replay | Enter Info"
 			keys := "p Pause P Next f Source i IP c All ?Help Ctrl+C Exit b Bans r Kind /Set N Step"
@@ -171,6 +174,10 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 				keys = "WAF BANNED watch   L Review now   p Pause   Ctrl+C Exit"
 			} else if watch != "" {
 				keys = "[ ] WAF watch " + watch + " B Cancel ?Help Ctrl+C Exit"
+				checks = "Tab  Receipt order   " + pairOrders[review.pairOrder].label
+				if width >= 80 {
+					checks += "   x Reports v Firewall"
+				}
 			}
 			switch page {
 			case "help":
@@ -178,6 +185,10 @@ func alertFrame(review *alertReview, panel *topologyPanel, kernelStatus, wafStat
 			case "bans":
 				title = "SYSwarden | Local alerts | READ ONLY | No replay"
 				checks = "Back on the feed   g Gaps   x Reports v Firewall"
+				keys = "Esc Feed   p Resume   ? Help   Ctrl+C Exit"
+			case "comparison":
+				title = "SYSwarden | Compare receipts | READ ONLY | No replay"
+				checks = "h Health   g Gaps   x Reports v Firewall"
 				keys = "Esc Feed   p Resume   ? Help   Ctrl+C Exit"
 			case "ban-review":
 				title = "SYSwarden | WAF ban review | READ ONLY | No replay"
@@ -221,7 +232,7 @@ const (
 // A dashboard choice carries no address, service label or receipt number.
 // Match complete literals using the same closed kinds as the live viewer.
 func dashboardFilter(choice string) (source string, kind int, ok bool) {
-	if _, both := overlapChoice(choice); both || choice == dashboardBanList || afterBanChoice(choice) != "" {
+	if _, _, both := overlapChoice(choice); both || choice == dashboardBanList || afterBanChoice(choice) != "" {
 		return "", 0, true
 	}
 	repeated, ok := strings.CutPrefix(choice, dashboardPauseRepeat)
@@ -269,7 +280,7 @@ func (v *alertReview) startDashboardFeed(choice string) bool {
 	v.pauseNext = v.openOnNext || strings.HasPrefix(choice, dashboardPauseNext)
 	v.repeatFrom = 0
 	v.openOnRepeat = strings.HasPrefix(choice, dashboardOpenGroup)
-	v.pairWAF, v.waitBoth = overlapChoice(choice)
+	v.pairWAF, v.pairOrder, v.waitBoth = overlapChoice(choice)
 	if v.waitBoth || v.openOnRepeat || strings.HasPrefix(choice, dashboardPauseRepeat) {
 		v.repeatFrom = v.seen + 1
 	}

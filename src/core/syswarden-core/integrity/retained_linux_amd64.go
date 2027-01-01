@@ -18,6 +18,9 @@ type RetainedAudit struct {
 	Segment     journal.RetainedSegment `json:"-"`
 	Approval    BaselineRecord          `json:"-"`
 	Comparisons []AuditComparison       `json:"-"`
+	// Optional independent selection for this historical approval. Use
+	// the original enrollment even if a later approval changed the files.
+	ApprovalFiles []File `json:"-"`
 }
 
 // ReadReplacementAudit verifies the latest two committed publications for
@@ -125,8 +128,15 @@ func (p RetainedAudit) snapshot() (RetainedAudit, error) {
 		trust.MaxFrames <= 0 || trust.MaxFrames > contracts.MaxJournalScanFrames {
 		return RetainedAudit{}, ErrAudit
 	}
-	if _, err := VerifyBaseline(a.Document, a.Signature, a.Authority, a.Before, a.Expected); err != nil {
+	approved, err := VerifyBaseline(a.Document, a.Signature, a.Authority, a.Before, a.Expected)
+	if err != nil {
 		return RetainedAudit{}, err
+	}
+	if p.ApprovalFiles != nil {
+		if !slices.Equal(p.ApprovalFiles, approved.Files) {
+			return RetainedAudit{}, ErrApproval
+		}
+		p.ApprovalFiles = slices.Clone(p.ApprovalFiles)
 	}
 	p.Segment.Trust.Source.Authority.PublicKey = bytes.Clone(trust.Source.Authority.PublicKey)
 	p.Approval.Document = bytes.Clone(a.Document)

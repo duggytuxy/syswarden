@@ -204,8 +204,11 @@ def _entries(release, objects):
 
 def inventory(repository, directory, support, *, binding_sha256, release, commit,
               family, installation, installed_release=None, compare_archives=False, rechecks=None,
-              build_exports=None, build_before_ms=None, capture_catalogs=None, native_roadmap=None):
+              build_exports=None, build_before_ms=None, capture_catalogs=None, native_roadmap=None,
+              native_archives=False):
     """Derive the same immutable object set for all six package selections."""
+    if native_archives and native_roadmap is None:
+        raise ValueError("campaign archives require a native roadmap")
     delivery.identity.identity_coordinates(release)
     if type(commit) is not str or not delivery.identity.COMMIT.fullmatch(commit) or commit == "0" * 40:
         raise ValueError("invalid commit")
@@ -226,7 +229,7 @@ def inventory(repository, directory, support, *, binding_sha256, release, commit
     if native_roadmap is not None:
         if not compare_archives or rechecks is None:
             raise ValueError("the native roadmap requires an archive review and final sweep")
-        extra["native_roadmap"] = _native_roadmap(native_roadmap, result, headers_pin)
+        extra["native_roadmap"] = _native_roadmap(native_roadmap, result, headers_pin, archives=native_archives)
     if compare_archives:
         if result["schema"] != "syswarden-package-archive-result/v1":
             raise ValueError("archive comparison missing")
@@ -648,15 +651,15 @@ def _support_review(stack, selection, revoked, policy, history, latest_ms, optio
     return expires
 
 
-def _support_signature(stack, selection, revoked, excluded, repository, releases, seen, *,
-                       key_file, signature_file, message):
-    """Keep support signers independent of each other and every retained updater."""
+def _independent_signature(stack, selection, revoked, excluded, repository, releases, seen, *,
+                            key_file, signature_file, message):
+    """Keep role keys independent of each other and every retained updater."""
     if (type(selection) not in (tuple, list) or len(selection) != 2 or type(selection[0]) is not str
             or not Path(selection[0]).is_absolute() or type(revoked) not in (tuple, list)):
-        raise ValueError("invalid support signer selection")
+        raise ValueError("invalid signer selection")
     signer = delivery._require_pin(selection[1])
     if signer in excluded or signer in {delivery._require_pin(pin) for pin in revoked}:
-        raise ValueError("independent current support signer required")
+        raise ValueError("independent current signer required")
     root, _ = stack.enter_context(delivery.v5_package_payload._private_root(Path(selection[0])))
     records = private.Records(root)
     key = records.read(key_file, private.seal.KEY_BYTES, signer)
@@ -665,13 +668,13 @@ def _support_signature(stack, selection, revoked, excluded, repository, releases
     stack.callback(records.recheck)
     if (len(key) != private.seal.KEY_BYTES or not key.startswith(private.seal._ED25519)
             or len(signature) != private.seal.SIGNATURE_BYTES):
-        raise ValueError("invalid support signature or signer")
+        raise ValueError("invalid signature or signer")
     for record in releases:
         private._separate_reviewer(repository, record.commit, key)
     try:
         private.seal._verify_signature(message, signature, key)
     except (OSError, subprocess.SubprocessError):
-        raise ValueError("support signature verification failed") from None
+        raise ValueError("signature verification failed") from None
 
 
 def _check_size(bounds, previous, current, maximum):
@@ -812,7 +815,26 @@ def _compare_benchmarks(plan, raw, commit, control, throughput):
     return result
 
 
-def _archive_sizes(plan, baseline, patch, benchmarks=None, throughput=None):
+def _go_toolchains(stack, seen, directory, plan, control, trial):
+    """Compare the two original compiler downloads without unpacking or executing them."""
+    names = {f"go{version}.linux-amd64.tar.gz" for version in (control, trial)}
+    delivery.gate.exact_keys(plan, names, "Go archives")
+    expected = {}
+    for name in names:
+        row = delivery.gate.exact_keys(plan[name], {"url", "size", "sha256"}, "Go archive")
+        if (row["url"] != "https://go.dev/dl/" + name or type(row["size"]) is not int
+                or not 0 < row["size"] <= files.MAX_FILE_BYTES):
+            raise ValueError("invalid Go archive identity")
+        expected[name] = (row["size"], delivery._require_pin(row["sha256"]))
+    if len({pin for _, pin in expected.values()}) != 2:
+        raise ValueError("distinct compiler archives required")
+    measured = stack.enter_context(files.observe_directory(directory, names, seen=seen))
+    if measured != expected:
+        raise ValueError("Go toolchains differ from the approved archives")
+    return len(measured)
+
+
+def _archive_sizes(plan, baseline, patch, benchmarks=None, throughput=None, *, check_toolchains=None):
     """Compare every archive and the paired builds and benchmarks selected by the approved plan."""
     if type(plan) is not dict:
         raise ValueError("invalid size plan")
@@ -821,9 +843,14 @@ def _archive_sizes(plan, baseline, patch, benchmarks=None, throughput=None):
     approved = plan.pop("approved_unix_ms", None)
     schema = plan.pop("schema", None)
     binaries = None
-    expected = {"syswarden-archive-size-plan/v3": 2, "syswarden-archive-size-plan/v4": 3}
+    expected = {"syswarden-archive-size-plan/v3": 2, "syswarden-archive-size-plan/v4": 3,
+                "syswarden-archive-size-plan/v5": 3}
     if type(schema) is not str or expected.get(schema, 0) != (len(benchmarks) if benchmarks is not None else 0):
         raise ValueError("benchmark transcripts require the matching prior plan")
+    if (schema == "syswarden-archive-size-plan/v5") != (check_toolchains is not None):
+        raise ValueError("compiler archives require the matching prior plan")
+    if check_toolchains is not None:
+        toolchains = plan.pop("toolchains", None)
     if benchmarks is not None:
         benchmark_plan = plan.pop("benchmark", None)
     if schema == "syswarden-archive-size-plan/v2" or schema in expected:
@@ -861,10 +888,13 @@ def _archive_sizes(plan, baseline, patch, benchmarks=None, throughput=None):
         counts["binary_growth_bytes"] = changes
     if benchmarks is not None:
         counts.update(_compare_benchmarks(benchmark_plan, benchmarks, patch["commit"], plan["go_version"], throughput))
+        if check_toolchains is not None:
+            compared = check_toolchains(toolchains, plan["go_version"], benchmark_plan["trial"])
+            counts.update(compiler_archives_compared=compared, compiler_selection_verified=False)
     return counts
 
 
-def _native_roadmap(pins, report, headers_pin):
+def _native_roadmap(pins, report, headers_pin, *, archives=False):
     """Replay the WP19 observations for this exact delivery without exposing private records."""
     if __package__:
         from . import v5_isolation_review as isolation
@@ -873,13 +903,16 @@ def _native_roadmap(pins, report, headers_pin):
     stream, index_pin, previous_pin = pins if len(pins) == 3 else (*pins, None)
     try:
         review = isolation.review(stream, report["release"], report["commit"], headers_pin,
-                                  delivery._require_pin(index_pin), native=True, previous_sha256=previous_pin)
+                                  delivery._require_pin(index_pin), native=True, previous_sha256=previous_pin,
+                                  archives=archives)
     except (TypeError, RecursionError):
         raise ValueError("invalid native inventory") from None
     summary = isolation._roadmap(review)
     fields = ("receipts_compared", "native_by_operation", "checks_by_operation", "execution_verified", "ivv")
     open_rows = sum(len(cell["gaps"]) for cell in review["cells"])
     result = {key: summary[key] for key in fields} | {"open_rows": open_rows}
+    if archives:
+        result["archives_compared"] = review["archives_compared"]
     if previous_pin is not None:
         progress = review["progress"]
         result.update(retained_receipts=progress["retained"], added_by_operation=progress["added_by_operation"])
@@ -888,7 +921,7 @@ def _native_roadmap(pins, report, headers_pin):
 
 def _audit_history(stack, seen, releases, retained, installed_sha256, options, *, build_reviews,
                    recovery=None, captures=None, size_plan=None, benchmarks=None, throughput=None,
-                   native_roadmap=None):
+                   native_roadmap=None, native_archives=False, go_toolchains=None):
     """Rebuild each checkpoint inventory from a separate approved archive review."""
     if len(retained) != len(releases) - 1:
         raise ValueError("one review per earlier release required")
@@ -936,7 +969,7 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
                 review["capture_catalogs"] = catalogs
             expected_schema = "syswarden-origin-rebuild-preview/v1"
         if native_roadmap is not None and record == releases[-1]:
-            review = review | {"native_roadmap": native_roadmap}
+            review = review | {"native_roadmap": native_roadmap, "native_archives": native_archives}
         # Schedule the target last so edits during an earlier version's
         # final inspection also invalidate the selection.
         report = _candidate(record, review | {"compare_archives": True, "rechecks": rechecks})
@@ -968,7 +1001,8 @@ def _audit_history(stack, seen, releases, retained, installed_sha256, options, *
     if recovery is not None:
         report.update(_check_recovery(recovery, baseline, report, source["filename"], options))
         if size_plan is not None:
-            report.update(_archive_sizes(size_plan, baseline, report, benchmarks, throughput))
+            check = None if go_toolchains is None else partial(_go_toolchains, stack, seen, go_toolchains)
+            report.update(_archive_sizes(size_plan, baseline, report, benchmarks, throughput, check_toolchains=check))
         if captures is not None:
             report.update(_check_captures(captures, baseline, report, catalogs, options["family"]))
     for recheck in rechecks:
@@ -1037,7 +1071,7 @@ def _reader_responses(stack, selection, readers_pin, seen):
     records = private.Records(root)
     plan = ivv.strict_json(records.read("responses.json", 1024, delivery._require_pin(selection[1])))
     delivery.gate.exact_keys(plan, {"schema", "readers_sha256", "before", "after"}, "response pins")
-    versions = {f"syswarden-reader-responses/v{i}": i for i in range(1, 6)}
+    versions = {f"syswarden-reader-responses/v{i}": i for i in range(1, 7)}
     if type(plan["schema"]) is not str or plan["schema"] not in versions or plan["readers_sha256"] != readers_pin:
         raise ValueError("wrong response scope")
     version = versions[plan["schema"]]
@@ -1105,7 +1139,28 @@ def request_sequence_sha256(channel_sha256: str, targets: list[str]) -> str:
     return ivv.digest(b"syswarden.promotion-requests.v1\0" + scope + ordered)
 
 
-def _compare_responses(raw, urls, captured, *, version, interval, freshness_ms):
+def _consent_window(stack, selection, revoked, approved, excluded, repository, releases, seen):
+    """Authenticate a local approval of both ordered disclosures for a bounded rehearsal."""
+    if (type(selection) not in (list, tuple) or len(selection) != 4
+            or any(type(v) is not str or not re.fullmatch(r"[1-9][0-9]{0,14}", v) for v in selection[2:])):
+        raise ValueError("invalid reader approval")
+    start, end = map(int, selection[2:])
+    if not start < end <= 253402300799999:
+        raise ValueError("invalid reader approval interval")
+    message = (b"syswarden-promotion-consent/v1\0" + bytes.fromhex(approved["before"] + approved["after"])
+               + start.to_bytes(8, "big") + end.to_bytes(8, "big"))
+    _independent_signature(stack, selection[:2], revoked, excluded, repository, releases, seen,
+                           key_file="operator.der", signature_file="consent.sig", message=message)
+    return start, end
+
+
+def _transfer_us(seconds):
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})\.[0-9]{6}", seconds) or seconds == "0.000000":
+        raise ValueError("invalid transfer timing")
+    return int(seconds.replace(".", ""))
+
+
+def _compare_responses(raw, urls, captured, *, version, interval, freshness_ms, consent_window=None):
     """Require one direct HTTP 200 response per captured file, beginning with discovery."""
     discovery = BASE + "latest/channel.json"
     pending = {discovery: "channel.json", **{url: name for name, url in urls.items()}}
@@ -1123,14 +1178,26 @@ def _compare_responses(raw, urls, captured, *, version, interval, freshness_ms):
                 raise ValueError("failed transfer or TLS verification")
             if version >= 5:
                 method, seconds, body = body.split("\t", 2)
-                if method != "GET" or not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})\.[0-9]{6}", seconds):
-                    raise ValueError("unexpected method or transfer duration")
-                duration = int(seconds.replace(".", ""))
-                if not duration:
-                    raise ValueError("missing elapsed time")
-                # Resolution marks the end of discovery. The other transfers
-                # must fit sequentially before the recorded completion.
-                if index:
+                if method != "GET":
+                    raise ValueError("unexpected transfer method")
+                duration = _transfer_us(seconds)
+                tail_us = 0
+                if version >= 6:
+                    first, body = body.split("\t", 1)
+                    tail_us = duration - _transfer_us(first)
+                    if tail_us < 0:
+                        raise ValueError("first byte after transfer completion")
+                if not index:
+                    # The recorded resolution is the end of the discovery GET.
+                    if consent_window is not None:
+                        started_us = interval[0] * 1000 - duration
+                        if started_us < consent_window[0] * 1000 or interval[1] >= consent_window[1]:
+                            raise ValueError("download outside the signed approval interval")
+                    # The no-store Date must match the second of resolution.
+                    if tail_us > (interval[0] % 1000) * 1000:
+                        raise ValueError("discovery first byte precedes its date")
+                else:
+                    # The other transfers must fit sequentially before completion.
                     if freshness_ms is not None:
                         freshness = (freshness_ms, (interval[1] - interval[0]) * 1000 - elapsed_us)
                     elapsed_us += duration
@@ -1145,9 +1212,9 @@ def _compare_responses(raw, urls, captured, *, version, interval, freshness_ms):
             observed = interval[0 if index == 0 else 1] if version >= 3 else None
             dated = _cache_headers(fields, size, index == 0, observed, freshness)
             if version >= 5 and index:
-                # A response cannot have completed before its own Date second.
-                # Leave room for all subsequent transfers in this same reader.
-                earliest_end_us = max(earliest_end_us + duration, dated * 1_000_000)
+                # The first byte cannot predate the response. Leave time for
+                # the rest of this body as well as all later transfers.
+                earliest_end_us = max(earliest_end_us + duration, dated * 1_000_000 + tail_us)
                 if earliest_end_us > interval[1] * 1000:
                     raise ValueError("response date leaves insufficient time for subsequent downloads")
         else:
@@ -1182,7 +1249,7 @@ def _minimal_requests(raw, targets):
 
 
 def _promotion_readers(stack, selection, previous, current, objects, options, seen, now_ms,
-                       responses=None, freshness_ms=None, requests=None):
+                       responses=None, freshness_ms=None, requests=None, consent_window=None):
     """Check two overlapping transfers, each pinned to its own discovery result."""
     root, plan = _private_plan(stack, selection, "readers.json", {"before", "after"}, seen)
     delivery.gate.exact_keys(plan, {"schema", "before", "after"}, "reader comparison")
@@ -1228,7 +1295,8 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
             raise ValueError("reader received a mixed or incomplete release")
         if responses is not None:
             targets = _compare_responses(summaries[role], row["urls"], captured, version=version,
-                                         interval=(start, end), freshness_ms=freshness_ms)
+                                         interval=(start, end), freshness_ms=freshness_ms,
+                                         consent_window=consent_window)
             compared += len(targets)
             if requests is not None:
                 _minimal_requests(outbound[role], targets)
@@ -1246,6 +1314,8 @@ def _promotion_readers(stack, selection, previous, current, objects, options, se
     if version >= 5:
         result.update(reader_sequential_gets_compared=compared, reader_request_sha256=sequences,
                       reader_object_deadlines_compared=compared - len(sequences))
+    if version >= 6:
+        result["reader_first_byte_times_compared"] = compared
     if freshness_ms is not None:
         result["reader_freshness_compared"] = compared - len(sequences)
     if requests is not None:
@@ -1259,10 +1329,11 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
              before_promotion=None, promotion_readers=None, reader_responses=None, patch_support=None,
              support_review=None, revoked_reviewer=(), support_issuer=None, revoked_issuer=(),
              issuer_window=None, appointment_authority=None, revoked_authority=(),
-             archive_size_plan=None, go_benchmarks=None, go_throughput=None,
+             archive_size_plan=None, go_benchmarks=None, go_throughput=None, go_toolchains=None,
              support_calendar=None, calendar_authority=None, revoked_calendar=(), reader_freshness_ms=None,
              reader_requests=None, interrupted_upload=None, go_return_sha256=None, native_roadmap=None,
-             native_previous_sha256=None, discovery_support=False, approved_reader_sequences=None, **options):
+             native_previous_sha256=None, discovery_support=False, approved_reader_sequences=None,
+             native_archives=False, recovery_reserve_ms=None, reader_consent=None, revoked_operator=(), **options):
     """Compare a complete private restore against independent discovery checkpoints."""
     if type(earlier) is not list or len(earlier) >= channel.MAX_CHECKPOINTS:
         raise ValueError("invalid checkpoint count")
@@ -1278,6 +1349,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("benchmark comparison requires a prior package size plan")
     if (go_throughput is not None or go_return_sha256 is not None) and go_benchmarks is None:
         raise ValueError("operation throughput and control reruns require benchmark transcripts")
+    if go_toolchains is not None and go_return_sha256 is None:
+        raise ValueError("compiler archives require the control rerun")
     if patch_captures is not None and recovery_copy is None:
         raise ValueError("patch captures require a reviewed recovery copy")
     if patch_state is not None and patch_captures is None:
@@ -1302,6 +1375,9 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("incomplete calendar authority selection")
     if discovery_support and calendar_authority is None:
         raise ValueError("discovery support requires an authenticated calendar")
+    if recovery_reserve_ms is not None and (not discovery_support or type(recovery_reserve_ms) is not int
+                                            or recovery_reserve_ms <= 0):
+        raise ValueError("a positive recovery reserve requires supported discovery")
     if (promotion_readers is not None or interrupted_upload is not None) and before_promotion is None:
         raise ValueError("reader and interrupted upload comparisons require both promotion snapshots")
     if reader_responses is not None and promotion_readers is None:
@@ -1310,8 +1386,13 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
         raise ValueError("freshness and request reviews require reader responses")
     if approved_reader_sequences is not None and reader_requests is None:
         raise ValueError("prior request approval requires original outbound captures")
+    if ((reader_consent is not None and approved_reader_sequences is None)
+            or (revoked_operator and reader_consent is None)):
+        raise ValueError("incomplete signed reader approval")
     if native_roadmap is not None and retained is None:
         raise ValueError("the native roadmap requires an archive review")
+    if native_archives and native_roadmap is None:
+        raise ValueError("campaign archives require a native roadmap")
     if native_previous_sha256 is not None:
         if native_roadmap is None:
             raise ValueError("previous inventory requires a current native roadmap")
@@ -1369,14 +1450,14 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                         support_end = min(support_end, expires)
         if support_issuer is not None:
             scope = bytes.fromhex(channel_sha256) + bytes.fromhex(patch_support[1])
-            _support_signature(stack, support_issuer, revoked_issuer, (support_review[1],),
-                               options["repository"], releases, seen, key_file="issuer.der",
-                               signature_file="support.sig", message=b"syswarden-patch-support/v1\0" + scope)
+            _independent_signature(stack, support_issuer, revoked_issuer, (support_review[1],),
+                                   options["repository"], releases, seen, key_file="issuer.der",
+                                   signature_file="support.sig", message=b"syswarden-patch-support/v1\0" + scope)
             if appointment_authority is not None:
                 # Bind the external receipt and the complete appointment to
                 # this issuer and policy, even when two approvals coincide.
                 times = b"".join(value.to_bytes(8, "big") for value in issuer_window)
-                _support_signature(
+                _independent_signature(
                     stack, appointment_authority, revoked_authority, (support_review[1], support_issuer[1]),
                     options["repository"], releases, seen, key_file="authority.der",
                     signature_file="appointment.sig", message=b"syswarden-patch-appointment/v1\0"
@@ -1384,11 +1465,17 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
                 )
         if calendar_authority is not None:
             excluded = (support_review[1], support_issuer[1], appointment_authority[1])
-            _support_signature(stack, calendar_authority, revoked_calendar, excluded, options["repository"],
-                               releases, seen, key_file="calendar.der", signature_file="calendar.sig",
-                               message=_calendar_message(support_calendar, releases))
+            _independent_signature(stack, calendar_authority, revoked_calendar, excluded, options["repository"],
+                                   releases, seen, key_file="calendar.der", signature_file="calendar.sig",
+                                   message=_calendar_message(support_calendar, releases))
             if discovery_support:
                 supported_notices = _discovery_support(support_calendar, history, current)
+                if recovery_reserve_ms is not None:
+                    elapsed = observations[-1]["observed_unix_ms"] - observations[0]["observed_unix_ms"]
+                    if recovery_reserve_ms < elapsed:
+                        raise ValueError("reserve shorter than the recorded interruption and return")
+                    # Check the residual window again after all archive and signature reads.
+                    support_end = min(support_end, current.expires_at * 1000) - recovery_reserve_ms
         objects = _observe_releases(stack, seen, origin, releases)
         if before_promotion is not None:
             # While discovery still selects the previous version, the new
@@ -1408,14 +1495,24 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             stack.enter_context(files.pinned_discovery(cache_copy / "latest", channel_sha256, seen=seen))
             _observe_releases(stack, seen, cache_copy, releases)
         if promotion_readers is not None:
-            responses = _promotion_readers(stack, promotion_readers, history[-1], current, objects, options, seen,
-                                           start // 1_000_000, reader_responses, reader_freshness_ms, reader_requests)
+            consent_window = None
             if approved_reader_sequences is not None:
                 before, after = approved_reader_sequences
                 approved = dict(before=delivery._require_pin(before), after=delivery._require_pin(after))
+                if reader_consent is not None:
+                    roles = (support_review, support_issuer, appointment_authority, calendar_authority)
+                    excluded = {role[1] for role in roles if role is not None}
+                    consent_window = _consent_window(stack, reader_consent, revoked_operator, approved, excluded,
+                                                     options["repository"], releases, seen)
+            responses = _promotion_readers(stack, promotion_readers, history[-1], current, objects, options, seen,
+                                           start // 1_000_000, reader_responses, reader_freshness_ms, reader_requests,
+                                           consent_window)
+            if approved_reader_sequences is not None:
                 if approved != responses["reader_request_sha256"]:
                     raise ValueError("reader sequence differs from the approved disclosure")
                 responses.update(approved_reader_sequences_compared=2, consent_verified=False)
+                if consent_window is not None:
+                    responses.update(reader_approval_signature_verified=True, reader_approval_windows_compared=2)
         # A match to the historical bytes cannot replace the current review.
         if retained is None:
             report = _candidate(current, options)
@@ -1423,7 +1520,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             report = _audit_history(stack, seen, releases, retained, installed_sha256, options,
                                     build_reviews=build_reviews, recovery=recovery, captures=captures,
                                     size_plan=size_plan, benchmarks=benchmarks, throughput=go_throughput,
-                                    native_roadmap=native_roadmap)
+                                    native_roadmap=native_roadmap, native_archives=native_archives,
+                                    go_toolchains=go_toolchains)
         if staged is not None:
             selected = {report["selected_url"], *report["verification_urls"]}
             expected = {item["filename"]: (item["size"], item["sha256"])
@@ -1456,6 +1554,8 @@ def _restore(*, origin, channel_sha256, previous, previous_sha256, earlier, reta
             report.update(support_calendar_authenticated=True)
             if discovery_support:
                 report.update(supported_discovery_records=supported_notices)
+                if recovery_reserve_ms is not None:
+                    report.update(recovery_reserve_compared=True)
         if promotion_readers is not None:
             report.update(reader_exports_compared=2, concurrent_downloads_verified=False)
             report.update(responses)
@@ -1559,6 +1659,8 @@ def main() -> int:
                 help="replay the candidate's native isolation inventory and receipts from standard input")
             add("--native-previous-sha256", metavar="PREVIOUS_INDEX_SHA256",
                 help="require the current native campaign to retain every earlier outcome and add observations")
+            add("--native-archives", nargs=0, default=argparse.SUPPRESS,
+                help="compare packages and detached signatures retained by the native campaign")
             add("--cache-copy", type=Path, help="compare a separate cache export of discovery and all retained objects")
             add("--before-promotion", type=Path,
                 help="also check that every object was present with the preceding discovery record")
@@ -1574,6 +1676,10 @@ def main() -> int:
                 help="check the exact outbound HTTP/1.1 bytes against the minimal download profile")
             add("--approved-reader-sequences", nargs=2, metavar=("BEFORE_SHA256", "AFTER_SHA256"),
                 help="compare both observed request sequences with independently approved discovery and URL order")
+            add("--reader-consent", nargs=4, metavar=("DIRECTORY", "KEY_SHA256", "FROM_MS", "UNTIL_MS"),
+                help="verify a local signature on the two approved sequences and check both download intervals")
+            mode.add_argument("--revoked-operator", action="append", default=[], metavar="SHA256",
+                              help="exclude this operator key from reader approval verification")
             add("--staged", type=Path, help="check the selected package and verification files in a private copy")
             add("--recovery-copy", nargs=2, metavar=("DIRECTORY", "PAIR_SHA256"),
                 help="compare a pinned recovery plan and the prior package with the full patch build history")
@@ -1602,6 +1708,8 @@ def main() -> int:
                 help="verify the independent signature over both support periods and immutable releases")
             add("--discovery-support", nargs=0, default=argparse.SUPPRESS,
                 help="check uninterrupted discovery within the signed release calendar for the maintenance pair")
+            add("--recovery-reserve-ms", type=int,
+                help="require time for a complete interrupted rehearsal before the first approval expires")
             mode.add_argument("--revoked-calendar", action="append", default=[], metavar="SHA256",
                               help="exclude this calendar key from support verification")
             mode.add_argument("--revoked-authority", action="append", default=[], metavar="SHA256",
@@ -1614,6 +1722,8 @@ def main() -> int:
                 help="compare repeated Go benchmark results on the patch source against prior limits")
             add("--go-return-sha256", metavar="RESTORED_SHA256",
                 help="compare a restored control run with the original measurements and prior drift limits")
+            add("--go-toolchains", type=Path, metavar="DIRECTORY",
+                help="compare both Linux AMD64 compiler archives with the prior benchmark plan")
             add("--go-throughput", nargs=2, type=int, metavar=("MIN_OPS_PER_SECOND", "MAX_LOSS_BPS"),
                 help="check each trial operation rate against absolute and relative limits")
             add_build_options(mode, _Once)

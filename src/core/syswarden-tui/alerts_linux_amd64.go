@@ -56,6 +56,12 @@ var dashboardWAFKinds = [...]struct{ code, label, check string }{
 	{"JSON ERROR", "WAF JSON error", "Press g to check gaps. Raw input stays hidden."},
 }
 
+var dashboardPairOrders = [...]struct{ choice, label string }{
+	{"BOTH+ALL", "Either source first"},
+	{"K2W+ALL", "Kernel then WAF"},
+	{"W2K+ALL", "WAF then kernel"},
+}
+
 var dashboardBanTriggers = [...]string{"", "ALLOWED", "DETECTED"}
 
 type dashboardAlerts struct {
@@ -65,7 +71,7 @@ type dashboardAlerts struct {
 	openGroup, openFirewall    bool
 	openOverlap, openBans      bool
 	banTrigger                 int
-	pairKind                   int // Watch only. The feed still shows both sources.
+	pairKind, pairOrder        int // Watch only. The feed still shows both sources.
 }
 
 func (d dashboardAlerts) allowsRepeat() bool {
@@ -83,20 +89,22 @@ func (d *dashboardAlerts) quit(event *tcell.EventKey) bool {
 
 func (d dashboardAlerts) panel() *tview.TextView {
 	var text strings.Builder
-	text.WriteString("\n  SYSwarden | Local alerts | READ ONLY\n\n")
+	// This picker uses only the closed local choices below. Keep the text
+	// markers for monochrome terminals and never render source data here.
+	text.WriteString("\n  [lightskyblue::b]SYSwarden | Local alerts | READ ONLY[-:-:-]\n\n")
 	if d.reviewing {
 		d.describeSelection(&text)
 	} else {
 		d.describeChoices(&text)
 	}
-	panel := tview.NewTextView().SetText(text.String()).SetWrap(false)
+	panel := tview.NewTextView().SetDynamicColors(true).SetText(text.String()).SetWrap(false)
 	panel.SetBorder(true).SetBorderColor(tcell.ColorSteelBlue)
 	return panel
 }
 
 func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	source := dashboardAlertSources[d.source]
-	text.WriteString("  Review selection | No collection yet\n\n")
+	text.WriteString("  [lightskyblue::b]Review selection | No collection yet[-:-:-]\n\n")
 	fmt.Fprintf(text, "  Source       %s\n  %s\n", source.key, source.description)
 	check := "Press x to compare reports from both sources."
 	switch source.key {
@@ -123,10 +131,10 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 		text.WriteString("  This opens a local list. No evidence is exported.\n")
 	} else if d.openOverlap {
 		text.WriteString("\n  Pause for the same IP in both sources.\n")
-		text.WriteString("  Wait for a new kernel observation and WAF report.\n")
+		fmt.Fprintf(text, "  New receipts   [yellow::b]%s[-:-:-]\n", dashboardPairOrders[d.pairOrder].label)
 		if d.pairKind != 0 {
 			kind := dashboardWAFKinds[d.pairKind]
-			fmt.Fprintf(text, "  WAF trigger  %s  %s\n", kind.label, kind.code)
+			fmt.Fprintf(text, "  WAF trigger    [yellow::b]%s  %s[-:-:-]\n", kind.label, kind.code)
 			text.WriteString("  Other reports stay visible without triggering.\n")
 		}
 		text.WriteString("  The same IP cannot prove a common incident.\n")
@@ -147,7 +155,7 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 	}
 	text.WriteString("  Both sources keep collecting while paused.\n")
 	text.WriteString("  No replay. A report cannot verify enforcement.\n\n")
-	text.WriteString("  While paused in the viewer\n")
+	text.WriteString("  [lightskyblue::b]While paused in the viewer[-:-:-]\n")
 	if d.openBans {
 		text.WriteString("  Up/Down Move   [ ] Same IP   { } Same service\n")
 		if d.banTrigger != 0 {
@@ -157,7 +165,7 @@ func (d dashboardAlerts) describeSelection(text *strings.Builder) {
 		}
 	} else if d.openOverlap {
 		text.WriteString("  Left/Right Choose a receipt   Enter Inspect\n")
-		text.WriteString("  Esc Back to feed   g Check for losses\n")
+		text.WriteString("  Up/Down Earlier matches   Esc Back to feed\n")
 	} else {
 		text.WriteString("  Enter Inspect     g Check for losses     G Group\n")
 		if d.openFirewall {
@@ -176,9 +184,9 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	for i, source := range dashboardAlertSources {
 		mark := " "
 		if d.source == i {
-			mark = ">"
+			mark = "[lightskyblue::b]>"
 		}
-		fmt.Fprintf(text, "  %s %-9s %s\n", mark, source.key, source.description)
+		fmt.Fprintf(text, "  %s %-9s %s[-:-:-]\n", mark, source.key, source.description)
 	}
 	if d.openBans {
 		fmt.Fprintf(text, "  Left/Right Pause trigger   %d of %d   Home/End First/last\n", d.banTrigger+1, len(dashboardBanTriggers))
@@ -195,8 +203,8 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 			label = "Any known WAF action"
 		}
 		fmt.Fprintf(text, "  Left/Right WAF trigger   %d of %d   Home/End First/last\n", d.pairKind+1, len(dashboardWAFKinds)-1)
-		fmt.Fprintf(text, "  > %-22s %s\n", label, kind.code)
-		text.WriteString("  The feed still shows all report kinds.\n")
+		fmt.Fprintf(text, "  [yellow::b]> %-22s %s[-:-:-]\n", label, kind.code)
+		fmt.Fprintf(text, "  Tab  Receipt order    [yellow::b]%s[-:-:-]\n", dashboardPairOrders[d.pairOrder].label)
 	} else if d.source >= 0 && d.source < len(dashboardAlertSources) && dashboardAlertSources[d.source].key == "WAF" &&
 		d.kind >= 0 && d.kind < len(dashboardWAFKinds) {
 		kind := dashboardWAFKinds[d.kind]
@@ -215,7 +223,7 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	}
 	state := func(enabled bool) string {
 		if enabled {
-			return "ON"
+			return "[yellow::b]ON [-:-:-]"
 		}
 		return "OFF"
 	}
@@ -231,7 +239,7 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	if d.source == 0 {
 		fmt.Fprintf(text, "  B  Same IP in both sources    %-3s   Opens comparison\n", state(d.openOverlap))
 		if d.openBans && d.banTrigger != 0 {
-			text.WriteString("  L  List on later WAF report   ON    Keeps all sources\n")
+			text.WriteString("  L  List on later WAF report   [yellow::b]ON[-:-:-]    Keeps all sources\n")
 		} else {
 			fmt.Fprintf(text, "  L  List on first WAF ban      %-3s   Keeps all sources\n", state(d.openBans))
 		}
@@ -243,7 +251,7 @@ func (d dashboardAlerts) describeChoices(text *strings.Builder) {
 	text.WriteString("  Enter Inspect   p Pause   f Source   / Choose kind\n")
 	text.WriteString("  h Health   g Gaps   G Group   v Firewall   ? Help\n")
 	text.WriteString("  Esc from the feed starts a fresh local dashboard.\n")
-	text.WriteString("  Up/Down or f Choose   Enter Start   Esc Cancel   q Exit")
+	text.WriteString("  [lightskyblue::b]Up/Down or f Choose   Enter Start   Esc Cancel   q Exit[-:-:-]")
 }
 
 // Consume every key in the picker. In particular no legacy registry
@@ -277,6 +285,10 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 	switch event.Key() {
 	case tcell.KeyEnter:
 		d.confirmed = true
+	case tcell.KeyTab:
+		if d.openOverlap {
+			d.pairOrder = (d.pairOrder + 1) % len(dashboardPairOrders)
+		}
 	case tcell.KeyLeft:
 		*kind = max(0, *kind-1)
 	case tcell.KeyRight:
@@ -325,7 +337,7 @@ func (d *dashboardAlerts) key(event *tcell.EventKey, local, focused bool) bool {
 		d.banTrigger = 0
 	}
 	if !d.openOverlap {
-		d.pairKind = 0
+		d.pairKind, d.pairOrder = 0, 0
 	}
 	if !d.allowsRepeat() {
 		d.pauseRepeat, d.openGroup = false, false
@@ -338,7 +350,7 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		return true
 	}
 	if !d.open || d.reviewing || pipe == nil || !local || d.source < 0 || d.source >= len(dashboardAlertSources) ||
-		d.pairKind != 0 && !d.openOverlap || d.banTrigger != 0 && !d.openBans {
+		(d.pairKind != 0 || d.pairOrder != 0) && !d.openOverlap || d.banTrigger != 0 && !d.openBans {
 		return false
 	}
 	choice := dashboardAlertSources[d.source].key
@@ -359,10 +371,11 @@ func (d dashboardAlerts) finish(pipe *os.File, local bool) bool {
 		}
 	} else if d.openOverlap {
 		if choice != "ALL" || d.openFirewall || d.pauseNext || d.pauseRepeat || d.openGroup ||
+			d.pairOrder < 0 || d.pairOrder >= len(dashboardPairOrders) ||
 			d.pairKind < 0 || d.pairKind >= len(dashboardWAFKinds) || dashboardWAFKinds[d.pairKind].code == "JSON ERROR" {
 			return false
 		}
-		choice = "BOTH+ALL"
+		choice = dashboardPairOrders[d.pairOrder].choice
 		if d.pairKind > 0 {
 			choice += "+" + dashboardWAFKinds[d.pairKind].code
 		}

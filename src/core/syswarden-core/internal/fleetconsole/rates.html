@@ -563,6 +563,7 @@ tr:hover { background: var(--tint) }
 {{if $.BlockRecorded}}<p class="hint">The node and control observations fall within the same signed collection window.</p>{{end}}
 <p class="hint">Private control review only. A WAF ban report alone cannot verify local blocking. No evidence is exported.</p>
 <div class="block-links">
+{{with $.BlockIncident}}<a id="incident-link" href="#incident-title">Incident evidence{{if .Degraded}} &middot; Review gaps{{end}}</a>{{end}}
 <a id="attempt-link" href="#attempt-title">Recorded attempt</a>
 <a id="verification-link" href="#verification-title">Control verification</a>
 </div>
@@ -592,6 +593,30 @@ tr:hover { background: var(--tint) }
 {{if .ControlLeft}}<div><dt>Until reported block expiry</dt><dd>{{.ControlLeft}}</dd></div>{{end}}
 </dl>
 {{if .ControlLeft}}<p class="hint">At the reported expiry, request a fresh control check to confirm removal.</p>{{end}}
+{{end}}
+{{with .BlockIncident}}
+<section class="block-state records" aria-labelledby="incident-title">
+<div class="context"><h2 id="incident-title" tabindex="-1">Incident evidence</h2>
+{{if .Degraded}}<span class="quality">Review gaps</span>{{else}}<span class="quality present">No flagged gaps</span>{{end}}</div>
+<p>The signed journal contains the connection report used for this block decision. The verifier checked the control separately.</p>
+<dl class="block-facts" aria-label="Selected incident">
+<div><dt>Expected evaluations</dt><dd>{{.Evaluations}}</dd></div>
+<div><dt>Unbound evaluations</dt><dd>{{.Unbound}}</dd></div>
+<div><dt>Missing relationships</dt><dd>{{.MissingClaims}}</dd></div>
+<div><dt>Contrary assessments</dt><dd>{{.Contradicting}}</dd></div>
+</dl>
+{{if .Contradicting}}<p>Review the contrary assessments before relying on a proposed cause.</p>{{end}}
+{{if or .Unbound .MissingClaims}}<p class="hint">Check the missing inputs before comparing decisions or linking events.</p>{{end}}
+{{if .ClockUncertain}}<p class="hint">The sensor clock is uncertain. Use receipt order when comparing the selected report with the decision.</p>{{end}}
+{{if .SourceMissing}}<p class="hint">The selected report lacks a source label.</p>{{end}}
+{{if .ObservationMissing}}<p class="hint">The sensor observation time is unavailable.</p>{{end}}
+<details id="incident-window">
+<summary>Journal window coverage</summary>
+<p>{{if eq .MissingSources 0}}All required source labels appear in this window.{{else if eq .MissingSources 1}}One required source is missing from this window.{{else}}{{.MissingSources}} required sources are missing from this window.{{end}}</p>
+<p class="hint">The four counts cover this incident. The gap indicator covers the entire window. A signature cannot prove every source delivered all events.</p>
+</details>
+<a href="#incident-link">Back to block summary</a>
+</section>
 {{end}}
 {{with .Block}}
 <section class="block-state records" aria-labelledby="decision-title">

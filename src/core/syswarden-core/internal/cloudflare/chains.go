@@ -148,18 +148,22 @@ func verifyWindows(windows []ChainWindow) error {
 				return errInput
 			}
 		}
-		if _, err := w.Batch.Recover(w.Frames, w.Checkpoint, w.Signature, w.Pins); err != nil {
-			return errInput
-		}
-		cp, err := v5.DecodeJournalCheckpoint(w.Checkpoint)
+		at, err := w.authenticate()
 		if err != nil {
 			return errInput
 		}
-		last = w.Pins
-		previous, err = time.Parse(time.RFC3339Nano, cp.RecordedAt)
-		if err != nil {
-			return errInput
-		}
+		last, previous = w.Pins, at
 	}
 	return nil
+}
+
+func (w ChainWindow) authenticate() (time.Time, error) {
+	if _, err := w.Batch.Recover(w.Frames, w.Checkpoint, w.Signature, w.Pins); err != nil {
+		return time.Time{}, errInput
+	}
+	cp, err := v5.DecodeJournalCheckpoint(w.Checkpoint)
+	if err != nil {
+		return time.Time{}, errInput
+	}
+	return time.Parse(time.RFC3339Nano, cp.RecordedAt)
 }

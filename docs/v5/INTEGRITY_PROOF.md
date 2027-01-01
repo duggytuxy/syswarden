@@ -208,6 +208,42 @@ from other accounts, manage capacity and arrange independent retention
 if the owner is outside the audit trust boundary. Installed isolation,
 crash durability and long-term retention require separate verification.
 
+### Recheck a retained private review
+
+Obtain separate permission to inspect the private record. Recover its
+SHA-256 digest from a protected source that independently retained it
+when the record was created. Never generate this reference from the
+file under review. If the original pin is missing, preserve the record
+and report that the review cannot be confirmed.
+
+Use the same proof, trusted verifier input and permit. The original
+permit must still cover this account and both transfers. Supply the
+exact private record on descriptor 5 and its separate pin on descriptor
+6. The pin contains 64 lowercase hexadecimal characters with no newline
+or file name. Keep both files under the same restrictions as the permit.
+
+```sh
+"$build_dir/syswarden-integrity-verify" --trusted-fd=3 --delivery-fd=4 \
+  --review-fd=5 --review-pin-fd=6 3<verification.json 4<permit.json \
+  5<retained-review.json 6<protected-pin <review.proof
+```
+
+Require exit status zero and the exact line
+`Private review matched the redacted statement. Delivery unconfirmed. Completeness unknown.`
+The [reader](../../src/core/syswarden-core/cmd/syswarden-integrity-verify/review_linux_amd64.go)
+checks the compact five-field record within 512 bytes. It compares the
+recipient and both transfer digests with the permit and verifies the
+signed proof again. The recorded UTC instant must fall between signing
+and the first current check, inside the permit interval. The permit and
+trust must remain valid through verification.
+
+The [replay tests](../../src/core/syswarden-core/cmd/syswarden-integrity-verify/review_linux_amd64_test.go)
+reject a different pin, added fields, disputed times and expiry during
+verification. This read creates no new record. A matching record can
+survive a late refusal in the original process. It cannot confirm output
+or replace the required recording step for a new delivery. Independent
+retention, authentication and revocation checks remain operational duties.
+
 ### Keep verifier inputs unchanged
 
 All modes require distinct regular input files opened read-only at
@@ -222,6 +258,15 @@ The [descriptor checks](../../src/core/syswarden-core/cmd/syswarden-integrity-ve
 withhold a result after a changed buffer, a moved offset on any input or
 a late mode change. Sampling cannot prove continuous custody. Installed
 isolation and access by distinct kernel identities require separate tests.
+
+The trusted verifier input, permit, retained record and digest file each
+require a single link, ownership by the verifying user or root, mode
+`0400` or `0600` and no extended POSIX ACL. Preserve a disputed file
+and verify its provenance and access policy before proceeding. The
+[private input tests](../../src/core/syswarden-core/cmd/syswarden-integrity-verify/review_custody_linux_amd64_test.go)
+keep the same mode while adding a masked ACL to each synthetic input.
+They also check moved offsets, additional links and output aliases.
+These checks use one account and leave installed isolation unverified.
 
 ### Require a private audit before returning a report
 

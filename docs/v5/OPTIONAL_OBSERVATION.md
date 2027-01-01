@@ -229,6 +229,23 @@ survives the missing assessment. The later file match still shows
 degraded notifications and reconciliation. Changing an input at
 custody release withholds the whole timeline.
 
+### Locate a loss within one restart
+
+Read `SinceRestart` beside the cumulative fields on each restart attempt.
+It counts attempts and missing native reports from the first group of
+this publication through the current group. It includes the independent
+interruption immediately before this restart. A missing report counts
+once and leaves the native sources unknown for that attempt. These counts
+cannot measure how many events the kernel lost.
+
+For example, after a previous queue overflow, a new native report may
+show observed notifications for this restart while the generation still
+shows degraded notifications. Retain both results. The startup warning
+still affects reconciliation. The [interval test](../../src/core/syswarden-core/integrity/restart_coverage_linux_amd64_test.go)
+checks that even matching capability and metadata reports leave eBPF
+deferred and coverage reduced. This offline comparison performs no probe
+or load and confers no enforcement authority.
+
 ### Compare coverage by baseline generation
 
 If the native assessment changed across a replacement, use

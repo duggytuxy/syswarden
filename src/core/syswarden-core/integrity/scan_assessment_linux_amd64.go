@@ -1,6 +1,8 @@
 package integrity
 
 import (
+	"time"
+
 	v5 "syswarden-core/contracts/v5"
 	"syswarden-core/observation"
 )
@@ -10,6 +12,9 @@ import (
 type ScanAssessment struct {
 	Start, End v5.JournalCursor            `json:"-"`
 	Local      observation.LocalAssessment `json:"-"`
+	// Optional UTC start of a completed comparison. Authenticate this
+	// separately against both cursors. The journal signs only the end.
+	CompletedStart time.Time `json:"-"`
 }
 
 // FileCoverage applies all recorded file interruptions through each attempt
@@ -29,17 +34,32 @@ type scanCoverage struct {
 	local                 observation.LocalCoverage
 	recorded, independent observation.FileGaps
 	restart               bool
+	schedule              scanSchedule
+	interval              RestartCoverage
+}
+
+// Include the interruption before this restart in both views. Keep earlier
+// warnings in the generation view even when a new interval begins.
+func (s *scanCoverage) beginRestart(before observation.FileGaps) {
+	s.independent = s.independent.Merge(before)
+	s.interval = RestartCoverage{IndependentGaps: before}
+	s.schedule.deadline = time.Time{}
 }
 
 // Apply an independent report at the authenticated terminal instant.
-// The caller checks both cursors and merges any restart interruption first.
-func (s *scanCoverage) apply(input ScanAssessment, at int64, gaps observation.FileGaps, restart bool) bool {
+func (s *scanCoverage) apply(input ScanAssessment, at time.Time, gaps observation.FileGaps, restart bool) bool {
+	if !s.schedule.advance(input.CompletedStart, at, gaps) {
+		return false
+	}
 	s.recorded = s.recorded.Merge(gaps)
 	s.independent = s.independent.Merge(input.Local.Gaps)
 	s.restart = restart
 	var ok bool
-	s.local, ok = input.Local.AtScan(input.End.Identity, at, s.recorded.Merge(s.independent))
-	return ok
+	s.local, ok = input.Local.AtScan(input.End.Identity, at.Unix(), s.recorded.Merge(s.independent))
+	if !ok || !restart && s.interval.Attempts == 0 {
+		return ok
+	}
+	return s.interval.add(input, at.Unix(), gaps)
 }
 
 func coverageRows(history []scanCoverage, ok bool) ([]observation.LocalCoverage, bool) {
@@ -61,11 +81,14 @@ func (h ScanHistory) coverageHistory(inputs []ScanAssessment, recorded observati
 	out := make([]scanCoverage, len(inputs))
 	for i, input := range inputs {
 		r := h.scans[i].receipt
-		if input.Start != r.start || input.End != r.end {
+		if input.Start != r.start || input.End != r.end ||
+			(!input.CompletedStart.IsZero() && input.CompletedStart != r.started) {
 			return nil, false
 		}
 		before, restart := interruptions[r.start]
-		progress.independent = progress.independent.Merge(before)
+		if restart {
+			progress.beginRestart(before)
+		}
 		if !progress.apply(input, r.at, r.gaps, restart) {
 			return nil, false
 		}

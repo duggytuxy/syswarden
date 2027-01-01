@@ -642,6 +642,29 @@ control itself. The control can outlive the review. The page cannot erase
 itself and a revocation can occur sooner. The delivery service must suppress
 caching and reauthorize at handoff. This component creates no listener.
 
+## Review incident evidence for one block
+
+On an authorized recorded peer page, follow **Incident evidence**.
+The four counts cover the selected incident. **Expected evaluations**
+includes unbound evaluations, such as a decision missing from the
+approved plan's inputs. Investigate missing relationships and contrary
+assessments before relying on a proposed cause. An uncertain sensor
+clock leaves the trusted receipt separate from the event time.
+
+Expand **Journal window coverage** to check missing required sources.
+**Review gaps** can also reflect an unrelated observation in the same
+window. **No flagged gaps** applies only to the supplied window and plan.
+Use **Back to block summary** to return to the same link.
+
+[`ReadPeerBlockIncidentPage`](../../src/core/syswarden-core/internal/fleetconsole/block_incident_linux_amd64.go)
+requires separate `ReadIncident` permission for the counts and quality
+of the signed replay, including window coverage. It uses the same
+authenticated session and scope as the [peer lookup](PEER_READS.md#read-the-signed-incident-with-the-block).
+Only `ReadTrace` permits the two additional timeline times.
+The [page checks](../../src/core/syswarden-core/peerread/block_incident_delivery_linux_amd64_test.go)
+verify that identifiers stay private and a change to either grant
+withholds the page. This component adds no mounted endpoint.
+
 ## Deliver a private block view
 
 The unmounted `BlockHandler` accepts a same-origin GET to `/review/block`

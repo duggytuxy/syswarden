@@ -218,6 +218,8 @@ type alertReview struct {
 	showOverlap, pickEarlier      bool
 	waitBoth                      bool
 	pairWAF                       string // Optional WAF code for the watch and its resulting comparison.
+	pairOrder, pairOffset         int
+	pairFrom                      uint64 // First eligible receipt in the paused comparison.
 	repeatFrom                    uint64
 	openOnRepeat, openOnNext      bool
 	groupRow                      int
@@ -457,7 +459,7 @@ func (v *alertReview) cancelWatch() {
 	v.afterBan = banWatch{}
 	v.pauseNext, v.openOnNext, v.waitBan = false, false, false
 	v.repeatFrom, v.openOnRepeat, v.waitBoth = 0, false, false
-	v.pairWAF = ""
+	v.pairWAF, v.pairOrder, v.pairFrom, v.pairOffset = "", 0, 0, 0
 }
 
 func (v *alertReview) pause() {
@@ -495,6 +497,7 @@ func (v *alertReview) receive(item terminalAlert) {
 	lead := v.priorBan(item)
 	if v.matches(item) && (lead != 0 || v.waitBan && item.reportedBan() || v.pauseNext || v.repeatFrom != 0 && v.repeated(item)) {
 		bans, group, firewall, overlap, code := v.waitBan, v.openOnRepeat, v.openOnNext, v.waitBoth, v.pairWAF
+		order, from := v.pairOrder, v.repeatFrom
 		v.pause()
 		v.focusRow(0)
 		if page, _ := v.pages.GetFrontPage(); page == "feed" || page == "help" && v.beforeHelp == "feed" {
@@ -504,7 +507,7 @@ func (v *alertReview) receive(item terminalAlert) {
 			} else if overlap {
 				v.inspect(page, 'B')
 				// Keep the exact match when a different WAF kind arrived later.
-				v.pairWAF = code
+				v.pairWAF, v.pairOrder, v.pairFrom = code, order, from
 			} else if group {
 				v.inspect(page, 'G')
 			} else if firewall {
@@ -724,7 +727,7 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 	}
 	if event.Key() == tcell.KeyRune && event.Rune() == 'p' {
 		if v.paused {
-			v.pairWAF = ""
+			v.cancelWatch()
 			v.pages.SwitchToPage("feed")
 			v.follow()
 		} else {
@@ -773,6 +776,11 @@ func (v *alertReview) key(event *tcell.EventKey) *tcell.EventKey {
 		}
 	}
 	if page == "feed" {
+		if v.waitBoth && event.Key() == tcell.KeyTab {
+			v.pairOrder = (v.pairOrder + 1) % len(pairOrders)
+			v.repeatFrom = v.seen + 1
+			return nil
+		}
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
 			case '[', ']':

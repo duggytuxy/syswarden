@@ -317,6 +317,24 @@ If a review fails, request a fresh authorized report and measurement
 for the same node and control. This component provides no transport or
 enrollment service.
 
+### Read the signed incident with the block
+
+[`Reader.LookupBlockIncident`](../../src/core/syswarden-core/peerread/block_lookup_linux_amd64.go)
+uses the same lookup slot and deadline for the block records and the
+[historical replay](INCIDENT_REPLAY.md#check-the-selected-block-against-a-signed-incident).
+Authorize the exact replay and block together before lookup and again
+afterward. The store transfers immutable inputs and a dedicated private
+journal directory descriptor to the worker. The worker closes that
+descriptor even if the store returns an error or cancellation has
+already ended the request. Never pass a shared descriptor.
+
+A failed replay, changed disclosure, replaced peer or lost custody
+withholds both results. A canceled worker retains its slot until it exits.
+Keep both results inside the trusted renderer and verify the same grant
+and peer window at delivery. The [synthetic checks](../../src/core/syswarden-core/peerread/block_incident_linux_amd64_test.go)
+exercise the signed journal and collector locally. Installed enrollment,
+transport, persistent replay protection and live revocation remain open.
+
 ## Prepare a terminal read without named files
 
 On Linux AMD64, `Reader.OpenBlockFiles` returns the page and grant as
